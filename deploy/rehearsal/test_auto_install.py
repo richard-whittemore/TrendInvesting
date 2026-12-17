@@ -247,6 +247,10 @@ class ExitCodes(Case):
         finally:
             os.close(write)
         self.assertNotIn(lost.returncode, (0, 10, 11), "an answer that could not be written is not permission")
+        for closed in ("2>&-", ">&-"):
+            with self.subTest(closed=closed):
+                unheard = subprocess.run(["sh", "-c", f'exec "$@" {closed}', "sh", *command], capture_output=True, text=True)
+                self.assertEqual((unheard.returncode, unheard.stdout), (1, ""), "a closed stream is not permission")
 
 
 if __name__ == "__main__":

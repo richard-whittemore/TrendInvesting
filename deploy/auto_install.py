@@ -168,6 +168,10 @@ def main(argv=None):
     for flag in ("--now", "--newest", "--installed", "--programs", "--calendar", "--kill-switch"):
         parser.add_argument(flag, required=True)
     args = parser.parse_args(argv)
+    # Started with a stream closed, Python has None there and prints the reason
+    # among the permitted names, so nothing is decided.
+    if sys.stdout is None or sys.stderr is None:
+        return REFUSED
     try:
         code, names, reason = decide(
             dt.datetime.fromisoformat(args.now), args.newest, Path(args.installed).read_text(encoding="utf-8"),
