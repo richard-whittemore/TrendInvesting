@@ -112,7 +112,8 @@ type simFact struct {
 // checked against the whole truth; the late hand sell that filled before
 // any listing is the documented limitation: every figure is checked to be
 // short of the truth by no more than its size, and what is counted still to
-// sell, now and at each reference taken after that fill, not at all.
+// sell, now and at each reference taken after that fill, not at all. One
+// more listing then raises a released sell or contradicts its recorded end.
 func TestPendingIsNeverBelowTheTruth(t *testing.T) {
 	base := time.Date(2025, time.March, 5, 16, 0, 0, 0, time.UTC)
 	const tag = "targets-decided:joint:2025-03-04"
@@ -431,6 +432,7 @@ func TestPendingIsNeverBelowTheTruth(t *testing.T) {
 			return out
 		}
 		short := false
+		var changed string
 		checkAll := func(step int) {
 			for _, instrument := range instruments {
 				// Each reference's toGo meets its truth less its own slack
@@ -450,12 +452,19 @@ func TestPendingIsNeverBelowTheTruth(t *testing.T) {
 				}
 				bare := g.ledger
 				bare.unknown = nil
-				if got, _, _ := bare.toGo(instrument, now); got < ourOwn(math.MaxInt) {
+				if got, _, ok := bare.toGo(instrument, now); !ok {
+					t.Fatalf("seed %d step %d: %s: now must credit every listing", seed, step, instrument)
+				} else if got < ourOwn(math.MaxInt) {
 					t.Fatalf("seed %d step %d: %s: %d of our own sells counted still to sell, below the %d truly working", seed, step, instrument, got, ourOwn(math.MaxInt))
 				}
 				var every, less int64
 				for _, p := range g.ledger.refs {
-					if got, _, _ := bare.toGo(instrument, p.view); got < ourOwn(placeOf[p.by]) {
+					got, _, bounded := bare.toGo(instrument, p.view)
+					wantBound := instrument != changed || p.by == g.brokerView.by
+					if bounded != wantBound {
+						t.Fatalf("seed %d step %d: %s: reference %d bounded %v, want %v", seed, step, instrument, p.by, bounded, wantBound)
+					}
+					if bounded && got < ourOwn(placeOf[p.by]) {
 						t.Fatalf("seed %d step %d: %s: the reference %d of %s counts %d of our own sells still to sell, below the %d they truly sold since or still sell", seed, step, instrument, p.by, p.at.Format(time.TimeOnly), got, ourOwn(placeOf[p.by]))
 					}
 					toGo, _, ok := g.ledger.toGo(instrument, p.view)
@@ -535,6 +544,28 @@ func TestPendingIsNeverBelowTheTruth(t *testing.T) {
 		if !late.live() && short {
 			limitation++
 		}
+
+		// After a complete listing the owner raises one of our live
+		// sells, or IBKR lists the remainder again after reporting an
+		// end. Check against the changed truth as soon as it is visible.
+		o := ours[rng.Intn(len(ours))]
+		switch {
+		case o.live() && left[o.instrument] > 0:
+			raise := 1 + rng.Int63n(left[o.instrument])
+			o.size += raise
+			working[o.instrument] += raise
+			left[o.instrument] -= raise
+		case o.ended && o.filled < o.size:
+			o.ended = false
+			working[o.instrument] += o.size - o.filled
+			left[o.instrument] -= o.size - o.filled
+		default:
+			continue
+		}
+		changed = o.instrument
+		seq++
+		record(len(recorded)+1, brokerFact(seq, holding(), brokerAt(11, holding(), 3)))
+		checkAll(len(recorded) + 1)
 	}
 	t.Logf("a late hand sell that filled before any listing left a figure below the truth in %d of %d runs", limitation, *pendingSeeds)
 }

@@ -263,7 +263,8 @@ in whatever order it arrived:
 2. For each, it adds up the most that can still be sold after it was taken:
    - for each sell the program sent, the shares sent minus the shares known
      filled by then, or nothing once a cancellation or refusal report has
-     ended it in an earlier second;
+     ended it in an earlier second, unless IBKR shows more still working
+     as described below;
    - for each sell IBKR lists that the program did not send (a sale you
      placed by hand), what IBKR's latest listing before that snapshot says
      remains, or nothing once IBKR no longer lists it. A snapshot is passed
@@ -288,6 +289,21 @@ account snapshot shows 70, and B's fill report for 30 arrives after it. The
 snapshot before the fills gives a floor of 100 - 100 = 0; the one showing
 70 gives 70 - (60 + 10) = 0. So 70 shares (A's 60 and B's 10) are still
 being sold against the 70, never 40.
+
+**When IBKR shows more still working** (rules version 1.45.0 on). Say
+you hold 100 shares and the program sent a sell for 10. If IBKR now lists
+30 left on that order, only 70 are free. The same rule applies if IBKR
+shows more than the original order or an earlier listing would leave after
+reported fills, or lists the sell in a later second after reporting it
+cancelled or invalid.
+
+For that stock the program passes over snapshots that could not see the
+change. It uses the latest listing each remaining snapshot could see and
+subtracts only fills in the seconds strictly between the listing and the
+snapshot. If no snapshot read the holding and could see the change, no
+shares are free. An earlier cancellation or refusal counts again once a
+later IBKR snapshot reads the open orders and no longer lists the sell.
+An unreadable list settles nothing.
 
 What follows from the rule:
 
@@ -319,8 +335,9 @@ What follows from the rule:
   holding gives its own floor. Every snapshot and fill time is a whole
   second; a time with a fraction of a second is refused when it is
   recorded.
-- A cancelled sale stops counting once a snapshot taken in a later second
-  than the cancellation reads your holding. Until then, every share it may
+- Unless IBKR lists it again in a later second, a cancelled sale stops
+  counting once a snapshot taken after the cancellation's second reads
+  your holding. Until then, every share it may
   have sold before the cancellation still counts, its fill reported or not,
   because a fill can be reported late and the holding is the only sure
   sign. A sell of 60 of 100 is cancelled at 15:00:02, and an IBKR snapshot
@@ -361,8 +378,9 @@ What follows from the rule:
   sale whose size you raise: the extra shares count from the first IBKR
   listing that shows more remaining than the one before, and if fills
   between two listings outweigh the raise, so IBKR never lists more
-  remaining than before, they are never counted. Do not sell by hand, or
-  change a hand sale, while a sale of the program's is working or may still
+  remaining than before, they are never counted. A change to a sell the
+  program sent can also go unseen. Do not sell by hand or change a sell
+  while a sale of the program's is working or may still
   be decided; if you must, follow "Selling by hand safely" below.
 
 The exit and the broker-holding check use this same rule, so a sell still
@@ -659,7 +677,7 @@ refused, because working sells could not be checked.
 
 The thresholds are in the configuration. They were introduced in version 5 of
 `strategy.target-weight.configuration`, carried unchanged since, and read
-from rules version 1.5.0 on. This build (rules version 1.44.0) reads version
+from rules version 1.5.0 on. This build (rules version 1.45.0) reads version
 7 and, for an IRA sized as the Traditional IRA is (`fractional`, in steps of
 one share), version 8; a journal written under an earlier rules version will
 not replay. Only the margin account has them: an IRA has no margin cushion,

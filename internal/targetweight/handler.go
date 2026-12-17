@@ -404,7 +404,11 @@ import (
 //     1.43.0 recorded the counted report as refused, so a journal holding one
 //     has another record in its place here. Every report refused, and every
 //     decision, is recorded as 1.43.0 did.
-const RulesVersion = "1.44.0"
+//   - 1.45.0 counts a released sell from IBKR's listing when it shows more
+//     still working than the release, fills, earlier listings or end allow
+//     (ADR 0026, points 2.5 and 4). Under 1.44.0 the earlier facts could
+//     leave more shares free, changing an exit or the sale back to 98%.
+const RulesVersion = "1.45.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
