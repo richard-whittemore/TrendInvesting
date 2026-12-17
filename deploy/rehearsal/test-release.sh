@@ -267,6 +267,8 @@ cat >"$work/stub/sleep" <<'STUB'
 echo "SLEEP $*" >>"$FAKE_CTL_LOG"
 # FAKE_BUSY_AFTER_SLEEP: an engine unit starts restarting while we wait.
 test -z "${FAKE_BUSY_AFTER_SLEEP:-}" || : >"$FAKE_CTL_LOG.busy"
+# FAKE_TOUCH_AFTER_SLEEP: a file that appears while we wait.
+test -z "${FAKE_TOUCH_AFTER_SLEEP:-}" || : >"$FAKE_TOUCH_AFTER_SLEEP"
 STUB
 chmod +x "$work/stub/ti-maintenance" "$work/stub/sleep"
 export TI_MAINTENANCE=$work/stub/ti-maintenance TI_RELEASE_SLEEP=$work/stub/sleep TI_RELEASE_NOW=120
@@ -2956,6 +2958,285 @@ says "a rollback with a missing kept copy" "nothing changed"
 on "a rollback with a missing kept copy" v1.3.0 v1.3.0
 
 for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
+  # shellcheck disable=SC2086  # the arguments are split on purpose
+  expect "ti-release $args" 1 "$(run $args)"
+  says "ti-release $args" "usage:"
+done
+
+# --confirm asks a program once more just before anything is replaced
+# (docs/manual/server.md, "Asking again before the swap").
+unset TI_RELEASE_CONFIRM_WAIT
+confirm=$work/confirm
+# asker BODY: the program --confirm runs; it first logs that it was asked, how
+# many arguments it got and what is installed at that moment.
+asker() {
+  # shellcheck disable=SC2016  # expanded when the program runs
+  printf '#!/bin/bash\necho "CONFIRM $# $(tail -1 "$TI_PREFIX/bin/ti-reporter")" >>"$FAKE_CTL_LOG"\necho "$*" >"$FAKE_CTL_LOG.args"\n%s\n' "$1" >"$confirm"
+  chmod 0755 "$confirm"
+}
+# confirm_server [TAG]: install v1.0.0 and optionally TAG, then note every file.
+confirm_server() {
+  fresh_server
+  expect "prepare the first release" 0 "$(run v1.0.0)"
+  if test "$#" = 1; then expect "prepare $1" 0 "$(run "$1")"; fi
+  : >"$work/ctl.log"
+  : >"$work/curl.log"
+  (cd "$TI_PREFIX" && find . -type f -exec cksum {} + | sort) >"$work/as-it-was"
+}
+# nothing_changed DESCRIPTION: every file under the prefix is as it was, no
+# unit was restarted, no lock is left and no window of this run is open.
+nothing_changed() {
+  (cd "$TI_PREFIX" && find . -type f -exec cksum {} + | sort) >"$work/as-it-is"
+  cmp -s "$work/as-it-was" "$work/as-it-is" || fail "$1: files changed: $(diff "$work/as-it-was" "$work/as-it-is" | xargs)"
+  if grep -q '^restart' "$work/ctl.log"; then fail "$1: a unit was restarted"; fi
+  if test -e "$TI_PREFIX/releases/.lock"; then fail "$1: the lock is left"; fi
+  if test -e "$work/ctl.log.maint"; then fail "$1: the maintenance window is left open"; fi
+}
+
+confirm_server
+asker 'exit 0'
+expect "a confirmed install" 0 "$(TI_RELEASE_NOW=0 run --auto-only --confirm "$confirm" v1.1.0)"
+on "a confirmed install" v1.1.0 v1.0.0
+expect "the auto question" "v1.1.0 $auto_names" "$(cat "$work/ctl.log.args")"
+expect "the question comes after the wait, once, with nothing replaced" "SLEEP 60 CONFIRM 5 echo ti-reporter v1.0.0 restart ti-dashboard" \
+  "$(grep -E '^(SLEEP|CONFIRM|restart)' "$work/ctl.log" | xargs)"
+expect "a tag already installed" 0 "$(run --auto-only --confirm "$confirm" v1.1.0)"
+expect "a tag already installed asks nothing" 1 "$(grep -c '^CONFIRM' "$work/ctl.log")"
+expect "a confirmed whole install" 0 "$(run --confirm "$confirm" v1.3.0)"
+on "a confirmed whole install" v1.3.0 v1.3.0
+expect "the whole question" "v1.3.0 $auto_names $weekend_names" "$(cat "$work/ctl.log.args")"
+
+# An automatic run can repair operator only with the installed engine's copy.
+fresh_server
+expect "prepare a matching pair" 0 "$(run --engine v1.0.0)"
+cp "$work/rel/v1.1.0/operator" "$TI_PREFIX/bin/operator"
+asker 'exit 0'
+expect "confirm an operator repair" 0 "$(run --auto-only --confirm "$confirm" v1.1.0)"
+expect "the repair is named" "v1.1.0 $auto_names operator" "$(cat "$work/ctl.log.args")"
+on "operator comes back to the engine" v1.1.0 v1.0.0 v1.0.0
+says "the repair summary" "operator: changed"
+expect "finish the same tag" 0 "$(run --confirm "$confirm" v1.1.0)"
+expect "all six are replaced and operator already matches" "v1.1.0 $auto_names $weekend_names" "$(cat "$work/ctl.log.args")"
+
+# If operator starts to differ after the list was made, a yes for just the
+# auto programs must not authorize a repair.
+# shellcheck disable=SC2016  # expanded when the program runs
+asker 'echo changed >"$TI_PREFIX/bin/operator"'
+expect "no unasked repair" 1 "$(run --auto-only --confirm "$confirm" v1.3.0)"
+expect "operator was not replaced" changed "$(installed operator)"
+
+# An invalid wait must not reach shell arithmetic or fall through to rollback.
+confirm_server v1.1.0
+asker 'exit 0'
+for bad in 20s 08 2.5 0 181 '' ' ' -1 0001; do
+  expect "wait '$bad'" 1 "$(TI_RELEASE_CONFIRM_WAIT="$bad" run --confirm "$confirm" v1.3.0)"
+  says "wait '$bad'" "nothing installed"
+  expect "wait '$bad' fetches nothing" "" "$(cat "$work/curl.log")"
+  expect "wait '$bad' asks nothing" 0 "$(grep -c '^CONFIRM' "$work/ctl.log")"
+  nothing_changed "wait '$bad'"
+done
+
+# Simulate Bash skipping the release block. Only --rollback may put v1.0.0 back.
+sed 's/^if test "[$]mode" = release; then$/if false; then/' "$script" >"$work/skip-release"
+chmod +x "$work/skip-release"
+expect "falling through refuses" 1 "$(script=$work/skip-release run --confirm "$confirm" v1.3.0)"
+says "falling through" "nothing installed"
+nothing_changed "falling through"
+expect "explicit rollback still works" 0 "$(run --rollback)"
+on "explicit rollback" v1.0.0 v1.0.0
+
+# The real decision as the question: a yes at 10:29Z holds no longer at 10:30Z,
+# and a kill switch made during the wait stops the install, as does a decision
+# that refuses.
+# shellcheck disable=SC2016  # expanded when the program runs
+second_ask="work='$work'
+repo='$repo'
+script='$script'
+"'
+test "$#" -ge 2 || exit 1
+tag=$1
+shift
+"$script" --programs >"$work/programs.txt" || exit 1
+"$script" --installed >"$work/installed.txt" || exit 1
+python3 "$repo/deploy/auto_install.py" --now "$(cat "$work/now")" --newest "$tag" \
+  --installed "$work/installed.txt" --programs "$work/programs.txt" \
+  --calendar "$repo/adapter/marketdata/nyse_calendar.py" --kill-switch "$work/kill/stop" >"$work/permitted"
+case $? in
+  10)
+    # An auto or weekend program already on the tag is replaced by itself.
+    for name in "$@"; do
+      if grep -Fxq -- "$name" "$work/permitted"; then continue; fi
+      grep -Fxq -e "$name auto" -e "$name weekend" "$work/programs.txt" && grep -Fxq -- "$name $tag" "$work/installed.txt" || exit 1
+    done
+    exit 0 ;;
+  11) exit 11 ;;
+  *) exit 1 ;;
+esac'
+mkdir -p "$work/kill"
+confirm_server
+asker "$second_ask"
+asks "Sunday allows the whole release" 2026-12-20T23:59Z v1.1.0 10 "$auto_names $weekend_names"
+echo 2026-12-21T00:01Z >"$work/now"
+expect "Monday no longer allows the whole release" 1 "$(run --confirm "$confirm" v1.1.0)"
+says "Monday" "waiting for Saturday or Sunday UTC"
+says "Monday" "nothing installed"
+nothing_changed "Monday"
+expect "Monday allows just the auto programs" 0 "$(run --auto-only --confirm "$confirm" v1.1.0)"
+on "Monday" v1.1.0 v1.0.0
+# The weekend programs left behind are still due on Saturday, though the auto
+# programs the same run names are no longer in the decision's list.
+echo "$saturday" >"$work/now"
+expect "Saturday finishes the tag" 0 "$(run --confirm "$confirm" v1.1.0)"
+on "Saturday" v1.1.0 v1.1.0
+
+# operator goes back to the installed engine's build, not to the tag, so being
+# on the tag already is no permission for it.
+fresh_server
+expect "prepare an engine and its operator" 0 "$(run --engine v1.0.0)"
+expect "prepare the auto programs" 0 "$(run --auto-only v1.1.0)"
+cp "$work/rel/v1.1.0/operator" "$TI_PREFIX/bin/operator"
+expect "Saturday does not cover operator" 1 "$(run --confirm "$confirm" v1.1.0)"
+says "Saturday with operator" "nothing installed"
+expect "operator is not replaced" "echo operator v1.1.0" "$(installed operator)"
+expect "no Gateway program is replaced" "echo ti-gateway-heal v1.0.0" "$(installed ti-gateway-heal)"
+
+for how in --auto-only ""; do
+  for why in late switch refused; do
+    confirm_server
+    rm -f "$work/kill/stop"
+    asker "$second_ask"
+    echo 2026-12-19T10:29:59Z >"$work/now"
+    asks "the first answer" 2026-12-19T10:29:00Z v1.1.0 10 "$(xargs <<<"$auto $weekend")"
+    appears=$work/unrelated want=11
+    case $why in
+      late) echo 2026-12-19T10:30:00Z >"$work/now"; reason="inside the forbidden window 10:30-14:30Z" ;;
+      switch) appears=$work/kill/stop; reason="the kill switch $work/kill/stop is present" ;;
+      refused) echo yesterday >"$work/now"; reason="auto-install: refused" want=1 ;;
+    esac
+    # shellcheck disable=SC2086  # an empty flag is no argument
+    expect "a second answer of no ($why $how)" "$want" "$(TI_RELEASE_NOW=0 FAKE_TOUCH_AFTER_SLEEP=$appears run $how --confirm "$confirm" v1.1.0)"
+    says "a second answer of no ($why $how)" "$reason"
+    says "a second answer of no ($why $how)" "nothing installed"
+    expect "it was asked ($why $how)" 1 "$(grep -c '^CONFIRM' "$work/ctl.log")"
+    nothing_changed "a second answer of no ($why $how)"
+  done
+done
+rm -f "$work/kill/stop"
+echo 2026-12-19T10:29:59Z >"$work/now"
+expect "a second answer of yes from the decision" 0 "$(run --confirm "$confirm" v1.1.0)"
+on "a second answer of yes from the decision" v1.1.0 v1.1.0
+
+# A child left running after the timeout must not keep the caller's pipe open.
+confirm_server
+asker 'echo waiting
+echo diagnostic >&2
+sleep 25
+exit 0'
+started=$SECONDS
+s=0
+TI_RELEASE_CONFIRM_WAIT=2 "$script" --confirm "$confirm" v1.1.0 2>&1 | cat >"$work/out" || s=$?
+elapsed=$((SECONDS - started))
+expect "a question that times out" 1 "$s"
+test "$elapsed" -lt 15 || fail "the pipe stayed open for $elapsed seconds"
+says "a timeout" "waiting"
+says "a timeout" "diagnostic"
+says "a timeout" "no answer within 2 seconds"
+says "a timeout" "nothing installed"
+nothing_changed "a timeout"
+
+# A yes holds only until the deadline: a caller that reads the output slowly
+# (more of it than a pipe holds) must not stretch it.
+many_lines="yes 'a line of output' | head -n 20000"
+confirm_server
+asker "$many_lines
+exit 0"
+# read_late: start reading 8 seconds after the question was asked, however long
+# the run took to reach it; give up waiting for it after 60.
+read_late() {
+  local tries=0
+  until test -e "$work/ctl.log.args" || test "$tries" -ge 300; do tries=$((tries + 1)); sleep 0.2; done
+  sleep 8
+  cat
+}
+rm -f "$work/ctl.log.args"
+s=0
+TI_RELEASE_CONFIRM_WAIT=2 "$script" --confirm "$confirm" v1.1.0 2>&1 | read_late >"$work/out" || s=$?
+expect "a yes read too slowly" 1 "$s"
+says "a yes read too slowly" "a line of output"
+says "a yes read too slowly" "was not read within 2 seconds"
+says "a yes read too slowly" "nothing installed"
+nothing_changed "a yes read too slowly"
+# The same output read at once is a yes.
+confirm_server
+asker "$many_lines
+exit 0"
+expect "a long yes read at once" 0 "$(run --confirm "$confirm" v1.1.0)"
+says "a long yes read at once" "says the install may go on"
+on "a long yes read at once" v1.1.0 v1.1.0
+
+# Only 11 is a hold. No answer, or one that says neither, ends as a failure.
+for body in 'kill -TERM $$' 'exec /nonexistent/interpreter' 'exit 1' 'exit 10'; do
+  confirm_server
+  asker "$body"
+  expect "no answer ($body)" 1 "$(TI_RELEASE_CONFIRM_WAIT=2 run --confirm "$confirm" v1.1.0)"
+  says "no answer ($body)" "nothing installed"
+  nothing_changed "no answer ($body)"
+done
+confirm_server
+printf '#!/nonexistent/interpreter\n' >"$confirm"
+expect "a question that cannot start" 1 "$(run --confirm "$confirm" v1.1.0)"
+says "a question that cannot start" "nothing installed"
+nothing_changed "a question that cannot start"
+
+# An engine that goes mid-restart while the question is asked stops the install.
+confirm_server
+# shellcheck disable=SC2016  # expanded when the program runs
+asker ': >"$FAKE_CTL_LOG.busy"'
+expect "an engine mid-restart during the question" 1 "$(run --confirm "$confirm" v1.1.0)"
+says "an engine mid-restart during the question" "mid-restart; nothing installed"
+nothing_changed "an engine mid-restart during the question"
+
+# The window must outlast the question too: 120 seconds is enough without it.
+confirm_server
+asker 'exit 0'
+expect "a window of 130 seconds with a question" 0 "$(FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=130 run --confirm "$confirm" v1.1.0)"
+says "a window of 130 seconds with a question" "only 130 seconds left; waiting for it to end"
+expect "the question follows the short window and precedes the swap" "SLEEP 131 CONFIRM 7 echo ti-reporter v1.0.0 restart ti-dashboard" \
+  "$(grep -E '^(SLEEP|CONFIRM|restart)' "$work/ctl.log" | xargs)"
+
+# A question that is not a program only its owner can change is refused before
+# anything is fetched.
+ln -sf "$confirm" "$work/confirm-link"
+for bad in relative missing folder plain group-writable world-writable linked-writable other-owner empty; do
+  confirm_server
+  asker 'exit 0'
+  path=$confirm
+  case $bad in
+    relative) path=confirm ;;
+    missing) path=$work/no-such-program ;;
+    folder) path=$work/kill ;;
+    plain) chmod 0644 "$confirm" ;;
+    group-writable) chmod 0775 "$confirm" ;;
+    world-writable) chmod 0757 "$confirm" ;;
+    linked-writable) chmod 0775 "$confirm"; path=$work/confirm-link ;;
+    other-owner)
+      path=/usr/bin/true
+      if test "$EUID" = 0; then
+        path=$work/other-owner
+        cp "$confirm" "$path"
+        chown 1 "$path"
+      fi ;;
+    empty) path= ;;
+  esac
+  expect "a $bad question" 1 "$(run --confirm "$path" v1.1.0)"
+  if test "$bad" = other-owner; then says "a $bad question" "belongs to another user"; fi
+  says "a $bad question" "nothing installed"
+  expect "a $bad question fetches nothing" "" "$(cat "$work/curl.log")"
+  nothing_changed "a $bad question"
+done
+asker 'exit 0'
+for args in "--confirm" "--confirm $confirm" "v1.1.0 --confirm" "--confirm $confirm --confirm $confirm v1.1.0" "--engine --confirm $confirm v1.1.0" \
+  "--confirm $confirm --rollback" "--confirm $confirm --status" "--confirm $confirm --installed" "--confirm $confirm --install"; do
   # shellcheck disable=SC2086  # the arguments are split on purpose
   expect "ti-release $args" 1 "$(run $args)"
   says "ti-release $args" "usage:"

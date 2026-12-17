@@ -16,6 +16,13 @@
 #                              programs; the weekend-class ones stay on their
 #                              current build (docs/manual/server.md,
 #                              "Installing by class")
+#   sudo ti-release [--auto-only] --confirm PROGRAM v1.2.3
+#                              the same as without it, but run PROGRAM just
+#                              before the swap with the tag and the names to
+#                              replace as arguments, and go on only if it
+#                              exits 0; 11 means held, and ti-release then exits
+#                              11 too, with nothing installed
+#                              (docs/manual/server.md, "Asking again before the swap")
 #   sudo ti-release --engine v1.2.3
 #                              also install the engine and operator, only with all engine
 #                              instances stopped for an approved fresh run, and
@@ -100,7 +107,8 @@
 # TI_RELEASE_API, TI_PREFIX, TI_LINK_DIR, TI_SYSTEMCTL, TI_GH,
 # TI_PROC (the process table --status reads; default /proc), TI_RELEASE_NO_ROOT, TI_RELEASE_ANY_ARCH, TI_RELEASE_WAIT (seconds to wait
 # for the dashboard), TI_RELEASE_SETTLE (seconds between the settle checks),
-# TI_RELEASE_MAX_BYTES (the size cap of each download).
+# TI_RELEASE_MAX_BYTES (the size cap of each download), TI_RELEASE_CONFIRM_WAIT
+# (whole seconds --confirm's program may take).
 set -euo pipefail
 
 repo_slug=richard-whittemore/TrendInvesting
@@ -116,6 +124,7 @@ wait_s=${TI_RELEASE_WAIT:-15}
 settle_s=${TI_RELEASE_SETTLE:-1}
 max_bytes=${TI_RELEASE_MAX_BYTES:-209715200}
 max_time=300
+confirm_wait=${TI_RELEASE_CONFIRM_WAIT-20}
 bin=$prefix/bin
 releases=$prefix/releases
 # The one list of the Go programs a release carries, in install order, each
@@ -153,7 +162,7 @@ lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
 log() { printf 'ti-release: %s\n' "$*"; }
-usage() { echo "usage: ti-release [--engine | --auto-only] <tag> | [--engine] --rollback | --status | --installed | --programs | --install" >&2; exit 1; }
+usage() { echo "usage: ti-release [--engine | [--auto-only] [--confirm PROGRAM]] <tag> | [--engine] --rollback | --status | --installed | --programs | --install" >&2; exit 1; }
 
 sha() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -186,9 +195,13 @@ tag=
 unverified=0
 engine=0
 auto_only=0
+confirm=
+asks=0
 args=()
 for arg in "$@"; do
+  if test "$asks" = 1; then confirm=$arg; asks=2; continue; fi
   case $arg in
+    --confirm) test "$asks" = 0 || usage; asks=1 ;;
     --engine) test "$engine" = 0 || usage; engine=1 ;;
     --auto-only) test "$auto_only" = 0 || usage; auto_only=1 ;;
     --unverified)
@@ -200,7 +213,8 @@ for arg in "$@"; do
 done
 test "${#args[@]}" -gt 0 || usage
 set -- "${args[@]}"
-if test "$auto_only" = 1; then
+test "$asks" != 1 || usage
+if test "$auto_only" = 1 || test "$asks" = 2; then
   test "$engine" = 0 || usage
   case $1 in -*) usage ;; esac
 fi
@@ -638,10 +652,10 @@ sleep_cmd=${TI_RELEASE_SLEEP:-sleep}
 # reporter's timer fires at every 5-minute mark of the New York clock (an
 # offset of whole hours, so the marks are the multiples of 300 seconds since
 # the epoch), up to a minute late (systemd's accuracy); a firing can run for
-# minutes, so no time is certain to be clear of one. The install starts when
-# it is 60 to 239 seconds past a mark, so a collision is unlikely, and the
-# window makes one harmless: now, if it is, else at 60 seconds past the next
-# mark. The wait is at most 120.
+# minutes, so no time is certain to be clear of one. Aim for 60 to 239 seconds
+# past a mark. Wait at most 120 seconds to reach that range. A short window
+# can mean another wait, and --confirm can delay the swap by up to confirm_wait
+# seconds more. The maintenance window covers an overlap.
 seconds_to_quiet_mark() {
   local past=$(( ${TI_RELEASE_NOW:-$(date +%s)} % 300 ))
   if test "$past" -lt 60; then echo $((60 - past))
@@ -685,24 +699,25 @@ open_window() {
   fi
 }
 
-# ensure_window: the last step before the swap. Each time round it first looks
+# ensure_window: the last wait for a window before the swap. Each time round it first looks
 # at the engine (an engine unit mid-restart refuses the install: it may have
 # begun during a wait, and the look itself can take time), then at the window:
-# at least 120 seconds must be left (the install and its checks take less). A
+# at least 120 seconds must be left (the install and its checks take less), plus,
+# with --confirm, the confirm_wait seconds its program may take (ask_confirm). A
 # window with less, the owner's or this run's own, is waited out, never relied
 # on or added to, and then this run opens one of its own for 300 seconds (never
 # past the 30 minutes ti-maintenance allows per window): never two windows at
 # once, and never an install with none. A window that appears while it waits is
 # looked at again, and the install is refused if none holds after four tries.
-# It returns the moment a look at the window finds enough left, and the caller
-# installs at once.
+# With --confirm the caller then asks permission just before the swap.
 ensure_window() {
-  local left tries=0
+  local left tries=0 need=120
+  if test "$asks" = 2; then need=$((need + confirm_wait)); fi
   while test "$tries" -lt 4; do
     tries=$((tries + 1))
     refuse_if_engine_busy
     left=$("$maint" left) || left=0
-    test "$left" -ge 120 && return 0
+    test "$left" -ge "$need" && return 0
     if test "$left" -gt 0; then
       log "the maintenance window has only $left seconds left; waiting for it to end before opening one for the install"
       "$sleep_cmd" "$((left + 1))"
@@ -711,7 +726,7 @@ ensure_window() {
     fi
     start_window 300 || true
   done
-  die "could not get a maintenance window with 120 seconds left; nothing installed"
+  die "could not get a maintenance window with $need seconds left; nothing installed"
 }
 
 # close_window: runs as ti-release exits, on every path, and ends only the
@@ -725,6 +740,96 @@ close_window() {
   fi
 }
 
+# check_confirm: PROGRAM of --confirm runs as root, so it must be an absolute
+# path to a program of the user running this that no one else can write. The
+# caller answers for the folders above it.
+check_confirm() {
+  local why=
+  # Leave 120 seconds of a fresh 300-second window for the install. Reject
+  # anything but plain decimal before ensure_window uses shell arithmetic.
+  if ! [[ $confirm_wait =~ ^[1-9][0-9]{0,2}$ ]] || test "$confirm_wait" -gt 180; then
+    die "TI_RELEASE_CONFIRM_WAIT must be 1 to 180 seconds in decimal without leading zeros; nothing installed"
+  fi
+  case $confirm in
+    /*)
+      if test ! -f "$confirm" || test ! -x "$confirm"; then why="is not a program"
+      elif test ! -O "$confirm"; then why="belongs to another user"
+      elif test -n "$(find -L "$confirm" -prune \( -perm -020 -o -perm -002 \) 2>&1)"; then why="can be written by other users"
+      fi ;;
+    *) why="is not an absolute path" ;;
+  esac
+  test -z "$why" || die "the --confirm program '$confirm' $why; nothing installed"
+}
+
+# ask_confirm TAG PROGRAM...: ask about every replacement just before the
+# swap. A yes given before the download and the waits
+# may no longer hold (docs/manual/server.md, "Asking again before the swap").
+# Only exit 0, with its output and the line saying so printed, all within
+# confirm_wait seconds goes on: a caller that reads slowly can't stretch a yes.
+# 11, the decision's "held", ends this run with 11; anything else, no answer
+# included, ends it as a failure. Only the program started here is ever stopped.
+ask_confirm() {
+  local rc=0
+  python3 -I -c '
+import os, signal, subprocess, sys, tempfile, time
+wait = int(sys.argv[1])
+end = time.monotonic() + wait
+
+class Late(Exception):
+    pass
+
+def late(*_):
+    raise Late
+
+def put(data):
+    # Unbuffered, so nothing is left to print after the deadline is checked.
+    while data:
+        data = data[os.write(1, data):]
+
+def show(output):
+    # Print only what was written so far, without moving the write position
+    # shared with any surviving child.
+    fd = output.fileno()
+    size = os.fstat(fd).st_size
+    for offset in range(0, size, 65536):
+        put(os.pread(fd, min(65536, size - offset), offset))
+
+try:
+    # A child may outlive PROGRAM. Give it no caller pipe to hold open.
+    with tempfile.TemporaryFile() as output:
+        try:
+            code = subprocess.run(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=output,
+                                  stderr=subprocess.STDOUT, timeout=wait).returncode
+        except subprocess.TimeoutExpired:
+            show(output)
+            raise
+        if code == 0:
+            # The alarm reaches only this process, and ends a blocked write.
+            signal.signal(signal.SIGALRM, late)
+            signal.setitimer(signal.ITIMER_REAL, max(end - time.monotonic(), 0.001))
+            show(output)
+            put(f"ti-release: {sys.argv[2]} says the install may go on\n".encode())
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            if time.monotonic() >= end:
+                raise Late
+        else:
+            show(output)
+except Late:
+    sys.exit(f"ti-release: the answer was yes, but its output was not read within {wait} seconds, so the yes no longer holds")
+except subprocess.TimeoutExpired:
+    sys.exit(f"ti-release: no answer within {wait} seconds")
+except (OSError, ValueError) as err:
+    sys.exit(f"ti-release: the question could not be asked: {err}")
+sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {code}")
+' "$confirm_wait" "$confirm" "$@" || rc=$?
+  case $rc in
+    0) ;;
+    11) log "held: $confirm says not now; nothing installed"; exit 11 ;;
+    *) die "$confirm did not say the install may go on; nothing installed" ;;
+  esac
+}
+
+if test "$asks" = 2; then check_confirm; fi
 refuse_if_engine_busy
 
 # The lock comes first, so a second run during another run's legitimate swap
@@ -1085,6 +1190,10 @@ match_operator() {
   local src
   src=$(operator_source "$@") || return 0
   if ! cmp -s "$bin/operator" "$src/operator"; then
+    if test "$asks" = 2 && test "$asked_operator" != 1; then
+      log "operator now needs replacing but was not in the confirmation request"
+      return 1
+    fi
     install -m 0755 "$src/operator" "$bin/.operator.new" || return 1
     mv -f "$bin/.operator.new" "$bin/operator" || { rm -f "$bin/.operator.new"; return 1; }
     cmp -s "$bin/operator" "$src/operator" || { echo "$bin/operator does not match the build just installed" >&2; return 1; }
@@ -1558,6 +1667,18 @@ if test "$mode" = release; then
   ensure_window
   keep_engine
   refuse_if_engine_busy
+  if test "$asks" = 2; then
+    # Use this run's list before the rollback records add earlier moves.
+    # match_operator can also put the installed engine's own operator back.
+    read -r -a replacements <<<"$moving"
+    asked_operator=0
+    if src=$(operator_source "$stage" "$tag") && ! cmp -s "$bin/operator" "$src/operator"; then
+      replacements+=(operator)
+      asked_operator=1
+    fi
+    ask_confirm "$tag" "${replacements[@]}"
+    refuse_if_engine_busy
+  fi
   # An install that made $cur current and was cut short as it ended has its list
   # only in moved.next, which this run is about to overwrite: it becomes moved
   # first, or a put-back would leave the next rollback an older list. One from a
@@ -1670,7 +1791,9 @@ if test "$mode" = release; then
   exit 0
 fi
 
-# rollback
+# A shell error can skip the rest of the release block. Only an explicit
+# rollback may put the previous build back.
+test "$mode" = rollback || die "release did not finish; refusing rollback; nothing installed"
 cur=$(read_state current)
 prev=$(read_state previous)
 test -n "$prev" && test -d "$releases/$prev" || die "no previous build to roll back to"
