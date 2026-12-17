@@ -2222,10 +2222,13 @@ user owns it, or if the engine cannot list the folder or read a record in it
 the engine (the Mac mini's) must create it the same way: owned by whichever
 user that host's engine does not run as (on the server, `ti-operator`), in a
 group the engine's user is in, mode `0750`. The recorded switch only works while the engine
-runs; to stop the program trading outright, also stop it (`sudo systemctl stop
-ti-engine@<instance>`). Also stop the adapter
-(`sudo systemctl stop ti-adapter-boost`, or `ti-adapter@trad-ira` for the
-Traditional IRA): an order the engine released that the
+runs; a recorded switch can also have been refused, so [check that it was
+accepted](operator.md#checking-the-switch). To stop the program trading
+outright, **stop the adapter first** (`sudo systemctl stop ti-adapter-boost`,
+or `ti-adapter@trad-ira` for the Traditional IRA), because it can still send an
+order the engine has already released, **then the engine** (`sudo systemctl stop
+ti-engine@<instance>`), as [engine](engine.md#your-instructions-while-it-runs)
+says. An order the engine released that the
 adapter has not sent is never sent by the fresh run you start next: its adapter
 stops at start naming the earlier run's input ("awaits its reply from an
 earlier engine run"), which you settle with the relay's `resolve --run-ended`

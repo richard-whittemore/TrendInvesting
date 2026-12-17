@@ -276,17 +276,21 @@ account's sale back to 98%.
    force, as below.
 
 For Boost, use these commands. For the IRA, change `boost` to `trad-ira`
-throughout. Replace `<run>` with `TI_RUN` from that instance's `run.env`.
+throughout. Replace `<run>` with `TI_RUN` from that instance's `run.env`,
+and `<id>` and `<file>` with the ones the tool printed. The first command
+must show the `recorded` line. If it shows nothing, the engine has not
+recorded the instruction.
 
 ```sh
-sudo journalctl -u ti-engine@boost
+sudo journalctl -u ti-engine@boost --no-pager | grep -F -e '<id>' -e '<file>'
 sudo -u ti-trader ls -l /var/lib/trend-investing/engines/boost/operator-notes/
 sudo -u ti-trader journal-query operator /var/lib/trend-investing/engines/boost/<run>.log
+sudo -u ti-trader sed -n 2p /var/lib/trend-investing/engines/boost/<run>.log | grep -o '"account_id":"[^"]*"'
 ```
 
 Read the whole run in record order. A fresh run starts **released**. A
-resume includes the records it resumed. Check the `account_id` in the log's
-first input (the configuration). If it differs from the installed file,
+resume includes the records it resumed. The last command prints the
+`account_id` in the log's first input (the configuration). If it differs from the installed file,
 stop and investigate. Count only valid `kill-switch` inputs for that
 account. Skip a request whose stated time is earlier than the last accepted
 one. At equal times the later record wins. Your request must pass those

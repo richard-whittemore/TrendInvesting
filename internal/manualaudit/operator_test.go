@@ -40,4 +40,25 @@ func TestKillSwitchChecksIncludeRefusalAndEffectiveState(t *testing.T) {
 	requireIn(t, section, heading, "engine: refused operator record", "the engine's refusal message")
 	requireIn(t, section, heading, `\.refused`, "the refusal note")
 	requireIn(t, section, heading, "last accepted", "which switch is in force")
+	requireIn(t, section, heading, `sed -n 2p .*account_id`, "the command that shows the account the run uses")
+}
+
+// An order the engine has released waits in the adapter, so every stop
+// procedure names the adapter before the engine (docs/manual/engine.md,
+// "Your instructions while it runs").
+func TestStopProceduresNameTheAdapterFirst(t *testing.T) {
+	engineFirst := regexp.MustCompile(`(?is)stop\s+ti-engine@[^.]*\.\s+Also\s+stop\s+the\s+adapter`)
+	paths, err := filepath.Glob(filepath.Join(repoRoot(t), "docs", "manual", "*.md"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("list manual chapters: %v", err)
+	}
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := engineFirst.FindString(string(raw)); found != "" {
+			t.Errorf("%s stops the engine before the adapter: %q", path, found)
+		}
+	}
 }
