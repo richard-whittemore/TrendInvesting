@@ -105,11 +105,13 @@ in `unreadable`. A refused snapshot is still a recorded input and counts
 for this rule, even when it has no decisions. This applies to both Boost
 and momentum. The adapter would refuse that snapshot as the previous close,
 so a fresh run without a stated book would hold no book and halt on its
-first reading. Check the account in IBKR, and approve the fresh run with
-the book you find there, typed right after reading it.
+first reading. First define
+[`engine_account`](operator.md#reading-the-account) and replace `<instance>`
+with `boost` or `trad-ira`. Check the account in IBKR and approve the fresh
+run with the book you find there, typed right after reading it.
 
 ```sh
-sudo -u ti-trader operator approve -log <previous log> -account <account> -by owner \
+sudo -u ti-trader operator approve -log <previous log> -account "$(engine_account <instance>)" -by owner \
   -positions 'SYM=shares,...' -cash <TotalCashValue> -currency USD -out <approval file>
 ```
 

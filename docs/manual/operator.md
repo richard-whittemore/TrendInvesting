@@ -26,8 +26,7 @@ read it and only `ti-operator` can change it ("Who can write an
 instruction", below). `operator approve` is the exception: it reads the
 previous run's log and writes an approval file, not an instruction in the
 inbox, so run it as the engine's user, `sudo -u ti-trader operator approve
-...`, into a folder `ti-trader` can read. Every example below leaves out the
-`sudo -u ...` in front to keep it short.
+...`, into a folder `ti-trader` can read.
 
 It has four commands:
 
@@ -38,14 +37,31 @@ It has four commands:
 | `operator acknowledge` | your acknowledgement of one alert, by its alert key | the engine's operator inbox | before the engine's next input from the adapter; the reporter stops repeating the alert at its next run |
 | `operator approve` | your approval of a fresh run, or of an account's first run with its starting book (`-first-run`) | an approval file you pass to the engine with `-approval` | when that run starts, as its second input |
 
-**`-account` is the account's name in the engine's configuration**, its
-`account_id`: `joint` for Boost (`/etc/trend-investing/engines/boost.config`).
-For an IRA, read it in that account's own file (`trad-ira.config` for the
-Traditional IRA).
-It is not the IBKR account number, which only the adapter holds. The alerts
-use the same name (`joint: engine halted (...)`), and every alert key ends
-with `@` and that name (`@joint`). An instruction for any other name is refused by the engine
-with no effect (see "What can go wrong" below).
+## Reading the account
+
+Use the `account_id` in the **installed** engine configuration. On paper
+this is your IBKR paper account number, beginning `DU`. The shipped dry-run
+files use placeholders (`joint` and `trad-ira`). Keep the instance name
+(`boost` or `trad-ira`) in paths and unit names. A switch for another
+account can go into the log and change nothing.
+
+[The kill switch](#the-kill-switch) has a complete command. For the other
+examples, paste this function into your shell on the server first. It reads
+the file afresh as the engine's user, with the Python 3 the server installs.
+
+```sh
+engine_account() {
+  sudo -u ti-trader python3 -I -c '
+import json, sys
+a = json.load(open(sys.argv[1]))["account_id"]
+if not a or a != a.strip(): sys.exit("invalid account_id")
+print(a)' "/etc/trend-investing/engines/$1.config"
+}
+```
+
+If the file cannot be read or the field is missing or empty, stop and check
+the configuration. The quoted substitution passes an empty string on a
+failed read. `operator` refuses an empty `-account` before writing anything.
 
 ## Who can write an instruction
 
@@ -113,13 +129,11 @@ mistake), create it with `sudo install -d -o ti-operator -g ti-trader -m 0750
 `-operator` with it. The tool
 writes one small file per instruction there, named by the time and the
 kind of instruction, for example `20261017T143005Z-operator.kill-switch.json`.
-Each time the adapter sends the engine something (a price, an account
-figure, a session close), the engine first reads the inbox. Every file it
-has not yet recorded, in the order of the times the files state, becomes an input at the next place in
-the run's numbered stream of inputs. The engine writes it to the durable log,
-flushed to disk, and then handles the adapter's input. The engine only ever
-checks an order while handling an input, so an instruction recorded before
-the next input applies to every order checked from then on.
+Before handling a new input from the adapter, the engine reads the inbox.
+It takes new instructions in file name order and writes each one it can
+deliver to the durable log. The engine can still refuse an instruction
+it has recorded. A switch it accepts applies to the orders it checks
+from then on in that run until you change it.
 
 The time a file states is the one you gave with `-at`, or the time you ran
 the tool. A file written later with an earlier `-at` sorts, and is
@@ -139,23 +153,23 @@ amendment of 2026-10-17, "operator instructions count in the order of the
 times they state", a rule the owner accepted on 2026-10-18). A kill-switch
 file stating a time earlier than the newest kill switch the engine has
 applied for its account is recorded in the log and refused, with no effect
-(and a `.refused` note naming the later one), so an old or backdated
+(the refusal names the later one), so an old or backdated
 `released` never undoes a later `engaged`, and the log still shows it was
 tried. To change the switch, record it again with the current time.
 
 Any instruction (kill switch, clearance or acknowledgement) stating a time more than five minutes after the engine's own clock (a slip in `-at`) is
 never recorded: it would put every instruction stating the true time before
-it. The engine refuses it with a `.refused` note; record it again with the
-current time. Up to five minutes ahead is allowed, since the tool and the
+it. The engine refuses it. Record it again with the current time. Up to five minutes ahead is allowed, since the tool and the
 engine may run on machines whose clocks differ by that much.
 
 A file the engine cannot read (hand-edited, damaged, or holding more than
 one record) is never used.
 One the engine refuses (for another account, backdated before a later kill
-switch, or a clearance that does not match) is recorded with no effect. In
-every case the engine writes a note in its notes folder, under the file's
-own name, ending `.refused`, saying why, prints the same on its output
-(`journalctl -u ti-engine@<instance>`), and never tries that file again.
+switch, or a clearance that does not match) is recorded with no effect. The engine prints
+`engine: refused operator record <file>` and the reason on its output
+(`sudo journalctl -u ti-engine@<instance>`). It then tries to write the reason
+in its notes folder as `<file>.refused`. If that fails, the refusal still
+stands. See [What can go wrong](#what-can-go-wrong) before restarting.
 
 If the engine cannot write an instruction to the durable log (a disk fault
 while it is being flushed, or a log that has reached the most records a run
@@ -169,9 +183,8 @@ The adapter follows the engine's numbering: it reads the next number from
 the engine's durable log before it sends ([IBKR adapter](ibkr-adapter.md)).
 So the inbox is read only when the adapter sends something: a price, a
 broker snapshot, an order report, the day's bars and close. With the adapter
-stopped, or nothing arriving, your instruction waits in the inbox. That is
-safe for the kill switch, because every order is checked while handling
-such an input, and the inbox is read first. The decisions
+stopped, or nothing arriving, your instruction waits in the inbox. A waiting switch cannot recall
+an order already released. The decisions
 the engine sends back carry the number of the last input it recorded, and
 the adapter's next input carries the number after it. When the engine
 records your instructions first and then refuses the adapter's input, the
@@ -209,9 +222,20 @@ prints the number once, on the approval's line.
 
 ## The kill switch
 
-```
-operator kill-switch -inbox /var/lib/trend-investing/engines/boost/operator \
-  -account joint -state engaged -by owner -detail "why"
+**If orders must stop now, [stop the adapter first](engine.md#your-instructions-while-it-runs).**
+For Boost, run the whole block below. For the Traditional IRA, change the
+first line to `instance=trad-ira` or copy [the IRA command](states-and-kill-switch.md#the-kill-switch).
+To turn the switch off, change `engaged` to `released` and give the reason.
+
+```sh
+instance=boost
+account=$(sudo -u ti-trader python3 -I -c '
+import json, sys
+a = json.load(open(sys.argv[1]))["account_id"]
+if not a or a != a.strip(): sys.exit("invalid account_id")
+print(a)' "/etc/trend-investing/engines/$instance.config") &&
+sudo -u ti-operator operator kill-switch -inbox "/var/lib/trend-investing/engines/$instance/operator" \
+  -account "$account" -state engaged -by owner -detail "emergency stop"
 ```
 
 `-state` must be `engaged` or `released`; anything else is refused, so the
@@ -222,30 +246,62 @@ without it the tool uses the current time, to the second. It prints:
 recorded operator.kill-switch:<account>:2026-10-17T14:30:05Z (engaged) in <inbox>/20261017T143005Z-operator.kill-switch.json; the engine delivers it before the adapter's next input and journals it in its durable log
 ```
 
-What the switch does is in [states-and-kill-switch](states-and-kill-switch.md):
-every order is refused except the margin account's one sale back to 98%,
-and the engine state does not change.
+An [engaged switch](states-and-kill-switch.md#the-kill-switch) refuses
+every order except the margin account's one sale back to 98%. The engine
+state does not change.
 
-**"recorded" here means written to the inbox, not yet taken by the engine.**
-To confirm the engine took it, look for any of these:
+### Checking the switch
 
-- a marker in the engine's notes folder, under the file's name, ending
-  `.delivered`, holding `delivered: it is journalled at sequence <N>`:
-  `sudo -u ti-trader cat /var/lib/trend-investing/engines/boost/operator-notes/<file>.delivered`.
-  If a `.refused` note sits beside it there too, the engine recorded the
-  instruction but refused it: it had no effect, and the note says why;
-- the engine's own line, `engine: recorded operator input <id> at sequence
-  <N>`, in `journalctl -u ti-engine@boost`;
-- the switch in the log itself: `sudo -u ti-trader journal-query operator
-  /var/lib/trend-investing/engines/boost/<run>.log` lists it with its
-  sequence number. This is the evidence; the marker only points to it.
+**If you need orders stopped now or cannot establish acceptance, stop the
+adapter first, then the engine.** Check open orders in IBKR's own app,
+cancel working orders there and confirm none remain. Follow
+[Your instructions while it runs](engine.md#your-instructions-while-it-runs)
+and [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely).
+Even an engaged switch cannot recall a released order or block the margin
+account's sale back to 98%.
 
-No marker yet means the engine has not read the inbox since: it is stopped,
-or the adapter has sent it nothing (see "The operator inbox" above). The
-first refusal the switch makes then reaches you as an urgent alert,
-`joint: order refused (kill-switch)`.
+1. **Received in the inbox.** The tool's `recorded` line gives the ID and
+   file name. Keep both. The engine reads the file only before its next
+   input from the adapter.
+2. **Journalled.** Find `engine: recorded operator input <id> at sequence <N>`
+   in the engine's output. The `<file>.delivered` marker points to that input
+   too. Both can appear **before a refusal**. Check the current run's
+   durable log with the commands below. Match the account, time, action and
+   detail. The report's `seq` counts all records, including decisions, so it
+   can differ from the input number on the marker.
+3. **Accepted.** Check the engine's output through the end of that delivery
+   for the same file. There must be **no** `engine: refused operator record
+   <file>` line and **no** `<file>.refused` in `operator-notes`. Check both.
+   The engine can fail to write the note. Then check which switch is in
+   force, as below.
 
-**After you release the switch, Boost tries again at its next decision.**
+For Boost, use these commands. For the IRA, change `boost` to `trad-ira`
+throughout. Replace `<run>` with `TI_RUN` from that instance's `run.env`.
+
+```sh
+sudo journalctl -u ti-engine@boost
+sudo -u ti-trader ls -l /var/lib/trend-investing/engines/boost/operator-notes/
+sudo -u ti-trader journal-query operator /var/lib/trend-investing/engines/boost/<run>.log
+```
+
+Read the whole run in record order. A fresh run starts **released**. A
+resume includes the records it resumed. Check the `account_id` in the log's
+first input (the configuration). If it differs from the installed file,
+stop and investigate. Count only valid `kill-switch` inputs for that
+account. Skip a request whose stated time is earlier than the last accepted
+one. At equal times the later record wins. Your request must pass those
+checks. The **last accepted switch** gives the state now, `engaged` or
+`released`.
+
+`journal-query operator` prints what you asked for, including requests
+journalled and then refused. It gives no verdict or current switch state. `journal-query
+refusals` can show an **order** refused by the switch, never the refusal
+of the switch instruction. If the evidence is missing or unclear, follow
+the stop procedure above.
+
+### After you release the switch
+
+**Boost tries again at its next decision.**
 Normally Boost orders only when its target changes (ADR 0026, point 2,
 "Boost"). But an order the switch refused is planned again at the next
 decision, after the market's next close: Boost works out the difference
@@ -275,18 +331,20 @@ are done. While any order of a rebalance is still working, the next
 month's decision is held back (`rebalance-in-progress`) and nothing more is
 sent (ADR 0026, point 5). Normally IBKR reports every order finished. If an
 order is stuck, you deal with it at IBKR (cancel it, or confirm it is gone)
-and then clear the rebalance:
+and then clear the rebalance. For the Traditional IRA, first define
+[`engine_account`](#reading-the-account) in the same shell:
 
 ```
-operator rebalance-cleared -inbox <inbox> -account <IRA account> \
-  -decision targets-decided:<account>:2026-09-30T20:00:00Z \
+sudo -u ti-operator operator rebalance-cleared -inbox /var/lib/trend-investing/engines/trad-ira/operator \
+  -account "$(engine_account trad-ira)" \
+  -decision <decision ID from the log> \
   -orders <client order id>,<client order id> -by owner -detail "cancelled both at IBKR"
 ```
 
 The clearance must name the rebalance's decision and **every** order of it
 that is still open, no more and no fewer. The engine refuses anything else
 (a different decision, a missing or extra order, nothing in progress), so a
-clearance never means more than you said. Once it is recorded, those orders
+clearance never means more than you said. Once the engine accepts it, those orders
 count as finished, the rest of that rebalance (its buys, if still waiting)
 is never sent, and the next decision time decides afresh. `journal-query
 orders` and `journal-query fills`, read together, show which orders are open
@@ -427,13 +485,21 @@ and at weekends included, until you acknowledge it
 "When the reporter runs"). A pending cash read that is for information is
 sent once and needs no acknowledgement ("Action needed or for information"
 there). A repeating alert's text ends with `acknowledge with
-alert key: <key>`. Copy that key, exactly, into:
+alert key: <key>`. The account is the part **after the last `@`** in that
+key. It must match the [installed account](#reading-the-account). Paste the
+whole key, including that ending. For Boost, after defining `engine_account`
+above (for the IRA use `instance=trad-ira`):
 
+```sh
+instance=boost
+key='<paste the whole alert key here>'
+account=$(engine_account "$instance") &&
+[ "${key##*@}" = "$account" ] &&
+sudo -u ti-operator operator acknowledge -inbox "/var/lib/trend-investing/engines/$instance/operator" \
+  -account "$account" -alert "$key" -by owner -detail "seen, reconciling at IBKR"
 ```
-operator acknowledge -inbox <inbox> -account joint \
-  -alert 'engine-state:halted:risk-limit-breached:||:2026-10-17T14:00:00Z@<account>' \
-  -by owner -detail "seen; reconciling at IBKR"
-```
+
+If the account differs, the command writes nothing. Check the key and instance.
 
 Put the key in single quotes: it can hold `|` and other characters your
 shell would otherwise read. `-detail` is optional here; `-at` works as for
@@ -447,7 +513,7 @@ What you see next: the engine writes the acknowledgement to its durable log
 when it takes its next input from the adapter (it decides nothing from it).
 With the engine stopped, or with no input arriving, nothing is journalled and
 the alert keeps repeating until the engine runs again. From the reporter's
-first run after it is journalled, that alert is sent no more, on any channel: no more
+first run after it is journalled with the right account and key, that alert is sent no more, on any channel: no more
 ntfy messages and no more Pushover pages. Pages already sent expire on
 your phone by themselves. The alert is not marked
 anywhere else, and a new alert (the account going Halted again later, say)
@@ -458,8 +524,7 @@ the kill switch where it was, until you recover it
 ([reconciliation runbook](../runbooks/reconciliation.md)). An
 acknowledgement is not refused for stating an earlier time than another
 instruction: it changes no state, so the order it counts in does not matter.
-Only one stating a time more than five minutes ahead of the engine's clock is
-refused, as for every instruction. A key that names no alert is recorded and
+A key that names no alert is recorded and
 does nothing; a misspelt key leaves the alert repeating, so check the next
 run stops it. The tool does not check the key against the alerts: it cannot
 see them, and the log is the only evidence of what you acknowledged.
@@ -467,23 +532,24 @@ see them, and the log is the only evidence of what you acknowledged.
 Two acknowledgements in the same second share a file name, so the second is
 refused; run it again a second later.
 
-The engine refuses an acknowledgement stating a time more than five minutes
-ahead or a file it cannot read: it is never recorded, and you see a `.refused`
-note in the engine's notes folder and on the engine's output. One for
-another account is recorded and refused, with a `.refused` note there
-(`acknowledgement ... is for account ...; this run decides "joint"`): the
-reporter does not count it and the alert keeps repeating. Record the acknowledgement again with the right account and
-the current time.
+The engine refuses an acknowledgement more than five minutes ahead or
+one it cannot decode before it reaches the log. It journals one for another
+account and refuses it. Check the engine's output for the file name and
+its notes folder for `<file>.refused`. The reporter ignores a wrong-account
+acknowledgement and the alert keeps repeating. Check the account and key,
+then record it again with the current time.
 
 ## An approval
 
 A fresh run (anything but a crash resume: see [restart](restart.md)) starts
 only with your approval. `operator approve` writes it from the previous
-log itself, so you do not copy hashes and states by hand:
+log itself, so you do not copy hashes and states by hand. First define
+[`engine_account`](#reading-the-account) in this shell. Here is Boost's
+command. For the Traditional IRA replace `boost` with `trad-ira` throughout:
 
 ```
-operator approve -log /var/lib/trend-investing/engines/boost/<latest run>.log \
-  -account joint -by owner -out /var/lib/trend-investing/engines/boost/approval-<new run>.json
+sudo -u ti-trader operator approve -log /var/lib/trend-investing/engines/boost/<latest run>.log \
+  -account "$(engine_account boost)" -by owner -out /var/lib/trend-investing/engines/boost/approval-<new run>.json
 ```
 
 It reads the log and states what it ends in: its file name and the
@@ -526,7 +592,7 @@ starting book to compare, its first reading halts the account
 
 If the kill switch was engaged when the previous run ended, it also says so:
 a fresh run starts with the switch released, so record it again with
-`operator kill-switch -state engaged` before you start the engine. The
+[the account's command](states-and-kill-switch.md#the-kill-switch) before you start the engine. The
 engine reads that record before the fresh run's first input from the
 adapter, before any order is checked.
 
@@ -670,20 +736,23 @@ The account would end below 98%, and short if the holding was above about
 196% of net liquidation. So **don't start the fresh run until IBKR shows the
 sale filled or cancelled**, and state the book you read after that.
 
-**An account's first run** is approved too, with the book it starts from,
+### An account's first run
+
+Approve the first run with the book it starts from,
 since there is no previous log to read. Check the paper account's holdings
-and total cash (`TotalCashValue`) in IBKR, then:
+and total cash (`TotalCashValue`) in IBKR, then use
+[`engine_account`](#reading-the-account) as above:
 
 ```
-operator approve -first-run -account joint -by owner \
+sudo -u ti-trader operator approve -first-run -account "$(engine_account boost)" -by owner \
   -positions SPY=<shares> -cash <total cash> -currency USD \
   -out /var/lib/trend-investing/engines/boost/first-run-approval.json
 ```
 
 (`-positions ""` when the account holds nothing). For an IRA, add
-`-strategy momentum` (the default is `boost`), and give the IRA's own name in
-`-account` (its configuration's `account_id`, `trad-ira` for the Traditional
-IRA) and its instance in `-out` (`engines/trad-ira/...`): the approval then states no rebalance in
+`-strategy momentum` (the default is `boost`), use
+`-account "$(engine_account trad-ira)"` and put the same instance in
+`-out` (`engines/trad-ira/...`). The approval then states no rebalance in
 progress in place of Boost's latch. It prints the book and the next step. The cash is IBKR's `TotalCashValue` in USD, the currency the
 adapter reads IBKR's cash in: any other `-currency` is refused. A first
 run has no incident to clear, so `-clear-incident` with `-first-run` is
@@ -715,8 +784,9 @@ overwrites anything.
 ## Seeing what was recorded
 
 `journal-query operator <log or journal> [...]` lists the kill switches, approvals and clearances
-(not acknowledgements, below): the time to the second, the account, which input, what it did, who recorded
-it and why:
+(not acknowledgements, below): the time to the second, the account, which input, what you asked for, who recorded
+it and why. A row alone says nothing about acceptance. See
+[Checking the switch](#checking-the-switch). For example:
 
 ```
 journal  seq  time                  account  input              action                                     by     detail
@@ -757,10 +827,10 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `operator: the inbox <inbox> belongs to user <n>, the user that writes the owner's instructions, but this tool runs as user <m>: run it as the inbox's owner, ``sudo -u ti-operator operator ...`` on the server` | Nothing written: you ran it as yourself, as root or as `ti-trader`, not as the inbox's owner | Run it again with `sudo -u ti-operator operator ...`. If the folder belongs to the wrong user, fix it as "Who can write an instruction" says (`sudo chown ti-operator:ti-trader <inbox>`). `operator approve` writes no instruction and is run as `ti-trader` |
 | `operator: write into <inbox>: ... permission denied` (or `make <file> readable by the engine's group`, `write`, `flush`, `install`) | Nothing written, or a file the engine cannot read (it then stops the run naming it) | Check you ran it as `ti-operator`, the folder's owner and mode (`ti-operator:ti-trader`, `0750`), and that the disk is not full |
 | `operator: <file> already holds a record, which is never overwritten (ADR 0018); record it again a second later` | Nothing written: two instructions of one kind in the same second (or the same `-at`) share a file name | Run it again a second later, or with a later `-at` |
-| `operator: flush the inbox <inbox>, so the record's name survives a power loss: ...` | The file was written, but the folder could not be flushed to disk | Check the disk. The record is in the inbox; look for its `.delivered` marker in the engine's notes folder before recording it again |
+| `operator: flush the inbox <inbox>, so the record's name survives a power loss: ...` | The file was written, but the folder could not be flushed to disk | Check the disk. The record is in the inbox; check the log and engine output before recording it again. For a switch, [check acceptance](#checking-the-switch) |
 | `operator: -state must be engaged or released, not "...": the switch is stated, never assumed` | Nothing written | Run it again with `-state engaged` or `-state released` |
 | `operator: -at must be an RFC 3339 time: ...` | Nothing written | Give a time like `2026-10-17T14:30:05Z`, or leave `-at` out |
-| `operator: invalid kill switch payload: account id is required` (or `operator is required`, `detail is required`) | Nothing written: `-account`, `-by` or `-detail` missing | Add the missing flag |
+| `operator: invalid kill switch payload: account id is required` (or `operator is required`, `detail is required`) | Nothing written. A value is missing or empty | Check the [installed account](#reading-the-account), `-by` and `-detail`. If you need orders stopped, [stop the adapter first](#checking-the-switch) |
 | `operator: invalid rebalance cleared payload: decision id is required ...`, `client order ids are required ...`, `client order id <n> is empty`, or `client order id must be strictly ascending; "x" follows "x"` | Nothing written: `-decision` or `-orders` missing, an empty name between commas, or an order named twice | Name the decision and each open order once (`journal-query orders`) |
 | `operator: invalid alert acknowledged payload: account id is required` (or `alert key is required`, `acknowledged by is required`) | Nothing written | Add `-account`, `-alert` or `-by` |
 | `operator: -alert must hold no newline: ...` | Nothing written (spaces around the key are trimmed, a line break inside it is refused) | Copy the key from the alert again, in single quotes, on one line |
@@ -785,10 +855,10 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `engine: <id> in <log> is at schema version <n>, not one of [...] this build reads (ADR 0015)` (`approve`) | Nothing written: another build recorded a decision, kill switch, reconciliation, engine-state, order or withheld-sale record the approval is read from, and this build cannot know what it states | Use the `operator` of the build that wrote the log, or a newer one. A reconciliation reading (`...:account.reconciliation`) is the adapter's record: if the adapter was newer than the engine, use the `operator` of the engine build that matches that adapter. The engine you start next reads the approval, so it must not be older than the `operator` that wrote it: `ti-release` keeps the two on one build ([server](server.md), "Installing a release") |
 | `engine: the rebalance in progress of <log> cannot be read back: ...` (`approve`, an IRA's log) | Nothing written: a record the IRA's rebalance in progress is read from cannot be read, or the run refused its only approval and accepted none, so the state in force is not that log's | For a refused approval: move the log, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the run before it (the message names it when the refused approval reads as this account's, else the latest run left in the folder), or, after an account's first run, start again with `operator approve -first-run -strategy momentum`. When it says `it ends with orders of two rebalances not terminal`, the log may be sound: first look in the reporter's alerts for a "venue report not read" on the last sale of the earlier rebalance whose reason is that the buys could not be planned. If there is one, the engine counted that sale and then marked it as refused: follow [engine](engine.md), "A report counted before the engine failed". Otherwise treat the log as damaged: `docs/runbooks/durable-log.md` |
 | `engine: <log> is not a momentum run's log: its configuration names strategy "...", so it is not this IRA's run` (the engine's refusal of an IRA approval at its start) | The run does not start: the latest log in the IRA's folder is another strategy's | If the log does not belong in this folder, move it, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then write the approval from the IRA's own latest log |
-| `engine: <log> is the run of "...", not of "..."` (`approve`, an IRA's log) | Nothing written: `-account` is not the account that log ran for | Give the name in that account's configuration, or the right account's log |
+| `engine: <log> is the run of "...", not of "..."` (`approve`, an IRA's log) | Nothing written: `-account` is not the account that log ran for | Check the [installed account](#reading-the-account) and the log path against the intended instance |
 | `operator: <file> already exists; an approval is evidence and is never overwritten (ADR 0018)` | Nothing written | Choose a new `-out` name |
 | `operator: create the approval: ... permission denied` | Nothing written: the user you ran it as cannot write that folder | Run `approve` as `sudo -u ti-trader`, with `-out` in the account's engine folder |
-| The approval prints `the kill switch was engaged when it ended; a fresh run starts with it released ...` | The approval is written; the fresh run will start with the switch off | Record `operator kill-switch -state engaged` before starting the engine |
+| The approval prints `the kill switch was engaged when it ended; a fresh run starts with it released ...` | The approval is written; the fresh run will start with the switch off | Use [the account's command](states-and-kill-switch.md#the-kill-switch) before starting the engine |
 
 ### When you retire an order
 
@@ -809,19 +879,19 @@ nothing when it refuses.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| No `.delivered` marker for the file in the engine's notes folder | Usually the engine has not read the inbox since: it is stopped, was started without `-operator`, or the adapter has sent it nothing. A missing marker alone does not prove that: the engine can record the instruction and then fail to write the marker (the `mark ... delivered` row below) | Run `journal-query operator <log>` first: if the instruction is listed, it is recorded and in force. If not, check the engine runs with `-operator` (`systemctl status ti-engine@<instance>` shows its command line); nothing else is needed: it records the file before the adapter's next input |
-| `.delivered` marker in the notes folder and no `.refused` note | Recorded in the durable log at the sequence the marker states, and in force | Nothing; `journal-query operator <log>` shows it |
-| `.delivered` and a `.refused` note: `kill switch for account "..."; this gate is "joint"` | Recorded with no effect: `-account` was not the configuration's name (the IBKR number, say) | Record it again with `-account joint` and the current time |
+| No `.delivered` marker for the file in the engine's notes folder | The file may still be waiting for the next adapter input, or the engine may have refused it or failed to write the marker | Check the engine's output and notes for the file name and the durable log for the input. If you cannot confirm the switch, [stop the adapter first](#checking-the-switch) |
+| `.delivered` marker in the notes folder and no `.refused` note | The engine journalled the instruction. It can still have refused it and failed to write the note | Check for `engine: refused operator record <file>` in the engine's output. For a switch, [check which one is in force](#checking-the-switch) |
+| `.delivered` and a `.refused` note saying `kill switch for account "..."; this gate is "<account>"` | Recorded with no effect. The account differs from the running engine's | Follow [Checking the switch](#checking-the-switch). Check the instance and its installed configuration against the run before using [the command above](#the-kill-switch) again |
 | `.refused`: `kill switch <id> states <time>, earlier than <id>, already applied ...` | Recorded with no effect: backdated with `-at` before a kill switch already applied | Record it again with the current time |
 | `.refused`: `... states <time>, later than now (...) by more than the 5m0s the clocks may differ ...` | Never recorded: any instruction more than five minutes ahead of the engine's clock | Record it again with the current time |
 | `.refused`: `operator: decode the operator record: ...`, `... has more after the record ...`, `... is not the record its payload makes ... edited or damaged ...`, or an unknown type or schema version | Never recorded: the file was edited or damaged, or written by another build | Record the instruction again with the tool; never edit inbox files |
-| `.refused`: `acknowledgement ... is for account "..."; this run decides "joint"` | Recorded with no effect; the alert keeps repeating | Record it again with `-account joint` |
-| The alert keeps repeating after a delivered acknowledgement with no `.refused` note | The key named no alert (a typing slip): recorded, does nothing | Copy the key from the alert again, in single quotes |
+| `.refused`: `acknowledgement ... is for account "..."; this run decides "<account>"` | Recorded with no effect; the alert keeps repeating | [Acknowledge again](#acknowledging-an-alert) with the whole key and the installed account matching the part after the last `@` |
+| The alert keeps repeating after a delivered acknowledgement with no `.refused` note | The account or key may be wrong | Check the engine output for a refusal and the key against the alert. [Acknowledge again](#acknowledging-an-alert) if wrong |
 | `.refused`: `... names orders [...], but the orders not terminal are [...]`, `names <id>, but the rebalance in progress is <id>`, or `no rebalance is in progress ...` | Recorded with no effect | Clear again naming exactly the decision and orders the note lists |
 | `.refused`: `targetweight: clearance <id> names order <id>, which is not an order this run released that the venue has not ruled on; Boost clears only an order the adapter never sent`, or `... which the venue has already named as order <n> ...`, or `... which decision <id> did not release`, or `... is for account "..."` | A clearance sent to the Boost engine that it will not read: the order is not one awaiting IBKR's word (already ruled on, in dry-run none is ever listed), IBKR has named it so it was sent, another decision released it, or the account is wrong. Recorded with no effect | Check with `journal-query orders` and IBKR's app which orders are open. Clear again naming exactly the decision that released the order and an order the adapter never sent; if IBKR has named it, do not clear it, wait for its verdict |
 | `engine: operator record <file> was not delivered, so it stays in the inbox and is delivered at the next start: ...` on the engine's output | No note; the run stops: the disk failed, or the log is full (the most records a run holds) | Resume the run, or after a full log start a fresh one ([restart](restart.md)); the instruction is recorded first |
 | `engine: list the operator inbox <inbox>, so a kill switch in it could wait unread: ...`, `engine: read the operator record <file>, which could be a kill switch, so the run cannot decide with it unread: ...` or `engine: list the engine's operator notes <folder>, which say which records are settled, so the inbox cannot be read safely: ...` | The run stops with that error: it may be a kill switch, so nothing is decided with it unread | Fix the folder's or the file's owner or mode (`ti-operator:ti-trader`, `0750` for the folder, `0640` for a record; the notes folder is the engine's, `0700`), then resume the run ([restart](restart.md)) |
-| `engine: note the refusal of <file> at <note>: ...` | The record was refused (no effect), but its note was not written, so the next start reads it again | Check the disk and the notes folder (the engine's own, `0700`). As root, move the record out of the inbox before the next start (`sudo mkdir -p /var/lib/trend-investing/engines/<instance>/operator-old && sudo mv /var/lib/trend-investing/engines/<instance>/operator/<file> /var/lib/trend-investing/engines/<instance>/operator-old/`, where `<instance>` is the engine instance, the name of its configuration file (`boost`, `trad-ira` or `roth-ira`), and `<file>` is the file the error names; `operator-old` sits beside the inbox, as in the upgrade step above): one refused for a time more than five minutes ahead would be delivered once that time has passed. Record the instruction again with the current time if you still mean it |
+| `engine: note the refusal of <file> at <note>: ...` | The record was refused (no effect), but its note was not written, so an unjournalled file could be read again at the next start | Check the disk and the notes folder (the engine's own, `0700`). As root, move the record out of the inbox before the next start (`sudo mkdir -p /var/lib/trend-investing/engines/<instance>/operator-old && sudo mv /var/lib/trend-investing/engines/<instance>/operator/<file> /var/lib/trend-investing/engines/<instance>/operator-old/`, where `<instance>` is the engine instance, the name of its configuration file (`boost`, `trad-ira` or `roth-ira`), and `<file>` is the file the error names; `operator-old` sits beside the inbox, as in the upgrade step above): one refused for a time more than five minutes ahead would be delivered once that time has passed. Record the instruction again with the current time if you still mean it |
 | `engine: mark <file> delivered at ...: ...` | The instruction is in the log, but its marker could not be written | Check the disk; the log entry stands, and the engine does not record it twice |
 | The engine will not start: `engine: the operator inbox: ...` or `... is not a directory` | Nothing runs | The provisioner creates the folder and the engine's service file passes it as `-operator`: recreate it as "The operator inbox" says, or run `sudo deploy/provision.sh services` again. On a host the provisioner did not set up, correct the `-operator` path you pass |
 | The engine will not start: `engine: the operator inbox <inbox> is mode <m>, writable by its group or by others; the provisioner creates it 0750` | Nothing runs: a kill switch could be written by anyone who can write the folder | `sudo chmod 0750 <inbox>` |
@@ -935,8 +1005,7 @@ engine is not given);
   own stream and adapter ([momentum](momentum.md), "Where this stands").
   A rebalance clearance acts on an IRA run today, including a rebalance a
   fresh run's approval carried in.
-- Acknowledgements in `journal-query operator`: use the `.delivered` marker
-  in the engine's notes folder.
+- Acknowledgements in `journal-query operator`: see [Acknowledging an alert](#acknowledging-an-alert).
 - A day-trade counter is retired, for the joint account live and paper (owner
   decision 2026-12-16): none is built and none is kept by hand, because Boost
   decides once a day from the close, so its own rule makes no same-day round

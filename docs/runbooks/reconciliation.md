@@ -44,14 +44,13 @@ stops ordering, not an order resting at the broker.
    Neither state ends by itself: a later matching reconciliation does not
    bring the account back to Normal. Only a fresh run you approve does
    ([Recover](#recover)).
-3. **Acknowledge the alert** so it stops repeating:
-   `sudo -u ti-operator operator acknowledge -inbox <inbox> -account <account> -alert '<alert key>' -by owner`
-   ([operator](../manual/operator.md), "Acknowledging an alert").
+3. **[Acknowledge the alert](../manual/operator.md#acknowledging-an-alert)** so
+   it stops repeating. The part after the last `@` in the key must match the
+   installed account.
    Acknowledging changes nothing else.
 4. **Do not trade by hand while a sale of the program's is working.** If
-   you must act at IBKR first, stop the program sending anything new: the
-   kill switch (`sudo -u ti-operator operator kill-switch ... -state engaged`),
-   and to stop everything, also stop the adapter, then the engine (stopping the
+   you must act at IBKR first, [stop the adapter, then the
+   engine](../manual/engine.md#your-instructions-while-it-runs) (stopping the
    Gateway only delays: a released order goes out once it is back the same
    day). The kill switch does not cancel an order already at IBKR: cancel
    one in IBKR's own app.
@@ -138,10 +137,12 @@ that is why the approval is your attestation and must follow a real check.
    approval clearing it by its ID. `operator` is installed on the server
    ([server](../manual/server.md), "Reading the logs and the kill switch on
    the server"), so write it there, as `ti-trader`, with `-out` naming a
-   file in the account's state directory:
+   file in the account's state directory. First define
+   [`engine_account`](../manual/operator.md#reading-the-account) and replace
+   `<instance>` with `boost` or `trad-ira`.
 
    ```
-   sudo -u ti-trader operator approve -log <latest run>.log -account <account> -by owner \
+   sudo -u ti-trader operator approve -log <latest run>.log -account "$(engine_account <instance>)" -by owner \
      -clear-incident <incident id> -out /var/lib/trend-investing/engines/<instance>/approval-<new run>.json
    ```
 
@@ -155,10 +156,8 @@ that is why the approval is your attestation and must follow a real check.
    in the same state and scope (`total-cash` included), and the new run
    starts under it. Buys stay refused until you clear it in a later run.
 6. If the tool warns that the kill switch was engaged, and you still want
-   it on: a fresh run starts with it released. Record it again with
-   `sudo -u ti-operator operator kill-switch ... -state engaged` into the
-   account's inbox, which the server's service file passes to the engine
-   as `-operator` (`docs/runbooks/durable-log.md`, "Start a fresh run after
+   it on: a fresh run starts with it released. [Record it again](../manual/states-and-kill-switch.md#the-kill-switch)
+   in the account's inbox before the start (`docs/runbooks/durable-log.md`, "Start a fresh run after
    an earlier one").
 7. **Start the fresh run**: `docs/runbooks/durable-log.md`, "Start a fresh
    run after an earlier one", steps 4 and 5, with `-approval` the file from
