@@ -2262,10 +2262,13 @@ for at in current moved; do
   run v1.0.0 >/dev/null
   run --auto-only v1.1.0 >/dev/null
   run v1.3.0 >/dev/null
+  for kept in .starter-installed .ti-gateway-heal-installed; do
+    test -e "$TI_PREFIX/releases/v1.1.0/$kept" || fail "no copy $kept was kept for the rollback"
+  done
   expect "a rollback killed as it writes $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/$at run --rollback 2>/dev/null)"
   test -e "$TI_PREFIX/releases/installing" || fail "a rollback killed as it writes $at left no mark"
-  for p in $weekend; do
-    test ! -e "$TI_PREFIX/releases/v1.1.0/.$p-installed" || fail "a rollback writes $at with the used copy of $p still kept"
+  for kept in .starter-installed .ti-gateway-heal-installed; do
+    test ! -e "$TI_PREFIX/releases/v1.1.0/$kept" || fail "a rollback writes $at with the used copy $kept still there"
   done
 done
 # The hand-installed build has no tag to finish with, so none is named.
