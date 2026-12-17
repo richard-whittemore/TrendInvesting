@@ -1,0 +1,229 @@
+package targetweight_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+)
+
+// refusedReports are one of each venue report whose refusal is recorded,
+// each naming an order no run released, for account.
+func refusedReports(t *testing.T, s *stream, account string, at time.Time) []event.Envelope {
+	t.Helper()
+	return []event.Envelope{
+		s.envelope(t, event.FillEventType, event.FillTargetWeightVersion, "fill:late", at, event.TargetWeightFillPayload{
+			AccountID: account, ClientOrderID: "tw-unknown", FillID: "0001f4e8.refused.01.01", InstrumentID: "SPY",
+			Side: event.OrderSideBuy, Quantity: 1, Price: 100, Commission: 1, FilledAt: at}),
+		s.envelope(t, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "lifecycle:late", at, event.LimitOrderLifecyclePayload{
+			AccountID: account, ClientOrderID: "tw-unknown", OrderID: "order:11:7", InstrumentID: "SPY", Side: event.OrderSideBuy,
+			Status: event.OrderLifecycleStatusCanceled, Quantity: 1, LimitPrice: 100, OccurredAt: at}),
+		s.envelope(t, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:late", at, event.OrderRetiredPayload{
+			AccountID: account, ClientOrderID: "tw-unknown", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 100,
+			Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}),
+		s.envelope(t, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "cleared:late", at, event.RebalanceClearedPayload{
+			AccountID: account, AsOf: at, DecisionID: "d", ClientOrderIDs: []string{"tw-unknown"}, Operator: "owner", Detail: "x"}),
+	}
+}
+
+// refusalOf is the one strategy.input.refused among out.
+func refusalOf(t *testing.T, out []event.Envelope) event.InputRefusedPayload {
+	t.Helper()
+	if len(out) != 1 || out[0].Type != event.InputRefusedEventType || out[0].SchemaVersion != event.InputRefusedSchemaVersion {
+		t.Fatalf("emissions %+v, want one %s", out, event.InputRefusedEventType)
+	}
+	var p event.InputRefusedPayload
+	decode(t, out[0], &p)
+	return p
+}
+
+// TestARefusedVenueReportIsRecordedWithItsReason: each strategy records its
+// refusal of a fill, a lifecycle report, a retirement or a clearance as a
+// decision of that input, beside the error, which it still returns.
+func TestARefusedVenueReportIsRecordedWithItsReason(t *testing.T) {
+	boost, boostStream := configured(t)
+	momentum, momentumStream := momentumHandler(t)
+	for name, c := range map[string]struct {
+		h       *targetweight.Handler
+		s       *stream
+		account string
+	}{"boost": {boost, boostStream, "joint"}, "momentum": {momentum, momentumStream, iraAccount}} {
+		for _, in := range refusedReports(t, c.s, c.account, sessionEnd(0)) {
+			t.Run(name+"/"+in.Type, func(t *testing.T) {
+				out, err := c.h.Apply(context.Background(), in)
+				if err == nil {
+					t.Fatal("the report was read")
+				}
+				want := event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: err.Error()}
+				if got := refusalOf(t, out); got != want {
+					t.Errorf("recorded %+v, want %+v", got, want)
+				}
+				if !out[0].EventTime.Equal(in.EventTime) || !out[0].RecordedAt.Equal(in.RecordedAt) {
+					t.Errorf("recorded at %v and %v, want the input's times", out[0].EventTime, out[0].RecordedAt)
+				}
+			})
+		}
+		// One for another account, whose refusal names both accounts.
+		for _, in := range refusedReports(t, c.s, "DU0000001", sessionEnd(0)) {
+			t.Run(name+"/another account/"+in.Type, func(t *testing.T) {
+				out, err := c.h.Apply(context.Background(), in)
+				if err == nil {
+					t.Fatal("the report was read")
+				}
+				want := event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: err.Error()}
+				if got := refusalOf(t, out); got != want {
+					t.Errorf("recorded %+v, want %+v", got, want)
+				}
+				if in.Type == event.FillEventType && (!strings.Contains(err.Error(), "DU0000001") || !strings.Contains(err.Error(), c.account)) {
+					t.Errorf("refused with %q, want both accounts named", err)
+				}
+			})
+		}
+	}
+}
+
+// TestAVenueReportRefusedBeforeItIsReadIsRecorded: a report that comes
+// before the configuration, or before a fresh run's approval, is refused
+// without being read, and that refusal is recorded too.
+func TestAVenueReportRefusedBeforeItIsReadIsRecorded(t *testing.T) {
+	unconfigured, s := newHandler(t)
+	in := refusedReports(t, s, "joint", sessionEnd(0))[0]
+	out, err := unconfigured.Apply(context.Background(), in)
+	if err == nil || refusalOf(t, out).Reason != err.Error() {
+		t.Errorf("before the configuration: %v, %+v", err, out)
+	}
+	awaiting, s := configured(t)
+	awaiting.AwaitApproval()
+	in = refusedReports(t, s, "joint", sessionEnd(0))[0]
+	out, err = awaiting.Apply(context.Background(), in)
+	if err == nil || refusalOf(t, out).Reason != err.Error() {
+		t.Errorf("before the approval: %v, %+v", err, out)
+	}
+}
+
+// TestOnlyAVenueReportsRefusalIsRecorded: a refused approval records
+// nothing (ADR 0027), nor does any other refused input.
+func TestOnlyAVenueReportsRefusalIsRecorded(t *testing.T) {
+	h, s := configured(t)
+	at := sessionEnd(0)
+	for _, in := range []event.Envelope{
+		s.envelope(t, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", at, struct{}{}),
+		s.envelope(t, event.CompletedBarEventType, 1, "bar", at, bar(100, at)),
+		s.envelope(t, "no.such.input", 1, "unknown", at, struct{}{}),
+	} {
+		if out, err := h.Apply(context.Background(), in); err == nil || len(out) != 0 {
+			t.Errorf("%s: error %v, emissions %+v; want a refusal recording nothing", in.Type, err, out)
+		}
+	}
+}
+
+// TestARefusalThatCannotBeRecordedSaysSoBesideTheRefusal: a report with no
+// ID, which no driver delivers, makes no record, and the error still holds
+// the refusal.
+func TestARefusalThatCannotBeRecordedSaysSoBesideTheRefusal(t *testing.T) {
+	h, s := configured(t)
+	in := refusedReports(t, s, "joint", sessionEnd(0))[0]
+	in.ID = ""
+	out, err := h.Apply(context.Background(), in)
+	if err == nil || len(out) != 0 || !strings.Contains(err.Error(), "tw-unknown") || !strings.Contains(err.Error(), "could not be recorded") {
+		t.Errorf("error %v, emissions %+v", err, out)
+	}
+}
+
+// durableBuffer is a SyncWriter over memory.
+type durableBuffer struct{ bytes.Buffer }
+
+func (*durableBuffer) Sync() error { return nil }
+
+// refusedLogVersion is the strategy version the committed log of refused
+// reports was written under: evidence of the record's version 1, so a later
+// rules version does not rewrite it (ADR 0016).
+const refusedLogVersion = "boost/1.43.0+fixture"
+
+// refusedLog writes, through a durable recorder, a Boost run that refuses
+// one of each venue report, and returns the log.
+func refusedLog(t *testing.T) []byte {
+	t.Helper()
+	cfg := testConfiguration()
+	h, err := targetweight.New(refusedLogVersion, cfg, targetweight.Options{DecideFrom: sessionEnd(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &durableBuffer{}
+	log, err := journal.CreateLog(out, journal.NewLogHeader(h.ConfigurationHash(), refusedLogVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := journal.NewDurableRecorder(h, log, journal.DefaultMaxRecords)
+	s := &stream{hash: h.ConfigurationHash()}
+	inputs := append([]event.Envelope{s.envelope(t, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", sessionEnd(0), cfg)},
+		refusedReports(t, s, cfg.AccountID, sessionEnd(0))...)
+	for i, in := range inputs {
+		in.StrategyVersion = refusedLogVersion
+		if _, err := recorder.Apply(context.Background(), in); (err != nil) != (i > 0) {
+			t.Fatalf("%s: %v", in.ID, err)
+		}
+	}
+	return out.Bytes()
+}
+
+// TestTheRefusedInputsLogFixtureIsTheLogTheEngineWrites pins the log the
+// IBKR adapter's reader is tested against to the bytes the engine's handler
+// and log writer produce (ADR 0015); -update rewrites it.
+func TestTheRefusedInputsLogFixtureIsTheLogTheEngineWrites(t *testing.T) {
+	path := filepath.Join("..", "..", "adapter", "ibkr", "tests", "testdata", "engine_log_refused.jsonl")
+	got := refusedLog(t)
+	if *updateHeldReplay {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("the engine writes\n%s\nwant the fixture\n%s", got, want)
+	}
+}
+
+// TestALogHoldingRefusalsReplaysRecordForRecord: the same build, fed a
+// marked log's inputs again as a resume feeds them, makes every record the
+// log holds, refusals among them (ADR 0027).
+func TestALogHoldingRefusalsReplaysRecordForRecord(t *testing.T) {
+	recovery, err := journal.RecoverLog(bytes.NewReader(refusedLog(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := targetweight.New(refusedLogVersion, testConfiguration(), targetweight.Options{DecideFrom: sessionEnd(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := journal.NewRecorder(h)
+	for _, e := range recovery.Entries {
+		if e.Kind == journal.KindInput {
+			_, _ = recorder.Apply(context.Background(), e.Envelope)
+		}
+	}
+	if got := recorder.Entries(); normalized(t, got) != normalized(t, recovery.Entries) {
+		t.Fatalf("replayed %d records, the log holds %d, or they differ", len(got), len(recovery.Entries))
+	}
+}
+
+// normalized is entries as JSON, so a time's location never counts.
+func normalized(t *testing.T, entries []journal.Entry) string {
+	t.Helper()
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}

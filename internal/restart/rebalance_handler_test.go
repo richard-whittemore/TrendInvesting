@@ -16,7 +16,7 @@ import (
 
 // handlerRun records inputs through the real momentum handler, as the
 // engine's recorder does: an input the handler refuses is committed all
-// the same, with no mark of the refusal.
+// the same, a venue report with the handler's record of the refusal.
 type handlerRun struct {
 	t        *testing.T
 	recorder *journal.Recorder

@@ -423,8 +423,8 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
 
     Each execution counts once, as event.OrderReports.Fill counts it: a fill
     ID read before, for the same execution, is a redelivery and adds
-    nothing. The engine's log commits an input it refused with no mark of
-    the refusal, so a fill it would refuse cannot be told from the log
+    nothing. The engine's log commits an input it refused, and the mark of
+    the refusal (from rules 1.43.0) is not read here, so a fill it would refuse cannot be told from the log
     alone: one reusing a fill ID for another execution, taking the
     snapshot's holding below zero, naming an order already ended by a
     terminal report or a retirement (execution.order.retired), another

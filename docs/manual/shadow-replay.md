@@ -392,6 +392,19 @@ declared, nor can a configuration this build hashes differently from the
 hash the run was recorded under: the `configuration` kind covers only a
 configuration input read differently under the same hash.
 
+Declarations for the server's logs, which are never committed, are kept
+apart from the committed logs' `expected.json`, one file per rules version,
+in `cmd/engine/testdata/shadow-replay-declared/`. `1.43.0.json` declares one
+change for each strategy: a venue report the engine refuses gains its
+`strategy.input.refused` record ([engine](engine.md), "A venue report the
+engine refuses"). Pass it with `-expected` when the copied logs were recorded
+under rules before 1.43.0. It declares that record alone: a log of rules
+before 1.42.0 that holds a refused fill or order status can also differ in how
+its order's retirement or a later Boost decision is read ([engine](engine.md),
+"A refused report from IBKR, and the order it names"), and that still fails
+until you have looked at it. If none of them holds a refused report it is
+listed as "declared but not seen", which is the usual case and not a fault.
+
 ## At a fresh-run approval
 
 Run it before you approve a fresh run on a new build
@@ -518,7 +531,10 @@ without `--engine`. In
 refuses a committed declaration that does not name its session and record,
 and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay` checks that a
 committed declaration no log under the current rules uses fails the
-committed logs' replay.
+committed logs' replay. In `cmd/engine/input_refused_test.go`,
+`TestTheDeclaredRefusalRecordPassesALogOfTheRulesBefore` checks that a log
+of the rules before holding a refused fill fails undeclared and passes with
+`1.43.0.json`.
 
 ## What can go wrong
 

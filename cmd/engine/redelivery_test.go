@@ -393,7 +393,8 @@ func TestAResumedEngineRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
 				// for the retirement, crashes times over: once the record is in
 				// its log, and again once the retirement's refusal is. It returns
 				// every answer to the retirement.
-				answers := func(crashes int) []string {
+				// With them it returns the last log as a crash would leave it.
+				answers := func(crashes int) ([]string, []byte) {
 					dir := t.TempDir()
 					run := newReleasingRun(t, strategy, dir)
 					opts := run.opts
@@ -434,7 +435,7 @@ func TestAResumedEngineRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
 						}
 						halt()
 						if n == crashes {
-							return out
+							return out, readFile(t, asCrashed(t, opts.logPath))
 						}
 						asCrashed(t, opts.logPath)
 						opts.resumePath, opts.approvalPath = opts.logPath, "" // a crash resumes from its log, its approval included
@@ -443,12 +444,24 @@ func TestAResumedEngineRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
 						client = dialEngine(t, opts.socketPath)
 					}
 				}
-				never, resumed := answers(0), answers(2)
+				never, neverLog := answers(0)
+				resumed, resumedLog := answers(2)
 				if len(never) != 1 || !strings.Contains(never[0], want) {
 					t.Fatalf("the engine that never stopped answers the retirement %q, want it refused as an order a venue named", never)
 				}
 				if len(resumed) != 2 || resumed[0] != never[0] || resumed[1] != never[0] {
 					t.Errorf("the resumed engines answer the retirement %q, want the never-stopped engine's %q each time", resumed, never[0])
+				}
+				// Each refusal is recorded once, the retirement's too, however often
+				// the engine resumed and was asked (docs/manual/engine.md, "A venue
+				// report the engine refuses"; ADR 0027).
+				if !bytes.Equal(resumedLog, neverLog) {
+					t.Error("the log after two crashes is not byte for byte the log of the engine that never stopped")
+				}
+				for _, id := range []string{"bad-record", "retired:late"} {
+					if n := bytes.Count(neverLog, []byte(`"id":"input-refused:`+id+`"`)); n != 1 {
+						t.Errorf("the log holds %d records of the refusal of %s, want 1", n, id)
+					}
 				}
 			})
 		}

@@ -9,7 +9,6 @@
 package targetweight
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -389,7 +388,17 @@ import (
 //     so a journal holding both decides differently under it, as does a Boost
 //     journal holding such a report alone, whose next decision lists its
 //     order among the named ones.
-const RulesVersion = "1.42.0"
+//   - 1.43.0 records each fill, lifecycle report, retirement or clearance it
+//     refuses (strategy.input.refused version 1, with the reason), where
+//     1.42.0 left the refused input alone in the journal, so a journal
+//     holding a refused report has one record more here. A report that only
+//     the risk gate refuses also leaves the order as it was but for naming
+//     it, as 1.42.0 named it, where 1.42.0 had already changed it in the
+//     handler's own order record: a journal going on after one can decide
+//     differently on that order. Everything else is refused and decided as
+//     1.42.0 did. The reason is part of the record, so a refusal worded
+//     otherwise is another rules version (ADR 0016).
+const RulesVersion = "1.43.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -633,8 +642,8 @@ func (h *Handler) AwaitApproval() { h.awaiting = true }
 // ConfigurationHash returns the hash every emission carries.
 func (h *Handler) ConfigurationHash() string { return h.hash }
 
-// Apply implements replay.Handler.
-func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+// apply reads one input, for Apply.
+func (h *Handler) apply(in event.Envelope) ([]event.Envelope, error) {
 	if !h.configured && in.Type != event.TargetWeightConfigurationEventType {
 		return nil, fmt.Errorf("targetweight: %s %s arrived before the configuration", in.Type, in.ID)
 	}
@@ -1893,11 +1902,6 @@ func (h *Handler) applyRetired(in event.Envelope) error {
 	if err != nil {
 		return err
 	}
-	if held {
-		if err := h.verdicts.Retire(in.ID, id); err != nil {
-			return err
-		}
-	}
 	o := h.released[id]
 	// The gate ends the order as a cancellation with nothing filled would.
 	// The report is the engine's own and is never journalled: it is marked
@@ -1910,6 +1914,12 @@ func (h *Handler) applyRetired(in event.Envelope) error {
 	}
 	if err := h.gate.ObserveLifecycle(end); err != nil {
 		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
+	}
+	// Only once the gate has read it, so a refused one changes no count.
+	if held {
+		if err := h.verdicts.Retire(in.ID, id); err != nil {
+			return err
+		}
 	}
 	r := event.BoostRetiredOrder{ClientOrderID: id, Side: o.Side, Released: o.Quantity, LimitPrice: o.LimitPrice, RetiredAt: p.RetiredAt.UTC()}
 	if !held {

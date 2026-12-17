@@ -710,3 +710,13 @@ or left from an earlier crash, is what the refusal catches. No unit changes.
 The mode left `cmd/engine` with the Turtle composition (ADR 0029, point 4),
 so `-log` is required in every mode, and every fresh run after an earlier one
 needs the owner's approval. Nothing changes for dry-run, paper or live.
+
+## Note (2026-12-17, approved by the owner): a refused venue report is marked in the log
+
+The 2026-10-28 note above says the log "commits a refused input with no mark of
+the refusal". From rules version 1.43.0 that holds for a refused approval only.
+A fill, order status, retirement or clearance the engine refuses is followed by
+a `strategy.input.refused` record naming it and the reason. A refused
+approval still records nothing, so `strategy.run.approval-accepted` is still the
+only evidence of acceptance. ADR 0026's note of the same date records the
+owner's decision on reading a later true report.

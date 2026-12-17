@@ -61,6 +61,20 @@ class EngineLogTests(unittest.TestCase):
         fills = journalled_reports(str(TESTDATA / "engine_log.jsonl")).fills
         self.assertEqual({i.payload["fill_id"] for i in log.inputs if i.event_type == "execution.fill"}, set(fills))
 
+    def test_the_engines_own_record_of_a_refused_fill_sets_it_apart_from_the_fills(self):
+        # testdata/engine_log_refused.jsonl is written by the engine's Boost
+        # handler and log writer (internal/targetweight pins it to their
+        # bytes): it refuses one fill, lifecycle report, retirement and
+        # clearance. Every input is still read as IBKR's or the owner's.
+        path = str(TESTDATA / "engine_log_refused.jsonl")
+        reports = journalled_reports(path)
+        self.assertEqual(reports.fills, set())
+        self.assertEqual(list(reports.refused), ["0001f4e8.refused.01.01"])
+        self.assertIn("which the gate never released", reports.refused["0001f4e8.refused.01.01"])
+        self.assertTrue(reports.records_refusals)
+        self.assertEqual([i.event_type for i in read_engine_log(path).inputs][1:], [
+            "execution.fill", "execution.order.lifecycle", "execution.order.retired", "operator.rebalance.cleared"])
+
     def release_groups(self, releases=True):
         """A close releasing a sell, a refused buy and an uncommitted release; with releases False, the inputs alone."""
         sell = {"client_order_id": "c-sell", "side": "sell", "quantity": 20, "send": True}

@@ -21,8 +21,9 @@ import (
 // (docs/manual/operator.md, "A refused report on a sale"). It writes nothing
 // when there is none.
 //
-// The log keeps a refused input with no mark of it, so the reports are read
-// by the rule the reporter pages an unread report by
+// A log of rules before 1.43.0 keeps a refused input with no mark of it, and
+// the mark later rules make (strategy.input.refused) is not read here, so the
+// reports are read by the rule the reporter pages an unread report by
 // (report.OrderLifecycles), and with them each report that matched no order
 // released when it arrived, which that rule leaves to reconciliation
 // (unmatchedReports). A refused report moved nothing in the log (ADR

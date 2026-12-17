@@ -1183,15 +1183,17 @@ func (r *momentumRun) applyLifecycle(in event.Envelope) ([]event.Envelope, error
 	if p.QuantityScale != r.exec.QuantityScale() {
 		return nil, fmt.Errorf("targetweight: report quantity scale %d does not match account scale %d", p.QuantityScale, r.exec.QuantityScale())
 	}
-	o, err := r.orders.Lifecycle(p)
-	if err != nil {
+	if _, err := r.orders.CheckLifecycle(p); err != nil {
 		return nil, refusal(in, err)
 	}
 	// The gate nets every pending sell from later sizing (ADR 0026, point
-	// 2.5); it reads a report the rule above has read.
+	// 2.5); it reads a report the rule above accepts. The order's own record
+	// changes only after it, so a report the gate alone refuses, as one
+	// giving a sell the venue order ID of another, counts in neither.
 	if err := r.h.gate.ObserveLifecycle(p); err != nil {
 		return nil, fmt.Errorf("targetweight: lifecycle %s: %w", in.ID, err)
 	}
+	o, _ := r.orders.Lifecycle(p) // checked above
 	if o.Terminal {
 		return r.terminal(in, o, p.OccurredAt)
 	}
@@ -1226,7 +1228,7 @@ func (r *momentumRun) applyRetired(in event.Envelope) ([]event.Envelope, error) 
 	if p.QuantityScale != r.exec.QuantityScale() {
 		return nil, fmt.Errorf("targetweight: report quantity scale %d does not match account scale %d", p.QuantityScale, r.exec.QuantityScale())
 	}
-	o, err := r.orders.Retire(p)
+	o, err := r.orders.CheckRetire(p)
 	if err != nil {
 		return nil, refusal(in, err)
 	}
@@ -1242,6 +1244,8 @@ func (r *momentumRun) applyRetired(in event.Envelope) ([]event.Envelope, error) 
 	if err := r.h.gate.ObserveLifecycle(end); err != nil {
 		return nil, fmt.Errorf("targetweight: retirement %s: %w", in.ID, err)
 	}
+	// Only once the gate has read it, so a refused one counts in neither.
+	o, _ = r.orders.Retire(p) // checked above
 	if q.Side == event.OrderSideSell && r.rebalance != nil {
 		r.rebalance.sellRetired = true
 	}
@@ -1259,7 +1263,7 @@ func (r *momentumRun) applyFill(in event.Envelope) ([]event.Envelope, error) {
 	if p.QuantityScale != r.exec.QuantityScale() {
 		return nil, fmt.Errorf("targetweight: report quantity scale %d does not match account scale %d", p.QuantityScale, r.exec.QuantityScale())
 	}
-	o, redelivery, err := r.orders.Fill(p)
+	_, redelivery, err := r.orders.CheckFill(p)
 	if err != nil {
 		return nil, refusal(in, err)
 	}
@@ -1267,10 +1271,12 @@ func (r *momentumRun) applyFill(in event.Envelope) ([]event.Envelope, error) {
 		return nil, nil
 	}
 	// The gate nets every pending sell from later sizing (ADR 0026, point
-	// 2.5); it reads a fill the rule above has read.
+	// 2.5); it reads a fill the rule above accepts, and the order's own
+	// record changes only after it, so a refused fill counts in neither.
 	if err := r.h.gate.ObserveFill(p); err != nil {
 		return nil, fmt.Errorf("targetweight: fill %s: %w", in.ID, err)
 	}
+	o, _, _ := r.orders.Fill(p) // checked above
 	reb := r.rebalance
 	if p.Side == event.OrderSideSell {
 		reb.sold[p.InstrumentID] += p.Quantity
@@ -1278,7 +1284,7 @@ func (r *momentumRun) applyFill(in event.Envelope) ([]event.Envelope, error) {
 			reb.budget.AddProceeds(event.SaleProceeds(p.Quantity, p.QuantityScale, p.Price, p.Commission))
 		}
 	} else {
-		// OrderReports.Fill already accepted this debit under the shared
+		// OrderReports.CheckFill already accepted this debit under the shared
 		// live and recovery rule (ADR 0027); BuyCost cannot fail here.
 		cost, _ := event.BuyCost(p.Quantity, p.QuantityScale, p.Price, p.Commission)
 		fillCost, _ := cost.Float64()

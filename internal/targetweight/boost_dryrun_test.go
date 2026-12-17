@@ -191,8 +191,8 @@ func TestADryRunBoostRefusesAVenueReportOnAnOrderItCanceled(t *testing.T) {
 			t.Errorf("%s on the dry-run's order %s: err %v, want it refused naming the order and the dry-run", in.id, in.order, err)
 			continue
 		}
-		if c, ok := got.recorder.Committed(in.id); !ok || c.Refusal != err.Error() || len(c.Decisions) != 0 {
-			t.Errorf("%s is journalled as %+v (committed %v), want its refusal and no decision", in.id, c, ok)
+		if c, ok := got.recorder.Committed(in.id); !ok || c.Refusal != err.Error() || len(c.Decisions) != 1 || c.Decisions[0].Type != event.InputRefusedEventType {
+			t.Errorf("%s is journalled as %+v (committed %v), want its refusal and no decision but the record of it", in.id, c, ok)
 		}
 	}
 	if want, have := targets(t, base.decisions)[17:], targets(t, got.decisions)[17:]; !reflect.DeepEqual(want, have) {
