@@ -15,8 +15,8 @@ decided or withheld with a reason, so a month is never skipped silently
 | withheld `rebalance-in-progress` | an order of the previous rebalance is still not finished | the previous month is stuck; nothing more is sent until you clear it |
 | decided, but orders refused | a hard limit, the kill switch, Degraded or Halted | `halted-account.md` or the kill switch |
 
-Find it: `journal-query orders <durable log> -account <IRA>` and
-`journal-query refusals <durable log> -account <IRA>`; the decision's
+Find it: `journal-query orders -account <IBKR account ID> <durable log>` and
+`journal-query refusals -account <IBKR account ID> <durable log>`; the decision's
 detail names the instrument, session or order.
 
 ## A withheld month (missing bars, snapshot or universe)

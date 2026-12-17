@@ -1020,8 +1020,9 @@ unsent does not show at IBKR, so "IBKR shows nothing working" is not enough.
   nothing filled.
 
 **Every other order of the rebalance must first have its end in the engine's
-log.** Read `journal-query orders <log> -account <IRA>` and `journal-query
-fills <log> -account <IRA>` together (`orders` lists no fills). A released
+log.** Read `journal-query orders -account <IBKR account ID> <log>` and
+`journal-query fills -account <IBKR account ID> <log>` together, with
+`-account` before the log (`orders` lists no fills). A released
 order has ended only when `orders` has a `lifecycle-canceled`,
 `lifecycle-invalid` or `retired` row for it, or the `fills` rows for that
 stock and side since its release add up to its whole quantity. If any other
