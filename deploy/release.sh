@@ -388,12 +388,13 @@ held_back() {
   test "${had%% *}" != "${1##*/}"
 }
 
-# differs DIR PROGRAM: the installed PROGRAM is not the one the build DIR
-# records. A DIR that says nothing of PROGRAM cannot tell, so it does not differ.
+# differs DIR PROGRAM: the installed PROGRAM is not shown to be the one the
+# build DIR records. A DIR that says nothing of PROGRAM shows nothing, so it
+# differs (fail closed; docs/manual/server.md, "Installing by class").
 differs() {
   local had now=none
   had=$(recorded "$1" "$2")
-  test -n "$had" || return 1
+  test -n "$had" || return 0
   if test -f "$bin/$2"; then now=$(sha "$bin/$2") || now=; fi
   test "${had#* }" != "$now"
 }
@@ -1466,9 +1467,10 @@ if test "$mode" = release; then
     done
   fi
   # The auto and weekend programs to install that the installed build TAG left
-  # on another build, or whose installed bytes are not TAG's: a tag installed
-  # with --auto-only is finished by the same tag without it, and so is one put
-  # back over programs the records did not describe.
+  # on another build, or whose installed bytes are not shown to be TAG's: a tag
+  # installed with --auto-only is finished by the same tag without it, and so is
+  # one put back over programs the records did not describe, or one whose build
+  # has no record of a program.
   still_held=0
   moving=
   for p in $programs; do

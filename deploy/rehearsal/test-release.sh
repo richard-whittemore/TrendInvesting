@@ -2145,6 +2145,64 @@ expect "--auto-only as the first release" 0 "$(run --auto-only v1.0.0)"
 on "--auto-only as the first release" v1.0.0 hand
 tags "--auto-only as the first release" v1.0.0 unknown
 
+# A current build with no record of a program can't show the installed one is
+# its own, so installing its tag again puts that program in, once
+# (docs/manual/server.md, "Installing by class").
+unrecorded() { # MAKE_SIX: v1.1.0 as that ti-release saved it, the other two by hand
+  local p
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  "$1" v1.1.0
+  old_state
+  for p in ti-gateway-heal universe-rank; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done
+}
+for saved in make_six make_six_full_sums; do
+  unrecorded "$saved"
+  run --installed >/dev/null
+  for p in ti-gateway-heal universe-rank; do says "$saved: no record of $p" "$p unknown"; done
+  expect "$saved: the same tag" 0 "$(run v1.1.0)"
+  on "$saved: the same tag" v1.1.0 v1.1.0
+  tags "$saved: the same tag" v1.1.0 v1.1.0
+  expect "$saved: the same tag once more" 0 "$(run v1.1.0)"
+  says "$saved: the same tag once more" "already installed; nothing to do"
+  expect "$saved: the rollback after it" 0 "$(run --rollback)"
+  on "$saved: the rollback after it" v1.0.0 v1.0.0
+
+  unrecorded "$saved"
+  expect "$saved: the same tag fails" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard run v1.1.0)"
+  for p in ti-gateway-heal universe-rank; do expect "$saved: $p is put back" "echo $p own" "$(installed "$p")"; done
+
+  # --auto-only still leaves the weekend program, and does not repeat itself.
+  unrecorded "$saved"
+  expect "$saved: --auto-only" 0 "$(run --auto-only v1.1.0)"
+  expect "$saved: --auto-only moves universe-rank" "echo universe-rank v1.1.0" "$(installed universe-rank)"
+  expect "$saved: --auto-only leaves ti-gateway-heal" "echo ti-gateway-heal own" "$(installed ti-gateway-heal)"
+  expect "$saved: --auto-only once more" 0 "$(run --auto-only v1.1.0)"
+  says "$saved: --auto-only once more" "already installed; nothing to do"
+  expect "$saved: the whole tag after --auto-only" 0 "$(run v1.1.0)"
+  on "$saved: the whole tag after --auto-only" v1.1.0 v1.1.0
+done
+# With the build's own records gone nothing can be checked or put back, so the
+# run refuses.
+for gone in records folder; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  fake_program "$TI_PREFIX/bin/ti-reporter" "echo ti-reporter own"
+  d=$TI_PREFIX/releases/v1.1.0
+  if test "$gone" = records; then rm "$d/checksums.txt" "$d/.tags"; why="failed its checksums"; else rm -r "$d"; why="is missing"; fi
+  before_hash=$(cat "$TI_PREFIX"/bin/* | shasum -a 256)
+  for how in "v1.1.0" "--auto-only v1.1.0"; do
+    # shellcheck disable=SC2086  # the arguments are split on purpose
+    expect "$how with the build's $gone gone" 1 "$(run $how)"
+    says "$how with the build's $gone gone" "$why"
+    says "$how with the build's $gone gone" "nothing installed"
+  done
+  expect "programs with the build's $gone gone" "$before_hash" "$(cat "$TI_PREFIX"/bin/* | shasum -a 256)"
+  expect "current with the build's $gone gone" v1.1.0 "$(state current)"
+done
+
 # An install killed partway: no program is said to be on a build it is not on,
 # at every point, and the next install recovers.
 for how in --auto-only whole; do
@@ -2366,6 +2424,16 @@ expect "the rollback after both names alike" 1 "$(run --rollback)"
 says "the rollback after both names alike" "no previous build to roll back to"
 expect "the tag after both names alike" 0 "$(run v1.1.0)"
 says "the tag after both names alike" "already installed; nothing to do"
+# The same when every installed program is that tag's: the names alone stop it
+# from being skipped.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+echo v1.1.0 >"$TI_PREFIX/releases/previous"
+expect "both names alike over the whole tag" 0 "$(run v1.1.0)"
+if grep -q 'nothing to do' "$work/out"; then fail "both names alike over the whole tag: nothing to do"; fi
+on "both names alike over the whole tag" v1.1.0 v1.1.0
+expect "both names alike over the whole tag: previous" none "$(state previous)"
 
 # Names alike before the run say nothing about where it got to, so a mark it
 # leaves is not read as a run that died between its two writes.
