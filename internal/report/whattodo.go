@@ -125,7 +125,7 @@ var whatToDo = []whatToDoEntry{
 		"Read the values the title names in IBKR's own app, then check IB Gateway and the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA).", nil, nil},
 	{"%s: broker snapshot record could not be read",
 		"Look at the account in IBKR's own app and read the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); if the adapter has stopped, settle it by the IBKR adapter chapter, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", then, after an approved fresh run of the engine, the row \"awaits its reply from an earlier engine run\".", nil, nil},
-	{"%s: sale back to 98%% sent (%s)",
+	{"%s: sale back to 98%% released for sending (%s)",
 		"Check IBKR for the order whose order reference is the client order ID in the alert.", nil, nil},
 	{"%s: sale back to 98%% released, not sent (%s)",
 		"If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR.", nil, &byHand{}},

@@ -351,10 +351,11 @@ that is still open, no more and no fewer. The engine refuses anything else
 (a different decision, a missing or extra order, nothing in progress), so a
 clearance never means more than you said. Once the engine accepts it, those orders
 count as finished, the rest of that rebalance (its buys, if still waiting)
-is never sent, and the next decision time decides afresh. `journal-query
-orders` and `journal-query fills`, read together, show which orders are open
-(`orders` lists no fills); the
-[missed-rebalance runbook](../runbooks/missed-rebalance.md) has the steps.
+is never sent, and the next decision time decides afresh. Use `journal-query orders` and
+`journal-query fills` to check each client order ID. Match each execution ID
+to IBKR and count only accepted fills. Check IBKR's open orders too. Never
+clear an order if you cannot tell which trades belong to it. Follow the
+[missed-rebalance runbook](../runbooks/missed-rebalance.md).
 
 A cleared IRA **sell** that IBKR never reported ended still counts as being
 sold until a fresh run (ADR 0026, point 2.5), so a later month's exit of that

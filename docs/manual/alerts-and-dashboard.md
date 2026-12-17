@@ -223,7 +223,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: broker snapshot could not read <values>` | Class: capital-safety |
 | `<account>: broker snapshot record could not be read` | Class: capital-safety |
 | `<account>: reading after the close could not stand for the close` | Class: capital-safety |
-| `<account>: sale back to 98% sent (<detail>)` | Class: capital-safety |
+| `<account>: sale back to 98% released for sending (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% released, not sent (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% filled <detail> of <detail> (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% failed (<detail>, <detail>)` | Class: capital-safety |
@@ -2382,7 +2382,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<account>: broker snapshot could not read <values>` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: broker snapshot record could not be read` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: reading after the close could not stand for the close` | Class: capital-safety. urgent | [market data](market-data.md), "When a failed reading pages you" |
-| `<account>: sale back to 98% sent (<instrument>)` and `... released, not sent (<mode>)` | routine | [states and kill switch](states-and-kill-switch.md) |
+| `<account>: sale back to 98% released for sending (<instrument>)` and `... released, not sent (<mode>)` | routine | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% filled <filled> of <wanted> (<instrument>)` | routine | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% failed (<status>, <instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |

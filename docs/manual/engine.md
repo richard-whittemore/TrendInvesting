@@ -376,10 +376,14 @@ strategies do. The refusal still reaches the adapter, which still stops.
   does not start on it, for either strategy (`whether the engine of run ...
   counted a report is not known`), and refuses the buys of a Momentum rebalance
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
-  at IBKR, and open an issue. The comparison after the close, journal-query, the
-  daily summary and the state page at the reporter's start do not read it yet,
-  so they still show or count a refused report as any other (journal-query reads
-  only version 2 of the record, below, and refuses the log). Nor do three of the
+  at IBKR, and open an issue.
+- [`journal-query fills`](journal-query.md) shows each refused fill with its
+  reason. Match both the client order ID and the execution ID at IBKR.
+  Count only `accepted` rows. If a refusal cannot be paired with its input,
+  unmarked fills show `not recorded`. Every query refuses a version 2 failure.
+- Other journal-query views, the comparison after the close, the daily summary
+  and the state page at the reporter's start still show or count a refused
+  report like any other. The same applies to three of the
   adapter's own checks: which earlier runs' logs it still needs, whether an
   order is still open before planned maintenance, and whether the order named
   in `acknowledge-late-fill` had ended. The alerts on a sale back to 98% don't
