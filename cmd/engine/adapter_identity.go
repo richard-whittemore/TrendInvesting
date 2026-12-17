@@ -50,8 +50,8 @@ func servingIdentity(c composition) *adapterIdentity {
 	}
 }
 
-// check returns the refusal of input, or nil when the configured adapter
-// sent it. The envelope's own text is quoted, so a sender cannot forge a line
+// check returns the refusal of input, or nil when its type is one the socket
+// takes and its source is that type's one sender (ADR 0025, point 3). The envelope's own text is quoted, so a sender cannot forge a line
 // in the engine's error output.
 func (a *adapterIdentity) check(input event.Envelope) error {
 	if source, ok := a.sourceByType[input.Type]; ok && input.Source == source {

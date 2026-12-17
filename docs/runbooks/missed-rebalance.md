@@ -322,7 +322,7 @@ switch it back or relabel a paper log to run this check.
 In Bash on the Mac mini, use a clean checkout of the installed release.
 Substitute the SSH host, the selected durable log's basename and the
 actual NYSE close in UTC (including early closes). For the Roth, use
-`ira=roth-ira` and name its folder in the replay command too. Use a fresh
+`ira=roth-ira`. Use a fresh
 private `~/shadow` outside the repository and iCloud. Archive any previous
 attempt intact before starting. Stop on **any** error and keep even partial
 copies and failed reports.
@@ -378,7 +378,7 @@ Require a complete comparison and identical full `recorded by` and
 report, stop, skipped input or difference cannot qualify.
 
 ```bash
-bin/ti-engine shadow-replay ~/shadow/boost ~/shadow/trad-ira 2>&1 | tee ~/shadow/report.txt
+bin/ti-engine shadow-replay ~/shadow/boost ~/shadow/"$ira" 2>&1 | tee ~/shadow/report.txt
 tail -n 1 ~/shadow/report.txt | grep '^PASS: '
 ```
 
