@@ -408,6 +408,35 @@ tag_of() {
   echo unknown
 }
 
+# moved_list FILE: the programs FILE lists; fails unless it is whole: as many
+# as its first line says, each one known and named once. A list cut short would
+# leave programs behind with nothing said.
+moved_list() {
+  test -f "$1" || return 1
+  awk -v known="$programs" '
+    BEGIN { n = split(known, k, " "); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
+    NR == 1 { if (NF != 3 || $3 !~ /^[1-9][0-9]*$/) exit 1; want = $3; next }
+    NF != 1 || !ok[$1] || seen[$1]++ { exit 1 }
+    { got++; list = list $1 "\n" }
+    END { if (NR == 0 || got + 0 != want + 0) exit 1; printf "%s", list }' "$1"
+}
+
+# class_flag FILE: " --auto-only" when the list FILE (releases/installing or
+# moved) is whole and names no weekend program, else nothing. A printed command
+# carries it, so following it never moves the weekend programs a run left alone
+# (docs/manual/server.md, "Installing by class").
+class_flag() {
+  local had p
+  had=$(moved_list "$1") || return 0
+  for p in $had; do
+    if test "$(class_of "$p")" = weekend; then return 0; fi
+  done
+  printf ' --auto-only'
+}
+
+# finish_flag: the flag of the command that finishes the run under way.
+finish_flag() { if test "$engine" = 1; then printf ' --engine'; else class_flag "$releases/installing"; fi; }
+
 # --installed: one "program tag" line each, the list deploy/auto_install.py
 # reads; it refuses an auto or weekend program whose tag is unknown.
 if test "$mode" = installed; then
@@ -435,7 +464,7 @@ if test "$mode" = status; then
     echo "engine install: UNFINISHED (or running now, if the lock below is held by a live run); run sudo ti-release --engine <tag> again at the approved fresh run (docs/manual/server.md, If a release fails part way)"
   fi
   if test -e "$releases/installing"; then
-    echo "programs install: UNFINISHED (or running now, if the lock below is held by a live run); --rollback is refused until sudo ti-release <tag> completes (docs/manual/server.md, Installing by class)"
+    echo "programs install: UNFINISHED (or running now, if the lock below is held by a live run); --rollback is refused until sudo ti-release$(class_flag "$releases/installing") <tag> completes (docs/manual/server.md, Installing by class)"
   fi
   echo "operator: $(operator_state)"
   lock_stale=0
@@ -688,24 +717,14 @@ write_state() { printf '%s\n' "$2" >"$releases/$1.new" && mv "$releases/$1.new" 
 # releases/moved says what the last completed install moved, for the rollback
 # that undoes it: the two builds it went between and the number of programs on
 # the first line, then the programs it replaced, one a line. A rollback goes between
-# the same two builds, so it keeps the list. releases/installing is the same
-# list for the run under way: it is written before the first program is
-# replaced and renamed to moved as the last step, so one that is there with no
-# run alive means a run died and any program it names may be from either build
-# (docs/manual/server.md, "Installing by class").
-
-# moved_list FILE: the programs FILE lists; fails unless it is whole: as many
-# as its first line says, each one known and named once. A list cut short would
-# leave programs behind with nothing said.
-moved_list() {
-  test -f "$1" || return 1
-  awk -v known="$programs" '
-    BEGIN { n = split(known, k, " "); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
-    NR == 1 { if (NF != 3 || $3 !~ /^[1-9][0-9]*$/) exit 1; want = $3; next }
-    NF != 1 || !ok[$1] || seen[$1]++ { exit 1 }
-    { got++; list = list $1 "\n" }
-    END { if (NR == 0 || got + 0 != want + 0) exit 1; printf "%s", list }' "$1"
-}
+# the same two builds, so it keeps the list. releases/installing lists what the
+# run under way may replace: it is written before the first program is replaced
+# and removed as the last step, so one that is there with no run alive means a
+# run died and any program it names may be from either build
+# (docs/manual/server.md, "Installing by class"). releases/moved.next is written
+# with it and becomes moved as the run finishes. It names more only when
+# --auto-only repeats the tag of an install that moved weekend programs too: a
+# rollback still undoes those, but this run leaves them alone.
 
 # moved_between FILE A B: moved_list, when FILE is for the builds A and B in
 # either order; fails otherwise.
@@ -717,21 +736,34 @@ moved_between() {
   moved_list "$1"
 }
 
-# begin_moves FROM TO PROGRAMS: write releases/installing. It comes before the
+# write_list FILE FROM TO PROGRAMS: FILE as moved_list reads it, on disk.
+write_list() {
+  local names
+  names=$(printf '%s\n' "$4" | tr ' ' '\n' | sed '/^$/d' | sort -u)
+  { printf '%s %s %s\n' "$2" "$3" "$(($(printf '%s\n' "$names" | wc -l)))" && printf '%s\n' "$names"; } >"$1" && flush "$1"
+}
+
+# begin_moves FROM TO PROGRAMS [UNDO]: write releases/installing for PROGRAMS
+# and releases/moved.next for UNDO (PROGRAMS when not given). It comes before the
 # copies keep_uncarried makes, so a run that died leaves no copy without it, and
 # it is on disk before anything is replaced, so a power cut leaves no replaced
 # program without it. A refusal leaves only a mark that was there before.
 unfinished_before=0
 begin_moves() {
-  local names
-  names=$(printf '%s\n' "$3" | tr ' ' '\n' | sed '/^$/d' | sort -u)
   if test -e "$releases/installing"; then unfinished_before=1; fi
-  if ! { printf '%s %s %s\n' "$1" "$2" "$(($(printf '%s\n' "$names" | wc -l)))" && printf '%s\n' "$names"; } >"$releases/installing.new" \
-    || ! flush "$releases/installing.new" || ! mv -f "$releases/installing.new" "$releases/installing" || ! flush "$releases"; then
-    rm -f "$releases/installing.new" || true
+  if ! write_list "$releases/moved.next.new" "$1" "$2" "${4:-$3}" || ! write_list "$releases/installing.new" "$1" "$2" "$3" \
+    || ! mv -f "$releases/moved.next.new" "$releases/moved.next" || ! mv -f "$releases/installing.new" "$releases/installing" || ! flush "$releases"; then
+    rm -f "$releases/installing.new" "$releases/moved.next.new" || true
     if test "$unfinished_before" = 0; then rm -f "$releases/installing" || true; fi
     die "could not record what this run is about to replace; nothing installed"
   fi
+}
+
+# end_moves: the run is finished and on disk. moved is in place before the mark
+# goes, so a run cut short between them still knows what a rollback undoes.
+end_moves() {
+  mv -f "$releases/moved.next" "$releases/moved"
+  rm -f "$releases/installing"
 }
 
 # untouched: the auto and weekend programs this run leaves exactly as they are,
@@ -1067,6 +1099,18 @@ flush_finished() {
   flush "${paths[@]}"
 }
 
+# flush_engine: forces to disk the installed ti-engine, operator and BUILD. It
+# runs before .engine-before/pending goes; while it fails that mark stays, so
+# the next --engine run keeps the snapshot it has (ADR 0027 §6).
+flush_engine() {
+  local f
+  local -a paths=("$bin")
+  for f in ti-engine operator BUILD; do
+    if test -f "$bin/$f"; then paths+=("$bin/$f"); fi
+  done
+  flush "${paths[@]}"
+}
+
 # kept_name PROGRAM: the name, in a saved build's folder, of the copy of
 # PROGRAM that was installed when that build does not carry it (kept so a
 # failed upgrade can put it back). The starter's keeps its first name.
@@ -1197,8 +1241,8 @@ drop_kept() {
 # BUILD come back from keep_engine's copy. Without it the engine never moved,
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
-  local restored=1 engine_restored=1 remedy='sudo ti-release <a good tag>' d=$releases/.engine-before/initial
-  if test "$engine" = 1; then remedy='sudo ti-release --engine <a good tag>'; fi
+  local restored=1 engine_restored=1 remedy d=$releases/.engine-before/initial
+  remedy="sudo ti-release$(finish_flag) <a good tag>"
   if test "$engine" = 1; then
     if test ! -f "$d/ti-engine"; then
       log "there was no engine before this install"
@@ -1216,7 +1260,11 @@ put_back() {
       fi
     fi
     if test "$engine_restored" = 1; then
-      rm -f "$releases/.engine-before/pending" || engine_restored=0
+      if flush_engine; then
+        rm -f "$releases/.engine-before/pending" || engine_restored=0
+      else
+        log "WARNING: the engine put back could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished; check the disk, then run $remedy at the approved fresh run"
+      fi
     fi
     if test "$engine_restored" = 1; then
       log "the engine and BUILD from before this install were put back"
@@ -1253,7 +1301,8 @@ put_back() {
 
 # snapshot_installed: keep the build now in bin, with its checksums, as
 # releases/initial, for the first release on a server whose programs were
-# installed by hand.
+# installed by hand. It is on disk before current names it, since it may be the
+# only copy of that build.
 snapshot_installed() {
   local d=$releases/initial p
   rm -rf "$d"
@@ -1265,7 +1314,11 @@ snapshot_installed() {
     cp "$bin/$p" "$d/$p"
     printf '%s  %s\n' "$(sha "$d/$p")" "$p" >>"$d/checksums.txt"
   done
-  write_state current initial
+  if ! flush "$d"/* "$d" "$releases" || ! printf 'initial\n' >"$releases/current.new" \
+    || ! flush "$releases/current.new" || ! mv -f "$releases/current.new" "$releases/current"; then
+    rm -f "$releases/current.new" || true
+    die "could not keep a copy of the programs installed by hand; nothing installed"
+  fi
 }
 
 prune() { # keep the two named builds, remove the rest
@@ -1323,7 +1376,13 @@ keep_engine() {
   if test -f "$bin/BUILD"; then
     if ! cp "$bin/BUILD" "$d/BUILD" || ! cmp -s "$bin/BUILD" "$d/BUILD"; then die "$keep_failed"; fi
   fi
-  : >"$releases/.engine-before/pending" || die "could not mark the engine copy; nothing installed"
+  # On disk before the mark that says it is whole, and both before anything is
+  # replaced.
+  flush "$d"/* "$d" || die "$keep_failed"
+  if ! : >"$releases/.engine-before/pending" || ! flush "$releases/.engine-before" "$releases"; then
+    rm -f "$releases/.engine-before/pending" || true
+    die "could not mark the engine copy; nothing installed"
+  fi
 }
 
 # unknown_unit DIR: the first host watch unit that the installed reporter unit
@@ -1375,7 +1434,8 @@ if test "$mode" = release; then
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then
       say_engine_left
-    else
+    elif test -f "$releases/.engine-before/pending"; then
+      flush_engine || die "the installed engine could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Check the disk, then run it again: sudo ti-release --engine $tag"
       rm -f "$releases/.engine-before/pending"
     fi
     exit 0
@@ -1442,20 +1502,26 @@ if test "$mode" = release; then
   ensure_window
   keep_engine
   refuse_if_engine_busy
-  # The same tag again completes the move from the previous build, so it adds
-  # to what that move replaced: all of them, when nothing says which.
+  # The same tag again completes the move from the previous build, so a rollback
+  # undoes what that move replaced too: all of them, when nothing says which. An
+  # unfinished run between the same builds is that move, and moved may be older;
+  # with no moved.next left it had already become moved.
   from=$cur
+  undo=$moving
   if test "$cur" = "$tag"; then
     from=$(read_state previous)
-    if had=$(moved_between "$releases/moved" "$from" "$tag") || had=$(moved_between "$releases/installing" "$from" "$tag"); then
-      moving="$moving $(printf '%s' "$had" | tr '\n' ' ')"
+    if { moved_between "$releases/installing" "$from" "$tag" >/dev/null && had=$(moved_between "$releases/moved.next" "$from" "$tag"); } \
+      || had=$(moved_between "$releases/moved" "$from" "$tag") || had=$(moved_between "$releases/installing" "$from" "$tag"); then
+      undo="$moving $(printf '%s' "$had" | tr '\n' ' ')"
     else
-      moving=$(printf '%s\n' "$release_programs" | awk '$2 != "engine" { print $1 }' | tr '\n' ' ')
+      undo=$(printf '%s\n' "$release_programs" | awk '$2 != "engine" { print $1 }' | tr '\n' ' ')
     fi
+    # --auto-only replaces none of the weekend programs, so its mark names none.
+    if test "$auto_only" = 0; then moving=$undo; fi
   fi
   # A build saved by an older ti-release lacks some programs (the starter,
   # ti-gateway-heal, universe-rank): keep each one now installed with it.
-  begin_moves "$from" "$tag" "$moving"
+  begin_moves "$from" "$tag" "$moving" "$undo"
   keep_uncarried "$cur"
   if ! install_from "$stage" "$tag" || { test "$engine" = 0 && ! match_operator "$stage" "$tag"; } || ! restart_dashboard_verified; then
     log "$tag did not install, or the dashboard did not stay up on it; putting $cur back"
@@ -1500,8 +1566,8 @@ if test "$mode" = release; then
   fi
   if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"
-  flush_finished "$tag" || die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(test "$engine" = 0 || echo ' --engine') $tag"
-  mv -f "$releases/installing" "$releases/moved"
+  flush_finished "$tag" || die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
+  end_moves
   # The copies kept with $cur stay with it while it is the previous build, so a
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the
   # six-program ti-release").
@@ -1519,13 +1585,13 @@ check_dir "$releases/$prev" || die "the previous build ($prev) is damaged; nothi
 test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"
 finish=$cur
 if test "$cur" = initial; then finish='<tag>'; fi
-test ! -e "$releases/installing" || die "the last install or rollback did not finish, so the installed programs may be from more than one build and a rollback could leave some of them; nothing changed. Finish it first: sudo ti-release $finish, or a newer tag"
+test ! -e "$releases/installing" || die "the last install or rollback did not finish, so the installed programs may be from more than one build and a rollback could leave some of them; nothing changed. Finish it first: sudo ti-release$(class_flag "$releases/installing") $finish, or a newer tag"
 test "$prev" != "$cur" || die "no previous build to roll back to: an install of it died before it was recorded; nothing changed"
 if ! holds "$releases/$prev" ti-gateway-start; then
-  die "rolling back to $prev is refused: it holds no ti-gateway-start (it was saved, or installed by hand, before the starter joined the release), so its ti-reporter predates the flags the installed reporter unit passes and would fail every firing. Roll forward instead: sudo ti-release $(read_state current) or a newer tag; nothing changed"
+  die "rolling back to $prev is refused: it holds no ti-gateway-start (it was saved, or installed by hand, before the starter joined the release), so its ti-reporter predates the flags the installed reporter unit passes and would fail every firing. Roll forward instead: sudo ti-release$(class_flag "$releases/moved") $cur or a newer tag; nothing changed"
 fi
 unknown=$(unknown_unit "$releases/$prev")
-test -z "$unknown" || die "rolling back to $prev is refused: its ti-reporter does not know $unknown, which the installed reporter unit names, and would fail every firing. Roll forward instead: sudo ti-release $cur or a newer tag; nothing changed"
+test -z "$unknown" || die "rolling back to $prev is refused: its ti-reporter does not know $unknown, which the installed reporter unit names, and would fail every firing. Roll forward instead: sudo ti-release$(class_flag "$releases/moved") $cur or a newer tag; nothing changed"
 check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing changed"
 drop_legacy_starter "$cur"
 check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
@@ -1545,7 +1611,7 @@ for p in $programs; do
   if ! printf '%s\n' "$moving" | tr ' ' '\n' | awk -v f="$p" '$1 == f { found = 1 } END { exit !found }'; then
     untouched="$untouched $p"
   elif held_back "$releases/$prev" "$p" && test "${had#* }" != none && test ! -f "$releases/$prev/$(kept_name "$p")"; then
-    die "the previous build ($prev) left $p on ${had%% *}, and no copy of it was kept, so it could not be put back; nothing changed. Roll forward instead: sudo ti-release $cur or a newer tag"
+    die "the previous build ($prev) left $p on ${had%% *}, and no copy of it was kept, so it could not be put back; nothing changed. Roll forward instead: sudo ti-release$(class_flag "$releases/moved") $cur or a newer tag"
   fi
 done
 untouched=${untouched# }
@@ -1588,7 +1654,7 @@ drop_kept "$prev"
 write_state current "$prev"
 finish=$prev
 if test "$prev" = initial; then finish='<tag>'; fi
-flush_finished "$prev" || die "$prev is installed but could not be forced to disk, so $releases/installing is kept and the rollback counts as unfinished. Check the disk, then finish it: sudo ti-release$(test "$engine" = 0 || echo ' --engine') $finish"
-mv -f "$releases/installing" "$releases/moved"
+flush_finished "$prev" || die "$prev is installed but could not be forced to disk, so $releases/installing is kept and the rollback counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $finish"
+end_moves
 if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
 report "$cur" "$prev" "$before"

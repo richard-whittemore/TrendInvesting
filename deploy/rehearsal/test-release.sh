@@ -2375,6 +2375,149 @@ says "copies not flushed" "nothing installed"
 expect "the mark after copies not flushed" unmarked "$(marked)"
 expect "the copies' folder is flushed again before the mark goes" 2 "$(grep -cxF "releases/v1.1.0 v1.1.0 marked v1.1.0" "$FAKE_SYNC_LOG")"
 
+# The command a run prints to finish itself moves no more than the run did:
+# one that left the weekend programs alone is finished with --auto-only, or a
+# weekday reader who follows it would move them.
+fresh_server
+run v1.0.0 >/dev/null
+expect "--auto-only not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.1.0)"
+says "--auto-only not flushed" "finish it: sudo ti-release --auto-only v1.1.0"
+expect "status after --auto-only not flushed" 0 "$(run --status)"
+says "status after --auto-only not flushed" "until sudo ti-release --auto-only <tag> completes"
+expect "--rollback after --auto-only not flushed" 1 "$(run --rollback)"
+says "--rollback after --auto-only not flushed" "Finish it first: sudo ti-release --auto-only v1.1.0"
+expect "the printed command" 0 "$(run --auto-only v1.1.0)"
+on "the printed command" v1.1.0 v1.0.0
+expect "the mark after the printed command" unmarked "$(marked)"
+run --auto-only v1.3.0 >/dev/null
+expect "a rollback of --auto-only not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --rollback)"
+says "a rollback of --auto-only not flushed" "finish it: sudo ti-release --auto-only v1.1.0"
+expect "the rollback's printed command" 0 "$(run --auto-only v1.1.0)"
+on "the rollback's printed command" v1.1.0 v1.0.0
+expect "an --auto-only put-back not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.2.0)"
+says "an --auto-only put-back not flushed" "run sudo ti-release --auto-only <a good tag>"
+# So is one whose retry fails as well, though the last whole move was between
+# the same two builds; its rollback still leaves the weekend programs alone.
+own_weekend() { local p; for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done; }
+still_auto() { # DESCRIPTION: --auto-only v1.1.0, not flushed, names itself
+  expect "$1" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.1.0)"
+  says "$1" "finish it: sudo ti-release --auto-only v1.1.0"
+  run --status >/dev/null
+  says "status after $1" "until sudo ti-release --auto-only <tag> completes"
+}
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+run --rollback >/dev/null
+own_weekend
+still_auto "--auto-only over an undone whole install"
+still_auto "its retry"
+still_auto "its second retry"
+expect "--auto-only once the disk is well" 0 "$(run --auto-only v1.1.0)"
+on "--auto-only once the disk is well" v1.1.0 own
+expect "the rollback of the retried --auto-only" 0 "$(run --rollback)"
+on "the rollback of the retried --auto-only" v1.0.0 own
+# Repeating the tag of a whole install with --auto-only does not make that
+# install smaller: its rollback still puts back all it replaced, also when the
+# repeat was cut short as it finished.
+for cut in none moved installing; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  expect "a put-back not flushed ($cut)" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.2.0)"
+  still_auto "--auto-only of a whole install's tag ($cut)"
+  still_auto "its retry ($cut)"
+  case $cut in
+    moved) expect "the repeat killed as it writes moved" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run --auto-only v1.1.0 2>/dev/null)"
+      # The kept build it was replacing is set aside, as the refusal says.
+      rm -r "$TI_PREFIX/releases/.lock"; mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0" ;;
+    installing) expect "the repeat stopped before its mark goes" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/installing run --auto-only v1.1.0)" ;;
+  esac
+  expect "the repeat completes ($cut)" 0 "$(run --auto-only v1.1.0)"
+  expect "the mark after the repeat ($cut)" unmarked "$(marked)"
+  expect "the rollback of the whole install ($cut)" 0 "$(run --rollback)"
+  on "the rollback of the whole install ($cut)" v1.0.0 v1.0.0
+done
+# One that moved, or may have moved, the weekend programs is not.
+fresh_server
+run v1.0.0 >/dev/null
+expect "a whole install not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+says "a whole install not flushed" "finish it: sudo ti-release v1.1.0"
+run --status >/dev/null
+says "status after a whole install not flushed" "until sudo ti-release <tag> completes"
+: >"$TI_PREFIX/releases/installing"
+run --status >/dev/null
+says "status with a list that cannot be read" "until sudo ti-release <tag> completes"
+expect "an --engine install not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.3.0 marked v1.3.0" synced --engine v1.3.0)"
+says "an --engine install not flushed" "finish it: sudo ti-release --engine v1.3.0"
+# A refused rollback of an --auto-only install names the same class.
+fresh_server
+rm "$TI_PREFIX/bin/ti-gateway-start"
+run --auto-only v1.0.0 >/dev/null
+expect "a rollback to a build with no starter" 1 "$(run --rollback)"
+says "a rollback to a build with no starter" "Roll forward instead: sudo ti-release --auto-only v1.0.0 or a newer tag"
+
+# The engine put back is on disk before its pending mark goes. While it is not
+# known to be, the mark stays, so the next --engine run keeps the first
+# snapshot and never takes one of a torn engine (ADR 0027 §6).
+pending() { test -e "$TI_PREFIX/releases/.engine-before/pending" && echo pending || echo "done"; }
+for f in bin bin/ti-engine bin/operator bin/BUILD; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  expect "an engine put back, $f not flushed" 1 "$(FAKE_SYNC_FAIL="$f v1.2.0 *" synced --engine v1.2.0)"
+  flushed "an engine put back" "$f v1.2.0 marked v1.0.0"
+  says "an engine put back, $f not flushed" "the engine put back could not be forced to disk"
+  on "an engine put back, $f not flushed" v1.0.0 v1.0.0
+  expect "the engine's mark after $f not flushed" pending "$(pending)"
+  expect "the programs' mark after $f not flushed" unmarked "$(marked)"
+  run --status >/dev/null
+  says "status after $f not flushed" "engine install: UNFINISHED"
+  fake_program "$TI_PREFIX/bin/ti-engine" torn
+  expect "the next --engine run after $f not flushed" 1 "$(run --engine v1.2.0)"
+  on "the next --engine run after $f not flushed" v1.0.0 v1.0.0
+  expect "the engine's mark after a flushed put-back" "done" "$(pending)"
+done
+# The installed tag again clears the mark only once the engine is on disk.
+fresh_server
+run --engine v1.0.0 >/dev/null
+FAKE_SYNC_FAIL="bin/ti-engine v1.2.0 *" synced --engine v1.2.0 >/dev/null
+expect "the same --engine tag not flushed" 1 "$(FAKE_SYNC_FAIL="bin/ti-engine *" synced --engine v1.0.0)"
+says "the same --engine tag not flushed" "to disk"
+expect "the engine's mark after the same tag not flushed" pending "$(pending)"
+expect "the same --engine tag" 0 "$(synced --engine v1.0.0)"
+says "the same --engine tag" "nothing to do"
+expect "the engine's mark after the same tag" "done" "$(pending)"
+
+# The copies a put-back needs are on disk before anything is replaced: the
+# hand-installed build and the engine snapshot may have no other copy.
+fresh_server
+expect "a flushed first install" 0 "$(synced --engine v1.0.0)"
+for f in $programs BUILD checksums.txt; do flushed "a first install, before the first program" "releases/initial/$f hand unmarked "; done
+for f in releases/initial releases releases/current.new; do flushed "a first install, before the first program" "$f hand unmarked "; done
+for f in /initial/ti-engine /initial/operator /initial/BUILD /initial/checksums.txt /initial ''; do
+  flushed "an --engine install, before the first program" "releases/.engine-before$f hand unmarked initial"
+done
+for at in releases/initial/ti-engine releases/initial releases/current.new; do
+  fresh_server
+  expect "a first install, $at not flushed" 1 "$(FAKE_SYNC_FAIL="$at *" synced v1.0.0)"
+  says "a first install, $at not flushed" "nothing installed"
+  on "a first install, $at not flushed" hand hand
+  expect "current after $at not flushed" none "$(state current)"
+  expect "the retry after $at not flushed" 0 "$(synced v1.0.0)"
+  expect "the rollback after $at not flushed" 0 "$(run --rollback)"
+  on "the rollback after $at not flushed" hand hand
+done
+for at in /initial/ti-engine /initial ''; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  expect "an engine snapshot, '$at' not flushed" 1 "$(FAKE_SYNC_FAIL="releases/.engine-before$at *" synced --engine v1.1.0)"
+  says "an engine snapshot, '$at' not flushed" "nothing installed"
+  on "an engine snapshot, '$at' not flushed" v1.0.0 v1.0.0
+  expect "the engine's mark, '$at' not flushed" "done" "$(pending)"
+  expect "the programs' mark, '$at' not flushed" unmarked "$(marked)"
+  expect "the retry after '$at' not flushed" 0 "$(synced --engine v1.1.0)"
+done
+
 # The engine and operator move only with --engine, and their tags with them.
 fresh_server
 run --engine v1.0.0 >/dev/null
