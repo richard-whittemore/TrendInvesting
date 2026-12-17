@@ -355,18 +355,29 @@ strategies do. The refusal still reaches the adapter, which still stops.
 - **These programs read the record:** `operator approve` and the fresh run's
   start check, when they read the rebalance in progress; the reporter and the
   dashboard, when they read what became of each order and which reports the
-  engine refused; and `relay.py acknowledge-late-fill`
+  engine refused; the adapter, when it reads at its start which orders have
+  ended, and when it checks the buys a Momentum sale releases; and
+  `relay.py acknowledge-late-fill`
   ([re-delivery](redelivery.md), "What can go wrong"). They count nothing from
-  a report so marked. If a record is damaged, they can't tell whether the
-  engine counted the report. For the Traditional IRA, `operator approve` refuses
+  a report so marked, with one exception: in the adapter's check of those buys,
+  a marked rejection or retirement still ends the sell, so a later fill of it
+  refuses the buys. If a record is damaged, they can't tell whether the engine
+  counted the report. For the Traditional IRA, `operator approve` refuses
   the log (`cannot be read back`). For Boost it warns `CHECK IBKR FIRST` and
   writes no approval until you state the book; with the book stated it writes
   one ([operator](operator.md), "A refused report on a sale"). The reporter
-  refuses the log of either, as for any order record it cannot read. The comparison after the close, journal-query, the daily summary, the
-  state page at the reporter's start and the adapter do not read it yet, so they
-  still show or count a refused report as any other. The alerts on a sale back
-  to 98% don't read it either, but leave out a fill the engine refused, by
-  checking the fill themselves ([alerts and dashboard](alerts-and-dashboard.md)).
+  refuses the log of either, as for any order record it cannot read. The adapter
+  does not start on it, for either strategy (`whether the engine of run ...
+  counted a report is not known`), and refuses the buys of a Momentum rebalance
+  (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
+  at IBKR, and open an issue. The comparison after the close, journal-query, the
+  daily summary and the state page at the reporter's start do not read it yet,
+  so they still show or count a refused report as any other. Nor do three of the
+  adapter's own checks: which earlier runs' logs it still needs, whether an
+  order is still open before planned maintenance, and whether the order named
+  in `acknowledge-late-fill` had ended. The alerts on a sale back to 98% don't
+  read it either, but leave out a fill the engine refused, by checking the fill
+  themselves ([alerts and dashboard](alerts-and-dashboard.md)).
 
 `TestARefusedVenueReportIsRecordedWithItsReason` and
 `TestOnlyAVenueReportsRefusalIsRecorded` (`internal/targetweight`) check what
@@ -383,8 +394,8 @@ refused report changes no book and still stops its order's retirement,
 This is the Traditional IRA's case of a cancellation only the risk gate
 refused. Sell 1 carries an IBKR order ID, and a cancellation of sell 2 arrives
 with that same ID. The engine refuses it, records the refusal, and keeps sell
-2 working. The reporter and `operator approve` read the record and keep sell 2
-working too. The adapter does not yet.
+2 working. The reporter, `operator approve` and the adapter read the record and
+keep sell 2 working too.
 
 - **The refused cancellation raises the urgent "venue report not read" alert**
   ([order lifecycle](order-lifecycle.md)), with the engine's reason. Look for
@@ -404,17 +415,38 @@ working too. The adapter does not yet.
 - **`operator approve` asks for the book** whenever the log holds the refused
   cancellation, cleared or not ([restart](restart.md), "A refused cancellation
   of one of two sells").
-- **The adapter reads sell 2 as ended**, so it is stricter than the engine.
-  It can stop on a later fill of sell 2 that carries the same IBKR order ID as
-  the refused cancellation, before the engine sees the fill. It then names
-  `acknowledge-late-fill`, which leaves the fill out of the engine's book.
-  A fill with another ID reaches the engine, but the adapter refuses the
-  buys it releases (`adapter-limit:sell-fills`). Check the fill at IBKR.
+- **The adapter keeps sell 2 working too.** It sends a later fill of sell 2 to
+  the engine, also under the IBKR order ID of the refused cancellation, and that
+  cancellation does not stop the buys such a fill releases. It does not report
+  the refused cancellation to the engine a second time. If IBKR then reports on
+  another order under that ID while sell 2 is unfinished, the adapter stops
+  (`has not ended`): check both orders at IBKR.
+- **The adapter stops first, at the refused cancellation itself**, and goes on
+  only in a fresh run ([operator](operator.md), "A report on a cleared order",
+  gives the steps). The fresh run did not release sell 2, so its engine refuses
+  a fill of it and the adapter stops again. So wait until IBKR shows sell 2
+  filled or cancelled before you read the book for the approval.
+- **Before the adapter's first start on the fresh run, acknowledge sell 2's
+  trades.** Do it for each trade of sell 2 that IBKR shows, that the ended run's
+  log does not hold, and that carries the same IBKR order ID as the refused
+  cancellation. With the adapter stopped:
+  `python3 adapter/ibkr/relay.py acknowledge-late-fill PENDING_FILE --journal ENGINE_LOG EXEC_ID --after CLIENT_ORDER_ID --reason "what IBKR shows"`.
+  `ENGINE_LOG` is the ended run's log, `EXEC_ID` the trade's execution ID, and
+  `CLIENT_ORDER_ID` sell 2's. The book you stated already includes these trades,
+  and the adapter then passes over them. Without this it sends them to the new
+  engine, which refuses them, and the adapter stops. After that the command
+  refuses too, given the new run's log, and the way on is another fresh run.
+  - **Don't acknowledge a trade of sell 2 under another IBKR order ID.** The
+    adapter holds no end of sell 2 under that ID, so it would stop on the
+    acknowledgement (`the order is not recorded as ended`). Wait, as below.
+  - **Waiting alone avoids the stop only once IBKR no longer replays those
+    trades.** It repeats the day's trades every time the adapter starts.
+  - A trade you had already acknowledged stays passed over.
 
 All this needs a log of rules version 1.43.0 or later. A log of earlier rules
-holds no record of the refusal, so the reporter and `operator approve` read
-sell 2 as cancelled, as their builds from before they read the record do for
-any log.
+holds no record of the refusal, so the reporter, `operator approve` and the
+adapter read sell 2 as cancelled, as their builds from before they read the
+record do for any log.
 
 `TestAReportOnlyTheGateRefusedEndsNoOrderAtTheLogsEnd`,
 `TestARebalanceAfterAClearedCollisionIsReadBack` and
@@ -423,15 +455,19 @@ approval reads, and `TestAFillAfterACancellationTheGateRefusedIsRead`,
 `TestAClearanceOfBothSellsStopsTheIncompletePages`,
 `TestASubmittedReportTheGateRefusedAcknowledgesNothing` and
 `TestADamagedRefusalMarkIsNeverReadAsAReportCounted` (`internal/report`) what
-the reporter does.
+the reporter does. `test_a_fill_after_a_cancellation_the_engine_refused_is_journalled`,
+`test_a_report_a_runs_log_marks_as_refused_is_seeded_as_refused_wherever_a_copy_lies`
+and `AReportTheEngineRefusedEndsNoSell` (`adapter/ibkr`) check what the adapter
+does.
 
 #### A last sale counted and then marked as refused
 
 This is a defect of the engine, for the Traditional IRA. IBKR's report ends the
 last sale of a rebalance, the engine counts it, and then fails to plan the buys.
 It marks the report as refused all the same, with the buys' failure as the
-reason. For the engine the sale is over. The reporter and `operator approve`
-can't tell this from a true refusal, so they hold the sale as unfinished:
+reason. For the engine the sale is over. The reporter, `operator approve` and
+the adapter can't tell this from a true refusal, so they hold the sale as
+unfinished:
 
 - The report raises "venue report not read", and the sale pages as "sell
   incomplete" every session. **Don't sell again because of it:** the sale may

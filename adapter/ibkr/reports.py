@@ -125,6 +125,13 @@ LIFECYCLE_FIELDS = ("account_id", "client_order_id", "instrument_id", "limit_pri
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 
+class RefusedRecord(Record):
+    """A journalled report the engine's log marks as refused: the engine counted nothing from it
+    (docs/manual/engine.md, "A venue report the engine refuses")."""
+
+    __slots__ = ()
+
+
 class UnreportableOrder(Exception):
     """IBKR reported on this engine's order in a form the engine cannot read; the run must stop."""
 
@@ -210,6 +217,10 @@ class OrderReportJournal:
     durable journal, read back on a restart), so IBKR's replay of each
     working order's status and each execution with its commission, which it
     sends on every read after a reconnect, writes nothing twice.
+    One given as a RefusedRecord was refused by the engine, which holds its
+    order as it was: it is not written again, but ends and fills no order, so
+    IBKR's later report on the order is journalled. An end the engine
+    counted is never undone by a refused report after it.
     acknowledged maps each correction the owner acknowledged to the execId
     it corrects (check_acknowledged; ValueError otherwise). late_fills maps
     each execution the owner acknowledged as reported after its order ended
@@ -253,6 +264,9 @@ class OrderReportJournal:
         self._requests = {}
         self._orders = {}
         self._status = {}
+        # The order keys whose status in _status the engine refused, so it
+        # does not end the order (_ended).
+        self._refused = set()
         # Executions awaiting their commission: exec_id to (report, receipt time).
         self._executions = {}
         # Each execution seen, journalled or awaiting its commission, by its
@@ -265,9 +279,10 @@ class OrderReportJournal:
         # executions are journalled: order key to (record, status, the
         # execIds it waits for), kept in held_path.
         self._held = {}
-        # Every fill ID journalled.
+        # Every fill ID journalled, and those of them not marked as refused.
         self._fills = set()
-        # Shares journalled as filled, by client order ID.
+        self._counted = set()
+        # Shares journalled as filled and not refused, by client order ID.
         self._filled = {}
         self._held_path = held_path
         self._owns_lock = owns_lock
@@ -312,8 +327,18 @@ class OrderReportJournal:
                 "was closed), so the held reports in {} are neither read nor written; stop and check which "
                 "adapter is running (docs/manual/paper-trading.md)".format(self._held_path))
 
+    def _ended(self, key):
+        """Whether the order key names was journalled as ended in a report the engine is not known to have refused."""
+        return self._status.get(key) in TERMINAL and key not in self._refused
+
+    def _journalled_status(self, key, status):
+        """Keep the status just journalled for an order; the engine has not refused it."""
+        self._status[key] = status
+        self._refused.discard(key)
+
     def _seed(self, record):
         payload = record.payload
+        refused = isinstance(record, RefusedRecord)
         if payload.get("account_id") != self.account_id:
             return
         if record.event_type in (LIFECYCLE_TYPE, FILL_TYPE):
@@ -331,7 +356,11 @@ class OrderReportJournal:
                     raise UnreportableOrder(str(err)) from None
                 if quantity <= 0:
                     raise UnreportableOrder("journalled order quantity must be positive")
-                self._status[key] = payload.get("status")
+                if refused and self._ended(key) and self._described[key][0] == payload.get("client_order_id"):
+                    return
+                self._journalled_status(key, payload.get("status"))
+                if refused:
+                    self._refused.add(key)
                 self._described[key] = (payload.get("client_order_id"), payload.get("instrument_id"),
                                         payload.get("side"), quantity,
                                         payload.get("limit_price"))
@@ -342,11 +371,12 @@ class OrderReportJournal:
                 raise UnreportableOrder(str(err)) from None
             if quantity <= 0:
                 raise UnreportableOrder("journalled fill quantity must be positive")
-            if payload["fill_id"] not in self._fills:
+            if not refused and payload["fill_id"] not in self._counted:
                 # A fill journalled twice (in the engine's log and a reply
                 # not yet settled) counts its shares once.
                 coid = payload.get("client_order_id")
                 self._filled[coid] = self._filled.get(coid, 0) + quantity
+                self._counted.add(payload["fill_id"])
             self._seen[_exec_base(payload["fill_id"])] = payload["fill_id"]
             self._fills.add(payload["fill_id"])
 
@@ -438,7 +468,7 @@ class OrderReportJournal:
                 continue
             self._require_lock()
             self._sink(record)
-            self._status[key] = status
+            self._journalled_status(key, status)
             del self._held[key]
             self._save_held(self._held)
 
@@ -556,7 +586,7 @@ class OrderReportJournal:
         if described is None or described[0] == client_order_id:
             return
         old, quantity = described[0], described[3]
-        ended = self._status.get(key) in TERMINAL or self._filled.get(old, 0) >= quantity
+        ended = self._ended(key) or self._filled.get(old, 0) >= quantity
         if key in self._held or not ended:
             raise UnreportableOrder(
                 "IBKR gave order ID {} of client {} to order {} while order {}, journalled under it, has not "
@@ -564,6 +594,7 @@ class OrderReportJournal:
                     key[1], key[0], client_order_id, old))
         for kept in (self._described, self._status, self._orders):
             kept.pop(key, None)
+        self._refused.discard(key)
         request = self._requests.get(key)
         if request is not None and request.client_order_id != client_order_id:
             del self._requests[key]
@@ -581,7 +612,7 @@ class OrderReportJournal:
         if key not in self._held and self._status.get(key) == report.lifecycle:
             return
         ended = self._held[key][1] if key in self._held else self._status.get(key)
-        if ended in TERMINAL:
+        if key in self._held or self._ended(key):
             raise UnreportableOrder(
                 "IBKR reported order {} of client {} as {} after reporting it {}: an order that ended does not "
                 "change; check the order in IBKR and reconcile it (docs/manual/paper-trading.md)".format(
@@ -630,7 +661,7 @@ class OrderReportJournal:
             self._held = held
             return
         self._sink(record)
-        self._status[key] = report.lifecycle
+        self._journalled_status(key, report.lifecycle)
 
     def _waiting(self, key):
         """Whether an execution of the order key names still waits for its commission."""
@@ -666,8 +697,10 @@ class OrderReportJournal:
                     report.exec_id, first))
         key = (report.client_id, report.broker_order_id)
         self._take_order_id(key, report.client_order_id)
-        ended = self._status.get(key) in TERMINAL
+        # A trade the owner acknowledged stays passed over, even where the
+        # engine refused the report that ended its order.
         after = self._late_fills.get(report.exec_id)
+        ended = self._ended(key) or (after is not None and self._status.get(key) in TERMINAL)
         if after is not None:
             if not ended or after != report.client_order_id:
                 raise UnreportableOrder(

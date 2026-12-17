@@ -208,7 +208,7 @@ from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, released_quantity, run_logs)
-from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal
+from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
 from quantities import quantity_scale, shares
 import report_versions
 from sender import NotReconciled, make_sender, release_to_request
@@ -1671,6 +1671,12 @@ class AdapterLoop:
         time cannot be read stops the start (ReportRecordInvalid; fail
         closed, AGENTS.md), as every other record the adapter keeps is read
         strictly.
+
+        A report the log of the run that read it marks as refused is given as
+        a RefusedRecord, and so is a copy of it in that run's settlements or
+        awaiting the running run's reply, which carry no mark of their own.
+        One a log holds both marked and not was counted. A damaged mark stops
+        the start (ReportRecordInvalid).
         """
         oldest = list(reversed(chain))
         position = {run: n for n, (run, _) in enumerate(oldest)}
@@ -1679,20 +1685,31 @@ class AdapterLoop:
         bound = len(oldest) - 2
         for k in reversed(range(len(settled))):
             placed[k] = bound = min(position.get(settled[k]["run"], -1), bound)
+        refused = {}
+        for run, log_ in oldest:
+            damaged = next((i.damaged for i in log_.inputs if i.damaged is not None), None)
+            if damaged is not None:
+                raise ReportRecordInvalid("whether the engine of run {} counted a report is not known: {}".format(
+                    run, damaged))
+            refused[run] = ({i.id for i in log_.inputs if i.refused is not None}
+                            - {i.id for i in log_.inputs if i.refused is None})
+        none = frozenset()
         sources = []
 
         def add_settled(at):
             for k, entry in enumerate(settled):
                 if placed[k] != at:
                     continue
+                marked = refused.get(entry["run"], none)
                 sources.append((self.pending.run_ended_path, entry["input"].get("id"), entry["input"].get("type"),
-                                entry["input"].get("schema_version"), entry["input"].get("payload") or {}))
+                                entry["input"].get("schema_version"), entry["input"].get("payload") or {},
+                                entry["input"].get("id") in marked))
                 sources.extend((self.pending.run_ended_path, o["id"], o["event_type"], o["schema_version"],
-                                o["payload"]) for o in entry["outbox"])
+                                o["payload"], o["id"] in marked) for o in entry["outbox"])
         add_settled(-1)
         for n, (run, log_) in enumerate(oldest):
-            sources.extend(("the durable log of run {}".format(run), i.id, i.event_type, i.schema_version, i.payload)
-                           for i in log_.inputs)
+            sources.extend(("the durable log of run {}".format(run), i.id, i.event_type, i.schema_version, i.payload,
+                            i.id in refused[run]) for i in log_.inputs)
             add_settled(n)
         # The outbox's copies of what is placed earlier (the input awaiting
         # its reply, an entry a settlement names, an input this run
@@ -1702,12 +1719,13 @@ class AdapterLoop:
         waiting = self.pending.load()
         if waiting is not None:
             sources.append((self.pending.path, waiting.get("id"), waiting.get("type"), waiting.get("schema_version"),
-                            waiting.get("payload") or {}))
+                            waiting.get("payload") or {},
+                            bool(oldest) and waiting.get("id") in refused[oldest[-1][0]]))
             placed_ids.add(waiting.get("id"))
-        sources.extend((self.outbox.path, e["id"], e["event_type"], e["schema_version"], e["payload"])
+        sources.extend((self.outbox.path, e["id"], e["event_type"], e["schema_version"], e["payload"], False)
                        for e in self.outbox.load() if e["id"] not in placed_ids)
         records = []
-        for where, input_id, event_type, schema_version, payload in sources:
+        for where, input_id, event_type, schema_version, payload, marked in sources:
             if event_type not in EVENT_TIME_FIELD:
                 continue
             unlisted = report_versions.unlisted(input_id, event_type, schema_version, payload)
@@ -1719,7 +1737,7 @@ class AdapterLoop:
                     "the report {} in {} has no {} that can be read (a time with its zone): it is not as the "
                     "adapter records one, so it is never seeded as an order's status; check it against IBKR "
                     "before starting (docs/manual/redelivery.md)".format(input_id, where, field))
-            records.append(Record(event_type, schema_version, payload))
+            records.append((RefusedRecord if marked else Record)(event_type, schema_version, payload))
         return records
 
     def _record(self, record):

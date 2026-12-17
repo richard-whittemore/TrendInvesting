@@ -339,6 +339,24 @@ func TestAnInstanceGatewaysTitleTakesItsInstancesInstruction(t *testing.T) {
 	}
 }
 
+// TestTheLoggedOutPageClearsTheLoginCountOnlyWhenRetriesStopped: the
+// login-failures file is the bound on login attempts that keeps IBKR from
+// locking the login, so the page orders its deletion only under the journal's
+// "login retries stopped", for the joint Gateway and an instance's alike, and
+// the restart stays unconditional (server.md, "The Gateway is logged out",
+// step 3).
+func TestTheLoggedOutPageClearsTheLoginCountOnlyWhenRetriesStopped(t *testing.T) {
+	for _, c := range []struct{ title, file, unit string }{
+		{"host: IB Gateway is logged out", "/var/lib/ti-gateway/login-failures", "ti-gateway"},
+		{"host: IB Gateway (trad-ira) is logged out", "/var/lib/ti-gateway-trad-ira/login-failures", "ti-gateway@trad-ira"},
+	} {
+		want := "; only if the Gateway's journal says login retries stopped, delete " + c.file + "; then run sudo systemctl restart " + c.unit + " ("
+		if got := WhatToDo(c.title); !strings.Contains(got, want) || strings.Count(got, "login-failures") != 1 {
+			t.Errorf("%q: %q lacks the conditional deletion %q", c.title, got, want)
+		}
+	}
+}
+
 // TestNoSentenceRefersToWhatThePageLacks: a page carries the title, one
 // instruction, where the full text is and the key, so no instruction points
 // at a neighbouring manual row or at steps the page does not give.
