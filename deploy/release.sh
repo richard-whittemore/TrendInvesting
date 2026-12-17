@@ -7,20 +7,23 @@
 #                              (no token), check its checksums, that each
 #                              program is a Linux program for this machine,
 #                              and its build attestation, keep the build now
-#                              installed as the previous one, install the seven
-#                              non-engine programs, restart the dashboard, and say what
-#                              changed
+#                              installed as the previous one, install every
+#                              program but ti-engine and operator, restart the
+#                              dashboard, and say what changed; operator too
+#                              when the release's engine build is the installed one
 #   sudo ti-release --engine v1.2.3
-#                              also install the engine, only with all engine
+#                              also install the engine and operator, only with all engine
 #                              instances stopped for an approved fresh run, and
 #                              only when the release's shadow replay says PASS
 #   sudo ti-release --rollback put the previous non-engine build back
 #   sudo ti-release --engine --rollback install the previous programs release's
-#                              engine too, only when its shadow replay says PASS
+#                              engine and operator too, only when its shadow replay says PASS
 #                              (the hand-installed build has none and needs none)
 #   ti-release --programs      print the programs a release carries and
 #                              each one's install class; read-only
 #   ti-release --status        print the programs and engine builds separately,
+#                              an --engine install that did not finish,
+#                              whether operator is shown to match the engine,
 #                              the previous programs tag, and whether a
 #                              kept build (.replaced or .rescue-*) is waiting;
 #                              read-only, takes no lock, needs no root; run it
@@ -58,7 +61,9 @@
 #
 # The engine is left untouched unless --engine is given: crash recovery must
 # use the build that wrote the log (ADR 0027 §6; docs/manual/server.md,
-# "Installing a release"). With --engine every engine instance must be stopped
+# "Installing a release"). operator stays with it: it writes the fresh-run
+# approval that engine reads, so a newer one could write an approval the engine
+# cannot read. With --engine every engine instance must be stopped
 # for an owner-approved fresh run; this script never stops or starts one.
 # The reporter starts afresh at each firing. Only the dashboard is restarted,
 # and it must stay active for three checks a second apart. A transitioning
@@ -113,16 +118,18 @@ releases=$prefix/releases
 # every run installs it at once, like auto) or engine (never automatic:
 # installed only with --engine at an owner-approved fresh run, ADR 0027 §6).
 # The class is read at run time: an entry of any other class refuses every
-# run, and every engine-class entry is skipped without --engine. Only
-# ti-engine is snapshotted before an --engine install and restored after a
-# failed one (keep_engine, put_back), so ti-engine must stay the only
-# engine-class entry until those keep the others too.
+# run, and every engine-class entry is skipped without --engine. operator is
+# engine-class because it writes the fresh-run approval the engine reads;
+# without --engine it moves only to the installed engine's own build
+# (match_operator). Only ti-engine and operator are snapshotted before an
+# --engine install and restored after a failed one (keep_engine, put_back), so
+# they must stay the only engine-class entries until those keep the others too.
 # The release workflow and provision.sh read it with --programs, and
 # deploy/rehearsal/test-release-programs.sh fails if they drift from it.
 release_programs="ti-engine engine
 ti-reporter auto
 ti-dashboard auto
-operator auto
+operator engine
 journal-query auto
 universe-rank auto
 ti-gateway-start weekend
@@ -228,6 +235,112 @@ valid_build_identity() {
     LC_ALL=C grep -qx '[A-Za-z0-9._-]\{1,64\}' "$1"
 }
 
+# same_engine DIR [IDENTITY]: the engine build in DIR is the installed one:
+# the installed BUILD is valid and names IDENTITY (default: DIR's name, or the
+# hand-installed build's own BUILD), and the ti-engine bytes are equal. An
+# identity that is missing or invalid matches nothing (fail closed,
+# docs/manual/server.md, "Installing a release").
+same_engine() {
+  local want=${2:-${1##*/}}
+  if test "$want" = initial; then
+    valid_build_identity "$1/BUILD" || return 1
+    want=$(cat "$1/BUILD")
+  fi
+  valid_build_identity "$bin/BUILD" && test "$(cat "$bin/BUILD")" = "$want" && cmp -s "$bin/ti-engine" "$1/ti-engine"
+}
+
+# operator_source [DIR IDENTITY]: the folder that holds the installed engine's
+# own operator, matching its checksum: DIR (a fetched release), else the
+# current or the previous build. The hand-installed build (initial) is a copy
+# of whatever was in bin, so its operator counts only when its build stamp is
+# the engine's. Fails when none does.
+operator_source() {
+  local d name
+  if test "$#" -eq 2 && same_engine "$1" "$2" && operator_intact "$1"; then printf '%s\n' "$1"; return 0; fi
+  for name in current previous; do
+    d=$(cat "$releases/$name" 2>/dev/null) && test -n "$d" || continue
+    d=$releases/$d
+    if test "${d##*/}" = initial && ! same_stamp "$d/operator"; then continue; fi
+    if same_engine "$d" && operator_intact "$d"; then printf '%s\n' "$d"; return 0; fi
+  done
+  return 1
+}
+operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt")"; }
+
+# build_stamp FILE: the build identity the linker put in FILE
+# (deploy/build-engine.sh). Fails unless FILE holds exactly one.
+build_stamp() {
+  local s
+  s=$(LC_ALL=C grep -aoE 'buildinfo\.Version=[A-Za-z0-9._-]+' "$1" 2>/dev/null | sort -u) || return 1
+  case $s in "" | *$'\n'*) return 1 ;; esac
+  printf '%s\n' "${s#*=}"
+}
+# same_stamp OPERATOR: OPERATOR, the installed engine and BUILD are one build.
+same_stamp() {
+  local op eng
+  op=$(build_stamp "$1") && eng=$(build_stamp "$bin/ti-engine") && test "$op" = "$eng" &&
+    valid_build_identity "$bin/BUILD" && test "$eng" = "$(cat "$bin/BUILD")"
+}
+
+# engine_set_changed: the installed engine, operator or BUILD differs from the
+# copy keep_engine made before the last --engine install.
+engine_set_changed() {
+  local f a b
+  for f in ti-engine operator BUILD; do
+    a=$bin/$f b=$releases/.engine-before/initial/$f
+    if test ! -e "$a" && test ! -e "$b"; then continue; fi
+    cmp -s "$a" "$b" || return 0
+  done
+  return 1
+}
+
+# say_proved ENGINE CURRENT SOURCE: operator matches the engine; it is held back
+# unless the current build is the one that has both, or the hand-installed one
+# (initial), or there is none.
+say_proved() {
+  case $2 in
+    "" | initial | "$3") echo "$1, in step with the engine" ;;
+    *) echo "held back on the engine's build ($1), not $2's" ;;
+  esac
+}
+
+# operator_state: one line on which build operator is on, for --status and the
+# end of an install. It claims the engine's build only when a kept build or, with
+# none to compare, the two programs' build stamps prove it, and warns
+# otherwise. An unfinished --engine install
+# that replaced something comes first, since BUILD is then not to be believed
+# (docs/manual/server.md, "Installing a release").
+operator_state() {
+  local eng=unknown cur src name d hand see="(docs/manual/server.md, Installing a release)"
+  if test -f "$releases/.engine-before/pending" && engine_set_changed; then
+    echo "WARNING: an --engine install did not finish (or is running now), so ti-engine, operator and BUILD may be from different builds; do not approve a fresh run until sudo ti-release --engine <tag> completes $see"
+    return 0
+  fi
+  if valid_build_identity "$bin/BUILD"; then eng=$(cat "$bin/BUILD"); fi
+  cur=$(cat "$releases/current" 2>/dev/null || true)
+  if test ! -f "$bin/operator"; then echo "no operator is installed; --engine installs it with its engine"; return 0; fi
+  hand="installed by hand beside the engine ($eng), UNPROVED: its own build is not recorded; compare the two before approving a fresh run $see"
+  src=$(operator_source) || src=
+  if test -n "$src" && cmp -s "$bin/operator" "$src/operator"; then
+    say_proved "$eng" "$cur" "${src##*/}"
+    return 0
+  fi
+  for name in current previous; do
+    d=$(cat "$releases/$name" 2>/dev/null || true)
+    if test -n "$d" && cmp -s "$bin/operator" "$releases/$d/operator" && ! cmp -s "$bin/ti-engine" "$releases/$d/ti-engine"; then
+      echo "WARNING: $d's, but the engine is $eng; do not approve a fresh run with it until they match $see"
+      return 0
+    fi
+  done
+  if test -z "$src" && same_stamp "$bin/operator"; then say_proved "$eng" "$cur" ""; return 0; fi
+  if test -z "$cur"; then echo "$hand"; return 0; fi
+  if cmp -s "$bin/operator" "$releases/initial/operator" && cmp -s "$bin/ti-engine" "$releases/initial/ti-engine"; then
+    if test "$cur" = initial; then echo "$hand"; else echo "held back, not $cur's: $hand"; fi
+    return 0
+  fi
+  echo "WARNING: UNPROVED: no kept build holds this operator with the engine ($eng); compare the two before approving a fresh run $see"
+}
+
 if test "$mode" = status; then
   st() { cat "$releases/$1" 2>/dev/null || true; }
   echo "current: $(st current)"
@@ -242,6 +355,10 @@ if test "$mode" = status; then
   else
     echo "engine before last --engine: none"
   fi
+  if test -f "$releases/.engine-before/pending"; then
+    echo "engine install: UNFINISHED (or running now, if the lock below is held by a live run); run sudo ti-release --engine <tag> again at the approved fresh run (docs/manual/server.md, If a release fails part way)"
+  fi
+  echo "operator: $(operator_state)"
   lock_stale=0
   if test -d "$releases/.lock"; then
     lpid=$(cat "$releases/.lock/pid" 2>/dev/null || true)
@@ -715,6 +832,28 @@ install_from() {
   done
 }
 
+# match_operator [DIR IDENTITY]: install the installed engine's own operator from
+# the folder operator_source names, the same way install_from does; when there
+# is none, or it is already installed, operator is left as it is.
+match_operator() {
+  local src
+  src=$(operator_source "$@") || return 0
+  if ! cmp -s "$bin/operator" "$src/operator"; then
+    install -m 0755 "$src/operator" "$bin/.operator.new" || return 1
+    mv -f "$bin/.operator.new" "$bin/operator" || { rm -f "$bin/.operator.new"; return 1; }
+    cmp -s "$bin/operator" "$src/operator" || { echo "$bin/operator does not match the build just installed" >&2; return 1; }
+  fi
+  ln -sfn "$bin/operator" "$link_dir/operator"
+}
+
+# say_engine_left: what a run without --engine left as it was, and why.
+say_engine_left() {
+  local state
+  state=$(operator_state)
+  log "the engine was left on its current build: crash recovery needs the build that wrote its durable log (ADR 0027); use --engine only at an owner-approved fresh run"
+  case $state in held*) log "operator was $state; it moves with the engine" ;; *) log "operator: $state" ;; esac
+}
+
 # restart_dashboard_verified: restart the dashboard, wait for it to be active,
 # then require it to stay active for three checks a second apart (its unit is
 # Type=simple, so systemd reports it active before a startup error ends it).
@@ -749,8 +888,8 @@ kept_name() { if test "$1" = ti-gateway-start; then echo .starter-installed; els
 # universe-rank) in NAME's folder, so a later install of NAME, a put-back or a
 # rollback, can put it back (docs/manual/server.md, "Upgrading from the
 # six-program ti-release"). A copy already kept is the original and is never
-# overwritten. Engine-class programs are skipped: keep_engine keeps ti-engine
-# and BUILD, and no other engine-class program is kept anywhere. It runs only
+# overwritten. Engine-class programs are skipped: keep_engine keeps ti-engine,
+# operator and BUILD, and no other engine-class program is kept anywhere. It runs only
 # after the last refusal, just before the install: a refused run must leave no
 # copy behind, or a later put-back would install the program kept then instead
 # of the one installed at that later run. Each copy's sha256 is recorded beside
@@ -826,10 +965,12 @@ check_kept() {
 
 # restore_kept NAME: install the copies keep_uncarried kept in NAME's folder,
 # for the programs NAME does not carry, each only once it matches its recorded
-# checksum (kept_ok); says which one failed.
+# checksum (kept_ok); says which one failed. An engine-class copy, which an
+# older ti-release could keep, is never installed this way.
 restore_kept() {
   local p k
   for p in $programs; do
+    test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
     if test -f "$k" && ! lists "$releases/$1" "$p"; then
       if ! kept_ok "$1" "$p"; then
@@ -858,7 +999,9 @@ drop_kept() {
 }
 
 # put_back NAME: re-check the kept build NAME against its checksums and put it
-# back; says so loudly if it cannot.
+# back; says so loudly if it cannot. With --engine, ti-engine, operator and
+# BUILD come back from keep_engine's copy. Without it the engine never moved,
+# and operator either never moved or is that engine's own (match_operator).
 put_back() {
   local restored=1 engine_restored=1 remedy='sudo ti-release <a good tag>' d=$releases/.engine-before/initial
   if test "$engine" = 1; then remedy='sudo ti-release --engine <a good tag>'; fi
@@ -870,13 +1013,22 @@ put_back() {
       engine_restored=0
     fi
     if test ! -f "$d/BUILD"; then rm -f "$bin/BUILD" || engine_restored=0; fi
+    # No operator was installed, or an older ti-release made the copy.
+    if test "$engine_restored" = 1 && test -f "$d/ti-engine" && test ! -f "$d/operator"; then
+      if operator_source >/dev/null; then
+        match_operator || engine_restored=0
+      else
+        log "ALERT: no operator was kept with the engine put back, so the installed operator may not match it; do not approve a fresh run with it (docs/manual/server.md, Installing a release)"
+      fi
+    fi
     if test "$engine_restored" = 1; then
       rm -f "$releases/.engine-before/pending" || engine_restored=0
     fi
     if test "$engine_restored" = 1; then
       log "the engine and BUILD from before this install were put back"
+      if test -f "$d/operator"; then log "the operator from before this install was put back with its engine"; fi
     else
-      log "ALERT: the engine and BUILD could not be put back; run $remedy"
+      log "ALERT: the engine, operator and BUILD could not be put back; run $remedy"
       restored=0
     fi
   fi
@@ -937,13 +1089,13 @@ report() { # FROM TO BEFORE_HASHES
   done
   log "the dashboard was restarted and is active; the reporter runs the new build at its next firing"
   if test "$engine" = 1; then
-    log "the engine build was installed; no engine was stopped or started. Start it yourself only at the approved fresh run (docs/runbooks/durable-log.md)"
+    log "the engine build and its operator were installed; no engine was stopped or started. Start it yourself only at the approved fresh run (docs/runbooks/durable-log.md)"
   else
-    log "the engine was left on its current build: crash recovery needs the build that wrote its durable log (ADR 0027); use --engine only at an owner-approved fresh run"
+    say_engine_left
   fi
 }
 
-# Preserve the actual installed engine for failed-install recovery, since it
+# Preserve the actual installed engine and its operator for failed-install recovery, since it
 # may differ from releases/current (docs/manual/server.md, Installing a release).
 # A pending snapshot remains the original across retries until installation
 # or engine recovery completes (server manual, "If a release fails part way").
@@ -962,6 +1114,11 @@ keep_engine() {
   if test -f "$bin/ti-engine"; then
     if ! cp "$bin/ti-engine" "$d/ti-engine" || ! cmp -s "$bin/ti-engine" "$d/ti-engine"; then die "$keep_failed"; fi
     if ! printf '%s  ti-engine\n' "$(sha "$d/ti-engine")" >"$d/checksums.txt"; then die "$keep_failed"; fi
+    # Kept only beside an engine: with none to put back, the new pair stays.
+    if test -f "$bin/operator"; then
+      if ! cp "$bin/operator" "$d/operator" || ! cmp -s "$bin/operator" "$d/operator"; then die "$keep_failed"; fi
+      if ! printf '%s  operator\n' "$(sha "$d/operator")" >>"$d/checksums.txt"; then die "$keep_failed"; fi
+    fi
   fi
   if test -f "$bin/BUILD"; then
     if ! cp "$bin/BUILD" "$d/BUILD" || ! cmp -s "$bin/BUILD" "$d/BUILD"; then die "$keep_failed"; fi
@@ -987,10 +1144,13 @@ before=$(hashes)
 
 if test "$mode" = release; then
   cur=$(read_state current)
-  if test "$cur" = "$tag" && { test "$engine" = 0 || { test "$(cat "$bin/BUILD" 2>/dev/null || true)" = "$tag" && cmp -s "$bin/ti-engine" "$releases/$tag/ti-engine"; }; }; then
+  # Nothing to do only when operator is right too: with --engine the tag's
+  # own, else the installed engine's wherever a kept build holds it.
+  if test "$cur" = "$tag" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
+    || { test "$engine" = 1 && same_engine "$releases/$tag" && cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; then
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then
-      log "the engine was left on its current build: crash recovery needs the build that wrote its durable log (ADR 0027); use --engine only at an owner-approved fresh run"
+      say_engine_left
     else
       rm -f "$releases/.engine-before/pending"
     fi
@@ -1061,7 +1221,7 @@ if test "$mode" = release; then
   # A build saved by an older ti-release lacks some programs (the starter,
   # ti-gateway-heal, universe-rank): keep each one now installed with it.
   keep_uncarried "$cur"
-  if ! install_from "$stage" "$tag" || ! restart_dashboard_verified; then
+  if ! install_from "$stage" "$tag" || { test "$engine" = 0 && ! match_operator "$stage" "$tag"; } || ! restart_dashboard_verified; then
     log "$tag did not install, or the dashboard did not stay up on it; putting $cur back"
     put_back "$cur" || true
     die "release $tag not installed; the previous build ($cur) was put back"
@@ -1126,6 +1286,10 @@ check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) fai
 drop_legacy_starter "$cur"
 check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
 check_kept "$prev" || die "a copy kept with the previous build ($prev) failed its check, so it could not be installed; nothing changed. Roll forward instead, or remove that copy and its .sha256 by hand and install the program it stood for with provision.sh services"
+# The pair moves together or not at all; only the hand-installed build can lack one.
+if test "$engine" = 1 && { ! lists "$releases/$prev" ti-engine || ! lists "$releases/$prev" operator; }; then
+  die "the previous build ($prev) does not hold both ti-engine and operator, so the pair cannot be put back; nothing changed. sudo ti-release --rollback puts back its other programs"
+fi
 # The previous build's engine passes the check an --engine install makes
 # (docs/manual/shadow-replay.md, "In the release and nightly on main"). Only
 # the hand-installed build is exempt: it was never a release, and no tag can be
@@ -1148,7 +1312,7 @@ ensure_window
 keep_engine
 refuse_if_engine_busy
 keep_uncarried "$cur"
-if ! install_from "$releases/$prev" || ! restore_kept "$prev" || ! restart_dashboard_verified; then
+if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine" = 0 && ! match_operator; } || ! restart_dashboard_verified; then
   log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back"
   put_back "$cur" || true
   die "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard); the current build ($cur) was put back"
