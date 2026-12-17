@@ -318,6 +318,7 @@ account.
 | IBKR canceled or refused a sale back to 98% before it filled in full. The program will not try again: sell the rest by hand, with the same hand-sale steps. The filled count leaves out any fill the engine refused, so check IBKR's executions for the order before selling by hand, as the page says | urgent | sale |
 | The engine went Degraded or Halted | urgent, repeated until acknowledged | change of state, reason and scope; the same state coming back after another is a new alert |
 | A reconciliation did not match: an unexplained difference (Degraded) or evidence that could not be compared (Halted); see [reconciliation](reconciliation.md) | urgent, repeated until acknowledged | reconciliation; the state change it caused is part of the same alert, not a second one |
+| A pending cash read: only an IRA's cash differs, on a day the Flex reader has not covered; see [reconciliation](reconciliation.md), "A deposit or withdrawal you make" | urgent. More cash than the book, with the account Normal, the kill switch off and no earlier read of less cash undecided, is **for information**: sent once, then listed in the daily summary until it clears. Any other is repeated until acknowledged | pending difference; its turning Degraded is the alert above, a new one |
 | A close snapshot's holdings are not the book adjusted by the fills since it (a trade the engine did not place, a fill it was never given, or a journalled fill IBKR does not show): the same reconciliation alert, its ID `close-snapshot:<snapshot ID>`, the account Degraded on the stock, or Halted when a delisting, merger or symbol change journalled since the book cannot be applied (the check is unverifiable); see [reconciliation](reconciliation.md) | urgent, repeated until acknowledged | snapshot found to differ; none when the reconciliation from the same reading already reported the same holdings and no fill or corporate action is dated between the reconciliation's reading and the snapshot's, whichever came first (a Halt is sent unless the account is already Halted for the same change) |
 | A decision was withheld for missing data (bars, account snapshot, universe, the close histories of the stocks ranked) | urgent | run of the same reason |
 | The same page, for a Boost session withheld as `stale-account-snapshot` because the IBKR adapter's reading after the close could not stand for the close: it adds "The adapter's reading after the close could not stand for the close (broker snapshot ...)" and every reason the snapshot states (for example an order still working at IBKR from any client, an execution since the close, a reading on a later date than the close, holdings or cash that are not the previous close's adjusted by the fills; the full list is in [market data](market-data.md), "What happens to the file"). A run's first reading that is not the book pages as an unverifiable reconciliation instead (the row above). See [paper trading](paper-trading.md), "A paper day" | urgent | run of the same reason: one page, however many sessions it covers |
@@ -340,7 +341,7 @@ account.
 | The run's settings file (`run.env`) is missing or empty although the account has run: the reporter cannot tell which log to read | urgent | account and sign of the run |
 | The reporter cannot check the heartbeat (the calendar does not cover the span) | urgent | account and problem |
 | The reporter set one delivery channel aside (its secret is empty or malformed, or its name is unknown); sent on the channels that still work | urgent | account, channel and problem |
-| "state at reporter start": a channel began with this reporter after the log's earlier events (a new or lost state file, or a channel just named), and something is in force. The page names the engine state when Degraded or Halted, with its scope (an incident a fresh run's approval carried in force included), Boost's stopped buys (with the orders, and whether the boost is on, as soon as the second rejection is reported), the kill switch when engaged, a pending cash read, the margin-cushion alarm when not clear, and each open alert that follows it; each open alert is then sent marked "state at reporter start" and repeats as usual until acknowledged (see "The delivery rules") | urgent | channel: once, when the channel begins |
+| "state at reporter start": a channel began with this reporter after the log's earlier events (a new or lost state file, or a channel just named), and something is in force. The page names the engine state when Degraded or Halted, with its scope (an incident a fresh run's approval carried in force included), Boost's stopped buys (with the orders, and whether the boost is on, as soon as the second rejection is reported), the kill switch when engaged, a pending cash read, the margin-cushion alarm when not clear, and each open alert that follows it; each open alert is then sent marked "state at reporter start" and repeats as usual until acknowledged, except one for information, which is sent once (see "The delivery rules") | urgent | channel: once, when the channel begins |
 | "the daily summary has no channel: name your own ntfy server": `-summary` is set but no ntfy server of your own takes the summary (see "The delivery rules") | routine | account: once, until your own server takes the summary; again if it is later left out or set aside |
 | The server's clock failed its check (the reporter runs `clock-check.sh` with `-clock-check`, after the other alerts of each firing). The page gives the measured skew, or says none was measured, and the remedy ([server](server.md), "The clock"). Sent after two failing checks in a row; not repeated | urgent | the host: one page for the whole server, whichever account's reporter saw it; a passing check resolves it, and the next failure after that is another alert |
 | The daily summary (if asked for) | routine | account and day, once that day's session has closed in the log; never for a warm-up day before the run's declared start |
@@ -397,9 +398,54 @@ itself", below, the row `<host>: <unit> failed`).
 If the log cannot be read, the alert is named by the account the log names,
 or by `-account`, or by the log file's name.
 
+## Action needed or for information
+
+Every alert is one of two classes (owner decision, 2026-12-17):
+
+- **Action needed** is the rule. It covers everything Degraded, Halted,
+  refused, withheld or stopped, the kill switch, and every alert the program
+  does not know to be harmless. How often each is sent is in the next
+  section.
+- **For information** is an alert that needs no action, where the account
+  stays Normal and nothing is withheld or stopped. It is sent **once** and
+  never repeated. There are three:
+  - a **pending cash read** (`reconciliation pending-cash-read`) that found
+    **more** cash than the book, while the account is Normal, the kill
+    switch is off and no earlier read that found less cash is undecided.
+    With less cash every buy waits until that read is decided, and with the
+    account already Degraded or Halted, or the kill switch engaged, something
+    is stopped: the same title is then action needed, and repeats;
+  - an order already alerted as unacknowledged that has since been
+    acknowledged;
+  - the account-changed note.
+
+A pending cash read for information stays open until the difference is
+decided. While it is open, the daily summary lists it under **"Open for
+information"**, whether or not you acknowledged it; the summary has no such
+section when nothing is open. You need not acknowledge it. If you do, its
+GitHub issue closes at once; if you don't, the issue closes when the
+difference is decided. **One exception:** approving a fresh run while it is
+open (stating the book you checked in IBKR) replaces it, and the new run's
+log no longer holds it. The summary then stops listing it, but nothing closes
+its issue: close that issue by hand on GitHub and take its `alert` label off,
+or acknowledge the alert before you stop the old run, and wait for its issue to
+close.
+On Pushover it is one high-priority message, not an emergency. The other two
+report something already over, so they are never listed as open.
+
+"Sent once" means once on each channel. A send that failed is tried again at
+the next firing, and what each channel has taken is in the state file, so a
+restarted reporter does not send it again. A pending cash read that clears
+before a channel could take it is not sent to that channel afterwards.
+
+**If it gets worse, that is a new alert.** A pending cash read that turns
+Degraded sends `<account>: reconciliation unexplained (<id>)` at once, with a
+key of its own, repeated until you acknowledge it. Neither the earlier send
+nor your acknowledgement of the first one holds it back.
+
 ## Repeated until you acknowledge it
 
-A Degraded, Halted, reconciliation, withheld momentum rebalance, withheld-pick or held-back-sell alert is sent again, on every channel,
+A Degraded, Halted, reconciliation, withheld momentum rebalance, withheld-pick or held-back-sell alert that needs action (the section above) is sent again, on every channel,
 each `-repeat-interval` (default 30 minutes, your setting under ADR 0019),
 for as long as you have not acknowledged it, overnight and at weekends too
 (below, "When the reporter runs"). A Gateway outage, and a failed engine,
@@ -459,7 +505,7 @@ days a week** (New York time). So, at any hour:
 A capital-safety alert that arises overnight or at a weekend (a reconciliation
 at the reconnect after the Gateway's nightly restart, a lost heartbeat, a
 refused journal) pages you then. If it is one that repeats (the section
-above; a reconciliation does, a lost heartbeat and a refused journal do not),
+above; a reconciliation that needs action does, a lost heartbeat and a refused journal do not),
 **its repeats continue overnight, every 30 minutes, until you acknowledge
 it**. An operational one, such as a failed unit, reaches Pushover only when a
 session is near, with the default setting. To silence one, acknowledge it with
@@ -554,7 +600,7 @@ and the alerts issue receive operational incidents immediately, including schedu
 | Channel | What it is | Secret |
 | --- | --- | --- |
 | `ntfy` | Push to your phone through ntfy. With `TI_NTFY_SERVER` set to **your own ntfy server** (on the Lightsail box, reachable only over Tailscale; [server](server.md), "Your own ntfy server") it carries every alert **and the daily summary**. With it empty, or naming the public ntfy.sh relay, it carries incident alerts only | `TI_NTFY_TOPIC`, an unguessable topic name; `TI_NTFY_SERVER`, your own server's URL |
-| `pushover` | The second channel, chosen by the owner: Pushover, through its messages API. A page (an urgent alert) is an **emergency** (priority 2): the Pushover app repeats it every 60 seconds until you acknowledge it in the app or 30 minutes pass; any other alert is **high priority** (priority 1). Every message is a short page: the title, what to do now, where the full text is and the alert key ("Pushover details", below). **Incidents only**: the daily summary never goes here | `TI_PUSHOVER_APP_TOKEN`, the application's API token; `TI_PUSHOVER_USER_KEY`, your user key; optionally `TI_PUSHOVER_URL` |
+| `pushover` | The second channel, chosen by the owner: Pushover, through its messages API. A page (an urgent alert that needs action) is an **emergency** (priority 2): the Pushover app repeats it every 60 seconds until you acknowledge it in the app or 30 minutes pass; any other alert is **high priority** (priority 1). Every message is a short page: the title, what to do now, where the full text is and the alert key ("Pushover details", below). **Incidents only**: the daily summary never goes here | `TI_PUSHOVER_APP_TOKEN`, the application's API token; `TI_PUSHOVER_USER_KEY`, your user key; optionally `TI_PUSHOVER_URL` |
 | `github-issues` | One GitHub Issue per alert, readable on your phone in the GitHub app. **Incidents only**: the daily summary never goes here ("Alerts as GitHub Issues", below) | `TI_GITHUB_ISSUES_TOKEN`, an issues-only fine-grained token; `TI_GITHUB_ISSUES_REPO`, the repository as `owner/name`; optionally `TI_GITHUB_API_URL` (https, or http for a listed loopback host such as `127.0.0.1`; any host other than `api.github.com` must also be named in `TI_GITHUB_API_ALLOW_HOST`, with its port when the URL has one, so the token is never sent anywhere you did not name; the reporter never follows a redirect, so the token goes nowhere else) |
 | `stdout` | Prints to the terminal or the system log | none |
 
@@ -694,7 +740,8 @@ The delivery rules:
   alert (a Degraded, Halted or reconciliation alert you have not
   acknowledged) is then sent to it, its title beginning "state at reporter
   start:", and repeats every `-repeat-interval` until you acknowledge it, as
-  on any channel. This is per channel: adding Pushover to an account that has
+  on any channel. A pending cash read that is for information is sent to it
+  the same way, once, with no repeat. This is per channel: adding Pushover to an account that has
   run for weeks starts Pushover at that moment with the state in force, and
   ntfy, which already has its record, is not sent anything again. A channel
   set aside for a bad secret is recorded too, so what it missed while set
@@ -779,7 +826,10 @@ the title is cut first, with an ellipsis, down to 120 characters; then the
 key and account, which are otherwise kept whole up to their own limits (the
 key at 512 characters, the account at 128; a longer one is cut with an
 ellipsis). A title the program does not know gets, as what to do, a pointer
-to "Which chapter explains each alert". The test of the manual
+to "Which chapter explains each alert". A pending cash read that is for
+information says "Nothing now, if you moved money that day; otherwise check
+IBKR's activity for the transfer" in place of its title's sentence, which
+points to the recovery runbook. The test of the manual
 (`internal/manualaudit`) holds every alert's sentence to its row, so editing
 the first sentence of a row's "What you do" cell changes the page with it.
 One alert is always one
@@ -926,6 +976,9 @@ the alert resolves:
 - an alert that repeats until you acknowledge it closes when the journal
   records your acknowledgement (`operator acknowledge`); it is not opened
   again;
+- a pending cash read that is for information closes when the difference is
+  decided, or when you acknowledge it, if that is sooner; after a fresh run
+  that replaced it, close it by hand ("Action needed or for information");
 - a page the reporter resolves for the other channels, such as a failed unit
   that recovers, a Gateway that logs in again or a clock check that passes
   again, closes its issue in the same firing. If the `github-issues` channel
@@ -1451,7 +1504,7 @@ instance name used to build the account's units, such as `trad-ira`; required
 for momentum journals);
 `-send-timeout` (default 30 seconds per send); `-repeat-interval` (default 30
 minutes; how often an unacknowledged Degraded, Halted or reconciliation alert
-is sent again; must be positive); `-ack-within` (default 10 minutes: how long
+that needs action is sent again; must be positive); `-ack-within` (default 10 minutes: how long
 an order to be sent may go unacknowledged by IBKR, from its commit, before an
 alert; it must be positive); `-cash-ledger` (the Flex reader's ledger of the
 account's deposits and withdrawals, `/var/lib/trend-investing/flex/<instance>/cash-movements.jsonl`,
@@ -2192,6 +2245,9 @@ account or does not follow the last accepted snapshot replaces none of them.
   refused, such as one of an order IBKR had already reported on, changes
   nothing: the order still says "released (send requested)". One the program
   cannot read is counted in "Inputs not read".
+- "Open for information", near the end, names each alert for information that
+  is still open when the summary is sent, and since when ("Action needed or
+  for information", above). It is left out when there is none.
 - Orders and fills are listed on the day (UTC) the log records them, and a
   past day's figures never change. So an order released on one day and
   retired on a later one still says "released (send requested)" for the first
@@ -2338,7 +2394,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held` | Class: capital-safety. urgent | this chapter, "What pages for an IRA" |
 | `<instance>: sell of <instrument> ended <how>, <n> shares unsold at its end; a later rebalance has since been decided` | Class: capital-safety. urgent | this chapter, "What pages for an IRA" |
 | `<instance>: sell of <instrument> held back, <n> of its <m> shares counted as already being sold` | Class: capital-safety. urgent, repeated until acknowledged | this chapter, "What pages for an IRA" |
-| `<account>: reconciliation pending-cash-read (<id>)`. Its text begins "<account>: cash differs from the book by <amount> (<direction>) on <day>; the Flex reader has not covered that day yet; the account stays <state>; <buys>; it becomes Degraded if unexplained after the Flex reader covers <day> or more than 2 sessions close since, whichever comes first.", where `<state>` is the state already in force, and the sentence reads "the account is <state>" instead of "stays" when the same reconciliation input also moved the state (it settled an earlier pending difference as Degraded on cash), `<direction>` is "an increase, like a deposit" or "a decrease, like a withdrawal", and `<buys>` is "buys continue, sized without the increase until the reader explains it" or "buys are withheld until the reader explains it, and sells and exits continue". The account's state does not change; the public relay's copy leaves the amount out; a later reading of the same difference sends nothing, its settling sends nothing, and only its turning Degraded sends the reconciliation alert above | urgent, repeated until acknowledged | [reconciliation](reconciliation.md), "A deposit or withdrawal you make" |
+| `<account>: reconciliation pending-cash-read (<id>)`. Its text begins "<account>: cash differs from the book by <amount> (<direction>) on <day>; the Flex reader has not covered that day yet; the account stays <state>; <buys>; it becomes Degraded if unexplained after the Flex reader covers <day> or more than 2 sessions close since, whichever comes first.", where `<state>` is the state already in force, and the sentence reads "the account is <state>" instead of "stays" when the same reconciliation input also moved the state (it settled an earlier pending difference as Degraded on cash), `<direction>` is "an increase, like a deposit" or "a decrease, like a withdrawal", and `<buys>` is "buys continue, sized without the increase until the reader explains it", "buys are withheld while an earlier cash decrease is undecided, and sells and exits continue" (an increase found while an earlier decrease waits) or "buys are withheld until the reader explains it, and sells and exits continue". The account's state does not change; the public relay's copy leaves the amount out; a later reading of the same difference sends nothing, its settling sends nothing, and only its turning Degraded sends the reconciliation alert above | urgent. An increase with the account Normal, the kill switch off and no earlier decrease undecided is for information: sent once, then in the daily summary until it clears ("Action needed or for information"). Otherwise repeated until acknowledged | [reconciliation](reconciliation.md), "A deposit or withdrawal you make" |
 | `<account>: venue report <id> not read` | Class: capital-safety. urgent | [order lifecycle](order-lifecycle.md) |
 | `<account>: operator clearance <id> not read`. Its text names the clearance's order IDs when its record can be read that far | Class: capital-safety. urgent | [order lifecycle](order-lifecycle.md) |
 | `<account>: operator clearance <id> refused`. Its text names the clearance's order IDs | Class: capital-safety. urgent | [order lifecycle](order-lifecycle.md) |
@@ -2415,7 +2471,7 @@ and whether the alert is urgent:
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety. The NYSE calendar does not cover the span (it covers 2022 to 2030), so a silent engine would go unreported. Once per problem; the run exits with the error | Install a build whose calendar covers the year. Until then check the engine yourself each trading day |
 | `<host>: the server's clock failed its check` | Class: capital-safety. The reporter runs the clock check (`/usr/local/libexec/trend-investing/clock-check.sh`) at every firing, after it has sent the firing's other alerts, so a slow check never holds them back. A clock behind IBKR's makes every engine on the server count the account reading as stale and withhold every sell (ADR 0019). **When it pages:** after two checks in a row fail, one timer period apart, so within 10 minutes of the clock going wrong; a single failing check (a reference briefly unreachable, say) pages nothing, and one passing check starts the count again. A check recorded more than 150 seconds ahead of the time now means the clock was set back, and that counts as a failed check in its own right (the alert then says the clock stepped back by about so long), so a clock that keeps stepping back pages on the second firing that finds it. **Once per server:** the clock is the server's, so every account's reporter shares one record of it, `/var/lib/trend-investing/reports/host-clock.json` (`-clock-state`), under a lock: one check per 5-minute period, one page per fault, whichever account's reporter made the check. The alert gives the time of the check, the skew it measured (this clock minus the reference), or says none was measured (the clock not synchronised, no reference reachable, the check missing, not executable or timed out), or that its output could not be read, and what the check said. It is not repeated; when a later check passes the failure is forgotten, channel by channel (its GitHub issue is closed and its Pushover emergency cancelled first; ntfy has nothing to close), so drifting again pages again. A channel that works forgets it at once. If `github-issues` is set aside at that moment (a missing token), its record is kept and the issue is closed by the first firing in which GitHub works again; ntfy is not held back by it. The same holds if the close fails (GitHub down, or its token refused): only that channel's record is kept, to retry the close, and a new fault still pages ntfy. A channel taken out of `-channel` has its record dropped by the next passing check, and the program no longer reaches what it opened: if `github-issues` was removed, close the open issue by hand. Reporters on one host naming different `-channel` lists share this record, so keep the lists the same | Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time ([server](server.md), "The clock"). If the alert says the check **is missing**, run `sudo deploy/provision.sh clock`, which installs it. If it says the check **is not executable by this user**, the reporter's user (`ti-trader`) cannot run it: `sudo chmod 0755 /usr/local/libexec/trend-investing/clock-check.sh` (or run `provision.sh clock` again). If it says the check **timed out after 40s**, the check hung (a reference or `timedatectl` did not answer): run it by hand to see which, and check the network and `systemctl status systemd-timesyncd`. If it says the output **could not be read**, read what the check said in the alert; the check's wording and the reporter disagree, so install a matching build. Until the clock is right, expect sales to be withheld as `stale-broker-snapshot` |
 
-The daily summary's last line, "Clock check: ok at <time> (...)" or "Clock check:
+The daily summary's line near its end, "Clock check: ok at <time> (...)" or "Clock check:
 FAILED at <time> (...)", is the check the reporter ran in the same firing that
 sent the summary, or, when another account's reporter was checking at that
 moment, the last check recorded for the server; it appears only when the unit
@@ -2577,7 +2633,7 @@ the other cards are unaffected.
 | The journal says "reporter: waiting for the account's first run: .../run.env is missing or empty (start the engine once)", and the unit is not failed | No engine run has been started for the account, so there is no log to report on. The firing sends no alert of its own and, with nothing else wrong, succeeds and pings the outside heartbeat, so your Healthchecks check stays up: the reporter is alive, there is simply nothing to report yet ([server](server.md), "The reporter before the first run"). Nothing is paged | Nothing. Start the engine by `docs/runbooks/durable-log.md`, "Restarting an engine"; the next firing follows its log |
 | `<account>: the run's settings file is missing`, urgent, and the unit failed | Class: capital-safety. `run.env` is missing or empty, but the account has run: the reporter's marker `<account>.ran` is in `/var/lib/trend-investing/reports`, or a `.log` file is in the engine's folder, or that folder cannot be listed. It does not know which log to read, so nothing in the log is sent and no summary; it does not check the heartbeat (the alert says why it is unchecked), sends no ping, and the firing fails | Write `run.env` back as `docs/runbooks/durable-log.md`, "Restarting an engine", says; the next firing follows the log. Never delete the marker to silence this: it records that a run happened |
 | The unit failed: the journal says the log named by `run.env` cannot be read or is missing | `run.env` exists, so a run was started and its log is expected: the reporter sends an alert for the unreadable journal on the channels it can and the firing fails, with no heartbeat ping. The unit's failure is paged once by the hook (`<host>: ti-reporter@boost.service failed`, below), not at every firing, with a reminder at most once an hour while every firing fails | Find the log `TI_RUN` names in `run.env` and restore it or correct `run.env` (`docs/runbooks/durable-log.md`); the next firing follows it |
-| `<account>: state at reporter start: <state>`, urgent, then each open alert with its title beginning "state at reporter start:" | Class: capital-safety. This channel began with the reporter after the log's earlier events: the state file is new or was lost (moved aside, say), or you just named the channel in `-channel`. It is sent no routine history, only what is in force: the page names the engine state and scope, an engaged kill switch, a pending cash read, the margin-cushion alarm, every open alert and, while a session is near, any failed trading unit (named with its manual row; at other hours its own alert tells you), and those open alerts repeat until acknowledged. Once per channel | Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with `operator acknowledge` and the key it gives ([operator](operator.md), "Acknowledging an alert"). Check the account on the dashboard or with `journal-query` |
+| `<account>: state at reporter start: <state>`, urgent, then each open alert with its title beginning "state at reporter start:" | Class: capital-safety. This channel began with the reporter after the log's earlier events: the state file is new or was lost (moved aside, say), or you just named the channel in `-channel`. It is sent no routine history, only what is in force: the page names the engine state and scope, an engaged kill switch, a pending cash read, the margin-cushion alarm, every open alert and, while a session is near, any failed trading unit (named with its manual row; at other hours its own alert tells you), and those open alerts repeat until acknowledged, except one for information, which is sent once. Once per channel | Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with `operator acknowledge` and the key it gives ([operator](operator.md), "Acknowledging an alert"). Check the account on the dashboard or with `journal-query` |
 | `<host>: <unit> failed`, urgent, once per failure: the unit is `ti-engine@boost.service`, `ti-adapter-boost.service`, `ti-reporter@boost.service`, `ti-gateway.service` (the Gateway: it holds back the outside heartbeat while it stays down, and [server](server.md) "What can go wrong" has its row) or `ti-gateway-guard.service` (the Gateway port guard: its hook pages once, a reporter firing retries a missed page and resolves the incident when the guard is `active (exited)`; no reminders or heartbeat hold, [server](server.md), "A failed unit") or `ti-data.service` (the data job, which has no reminders and never holds back the heartbeat; its page ends when a later run ends well, [server](server.md), "A failed unit"). The text names the unit, the failed run's own last journal line as the reason (or, for a run that wrote nothing, systemd's line about that run) and the manual row to read | Class: operational (capital-safety for trading units near a session). A unit failed. For the engine, the adapter and the reporter, systemd does not restart it, though the reporter's timer runs it again within 5 minutes; systemd restarts the Gateway after most stops, but not after exit 64, 65, 77 or 78, nor after three failed starts within 10 minutes. For the data job, its timer runs it again at the next firing. For every unit, the Gateways included, the `ti-unit-failed@<unit>.service` unit started by the unit's `OnFailure=` sent this incident to your own ntfy server and the alerts repository within a minute; Pushover follows the paging invariant above; it carries no balance, account number or secret. The page is keyed by the run that began the failure (systemd's invocation ID). Every run that fails before the unit is seen well again (a unit restarted that fails again, a reporter failing at each firing) is the same failure: no second page and no resolve-and-trigger of its incident, only (engine, adapter, reporter and Gateway; never the data job) `<host>: <unit> still failing`, no more than once per hour, or per escalation period if longer for as long as the unit stays failed, saying since when and, once two or more runs are known to have failed, how many. The reporter's every firing asks systemd for the engine's, the adapter's and the Gateway's state and run at its start too (the data job's only to page it once if the hook could not, and to end its incident when it is inactive): it pages a failure the hook missed, and forgets the page of a unit no longer failed (closing its GitHub issue and cancelling its Pushover emergency first); a failure after that pages again. A reporter's own failure is resolved by its next clean firing. While an engine, an adapter or a Gateway is failed the reporter sends no outside heartbeat ping ([server](server.md), "A failed unit") | Read the unit's row in its chapter (the engine's or the adapter's; for the data job, [server](server.md), "The data job fails"), `journalctl -u <unit>` for the whole reason, then start the engine or the adapter as that row says. Nothing restarts them for you, with one exception: the Gateway healer starts an adapter again after restarting its Gateway, when IBKR's link had not come back by the end of a scheduled window ([server](server.md#the-gateway-is-logged-out), "Gateway healer"); the data job's timer runs it again |
 | `<host>: <unit> still failing`, urgent when escalated: "still failing since <time>", plus ", N failed runs" only when two or more runs are known | Class: operational (capital-safety for trading units near a session). The unit paged as `<host>: <unit> failed` is still failed and was never seen well between: a unit that failed once and stays failed (nothing restarts it) gets this reminder no more than once per hour (or per escalation period if longer) with no count, and one that has failed again, run after run, gets it with the count of its failed runs. This is a reminder of the same failure, not a new page. It carries no journal line. It stops when the unit is seen well (a firing finds the engine or the adapter not failed, or the reporter finishes a clean firing), which resolves the incident | Act on the first page's manual row; for the reporter, the row of its error (`journalctl -u ti-reporter@boost`), such as starting the engine once or fixing a channel |
 | A trading unit failed and no page about it came | The hook could not reach a channel (`systemctl status ti-unit-failed@<unit>` shows it failed), or the unit failed before the hook was installed. Outside session-near hours Pushover is held back on purpose, and ntfy and the alerts repository have it. Otherwise the next reporter firing pages it (within 5 minutes), and, while a session is near, the state-at-start page names every failed trading unit | Wait for the next firing; if nothing comes, `systemctl --failed` on the server shows the unit, and the reporter's own error (`journalctl -u ti-reporter@boost`) says why it could not page |
@@ -2697,6 +2753,9 @@ nor that nothing was analysed ("Its log", above).
   `TestAJournalTheReporterCannotReadStillAlertsAndChecksTheHeartbeat`,
   `TestAFailureOnOneChannelIsNeverADeliveryAndOnlyThatChannelIsRetried`,
   `TestAnUnacknowledgedHaltRepeatsOnBothChannelsUntilAcknowledged`,
+  `TestAnAlertForInformationIsSentOnceAndListedInTheDailySummary`,
+  `TestASituationThatWorsensIsANewAlertSentAtOnceAndRepeated`,
+  `TestAFailedSendOfAnAlertForInformationIsTriedAgain`,
   `TestTheDailySummaryNeverGoesThroughThePublicRelayOrToTheIncidentsChannel`,
   `TestTheSecretsFileSuppliesTheChannelSecrets`,
   `TestOneChannelsBadSecretNeverSilencesTheOther`,
@@ -2713,7 +2772,9 @@ nor that nothing was analysed ("Its log", above).
   `TestAFailureAfterTheUnitWasSeenWellPagesAgain`,
   `TestAFiringThatFindsATradingUnitFailedSendsNoPing` and
   `TestTheTimerMakesTheRepeatAndAcknowledgementBoundsTrue`; in
-  `internal/report`, `TestTheStateAtReporterStartNamesBoostsStoppedBuys`,
+  `internal/report`, `TestEveryKindNeedsActionUnlessItIsListedForInformation`,
+  `TestAPendingCashReadIsForInformationOnlyWhileNothingIsWithheld`,
+  `TestTheStateAtReporterStartNamesBoostsStoppedBuys`,
   `TestTheSecondRejectionStopsBuysAtOnceInTheStanding` and
   `TestAnUnreadableDecisionDoesNotSilenceTheStandingAndIsNamedAsPossiblyStopping`.
 - Tests in `cmd/dashboard`, among them `TestEveryRouteRefusesEveryWritingMethod`,
