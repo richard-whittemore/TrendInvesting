@@ -272,7 +272,7 @@ operator_source() {
   local d name
   if test "$#" -eq 2 && same_engine "$1" "$2" && operator_intact "$1"; then printf '%s\n' "$1"; return 0; fi
   for name in current previous; do
-    d=$(cat "$releases/$name" 2>/dev/null) && test -n "$d" || continue
+    d=$(build_named "$name") && test -n "$d" || continue
     d=$releases/$d
     if test "${d##*/}" = initial && ! same_stamp "$d/operator"; then continue; fi
     if same_engine "$d" && operator_intact "$d"; then printf '%s\n' "$d"; return 0; fi
@@ -331,7 +331,7 @@ operator_state() {
     return 0
   fi
   if valid_build_identity "$bin/BUILD"; then eng=$(cat "$bin/BUILD"); fi
-  cur=$(cat "$releases/current" 2>/dev/null || true)
+  cur=$(current_build)
   if test ! -f "$bin/operator"; then echo "no operator is installed; --engine installs it with its engine"; return 0; fi
   hand="installed by hand beside the engine ($eng), UNPROVED: its own build is not recorded; compare the two before approving a fresh run $see"
   src=$(operator_source) || src=
@@ -340,7 +340,7 @@ operator_state() {
     return 0
   fi
   for name in current previous; do
-    d=$(cat "$releases/$name" 2>/dev/null || true)
+    d=$(build_named "$name")
     if test -n "$d" && cmp -s "$bin/operator" "$releases/$d/operator" && ! cmp -s "$bin/ti-engine" "$releases/$d/ti-engine"; then
       echo "WARNING: $d's, but the engine is $eng; do not approve a fresh run with it until they match $see"
       return 0
@@ -388,6 +388,16 @@ held_back() {
   test "${had%% *}" != "${1##*/}"
 }
 
+# differs DIR PROGRAM: the installed PROGRAM is not the one the build DIR
+# records. A DIR that says nothing of PROGRAM cannot tell, so it does not differ.
+differs() {
+  local had now=none
+  had=$(recorded "$1" "$2")
+  test -n "$had" || return 1
+  if test -f "$bin/$2"; then now=$(sha "$bin/$2") || now=; fi
+  test "${had#* }" != "$now"
+}
+
 # tag_of PROGRAM: the release tag the installed PROGRAM is on, or unknown. The
 # installed bytes decide: a tag is said only when a kept build records it with
 # this very sha256, or its own checksums do, so an install that was cut short,
@@ -426,7 +436,8 @@ moved_list() {
 # before current. So when both name one build and releases/installing is for a
 # move between it and another, the run died between the two writes, with that
 # other build installed, checked and kept, and current is the other one
-# (docs/manual/server.md, "Installing by class").
+# (docs/manual/server.md, "Installing by class"). An install that finds both
+# names alike removes previous before it writes such a mark.
 current_build() {
   local cur other='' from='' to='' _
   cur=$(cat "$releases/current" 2>/dev/null || true)
@@ -437,6 +448,10 @@ current_build() {
   fi
   printf '%s\n' "$cur"
 }
+
+# build_named current|previous: the build that name stands for, with current as
+# current_build reads it.
+build_named() { if test "$1" = current; then current_build; else cat "$releases/$1" 2>/dev/null || true; fi; }
 
 # class_flag FILE: " --auto-only" when the list FILE (releases/installing or
 # moved) is whole and names no weekend program, else nothing. A printed command
@@ -1451,8 +1466,9 @@ if test "$mode" = release; then
     done
   fi
   # The auto and weekend programs to install that the installed build TAG left
-  # on another build: a tag installed with --auto-only is finished by the same
-  # tag without it.
+  # on another build, or whose installed bytes are not TAG's: a tag installed
+  # with --auto-only is finished by the same tag without it, and so is one put
+  # back over programs the records did not describe.
   still_held=0
   moving=
   for p in $programs; do
@@ -1461,7 +1477,7 @@ if test "$mode" = release; then
       weekend) if test "$auto_only" = 1; then untouched="$untouched $p"; continue; fi ;;
     esac
     moving="$moving $p"
-    if test "$cur" = "$tag" && held_back "$releases/$tag" "$p"; then still_held=1; fi
+    if test "$cur" = "$tag" && { held_back "$releases/$tag" "$p" || differs "$releases/$tag" "$p"; }; then still_held=1; fi
   done
   untouched=${untouched# }
   # Nothing to do only when no such program is left and operator is right too: with --engine the tag's
@@ -1572,6 +1588,8 @@ if test "$mode" = release; then
   undo=$moving
   if test "$cur" = "$tag"; then
     from=$(read_state previous)
+    # With no previous build the lists are for a move from the tag to itself.
+    test -n "$from" || from=$tag
     if had=$(moved_between "$releases/moved" "$from" "$tag") \
       || { moved_toward "$releases/installing" "$from" "$tag" >/dev/null && had=$(moved_toward "$releases/moved.next" "$from" "$tag"); } \
       || had=$(moved_toward "$releases/installing" "$from" "$tag"); then
@@ -1581,6 +1599,15 @@ if test "$mode" = release; then
     fi
     # --auto-only replaces none of the weekend programs, so its mark names none.
     if test "$auto_only" = 0; then moving=$undo; fi
+  fi
+  # Names alike here are not from this run's own writes, and current_build must
+  # not take them for that, so previous goes. A mark naming only the current
+  # build comes first: what is installed is not known until this run ends.
+  if test "$(read_state previous)" = "$cur"; then
+    begin_moves "$cur" "$cur" "$moving"
+    if ! rm -f "$releases/previous" || ! flush "$releases"; then
+      die "could not remove $releases/previous, which names the current build; nothing installed"
+    fi
   fi
   # A build saved by an older ti-release lacks some programs (the starter,
   # ti-gateway-heal, universe-rank): keep each one now installed with it.
@@ -1627,13 +1654,8 @@ if test "$mode" = release; then
     put_back "$cur" || true
     die "release $tag not recorded; the previous build ($cur) was put back${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
-  # previous goes first, as current_build expects. One that names the build just
-  # installed is no build to roll back to.
-  if test "$cur" != "$tag"; then
-    write_state previous "$cur"
-  elif test "$(read_state previous)" = "$tag"; then
-    rm -f "$releases/previous"
-  fi
+  # previous goes first, as current_build expects.
+  if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"
   flush_finished "$tag" || die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
   end_moves

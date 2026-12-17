@@ -2367,6 +2367,96 @@ says "the rollback after both names alike" "no previous build to roll back to"
 expect "the tag after both names alike" 0 "$(run v1.1.0)"
 says "the tag after both names alike" "already installed; nothing to do"
 
+# Names alike before the run say nothing about where it got to, so a mark it
+# leaves is not read as a run that died between its two writes.
+alike() { # v1.1.0 in both names, no mark, v1.0.0 installed and kept
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  for name in current previous; do echo v1.1.0 >"$TI_PREFIX/releases/$name"; done
+}
+alike
+FAKE_MV_FAIL=$TI_PREFIX/releases/v1.0.0 FAKE_RM_KILL=$TI_PREFIX/releases/installing run v1.0.0 >/dev/null 2>&1
+rm -rf "$TI_PREFIX/releases/.lock"
+on "names alike, then an install put back" v1.1.0 v1.1.0
+run --status >/dev/null
+says "names alike, then an install put back" "current: v1.1.0"
+says "names alike, then an install put back" "programs install: UNFINISHED"
+expect "a failed install after that" 1 "$(run v1.2.0)"
+on "a failed install after that" v1.1.0 v1.1.0
+# Killed at each step before the first program is replaced, it never reads as
+# installed, and the tag installs.
+for at in mv:moved.next mv:installing rm:previous second:installing; do
+  alike
+  case $at in
+    mv:*) vars=("FAKE_MV_KILL=$TI_PREFIX/releases/${at#*:}") ;;
+    rm:*) vars=("FAKE_RM_KILL=$TI_PREFIX/releases/${at#*:}") ;;
+    second:*) vars=("FAKE_MV_KILL=$TI_PREFIX/releases/${at#*:}" FAKE_MV_KILL_SECOND=1) ;;
+  esac
+  expect "names alike, killed at $at" 137 "$(export "${vars[@]}"; run v1.0.0 2>/dev/null)"
+  rm -rf "$TI_PREFIX/releases/.lock"
+  run --status >/dev/null
+  says "names alike, killed at $at" "current: v1.1.0"
+  expect "the tag after names alike, killed at $at" 0 "$(run v1.1.0)"
+  if grep -q 'nothing to do' "$work/out"; then fail "names alike, killed at $at: nothing to do"; fi
+  on "the tag after names alike, killed at $at" v1.1.0 v1.1.0
+done
+# With no previous build the mark is still whole, so --auto-only is finished by
+# --auto-only, however often it fails.
+alike
+auto_again() { # DESCRIPTION: --auto-only v1.1.0, killed as it ends, names itself
+  expect "$1" 137 "$(FAKE_RM_KILL=$TI_PREFIX/releases/installing run --auto-only v1.1.0 2>/dev/null)"
+  # The same tag's older copy, which the kill left, is cleared by hand too.
+  rm -rf "$TI_PREFIX/releases/.lock" "$TI_PREFIX/releases/.replaced"
+  run --status >/dev/null
+  says "$1" "until sudo ti-release --auto-only <tag> completes"
+}
+auto_again "--auto-only over names alike"
+auto_again "--auto-only with no previous build"
+auto_again "--auto-only with no previous build again"
+expect "--auto-only with no previous build finishes" 0 "$(run --auto-only v1.1.0)"
+on "--auto-only with no previous build finishes" v1.1.0 v1.0.0
+# A run that moves only the auto programs leaves the weekend ones where they
+# were, which the records can't say, so the installed bytes decide whether the
+# tag is all there.
+alike
+expect "a failed --auto-only over names alike" 1 "$(run --auto-only v1.2.0)"
+on "a failed --auto-only over names alike" v1.1.0 v1.0.0
+expect "the tag after a failed --auto-only over names alike" 0 "$(run v1.1.0)"
+on "the tag after a failed --auto-only over names alike" v1.1.0 v1.1.0
+expect "that tag once it is all in" 0 "$(run v1.1.0)"
+says "that tag once it is all in" "already installed; nothing to do"
+alike
+run --auto-only v1.3.0 >/dev/null
+expect "the rollback of --auto-only over names alike" 0 "$(run --rollback)"
+on "the rollback of --auto-only over names alike" v1.1.0 v1.0.0
+expect "the tag after that rollback" 0 "$(run v1.1.0)"
+on "the tag after that rollback" v1.1.0 v1.1.0
+# The operator line goes by the same current build as the current line.
+fresh_server
+run --engine v1.0.0 >/dev/null
+FAKE_MV_KILL=$TI_PREFIX/releases/current run v1.1.0 >/dev/null 2>&1
+run --status >/dev/null
+says "operator after an install killed at current" "operator: held back on the engine's build (v1.0.0), not v1.1.0's"
+fresh_server
+run v1.0.0 >/dev/null
+run --engine v1.1.0 >/dev/null
+run --rollback >/dev/null
+FAKE_MV_KILL=$TI_PREFIX/releases/current run --rollback >/dev/null 2>&1
+run --status >/dev/null
+says "operator after a rollback killed at current" "operator: v1.1.0, in step with the engine"
+# A build with no kept folder is never named as current.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+FAKE_MV_KILL=$TI_PREFIX/releases/current run --rollback >/dev/null 2>&1
+rm -rf "$TI_PREFIX/releases/.lock" "$TI_PREFIX/releases/v1.0.0"
+run --status >/dev/null
+says "the other build's folder gone" "current: v1.1.0"
+expect "the tag with the other build's folder gone" 0 "$(run v1.1.0)"
+on "the tag with the other build's folder gone" v1.1.0 v1.1.0
+
 # The hand-installed build has no tag to finish with, so none is named.
 fresh_server
 run v1.0.0 >/dev/null
