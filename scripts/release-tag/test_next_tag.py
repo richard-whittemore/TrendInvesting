@@ -51,6 +51,7 @@ class Decide(unittest.TestCase):
         # the retry replays the old tag's tree and fails the same way.
         for path in ["cmd/engine/testdata/shadow-replay/expected.json",
                      "cmd/engine/testdata/shadow-replay/boost-1.34.0.log",
+                     "scripts/shadow-replay/engine-program.sh",
                      "scripts/shadow-replay/replay-committed-logs.sh",
                      "scripts/shadow-replay/write-release-result.sh"]:
             with self.subTest(path=path):
