@@ -65,9 +65,10 @@ mid-rebalance", below.
    only: `planned`, `released` and `fills` rows do not carry it. For an open order with no such row,
    take it from the order's `risk.order.released` record in the durable log.
 2. **Check for live buys before you cancel anything.** If every sell of the
-   rebalance has ended and the open orders are buys IBKR is still working in
-   today's session, they are live, not stuck: **do not cancel or clear them.**
-   Let them finish, and stop here. Otherwise look at each open order at IBKR,
+   rebalance has ended and IBKR is still working **any** of its buys in today's
+   session, the buys are live, not stuck: **do not cancel or clear any order.**
+   Let them finish, and stop here. If an order is still open in the log after
+   the session ends, start again at step 1. Otherwise look at each open order at IBKR,
    and compare the shares IBKR shows traded with the `fills` rows.
    - **Still working:** cancel it, and wait until IBKR shows it ended.
    - **Shares traded that `fills` does not show:** keep the adapter running so
