@@ -3144,6 +3144,27 @@ says "a timeout" "no answer within 2 seconds"
 says "a timeout" "nothing installed"
 nothing_changed "a timeout"
 
+# A yes holds only until the deadline: a caller that reads the output slowly
+# (more of it than a pipe holds) must not stretch it.
+many_lines="yes 'a line of output' | head -n 20000"
+confirm_server
+asker "$many_lines
+exit 0"
+s=0
+TI_RELEASE_CONFIRM_WAIT=2 "$script" --confirm "$confirm" v1.1.0 2>&1 | { sleep 8; cat; } >"$work/out" || s=$?
+expect "a yes read too slowly" 1 "$s"
+says "a yes read too slowly" "a line of output"
+says "a yes read too slowly" "was not read within 2 seconds"
+says "a yes read too slowly" "nothing installed"
+nothing_changed "a yes read too slowly"
+# The same output read at once is a yes.
+confirm_server
+asker "$many_lines
+exit 0"
+expect "a long yes read at once" 0 "$(run --confirm "$confirm" v1.1.0)"
+says "a long yes read at once" "says the install may go on"
+on "a long yes read at once" v1.1.0 v1.1.0
+
 # Only 11 is a hold. No answer, or one that says neither, ends as a failure.
 for body in 'kill -TERM $$' 'exec /nonexistent/interpreter' 'exit 1' 'exit 10'; do
   confirm_server

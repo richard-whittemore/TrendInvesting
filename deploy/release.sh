@@ -764,35 +764,66 @@ check_confirm() {
 # ask_confirm TAG PROGRAM...: ask about every replacement just before the
 # swap. A yes given before the download and the waits
 # may no longer hold (docs/manual/server.md, "Asking again before the swap").
-# Only exit 0 within confirm_wait seconds goes on. 11, the decision's "held",
-# ends this run with 11; anything else, no answer included, ends it as a
-# failure. Only the program started here is ever stopped.
+# Only exit 0, with its output and the line saying so printed, all within
+# confirm_wait seconds goes on: a caller that reads slowly can't stretch a yes.
+# 11, the decision's "held", ends this run with 11; anything else, no answer
+# included, ends it as a failure. Only the program started here is ever stopped.
 ask_confirm() {
   local rc=0
   python3 -I -c '
-import os, subprocess, sys, tempfile
+import os, signal, subprocess, sys, tempfile, time
+wait = int(sys.argv[1])
+end = time.monotonic() + wait
+
+class Late(Exception):
+    pass
+
+def late(*_):
+    raise Late
+
+def put(data):
+    # Unbuffered, so nothing is left to print after the deadline is checked.
+    while data:
+        data = data[os.write(1, data):]
+
+def show(output):
+    # Print only what was written so far, without moving the write position
+    # shared with any surviving child.
+    fd = output.fileno()
+    size = os.fstat(fd).st_size
+    for offset in range(0, size, 65536):
+        put(os.pread(fd, min(65536, size - offset), offset))
+
 try:
     # A child may outlive PROGRAM. Give it no caller pipe to hold open.
     with tempfile.TemporaryFile() as output:
         try:
             code = subprocess.run(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=output,
-                                  stderr=subprocess.STDOUT, timeout=int(sys.argv[1])).returncode
-        finally:
-            # Print only what was written by the deadline, without moving
-            # the write position shared with any surviving child.
-            fd = output.fileno()
-            size = os.fstat(fd).st_size
-            for offset in range(0, size, 65536):
-                sys.stdout.buffer.write(os.pread(fd, min(65536, size - offset), offset))
-            sys.stdout.buffer.flush()
+                                  stderr=subprocess.STDOUT, timeout=wait).returncode
+        except subprocess.TimeoutExpired:
+            show(output)
+            raise
+        if code == 0:
+            # The alarm reaches only this process, and ends a blocked write.
+            signal.signal(signal.SIGALRM, late)
+            signal.setitimer(signal.ITIMER_REAL, max(end - time.monotonic(), 0.001))
+            show(output)
+            put(f"ti-release: {sys.argv[2]} says the install may go on\n".encode())
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            if time.monotonic() >= end:
+                raise Late
+        else:
+            show(output)
+except Late:
+    sys.exit(f"ti-release: the answer was yes, but its output was not read within {wait} seconds, so the yes no longer holds")
 except subprocess.TimeoutExpired:
-    sys.exit(f"ti-release: no answer within {sys.argv[1]} seconds")
+    sys.exit(f"ti-release: no answer within {wait} seconds")
 except (OSError, ValueError) as err:
     sys.exit(f"ti-release: the question could not be asked: {err}")
 sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {code}")
 ' "$confirm_wait" "$confirm" "$@" || rc=$?
   case $rc in
-    0) log "$confirm says the install may go on" ;;
+    0) ;;
     11) log "held: $confirm says not now; nothing installed"; exit 11 ;;
     *) die "$confirm did not say the install may go on; nothing installed" ;;
   esac
