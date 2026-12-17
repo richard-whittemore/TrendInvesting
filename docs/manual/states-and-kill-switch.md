@@ -305,7 +305,15 @@ shares are free. An earlier cancellation or refusal counts again once a
 later IBKR snapshot reads the open orders and no longer lists the sell.
 So do fill reports that add up to everything the program sent: IBKR's list
 can lag a fill, and such a sell stops counting once a later list leaves it
-out. An unreadable list settles nothing.
+out. An unreadable list settles nothing. A cancellation reported in the
+listing's own second or later ends the sell at once, as before.
+
+**After a restart** the program knows only the listings of the new run. Until
+its first IBKR snapshot that can read the open orders, a sell carried over
+from the old run counts at what was sent less its reported fills, or at
+nothing if it was recorded as ended, even if the old run had seen IBKR list
+more (ADR 0026, point 5). Once such a snapshot lists more, the rule above
+applies again.
 
 What follows from the rule:
 
