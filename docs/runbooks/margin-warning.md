@@ -40,8 +40,9 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    ratio is about 63%, so a warning means either a deep fall in SPY or a
    higher house requirement. If the requirement rose, the boost is riskier
    than the backtest assumed: you may engage the kill switch to stop the
-   next boost buy (`sudo -u ti-operator operator kill-switch ... -state engaged`),
-   which still lets the sale back to 98% go. Selling by
+   next boost buy. Use [Boost's command](../manual/states-and-kill-switch.md#the-kill-switch)
+   and [check acceptance](../manual/operator.md#checking-the-switch).
+   The sale back to 98% can still go. Selling by
    hand is your call; if you do, stop the adapter, then the engine, first
    (`sudo systemctl stop ti-adapter-boost`, then `sudo systemctl stop ti-engine@boost`;
    if the first fails, stop there and read `journalctl -u ti-adapter-boost`), as

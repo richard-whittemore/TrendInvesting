@@ -153,14 +153,16 @@ The engine reads its settings from
 2. Find the latest log and its final record hash: the `record_hash` of the
    last commit line, `grep '"commit"' <latest>.log | tail -n 1`.
 3. Write the approval, for example `approval-<new TI_RUN>.json` in the
-   account's state directory. `sudo -u ti-trader operator approve -log
-   <latest>.log -account <account> -by owner -out <file>` writes it from the log, with the final
+   account's state directory. First define
+   [`engine_account`](../manual/operator.md#reading-the-account) and replace
+   `<instance>` with `boost` or `trad-ira`. `sudo -u ti-trader operator approve -log
+   <latest>.log -account "$(engine_account <instance>)" -by owner -out <file>` writes it from the log, with the final
    hash, the latch and the incident in force read from the log itself, and
    `-clear-incident <id>` clears the incident instead
    ([operator](../manual/operator.md)); if the kill switch was engaged when
    that log ended, it says so, and you record it again before the start (a
    fresh run starts with it released). If it says
-   `no approval is written without a stated book`, do what it says and add the book. By hand, it looks like this:
+   `no approval is written without a stated book`, do what it says and add the book. Here is a dry-run example. Use the approval the tool writes for your run.
 
    ```json
    {"account_id": "joint", "previous_log": "run-2026-10-20.log",

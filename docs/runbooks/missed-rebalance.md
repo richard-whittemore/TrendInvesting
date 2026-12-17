@@ -96,19 +96,22 @@ mid-rebalance", below.
 4. **Clear the rebalance**, naming the decision and every open order, in any
    order (the tool sorts them). Once an order is cleared, a later IBKR report
    on it is refused and stops the adapter
-   ([operator](../manual/operator.md), "A rebalance clearance").
+   ([operator](../manual/operator.md), "A rebalance clearance"). For the
+   Traditional IRA, first define [`engine_account`](../manual/operator.md#reading-the-account).
 
    ```
-   sudo -u ti-operator operator rebalance-cleared -inbox <inbox> -account <IRA> \
-     -decision targets-decided:<account>:<close time> \
+   sudo -u ti-operator operator rebalance-cleared -inbox /var/lib/trend-investing/engines/trad-ira/operator \
+     -account "$(engine_account trad-ira)" \
+     -decision <decision ID from the log> \
      -orders <client order id>,<client order id> -by owner -detail "cancelled at IBKR"
    ```
 
 5. **Check it took.** The engine reads the inbox only before its next input
    from the adapter, so wait for one. `journal-query operator <log>` then shows
-   the clearance. If the engine refused it, a `<file>.refused` note in its
-   notes folder (`operator-notes`, beside the inbox) says which orders are
-   open. Do not copy that list into a new clearance: start again at step 1, as
+   the request even if refused. Check `sudo journalctl -u ti-engine@trad-ira`
+   for `engine: refused operator record <file>` and the engine's notes folder
+   beside the inbox for `<file>.refused`. The note can fail to write. A
+   refusal for a different list names the open orders. Do not copy that list into a new clearance: start again at step 1, as
    it may now name live buys. Once it is accepted, the rest of that rebalance
    (its buys, if they were still waiting) is never sent; the next decision
    time decides afresh from IBKR's holdings.
@@ -286,8 +289,8 @@ approval stated.
    left out. The engine refuses any other list. If the approval stated no
    rebalance, skip this step.
 7. **Start the adapter.** The engine reads the clearance before the adapter's
-   first input. Check it took, with `journal-query operator <log>` and no
-   `.refused` note. Until it is accepted, every month is withheld as
+   first input. Check the log, engine output and notes as in step 5 of
+   "A stuck rebalance". Until it is accepted, every month is withheld as
    `rebalance-in-progress`; after it, the next decision time decides afresh
    from IBKR's holdings.
 

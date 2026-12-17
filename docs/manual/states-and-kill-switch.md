@@ -129,25 +129,53 @@ then sell, starting again only as a fresh run
 
 ## The kill switch
 
-The kill switch is your own input, recorded in the journal as
-`operator.kill-switch`. You record it on the server, as the user `ti-operator`. **Each account has
-its own switch**: to stop both, run both commands.
+**If orders must stop now, [stop the adapter first](engine.md#your-instructions-while-it-runs).**
+The switch can wait in the inbox and cannot recall an order already released.
 
-```
-sudo -u ti-operator operator kill-switch -inbox /var/lib/trend-investing/engines/boost/operator \
-  -account joint -state engaged -by owner -detail "why"
-sudo -u ti-operator operator kill-switch -inbox /var/lib/trend-investing/engines/trad-ira/operator \
-  -account trad-ira -state engaged -by owner -detail "why"
+Each account has its own switch. Run the whole block for the account
+you want to stop. To engage both switches, run both blocks. Each reads
+`account_id` from the installed configuration as `ti-trader` and writes
+the instruction as `ti-operator`. On paper the ID begins `DU`. The instance
+name picks the file and the inbox. A failed read stops the command.
+
+**Boost**
+
+```sh
+instance=boost
+account=$(sudo -u ti-trader python3 -I -c '
+import json, sys
+a = json.load(open(sys.argv[1]))["account_id"]
+if not a or a != a.strip(): sys.exit("invalid account_id")
+print(a)' "/etc/trend-investing/engines/$instance.config") &&
+sudo -u ti-operator operator kill-switch -inbox "/var/lib/trend-investing/engines/$instance/operator" \
+  -account "$account" -state engaged -by owner -detail "emergency stop"
 ```
 
-`-state released` turns it off. `-account` is the `account_id` in that
-account's own configuration file; `joint` and `trad-ira` are the shipped
-names. The engine reads the switch just before its next input from the
-adapter, so it applies to every order decided after that, and waits in the
-inbox while the adapter is stopped or sends nothing. An instruction stating a
-time earlier than the last switch applied is refused and changes nothing
-([operator](operator.md), which also says how to confirm the engine took it).
-Only that user can write it: the engine and the units that read data from
+**Traditional IRA**
+
+```sh
+instance=trad-ira
+account=$(sudo -u ti-trader python3 -I -c '
+import json, sys
+a = json.load(open(sys.argv[1]))["account_id"]
+if not a or a != a.strip(): sys.exit("invalid account_id")
+print(a)' "/etc/trend-investing/engines/$instance.config") &&
+sudo -u ti-operator operator kill-switch -inbox "/var/lib/trend-investing/engines/$instance/operator" \
+  -account "$account" -state engaged -by owner -detail "emergency stop"
+```
+
+To release the switch, run that account's block with `-state released` and
+give the reason. The engine reads it before the next input from the adapter.
+Until then it waits in the inbox. A switch for another account or one dated
+earlier than the last switch accepted is journalled with no effect.
+
+**[Check acceptance](operator.md#checking-the-switch)** after either command.
+A `.delivered` marker alone proves only that the engine recorded the input.
+If you cannot confirm the switch, **stop the adapter first, then the engine**.
+Check and cancel working orders in IBKR's own app and confirm none remain
+([steps below](#selling-by-hand-safely), including the IRA's units).
+
+Only `ti-operator` can write the instruction. The engine and the units that read data from
 outside run as `ti-trader`, which cannot write the inbox, so a switch in the
 log is yours ([operator](operator.md), "Who can write an instruction"). While
 it is on:
@@ -680,9 +708,8 @@ account (for the Traditional IRA, see the end of this section):
    fresh run you approve** ([restart](restart.md)), **whose approval states
    the book as it is after your sale.** Read the holdings and the total cash
    (`TotalCashValue`) in IBKR once the sale has filled, and type the
-   approval right after: `sudo -u ti-trader operator approve -log <previous
-   run's log> -account joint -by owner -positions SPY=<shares> -cash <total
-   cash> -currency USD -out <approval file>` (`-positions ""` when nothing is
+   approval right after. Use [the approval command](operator.md#an-approval)
+   for Boost with `-positions SPY=<shares> -cash <total cash> -currency USD` (`-positions ""` when nothing is
    held; add `-clear-incident <id>` only to clear the incident). The
    adapter compares the fresh run's first reading after a close with the
    previous run's last close adjusted by the fills the program recorded,
@@ -766,8 +793,9 @@ already released still goes, and a hand trade while the engine runs is a
 difference it cannot explain, which takes the account out of Normal. Follow the
 same six steps with the IRA's own names: `sudo systemctl stop
 ti-adapter@trad-ira`, then `sudo systemctl stop ti-engine@trad-ira`; cancel
-and confirm in IBKR's app; sell; then approve a fresh run with `-account
-trad-ira` and the whole book after your sale (every holding in `-positions`,
+and confirm in IBKR's app; sell; then approve a fresh run with the
+[account read from `trad-ira.config`](operator.md#reading-the-account)
+and the whole book after your sale (every holding in `-positions`,
 not only the one you sold). `-sale-attempted` is never needed there. If a
 month's rebalance was still in progress, the
 [missed-rebalance runbook](../runbooks/missed-rebalance.md) says how to clear
@@ -800,14 +828,15 @@ Every refusal reaches you as an urgent alert,
 IBKR snapshot and a pending cash decrease are the exceptions: they alert once
 per engagement, outage or pending difference. An IRA's buy refused for a
 missing mark has an alert of its own instead (the `missing-mark` row). `sudo -u ti-trader journal-query refusals <log>`
-lists every refusal, state change and withheld sale, with its detail. In the tables, `joint` is the margin
-account's name; an IRA's alerts carry its own.
+lists order refusals, state changes and withheld sales with their details.
+The tables use `joint` as a dry-run example. Paper alerts carry the paper
+account ID.
 
 ### Orders the gate refuses
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `kill-switch`. Alert: `joint: order refused (kill-switch)`, for the first refusal of each engagement only | Refuses every order except the margin account's one sale back to 98%. The engine state does not change. A refused Boost order is planned again at the first close that decides after you release the switch; a refused IRA order is not, and waits for the next month-end | Nothing, if you meant it. Release it with `sudo -u ti-operator operator kill-switch -inbox /var/lib/trend-investing/engines/boost/operator -account joint -state released -by owner -detail "why"` (for the Traditional IRA, `.../engines/trad-ira/operator` and `-account trad-ira`; [operator](operator.md)). The switch does not cancel an order already working at IBKR: cancel that in IBKR's own app |
+| `kill-switch`. Alert: `<account>: order refused (kill-switch)`, for the first refusal of each engagement only | Refuses every order except the margin account's one sale back to 98%. The engine state does not change. A refused Boost order is planned again at the first close that decides after you release the switch; a refused IRA order is not, and waits for the next month-end | Nothing, if you meant it. Release it with [that account's command](#the-kill-switch) using `-state released`, then [check acceptance](operator.md#checking-the-switch). The switch does not cancel an order already working at IBKR: cancel that in IBKR's own app |
 | `engine-degraded`. Alert: `joint: order refused (engine-degraded)` | The account is Degraded: every buy, and every order on an instrument in the scope, is refused. Sells elsewhere still go | Work the [halted-account runbook](../runbooks/halted-account.md) for the Degraded alert that came first |
 | `pending-cash-decrease`. Alert: `<account>: order refused (pending-cash-decrease)` | An IRA's reconciliation found less cash than the book on a day the Flex reader has not yet read (a pending cash read): it may be a withdrawal, so every buy is refused until the reader's record explains it or it is decided (once more than two sessions have closed since it: at most three decisions). Every refusal is recorded; only the first of the pending difference pages, once. Sells and exits go on. The engine state does not change. A refused buy is planned again at the next decision, the next month-end | Nothing, if you withdrew money that day: it clears at the first reconciliation after the reader has covered the day. If you did not, check IBKR's activity for what moved the cash ([reconciliation](reconciliation.md), "A deposit or withdrawal you make") |
 | `engine-halted`. Alert: `joint: order refused (engine-halted)` | The account is Halted: every order but the sale back to 98% is refused | The [halted-account runbook](../runbooks/halted-account.md) |

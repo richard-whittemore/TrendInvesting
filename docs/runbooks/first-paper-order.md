@@ -301,10 +301,11 @@ Order of starting, each on the server, each an explicit step of yours:
    (Client Portal or TWS), read the paper account's holdings, share for
    share, and its total cash (`TotalCashValue` in USD, cash including
    unsettled proceeds: the adapter reads IBKR's cash in USD, and `operator
-   approve` refuses any other `-currency`). Write them into the first run's approval on the machine:
-   `operator approve -first-run -account <DU account> -by <your name>
-   -positions SPY=<shares> -cash <total cash> -currency USD -out
-   /var/lib/trend-investing/engines/boost/first-run-approval.json`
+   approve` refuses any other `-currency`). On the server, use [Boost's first-run approval
+   command](../manual/operator.md#an-accounts-first-run), which reads the account
+   from the installed `boost.config`. On the Mac use the same
+   `operator approve -first-run` options with the account from the
+   configuration you set up in A5 and your local output path
    (`-positions ""` when the account holds nothing). Approve right after
    you read the book, with no order working: the approval's time is the
    book's cutoff, so a trade before it is taken as in the book you typed

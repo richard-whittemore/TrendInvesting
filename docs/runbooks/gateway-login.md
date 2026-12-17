@@ -162,12 +162,14 @@ IBKR view.
    trusted), delete `/var/lib/ti-gateway/login-failures`. Then start it again.
 5. **A long outage during market hours with the joint account boosted**:
    check the account in IBKR's own app. If Excess Liquidity is falling, act
-   there (the program cannot), and record the kill switch so the program
-   sends nothing new when the gateway returns until you have looked:
-   `sudo -u ti-operator operator kill-switch ... -state engaged` (as the
-   user that writes the owner's instructions, which the engine reads).
-6. **When it is back**, the engines keep running (a gateway restart does not
-   restart an engine): confirm each is `active`, and that its first broker
+   there (the program cannot). [Engage Boost's kill switch](../manual/states-and-kill-switch.md#the-kill-switch).
+   It waits for the next adapter input and cannot stop an order already
+   released or the sale back to 98%. If you need orders stopped or cannot
+   [confirm acceptance](../manual/operator.md#checking-the-switch), stop the
+   adapter first, then the engine, then check and cancel working orders in
+   IBKR's own app.
+6. **When it is back**, a Gateway restart does not restart an engine.
+   Confirm each engine you left running is `active` and its first broker
    snapshot after the gap is fresh (the stale episode closes). If any account
    left Normal, follow `halted-account.md`; if reconciliation differs,
    `reconciliation.md`. Release the kill switch when you are satisfied.
