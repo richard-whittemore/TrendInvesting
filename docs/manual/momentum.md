@@ -325,10 +325,12 @@ a fill on an order already ended by a cancellation, a rejection or a
 retirement, another account, or one that cannot be read) cannot be told
 from the engine's log, so the buys are refused (`sell-fills`) rather than guess.
 From rules version 1.43.0 the log marks each report the engine refused
-(`strategy.input.refused`). A cancellation, rejection or retirement so marked
-ended nothing, so a later fill of that sell counts. A sell fill so marked
-refuses the buys: IBKR may have made the trade, and it is in no book. So does a
-mark that is damaged ([engine](engine.md), "A venue report the engine refuses").
+(`strategy.input.refused`). A cancellation so marked ended nothing, so a later
+fill of that sell counts. A rejection or retirement so marked still ends the
+sell for this check, so a later fill of it refuses the buys. A sell fill so
+marked refuses the buys: IBKR may have made the trade, and it is in no book. So
+does a mark that is damaged ([engine](engine.md), "A venue report the engine
+refuses").
 So are buys that rest on a sell fill when an order-status report recorded
 after that sell was released, or a retirement recorded between the snapshot
 and that fill, names no order (its client order ID is missing, empty or not

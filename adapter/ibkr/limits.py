@@ -76,6 +76,9 @@ SELL_FILLS = "sell-fills"
 ACCOUNT_SNAPSHOT_TYPE = kinds.ACCOUNT_SNAPSHOT[0]
 MARK_TYPE = kinds.MARK[0]
 BAR_TYPE = kinds.BAR[0]
+# The status of a cancelled order, or of a DAY order that expired
+# (internal/event, OrderLifecycleStatusCanceled).
+CANCELED = "canceled"
 # The configuration's D5 cash rules and the snapshot field each reads.
 CASH_FIELDS = {"settled-cash": "settled_cash", "total-cash": "total_cash"}
 
@@ -424,19 +427,21 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
     Each execution counts once, as event.OrderReports.Fill counts it: a fill
     ID read before, for the same execution, is a redelivery and adds
     nothing. The engine's log commits an input it refused, and marks it only
-    from rules 1.43.0, so a fill it would refuse is judged here too: one reusing a fill ID for another execution, taking the
+    from rules 1.43.0, so a fill it would refuse is judged here too: one
+    reusing a fill ID for another execution, taking the
     snapshot's holding below zero, naming an order already ended by a
     terminal report or a retirement (execution.order.retired), another
     account or quantity scale, or one that cannot
     be read raises LimitRefused(SELL_FILLS) rather than be guessed at (fail
     closed).
 
-    A terminal report or retirement the log marks as refused
-    (relay.CommittedInput's refused) ends no order here, as it ended none for
-    the engine (docs/manual/engine.md, "When two sells carry one IBKR order
-    ID"). The mark loosens nothing else: what such a report says of the
-    order's quantity, or its naming no order, still counts against a fill
-    (below). A marked fill of the rebalance's sell raises
+    A cancellation the log marks as refused (relay.CommittedInput's refused)
+    ends no order here, as it ended none for the engine (ADR 0026, note of
+    2026-12-17 on this limit; docs/manual/engine.md, "When two sells carry one
+    IBKR order ID"). The mark loosens nothing else: a rejection or a
+    retirement so marked still ends its order, and what any such report says
+    of the order's quantity, or its naming no order, still counts against a
+    fill (below). A marked fill of the rebalance's sell raises
     LimitRefused(SELL_FILLS): IBKR may have made the trade, and the engine
     counted it in no book. So does a mark journalled through the trigger that
     cannot be read (damaged), whatever it stands beside.
@@ -506,10 +511,12 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
         # A terminal report or a retirement ends the order: the engine
         # refuses a later fill on it (event.OrderReports' open;
         # momentumRun.applyRetired ends a retired order with nothing filled).
+        # Only a cancellation the engine refused leaves it open here.
         if item.sequence > after and (item.event_type == RETIRED_TYPE or (
                 item.event_type == LIFECYCLE_TYPE and payload.get("status") in LIFECYCLE_TERMINAL)):
             if _names_order(cid):
-                if item.refused is None:
+                if (item.refused is None or item.event_type != LIFECYCLE_TYPE
+                        or payload.get("status") != CANCELED):
                     ended.add(cid)
             elif item.event_type == RETIRED_TYPE:
                 unnamed_retirement = True

@@ -1053,8 +1053,8 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
 
 
 class AReportTheEngineRefusedEndsNoSell(unittest.TestCase):
-    """A report the engine's log marks as refused ended nothing for the engine, so it ends nothing here
-    (docs/manual/engine.md, "A venue report the engine refuses")."""
+    """A cancellation the engine's log marks as refused ends no sell here, as it ended none for the engine; a marked
+    rejection or retirement still does (ADR 0026, note of 2026-12-17 on the adapter's limit on sell fills)."""
 
     FILL_AT = "2030-01-07T15:10:00Z"
 
@@ -1070,17 +1070,25 @@ class AReportTheEngineRefusedEndsNoSell(unittest.TestCase):
         self.assertEqual(refused.exception.limit, "sell-fills")
         return str(refused.exception)
 
-    def test_a_fill_after_a_marked_cancellation_or_retirement_is_counted(self):
+    def test_a_fill_after_a_marked_cancellation_is_counted(self):
         fill = fill_input(3, SOLD, "AAA", 50, 100.0, 1.0, self.FILL_AT)
-        for end in (lifecycle_input(2, SOLD, "AAA", "canceled", "2030-01-07T15:05:00Z"),
-                    retired_input(2, SOLD, "AAA", "2030-01-07T15:05:00Z")):
-            with self.subTest(end=end.event_type):
-                account = self.account(end._replace(refused="its venue order ID is another order's"), fill)
-                self.assertEqual((account.holdings["AAA"], account.cash), (0, 9999.0))
-                # Unmarked, as in every log of rules before 1.43.0, it ends the sell.
-                self.refuses(end, fill)
-                # So does one counted as well as one refused.
-                self.refuses(end._replace(refused="x"), end._replace(sequence=3), fill._replace(sequence=4))
+        end = lifecycle_input(2, SOLD, "AAA", "canceled", "2030-01-07T15:05:00Z")
+        account = self.account(end._replace(refused="its venue order ID is another order's"), fill)
+        self.assertEqual((account.holdings["AAA"], account.cash), (0, 9999.0))
+        # Unmarked, as in every log of rules before 1.43.0, it ends the sell.
+        self.refuses(end, fill)
+        # So does one counted as well as one refused.
+        self.refuses(end._replace(refused="x"), end._replace(sequence=3), fill._replace(sequence=4))
+
+    def test_a_fill_after_any_other_marked_end_still_refuses_the_buys(self):
+        fill = fill_input(3, SOLD, "AAA", 50, 100.0, 1.0, self.FILL_AT)
+        at = "2030-01-07T15:05:00Z"
+        others = [status for status in limits.LIFECYCLE_TERMINAL if status != "canceled"]
+        self.assertTrue(others)
+        for end in [lifecycle_input(2, SOLD, "AAA", status, at) for status in others] + [
+                retired_input(2, SOLD, "AAA", at)]:
+            with self.subTest(end=end.event_type, status=end.payload.get("status")):
+                self.assertIn("already ended", self.refuses(end._replace(refused="x"), fill))
 
     def test_a_marked_report_is_still_held_against_a_fill_where_it_may_only_refuse_it(self):
         fill = fill_input(3, SOLD, "AAA", 50, 100.0, 1.0, self.FILL_AT)
