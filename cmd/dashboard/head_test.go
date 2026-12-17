@@ -153,8 +153,14 @@ func TestDashboardOfAThousandRunsReadsEachEarlierLogOnce(t *testing.T) {
 	c.reset()
 	writeRun(t, dir, last, approval("run0998.log", before), 0, base.Add(time.Hour*24), halted(t, 2))
 	summaryOf(t, h)
-	if len(c.whole) != 0 || c.bytes[last] == 0 {
-		t.Fatalf("after the current log changed, read whole %v and streamed %d bytes of %s; want it streamed and nothing read whole", c.whole, c.bytes[last], last)
+	// Finding the current run reads only a log's start, so one whole stream is
+	// at least the file's size and less than twice it.
+	info, err := os.Stat(filepath.Join(dir, last))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := int(info.Size()); len(c.whole) != 0 || c.bytes[last] < size || c.bytes[last] >= 2*size {
+		t.Fatalf("after the current log changed, read whole %v and streamed %d bytes of %s (%d bytes long); want it streamed once and nothing read whole", c.whole, c.bytes[last], last, size)
 	}
 	for name := range c.bytes {
 		if name != last {
