@@ -3063,9 +3063,10 @@ python3 "$repo/deploy/auto_install.py" --now "$(cat "$work/now")" --newest "$tag
   --calendar "$repo/adapter/marketdata/nyse_calendar.py" --kill-switch "$work/kill/stop" >"$work/permitted"
 case $? in
   10)
-    # A program already on the tag is replaced by itself.
+    # An auto or weekend program already on the tag is replaced by itself.
     for name in "$@"; do
-      grep -Fxq -- "$name" "$work/permitted" || grep -Fxq -- "$name $tag" "$work/installed.txt" || exit 1
+      if grep -Fxq -- "$name" "$work/permitted"; then continue; fi
+      grep -Fxq -e "$name auto" -e "$name weekend" "$work/programs.txt" && grep -Fxq -- "$name $tag" "$work/installed.txt" || exit 1
     done
     exit 0 ;;
   11) exit 11 ;;
@@ -3087,6 +3088,17 @@ on "Monday" v1.1.0 v1.0.0
 echo "$saturday" >"$work/now"
 expect "Saturday finishes the tag" 0 "$(run --confirm "$confirm" v1.1.0)"
 on "Saturday" v1.1.0 v1.1.0
+
+# operator goes back to the installed engine's build, not to the tag, so being
+# on the tag already is no permission for it.
+fresh_server
+expect "prepare an engine and its operator" 0 "$(run --engine v1.0.0)"
+expect "prepare the auto programs" 0 "$(run --auto-only v1.1.0)"
+cp "$work/rel/v1.1.0/operator" "$TI_PREFIX/bin/operator"
+expect "Saturday does not cover operator" 1 "$(run --confirm "$confirm" v1.1.0)"
+says "Saturday with operator" "nothing installed"
+expect "operator is not replaced" "echo operator v1.1.0" "$(installed operator)"
+expect "no Gateway program is replaced" "echo ti-gateway-heal v1.0.0" "$(installed ti-gateway-heal)"
 
 for how in --auto-only ""; do
   for why in late switch refused; do
