@@ -303,7 +303,9 @@ subtracts only fills in the seconds strictly between the listing and the
 snapshot. If no snapshot read the holding and could see the change, no
 shares are free. An earlier cancellation or refusal counts again once a
 later IBKR snapshot reads the open orders and no longer lists the sell.
-An unreadable list settles nothing.
+So do fill reports that add up to everything the program sent: IBKR's list
+can lag a fill, and such a sell stops counting once a later list leaves it
+out. An unreadable list settles nothing.
 
 What follows from the rule:
 

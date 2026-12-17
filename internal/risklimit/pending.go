@@ -47,7 +47,8 @@ import (
 // for that instrument. From then on count the latest credited listing less
 // only fills reported strictly between its second and P's, without a cap at
 // release. An earlier end counts again once a later readable list omits the
-// sell. An end in or after the listing's second can still follow the read.
+// sell; so do fill reports covering the whole release, as a listing can lag
+// them. An end in or after the listing's second can still follow the read.
 //
 // Otherwise the shares known filled by P are the most of the fills reported
 // before P's second and, for each listing credited to P, the release less
@@ -448,6 +449,11 @@ func (l *sellLedger) toGo(instrumentID string, v view) (toGo int64, quiet, ok bo
 		quiet = quiet && (n == 0 || s.since >= v.by)
 		if listing.by != 0 {
 			n = max(0, subtractPending(listing.quantity, s.reported(listing.at, v.at)))
+			// The listing only lagged if reports cover the whole release and
+			// a later readable list omits the sell.
+			if listing.by != latest.by && s.reported(time.Time{}, v.at) >= s.released {
+				n = 0
+			}
 		}
 		toGo = addPending(toGo, n)
 	}

@@ -1581,6 +1581,66 @@ func TestARaisedSellAfterPartialFills(t *testing.T) {
 	pendingIs(t, g, 0, "the end follows the last listing")
 }
 
+// A listing can lag a fill report. Once the reports cover the whole release
+// and a later readable list omits the sell, nothing of it is left to sell.
+func TestAStaleListingOfAFilledSellLapses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		early, late int64 // fills before and after the stale listing
+		atStale     int64 // held at the stale listing
+		stale       int64 // still counted at it
+	}{
+		"filled before the listing": {early: 60, atStale: 40, stale: 40},
+		"filled after the listing":  {early: 20, late: 40, atStale: 80, stale: 60},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			observe(t, g, "broker:0", broker(100))
+			released(t, check(t, g, order(event.OrderSideSell, 60, 100))[0])
+			sellFill(t, g, "tw-sell", "early", tc.early, 1)
+			observe(t, g, "broker:2", later(broker(tc.atStale, listed("tw-sell", event.BrokerOrderWorking, 60)), 2))
+			if err := g.ObserveAccount(account(tc.atStale, 2)); err != nil {
+				t.Fatal(err)
+			}
+			pendingIs(t, g, tc.stale, "the listing counts while it is the latest")
+			if tc.late > 0 {
+				sellFill(t, g, "tw-sell", "late", tc.late, 3)
+			}
+			blind := later(broker(40), 4)
+			blind.Unreadable = []string{event.BrokerComponentOpenOrders}
+			observe(t, g, "broker:4", blind)
+			if err := g.ObserveAccount(account(40, 5)); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.PendingSells("SPY"); got == 0 {
+				t.Error("an unreadable list must not end the count")
+			}
+			observe(t, g, "broker:6", later(broker(40), 6))
+			if err := g.ObserveAccount(account(40, 7)); err != nil {
+				t.Fatal(err)
+			}
+			pendingIs(t, g, 0, "fully reported filled, and no longer listed")
+			if got := oneMore(t, g); got != 0 {
+				t.Errorf("working sells %d, want 0", got)
+			}
+		})
+	}
+}
+
+// Absence alone still ends nothing (ADR 0019): a sell not reported filled
+// keeps its last listing's count.
+func TestAContradictedSellNotReportedFilledStaysCounted(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	observe(t, g, "broker:0", broker(100))
+	released(t, check(t, g, order(event.OrderSideSell, 60, 100))[0])
+	sellFill(t, g, "tw-sell", "early", 20, 1)
+	observe(t, g, "broker:2", later(broker(80, listed("tw-sell", event.BrokerOrderWorking, 60)), 2))
+	observe(t, g, "broker:3", later(broker(80), 3))
+	if err := g.ObserveAccount(account(80, 4)); err != nil {
+		t.Fatal(err)
+	}
+	pendingIs(t, g, 60, "no report says the rest filled or ended")
+}
+
 func TestARaiseAfterAnUnechoedListing(t *testing.T) {
 	g := gate(t, limits(), event.TradingModeDryRun)
 	observe(t, g, "broker:0", broker(100))
