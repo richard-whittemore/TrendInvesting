@@ -420,11 +420,13 @@ its next decision. You then get one routine message, "order ... retired
 ## Acknowledging an alert
 
 A Degraded, Halted or reconciliation alert, and for an IRA a withheld month,
-a withheld pick or a sell held back, is sent again every
+a withheld pick or a sell held back, when it needs action, is sent again every
 `-repeat-interval` (30 minutes on the server), around the clock, overnight
 and at weekends included, until you acknowledge it
 ([alerts](alerts-and-dashboard.md), "Repeated until you acknowledge it" and
-"When the reporter runs"). Its text ends with `acknowledge with
+"When the reporter runs"). A pending cash read that is for information is
+sent once and needs no acknowledgement ("Action needed or for information"
+there). A repeating alert's text ends with `acknowledge with
 alert key: <key>`. Copy that key, exactly, into:
 
 ```

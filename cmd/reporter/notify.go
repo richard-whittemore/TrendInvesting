@@ -585,7 +585,7 @@ func cutRunes(text string, limit int) string {
 // pushoverTitleRoom characters, then the key and account.
 func pushoverMessage(a report.Alert) string {
 	const sep = "\n\n"
-	middle := sep + report.WhatToDo(a.Title) + sep + pushoverFullTextLine(a) + sep
+	middle := sep + report.WhatToDoAbout(a) + sep + pushoverFullTextLine(a) + sep
 	key := "Alert: " + cutRunes(a.Key, pushoverKeyLimit)
 	if a.AccountID != "" {
 		key += " (" + cutRunes(a.AccountID, pushoverAccountLimit) + ")"
@@ -603,7 +603,11 @@ func (p *pushoverSender) send(a report.Alert, repeat int) error {
 		"message":  {pushoverMessage(a)},
 		"priority": {"1"},
 	}
-	if a.Severity == report.Urgent {
+	// An emergency rings until it is acknowledged in the app, so an alert for
+	// information is one high-priority message (alerts-and-dashboard.md,
+	// "Action needed or for information").
+	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
+	if emergency {
 		form.Set("priority", "2")
 		form.Set("retry", fmt.Sprint(int(pushoverRetry.Seconds())))
 		form.Set("expire", fmt.Sprint(int(pushoverExpire.Seconds())))
@@ -613,7 +617,7 @@ func (p *pushoverSender) send(a report.Alert, repeat int) error {
 		return err
 	}
 	switch {
-	case a.Severity != report.Urgent:
+	case !emergency:
 		receipt = ""
 	case receipt == "":
 		// The phone rings, so this is a delivery, but there is no receipt to
