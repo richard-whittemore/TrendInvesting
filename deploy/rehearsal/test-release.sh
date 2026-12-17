@@ -1734,6 +1734,8 @@ book=$repo/docs/runbooks/lightsail-deployment.md
   [[ ${GH_DEB_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || exit 1
   test "${GH_DEB_URL:-}" = "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.deb" ) ||
   fail "versions.env does not pin gh's version, address and SHA-256"
+grep -Fq 'sudo rm -f /etc/apt/sources.list.d/github-cli.list /etc/apt/keyrings/githubcli-archive-keyring.gpg' "$book" ||
+  fail "the runbook does not remove the gh package repository an earlier set-up added"
 if grep -Eq 'apt install gh|cli\.github\.com/packages' "$book"; then fail "the runbook installs gh from a package repository, not the pinned file"; fi
 # The runbook's own command, run in a fake checkout with stand-ins for wget
 # and sudo: the pinned file is installed and held, and any other
@@ -1757,6 +1759,7 @@ run_gh_command() { # FILE that wget delivers
 }
 run_gh_command "$work/gh-good" || fail "the runbook's gh command fails on the pinned file"
 grep -Eq '^apt install .*/gh\.deb$' "$work/gh-sudo" || fail "the runbook's gh command does not install the checked file"
+expect "the runbook's gh command lifts an earlier hold first, so it can also upgrade" "apt-mark unhold gh" "$(head -1 "$work/gh-sudo")"
 expect "the runbook's gh command holds gh last" "apt-mark hold gh" "$(tail -1 "$work/gh-sudo")"
 if run_gh_command "$work/gh-other"; then fail "the runbook's gh command succeeds on a file that is not the pinned one"; fi
 test ! -s "$work/gh-sudo" || fail "the runbook's gh command runs '$(head -1 "$work/gh-sudo")' on a file that is not the pinned one"
