@@ -115,8 +115,8 @@ func TestDateRangeKeepsOnlyFillsInsideItsWholeUTCDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireLines(t, out,
-		"journal seq time instrument kind quantity price commission",
-		path+" 4 2026-01-05 AAA stop -150 12.00 1.50",
+		"journal seq time instrument kind quantity price commission client_order_id fill_id engine reason",
+		path+" 4 2026-01-05 AAA stop -150 12.00 1.50 - f-AAA-1767646800 not recorded -",
 	)
 }
 
@@ -182,7 +182,7 @@ func TestOrdersListsPlannedReleasedAndRefusedForAnInstrument(t *testing.T) {
 	requireLines(t, out,
 		"journal seq time account instrument event side quantity price note",
 		path+" 2 2026-03-02 A1 AAA planned buy 100 10.10 t1",
-		path+" 3 2026-03-02 A1 AAA released buy 100 10.10 mode=paper,send=true",
+		path+" 3 2026-03-02 A1 AAA released buy 100 10.10 mode=paper,send=true,client_order_id=co-1",
 	)
 }
 

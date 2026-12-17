@@ -28,6 +28,25 @@ reporter checks every 5 minutes, around the clock, seven days a week).
 | **urgent** | below the urgent threshold (20%), a net liquidation of zero or less, or no reading for the stale period while the market is open | records, alerts, and sells back to 98% once per urgent alarm (ADR 0019, amended 2026-10-15; ADR 0026, point 4) | below |
 | **clear** | back above the warning threshold | records and alerts the clear | nothing |
 
+## Before you intervene
+
+**Check IBKR's open orders and executions first.** The alert
+"sale back to 98% released for sending" means the engine released the sale.
+It cannot tell you whether IBKR received it. Check even if no alert arrived.
+
+1. Match the client order ID from the alert or the `released` note in
+   `journal-query orders <log>` to the order reference at IBKR.
+2. Run `journal-query fills <log>`. Match `client_order_id` to that reference
+   and `fill_id` to each IBKR execution ID. Compare the shares on each trade.
+   Count each execution once, only on an `accepted` row, for the engine's
+   total. A sell has a negative quantity.
+3. A `refused` trade may still have happened at IBKR. Read the reason.
+   If a row says `not recorded`, an ID is uncertain or the records disagree,
+   do not clear the order or place another sale on that evidence. Check
+   the actual holding and settle the difference with IBKR first. Follow
+   [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely)
+   before any hand sale. Check again after stopping the adapter and engine.
+
 ## A warning
 
 1. **Look at the account at IBKR**: Excess Liquidity, the SPY holding, any
@@ -56,9 +75,9 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    withheld to wait for a fresh account reading*, nothing
    had been sold when the alarm was raised: it came from a reading during the
    day, and the latest full IBKR snapshot was too old to size the sale. **First
-   look for "sale back to 98% sent"**, with the page or just after it: the
-   adapter takes one extra full snapshot at once, and the program can sell
-   from it during the session. If there is none, read the adapter's
+   look for "sale back to 98% released for sending"** with the page or just
+   after it. The adapter takes one extra full snapshot at once. The program
+   can sell from it during the session. If no release alert arrived, read the adapter's
    journal (`journalctl -u ti-adapter-boost | grep 'extra full snapshot'`):
    `not sent` or `dropped unsent` means it failed and is not tried again for
    this alarm. (The adapter's part is on the server since 2026-12-16; until
@@ -68,12 +87,13 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    the alarm, normally after the close, if the alarm is still urgent. A full
    snapshot read before that reading is passed over, and nothing records or
    alerts that: the journal shows the snapshot and no sale, and the sale is
-   still waiting. If you cannot wait, sell by hand now, and **stop
-   the adapter, then the engine, first** (the manual's "Selling by hand
-   safely"): the attempt is unspent, so the program could sell beside you.
+   still waiting. If you cannot wait, [check IBKR first](#before-you-intervene).
+   **Stop the adapter, then the engine** before selling by hand. Follow
+   "Selling by hand safely". The program could still sell beside you.
    **Otherwise the program sells back to 98%** from the latest IBKR snapshot,
-   once for this alarm. Watch for the alert that it was sent ("sale back to 98%
-   sent") and one for each fill the engine accepts ("filled N of M").
+   once for this alarm. Watch for "sale back to 98% released for sending"
+   and one alert for each fill the engine accepts ("filled N of M").
+   [Check the order reference at IBKR before you act](#before-you-intervene).
    If IBKR cancels or rejects it, the urgent page says "sale back to 98%
    failed". Its count can miss a refused fill or a later execution.
    Follow [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely)

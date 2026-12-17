@@ -210,6 +210,27 @@ func TestTheSameAlertKeyTwiceIsOneIssue(t *testing.T) {
 	}
 }
 
+// A retry after the release alert was renamed must find the original issue
+// by the same key (docs/manual/alerts-and-dashboard.md, "Alerts as GitHub Issues").
+func TestSaleReleaseMatchesIssueOpenedUnderOldTitle(t *testing.T) {
+	tr := &fakeTracker{}
+	a := report.Alert{Key: "sale-sent:sale-1@joint", Kind: report.KindSaleSent, Severity: report.Routine,
+		AccountID: "joint", At: t0, Title: "joint: sale back to 98% sent (SPY)"}
+	if err := newIssues(tr).send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	a.Title = "joint: sale back to 98% released for sending (SPY)"
+	if err := newIssues(tr).send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.issues) != 1 || tr.writes != 1 || !tr.issues[0].open || !strings.Contains(tr.issues[0].title, " sent (SPY)") {
+		t.Fatalf("release retry changed the original issue: %d issues, %d writes", len(tr.issues), tr.writes)
+	}
+	if advice := report.WhatToDo(a.Title); !strings.Contains(advice, "order reference") {
+		t.Errorf("new title lost the IBKR order reference check: %q", advice)
+	}
+}
+
 // Different keys are different issues.
 func TestDifferentAlertKeysAreDifferentIssues(t *testing.T) {
 	tr := &fakeTracker{}

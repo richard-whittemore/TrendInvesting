@@ -42,7 +42,7 @@ func marginAlarmAlert(account, instance string, e event.Envelope, p event.Margin
 		severity = Urgent
 		action = "The program sells back to 98% of net liquidation once for this alarm; watch for the sale's alerts, and act by hand if it is withheld: docs/runbooks/margin-warning.md, \"An urgent alarm\"."
 		if waits {
-			action = "When this alarm was raised, the automatic sale was withheld to wait for a fresh account reading. It may have gone since, so look first for \"sale back to 98% sent\"; if it has not and it matters now, sell by hand, but only after the stops below. The latest full IBKR snapshot was too old to size the sale back to 98% of net liquidation, so it was withheld without spending its one attempt. While the market is open the adapter tries one extra full snapshot at once, and the program decides the sale from it; if that fails, the next scheduled full snapshot, normally the one after the close, decides it, while the alarm is still urgent (docs/runbooks/margin-warning.md, \"An urgent alarm\"). " + handSaleSteps(account, instance, attempt)
+			action = "When this alarm was raised, the automatic sale was withheld to wait for a fresh account reading. The program may have released it since. In your alerts, look first for \"sale back to 98% released for sending\". Check the order reference at IBKR before you act. If you need to sell by hand now, follow the stops below first. The latest full IBKR snapshot was too old to size the sale back to 98% of net liquidation, so it was withheld without spending its one attempt. While the market is open the adapter tries one extra full snapshot at once, and the program decides the sale from it; if that fails, the next scheduled full snapshot, normally the one after the close, decides it, while the alarm is still urgent (docs/runbooks/margin-warning.md, \"An urgent alarm\"). " + handSaleSteps(account, instance, attempt)
 		}
 	case event.MarginAlarmClear:
 		action = "The alarm has cleared; nothing to do."
@@ -84,8 +84,8 @@ func (s sales) plan(p event.OrderPlannedPayload) {
 	}
 }
 
-// release returns the alert that a planned sale was released, once: sent
-// in paper or live, journalled and never sent in dry-run (ADR 0026, point 3,
+// release returns the alert that a planned sale was released once for sending
+// in paper or live, or recorded only in dry-run (ADR 0026, point 3,
 // "Mode"). The log is written before the send, so a release is "send
 // requested", never known to be sent (ADR 0027, section 4).
 func (s sales) release(account string, e event.Envelope, p event.OrderReleasedPayload) (Alert, bool) {
@@ -98,7 +98,7 @@ func (s sales) release(account string, e event.Envelope, p event.OrderReleasedPa
 	why := fmt.Sprintf("%s sale fired by %s", sl.planned.Sale.Kind, sl.planned.Sale.Trigger)
 	a := Alert{
 		Key: "sale-sent:" + p.ClientOrderID + "@" + account, Kind: KindSaleSent, Severity: Routine, AccountID: account, At: e.EventTime,
-		Title: fmt.Sprintf("%s: sale back to 98%% sent (%s)", account, p.InstrumentID),
+		Title: fmt.Sprintf("%s: sale back to 98%% released for sending (%s)", account, p.InstrumentID),
 		Body: fmt.Sprintf("The sale back to 98%% of net liquidation (%s) was released to be sent at %s: %s, sized from broker snapshot %s. The log is written before the send, so check IBKR for an order whose orderRef is %s; you are told when it fills or IBKR ends it.",
 			why, e.EventTime.UTC().Format(time.RFC3339), order, sl.planned.Sale.SnapshotID, p.ClientOrderID),
 	}

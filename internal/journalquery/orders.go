@@ -38,7 +38,7 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 				p := it.released
 				scale = p.QuantityScale
 				instrument, event, side, quantity, price = p.InstrumentID, "released", p.Side, p.Quantity, p.LimitPrice
-				note = fmt.Sprintf("mode=%s,send=%t", p.Mode, p.Send)
+				note = fmt.Sprintf("mode=%s,send=%t,client_order_id=%s", p.Mode, p.Send, p.ClientOrderID)
 			case it.refused != nil:
 				p := it.refused
 				scale = p.QuantityScale

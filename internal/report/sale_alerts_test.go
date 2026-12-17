@@ -37,7 +37,7 @@ func (s *stream) salePlanned(n int, clientID string) {
 				KeepShares: 40, ToTarget: 20, WithinHolding: 60, NeverBelow: 20}})
 }
 
-// saleReleased is the gate's release of a sale, sent in paper (send true)
+// saleReleased is the gate's release of a sale for sending in paper (send true)
 // or journalled only in dry-run.
 func (s *stream) saleReleased(n int, clientID string, send bool) {
 	mode := event.TradingModePaper
@@ -143,12 +143,12 @@ func TestAnUnreadableMarginAlarmRefusesTheAlerts(t *testing.T) {
 	}
 }
 
-// TestTheSaleBackTo98IsAlertedWhenSentAndWhenItFills: plan D6 tells the
-// owner each step of the sale back to 98%: when it is sent, and when it
+// TestTheSaleBackTo98IsAlertedAtReleaseAndWhenItFills: plan D6 tells the
+// owner each step of the sale back to 98%: at release for sending, and when it
 // fills (ADR 0019, amended 2026-10-15). A partial fill says how much is
 // left; the last fill says it is done. A redelivered fill is not counted
 // twice.
-func TestTheSaleBackTo98IsAlertedWhenSentAndWhenItFills(t *testing.T) {
+func TestTheSaleBackTo98IsAlertedAtReleaseAndWhenItFills(t *testing.T) {
 	s := newStream(t)
 	s.salePlanned(0, "sale-1")
 	s.saleReleased(0, "sale-1", true)
@@ -156,9 +156,10 @@ func TestTheSaleBackTo98IsAlertedWhenSentAndWhenItFills(t *testing.T) {
 	s.twFill(1, "fill:a", "sale-1", 5)
 	s.twFill(1, "fill:b", "sale-1", 15)
 	got := alertsOf(t, s)
-	sent := ofKind(got, report.KindSaleSent)
-	if len(sent) != 1 || !contains(sent[0].Body, "sell 20 SPY") || !contains(sent[0].Body, "sale-1") || !contains(sent[0].Title, "sent") {
-		t.Fatalf("sent alerts = %+v", sent)
+	released := ofKind(got, report.KindSaleSent)
+	if len(released) != 1 || released[0].Title != "joint: sale back to 98% released for sending (SPY)" ||
+		released[0].Key != "sale-sent:sale-1@joint" || !contains(released[0].Body, "sell 20 SPY") || !contains(released[0].Body, "sale-1") {
+		t.Fatalf("release alerts = %+v", released)
 	}
 	fills := ofKind(got, report.KindSaleFilled)
 	if len(fills) != 2 {
@@ -294,7 +295,7 @@ func TestSaleAlertsAreStableAcrossReadings(t *testing.T) {
 
 // TestAnUnreadablePlanRefusesTheAlerts: a plan is a decision, and the one
 // that names a sale back to 98%; one this build cannot read would silence
-// that sale's sent, filled and failed alerts, so the alerts refuse the log
+// that sale's release, fill and failure alerts, so the alerts refuse the log
 // over it, naming the record, and the reporter pages that it cannot read the
 // journal (ADR 0019, "Alerting": an alert is a safety requirement).
 func TestAnUnreadablePlanRefusesTheAlerts(t *testing.T) {

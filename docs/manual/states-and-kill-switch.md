@@ -41,7 +41,7 @@ server: `operator kill-switch` ([operator](operator.md)), run as `ti-operator`; 
 
 The reporter alerts you when a state changes, and repeats that alert every
 30 minutes until you acknowledge it. It also alerts each change of the margin
-alarm's level, each step of the sale back to 98% (sent, each fill, and IBKR
+alarm's level, each step of the sale back to 98% (release, each fill, and IBKR
 ending it unfilled), and a withheld sale you must make by hand; the daily
 summary lists every withheld sale, lapses included. On the server it checks
 every 5 minutes, around the clock, seven days a week, so these reach you
@@ -629,8 +629,9 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   the scheduled one.) The page
   says the sale *was withheld to wait for a fresh account reading* and gives
   both cases, since it can reach you after the sale has gone: look
-  for "sale back to 98% sent" first. If you do sell by hand, stop the adapter, then the engine,
-  first ("Selling by hand safely").
+  for "sale back to 98% released for sending" first. Check the order reference
+  at IBKR before you act. Before selling by hand, stop the adapter, then
+  the engine ("Selling by hand safely").
 - **If the latest full snapshot could not be read**, or the run has none yet,
   the sale is withheld as `broker-values-unreadable` and counts as attempted,
   as it always has: you sell by hand. So that a reading during the day never
@@ -959,7 +960,7 @@ account ID.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `<account>: sale back to 98% sent (<instrument>)`, routine | The sale was released to be sent in paper or live. The log is written before the send, so this means "send requested" | Check IBKR for the order whose order reference is the client order ID in the alert. Do not trade that instrument by hand while it works |
+| `<account>: sale back to 98% released for sending (<instrument>)`, routine | The sale was released to be sent in paper or live. The log is written before the send, so this means "send requested" | Check IBKR for the order whose order reference is the client order ID in the alert. Do not trade that instrument by hand while it works |
 | `<account>: sale back to 98% released, not sent (<mode>)`, routine | Only in dry-run, which neither account runs today (both are on IBKR paper trading, which sends to the paper account). The sale is recorded, never sent. Nothing reaches IBKR. The release spent the attempt, so the program cannot make that sale again in this incident, engagement or alarm | If the account really is borrowed and needs it, stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), and only then sell back to 98% by hand at IBKR |
 | `<account>: sale back to 98% filled <filled> of <wanted> (<instrument>)`, routine, one per fill | Records each fill; the body says how many are still to fill | Nothing, unless it stops partway: then a sale back to 98% failed alert follows |
 | `<account>: sale back to 98% failed (<status>, <instrument>)`, urgent | IBKR ended the sale (`canceled` or `invalid`, a rejection). The log shows it as incomplete. Its count omits any fill the engine refused. The attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm; the account stays in its state | Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale ("Selling by hand safely", step 1; the kill switch does not stop the sale back to 98%). Follow [Selling by hand safely](#selling-by-hand-safely). Cancel open orders and confirm none is working. In step 5 check IBKR's executions and recalculate from the current holding, net liquidation and price. The alert's count is only a cross-check |

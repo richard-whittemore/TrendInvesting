@@ -254,7 +254,7 @@ func TestTheWaitingAlarmPageIsTrueWhenTheExtraSnapshotSellsOrFails(t *testing.T)
 	s.caused("broker:u")
 	body := bodyOf(t, s, "margin-alarm:")
 	for _, want := range []string{
-		"look first for \"sale back to 98% sent\"",
+		"look first for \"sale back to 98% released for sending\"",
 		"tries one extra full snapshot at once",
 		"if that fails, the next scheduled full snapshot, normally the one after the close, decides it",
 		"while the alarm is still urgent",
