@@ -223,7 +223,7 @@ func (l *sellLog) refused(e event.Envelope) {
 
 // iraHandSale applies the IRA part of "Selling by hand safely", step 5,
 // after the owner has checked executions and holdings at IBKR.
-const iraHandSale = "Use the IRA checks in docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5. Sell by hand only what the rebalance still needs. Use the page's count only as a cross-check."
+const iraHandSale = "Use the IRA checks in docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5. Sell by hand only what the rebalance still needs: for a trim, the order's original size minus every share IBKR's executions show sold since, never more than IBKR shows held now. Use the page's count only as a cross-check."
 
 func incompleteSellAlert(instance string, at event.Envelope, o *event.ReportedOrder, session time.Time) Alert {
 	r := o.Released

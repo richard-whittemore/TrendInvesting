@@ -169,7 +169,7 @@ yourself, this page is that cancellation arriving: carry on below.
 4. **Check the quantity again.** Use the IRA checks in
    [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely),
    step 5. Check IBKR's executions against the holding now. The page can
-   miss a fill. Sell only what is still needed for this rebalance.
+   miss a fill. The IRA rule there gives the quantity.
    Wait until your order has filled or been cancelled.
 5. **Record it with a fresh run**, as "A restart mid-rebalance" below says:
    `operator approve -log <the latest log>` with the post-sale book, then
@@ -224,7 +224,8 @@ was sent; the dashboard shows the state now.
    executions and the current holding again. The count on the page can
    include shares already sold. Use the IRA checks in
    [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely),
-   step 5. Sell only what is still needed. Wait until that order has filled
+   step 5. The IRA rule there gives the quantity, or says not to sell.
+   Neither number on the page is one. Wait until that order has filled
    or been cancelled. Otherwise the next month-end decides afresh.
 5. **Start a fresh run** with `operator approve -log <the latest log>`, stating
    the book as it then is, and clearing a Halted incident, or one Degraded on

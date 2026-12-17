@@ -704,7 +704,7 @@ account (for the Traditional IRA, see the end of this section):
    of the program's still working?").
 5. **Work out the sale again after step 4.** At IBKR, check this order's
    executions and any other trades in the same instrument. Make sure the
-   current holding reflects every fill. If you cannot verify it, stop.
+   current holding reflects every fill. If you cannot verify it, do not sell.
    Use the alert's number only as a cross-check. It can miss a fill the
    engine refused or a fill during cancellation.
    **Never sell more shares than IBKR shows you hold now.**
@@ -718,9 +718,14 @@ account (for the Traditional IRA, see the end of this section):
    and you must finish it by hand, sell only the excess over that target.
 
    - At IBKR, read the shares you hold now, net liquidation and the current
-     price together. Stop if a figure is missing or the price or net
-     liquidation is zero or negative.
-   - Multiply the SPY shares you hold now by the current price. If that
+     price together. For the price use the mark behind IBKR's market value
+     of the position (market value ÷ shares), so both figures rest on the
+     same price.
+   - Do not sell if a figure is missing, or the price or net liquidation is zero or negative.
+     Read again when IBKR shows all three. If it still does not and the
+     account is borrowed, call IBKR. A fresh run (step 6, with the book as it
+     is) makes the sale itself only if its attempt is unspent (below).
+   - Multiply the SPY shares you hold now by that price. If that
      position value is at or below 98% of net liquidation, sell nothing.
    - Otherwise, calculate `(position value − 0.98 × net liquidation) ÷ price`.
      Round down to whole shares. If that leaves zero, sell nothing.
@@ -818,11 +823,29 @@ difference it cannot explain, which takes the account out of Normal. Follow the
 same six steps with the IRA's own names: `sudo systemctl stop
 ti-adapter@trad-ira`, then `sudo systemctl stop ti-engine@trad-ira`. Cancel
 and confirm in IBKR's app. In step 5 use the execution and holding checks
-only. Check the latest rebalance and all IBKR fills. Sell only what is
-still needed. A full exit sells the remaining holding when the instrument
-has no target or a zero target. A trim keeps shares
+only, then work out the quantity like this
 ([Momentum](momentum.md#from-targets-to-orders-the-order-planner),
-ADR 0026, point 2, [PlanIRA](../../internal/orderplan/ira.go)).
+ADR 0026, point 2, [PlanIRA](../../internal/orderplan/ira.go)):
+
+- **A full exit** (the rebalance gave the stock no target, or zero): sell
+  the whole shares IBKR shows you hold now. The program leaves a fraction of
+  a share unsold.
+- **A trim** (the stock keeps a target): sell
+  the order's original size minus every share IBKR's executions show sold
+  in that stock since the rebalance was decided, whoever placed the order,
+  and never more than IBKR shows you hold now.
+  If that is zero or less, sell nothing. The original size is on the page
+  ("of its 40 shares") and in `journal-query orders`. For example, a trim of
+  40 that IBKR shows filled for 25 leaves 15.
+- **A trim that was held back** has no order of the full size. If
+  `journal-query orders` lists it as `skipped`, that row says what was
+  wanted: a number of shares, or a value in dollars, which you divide by the
+  reference price on the same row. Round down to whole shares: that is the
+  original size. If only part of it was planned, the log does not state the
+  full size.
+- If you cannot find the original size, do not sell. The next month-end
+  decides afresh from IBKR's holdings.
+
 Then approve a fresh run with the
 [account read from `trad-ira.config`](operator.md#reading-the-account)
 and the whole book after your sale (every holding in `-positions`,

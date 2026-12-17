@@ -65,7 +65,7 @@ func TestASellHeldBackByWorkingSellsPages(t *testing.T) {
 			}
 			text := a.Title + "\n" + a.Body
 			for _, want := range append(c.want, "HHH", "Check IBKR", "if the sell ended, start a fresh run to release it", "buys go ahead", "ti-adapter@"+iraInstance, a.Key,
-				"check executions and the actual position", "'Selling by hand safely', step 5", "only what the rebalance still needs") {
+				"check executions and the actual position", "'Selling by hand safely', step 5", "neither is a number to sell", "never more than IBKR shows held now") {
 				if !strings.Contains(text, want) {
 					t.Errorf("the page does not say %q:\n%s", want, text)
 				}

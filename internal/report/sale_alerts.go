@@ -140,8 +140,8 @@ func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPa
 // filled in full: canceled or invalid, by a venue's report (versions 2 and 4) that
 // describes the order as released, which is the report the engine reads. The
 // sale is not retried (ADR 0019, amended 2026-10-15: once per incident), so
-// the owner checks the quantity again at IBKR (docs/manual/
-// states-and-kill-switch.md, "Selling by hand safely", step 5).
+// the owner checks the quantity again at IBKR
+// (docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 5).
 func (s sales) lifecycle(account, instance string, e event.Envelope, p event.LimitOrderLifecyclePayload, incident *incidentSale) (Alert, bool) {
 	sl, ok := s[p.ClientOrderID]
 	if !ok || sl.released == nil || sl.failed || !p.Terminal() || !p.Describes(*sl.released) || sl.filled >= sl.released.Quantity {

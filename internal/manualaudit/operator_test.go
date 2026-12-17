@@ -77,9 +77,59 @@ func TestHandSaleQuantityAfterCancellation(t *testing.T) {
 		"Round down to whole shares",
 		"If that leaves zero, sell nothing",
 		"For an IRA, skip the 98% calculation",
+		"Do not sell if a figure is missing, or the price or net liquidation is zero or negative",
+		"market value",
+		"call IBKR",
 	} {
 		if !strings.Contains(step, want) {
 			t.Errorf("%s step 5 lacks %q", heading, want)
+		}
+	}
+}
+
+// An IRA hand sale needs one quantity for an exit and for a trim, from IBKR's
+// executions, and none when the order's size is unknown (ADR 0026, point 2).
+func TestIRAHandSaleQuantity(t *testing.T) {
+	section := manualSection(t, "states-and-kill-switch.md", "Selling by hand safely")
+	_, ira, ok := strings.Cut(section, "**In the Traditional IRA**")
+	if !ok {
+		t.Fatal("missing the IRA instructions")
+	}
+	for _, want := range []string{
+		"the whole shares IBKR shows you hold now",
+		"the order's original size minus every share IBKR's executions show sold",
+		"never more than IBKR shows you hold now",
+		"If that is zero or less, sell nothing",
+		"If you cannot find the original size, do not sell",
+	} {
+		if !strings.Contains(ira, want) {
+			t.Errorf("the IRA instructions lack %q", want)
+		}
+	}
+}
+
+// Every IRA page and runbook step that can end in a hand sale leads to the
+// execution check ("Selling by hand safely", step 5), never to a bare sale.
+func TestIRAHandSaleStepsPointToStepFive(t *testing.T) {
+	for _, c := range []struct{ file, start, end string }{
+		{"docs/runbooks/missed-rebalance.md", "4. **Check the quantity again.**", "5. **"},
+		{"docs/runbooks/missed-rebalance.md", "4. **To sell now**", "5. **"},
+		{"docs/manual/alerts-and-dashboard.md", "| `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)`, urgent", "\n"},
+		{"docs/manual/alerts-and-dashboard.md", "| `<instance>: sell of <instrument> ended <how>, <n> shares still held`, urgent", "\n"},
+	} {
+		_, after, ok := strings.Cut(readRepoFile(t, c.file), c.start)
+		if !ok {
+			t.Errorf("%s lacks %q", c.file, c.start)
+			continue
+		}
+		step, _, _ := strings.Cut(after, c.end)
+		for _, want := range []string{"IBKR's", "executions", "#selling-by-hand-safely", "step 5"} {
+			if !strings.Contains(step, want) {
+				t.Errorf("%s, %q lacks %q", c.file, c.start, want)
+			}
+		}
+		if strings.Contains(step, "; sell by hand;") {
+			t.Errorf("%s, %q gives a bare sale", c.file, c.start)
 		}
 	}
 }
