@@ -80,8 +80,9 @@ func TestHandSaleQuantityAfterCancellation(t *testing.T) {
 		"Do not sell if a figure is missing, or the price or net liquidation is zero or negative",
 		"market value",
 		"call IBKR",
-		"makes an alarm's or a kill-switch engagement's sale anew",
-		"do not sell by hand while it runs",
+		"A fresh run starts with the kill switch off",
+		"makes an alarm's sale anew",
+		"do not sell by hand while the fresh run is running",
 	} {
 		if !strings.Contains(step, want) {
 			t.Errorf("%s step 5 lacks %q", heading, want)

@@ -724,11 +724,14 @@ account (for the Traditional IRA, see the end of this section):
    - Do not sell if a figure is missing, or the price or net liquidation is zero or negative.
      Read again when IBKR shows all three. If it still does not and the
      account is borrowed, call IBKR. You can also start a fresh run
-     (step 6, with the book as it is). It
-     makes an alarm's or a kill-switch engagement's sale anew from its
-     first good snapshot while the alarm or the switch is still in force. It makes
-     an incident's sale only if that attempt is unspent. So
-     do not sell by hand while it runs.
+     (step 6, with the book as it is) and let the program sell.
+     A fresh run starts with the kill switch off, so engage it again first
+     if you still want it: with it off, Boost can also buy. The fresh run
+     makes an alarm's sale anew from its first good snapshot if the alarm is
+     still urgent. It makes an incident's sale only if that attempt is
+     unspent. An engagement's sale comes only after you engage the switch
+     again and Boost's exit is refused or the alarm is urgent. So
+     do not sell by hand while the fresh run is running.
    - Multiply the SPY shares you hold now by that price. If that
      position value is at or below 98% of net liquidation, sell nothing.
    - Otherwise, calculate `(position value − 0.98 × net liquidation) ÷ price`.
