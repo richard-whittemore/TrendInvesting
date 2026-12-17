@@ -273,7 +273,7 @@ By default the question has 20 seconds. The maintenance window must have at leas
 
 After a no the installed programs and their records stay as they were before the question. `ti-release` leaves the dashboard alone and closes any window it opened. PROGRAM runs as root. Give its absolute path and make sure it belongs to the user running `ti-release` and no other user can write it. Otherwise the run is refused before download. `ti-release` does not check the folders above it. Nothing is asked when there is nothing to replace. You cannot combine `--confirm` with `--engine` or `--rollback`. Nothing uses this check, and nothing is planned to ("Automatic installs", below).
 
-**Automatic installs: there are none, by the owner's decision (2026-12-17).** No timer installs a release, and none is planned. Every install is a command someone chooses to run, and it goes in by group:
+**Automatic installs: there are none, by the owner's decision (2026-12-17).** No timer installs a release, and none is planned. Every install is a command that you, or the agent session looking after the server, choose to run. It goes in by group:
 
 - **`auto` programs** (reporter, dashboard, journal-query, universe-rank): `sudo ti-release --auto-only vX.Y.Z`, on any day, outside the times below.
 - **`weekend` programs** (the Gateway path): `sudo ti-release vX.Y.Z` on a Saturday or Sunday UTC, in one batch.
@@ -286,7 +286,9 @@ When not to install, in UTC:
 
 Both ends of each period are forbidden. Leave time for the install to finish before the next one begins.
 
-There is no kill switch for automatic installs, because there is nothing to stop. Creating a file for one has no effect.
+**`ti-release` checks neither the time nor the day.** Check both yourself before you run it. It does not stop you installing an older tag either: install the newest release, and use `--rollback` to go back.
+
+There is no kill switch for automatic installs, because there is nothing to stop. Creating a file for one has no effect. The `--kill-switch` option of `deploy/auto_install.py` is left over from the earlier plan.
 
 `deploy/auto_install.py` was written before this decision. It works out which programs these groups and times allow, but it installs nothing, nothing runs it, and it is not on the server. `--confirm` (above) was written for the same plan, and nothing uses it.
 
