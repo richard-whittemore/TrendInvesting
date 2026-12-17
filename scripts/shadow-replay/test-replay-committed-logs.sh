@@ -16,6 +16,11 @@
 #   then PASS only when the replay exited 0 and its report ends in the
 #   engine's own PASS line, else FAIL, with the result's SHA-256; a FAIL is
 #   recorded and exits 0, and a result that cannot be written fails;
+# - engine-program.sh names ti-engine from ti-release's real list, beside
+#   other engine-class programs, and fails, naming nothing, on a list that
+#   lacks ti-engine, gives it another class, lists it twice or cannot be
+#   read; both workflows replay the program it names and look up no other
+#   way;
 # - the release workflow records the replay of the program it built, before
 #   it attests or publishes, attests and publishes the result, and keeps it
 #   out of checksums.txt; the nightly workflow replays main's own Linux
@@ -202,6 +207,46 @@ s=0
 "$writer" "$work/says" >"$work/out" 2>&1 || s=$?
 test "$s" != 0 || fail "no folder named passed"
 
+# The engine the workflows replay is ti-engine, read from ti-release's list
+# (docs/manual/server.md, "What a release carries"): the real list first,
+# then stand-in lists in the copied tree.
+namer=$here/engine-program.sh
+s=0
+"$namer" >"$work/out" 2>"$work/err" || s=$?
+test "$s" = 0 || fail "naming the engine of ti-release's own list exited $s: $(cat "$work/err")"
+test "$(cat "$work/out")" = ti-engine || fail "the engine of ti-release's own list is named '$(cat "$work/out")', want ti-engine"
+cp "$namer" "$fake/scripts/shadow-replay/" 2>/dev/null || fail "engine-program.sh is missing"
+mkdir -p "$fake/deploy"
+# names WHAT LIST STATUS WANT: with a release.sh that prints LIST and exits
+# STATUS, the script names WANT, or fails and names nothing if WANT is empty.
+names() {
+  local what=$1 want=$4
+  printf '%s\n' '#!/bin/bash' 'test "$*" = --programs || exit 9' "printf '$2'" "exit $3" >"$fake/deploy/release.sh"
+  chmod +x "$fake/deploy/release.sh"
+  s=0
+  "$fake/scripts/shadow-replay/engine-program.sh" >"$work/out" 2>"$work/err" || s=$?
+  test "$(cat "$work/out")" = "$want" || fail "$what names '$(cat "$work/out")', want '$want'"
+  if test -n "$want"; then
+    test "$s" = 0 || fail "$what exited $s: $(cat "$work/err")"
+  else
+    test "$s" != 0 || fail "$what passed"
+    grep -q '^engine-program: ' "$work/err" || fail "$what does not say why it failed: $(cat "$work/err")"
+  fi
+}
+names 'a list with one engine-class program' 'ti-engine engine\nti-reporter auto\n' 0 ti-engine
+names 'a list with another engine-class program first' 'operator engine\nti-engine engine\n' 0 ti-engine
+names 'a list without ti-engine' 'operator engine\nti-reporter auto\n' 0 ''
+names 'a list with ti-engine in another class' 'ti-engine auto\noperator engine\n' 0 ''
+names 'a list with ti-engine in no class' 'ti-engine\noperator engine\n' 0 ''
+names 'a list with ti-engine twice' 'ti-engine engine\nti-engine engine\n' 0 ''
+names 'a list with ti-engine in two classes' 'ti-engine engine\nti-engine auto\n' 0 ''
+names 'an empty list' '' 0 ''
+names 'a list that fails after ti-engine' 'ti-engine engine\n' 1 ''
+rm -f "$fake/deploy/release.sh"
+s=0
+"$fake/scripts/shadow-replay/engine-program.sh" >"$work/out" 2>"$work/err" || s=$?
+test "$s" != 0 && test ! -s "$work/out" || fail "a missing release.sh named an engine"
+
 # The release workflow records the replay of the program it built, before
 # the attestation and the release, and attests and publishes the result.
 wf=$root/.github/workflows/release.yml
@@ -296,6 +341,43 @@ mutant 'a second job that runs after a failed replay' 's{^(  alert:)$}{  publish
 mutant 'if: always() on the attest step' 's{^(      - name: Attest the build)$}{$1\n        if: always()}'
 mutant 'continue-on-error on the publish step' 's{^(      - name: Publish the release)$}{$1\n        continue-on-error: true}'
 mutant 'no timeout on the replay step' 's{^\s+timeout-minutes:.*\n}{}'
+
+# replays_named_engine WORKFLOW COMMAND: the step that runs COMMAND does
+# nothing but name the engine with engine-program.sh, under set -e so a
+# refusal fails the step, and run COMMAND; a lookup of the workflow's own
+# would be one more line or a different one.
+replays_named_engine() {
+  local wf=$1 cmd=$2 got want
+  got=$(awk -v cmd="$cmd" '
+    /^      - name:/ { if (found) exit; block = ""; body = 0 }
+    body && !/^ *#/ && NF { sub(/^ +/, ""); block = block $0 "\n" }
+    /^        run: \|$/ { body = 1 }
+    index($0, cmd) { found = 1 }
+    END { if (found) printf "%s", block }' "$wf")
+  want=$(printf '%s\n' 'set -euo pipefail' 'engine=$(scripts/shadow-replay/engine-program.sh)' "$cmd")
+  test "$got" = "$want" || fail "$wf: the replay step does not replay just the engine engine-program.sh names; it runs: $got"
+}
+nightly_cmd='scripts/shadow-replay/replay-committed-logs.sh "$RUNNER_TEMP/build/$engine"'
+replays_named_engine "$wf" "$release_cmd"
+replays_named_engine "$root/.github/workflows/shadow-replay-nightly.yml" "$nightly_cmd"
+# The check catches a workflow with a lookup of its own, a name written in
+# it, or a refusal it ignores.
+lookup_mutant() {
+  local what=$1 expr=$2 file cmd before
+  for file in release.yml shadow-replay-nightly.yml; do
+    cmd=$release_cmd
+    test "$file" = release.yml || cmd=$nightly_cmd
+    perl -pe "$expr" "$root/.github/workflows/$file" >"$work/mutant.yml"
+    cmp -s "$root/.github/workflows/$file" "$work/mutant.yml" && { fail "the $file mutant ($what) changed nothing"; continue; }
+    before=$failures
+    replays_named_engine "$work/mutant.yml" "$cmd" 2>/dev/null
+    if test "$failures" = "$before"; then fail "$file with $what is not caught"; else failures=$before; fi
+  done
+}
+lookup_mutant 'its own lookup' 's{engine=\$\(scripts/shadow-replay/engine-program\.sh\)}{engine=\$(deploy/release.sh --programs | awk "{ print }")}'
+lookup_mutant 'a second lookup after the script' 's{^(\s+)(engine=\$\(scripts/shadow-replay/engine-program\.sh\))$}{$1$2\n$1engine=operator}'
+lookup_mutant 'a name written in it' 's{engine=\$\(scripts/shadow-replay/engine-program\.sh\)}{engine=ti-engine}'
+lookup_mutant 'a refusal ignored' 's{(engine-program\.sh\))$}{$1 || true}'
 
 # The nightly run on main: scheduled, on main only, builds main's Linux
 # program the release's way and replays it; read-only.
