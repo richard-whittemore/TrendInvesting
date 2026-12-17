@@ -399,8 +399,11 @@ with that same ID. The engine refuses it, records the refusal, and keeps sell
   `acknowledge-late-fill`, which leaves the fill out of the engine's book.
   A fill with another ID reaches the engine, but the adapter refuses the
   buys it releases (`adapter-limit:sell-fills`). Check the fill at IBKR.
-- **If sell 1 had already ended**, no page or approval tells you that sell 2 is
-  still working for the engine ([restart](restart.md), "The same refusal when
+- **If sell 1 had already ended**, nothing tells you that sell 2 is still
+  working for the engine until the next month's decision is withheld as
+  `rebalance-in-progress`, which names sell 2. While the engine runs, deal with
+  sell 2 at IBKR, then clear the rebalance naming sell 2 alone. If the engine
+  has stopped, the approval doesn't say so either ([restart](restart.md), "The same refusal when
   the first sell had already ended").
 - **After that clearance, `operator approve` still says the log ends
   mid-rebalance on sell 1.** It reads sell 2 as ended, so it does not count
