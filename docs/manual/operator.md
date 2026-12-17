@@ -277,9 +277,10 @@ account's sale back to 98%.
 
 For Boost, use these commands. For the IRA, change `boost` to `trad-ira`
 throughout. Replace `<run>` with `TI_RUN` from that instance's `run.env`,
-and `<id>` and `<file>` with the ones the tool printed. The first command
-must show the `recorded` line. If it shows nothing, the engine has not
-recorded the instruction.
+and `<id>` and `<file>` with the ones the tool printed. If the first command
+shows nothing, that proves nothing by itself: after a crash, or once old
+journal entries are gone, an instruction can be in the log without that line.
+The third command shows whether it was recorded.
 
 ```sh
 sudo journalctl -u ti-engine@boost --no-pager | grep -F -e '<id>' -e '<file>'

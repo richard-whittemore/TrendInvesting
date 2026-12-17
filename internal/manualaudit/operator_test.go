@@ -43,22 +43,32 @@ func TestKillSwitchChecksIncludeRefusalAndEffectiveState(t *testing.T) {
 	requireIn(t, section, heading, `sed -n 2p .*account_id`, "the command that shows the account the run uses")
 }
 
-// An order the engine has released waits in the adapter, so every stop
-// procedure names the adapter before the engine (docs/manual/engine.md,
-// "Your instructions while it runs").
+// An order the engine has released waits in the adapter, so the adapter is
+// stopped before the engine (docs/manual/engine.md, "Your instructions while
+// it runs"). The two stop procedures state that order, and no chapter or
+// runbook gives a command, or a pair joined by "then" or "also", in the other.
 func TestStopProceduresNameTheAdapterFirst(t *testing.T) {
-	engineFirst := regexp.MustCompile(`(?is)stop\s+ti-engine@[^.]*\.\s+Also\s+stop\s+the\s+adapter`)
-	paths, err := filepath.Glob(filepath.Join(repoRoot(t), "docs", "manual", "*.md"))
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("list manual chapters: %v", err)
+	for file, heading := range map[string]string{
+		"engine.md": "Your instructions while it runs",
+		"server.md": "Reading the logs and the kill switch on the server",
+	} {
+		requireIn(t, manualSection(t, file, heading), file+": "+heading,
+			`(?is)stop the adapter first.*?systemctl\s+stop\s+ti-adapter.*?systemctl\s+stop\s+ti-engine@`, "the adapter stopped before the engine")
 	}
-	for _, path := range paths {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+	engineFirst := regexp.MustCompile("(?is)stop\\s+ti-engine@[^\\s`]*[`)]*[.,;]?\\s*(?:&&|then|also|and)\\s+(?:then\\s+|also\\s+)?[`(]*(?:sudo\\s+systemctl\\s+)?stop\\s+(?:ti-adapter|the\\s+adapter)")
+	for _, dir := range []string{"manual", "runbooks"} {
+		paths, err := filepath.Glob(filepath.Join(repoRoot(t), "docs", dir, "*.md"))
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("list %s chapters: %v", dir, err)
 		}
-		if found := engineFirst.FindString(string(raw)); found != "" {
-			t.Errorf("%s stops the engine before the adapter: %q", path, found)
+		for _, path := range paths {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found := engineFirst.FindString(string(raw)); found != "" {
+				t.Errorf("%s stops the engine before the adapter: %q", path, found)
+			}
 		}
 	}
 }
