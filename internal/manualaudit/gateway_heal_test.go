@@ -270,12 +270,31 @@ func TestGatewayHealerCaseTableNamesNonemptyCounter(t *testing.T) {
 	}
 }
 
-// The healer stands down for good on an unreadable guard, so its row gives the
-// owner's recovery, and settles every hand-over before the restart (server.md,
-// "Gateway healer": no restart between order hand-over and its journal record).
-func TestGatewayHealerUnreadableGuardRowSettlesHandOversBeforeTheRestart(t *testing.T) {
+// The healer stands down for good on an unreadable guard, so the manual gives
+// the owner's recovery: a lost hand-over record ends in a stop, since an order
+// without its mark could be sent twice, and a surviving one is settled, with
+// every adapter stopped, before the restart and the login before the adapter's
+// start (server.md, "Gateway healer": no restart between order hand-over and
+// its journal record).
+func TestGatewayHealerUnreadableGuardRecoverySettlesHandOversBeforeTheRestart(t *testing.T) {
 	const sec = "The Gateway is logged out"
-	requireIn(t, manualSection(t, "server.md", sec), sec,
-		"`guard-unreadable`: nothing;[^|]*fix the named fault;[^|]*pending\\.json\\.handover`[^|]*settle every order it still marks `handing-over`[^|]*only when none is left unsettled[^|]*sudo systemctl restart ti-gateway`[^|]*sudo systemctl start ti-adapter-boost`",
-		"the recovery after an unreadable guard, in order")
+	text := manualSection(t, "server.md", sec)
+	requireIn(t, text, sec, "`guard-unreadable`: nothing;[^|]*\"After `guard-unreadable`\", below", "where the row's recovery is")
+	_, steps, found := strings.Cut(text, "**After `guard-unreadable`.**")
+	if !found {
+		t.Fatal("server.md has no recovery after guard-unreadable")
+	}
+	steps, _, _ = strings.Cut(steps, "The invariant is no login attempt")
+	at := 0
+	for _, want := range []string{
+		"folder or its `pending.json.handover` file was lost, or you cannot tell", "leave the adapter stopped", "do not restart the Gateway", "check IBKR's order history", "tell the developer",
+		"Only when the record survived", "Fix the named fault", "every adapter that uses this Gateway stopped", "settle every order it still marks `handing-over`",
+		"only when none is left unsettled", "sudo systemctl restart ti-gateway`", "wait for \"Login has completed\"", "sudo systemctl start ti-adapter-boost`",
+	} {
+		n := strings.Index(steps[at:], want)
+		if n < 0 {
+			t.Fatalf("the recovery after guard-unreadable lacks %q in its place: %s", want, steps)
+		}
+		at += n + len(want)
+	}
 }
