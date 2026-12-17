@@ -2438,6 +2438,49 @@ for cut in none moved installing; do
   expect "the rollback of the whole install ($cut)" 0 "$(run --rollback)"
   on "the rollback of the whole install ($cut)" v1.0.0 v1.0.0
 done
+# A run that was leaving this build, not arriving at it, says nothing about the
+# move that made it current: repeating the current tag after such a run died, or
+# was put back with its flush failing, leaves a rollback that undoes that whole
+# move.
+for left in killed put-back; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  if test "$left" = killed; then
+    expect "--auto-only away killed at its first program" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run --auto-only v1.1.0 2>/dev/null)"
+    rm -r "$TI_PREFIX/releases/.lock"
+  else
+    expect "--auto-only away put back, not flushed" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard FAKE_SYNC_FAIL="bin v1.0.0 marked v1.0.0" synced --auto-only v1.1.0)"
+  fi
+  expect "the mark of the run away ($left)" marked "$(marked)"
+  expect "the current tag after a run away ($left)" 0 "$(run --auto-only v1.0.0)"
+  on "the current tag after a run away ($left)" v1.0.0 v1.0.0
+  expect "the rollback after a run away ($left)" 0 "$(run --rollback)"
+  on "the rollback after a run away ($left)" v1.1.0 v1.1.0
+done
+# The same with no list of that move left: it counts as every program.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+old_state
+expect "--auto-only away with no list killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run --auto-only v1.0.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "the current tag after a run away with no list" 0 "$(run --auto-only v1.1.0)"
+expect "the rollback after a run away with no list" 0 "$(run --rollback)"
+on "the rollback after a run away with no list" v1.0.0 v1.0.0
+# And with a run away killed between its two lists, so that only moved.next is
+# its own and the mark is still that of the repeat before it.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+expect "a put-back not flushed before a run away" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.2.0)"
+still_auto "--auto-only of a whole install's tag before a run away"
+expect "--auto-only away killed between its lists" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/installing run --auto-only v1.0.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "the current tag after a run away killed between its lists" 0 "$(run --auto-only v1.1.0)"
+expect "the rollback after a run away killed between its lists" 0 "$(run --rollback)"
+on "the rollback after a run away killed between its lists" v1.0.0 v1.0.0
 # One that moved, or may have moved, the weekend programs is not.
 fresh_server
 run v1.0.0 >/dev/null

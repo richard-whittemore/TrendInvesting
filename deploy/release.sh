@@ -736,6 +736,14 @@ moved_between() {
   moved_list "$1"
 }
 
+# moved_toward FILE FROM TO: moved_list, when FILE is for the move from FROM to
+# TO in that order; fails otherwise.
+moved_toward() {
+  test -f "$1" || return 1
+  case $(head -n 1 "$1") in "$2 $3 "*) ;; *) return 1 ;; esac
+  moved_list "$1"
+}
+
 # write_list FILE FROM TO PROGRAMS: FILE as moved_list reads it, on disk.
 write_list() {
   local names
@@ -1504,14 +1512,16 @@ if test "$mode" = release; then
   refuse_if_engine_busy
   # The same tag again completes the move from the previous build, so a rollback
   # undoes what that move replaced too: all of them, when nothing says which. An
-  # unfinished run between the same builds is that move, and moved may be older;
-  # with no moved.next left it had already become moved.
+  # unfinished run from the previous build to this one is that move, and moved
+  # may be older; with no moved.next left it had already become moved. One the
+  # other way was leaving this build: its lists are not that move's and may name
+  # fewer programs. moved may be in either order, since a rollback keeps it.
   from=$cur
   undo=$moving
   if test "$cur" = "$tag"; then
     from=$(read_state previous)
-    if { moved_between "$releases/installing" "$from" "$tag" >/dev/null && had=$(moved_between "$releases/moved.next" "$from" "$tag"); } \
-      || had=$(moved_between "$releases/moved" "$from" "$tag") || had=$(moved_between "$releases/installing" "$from" "$tag"); then
+    if { moved_toward "$releases/installing" "$from" "$tag" >/dev/null && had=$(moved_toward "$releases/moved.next" "$from" "$tag"); } \
+      || had=$(moved_between "$releases/moved" "$from" "$tag") || had=$(moved_toward "$releases/installing" "$from" "$tag"); then
       undo="$moving $(printf '%s' "$had" | tr '\n' ' ')"
     else
       undo=$(printf '%s\n' "$release_programs" | awk '$2 != "engine" { print $1 }' | tr '\n' ' ')
