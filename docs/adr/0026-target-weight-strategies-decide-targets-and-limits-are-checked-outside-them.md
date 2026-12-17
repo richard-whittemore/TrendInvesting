@@ -2430,6 +2430,8 @@ record and is unchanged: it still refuses the buys `adapter-limit:sell-fills`
 for a fill the engine would refuse.
 
 **The owner's decision (2026-12-17).** A report the risk gate refuses leaves the
-order as it was, so IBKR's later true report on that order is read normally.
+order as it was, so the engine reads IBKR's later true report on that order
+normally. The adapter does not yet: it still treats the order as ended, so it
+can stop on that report or refuse the buys it releases. Both fail closed.
 Before, the engine could wrongly hold the order as ended and refuse that
 report. No trading rule, size or setting changes.

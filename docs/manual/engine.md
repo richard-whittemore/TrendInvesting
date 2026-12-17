@@ -354,8 +354,10 @@ strategies do. The refusal still reaches the adapter, which still stops.
   "no record" never means "counted".
 - Today one program reads the record: `relay.py acknowledge-late-fill`
   ([re-delivery](redelivery.md), "What can go wrong"). The comparison after
-  the close, journal-query, the daily summary and the alerts do not yet, so
-  they still show or count a refused trade as any other.
+  the close, journal-query and the daily summary do not yet, so they still
+  show or count a refused trade as any other. The alerts don't read it either,
+  but the alerts on a sale back to 98% leave out a fill the engine refused, by
+  checking the fill themselves ([alerts and dashboard](alerts-and-dashboard.md)).
 
 `TestARefusedVenueReportIsRecordedWithItsReason` and
 `TestOnlyAVenueReportsRefusalIsRecorded` (`internal/targetweight`) check what
@@ -387,6 +389,19 @@ with that same ID. The engine refuses it, records the refusal, and keeps sell
   both are unfinished. It refuses any other `operator rebalance-cleared` and
   lists the orders it wants. Deal with both at IBKR, then clear with every
   order it lists.
+- **After that clearance, sell 1's urgent "sell incomplete" page keeps coming
+  each session**, though it normally stops once you clear the rebalance. The
+  reporter doesn't count the clearance either. Don't sell again because of it:
+  check sell 1 at IBKR first.
+- **The adapter also reads sell 2 as ended**, so it is stricter than the engine.
+  It can stop on a later fill of sell 2 that carries the same IBKR order ID as
+  the refused cancellation, before the engine sees the fill. It then names
+  `acknowledge-late-fill`, which leaves the fill out of the engine's book.
+  A fill with another ID reaches the engine, but the adapter refuses the
+  buys it releases (`adapter-limit:sell-fills`). Check the fill at IBKR.
+- **If sell 1 had already ended**, no page or approval tells you that sell 2 is
+  still working for the engine ([restart](restart.md), "The same refusal when
+  the first sell had already ended").
 - **After that clearance, `operator approve` still says the log ends
   mid-rebalance on sell 1.** It reads sell 2 as ended, so it does not count
   the clearance that named both. What to do is in [restart](restart.md), "A
