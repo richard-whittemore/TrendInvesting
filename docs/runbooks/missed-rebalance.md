@@ -68,8 +68,10 @@ mid-rebalance", below.
    rebalance has ended and IBKR is still working **any** of its buys in today's
    session, the buys are live, not stuck: **do not cancel or clear any order.**
    Let them finish, and stop here. If an order is still open in the log after
-   the session ends, start again at step 1. Otherwise look at each open order at IBKR,
-   and compare the shares IBKR shows traded with the `fills` rows.
+   the session ends, start again at step 1.
+
+   If no buy is live in that way, look at each open order at IBKR, and compare
+   the shares IBKR shows traded with the `fills` rows.
    - **Still working:** cancel it, and wait until IBKR shows it ended.
    - **Shares traded that `fills` does not show:** keep the adapter running so
      the fill can reach the log. If it does not, **stop: do not clear**. No
