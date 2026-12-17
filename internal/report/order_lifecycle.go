@@ -69,6 +69,10 @@ type Order struct {
 
 	committedIn string // the input whose group holds its release
 	retiredIn   string // the retirement input the engine read
+	// cleared is set when a clearance the engine applies names the order
+	// (ADR 0026, points 2 and 5). It leaves State, and so the reporter's
+	// pages, as they are.
+	cleared bool
 }
 
 // OrderLifecycles returns every released order in the log, in the order
@@ -168,9 +172,13 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 					// and one its rule refuses as a whole.
 					if u := boost.judgeClearance(e); u != nil {
 						unread = append(unread, *u)
+					} else {
+						markCleared(e, byID)
 					}
 				case isMomentum(strategyID):
-					applyClearance(e, reports)
+					if applyClearance(e, reports) != "" {
+						markCleared(e, byID)
+					}
 				}
 				continue
 			}
@@ -500,6 +508,20 @@ func applyClearance(e event.Envelope, reports *event.OrderReports) string {
 		return ""
 	}
 	return p.DecisionID
+}
+
+// markCleared marks each order that clearance e, which the engine applies,
+// names.
+func markCleared(e event.Envelope, byID map[string]*Order) {
+	var p event.RebalanceClearedPayload
+	if read(e, clearedVersions, &p) != nil {
+		return
+	}
+	for _, id := range p.ClientOrderIDs {
+		if o, ok := byID[id]; ok {
+			o.cleared = true
+		}
+	}
 }
 
 // retire applies a retirement (execution.order.retired) as the engine reads

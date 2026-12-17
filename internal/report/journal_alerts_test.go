@@ -7,6 +7,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -107,6 +108,103 @@ func TestNoOrderWaitsOnceAcknowledgedRetiredOrNeverToBeSent(t *testing.T) {
 			page, err := report.JournalAlertsForDashboard(envelopesOf(run.out), run.out, iraInstance)
 			if err != nil || len(ofKind(page, report.KindUnacknowledged)) != 0 {
 				t.Errorf("listed %+v, err %v, want no order waiting", page, err)
+			}
+		})
+	}
+}
+
+// awaiting is the client order IDs the dashboard lists as not acknowledged,
+// and how many unread reports and clearances it lists beside them.
+func awaiting(t *testing.T, entries []journal.Entry, instance string) (ids []string, unread int) {
+	t.Helper()
+	page, err := report.JournalAlertsForDashboard(envelopesOf(entries), entries, instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range ofKind(page, report.KindUnacknowledged) {
+		id, _, _ := strings.Cut(strings.TrimPrefix(a.Key, "order-unacknowledged:"), "@")
+		ids = append(ids, id)
+	}
+	return ids, len(ofKind(page, report.KindVenueReportUnread))
+}
+
+// overdue is how many orders the reporter would page as not acknowledged.
+func overdue(t *testing.T, entries []journal.Entry, strategy string) int {
+	t.Helper()
+	orders, _, err := report.OrderLifecycles(entries, strategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(report.UnacknowledgedAlerts(orders, day(9), 1, func(string) bool { return false }))
+}
+
+// TestAClearedMomentumOrderLeavesTheDashboardOnly: an order the owner's
+// accepted clearance names was dealt with at the broker, so the page lists it
+// no more; an order released after it stays listed, and a clearance the
+// engine refuses hides nothing (ADR 0026, point 5). The reporter's pages
+// follow its own rule either way.
+func TestAClearedMomentumOrderLeavesTheDashboardOnly(t *testing.T) {
+	for name, c := range map[string]struct {
+		names []string
+		want  []string
+	}{
+		"accepted": {[]string{"tw-sell-a"}, []string{"tw-sell-b"}},
+		"refused":  {[]string{"tw-sell-a", "zz-unreleased"}, []string{"tw-sell-a", "tw-sell-b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t, out: newIRAStreamEntries(t)}
+			run.seq = uint64(len(run.out))
+			first, second := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+			second.InstrumentID = "BBB"
+			run.session(0)
+			run.release(0, first)
+			run.add(journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", day(1),
+				event.RebalanceClearedPayload{AccountID: first.AccountID, AsOf: day(1), DecisionID: first.Tag, ClientOrderIDs: c.names, Operator: "owner", Detail: "sold by hand"})
+			run.session(1)
+			run.release(1, second)
+			if got, _ := awaiting(t, run.out, iraInstance); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("the dashboard lists %v, want %v", got, c.want)
+			}
+			if got := overdue(t, run.out, event.TargetWeightStrategyMomentum); got != 2 {
+				t.Errorf("the reporter pages %d orders, want both, as before", got)
+			}
+		})
+	}
+}
+
+// TestAClearedBoostOrderLeavesTheDashboardOnly: as for momentum, by Boost's
+// own rule: an accepted clearance settles only the never-sent orders it
+// names, and one refused as a whole settles none (ADR 0026, point 2, "Boost",
+// amended 2026-10-18). A venue's report on a cleared order proves the
+// clearance wrong, and is listed as a report the engine did not read.
+func TestAClearedBoostOrderLeavesTheDashboardOnly(t *testing.T) {
+	never := orderplan.ClientOrderID("targets:1", "SPY", event.OrderSideBuy)
+	for name, c := range map[string]struct {
+		names    []string
+		reported bool
+		want     []string
+		unread   int
+	}{
+		"accepted":                {[]string{never}, false, []string{"tw-other"}, 0},
+		"accepted, then reported": {[]string{never}, true, []string{"tw-other"}, 1},
+		"refused":                 {[]string{never, "zz-unreleased"}, false, []string{"tw-other", never}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newBoostLog(t)
+			l.decide(0, "tw-other")
+			l.decide(1, never)
+			l.add(event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "cleared:x", day(2), event.RebalanceClearedPayload{
+				AccountID: "joint", AsOf: day(2), DecisionID: "targets:1", ClientOrderIDs: c.names, Operator: "owner", Detail: "never sent"})
+			if c.reported {
+				l.report(3, never, event.OrderLifecycleStatusSubmitted)
+			}
+			entries := entriesOf(l.stream)
+			got, unread := awaiting(t, entries, "boost")
+			if !reflect.DeepEqual(got, c.want) || unread != c.unread {
+				t.Errorf("the dashboard lists %v and %d unread, want %v and %d", got, unread, c.want, c.unread)
+			}
+			if got := overdue(t, entries, event.TargetWeightStrategyBoost); got != 2 {
+				t.Errorf("the reporter pages %d orders, want both, as before", got)
 			}
 		})
 	}

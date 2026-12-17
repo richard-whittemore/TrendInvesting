@@ -69,14 +69,15 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 }
 
 // awaitingAlerts returns an urgent alert for each order to be sent that the
-// journal shows neither acknowledged nor retired. The journal does not hold
+// journal shows neither acknowledged nor retired, nor cleared by the owner in
+// a clearance the engine applies (ADR 0026, points 2 and 5). The journal does not hold
 // how long is too long (the reporter's -ack-within, by its own clock), so an
 // order is listed from its commit and the text says so; only the reporter
 // pages, once the order is overdue (UnacknowledgedAlerts).
 func awaitingAlerts(orders []Order) []Alert {
 	var out []Alert
 	for _, o := range orders {
-		if !o.awaitsVenue() {
+		if !o.awaitsVenue() || o.cleared {
 			continue
 		}
 		out = append(out, Alert{

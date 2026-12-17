@@ -1811,8 +1811,11 @@ around the page, to the two data pages, or switch the colours. From the top:
   sent to you. An order not acknowledged is listed from the moment it is
   committed, while the reporter pages only after `-ack-within` (10 minutes):
   so a new order can show here briefly with no page, and it leaves the list
-  once the log holds IBKR's report or its retirement. Compare the commit time
-  in its text with the clock. The notices that an order was since
+  once the log holds IBKR's report on it, its retirement, or your clearance of
+  it (`operator rebalance-cleared`), if the engine accepted that clearance. A
+  clearance the engine refused takes nothing off the list. If IBKR later
+  reports on an order you cleared, that report is listed as one the engine did
+  not read. Compare the commit time in its text with the clock. The notices that an order was since
   acknowledged, or was retired, are only sent, never listed here. And alerts
   the reporter raises from the server itself (a failed unit, IB Gateway, the
   heartbeat) are not in the journal, so they are not here either. If the
