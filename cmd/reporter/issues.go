@@ -526,13 +526,18 @@ func resolvedKey(key string) string { return "resolved:" + key }
 
 // closeAcknowledged closes, on every channel that can close what it opened,
 // the issue of each repeating alert the owner has acknowledged (ADR 0019,
-// amended 2026-09-24: an acknowledgement is recorded in the journal). The
+// amended 2026-09-24: an acknowledgement is recorded in the journal), and of
+// each open alert for information that was acknowledged or whose situation is
+// over, since it waits for no acknowledgement (alerts-and-dashboard.md,
+// "Action needed or for information"). The
 // alert stays recorded as delivered, so it is not opened again; the close is
 // recorded once it succeeds, and a failed close is tried at the next firing.
 func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]bool) error {
 	var failures []error
 	for _, a := range alerts {
-		if !a.Repeat || !a.Acknowledged {
+		information := a.Attention() == report.ForInformation && a.Standing
+		over := a.Acknowledged && (a.Repeat || information) || a.Ended && information
+		if !over {
 			continue
 		}
 		for _, s := range senders {

@@ -108,7 +108,7 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 			if !reflect.DeepEqual(metadata, want) {
 				t.Fatalf("wording changed alert identity or routing: %+v", a)
 			}
-			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "Inside a scheduled IBKR window the adapter waits", "outside a window, check IBKR's system status", "over three hours", "IBKR's system status", "sudo systemctl restart ti-gateway", "1100/2110", "If the healer's journal (journalctl -u ti-gateway-heal@*) shows it stood down for login-problem, order-busy or owner-stopped, do not restart by hand; follow server.md, \"Gateway healer\"."} {
+			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "Inside a scheduled IBKR window the adapter waits", "outside a window, check IBKR's system status", "over three hours", "IBKR's system status", "sudo systemctl restart ti-gateway", "1100/2110", "If the healer's journal (journalctl -u ti-gateway-heal@*) shows it stood down for login-problem, order-busy, guard-unreadable or owner-stopped, do not restart by hand; follow server.md, \"Gateway healer\"."} {
 				if !strings.Contains(a.Body, text) {
 					t.Errorf("missing %q in remedy: %s", text, a.Body)
 				}

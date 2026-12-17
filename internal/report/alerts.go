@@ -124,6 +124,10 @@ type Alert struct {
 	Title      string
 	Body       string
 	PublicBody string
+	// NoAction marks a reconciliation alert whose own condition left the
+	// account Normal with nothing withheld or stopped: it is for information
+	// (Attention). Unset, the alert needs action.
+	NoAction bool
 	// Standing alerts survive a new channel baseline but retain once-per-key
 	// delivery (ADR 0019, "Alerting"; docs/live-trading/lessons-2026-10.md, L11).
 	Standing     bool
@@ -189,9 +193,8 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     stamped at its read time names that snapshot and the reason it states:
 //     why the IBKR adapter's reading after the close could not stand for the
 //     close (the owner's decision of 2026-10-18; ADR 0019, amended). A broker
-//     snapshot that does not read is an input passed over, as a venue's
-//     report is. Reasons that name absent inputs
-//     (missing bars, stale snapshot, missing universe, missing close
+//     snapshot that does not read names no reason here. Reasons that name
+//     absent inputs (missing bars, stale snapshot, missing universe, missing close
 //     histories) and a refusal for a missing mark are missing data; every
 //     other withheld reason is a withheld decision, routine except
 //     all-unaffordable, which may rest on a bad valuation, and
@@ -220,6 +223,11 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     "An unavailable balance is not zero"). It ends, and is then History,
 //     once later snapshots have read every one of them.
 //
+//   - A run of broker snapshot records that do not read is one urgent
+//     incident, from its first record: a snapshot passed over may hold what
+//     the incident above would say. It is History once a later snapshot for
+//     the account reads (ADR 0015; ADR 0019, "Alerting").
+//
 //   - A run of a momentum account's readings after the close that could not
 //     stand for the close is one urgent incident, from its first failure, and
 //     is History and Ended once a reading stands; a rebalance the first
@@ -230,7 +238,9 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     month's order (ADR 0026, point 2.5, clarified 2026-12-15).
 //
 // Engine-state, reconciliation, withheld monthly rebalance or pick, and
-// held-back sell alerts repeat until acknowledged; an
+// held-back sell alerts repeat until acknowledged, except a pending cash read
+// for information (Attention), which is sent once and is History and Ended
+// once the difference is decided; an
 // operator.alert.acknowledged anywhere in the journal acknowledges the alert
 // whose key it names, provided it is for this account: the journal records an
 // acknowledgement for another account with no effect. The engine journals only
@@ -333,6 +343,16 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// notAtClose is the latest broker snapshot stamped at its read time, if
 	// the latest one is: its ID and why it was not as of the close.
 	var notAtClose [2]string
+	// pendingInfo holds the index in out of each alert for information whose
+	// cash difference still pends, by the input that found it, and
+	// decreases each undecided pending decrease, while any of which the gate
+	// withholds every buy (risklimit.Gate.withheldOnCash). A log starts with
+	// none of either: a fresh run begins a new log. killed holds
+	// while the kill switch is engaged, or its latest record does not read.
+	pendingInfo := map[string]int{}
+	decreases := map[string]bool{}
+	killed := false
+	var kills killSwitchOrder
 	unread := unreadableSnapshots{account: account, boost: isBoost(strategy), open: map[string]int{}}
 	// readAt holds each reconciliation input's observation time, by its ID:
 	// the day a pending cash read names.
@@ -351,8 +371,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 		case event.SessionClosedEventType:
 			readings.closed(e)
 		case event.ReconciliationEventType:
-			// An input that does not read is passed over, as a broker
-			// snapshot is; its result names the day by its own time.
+			// An input that does not read is passed over; its result names the day by its own time.
 			var p event.ReconciliationPayload
 			if read(e, reconciliationInputVersions, &p) == nil {
 				readAt[e.ID] = p.AsOf
@@ -361,7 +380,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			marginReadings[e.ID] = true
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
-			if read(e, brokerSnapshotVersions, &p) != nil {
+			if err := read(e, brokerSnapshotVersions, &p); err != nil {
+				out = unread.unread(out, e, err)
 				continue
 			}
 			notAtClose = [2]string{}
@@ -389,6 +409,16 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if err := read(e, reconciliationVersions, &p); err != nil {
 				return nil, err
 			}
+			// A later result for a pending difference's own input decides it,
+			// so its alert for information is over: explained, it needs
+			// nothing, and unexplained, the Degraded alert below replaces it.
+			if i, ok := pendingInfo[p.InputID]; ok && p.Action != event.ReconciliationActionAlert {
+				out[i].History, out[i].Ended = true, true
+				delete(pendingInfo, p.InputID)
+			}
+			if p.Action != event.ReconciliationActionAlert {
+				delete(decreases, p.InputID)
+			}
 			if p.Action != event.ReconciliationActionContinue {
 				reconciled[e.CausationID] = true
 				after, ok := caused[e.CausationID]
@@ -407,13 +437,27 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 					if !found {
 						at = e.EventTime
 					}
-					out = append(out, pendingCashAlert(account, e, p, at, after, stays))
+					a := pendingCashAlert(account, e, p, at, after, stays, killed, len(decreases) > 0)
+					if cashResidual(p) < 0 {
+						decreases[p.InputID] = true
+					}
+					if a.Attention() == ForInformation {
+						pendingInfo[p.InputID] = len(out)
+					}
+					out = append(out, a)
 				default:
 					if !ok {
 						after = inForce.with(p)
 					}
 					out = append(out, reconciliationAlert(account, isBoost(strategy), e, p, after))
 				}
+			}
+		case event.KillSwitchEventType:
+			var p event.KillSwitchPayload
+			if err := read(e, killSwitchVersions, &p); err != nil {
+				killed = true
+			} else if kills.applies(account, p) {
+				killed = p.Engaged
 			}
 		case event.AlertAcknowledgedEventType:
 			// Only an acknowledgement for this account stops the repeats
@@ -607,6 +651,12 @@ func acknowledgeLine(key string) string {
 	return " This alert repeats until you acknowledge it; acknowledge with alert key: " + key
 }
 
+// informationLine is the line an open alert for information ends with: how it
+// is sent, and its key.
+func informationLine(key string) string {
+	return " This alert is for information: it is sent once and listed in the daily summary until it clears, and a change for the worse is a new alert. Alert key: " + key
+}
+
 // gateState is the account's engine state as the gate holds it: Degraded or
 // Halted, and a Degraded state's whole scope. orders are the orders the
 // scope names and placed the instrument of each that the record states: each
@@ -778,15 +828,21 @@ func reconciliationAlert(account string, boost bool, e event.Envelope, p event.R
 // Degraded. A decrease withholds every buy, since it may be a withdrawal; an
 // increase withholds none, sized without it. Its public text carries no
 // figure (owner decision 2026-10-17, docs/live-trading/plan.md section 7).
-func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationResultPayload, at time.Time, after gateState, stays bool) Alert {
+//
+// withheld reports an earlier decrease still undecided, which goes on
+// withholding every buy whatever this reading found. An increase on a Normal
+// account with none, and the kill switch off (killed false), withholds and
+// stops nothing, so it is for information: sent once, Standing
+// so that a new channel is told while it pends. Every other pending read
+// needs action and repeats (alerts-and-dashboard.md, "Action needed or for
+// information").
+func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationResultPayload, at time.Time, after gateState, stays, killed, withheld bool) Alert {
 	key := "reconciliation:" + e.ID + "@" + account
-	var residual int64
-	for _, c := range p.Components {
-		if c.Component == event.ReconciliationComponentCash {
-			residual = c.Residual
-		}
-	}
+	residual := cashResidual(p)
 	direction, buys := "an increase, like a deposit", "buys continue, sized without the increase until the reader explains it"
+	if withheld {
+		buys = "buys are withheld while an earlier cash decrease is undecided, and sells and exits continue"
+	}
 	if residual < 0 {
 		direction, buys = "a decrease, like a withdrawal", "buys are withheld until the reader explains it, and sells and exits continue"
 	}
@@ -797,13 +853,45 @@ func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationRe
 	}
 	rest := fmt.Sprintf("(%s) on %s; the Flex reader has not covered that day yet; the account %s %s; %s; it becomes Degraded if unexplained after the Flex reader covers %s or more than %d sessions close since, whichever comes first.",
 		direction, day, verb, after.name(), buys, day, event.PendingCashReadSessions)
-	end := " Check IBKR's activity for the transfer if you made none that day: docs/manual/reconciliation.md, \"A deposit or withdrawal you make\"." + acknowledgeLine(key)
+	noAction := residual > 0 && !withheld && !killed && (after.state == "" || after.state == event.EngineStateNormal)
+	how := acknowledgeLine(key)
+	if noAction {
+		how = informationLine(key)
+	}
+	end := " Check IBKR's activity for the transfer if you made none that day: docs/manual/reconciliation.md, \"A deposit or withdrawal you make\"." + how
 	return Alert{
-		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, NoAction: noAction, Standing: noAction, Repeat: !noAction,
 		Title:      fmt.Sprintf("%s: reconciliation %s (%s)", account, p.Classification, p.ReconciliationID),
 		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, event.FormatCents(abs(residual)), p.Currency, rest, p.ReconciliationID, p.Detail, end),
 		PublicBody: fmt.Sprintf("%s: cash differs from the book %s Figures are in the journal (journal-query) and the dashboard.%s", account, rest, end),
 	}
+}
+
+// cashResidual is the cash p found unexplained, in cents.
+func cashResidual(p event.ReconciliationResultPayload) int64 {
+	var residual int64
+	for _, c := range p.Components {
+		if c.Component == event.ReconciliationComponentCash {
+			residual = c.Residual
+		}
+	}
+	return residual
+}
+
+// killSwitchOrder is the time the last kill-switch record the gate applied
+// states.
+type killSwitchOrder struct{ last time.Time }
+
+// applies reports whether the gate applies p, a record that validates, and
+// remembers it if so: one for another account, or stating a time before the
+// last applied, is journalled but refused and changes nothing
+// (risklimit.Gate.SetKillSwitch). Callers give it every such record, in order.
+func (k *killSwitchOrder) applies(account string, p event.KillSwitchPayload) bool {
+	if p.AccountID != account || p.AsOf.Before(k.last) {
+		return false
+	}
+	k.last = p.AsOf
+	return true
 }
 
 // name is the state as the alert names it: Normal, Halted, or Degraded on
@@ -1337,7 +1425,7 @@ func ChannelRefusedAlert(account, channel string, err error, at time.Time) Alert
 	return Alert{
 		Key: "channel-refused:" + account + ":" + channel + ":" + err.Error(), Kind: KindChannelRefused, Severity: Urgent, AccountID: account, At: at,
 		Title: fmt.Sprintf("%s: the reporter cannot deliver to %s", account, channel),
-		Body:  fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels, but none reaches %s until it is fixed. Check the secrets file (/etc/trend-investing/secrets.env) and journalctl -u ti-reporter@<instance>.", channel, err, channel),
+		Body:  fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels, but none reaches %s until it is fixed. Check the secrets file (`sudo ti-secrets edit secrets.env`; on disk it is encrypted, /etc/trend-investing/secrets.env.gpg) and journalctl -u ti-reporter@<instance>.", channel, err, channel),
 	}
 }
 

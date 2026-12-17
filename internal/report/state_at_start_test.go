@@ -76,6 +76,15 @@ func TestTheStateAtReporterStartNamesWhatIsInForce(t *testing.T) {
 	if a, ok := stateAtStart(t, released); ok {
 		t.Errorf("a released kill switch is in force: %+v", a)
 	}
+	// The gate refuses a release stating a time before the engagement.
+	backdated := newStream(t)
+	backdated.add(event.KillSwitchEventType, event.KillSwitchSchemaVersion, "kill-switch:1", day(2),
+		event.KillSwitchPayload{AccountID: "joint", AsOf: day(2), Engaged: true, Operator: "owner", Detail: "by hand"})
+	backdated.add(event.KillSwitchEventType, event.KillSwitchSchemaVersion, "kill-switch:2", day(3),
+		event.KillSwitchPayload{AccountID: "joint", AsOf: day(1), Engaged: false, Operator: "owner", Detail: "by hand"})
+	if a, ok := stateAtStart(t, backdated); !ok || !strings.Contains(a.Body, "kill switch is engaged") {
+		t.Errorf("a refused release hides the engaged kill switch: %+v, %v", a, ok)
+	}
 
 	pending := newStream(t)
 	pending.pendingRead(1, "reconciliation:1", -50000, "")

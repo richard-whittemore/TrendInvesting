@@ -1,0 +1,64 @@
+package report
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Attention is whether an alert asks the owner to act
+// (alerts-and-dashboard.md, "Action needed or for information").
+type Attention string
+
+const (
+	// ActionNeeded is every alert not shown to need none. One that repeats
+	// is sent again until its acknowledgement is recorded (ADR 0019,
+	// "Alerting").
+	ActionNeeded Attention = "action needed"
+	// ForInformation is an alert that needs no action, where the account
+	// stays Normal and nothing is withheld or stopped: it is sent once per
+	// episode and never repeated.
+	ForInformation Attention = "for information"
+)
+
+// Attention classes a by its kind, and a reconciliation by what its own
+// condition does (NoAction), since one kind covers both. It fails closed: a
+// kind not named here, an unknown one included, needs action.
+func (a Alert) Attention() Attention {
+	switch a.Kind {
+	case KindReconciliation:
+		if a.NoAction {
+			return ForInformation
+		}
+	case KindAcknowledged, KindAccountChanged:
+		return ForInformation
+	}
+	return ActionNeeded
+}
+
+// OpenInformation is the daily summary's section naming each alert for
+// information whose situation still stands, acknowledged or not, or "" when
+// there is none. A notice of something already over (not Standing) is never
+// open.
+func OpenInformation(alerts []Alert) string {
+	var b strings.Builder
+	for _, a := range alerts {
+		if a.Attention() != ForInformation || !a.Standing || a.History || a.Ended {
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("Open for information (each was sent once):\n")
+		}
+		fmt.Fprintf(&b, "  %s, since %s\n", a.Title, a.At.UTC().Format("2006-01-02 15:04Z"))
+	}
+	return b.String()
+}
+
+// WhatToDoAbout is WhatToDo for alert a, except that a reconciliation for
+// information does not send the owner to the recovery runbook its title
+// shares with a Degraded or Halted one.
+func WhatToDoAbout(a Alert) string {
+	if a.Kind == KindReconciliation && a.Attention() == ForInformation {
+		return "Nothing now, if you moved money that day; otherwise check IBKR's activity for the transfer (docs/manual/reconciliation.md, \"A deposit or withdrawal you make\")."
+	}
+	return WhatToDo(a.Title)
+}

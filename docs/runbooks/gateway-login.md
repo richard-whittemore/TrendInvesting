@@ -157,8 +157,9 @@ IBKR view.
    `sudo systemctl stop ti-gateway`, **[OWNER]** correct
    the selected login: `sudo ti-gateway-login` shows it. For `joint`, use
    `sudo SUDO_EDITOR=nano ti-secrets edit ibkr-login-joint.env`; for another
-   selection use its filename from the table above. Delete
-   `/var/lib/ti-gateway/login-failures`, start it again.
+   selection use its filename from the table above. Only if the Gateway's
+   journal says login retries stopped (it says so too when the count cannot be
+   trusted), delete `/var/lib/ti-gateway/login-failures`. Then start it again.
 5. **A long outage during market hours with the joint account boosted**:
    check the account in IBKR's own app. If Excess Liquidity is falling, act
    there (the program cannot), and record the kill switch so the program

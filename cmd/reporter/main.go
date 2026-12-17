@@ -4,9 +4,10 @@
 // not acknowledged in time, venue report the engine did not read, lost
 // heartbeat and journal it cannot read, each once per incident, and
 // optionally the daily summary (docs/live-trading/plan.md section 3; ADR
-// 0019, "Alerting"). A Degraded, Halted or reconciliation alert is sent
-// again every -repeat-interval until the journal records the owner's
-// acknowledgement of it. Each delivery channel is validated on its own: one
+// 0019, "Alerting"). A Degraded, Halted or reconciliation alert that needs
+// action is sent again every -repeat-interval until the journal records the
+// owner's acknowledgement of it; one for information is sent once and listed
+// in the daily summary until it clears. Each delivery channel is validated on its own: one
 // whose secret is empty or malformed is set aside, named in the run's error,
 // in an urgent alert on the other channels and in the daily summary, and the
 // others still deliver. It only reads the journal. It writes its own state
@@ -101,7 +102,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	sessions := flags.Int("heartbeat-sessions", 2, "NYSE sessions that may close with nothing written to the journal before a heartbeat alert fires (at least 2); weekends and holidays close none")
 	accountName := flags.String("account", "", "deployment instance (%i, e.g. trad-ira), required for IRA alert unit commands; also the alert label when the journal cannot name its account (default label: the journal file's name)")
 	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed")
-	repeat := flags.Duration("repeat-interval", defaultRepeatInterval, "how often a Degraded, Halted or reconciliation alert is sent again until the journal records its acknowledgement (the owner's setting, ADR 0019)")
+	repeat := flags.Duration("repeat-interval", defaultRepeatInterval, "how often a Degraded, Halted or reconciliation alert that needs action is sent again until the journal records its acknowledgement (the owner's setting, ADR 0019); one for information is sent once")
 	secretsFile := flags.String("secrets-file", "", "KEY=VALUE file of channel secrets, read for any not set in the environment (under systemd: %d/secrets, the credential file)")
 	ackWithin := flags.Duration("ack-within", defaultAckWithin, "longest an order to be sent may go without the venue acknowledging it, from its commit, before an alert fires")
 	clockCheck := flags.String("clock-check", "", "command that checks the server's clock (deploy/libexec/clock-check.sh): run after the incident alerts at every firing, a failure two checks in a row pages once for the host, a passing check resolves it, and the daily summary shows the last check")
@@ -438,7 +439,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	// A repeating alert the owner has acknowledged closes its issue.
+	// A repeating alert the owner has acknowledged closes its issue, as an
+	// alert for information that cleared does.
 	if err := closeAcknowledged(senders, alerts, seen); err != nil {
 		failures = append(failures, err)
 	}
@@ -518,7 +520,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 					a.Body += "Equity vs " + *benchmark + ": " + notice.Body + "\n"
 				}
 			}
-			a.Body += notDelivering(setAside)
+			a.Body += report.OpenInformation(alerts) + notDelivering(setAside)
 			if err := deliver(senders, a, seen, sent, repeats, at, *repeat, record, policy); err != nil {
 				failures = append(failures, err)
 			}
