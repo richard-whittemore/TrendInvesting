@@ -741,6 +741,10 @@ This only makes things stricter. No trading rule, size or setting changes.
   nothing from a refused report treats this one as "state needs investigation"
   and fails closed. The check of the holdings after the close doesn't read the
   record, and still counts the fill.
+  The reporter's pages about a sale ("sell incomplete" and "sell ended") count
+  the report too, so that none asks for shares already sold to be sold again.
+  They decide nothing, and the reporter still pages that the orders can't be
+  read.
 - **A log of rules 1.43.0 can't tell the two apart.** There a version 1 record
   may stand beside a report the engine counted.
 
