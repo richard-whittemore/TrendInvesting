@@ -298,7 +298,12 @@ def verify_recordings(directory, first, last):
     recorded retraction is named, so an empty or wrong folder fails. It does
     not check bar values, splits, dividends, sectors or the streams.
     Read-only, and it goes on past a failure so every problem is named at
-    once (manual, Market data, "Checking recordings before an upgrade")."""
+    once (manual, Market data, "Checking recordings before an upgrade").
+    A span that holds no NYSE session (first after last, or only closed
+    days) is refused, so a mistyped date cannot pass by checking nothing."""
+    span = nyse_calendar.sessions(first, last)
+    if not span:
+        raise MissingData("{} to {} holds no NYSE session to check".format(first, last))
     days = collections.defaultdict(dict)
     for kind in ("grouped", "universe"):
         for path in glob.glob(os.path.join(directory, kind + "_*.json")):
@@ -315,7 +320,7 @@ def verify_recordings(directory, first, last):
     except Exception as e:   # reported like any other failure
         retracted = {}
         failed.append("{}: the retractions cannot be read: {}: {}".format(directory, type(e).__name__, e))
-    for day in nyse_calendar.sessions(first, last):
+    for day in span:
         if day not in days and day not in retracted:
             failed.append("no recording for trading day {}".format(day))
     for day in sorted(days):

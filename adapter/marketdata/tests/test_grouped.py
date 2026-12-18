@@ -207,6 +207,16 @@ class VerifyTest(unittest.TestCase):
                 self.assertEqual(cli.main(["verify", "--out", os.path.join(d, "nowhere"),
                                            "--first", str(DAY), "--asof", str(DAY)]), 1)
 
+    def test_a_span_without_a_session_is_refused(self):
+        saturday, sunday = dt.date(2026, 3, 14), dt.date(2026, 3, 15)
+        for first, last in ((DAY, DAY - dt.timedelta(days=1)), (saturday, sunday)):
+            with self.subTest(first=first, last=last), tempfile.TemporaryDirectory() as d:
+                self.write(d, recording())
+                with self.assertRaises(steps.MissingData):
+                    encode.verify_recordings(d, first, last)
+                with patch("sys.stdout"), patch("sys.stderr"):
+                    self.assertEqual(cli.main(["verify", "--out", d, "--first", str(first), "--asof", str(last)]), 1)
+
     def test_only_the_iso_file_name_is_read(self):
         with tempfile.TemporaryDirectory() as d:
             self.write(d, recording())
