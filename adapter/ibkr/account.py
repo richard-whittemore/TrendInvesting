@@ -359,8 +359,8 @@ def _server_time(conn, timeout):
 def _add_position(positions, account, row_account, contract, quantity, avg_cost):
     """Store and return one position by contract ID, or return None for another account.
 
-    Keep every row for this account, including zeros, in positions for the whole read. A repeated contract
-    or an unreadable row raises SnapshotInvalid (ADR 0019).
+    Keep every readable row for this account, including zeros, in positions for the whole read. An unreadable
+    row or a second row for a stored contract raises SnapshotInvalid (ADR 0019).
 
     A row naming no account (orders.names_an_account) cannot be read, whatever its numbers: it may be this account's
     own holding, so the positions were not given in full (ADR 0019: a component that could not be read is missing,

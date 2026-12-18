@@ -167,6 +167,19 @@ class BrokerSnapshotTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "positions could not be read"):
                     account_snapshot_record(reading, CLOSE)
 
+    def test_a_readable_row_for_the_same_contract_cannot_clear_an_unreadable_quantity(self):
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.positions = [
+            (ACCOUNT, contract(con_id=7), None, 1.0),
+            (ACCOUNT, contract(con_id=7), Decimal("2"), 1.0),
+        ]
+        reading = read_account(h.conn)
+        for record in (broker_snapshot_record(reading, market_open=True, why=WHY),
+                       reconciliation_record(reading, "morning")):
+            self.assertEqual(record.payload["unreadable"], ["positions"])
+            self.assertEqual(record.payload["positions"], [])
+
     def test_contract_ids_are_local_to_one_positions_read(self):
         h = connected()
         h.fake.summary = full_summary()

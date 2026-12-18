@@ -177,8 +177,10 @@ def read_account(conn):
     open order naming no account does raise (orders.AccountNotNamed): it is
     a stop for a person, not a list to read again (ADR 0025 point 5). A
     position row naming no account leaves the positions unread, the summary
-    saying why (account._add_position; ADR 0025, amended 2026-12-14). A link
-    that changed state at all during the read (Connection.link_changes:
+    saying why (account._add_position; ADR 0025, amended 2026-12-14). If
+    IBKR lists the same contract twice for this account in one read, the
+    positions stay unread even if either quantity is zero (account._add_position,
+    ADR 0019). A link that changed state at all during the read (Connection.link_changes:
     lost, even if Gateway restored it, or dropped) leaves every component
     unread: nothing read before an outage is combined with anything read
     after it (ADR 0019: one cutoff; ADR 0025 point 5).
@@ -346,8 +348,13 @@ def _take(event, account, summary, position_rows, positions, orders, unread, don
 
 def _take_position(position_rows, positions, account, unread, row_account, contract, quantity, avg_cost,
                    scale=0, reasons=None):
-    """One stock position under the configured D7 policy (ADR 0026), never rounded. Another account's is skipped; one
-    naming no account leaves the positions unread (account._add_position; ADR 0019)."""
+    """Read one stock position under the configured D7 policy (ADR 0026), never rounding the quantity.
+
+    Skip another account's row. A row naming no account or a contract listed twice for this account in one
+    read leaves the positions unread, even if either quantity is zero (account._add_position, ADR 0019).
+    position_rows holds readable rows by contract ID. Pass the same dict for every row of one read and
+    a fresh dict for each new read.
+    """
     try:
         row = _add_position(position_rows, account, row_account, contract, quantity, avg_cost)
     except SnapshotInvalid as err:
