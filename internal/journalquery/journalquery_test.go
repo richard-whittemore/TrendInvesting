@@ -26,6 +26,11 @@ func at(m time.Month, d int) time.Time { return time.Date(2026, m, d, 21, 0, 0, 
 
 func build(t *testing.T, recs ...rec) []byte {
 	t.Helper()
+	return buildVersion(t, "s", recs...)
+}
+
+func buildVersion(t *testing.T, version string, recs ...rec) []byte {
+	t.Helper()
 	var entries []journal.Entry
 	var start, end time.Time
 	for i, r := range recs {
@@ -35,7 +40,7 @@ func build(t *testing.T, recs ...rec) []byte {
 		}
 		entries = append(entries, journal.Entry{Kind: r.kind, Envelope: event.Envelope{
 			ID: fmt.Sprintf("e%d", i+1), Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
-			EventTime: r.at, RecordedAt: r.at, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: "s", ConfigurationHash: "h",
+			EventTime: r.at, RecordedAt: r.at, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
 			PayloadHash: event.HashPayload(raw), Payload: raw,
 		}})
 		if r.kind == journal.KindInput {
@@ -48,7 +53,7 @@ func build(t *testing.T, recs ...rec) []byte {
 		}
 	}
 	var buf bytes.Buffer
-	if err := journal.Write(&buf, journal.NewHeader("h", "s", start, end), entries); err != nil {
+	if err := journal.Write(&buf, journal.NewHeader("h", version, start, end), entries); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
@@ -422,6 +427,11 @@ func (*syncBuffer) Sync() error { return nil }
 // uncommitted is set, the last group is left without its commit line.
 func buildLog(t *testing.T, uncommitted bool, recs ...rec) []byte {
 	t.Helper()
+	return buildLogVersion(t, "s", uncommitted, recs...)
+}
+
+func buildLogVersion(t *testing.T, version string, uncommitted bool, recs ...rec) []byte {
+	t.Helper()
 	var groups [][]journal.Entry
 	for i, r := range recs {
 		raw, err := json.Marshal(r.payload)
@@ -430,7 +440,7 @@ func buildLog(t *testing.T, uncommitted bool, recs ...rec) []byte {
 		}
 		e := journal.Entry{Kind: r.kind, Envelope: event.Envelope{
 			ID: fmt.Sprintf("e%d", i+1), Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
-			EventTime: r.at, RecordedAt: r.at, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: "s", ConfigurationHash: "h",
+			EventTime: r.at, RecordedAt: r.at, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
 			PayloadHash: event.HashPayload(raw), Payload: raw,
 		}}
 		if r.kind == journal.KindInput {
@@ -439,7 +449,7 @@ func buildLog(t *testing.T, uncommitted bool, recs ...rec) []byte {
 		groups[len(groups)-1] = append(groups[len(groups)-1], e)
 	}
 	var buf syncBuffer
-	log, err := journal.CreateLog(&buf, journal.NewLogHeader("h", "s"))
+	log, err := journal.CreateLog(&buf, journal.NewLogHeader("h", version))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -761,7 +771,7 @@ func TestTheTargetWeightAccountsRecordVersionsAreRead(t *testing.T) {
 	if err != nil || len(fills.Rows) != 2 {
 		t.Fatalf("fills: %v %v", fills.Rows, err)
 	}
-	if got := strings.Join(fills.Rows[1], " "); got != "ira 3 2026-03-02 AAA sell -3 2.00 0.20" {
+	if got := strings.Join(fills.Rows[1], " "); got != "ira 3 2026-03-02 AAA sell -3 2.00 0.20 c-f-2 f-2 not recorded -" {
 		t.Errorf("sell fill row: %q", got)
 	}
 	tot, err := journalquery.Totals(js, f)

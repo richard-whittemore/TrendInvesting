@@ -213,12 +213,12 @@ class LazyRatesTest(unittest.TestCase):
 class FetchToIRAEncodingTest(unittest.TestCase):
     def build_april(self, directory):
         import datetime as dt
-        from marketdata.tests.test_encode import row
+        from marketdata.tests.test_encode import dated, row
         days = [dt.date(2026, 4, 1), dt.date(2026, 4, 2), dt.date(2026, 4, 6)]
         for day in days:
             record.write(directory, dict(kind='grouped', source='massive', session=str(day),
                          fetched_at=str(day) + 'T23:00:00Z', adjusted=False,
-                         bars=[row('GPT', 20 if day < days[-1] else 19)]))
+                         bars=dated(day, [row('GPT', 20 if day < days[-1] else 19)])))
         record.write(directory, dict(kind='dividends', source='massive', session=str(days[-1]),
                      fetched_at='2026-04-06T23:00:00Z', **{'from': str(days[0])},
                      rows=[dict(id='synthetic', ticker='GPT', ex_dividend_date=str(days[-1]),

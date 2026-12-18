@@ -70,6 +70,8 @@ type fill struct {
 	Price         float64
 	Commission    float64
 
+	outcome, reason string
+
 	turtle *event.FillPayload
 	limit  *event.TargetWeightFillPayload
 }
@@ -94,11 +96,18 @@ type seenFill struct {
 }
 
 func decode(j Journal) ([]item, error) {
+	return decodeRecords(j, fillEvidence{})
+}
+
+// For the fills table, keep marked reports apart from the executions the
+// engine accepted. A refusal must never hide a later accepted delivery of
+// the same fill ID. Other views retain their original execution history.
+func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
 	var items []item
 	fills := map[string]seenFill{}
 	splits := map[string]item{}
 	delistings := map[string]item{}
-	for _, record := range j.Records {
+	for i, record := range j.Records {
 		env := record.Envelope
 		it := item{journal: j.Name, seq: record.Sequence, at: env.EventTime}
 		var err error
@@ -248,6 +257,18 @@ func decode(j Journal) ([]item, error) {
 			delistings[it.delisted.CampaignID] = it
 		}
 		if it.fill != nil {
+			it.fill.outcome = "not recorded"
+			if mark, marked := evidence.marks[i]; marked {
+				if mark.Damaged == nil {
+					it.fill.outcome, it.fill.reason = "refused", mark.Reason
+				}
+				items = append(items, it)
+				continue
+			}
+			if evidence.recorded && record.Kind == journal.KindInput && it.fill.limit != nil {
+				it.fill.outcome = "accepted"
+			}
+
 			// A repeated delivery of one fill is one execution (the reducer
 			// ignores it too); the same id with different content is refused.
 			if first, dup := fills[it.fill.id()]; dup {

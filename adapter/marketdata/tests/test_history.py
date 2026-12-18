@@ -21,8 +21,8 @@ def put(directory, day, *rows):
 class BackfillTest(unittest.TestCase):
     def test_records_one_request_per_session_and_skips_existing(self):
         with tempfile.TemporaryDirectory() as d:
-            put(d, D(2026, 3, 26), bar("A"))
-            client, opener, _ = make_client(grouped(bar("A", 11)), grouped(bar("A", 12)))
+            put(d, D(2026, 3, 26), bar("A", day=D(2026, 3, 26)))
+            client, opener, _ = make_client(grouped(bar("A", 11)), grouped(bar("A", 12, day=D(2026, 3, 25))))
             got = history.backfill(client, d, asof=D(2026, 3, 27), sessions=3, now=lambda: NOW)
             self.assertEqual(len(opener.requests), 2)        # 03-27 and 03-25; 03-26 was on disk
             self.assertEqual(got["fetched"], 2)
@@ -31,14 +31,16 @@ class BackfillTest(unittest.TestCase):
 
     def test_a_calendar_holiday_costs_no_request_and_leaves_no_file(self):
         with tempfile.TemporaryDirectory() as d:
-            client, opener, _ = make_client(grouped(bar("A")), grouped(bar("A")))
+            client, opener, _ = make_client(grouped(bar("A", day=D(2026, 4, 2))),
+                                            grouped(bar("A", day=D(2026, 4, 1))))
             history.backfill(client, d, asof=D(2026, 4, 3), sessions=2, now=lambda: LATER)   # Good Friday
             self.assertEqual(len(opener.requests), 2)
             self.assertFalse(os.path.exists(os.path.join(d, "grouped_2026-04-03.json")))
 
     def test_a_retracted_session_costs_no_request_and_is_not_counted(self):
         with tempfile.TemporaryDirectory() as d:
-            client, opener, _ = make_client(grouped(bar("A")), grouped(bar("A")))
+            client, opener, _ = make_client(grouped(bar("A")),
+                                            grouped(bar("A", day=D(2026, 3, 25))))
             got = history.backfill(client, d, asof=D(2026, 3, 27), sessions=2, now=lambda: NOW,
                                    retracted={D(2026, 3, 26)})
             self.assertEqual(got, {"sessions": 2, "fetched": 2})
@@ -51,7 +53,8 @@ class BackfillTest(unittest.TestCase):
             with self.assertRaises(history.MissingData):
                 history.backfill(client, d, asof=D(2026, 3, 27), sessions=3, now=lambda: NOW)
             self.assertEqual(os.listdir(d), ["grouped_2026-03-27.json"])   # 03-26 not recorded
-            client, opener, _ = make_client(grouped(bar("A")), grouped(bar("A")))
+            client, opener, _ = make_client(grouped(bar("A", day=D(2026, 3, 26))),
+                                            grouped(bar("A", day=D(2026, 3, 25))))
             history.backfill(client, d, asof=D(2026, 3, 27), sessions=3, now=lambda: NOW)
             self.assertIn("2026-03-26", opener.requests[0].full_url)
 
@@ -61,7 +64,8 @@ class BackfillTest(unittest.TestCase):
             with self.assertRaises(massive.MarketDataError):
                 history.backfill(client, d, asof=D(2026, 3, 27), sessions=3, now=lambda: NOW)
             before = record.read(os.path.join(d, "grouped_2026-03-27.json"))
-            client, opener, _ = make_client(grouped(bar("A", 2)), grouped(bar("A", 3)))
+            client, opener, _ = make_client(grouped(bar("A", 2, day=D(2026, 3, 26))),
+                                            grouped(bar("A", 3, day=D(2026, 3, 25))))
             history.backfill(client, d, asof=D(2026, 3, 27), sessions=3, now=lambda: NOW)
             self.assertEqual(record.read(os.path.join(d, "grouped_2026-03-27.json")), before)
             self.assertEqual(len(opener.requests), 2)

@@ -2261,9 +2261,11 @@ adapter has not sent is never sent by the fresh run you start next: its adapter
 stops at start naming the earlier run's input ("awaits its reply from an
 earlier engine run"), which you settle with the relay's `resolve --run-ended`
 command, run on the adapter's machine ([paper trading](paper-trading.md), that
-row). `--never-sent` is only for an order the adapter refuses before it wrote
-"about to send" ([redelivery](redelivery.md)). Cancel anything
-already at IBKR in IBKR's own app.
+row). For an order refused before "about to send", follow
+[expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
+An order outside a hard limit, or one IBKR cannot accept as written,
+needs `retire`. Ordinary expiry needs no
+command. Cancel anything already at IBKR in IBKR's own app.
   Do not treat stopping the Gateway (`sudo systemctl stop ti-gateway`) as a
   kill switch: it only delays. An order the engine has released waits in the
   adapter and goes out once the Gateway is back the same day, more than 5 minutes before that session's close (from then on

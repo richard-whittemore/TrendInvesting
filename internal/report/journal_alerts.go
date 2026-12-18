@@ -2,6 +2,8 @@ package report
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -18,51 +20,83 @@ import (
 // has delivered, none of which the journal holds. envelopes are the
 // envelopes of entries, the log's committed records in recording order.
 func JournalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, []Order, error) {
-	_, out, orders, unreadable, err := journalAlerts(envelopes, entries, instance, true)
-	if err == nil {
-		err = unreadable
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return out, orders, nil
+	return journalAlerts(envelopes, entries, instance, true)
 }
 
 // JournalAlertsForDashboard returns JournalAlerts' list for the read-only
 // page, and the orders the journal shows as sent with no word from the venue
 // (awaitingAlerts). It differs on purpose in two ways. An unknown instance is
 // accepted, as AlertsForDashboard accepts it, so a copied journal's incidents
-// still show, without unit commands. And a journal whose orders do not read
-// keeps its other alerts, with an urgent one saying what is missing: the page
-// stays up and never shows an error as no alert.
+// still show, without unit commands. If the orders cannot be read, the
+// page keeps verified sale alerts and warns urgently about each unresolved
+// sale and the missing order notices (ADR 0019, "Alerting").
 func JournalAlertsForDashboard(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, error) {
-	account, out, orders, unreadable, err := journalAlerts(envelopes, entries, instance, false)
+	out, orders, err := journalAlerts(envelopes, entries, instance, false)
 	if err != nil {
 		return nil, err
-	}
-	if unreadable != nil {
-		return append(out, ordersUnreadableAlert(account, envelopes[len(envelopes)-1].RecordedAt, unreadable)), nil
 	}
 	return append(out, awaitingAlerts(orders)...), nil
 }
 
-// journalAlerts is the journal's account and the one list, in the order the
-// reporter delivers it.
-// unreadable is why the orders, and so the venue reports the engine did not
-// read, cannot be told; the list then holds every other alert.
-func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string, requireInstance bool) (account string, out []Alert, orders []Order, unreadable, err error) {
-	account, strategy, err := AccountOf(envelopes)
+// journalReports holds the order reader's verdicts for sale alerts.
+// An unreadable log has no order list or unread reports. Only entries
+// explicitly accepted before the reader stopped can count (ADR 0015).
+type journalReports struct {
+	accepted   map[int]bool
+	unread     []UnreadReport
+	unreadable error
+}
+
+// journalAlerts builds the shared list in delivery order (ADR 0019,
+// "Alerting"). The reporter refuses unreadable orders. The dashboard
+// warns about missing notices and sale outcomes it cannot verify.
+func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string, reporter bool) ([]Alert, []Order, error) {
+	_, strategy, err := AccountOf(envelopes)
 	if err != nil {
-		return "", nil, nil, nil, err
+		return nil, nil, err
 	}
-	if out, err = alerts(envelopes, instance, requireInstance); err != nil {
-		return "", nil, nil, nil, err
+	accepted := make(map[int]bool)
+	orders, unread, unreadable := orderLifecycles(entries, strategy, accepted)
+	if reporter && unreadable != nil {
+		return nil, nil, unreadable
 	}
-	orders, unread, unreadable := OrderLifecycles(entries, strategy)
-	out = append(out, UnreadReportAlerts(account, unread)...)
+	out, err := alerts(envelopes, instance, reporter, journalReports{accepted: accepted, unread: unread, unreadable: unreadable})
+	if err != nil {
+		return nil, nil, err
+	}
 	out = append(out, IncompleteSellAlerts(instance, entries, strategy)...)
 	out = append(out, SellEndedAlerts(instance, entries, strategy)...)
-	return account, out, orders, unreadable, nil
+	return out, orders, nil
+}
+
+// warnings gives the owner the sale context of a refused report, or
+// names each unresolved release when the order reader stopped (ADR 0019,
+// amended 2026-10-15). Dry runs send no order (ADR 0026, point 3). A sale
+// the log shows filled in full is not unresolved: a refused report on it can
+// only mean more shares sold than planned.
+func (r journalReports) warnings(account, instance string, at time.Time, pending sales, incident *incidentSale) []Alert {
+	if r.unreadable != nil {
+		a := ordersUnreadableAlert(account, at, r.unreadable)
+		for _, id := range slices.Sorted(maps.Keys(pending)) {
+			sl := pending[id]
+			if sl.released != nil && sl.released.Send && !sl.failed && sl.filled < sl.released.Quantity {
+				a.Body += sl.unknownOutcome(account, instance, incident)
+			}
+		}
+		return []Alert{a}
+	}
+	pages := UnreadReportAlerts(account, r.unread)
+	for i, u := range r.unread {
+		sl := pending[u.ClientOrderID]
+		switch {
+		case sl == nil || sl.released == nil || !sl.released.Send:
+		case sl.filled >= sl.released.Quantity:
+			pages[i].Body += sl.completeOutcome()
+		default:
+			pages[i].Body += sl.unknownOutcome(account, instance, incident)
+		}
+	}
+	return pages
 }
 
 // awaitingAlerts returns an urgent alert for each order to be sent that the
@@ -93,6 +127,6 @@ func ordersUnreadableAlert(account string, at time.Time, reason error) Alert {
 	return Alert{
 		Key: "orders-unreadable@" + account, Kind: KindJournalRefused, Severity: Urgent, AccountID: account, At: at,
 		Title: fmt.Sprintf("%s: the orders in the journal cannot be read", account),
-		Body:  fmt.Sprintf("The log holds an order record this build cannot read: %v. Venue reports the engine did not read and orders the venue has not acknowledged are therefore not listed here, and there may be some. Check IBKR for open orders; the account's other alerts are listed as usual.", reason),
+		Body:  fmt.Sprintf("The order history cannot be verified (%v). Unread venue reports and unacknowledged orders are missing from this list. Sale fills and cancellations may also be missing. Check IBKR for open orders and executions.", reason),
 	}
 }

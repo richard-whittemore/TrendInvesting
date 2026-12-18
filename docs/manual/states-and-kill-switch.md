@@ -41,7 +41,7 @@ server: `operator kill-switch` ([operator](operator.md)), run as `ti-operator`; 
 
 The reporter alerts you when a state changes, and repeats that alert every
 30 minutes until you acknowledge it. It also alerts each change of the margin
-alarm's level, each step of the sale back to 98% (sent, each fill, and IBKR
+alarm's level, each step of the sale back to 98% (release, each fill, and IBKR
 ending it unfilled), and a withheld sale you must make by hand; the daily
 summary lists every withheld sale, lapses included. On the server it checks
 every 5 minutes, around the clock, seven days a week, so these reach you
@@ -593,16 +593,32 @@ sale.
 
 ## The margin-cushion alarm
 
-Each full broker snapshot (`account.broker.snapshot`) is checked for the margin
-account's Excess Liquidity as a share of net liquidation, and so is each
-**margin reading** (`account.margin.reading`), a small record of those two
-figures alone, sent every 5 minutes while the market is open:
+The alarm measures the joint account's Excess Liquidity as a share of IBKR's
+own net liquidation at the same read. It gets those figures from full broker
+snapshots (`account.broker.snapshot`) and **margin readings**
+(`account.margin.reading`), which the adapter tries to send every 5 minutes
+while the market is open. Boost's configuration sets these levels.
 
 | Level | When |
 | --- | --- |
-| clear | 40% or more |
-| warning | below 40% |
-| urgent | below 20%, or no reading for 30 minutes while the market is open (judged when a full snapshot arrives, so a total silence is not seen here) |
+| clear | 40% or higher |
+| warning | from 20% to below 40% |
+| urgent | below 20%, a reading with net liquidation of zero or less, or a full snapshot showing the market open and either figure unreadable after at least 30 minutes without a reading |
+
+**Silence alone cannot trigger `no-reading`.** The gate checks for this
+cause only when it accepts a full snapshot. A snapshot read before the
+latest intraday margin reading leaves the level unchanged. Otherwise, if
+both figures are readable, the gate judges them immediately, even after a
+gap. Net liquidation of zero or less makes the alarm urgent at once, even
+with the market closed.
+There is no ratio in that case (cause `non-positive-net-liquidation`).
+
+If either figure is unreadable, the gate compares the snapshot's `as_of`
+with the latest reading's `as_of`. With no reading yet, the run's first
+full snapshot starts the clock. The gate counts elapsed minutes, including
+time the market was closed. The alarm is urgent for `no-reading` only if
+at least 30 minutes have elapsed and the snapshot reports the market open.
+Otherwise the level stands.
 
 **The adapter sends the margin readings** to a Boost engine on rules version
 1.36.0 or later ([when, and when not](ibkr-adapter.md#the-margin-reading-during-the-day)).
@@ -629,8 +645,9 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   the scheduled one.) The page
   says the sale *was withheld to wait for a fresh account reading* and gives
   both cases, since it can reach you after the sale has gone: look
-  for "sale back to 98% sent" first. If you do sell by hand, stop the adapter, then the engine,
-  first ("Selling by hand safely").
+  for "sale back to 98% released for sending" first. Check the order reference
+  at IBKR before you act. Before selling by hand, stop the adapter, then
+  the engine ("Selling by hand safely").
 - **If the latest full snapshot could not be read**, or the run has none yet,
   the sale is withheld as `broker-values-unreadable` and counts as attempted,
   as it always has: you sell by hand. So that a reading during the day never
@@ -670,13 +687,6 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   none) with the `as_of` of the margin reading that raised the alarm.
 - **A reading that could not be taken leaves no record.** Silence never sells.
 - An IRA's engine refuses the record: it has no margin alarm.
-
-With no reading yet in a run, the 30 minutes run from the run's first IBKR
-snapshot, so a run started mid-session is not urgent at once. A net
-liquidation of zero or less, with Excess Liquidity readable, is a reading,
-and the worst one: there is no ratio, but it is below every threshold, so
-the alarm is urgent at once, market open or not (cause
-`non-positive-net-liquidation`).
 
 Every IBKR snapshot must say whether the market was open and list its open
 orders; a snapshot that leaves either out is refused as invalid. "No open
@@ -959,7 +969,7 @@ account ID.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `<account>: sale back to 98% sent (<instrument>)`, routine | The sale was released to be sent in paper or live. The log is written before the send, so this means "send requested" | Check IBKR for the order whose order reference is the client order ID in the alert. Do not trade that instrument by hand while it works |
+| `<account>: sale back to 98% released for sending (<instrument>)`, routine | The sale was released to be sent in paper or live. The log is written before the send, so this means "send requested" | Check IBKR for the order whose order reference is the client order ID in the alert. Do not trade that instrument by hand while it works |
 | `<account>: sale back to 98% released, not sent (<mode>)`, routine | Only in dry-run, which neither account runs today (both are on IBKR paper trading, which sends to the paper account). The sale is recorded, never sent. Nothing reaches IBKR. The release spent the attempt, so the program cannot make that sale again in this incident, engagement or alarm | If the account really is borrowed and needs it, stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), and only then sell back to 98% by hand at IBKR |
 | `<account>: sale back to 98% filled <filled> of <wanted> (<instrument>)`, routine, one per fill | Records each fill; the body says how many are still to fill | Nothing, unless it stops partway: then a sale back to 98% failed alert follows |
 | `<account>: sale back to 98% failed (<status>, <instrument>)`, urgent | IBKR ended the sale (`canceled` or `invalid`, a rejection). The log shows it as incomplete. Its count omits any fill the engine refused. The attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm; the account stays in its state | Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale ("Selling by hand safely", step 1; the kill switch does not stop the sale back to 98%). Follow [Selling by hand safely](#selling-by-hand-safely). Cancel open orders and confirm none is working. In step 5 check IBKR's executions and recalculate from the current holding, net liquidation and price. The alert's count is only a cross-check |

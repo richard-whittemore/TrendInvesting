@@ -95,7 +95,7 @@ func TestJournalQueryReadsTheEnginesWireFixtures(t *testing.T) {
 		recs = append(recs, engineWire(t, name))
 	}
 	requireRows(t, journalquery.Orders, recs,
-		"2025-02-28|DUIRA|AAA|released|sell|62|48.26|mode=paper,send=true",
+		"2025-02-28|DUIRA|AAA|released|sell|62|48.26|mode=paper,send=true,client_order_id=tw-f1ad18a7d3a715ad2b4c51f7",
 		"2025-03-03|DUIRA|IEF|skipped|buy|0|3894.00|scaled-below-one-share: 0.080182 shares wanted",
 		"2025-03-03|DUIRA|BBB|refused|buy|1|110.77|missing-mark")
 	requireRows(t, journalquery.Refusals, recs,
@@ -112,8 +112,8 @@ func TestJournalQueryReadsTheAdaptersReportFixtures(t *testing.T) {
 		"2026-10-17|DU0000001|SPY|lifecycle-submitted|buy|9|401.50|tw-paper-1",
 		"2026-10-17|DU0000001|SPY|retired|buy|9|401.50|tw-paper-1: session over, by adapter at 2026-10-17T13:30:00Z: order tw-paper-1 was released for the session of 2026-10-16, not today's (2026-10-17); its session is over, so it is never sent (docs/manual/paper-trading.md)")
 	requireRows(t, journalquery.Fills, adapterWire(t, "paper_reports.json"),
-		"2026-10-17|SPY|buy|4|401.25|1.00",
-		"2026-10-17|SPY|buy|5|401.30|0.35")
+		"2026-10-17|SPY|buy|4|401.25|1.00|tw-paper-1|0001f4e8.paper.01.01|not recorded|-",
+		"2026-10-17|SPY|buy|5|401.30|0.35|tw-paper-1|0001f4e8.paper.02.01|not recorded|-")
 }
 
 // TestJournalQueryReadsTheOperatorToolsFixtures: journal-query lists the kill

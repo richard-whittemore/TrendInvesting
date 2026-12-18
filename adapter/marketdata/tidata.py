@@ -1106,9 +1106,10 @@ def _record_universe(client, data, day, now, settle, warn):
     grouped = os.path.join(data, "grouped_{}.json".format(day.isoformat()))
     if not os.path.exists(grouped):   # a universe recording alone holds the session's bars already
         return
-    recorded = record.read(grouped)
+    recorded = history.read_grouped(grouped, day)
+    body = {"adjusted": recorded["adjusted"], "results": recorded["bars"]}
     try:
-        steps.run_universe(client, day, data, now=now, grouped_body={"results": recorded["bars"]}, settle=settle)
+        steps.run_universe(client, day, data, now=now, grouped_body=body, settle=settle)
     except record.AlreadyRecorded:
         pass
 

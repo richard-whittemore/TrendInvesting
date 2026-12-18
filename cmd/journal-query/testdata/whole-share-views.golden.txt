@@ -8,23 +8,23 @@ ERROR: <nil>
 []
 ERROR: <nil>
 === trading.jsonl fills text ===
-journal seq time instrument kind quantity price commission
-trading.jsonl 1 2025-03-03 AAA entry 100 10.00 1.00
-trading.jsonl 2 2025-03-10 AAA add 50 11.00 0.50
-trading.jsonl 3 2025-06-02 BBB entry 200 5.00 2.00
-trading.jsonl 4 2026-01-05 AAA stop -150 12.00 1.50
-trading.jsonl 5 2026-02-02 BBB exit -200 6.00 2.00
+journal seq time instrument kind quantity price commission client_order_id fill_id engine reason
+trading.jsonl 1 2025-03-03 AAA entry 100 10.00 1.00 - f-AAA-1741035600 not recorded -
+trading.jsonl 2 2025-03-10 AAA add 50 11.00 0.50 - f-AAA-1741640400 not recorded -
+trading.jsonl 3 2025-06-02 BBB entry 200 5.00 2.00 - f-BBB-1748898000 not recorded -
+trading.jsonl 4 2026-01-05 AAA stop -150 12.00 1.50 - f-AAA-1767646800 not recorded -
+trading.jsonl 5 2026-02-02 BBB exit -200 6.00 2.00 - f-BBB-1770066000 not recorded -
 ERROR: <nil>
 === trading.jsonl fills csv ===
-journal,seq,time,instrument,kind,quantity,price,commission
-trading.jsonl,1,2025-03-03,AAA,entry,100,10.00,1.00
-trading.jsonl,2,2025-03-10,AAA,add,50,11.00,0.50
-trading.jsonl,3,2025-06-02,BBB,entry,200,5.00,2.00
-trading.jsonl,4,2026-01-05,AAA,stop,-150,12.00,1.50
-trading.jsonl,5,2026-02-02,BBB,exit,-200,6.00,2.00
+journal,seq,time,instrument,kind,quantity,price,commission,client_order_id,fill_id,engine,reason
+trading.jsonl,1,2025-03-03,AAA,entry,100,10.00,1.00,-,f-AAA-1741035600,not recorded,-
+trading.jsonl,2,2025-03-10,AAA,add,50,11.00,0.50,-,f-AAA-1741640400,not recorded,-
+trading.jsonl,3,2025-06-02,BBB,entry,200,5.00,2.00,-,f-BBB-1748898000,not recorded,-
+trading.jsonl,4,2026-01-05,AAA,stop,-150,12.00,1.50,-,f-AAA-1767646800,not recorded,-
+trading.jsonl,5,2026-02-02,BBB,exit,-200,6.00,2.00,-,f-BBB-1770066000,not recorded,-
 ERROR: <nil>
 === trading.jsonl fills json ===
-[{"journal":"trading.jsonl","seq":"1","time":"2025-03-03","instrument":"AAA","kind":"entry","quantity":"100","price":"10.00","commission":"1.00"},{"journal":"trading.jsonl","seq":"2","time":"2025-03-10","instrument":"AAA","kind":"add","quantity":"50","price":"11.00","commission":"0.50"},{"journal":"trading.jsonl","seq":"3","time":"2025-06-02","instrument":"BBB","kind":"entry","quantity":"200","price":"5.00","commission":"2.00"},{"journal":"trading.jsonl","seq":"4","time":"2026-01-05","instrument":"AAA","kind":"stop","quantity":"-150","price":"12.00","commission":"1.50"},{"journal":"trading.jsonl","seq":"5","time":"2026-02-02","instrument":"BBB","kind":"exit","quantity":"-200","price":"6.00","commission":"2.00"}]
+[{"journal":"trading.jsonl","seq":"1","time":"2025-03-03","instrument":"AAA","kind":"entry","quantity":"100","price":"10.00","commission":"1.00","client_order_id":"-","fill_id":"f-AAA-1741035600","engine":"not recorded","reason":"-"},{"journal":"trading.jsonl","seq":"2","time":"2025-03-10","instrument":"AAA","kind":"add","quantity":"50","price":"11.00","commission":"0.50","client_order_id":"-","fill_id":"f-AAA-1741640400","engine":"not recorded","reason":"-"},{"journal":"trading.jsonl","seq":"3","time":"2025-06-02","instrument":"BBB","kind":"entry","quantity":"200","price":"5.00","commission":"2.00","client_order_id":"-","fill_id":"f-BBB-1748898000","engine":"not recorded","reason":"-"},{"journal":"trading.jsonl","seq":"4","time":"2026-01-05","instrument":"AAA","kind":"stop","quantity":"-150","price":"12.00","commission":"1.50","client_order_id":"-","fill_id":"f-AAA-1767646800","engine":"not recorded","reason":"-"},{"journal":"trading.jsonl","seq":"5","time":"2026-02-02","instrument":"BBB","kind":"exit","quantity":"-200","price":"6.00","commission":"2.00","client_order_id":"-","fill_id":"f-BBB-1770066000","engine":"not recorded","reason":"-"}]
 ERROR: <nil>
 === trading.jsonl refusals text ===
 journal seq time account instrument event reason detail
@@ -91,25 +91,25 @@ ERROR: reconcile compared nothing in trading.jsonl: no account snapshot after th
 === orders.jsonl orders text ===
 journal seq time account instrument event side quantity price note
 orders.jsonl 2 2026-03-02 A1 AAA planned buy 100 10.10 t1
-orders.jsonl 3 2026-03-02 A1 AAA released buy 100 10.10 mode=paper,send=true
+orders.jsonl 3 2026-03-02 A1 AAA released buy 100 10.10 mode=paper,send=true,client_order_id=co-1
 orders.jsonl 4 2026-03-02 A1 BBB planned sell 40 4.90 t2
 orders.jsonl 5 2026-03-02 A1 BBB refused sell 40 4.90 order-size
 ERROR: <nil>
 === orders.jsonl orders csv ===
 journal,seq,time,account,instrument,event,side,quantity,price,note
 orders.jsonl,2,2026-03-02,A1,AAA,planned,buy,100,10.10,t1
-orders.jsonl,3,2026-03-02,A1,AAA,released,buy,100,10.10,"mode=paper,send=true"
+orders.jsonl,3,2026-03-02,A1,AAA,released,buy,100,10.10,"mode=paper,send=true,client_order_id=co-1"
 orders.jsonl,4,2026-03-02,A1,BBB,planned,sell,40,4.90,t2
 orders.jsonl,5,2026-03-02,A1,BBB,refused,sell,40,4.90,order-size
 ERROR: <nil>
 === orders.jsonl orders json ===
-[{"journal":"orders.jsonl","seq":"2","time":"2026-03-02","account":"A1","instrument":"AAA","event":"planned","side":"buy","quantity":"100","price":"10.10","note":"t1"},{"journal":"orders.jsonl","seq":"3","time":"2026-03-02","account":"A1","instrument":"AAA","event":"released","side":"buy","quantity":"100","price":"10.10","note":"mode=paper,send=true"},{"journal":"orders.jsonl","seq":"4","time":"2026-03-02","account":"A1","instrument":"BBB","event":"planned","side":"sell","quantity":"40","price":"4.90","note":"t2"},{"journal":"orders.jsonl","seq":"5","time":"2026-03-02","account":"A1","instrument":"BBB","event":"refused","side":"sell","quantity":"40","price":"4.90","note":"order-size"}]
+[{"journal":"orders.jsonl","seq":"2","time":"2026-03-02","account":"A1","instrument":"AAA","event":"planned","side":"buy","quantity":"100","price":"10.10","note":"t1"},{"journal":"orders.jsonl","seq":"3","time":"2026-03-02","account":"A1","instrument":"AAA","event":"released","side":"buy","quantity":"100","price":"10.10","note":"mode=paper,send=true,client_order_id=co-1"},{"journal":"orders.jsonl","seq":"4","time":"2026-03-02","account":"A1","instrument":"BBB","event":"planned","side":"sell","quantity":"40","price":"4.90","note":"t2"},{"journal":"orders.jsonl","seq":"5","time":"2026-03-02","account":"A1","instrument":"BBB","event":"refused","side":"sell","quantity":"40","price":"4.90","note":"order-size"}]
 ERROR: <nil>
 === orders.jsonl fills text ===
-journal seq time instrument kind quantity price commission
+journal seq time instrument kind quantity price commission client_order_id fill_id engine reason
 ERROR: <nil>
 === orders.jsonl fills csv ===
-journal,seq,time,instrument,kind,quantity,price,commission
+journal,seq,time,instrument,kind,quantity,price,commission,client_order_id,fill_id,engine,reason
 ERROR: <nil>
 === orders.jsonl fills json ===
 []
@@ -172,21 +172,21 @@ ERROR: <nil>
 []
 ERROR: <nil>
 === positions.jsonl fills text ===
-journal seq time instrument kind quantity price commission
-positions.jsonl 2 2026-01-05 AAA entry 50 10.00 0.00
-positions.jsonl 3 2026-01-06 AAA stop -30 10.00 0.00
-positions.jsonl 4 2026-01-06 BBB entry 10 10.00 0.00
-positions.jsonl 6 2026-01-12 AAA exit -120 10.00 0.00
+journal seq time instrument kind quantity price commission client_order_id fill_id engine reason
+positions.jsonl 2 2026-01-05 AAA entry 50 10.00 0.00 - f-AAA-1767646800 not recorded -
+positions.jsonl 3 2026-01-06 AAA stop -30 10.00 0.00 - f-AAA-1767733200 not recorded -
+positions.jsonl 4 2026-01-06 BBB entry 10 10.00 0.00 - f-BBB-1767733200 not recorded -
+positions.jsonl 6 2026-01-12 AAA exit -120 10.00 0.00 - f-AAA-1768251600 not recorded -
 ERROR: <nil>
 === positions.jsonl fills csv ===
-journal,seq,time,instrument,kind,quantity,price,commission
-positions.jsonl,2,2026-01-05,AAA,entry,50,10.00,0.00
-positions.jsonl,3,2026-01-06,AAA,stop,-30,10.00,0.00
-positions.jsonl,4,2026-01-06,BBB,entry,10,10.00,0.00
-positions.jsonl,6,2026-01-12,AAA,exit,-120,10.00,0.00
+journal,seq,time,instrument,kind,quantity,price,commission,client_order_id,fill_id,engine,reason
+positions.jsonl,2,2026-01-05,AAA,entry,50,10.00,0.00,-,f-AAA-1767646800,not recorded,-
+positions.jsonl,3,2026-01-06,AAA,stop,-30,10.00,0.00,-,f-AAA-1767733200,not recorded,-
+positions.jsonl,4,2026-01-06,BBB,entry,10,10.00,0.00,-,f-BBB-1767733200,not recorded,-
+positions.jsonl,6,2026-01-12,AAA,exit,-120,10.00,0.00,-,f-AAA-1768251600,not recorded,-
 ERROR: <nil>
 === positions.jsonl fills json ===
-[{"journal":"positions.jsonl","seq":"2","time":"2026-01-05","instrument":"AAA","kind":"entry","quantity":"50","price":"10.00","commission":"0.00"},{"journal":"positions.jsonl","seq":"3","time":"2026-01-06","instrument":"AAA","kind":"stop","quantity":"-30","price":"10.00","commission":"0.00"},{"journal":"positions.jsonl","seq":"4","time":"2026-01-06","instrument":"BBB","kind":"entry","quantity":"10","price":"10.00","commission":"0.00"},{"journal":"positions.jsonl","seq":"6","time":"2026-01-12","instrument":"AAA","kind":"exit","quantity":"-120","price":"10.00","commission":"0.00"}]
+[{"journal":"positions.jsonl","seq":"2","time":"2026-01-05","instrument":"AAA","kind":"entry","quantity":"50","price":"10.00","commission":"0.00","client_order_id":"-","fill_id":"f-AAA-1767646800","engine":"not recorded","reason":"-"},{"journal":"positions.jsonl","seq":"3","time":"2026-01-06","instrument":"AAA","kind":"stop","quantity":"-30","price":"10.00","commission":"0.00","client_order_id":"-","fill_id":"f-AAA-1767733200","engine":"not recorded","reason":"-"},{"journal":"positions.jsonl","seq":"4","time":"2026-01-06","instrument":"BBB","kind":"entry","quantity":"10","price":"10.00","commission":"0.00","client_order_id":"-","fill_id":"f-BBB-1767733200","engine":"not recorded","reason":"-"},{"journal":"positions.jsonl","seq":"6","time":"2026-01-12","instrument":"AAA","kind":"exit","quantity":"-120","price":"10.00","commission":"0.00","client_order_id":"-","fill_id":"f-AAA-1768251600","engine":"not recorded","reason":"-"}]
 ERROR: <nil>
 === positions.jsonl refusals text ===
 journal seq time account instrument event reason detail
@@ -258,36 +258,36 @@ ERROR: 1 disagreement(s) between the fills and the account snapshots
 === held-one-lot-short.journal.jsonl orders text ===
 journal seq time account instrument event side quantity price note
 held-one-lot-short.journal.jsonl 499 2025-01-31 DUIRA HHH planned sell 10 23.85 targets-decided:DUIRA:2025-01-31T21:00:00Z
-held-one-lot-short.journal.jsonl 500 2025-01-31 DUIRA HHH released sell 10 23.85 mode=paper,send=true
+held-one-lot-short.journal.jsonl 500 2025-01-31 DUIRA HHH released sell 10 23.85 mode=paper,send=true,client_order_id=tw-ffea6d2ea8d12b8a6b9acf85
 held-one-lot-short.journal.jsonl 501 2025-02-03 DUIRA HHH lifecycle-submitted sell 10 23.85 tw-ffea6d2ea8d12b8a6b9acf85
 held-one-lot-short.journal.jsonl 503 2025-02-03 DUIRA CCC planned buy 231 43.23 targets-decided:DUIRA:2025-01-31T21:00:00Z
-held-one-lot-short.journal.jsonl 504 2025-02-03 DUIRA CCC released buy 231 43.23 mode=paper,send=true
+held-one-lot-short.journal.jsonl 504 2025-02-03 DUIRA CCC released buy 231 43.23 mode=paper,send=true,client_order_id=tw-d59da82ba4b533e9209feecb
 held-one-lot-short.journal.jsonl 505 2025-02-03 DUIRA CCC lifecycle-submitted buy 231 43.23 tw-d59da82ba4b533e9209feecb
 ERROR: <nil>
 === held-one-lot-short.journal.jsonl orders csv ===
 journal,seq,time,account,instrument,event,side,quantity,price,note
 held-one-lot-short.journal.jsonl,499,2025-01-31,DUIRA,HHH,planned,sell,10,23.85,targets-decided:DUIRA:2025-01-31T21:00:00Z
-held-one-lot-short.journal.jsonl,500,2025-01-31,DUIRA,HHH,released,sell,10,23.85,"mode=paper,send=true"
+held-one-lot-short.journal.jsonl,500,2025-01-31,DUIRA,HHH,released,sell,10,23.85,"mode=paper,send=true,client_order_id=tw-ffea6d2ea8d12b8a6b9acf85"
 held-one-lot-short.journal.jsonl,501,2025-02-03,DUIRA,HHH,lifecycle-submitted,sell,10,23.85,tw-ffea6d2ea8d12b8a6b9acf85
 held-one-lot-short.journal.jsonl,503,2025-02-03,DUIRA,CCC,planned,buy,231,43.23,targets-decided:DUIRA:2025-01-31T21:00:00Z
-held-one-lot-short.journal.jsonl,504,2025-02-03,DUIRA,CCC,released,buy,231,43.23,"mode=paper,send=true"
+held-one-lot-short.journal.jsonl,504,2025-02-03,DUIRA,CCC,released,buy,231,43.23,"mode=paper,send=true,client_order_id=tw-d59da82ba4b533e9209feecb"
 held-one-lot-short.journal.jsonl,505,2025-02-03,DUIRA,CCC,lifecycle-submitted,buy,231,43.23,tw-d59da82ba4b533e9209feecb
 ERROR: <nil>
 === held-one-lot-short.journal.jsonl orders json ===
-[{"journal":"held-one-lot-short.journal.jsonl","seq":"499","time":"2025-01-31","account":"DUIRA","instrument":"HHH","event":"planned","side":"sell","quantity":"10","price":"23.85","note":"targets-decided:DUIRA:2025-01-31T21:00:00Z"},{"journal":"held-one-lot-short.journal.jsonl","seq":"500","time":"2025-01-31","account":"DUIRA","instrument":"HHH","event":"released","side":"sell","quantity":"10","price":"23.85","note":"mode=paper,send=true"},{"journal":"held-one-lot-short.journal.jsonl","seq":"501","time":"2025-02-03","account":"DUIRA","instrument":"HHH","event":"lifecycle-submitted","side":"sell","quantity":"10","price":"23.85","note":"tw-ffea6d2ea8d12b8a6b9acf85"},{"journal":"held-one-lot-short.journal.jsonl","seq":"503","time":"2025-02-03","account":"DUIRA","instrument":"CCC","event":"planned","side":"buy","quantity":"231","price":"43.23","note":"targets-decided:DUIRA:2025-01-31T21:00:00Z"},{"journal":"held-one-lot-short.journal.jsonl","seq":"504","time":"2025-02-03","account":"DUIRA","instrument":"CCC","event":"released","side":"buy","quantity":"231","price":"43.23","note":"mode=paper,send=true"},{"journal":"held-one-lot-short.journal.jsonl","seq":"505","time":"2025-02-03","account":"DUIRA","instrument":"CCC","event":"lifecycle-submitted","side":"buy","quantity":"231","price":"43.23","note":"tw-d59da82ba4b533e9209feecb"}]
+[{"journal":"held-one-lot-short.journal.jsonl","seq":"499","time":"2025-01-31","account":"DUIRA","instrument":"HHH","event":"planned","side":"sell","quantity":"10","price":"23.85","note":"targets-decided:DUIRA:2025-01-31T21:00:00Z"},{"journal":"held-one-lot-short.journal.jsonl","seq":"500","time":"2025-01-31","account":"DUIRA","instrument":"HHH","event":"released","side":"sell","quantity":"10","price":"23.85","note":"mode=paper,send=true,client_order_id=tw-ffea6d2ea8d12b8a6b9acf85"},{"journal":"held-one-lot-short.journal.jsonl","seq":"501","time":"2025-02-03","account":"DUIRA","instrument":"HHH","event":"lifecycle-submitted","side":"sell","quantity":"10","price":"23.85","note":"tw-ffea6d2ea8d12b8a6b9acf85"},{"journal":"held-one-lot-short.journal.jsonl","seq":"503","time":"2025-02-03","account":"DUIRA","instrument":"CCC","event":"planned","side":"buy","quantity":"231","price":"43.23","note":"targets-decided:DUIRA:2025-01-31T21:00:00Z"},{"journal":"held-one-lot-short.journal.jsonl","seq":"504","time":"2025-02-03","account":"DUIRA","instrument":"CCC","event":"released","side":"buy","quantity":"231","price":"43.23","note":"mode=paper,send=true,client_order_id=tw-d59da82ba4b533e9209feecb"},{"journal":"held-one-lot-short.journal.jsonl","seq":"505","time":"2025-02-03","account":"DUIRA","instrument":"CCC","event":"lifecycle-submitted","side":"buy","quantity":"231","price":"43.23","note":"tw-d59da82ba4b533e9209feecb"}]
 ERROR: <nil>
 === held-one-lot-short.journal.jsonl fills text ===
-journal seq time instrument kind quantity price commission
-held-one-lot-short.journal.jsonl 502 2025-02-03 HHH sell -10 25.23 0.50
-held-one-lot-short.journal.jsonl 506 2025-02-03 CCC buy 231 41.96 0.50
+journal seq time instrument kind quantity price commission client_order_id fill_id engine reason
+held-one-lot-short.journal.jsonl 502 2025-02-03 HHH sell -10 25.23 0.50 tw-ffea6d2ea8d12b8a6b9acf85 fill:tw-ffea6d2ea8d12b8a6b9acf85 not recorded -
+held-one-lot-short.journal.jsonl 506 2025-02-03 CCC buy 231 41.96 0.50 tw-d59da82ba4b533e9209feecb fill:tw-d59da82ba4b533e9209feecb not recorded -
 ERROR: <nil>
 === held-one-lot-short.journal.jsonl fills csv ===
-journal,seq,time,instrument,kind,quantity,price,commission
-held-one-lot-short.journal.jsonl,502,2025-02-03,HHH,sell,-10,25.23,0.50
-held-one-lot-short.journal.jsonl,506,2025-02-03,CCC,buy,231,41.96,0.50
+journal,seq,time,instrument,kind,quantity,price,commission,client_order_id,fill_id,engine,reason
+held-one-lot-short.journal.jsonl,502,2025-02-03,HHH,sell,-10,25.23,0.50,tw-ffea6d2ea8d12b8a6b9acf85,fill:tw-ffea6d2ea8d12b8a6b9acf85,not recorded,-
+held-one-lot-short.journal.jsonl,506,2025-02-03,CCC,buy,231,41.96,0.50,tw-d59da82ba4b533e9209feecb,fill:tw-d59da82ba4b533e9209feecb,not recorded,-
 ERROR: <nil>
 === held-one-lot-short.journal.jsonl fills json ===
-[{"journal":"held-one-lot-short.journal.jsonl","seq":"502","time":"2025-02-03","instrument":"HHH","kind":"sell","quantity":"-10","price":"25.23","commission":"0.50"},{"journal":"held-one-lot-short.journal.jsonl","seq":"506","time":"2025-02-03","instrument":"CCC","kind":"buy","quantity":"231","price":"41.96","commission":"0.50"}]
+[{"journal":"held-one-lot-short.journal.jsonl","seq":"502","time":"2025-02-03","instrument":"HHH","kind":"sell","quantity":"-10","price":"25.23","commission":"0.50","client_order_id":"tw-ffea6d2ea8d12b8a6b9acf85","fill_id":"fill:tw-ffea6d2ea8d12b8a6b9acf85","engine":"not recorded","reason":"-"},{"journal":"held-one-lot-short.journal.jsonl","seq":"506","time":"2025-02-03","instrument":"CCC","kind":"buy","quantity":"231","price":"41.96","commission":"0.50","client_order_id":"tw-d59da82ba4b533e9209feecb","fill_id":"fill:tw-d59da82ba4b533e9209feecb","engine":"not recorded","reason":"-"}]
 ERROR: <nil>
 === held-one-lot-short.journal.jsonl refusals text ===
 journal seq time account instrument event reason detail

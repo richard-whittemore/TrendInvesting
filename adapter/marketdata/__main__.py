@@ -1,4 +1,4 @@
-"""python3 -m marketdata {universe|bars|backfill|actions|sectors|fx|encode|retract} --out DIR [--asof YYYY-MM-DD]
+"""python3 -m marketdata {universe|bars|backfill|actions|sectors|fx|encode|retract|verify} --out DIR [--asof YYYY-MM-DD]
     [--instruments SPY,IEF,SHY] [--sessions N] [--lookback-days N] [--settle-minutes N]
 
 --asof defaults to today's New York date. A session is refused (exit 1,
@@ -11,7 +11,11 @@ MASSIVE_API_KEY, --secrets-file, or the Mac Keychain, and is never printed;
 never the network, and writes the engines' input stream to --stream.
 ``retract --session D --reason TEXT`` records that the exchange cancelled
 the session D (no key, no network); the encoder then writes it as a
-market.session.retracted."""
+market.session.retracted. ``verify --first D`` reads the whole-market bar
+recordings in DIR dated D to --asof, checks their file identity, raw flag and
+bar dates, names each session with no recording, prints every failure and
+exits 1 if any failed; it writes nothing (manual, Market
+data, "Checking recordings before an upgrade")."""
 import argparse
 import datetime as dt
 import logging
@@ -23,7 +27,7 @@ from . import encode, history, massive, nyse_calendar, sectors, steps
 
 def parse(argv, now=steps._now):
     ap = argparse.ArgumentParser(prog="marketdata")
-    ap.add_argument("what", choices=("universe", "bars", "backfill", "actions", "sectors", "fx", "encode", "retract"))
+    ap.add_argument("what", choices=("universe", "bars", "backfill", "actions", "sectors", "fx", "encode", "retract", "verify"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--asof", type=dt.date.fromisoformat, default=None)
     ap.add_argument("--instruments", default="SPY,IEF,SHY")
@@ -32,7 +36,7 @@ def parse(argv, now=steps._now):
     ap.add_argument("--sessions", type=int, default=260, help="backfill: sessions of history to record (the 260 the momentum engine keeps)")
     ap.add_argument("--settle-minutes", type=int, default=int(steps.SETTLE.total_seconds() // 60),
                     help="minutes after the close before a session may be recorded")
-    ap.add_argument("--first", type=dt.date.fromisoformat, help="encode: first session written")
+    ap.add_argument("--first", type=dt.date.fromisoformat, help="encode: first session written; verify: first day checked")
     ap.add_argument("--session", type=dt.date.fromisoformat, help="retract: the session the exchange cancelled")
     ap.add_argument("--reason", default="", help="retract: why, for the record")
     ap.add_argument("--base", type=dt.date.fromisoformat, help="encode: adjusted views' base (default --first)")
@@ -79,6 +83,14 @@ def main(argv):
                         ticker, run.first, run.last, run.sessions, run.reason), file=sys.stderr)
             print(encode.write_stream(args.stream, envelopes))
             return 0
+        if args.what == "verify":
+            if not args.first:
+                raise ValueError("verify needs --first")
+            checked, failed = encode.verify_recordings(args.out, args.first, args.asof)
+            for line in failed:
+                print(line)
+            print("{} recordings checked, {} failed".format(checked, len(failed)))
+            return 1 if failed else 0
         if args.what == "retract":
             if not args.session:
                 raise ValueError("retract needs --session")

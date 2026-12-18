@@ -22,7 +22,7 @@ import glob
 import os
 
 from . import nyse_calendar, record
-from .steps import SETTLE, SOURCE, MissingData, _now, _stamp, require_settled
+from .steps import SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_recording, grouped_bars, require_settled
 
 KINDS = ("splits", "dividends")
 
@@ -71,22 +71,21 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
             raise MissingData("found {} of {} sessions in {} weekdays up to {}".format(have, sessions, max_weekdays, asof))
         path = _path(directory, day)
         if os.path.exists(path):
-            _check_bars(path, day)
+            read_grouped(path, day)
             have += 1
             continue
         require_settled(day, now, settle)
-        bars = client.grouped(day).get("results") or []
-        if not bars:
-            raise MissingData("no bars for trading day {}".format(day))
+        body = client.grouped(day)
+        bars = grouped_bars(body, day)
         try:
             record.write(directory, {"kind": "grouped", "source": SOURCE, "session": day.isoformat(),
-                                     "fetched_at": _stamp(now), "adjusted": False, "bars": bars})
+                                     "fetched_at": _stamp(now), "adjusted": body["adjusted"], "bars": bars})
         except record.AlreadyRecorded:
             # Another job (Boost's and the IRAs' data jobs may run at once)
             # recorded the session between the check above and this write: a
             # recording is written once, so that one stands (record.py), and
             # it is checked as one found on disk is.
-            _check_bars(path, day)
+            read_grouped(path, day)
             have += 1
             continue
         fetched += 1
@@ -94,10 +93,11 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
     return {"sessions": have, "fetched": fetched}
 
 
-def _check_bars(path, day):
-    """A grouped recording found on disk must read (record.read raises Corrupt) and hold bars."""
-    if not record.read(path).get("bars"):
-        raise Gap("recording for {} has no bars".format(day))
+def read_grouped(path, day):
+    """Verify a grouped file before reuse (manual, Market data, Recording)."""
+    rec = record.read(path)
+    check_bar_recording(rec, path, "grouped", day, Gap)
+    return rec
 
 
 def record_actions(client, first, last, directory, now=_now, settle=SETTLE):

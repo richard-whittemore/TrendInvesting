@@ -2,6 +2,7 @@ package report_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func (s *stream) salePlanned(n int, clientID string) {
 				KeepShares: 40, ToTarget: 20, WithinHolding: 60, NeverBelow: 20}})
 }
 
-// saleReleased is the gate's release of a sale, sent in paper (send true)
+// saleReleased is the gate's release of a sale for sending in paper (send true)
 // or journalled only in dry-run.
 func (s *stream) saleReleased(n int, clientID string, send bool) {
 	mode := event.TradingModePaper
@@ -86,7 +87,35 @@ func alertsOf(t *testing.T, s *stream) []report.Alert {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fromLog, _, err := report.JournalAlerts(s.out, entriesOf(s), instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compareSaleAlerts(t, got, fromLog)
 	return got
+}
+
+// Compare only the sale notices. The journal also pages unread inputs.
+func compareSaleAlerts(t *testing.T, envelopes, fromLog []report.Alert) {
+	t.Helper()
+	for _, kind := range []report.Kind{report.KindSaleSent, report.KindSaleFilled, report.KindSaleFailed, report.KindSaleByHand} {
+		if a, b := ofKind(envelopes, kind), ofKind(fromLog, kind); !slices.Equal(a, b) {
+			t.Errorf("%s from Alerts = %+v, from JournalAlerts = %+v", kind, a, b)
+		}
+	}
+}
+
+// A late execution still counts after an accepted cancellation (ADR 0022).
+func TestBoostSaleLateFillAfterCancellation(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(2, "late", "sale", 20)
+	got := alertsOf(t, s)
+	if len(got) != 3 || got[1].Kind != report.KindSaleFailed || got[2].Kind != report.KindSaleFilled || !strings.Contains(got[2].Body, "the sale is complete") {
+		t.Errorf("want release, failure and late fill, got %+v", got)
+	}
 }
 
 func ofKind(alerts []report.Alert, kind report.Kind) []report.Alert {
@@ -143,12 +172,12 @@ func TestAnUnreadableMarginAlarmRefusesTheAlerts(t *testing.T) {
 	}
 }
 
-// TestTheSaleBackTo98IsAlertedWhenSentAndWhenItFills: plan D6 tells the
-// owner each step of the sale back to 98%: when it is sent, and when it
+// TestTheSaleBackTo98IsAlertedAtReleaseAndWhenItFills: plan D6 tells the
+// owner each step of the sale back to 98%: at release for sending, and when it
 // fills (ADR 0019, amended 2026-10-15). A partial fill says how much is
 // left; the last fill says it is done. A redelivered fill is not counted
 // twice.
-func TestTheSaleBackTo98IsAlertedWhenSentAndWhenItFills(t *testing.T) {
+func TestTheSaleBackTo98IsAlertedAtReleaseAndWhenItFills(t *testing.T) {
 	s := newStream(t)
 	s.salePlanned(0, "sale-1")
 	s.saleReleased(0, "sale-1", true)
@@ -156,9 +185,10 @@ func TestTheSaleBackTo98IsAlertedWhenSentAndWhenItFills(t *testing.T) {
 	s.twFill(1, "fill:a", "sale-1", 5)
 	s.twFill(1, "fill:b", "sale-1", 15)
 	got := alertsOf(t, s)
-	sent := ofKind(got, report.KindSaleSent)
-	if len(sent) != 1 || !contains(sent[0].Body, "sell 20 SPY") || !contains(sent[0].Body, "sale-1") || !contains(sent[0].Title, "sent") {
-		t.Fatalf("sent alerts = %+v", sent)
+	released := ofKind(got, report.KindSaleSent)
+	if len(released) != 1 || released[0].Title != "joint: sale back to 98% released for sending (SPY)" ||
+		released[0].Key != "sale-sent:sale-1@joint" || !contains(released[0].Body, "sell 20 SPY") || !contains(released[0].Body, "sale-1") {
+		t.Fatalf("release alerts = %+v", released)
 	}
 	fills := ofKind(got, report.KindSaleFilled)
 	if len(fills) != 2 {
@@ -294,7 +324,7 @@ func TestSaleAlertsAreStableAcrossReadings(t *testing.T) {
 
 // TestAnUnreadablePlanRefusesTheAlerts: a plan is a decision, and the one
 // that names a sale back to 98%; one this build cannot read would silence
-// that sale's sent, filled and failed alerts, so the alerts refuse the log
+// that sale's release, fill and failure alerts, so the alerts refuse the log
 // over it, naming the record, and the reporter pages that it cannot read the
 // journal (ADR 0019, "Alerting": an alert is a safety requirement).
 func TestAnUnreadablePlanRefusesTheAlerts(t *testing.T) {

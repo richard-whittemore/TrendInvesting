@@ -39,8 +39,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - **Go** owns strategy rules, portfolio risk, state transitions, deterministic
   replay and the durable log (`internal/`, pure; `cmd/` is composition only).
 - The **IBKR adapter** (`adapter/ibkr/`, Python) owns live market data and
-  brokerage through IB Gateway (ADR 0025); a data job fetches daily prices
-  from Massive. LEAN, which fed the Turtle backtests, is retired (ADR 0029).
+  brokerage through IB Gateway (ADR 0025). The [data job](docs/manual/market-data.md#recording)
+  fetches daily bars from Massive. At fetch and replay it checks the raw
+  adjustment flag and each bar's New York date. LEAN, which fed the Turtle
+  backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live
   strategies, today Boost and Momentum, and refuses any other; adding one
@@ -71,13 +73,19 @@ each piece does, which decision backs it, and what can go wrong. Its table
   engine without a PASS, and the other programs install either way; a
   nightly run builds `main` the same way and replays it, and a difference
   fails that run only.
-- The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
-  adapter reads it every 5 minutes while the market is open and sends a small
-  margin reading, which moves that alarm and nothing else (ADR 0026, note of
+- The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
+  watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
+  is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
+  higher. A reading with net liquidation of zero or less is urgent immediately,
+  even when the market is closed.
+  The adapter tries to send a margin reading every 5 minutes while the market
+  is open. Each reading affects only the alarm (ADR 0026, note of
   2026-12-15). This adapter is on the server since 2026-12-16, but it sends
   no reading until an engine on rules 1.36.0 or later is installed there;
-  until then the alarm sees only the full account reading, normally after the close
-  (`docs/manual/states-and-kill-switch.md`). When such a reading turns the
+  until then the alarm sees only the full account reading, normally after the close.
+  **Silence alone cannot trigger the alarm.** After at least 30 minutes
+  without a reading, `no-reading` requires a full snapshot showing the
+  market open and either figure unreadable. When an intraday reading turns the
   alarm urgent and the last full snapshot is too old to size the sale back to
   98%, the adapter takes **one extra full snapshot at once**, so the sale can go
   during the session (`docs/manual/ibkr-adapter.md`, "The extra full snapshot
@@ -121,7 +129,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled
-  without the owner otherwise.
+  without the owner otherwise. For Boost's automatic sale back to 98%, a
+  refused venue report cannot mark the sale as filled or failed. The
+  urgent warning tells you to check IBKR before selling by hand. If the
+  journal's orders cannot be verified, the dashboard names each sale whose
+  outcome is unknown and the reporter pages that it cannot read the log.
 
 `docs/architecture.md` draws the boundaries, `docs/adr/` records every
 decision, `docs/live-trading/plan.md` is the owner's plan and its gates, and

@@ -4,7 +4,7 @@
 
 `journal-query` reads the journals a run left behind and answers questions
 about them in tables: which orders were planned, released and refused; which
-fills happened, at what quantity, price and commission; what you held after
+fills the log records, at what quantity, price and commission; what you held after
 each fill; how much commission you paid per instrument per year; and when the
 engine refused something or went degraded or halted.
 
@@ -52,7 +52,7 @@ Reports:
 | Report | Answers |
 | --- | --- |
 | `orders` | orders planned, released and refused, trades skipped (sized but not ordered), order lifecycle changes, and orders retired without being sent |
-| `fills` | each fill with quantity (a sell's is shown negative), price and commission |
+| `fills` | fill reports with quantity (negative for a sell), price, commission, client order ID, execution ID, engine response and refusal reason |
 | `refusals` | refused orders, withheld sales back to 98% and engine-state changes (degraded, halted) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
 | `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, a split and its cash in lieu move it as the engine does, and a Turtle delisting closes it (below) |
@@ -116,6 +116,31 @@ What happened to BBB in one period?
 $ journal-query fills -instrument BBB -from 2025-06-01 -to 2026-12-31 trading.jsonl
 ```
 
+**Which trades did the engine accept for this order?**
+
+Take `client_order_id` from the `released` note in `orders`. Match it to the
+order reference at IBKR. In `fills`, match that same `client_order_id` and
+each `fill_id` (IBKR's execution ID). Compare the shares for every execution
+and check IBKR's open orders. Read the `engine` column.
+
+- `accepted` means the engine accepted the report. Count each execution ID
+  once for that order. A repeated accepted report appears once.
+- `refused` means the engine marked this report as refused. The `reason`
+  column gives its words. Keep the log private. The reason can name an
+  account. A refused report has its own row even if the same execution
+  arrived again. IBKR may have made the trade. Rules 1.43.0 also used this
+  mark when the engine counted a report and then failed
+  ([engine](engine.md#a-report-counted-before-the-engine-failed)).
+- `not recorded` means the log cannot establish acceptance. Boost and
+  Momentum first recorded refusals in rules 1.43.0. Earlier or unreadable
+  rules give no assurance. If a refusal cannot be paired with its input,
+  all unmarked fills in that file show `not recorded`. Turtle fills have no
+  client order ID (`-`) and no recorded outcome.
+
+Only count `accepted` rows. Never clear an order while either ID or any
+execution is in doubt. `totals`, `positions` and `reconcile` still use
+the recorded fills, including refused reports. They cannot settle that question.
+
 Why was an order not sent, and did the engine change state?
 
 ```
@@ -137,9 +162,11 @@ a dry-run engine's own report on an order it never sent
 (`synthetic-lifecycle-canceled`, below), each order retired without being
 sent (`retired`, below), and each trade the program sized
 but did not order (`skipped`, below). It prints no `working` or `pending` value, and it never shows an order you
-placed by hand. A released sell has ended only once it has a
-`lifecycle-canceled`, `lifecycle-invalid` or `retired` row, or `fills` shows it filled
-in full; `lifecycle-cancel-pending` may still fill. And with the adapter
+placed by hand. A released sell has ended in the log when the engine
+accepted a `lifecycle-canceled`, `lifecycle-invalid` or `retired` report,
+or the accepted executions for that ID cover the full quantity. Check
+[the log for a refusal](engine.md#a-venue-report-the-engine-refuses) before
+relying on an end report. `lifecycle-cancel-pending` may still fill. And with the adapter
 stopped, nothing IBKR does reaches the journal. So the check before any sale
 by hand is IBKR's own list of open orders, in its app; use `orders` to see
 which sells the program released and what IBKR last said of them
@@ -150,7 +177,7 @@ safely").
 $ journal-query orders -instrument SPY boost.log
 journal   seq  time        account  instrument  event                     side  quantity  price  note
 boost.log 41   2026-03-02  joint    SPY         planned                   sell  54        85.50  incident-1
-boost.log 42   2026-03-02  joint    SPY         released                  sell  54        85.50  mode=live,send=true
+boost.log 42   2026-03-02  joint    SPY         released                  sell  54        85.50  mode=live,send=true,client_order_id=tw-1f2e3d4c5b6a79880a1b2c3d
 boost.log 43   2026-03-02  joint    SPY         lifecycle-submitted       sell  54        85.50  tw-1f2e3d4c5b6a79880a1b2c3d
 boost.log 47   2026-03-02  joint    SPY         lifecycle-canceled        sell  54        85.50  tw-1f2e3d4c5b6a79880a1b2c3d
 ```
@@ -173,7 +200,7 @@ IBKR's list.
 $ journal-query orders -instrument BBB ira.log
 journal  seq  time        account  instrument  event     side  quantity  price  note
 ira.log  21   2026-03-02  A1       BBB         planned   sell  40        80.00  targets-decided:A1:2026-03-02T21:00:00Z
-ira.log  22   2026-03-02  A1       BBB         released  sell  40        80.00  mode=paper,send=true
+ira.log  22   2026-03-02  A1       BBB         released  sell  40        80.00  mode=paper,send=true,client_order_id=tw-2a3b4c5d6e7f8091a2b3c4d5
 ira.log  23   2026-03-03  A1       BBB         retired   sell  40        80.00  tw-2a3b4c5d6e7f8091a2b3c4d5: session over, by adapter at 2026-03-03T21:05:00Z: order tw-2a3b4c5d6e7f8091a2b3c4d5 was released for the session of 2026-03-03 and reached the sender at 16:05:00 New York, at or after its session's 16:00 close; its session is over, so it is never sent (docs/manual/order-lifecycle.md)
 ```
 
@@ -331,6 +358,10 @@ reports disagreements or fills no snapshot covers yet.
 | The `reconcile` table with rows marked `DISAGREES`, then `N disagreement(s) between the fills and the account snapshots` | Prints the whole table, then exits with the error. It does not decide which side is right. | Investigate before trusting either the fills or the snapshot: compare with IBKR (`docs/runbooks/reconciliation.md`). |
 
 ## What it reads, and what it does not
+
+The `fills` table reads `strategy.input.refused` version 1 beside its input.
+Version 2 means the engine counted a report and then failed. Every query
+refuses that file ([engine](engine.md#a-report-counted-before-the-engine-failed)).
 
 It reads fills of versions 4 (Turtle), 5 (whole-share target-weight) and
 6 (fractional target-weight); order lifecycle changes of versions 1 (Turtle
