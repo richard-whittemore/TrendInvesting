@@ -131,12 +131,16 @@ func Decode(raw []byte) (Record, error) {
 	if err := decodeObject(raw, &r); errors.Is(err, event.ErrTrailingData) {
 		return Record{}, fmt.Errorf("operator: record %s has more after the record: a record file holds exactly one record", r.ID)
 	} else if err != nil {
-		// Read only the claimed ID for the refusal (docs/manual/operator.md, "The operator inbox").
+		// The refusal names the ID the file claims, when one can be read, only
+		// to identify the file: with a repeated or wrongly cased "id" it is the
+		// last one encoding/json kept (docs/manual/operator.md, "The operator inbox").
 		var ref struct {
 			ID string `json:"id"`
 		}
-		_ = json.Unmarshal(raw, &ref)
-		return Record{}, fmt.Errorf("operator: decode the operator record %q: %w", ref.ID, err)
+		if json.Unmarshal(raw, &ref) != nil || ref.ID == "" {
+			return Record{}, fmt.Errorf("operator: decode the operator record: %w", err)
+		}
+		return Record{}, fmt.Errorf("operator: decode the operator record (it claims %s): %w", ref.ID, err)
 	}
 	var rebuilt Record
 	var err error

@@ -113,9 +113,9 @@ func TestADecodedRecordIsExactlyOneTheToolWrites(t *testing.T) {
 		raw  []byte
 		want string
 	}{
-		"not json":              {[]byte("not json"), "decode the operator record"},
-		"invalid field name":    {[]byte(`{1:true}`), "decode the operator record"},
-		"missing value":         {[]byte(`{"id":}`), "decode the operator record"},
+		"not json":              {[]byte("not json"), "decode the operator record: "},
+		"invalid field name":    {[]byte(`{1:true}`), "decode the operator record: "},
+		"missing value":         {[]byte(`{"id":}`), "decode the operator record: "},
 		"an unknown key":        {edit(func(m map[string]any) { m["extra"] = 1 }), "unknown field"},
 		"an unknown type":       {edit(func(m map[string]any) { m["type"] = "operator.unknown" }), "not an operator input"},
 		"another version":       {edit(func(m map[string]any) { m["schema_version"] = 2 }), "schema version 2"},
