@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -129,9 +130,20 @@ func TestApprovalHistory(t *testing.T) {
 		midRebalance, carry       bool
 		cutShort, stale           bool
 		repeated, wrongHash, late bool
+		prefixes                  []int
+		diverge                   bool
+		beforePrevious, missing   bool
 		want                      string
 	}{
 		{name: "approved predecessor"},
+		{name: "resume after configuration", prefixes: []int{1}},
+		{name: "resume after approval", prefixes: []int{2}},
+		{name: "resume mid-month", prefixes: []int{5}},
+		{name: "resume of a resume with abandoned copy", prefixes: []int{2, 1, 5}},
+		{name: "diverging resume", prefixes: []int{2, 5}, diverge: true, want: "repeated start in predecessor log 3"},
+		{name: "same start before approved run", beforePrevious: true, want: "repeated start in predecessor log 1"},
+		{name: "resumed without predecessor copy", prefixes: []int{5}, missing: true, want: "no predecessor run found"},
+		{name: "resumed with wrong hash", prefixes: []int{5}, wrongHash: true, want: "approval final hash differs"},
 		{name: "different final hash", wrongHash: true, want: "approval final hash differs"},
 		{name: "late approval", late: true, want: "approval must be second"},
 		{name: "missing rebalance", midRebalance: true, want: "approval differs from predecessor state (rebalance in progress, log 1)"},
@@ -144,6 +156,9 @@ func TestApprovalHistory(t *testing.T) {
 			dir := t.TempDir()
 			log := fixture(t)
 			first := log.Entries[0]
+			if tc.beforePrevious {
+				record(t, filepath.Join(dir, "abandoned.log"), log.Header, log.Entries[:1])
+			}
 			if !tc.repeated {
 				first.Envelope.EventTime = time.Date(2024, 12, 1, 21, 0, 0, 0, time.UTC)
 			}
@@ -166,7 +181,10 @@ func TestApprovalHistory(t *testing.T) {
 				}
 			}
 			previous := "earlier.log"
-			hash := record(t, filepath.Join(dir, previous), log.Header, entries)
+			var hash string
+			if !tc.missing {
+				hash = record(t, filepath.Join(dir, previous), log.Header, entries)
+			}
 			if tc.cutShort {
 				first.Envelope.EventTime = first.Envelope.EventTime.AddDate(0, 0, 1)
 				latestHash := record(t, filepath.Join(dir, "latest.log"), log.Header, []journal.Entry{first})
@@ -174,27 +192,79 @@ func TestApprovalHistory(t *testing.T) {
 					previous, hash = "latest.log", latestHash
 				}
 			}
-			if tc.wrongHash {
+			if tc.wrongHash || tc.missing {
 				hash = "sha256:" + strings.Repeat("0", 64)
 			}
-			approval := log.Entries[0]
-			e := &approval.Envelope
-			e.ID, e.Type, e.SchemaVersion = "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion
-			e.Payload = encode(t, event.OperatorRunApprovedPayload{
-				AccountID: "trad-ira", PreviousLog: previous, PreviousLogFinalHash: hash,
-				ApprovedBy: "synthetic-owner", ApprovedAt: time.Date(2025, 1, 2, 13, 0, 0, 0, time.UTC),
-				Momentum:     state,
-				StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"},
-			})
+			approval := approvalEntry(t, log.Entries[0], previous, hash, state)
 			pos := 1
 			if tc.late {
 				pos = len(log.Entries)
 			}
+			month := slices.Insert(log.Entries, pos, approval)
+			for i, n := range tc.prefixes {
+				source := slices.Clone(month[:n])
+				if tc.diverge && i == len(tc.prefixes)-1 {
+					source[n-1].Envelope.ID = "private-divergence"
+				}
+				record(t, filepath.Join(dir, fmt.Sprintf("interrupted-%d.log", i)), log.Header, source)
+			}
 			path := filepath.Join(dir, "month.log")
-			record(t, path, log.Header, slices.Insert(log.Entries, pos, approval))
+			record(t, path, log.Header, month)
 			checkMonth(t, path, contents(t, data+"momentum-dry-run.json"), "test-build", monthClose, tc.want)
 		})
 	}
+}
+
+// TestFirstMonthHistory checks that only a first dry-run may omit a
+// predecessor, including after a crash (ADR 0027, restart model).
+func TestFirstMonthHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		approval, earlier, stopped bool
+		want                       string
+	}{
+		{name: "resumed without approval"},
+		{name: "resumed with first approval", approval: true},
+		{name: "missing approval", earlier: true, want: "earlier run requires predecessor approval"},
+		{name: "first approval after earlier run", earlier: true, approval: true, want: "earlier run requires predecessor approval"},
+		{name: "clean stop cannot resume", stopped: true, want: "repeated start in predecessor log 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			log := fixture(t)
+			if tc.earlier {
+				first := log.Entries[0]
+				first.Envelope.EventTime = first.Envelope.EventTime.AddDate(0, -1, 0)
+				record(t, filepath.Join(dir, "earlier.log"), log.Header, []journal.Entry{first})
+			}
+			if tc.approval {
+				a := approvalEntry(t, log.Entries[0], "", "", &event.MomentumStateInForce{})
+				log.Entries = slices.Insert(log.Entries, 1, a)
+			}
+			source := filepath.Join(dir, "interrupted.log")
+			if tc.stopped {
+				write(t, source, contents(t, monthLog))
+			} else {
+				record(t, source, log.Header, log.Entries[:2])
+			}
+			path := filepath.Join(dir, "month.log")
+			record(t, path, log.Header, log.Entries)
+			checkMonth(t, path, contents(t, data+"momentum-dry-run.json"), "test-build", monthClose, tc.want)
+		})
+	}
+}
+
+func approvalEntry(t *testing.T, entry journal.Entry, previous, hash string, state *event.MomentumStateInForce) journal.Entry {
+	t.Helper()
+	e := &entry.Envelope
+	e.ID, e.Type, e.SchemaVersion = "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion
+	e.Payload = encode(t, event.OperatorRunApprovedPayload{
+		AccountID: "trad-ira", PreviousLog: previous, PreviousLogFinalHash: hash,
+		ApprovedBy: "synthetic-owner", ApprovedAt: time.Date(2025, 1, 2, 13, 0, 0, 0, time.UTC),
+		Momentum:     state,
+		StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"},
+	})
+	return entry
 }
 
 // TestLogDiagnostics limits the IRA rehearsal report to safe locations
@@ -231,8 +301,9 @@ func TestLogDiagnostics(t *testing.T) {
 	}
 }
 
-// TestPredecessorDiagnostics checks each state refusal separately without
-// exposing the private log name or the incident and order IDs (ADR 0019).
+// TestPredecessorDiagnostics checks each state refusal separately (ADR 0019)
+// without exposing the log name or the incident and order IDs
+// (docs/runbooks/missed-rebalance.md, Private evidence, lesson L12).
 func TestPredecessorDiagnostics(t *testing.T) {
 	log := fixture(t)
 	first := log.Entries[0]

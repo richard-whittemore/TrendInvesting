@@ -461,7 +461,7 @@ reproduce load-time defaults or establish the state an approval must carry.
 | No broker, adapter, serving engine or live socket involved | [Shadow replay](../manual/shadow-replay.md#what-it-does-and-why-it-exists) reads copies in process. There is no listener to wait for, live unit or stale socket to guard, child to shut down, or production restart. Both commands must finish cleanly. |
 | Intact records, payload hashes, commits and chain | `cmd/engine/shadow.go` (`readShadowLog`) and the helper use `journal.RecoverLog`. Save any torn tail but count nothing after the last commit. A damaged log fails. |
 | One opening configuration, same IRA, Momentum dry-run, same strategy, rules, build and configuration | The install checks above and `ira-month-check` compare the installed configuration after defaults, its ADR 0016 hash, full version and every input's account where present. `shadowLog` recomposes the recorded configuration without defaults at its original event time (the former `-as-of`) and checks the hash and envelope. |
-| Unchanged approval, if present, only as the second input | `shadowLog` arms the handler and replays the original approval. The helper validates its account and Momentum shape, checks that a named predecessor is the latest earlier run and verifies its final committed hash, rejects repeated starts and checks the rebalance, incident, sale attempt and pending cash against the last state even across configuration-only starts (ADR 0027). |
+| Unchanged approval as the second input, required after an earlier run | `shadowLog` arms the handler and replays the original approval. The helper checks every selected log's history. It sets aside the selected run's crashed sources and abandoned copies, and rejects other repeated starts. If an earlier run remains, the approval must name the latest one and its final committed hash. The helper validates the account and Momentum shape and checks the rebalance, incident, sale attempt and pending cash against the last state even across configuration-only starts (ADR 0027). |
 | All committed inputs in delivery order, including warm-up, universe, marks, broker and account snapshots, Flex and owner instructions | `internal/shadow/shadow.go` (`Replay`) checks canonical input bytes and rejects duplicate input IDs. No sender rewrite or time filter. An after-close reading may precede its close-stamped snapshot. This does not test socket admission. |
 | Exactly one clean decision for the requested month-end | The helper requires the exact close and the earliest following calendar session in a later New York month, one matching `strategy.targets.decided`, outcome `decided` and no withheld picks. |
 | No sendable order anywhere, no refusal for this rebalance | The helper requires explicit `send=false` on **every** release in the log and rejects `risk.order.refused` under the selected decision's tag in either phase. Other months' order refusals are separate. |
@@ -471,8 +471,10 @@ reproduce load-time defaults or establish the state an approval must carry.
 For a shadow replay failure, read the first difference in the report.
 For an `ira-month-check` failure, read `check.txt`. Predecessor log numbers
 count all earlier `.log` files from 1 by modification time, oldest first,
-with ties in filename order. A damaged record's number is its expected
-sequence in that file. For order refusals,
+with ties in filename order. The damage report gives the physical line
+number in that file, counting the header as line 1 and including commit lines.
+To inspect line N privately, replace N in `sed -n 'Np'` and run it on the
+private copy of that file. For order refusals,
 inspect `go run ./cmd/journal-query refusals "$log"` privately. Record a
 failed attempt and leave the gate pending. Never edit a log or waive a
 difference to obtain a pass.

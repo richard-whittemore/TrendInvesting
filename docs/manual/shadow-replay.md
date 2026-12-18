@@ -105,9 +105,13 @@ pending.
 
 A PASS can reproduce a withheld decision or an order refusal exactly.
 Also run `go run ./scripts/ira-month-check` on the Mac mini using the same
-frozen log, installed configuration and approval history. If the approval
-names a predecessor, it must be the latest run before the selected log
-(ADR 0027). Keep the original modification times. A configuration-only
+frozen log, installed configuration and approval history. Keep the original
+modification times. On a crash resume, the helper sets aside the crashed
+logs and abandoned copies whose headers match and whose committed records
+exactly match the start of the selected log (ADR 0027 §6). A clean stop
+rules out a resume. If an earlier run remains, the approval must name the
+latest one and its final committed hash. Only a first dry-run can omit
+approval or use a first-run approval. A configuration-only
 start carries no new state, so the helper checks the approval against the
 last earlier run with state. Require a clean month-end with no withheld
 picks or refusals for that decision and explicit `send=false` on every

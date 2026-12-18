@@ -105,6 +105,7 @@ func check(config, build, path, closeUTC string) error {
 		return errors.New("installed configuration or hash differs")
 	}
 	day := shadow.SessionOf(end)
+	var approval event.OperatorRunApprovedPayload
 	var following, tag string
 	var closed bool
 	for i, entry := range log.Entries {
@@ -131,11 +132,7 @@ func check(config, build, path, closeUTC string) error {
 				if err != nil || a.StrategyID() != cfg.StrategyID {
 					return errors.New("invalid IRA approval")
 				}
-				if !a.FirstRun() {
-					if err := history(path, log, a); err != nil {
-						return err
-					}
-				}
+				approval = a
 			case event.SessionCalendarEventType:
 				var cal event.SessionCalendarPayload
 				if json.Unmarshal(e.Payload, &cal) != nil || cal.Validate() != nil {
@@ -169,6 +166,9 @@ func check(config, build, path, closeUTC string) error {
 			}
 		}
 	}
+	if err := history(path, log, approval); err != nil {
+		return err
+	}
 	if !closed || following == "" || following[:7] == day[:7] {
 		return errors.New("month-end close and following session not proved")
 	}
@@ -178,8 +178,24 @@ func check(config, build, path, closeUTC string) error {
 	return orders(log.Entries, tag)
 }
 
+// crashPrefix matches the committed part copied on resume (ADR 0027 §6).
+// A clean stop rules out a crash even when every entry matches.
+func crashPrefix(earlier, selected journal.Recovery) bool {
+	if earlier.Stopped || earlier.Header != selected.Header || len(earlier.Entries) > len(selected.Entries) {
+		return false
+	}
+	for i, entry := range earlier.Entries {
+		other := selected.Entries[i]
+		if entry.Kind != other.Kind || !bytes.Equal(event.CanonicalEnvelopeBytes(entry.Envelope), event.CanonicalEnvelopeBytes(other.Envelope)) {
+			return false
+		}
+	}
+	return true
+}
+
 // history checks the approval against the same predecessor set as a fresh
-// start (ADR 0027). A configuration-only run carries no new state.
+// start (ADR 0027). Pass the validated approval or its zero value if absent.
+// A configuration-only run carries no new state.
 func history(path string, log journal.Recovery, a event.OperatorRunApprovedPayload) error {
 	dir := filepath.Dir(path)
 	files, err := restart.ListLogs(dir, ".log")
@@ -189,6 +205,7 @@ func history(path string, log journal.Recovery, a event.OperatorRunApprovedPaylo
 	var names []string
 	var logs []journal.Recovery
 	prior := map[string]journal.Recovery{}
+	firstCopy := 0
 	for i, file := range files {
 		if file.Name == filepath.Base(path) {
 			break
@@ -198,7 +215,21 @@ func history(path string, log journal.Recovery, a event.OperatorRunApprovedPaylo
 			return fmt.Errorf("predecessor log %d: %w", i+1, err)
 		}
 		if restart.OpensWith(r, log.Header, log.Entries[0].Envelope) {
-			return fmt.Errorf("repeated start in predecessor log %d", i+1)
+			if file.Name == a.PreviousLog || !crashPrefix(r, log) {
+				return fmt.Errorf("repeated start in predecessor log %d", i+1)
+			}
+			if firstCopy == 0 {
+				firstCopy = i + 1
+			}
+			continue
+		}
+		// Only the latest run can resume. An intervening run makes the
+		// earlier match a repeated start (ADR 0027 §6).
+		if firstCopy != 0 {
+			if len(r.Entries) != 0 {
+				return fmt.Errorf("repeated start in predecessor log %d", firstCopy)
+			}
+			continue
 		}
 		prior[file.Name] = r
 		names = append(names, file.Name)
@@ -206,6 +237,12 @@ func history(path string, log journal.Recovery, a event.OperatorRunApprovedPaylo
 	}
 	runs := restart.Classify(names, logs)
 	latest, ok := runs.Latest()
+	if a.PreviousLog == "" {
+		if ok {
+			return errors.New("earlier run requires predecessor approval")
+		}
+		return nil
+	}
 	if !ok {
 		return errors.New("no predecessor run found")
 	}

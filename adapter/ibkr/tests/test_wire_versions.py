@@ -99,8 +99,8 @@ class WireVersionsTest(unittest.TestCase):
         outbox.update((snapshot.RECONCILIATION_TYPE, margin_reading.MARGIN_READING_TYPE, relay.RETIRED_TYPE))
         forwarded = {kind for kind, _ in kinds.KINDS}
         # Flex ledger entries and the engine's own refusals never travel
-        # over the socket. The engine reads the Flex ledger from its own
-        # file (ADR 0019).
+        # over the socket. The engine reads the Flex reader's ledger file
+        # itself (ADR 0019).
         off_socket = {kinds.CASH_MOVEMENT_TRANSFER[0], kinds.COST[0], kinds.INPUT_REFUSED[0]}
         self.assertEqual({getattr(kinds, name)[0] for name in PAIRS}, outbox | forwarded | off_socket)
 
