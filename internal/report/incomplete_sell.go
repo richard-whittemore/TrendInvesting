@@ -83,6 +83,10 @@ type sellLog struct {
 	// stopped, so it plans no more buys for any rebalance (ADR 0027, note of
 	// 2026-12-17).
 	failed bool
+	// markedTwice is set when a report carries more than one mark, so
+	// whether the engine counted it is unknown: it is read as counted, never
+	// as uncounted, and failed is set too (ADR 0027, note of 2026-12-17).
+	markedTwice bool
 	// buys follows the released buys by the same rule; buyReleased holds
 	// their client order IDs, so a re-recorded release is read once.
 	buys        *event.OrderReports
@@ -112,6 +116,7 @@ type sellEnd struct {
 // one whose mark is damaged, which OrderLifecycles refuses the log for. A
 // report the engine counted before it failed is read as counted, so no page
 // asks for shares already sold to be sold again, and the log is marked failed;
+// so is a report carrying more than one mark, whose count is unknown.
 // OrderLifecycles refuses that log too (ADR 0027, note of 2026-12-17).
 func readSells(entries []journal.Entry) sellLog {
 	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, history: map[string]bool{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
@@ -121,6 +126,8 @@ func readSells(entries []journal.Entry) sellLog {
 		e := entry.Envelope
 		if mark, marked := refusals[i]; marked && errors.Is(mark.Damaged, journal.ErrProcessingFailed) {
 			log.failed = true
+		} else if marked && errors.Is(mark.Damaged, journal.ErrMoreThanOneMark) {
+			log.failed, log.markedTwice = true, true
 		} else if marked && event.RecordsRefusal(e.Type) {
 			log.refused(e)
 			continue

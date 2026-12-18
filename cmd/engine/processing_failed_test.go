@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,5 +196,84 @@ func TestAPlainRefusalReplaysUnchangedFromTheRulesBefore(t *testing.T) {
 	report, err = shadowReplayOf(t, "-repo", filepath.Join("..", ".."), "-expected", filepath.Join("testdata", "shadow-replay-declared", "1.44.0.json"), before)
 	if err != nil || !strings.Contains(report, "declared but not seen") {
 		t.Errorf("with the declarations: %v\n%s", err, report)
+	}
+}
+
+// TestALogWithAReportMarkedTwiceIsNotResumed: a run records at most one mark
+// per input, so a report that carries both a refusal and a processing failure
+// leaves unknown whether the engine counted it; the start is refused as for a
+// failure alone (fail closed, AGENTS.md; ADR 0027, note of 2026-12-17).
+func TestALogWithAReportMarkedTwiceIsNotResumed(t *testing.T) {
+	opts, _ := refusedFillLog(t)
+	recovery := recoverFile(t, opts.logPath)
+	path := filepath.Join(t.TempDir(), "twice.log")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := journal.CreateLog(file, recovery.Header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groups [][]journal.Entry
+	for _, e := range recovery.Entries {
+		if e.Kind == journal.KindInput {
+			groups = append(groups, nil)
+		}
+		groups[len(groups)-1] = append(groups[len(groups)-1], e)
+	}
+	marked := false
+	for _, g := range groups {
+		for _, e := range g {
+			if e.Envelope.Type == event.InputRefusedEventType && !marked {
+				marked = true
+				g = append(g, journal.Entry{Kind: journal.KindDecision, Envelope: failedRecord(t, g[0].Envelope.ID, g[0].Envelope.Type)})
+				break
+			}
+		}
+		if err := writer.Append(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !marked {
+		t.Fatal("the log holds no refused report to mark twice")
+	}
+	if err := os.WriteFile(opts.logPath, readFile(t, path), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second := opts
+	second.resumePath, second.logPath = opts.logPath, filepath.Join(filepath.Dir(opts.logPath), "second.log")
+	second.outPath = filepath.Join(t.TempDir(), "second.jsonl")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err = run(ctx, second, &strings.Builder{})
+	if !errors.Is(err, journal.ErrMoreThanOneMark) || !strings.Contains(err.Error(), "-resume") {
+		t.Errorf("resumed: %v, want it refused for the report marked twice", err)
+	}
+	if _, err := os.Stat(second.logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused start's log: %v, want none", err)
+	}
+}
+
+// TestTheResumeRefusalIsTheSameForEveryRead: a log holding both a processing
+// failure and a report marked twice is always refused for the earliest such
+// input, whatever order the marks are read in.
+func TestTheResumeRefusalIsTheSameForEveryRead(t *testing.T) {
+	refusals := map[int]journal.Refusal{
+		2: {Damaged: fmt.Errorf("input b: %w", journal.ErrProcessingFailed)},
+		1: {Damaged: fmt.Errorf("input a carries %w", journal.ErrMoreThanOneMark)},
+		3: {Reason: "plain"},
+	}
+	for range 50 {
+		err := resumeRefusal(refusals)
+		if !errors.Is(err, journal.ErrMoreThanOneMark) || !strings.Contains(err.Error(), "input a") {
+			t.Fatalf("refusal %v, want the earliest input's, a", err)
+		}
+	}
+	if err := resumeRefusal(map[int]journal.Refusal{0: {Reason: "plain"}}); err != nil {
+		t.Errorf("a plain refusal: %v, want the log resumed", err)
 	}
 }

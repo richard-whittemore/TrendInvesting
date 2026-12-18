@@ -34,8 +34,8 @@ The clearance has one rule (ADR 0026, point 5; `OrderReports.Clear` in
 `internal/event/order_reports.go`). It must name the decision of the
 rebalance in progress and **exactly** the orders of that rebalance that are
 not finished in the engine's log, no more and no fewer. An order is finished
-in the log once the log holds IBKR's final report on it (filled in full,
-cancelled or rejected) or its retirement. So every order you leave out must
+in the log once the engine accepts fills for all its shares, a cancellation,
+a rejection or a retirement. So every order you leave out must
 already be finished in the log. IBKR showing an order gone is not enough:
 the report of its end must have reached the log. The engine refuses a
 clearance that names a finished order, leaves out an unfinished one, names
@@ -53,27 +53,37 @@ mid-rebalance", below.
    journal-query fills -account <IBKR account ID> <durable log>
    ```
 
-   In `orders`, the rebalance's `planned` rows carry its tag,
-   `targets-decided:<account>:<close time>`. Take each order it `released`. It
-   has ended only if it has a `lifecycle-canceled`, `lifecycle-invalid` or
-   `retired` row, or if the `fills` rows for that stock and side since its
-   release add up to its whole quantity. `orders` never shows a fill, so an
-   order filled in full still looks `lifecycle-submitted` there. Every other
-   order is open.
+   In `orders`, find the `planned` rows with the rebalance tag
+   `targets-decided:<account>:<close time>`. Read `client_order_id` in each
+   `released` note. If you cannot tell which releases belong to that tag,
+   check the tag and ID in `risk.order.released` in the log.
 
-   The client order ID is in the note of the `lifecycle-` and `retired` rows
-   only: `planned`, `released` and `fills` rows do not carry it. For an open order with no such row,
-   take it from the order's `risk.order.released` record in the durable log.
+   For each ID, check IBKR's open orders and executions. Match IBKR's order
+   reference to `client_order_id` and each execution ID to `fill_id` in
+   `fills`. Check the shares on each execution. Count each execution once,
+   only where `engine` says `accepted`. Use the absolute quantity for sells.
+   Two orders can trade the same stock on the same side.
+
+   An order has ended in the log when those shares cover the full release,
+   or the engine accepted a `lifecycle-canceled`, `lifecycle-invalid` or
+   `retired` report for that ID. The ID is in the report's note. Check
+   [the log for a refusal](../manual/engine.md#a-venue-report-the-engine-refuses)
+   before relying on an end report. `orders` alone shows neither fills nor
+   whether the engine accepted that report.
+
+   **Never clear an order while attribution is uncertain.** If an ID is
+   missing, a fill says `refused` or `not recorded`, or the records disagree,
+   do not clear. Check the reason and reconcile with IBKR. Ask the developer
+   if you cannot account for every execution.
 2. **Check for live buys before you cancel anything.** If every sell of the
    rebalance has ended and IBKR is still working **any** of its buys in today's
    session, the buys are live, not stuck: **do not cancel or clear any order.**
    Let them finish, and stop here. If an order is still open in the log after
    the session ends, start again at step 1.
 
-   If no buy is live in that way, look at each open order at IBKR, and compare
-   the shares IBKR shows traded with the `fills` rows.
-   - **Still working:** cancel it, and wait until IBKR shows it ended.
-   - **Shares traded that `fills` does not show:** keep the adapter running so
+   If no buy is live in that way, use the IDs you checked in step 1.
+   - **Still working:** cancel the confirmed order and wait until IBKR shows it ended.
+   - **An IBKR execution has no matching accepted fill yet:** keep the adapter running so
      the fill can reach the log. If it does not, **stop: do not clear**. No
      tested procedure or command records that fill. Place nothing and ask the
      developer ([IBKR adapter](../manual/ibkr-adapter.md), "Before any IRA
@@ -270,16 +280,21 @@ approval stated.
 1. **Keep the adapter and the engine stopped** (adapter first:
    `sudo systemctl stop ti-adapter@<instance>`, then
    `sudo systemctl stop ti-engine@<instance>`).
-2. **At IBKR, end every order of the program's.** Cancel each one still
-   working, and wait until IBKR shows no open order, cancel-pending included.
+2. **At IBKR, end every order of the program's.** Match each open order's
+   reference to the client order ID in the releasing run's `released` note.
+   Cancel each confirmed order still working. Wait until IBKR shows no open
+   order, cancel-pending included.
    Then wait for the end of the session
    ([durable log](durable-log.md), "Start a fresh run after an earlier one").
-3. **Compare the shares IBKR shows traded on each order with
-   `journal-query fills` on the stopped run's log.** If IBKR shows any that
-   `fills` does not, **stop here and ask the developer**; keep both stopped.
-   There is no tested procedure: IBKR sends the day's trades again when the
-   adapter starts, the fresh run refuses that fill, and the adapter stops.
-   Stating the book does not prevent it.
+3. **Check each IBKR execution against `journal-query fills` on the run
+   that released the orders.** Match the order reference to `client_order_id`
+   and the execution ID to `fill_id`. Compare shares for each match. Count
+   each execution once and only if `engine` says `accepted`. Check again
+   that IBKR shows no open order. If either ID is uncertain, a row says
+   `refused` or `not recorded`, or either side has an unmatched trade,
+   **do not clear or restart.** Keep the adapter stopped and ask the developer.
+   IBKR can send the day's trades again. The fresh run refuses a fill on
+   the old order and the adapter stops. Stating the book does not prevent it.
 4. **Write the approval** with `operator approve -log <the latest log>`. It
    reads only the log, so it still states the rebalance, its phase and every
    order whose end the log does not hold, although they have now ended at

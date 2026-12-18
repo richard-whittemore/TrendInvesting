@@ -1256,6 +1256,40 @@ class RelayTests(unittest.TestCase):
         sent = [(r.client_order_id, r.limit_price) for r in self.sent]
         self.assertEqual(sent, [("tw-1", Decimal("401.5"))] * 2, "resent once, at the original limit")
 
+    def test_broker_confirmation_marks_an_unmarked_order_sent_before_the_next_order(self):
+        decisions = {"session:0": [released("tw-1"), released("tw-2")]}
+        self.assertEqual(self.pending.handovers(), {})
+        self.assert_broker_confirmation_survives_restart(Restarts({}, decisions), envelope(0), ["tw-2"])
+
+    def test_broker_confirmation_marks_a_handing_over_order_sent_before_the_next_order(self):
+        decisions = {"session:0": [released("tw-1"), released("tw-2")]}
+        log = self.stopped_mid_send(envelope(0), decisions)
+        self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.HANDING_OVER})
+        self.assert_broker_confirmation_survives_restart(Restarts(log, decisions), envelope(0), ["tw-1", "tw-2"])
+
+    def test_broker_confirmation_prevents_a_resend_after_a_later_order_stops_the_relay(self):
+        inp = dict(envelope(0), event_time="2026-10-16T14:00:00Z", recorded_at="2026-10-16T14:00:00Z")
+        decisions = {"session:0": [released("tw-1"), released("tw-2")]}
+        log = self.stopped_mid_send(inp, decisions)
+        resolve(self.pending, "tw-1", "resend", "no trace in IBKR today", today=date(2026, 10, 16))
+        self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2026-10-16"})
+        self.assert_broker_confirmation_survives_restart(Restarts(log, decisions), inp, ["tw-1", "tw-2"])
+
+    def assert_broker_confirmation_survives_restart(self, connect, inp, expected_sent):
+        relay = self.relay(connect, broker=holding(open_orders=["tw-1"]),
+                           send=CrashingSender(self.sent, crash_on=["tw-2"]))
+        with self.assertRaisesRegex(ConnectionError, "tw-2"):
+            relay.exchange(inp)
+        relay.close()
+        self.assertEqual(self.pending.handovers().get("tw-1"), relay_module.SENT)
+
+        # Cancelled unfilled, tw-1 is in neither list on the same day's
+        # restart (docs/manual/redelivery.md, "What it does").
+        restarted = self.relay(connect, broker=holding())
+        with self.assertRaisesRegex(HandoverUnconfirmed, "tw-2"):
+            restarted.exchange(inp)
+        self.assertEqual([r.client_order_id for r in self.sent], expected_sent)
+
     def test_a_resend_permission_expires_with_its_day_and_stops_for_another_check(self):
         # Permission is given on the committed day; an adapter started on a
         # later day must not act on it, since the order may have filled or
@@ -1279,8 +1313,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {"tw-1": "sent"})
 
     def test_an_order_marked_sent_cannot_be_resolved(self):
-        # A "sent" mark is written only once the sender returned: the relay's
-        # own proof the order was handed over, which no decision may undo.
+        # No decision may undo a "sent" mark (docs/manual/redelivery.md).
         inp = dict(envelope(0), event_time="2026-10-16T20:00:00Z", recorded_at="2026-10-16T20:00:00Z")
         decisions = {"session:0": [released("tw-1"), released("tw-2")]}
         log = self.stopped_mid_send(inp, decisions, crash_on="tw-2")
@@ -1395,6 +1428,24 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.pending.handovers(), {}, "no mark is left for an order never handed over")
         self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its settlement")
+
+    def test_a_relay_closed_during_the_broker_read_neither_marks_nor_sends_an_open_order(self):
+        # An interrupted hand-over skips the retirement check for unmarked
+        # orders, so the broker confirmation must itself refuse to edit after
+        # close releases the lock (relay.py, Relay.close).
+        self.pending.save(envelope(0))
+        self.pending.mark("tw-1", relay_module.HANDING_OVER)
+
+        def broker_orders():
+            relay.close()
+            return BrokerOrders(open_orders=[Tagged("tw-1")], executions=[])
+
+        relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), broker=broker_orders)
+        with self.assertRaises(PendingInUse):
+            relay.exchange(envelope(0))
+        self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.HANDING_OVER})
+        self.assertEqual(self.pending.load(), envelope(0))
+        self.assertEqual(self.sent, [])
 
     def test_a_relay_closed_before_the_engine_is_asked_neither_connects_nor_asks(self):
         # The engine takes one connection at a time (cmd/engine), so one a

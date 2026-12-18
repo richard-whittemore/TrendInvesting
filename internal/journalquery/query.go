@@ -112,14 +112,16 @@ func money(v float64) string {
 	return s
 }
 
-// Fills lists every fill that passes f, in journal order.
+// Fills lists fill reports in journal order, including refusals. Only
+// target-weight inputs under rules that record refusals can show acceptance
+// (docs/manual/engine.md, "A venue report the engine refuses").
 func Fills(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
 	}
-	t := Table{Columns: []string{"journal", "seq", "time", "instrument", "kind", "quantity", "price", "commission"}}
+	t := Table{Columns: []string{"journal", "seq", "time", "instrument", "kind", "quantity", "price", "commission", "client_order_id", "fill_id", "engine", "reason"}}
 	for _, j := range journals {
-		items, err := decode(j)
+		items, err := decodeRecords(j, fillOutcomes(j))
 		if err != nil {
 			return Table{}, err
 		}
@@ -127,9 +129,14 @@ func Fills(journals []Journal, f Filter) (Table, error) {
 			if !f.keepFill(it) {
 				continue
 			}
+			orderID := "-"
+			if it.fill.limit != nil {
+				orderID = it.fill.limit.ClientOrderID
+			}
 			t.Rows = append(t.Rows, []string{
 				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), it.fill.InstrumentID, it.fill.Kind,
 				event.FormatQuantity(signedQuantity(it.fill.Kind, it.fill.Quantity), it.fill.QuantityScale), money(it.fill.Price), money(it.fill.Commission),
+				orderID, it.fill.id(), it.fill.outcome, dash(it.fill.reason),
 			})
 		}
 	}

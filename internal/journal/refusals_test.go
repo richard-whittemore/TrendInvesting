@@ -2,6 +2,7 @@ package journal_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -36,10 +37,13 @@ func TestRefusalsReadsEachMarkBesideItsInput(t *testing.T) {
 		"an unknown version":            {entries: []journal.Entry{fill, markOf(3, good)}, damaged: "schema version 3"},
 		"another input's":               {entries: []journal.Entry{fill, input("fill:2", event.FillEventType), markOf(1, good)}, at: 1, damaged: "recorded beside"},
 		"another type":                  {entries: []journal.Entry{input("fill:1", event.OrderLifecycleEventType), markOf(1, good)}, damaged: "recorded beside"},
-		"damaged, then readable":        {entries: []journal.Entry{fill, markOf(3, good), markOf(1, good)}, damaged: "schema version 3"},
-		"readable, then damaged":        {entries: []journal.Entry{fill, markOf(1, good), markOf(3, good)}, damaged: "schema version 3"},
+		"damaged, then readable":        {entries: []journal.Entry{fill, markOf(3, good), markOf(1, good)}, damaged: "fill:1 carries more than one mark"},
+		"readable, then damaged":        {entries: []journal.Entry{fill, markOf(1, good), markOf(3, good)}, damaged: "fill:1 carries more than one mark"},
+		"refused twice":                 {entries: []journal.Entry{fill, markOf(1, good), markOf(1, good)}, damaged: "fill:1 carries more than one mark"},
 		"counted, then failed":          {entries: []journal.Entry{fill, markOf(2, failed)}, damaged: "state needs investigation: the engine counted execution.fill fill:1 and then failed: no buys"},
-		"refused, then failed":          {entries: []journal.Entry{fill, markOf(1, good), markOf(2, failed)}, damaged: "state needs investigation"},
+		"refused, then failed":          {entries: []journal.Entry{fill, markOf(1, good), markOf(2, failed)}, damaged: "fill:1 carries more than one mark"},
+		"failed, then refused":          {entries: []journal.Entry{fill, markOf(2, failed), markOf(1, good)}, damaged: "fill:1 carries more than one mark"},
+		"failed, then damaged":          {entries: []journal.Entry{fill, markOf(2, failed), markOf(1, `"x"`)}, damaged: "fill:1 carries more than one mark"},
 		"a failure with no outcome":     {entries: []journal.Entry{fill, markOf(2, good)}, damaged: "outcome"},
 		"a failure with another field":  {entries: []journal.Entry{fill, markOf(2, strings.Replace(failed, "{", `{"x":1,`, 1))}, damaged: "decode"},
 		"a failure of another input":    {entries: []journal.Entry{fill, input("fill:2", event.FillEventType), markOf(2, failed)}, at: 1, damaged: "recorded beside"},
@@ -53,6 +57,14 @@ func TestRefusalsReadsEachMarkBesideItsInput(t *testing.T) {
 			}
 			if (r.Damaged != nil) != (c.damaged != "") || r.Damaged != nil && !strings.Contains(r.Damaged.Error(), c.damaged) {
 				t.Errorf("damaged: %v, want %q", r.Damaged, c.damaged)
+			}
+			// Only a lone, readable processing-failure mark says the engine
+			// counted the report; a second mark leaves that unknown.
+			if counted := strings.Contains(c.damaged, "state needs investigation"); errors.Is(r.Damaged, journal.ErrProcessingFailed) != counted {
+				t.Errorf("damaged: %v is under ErrProcessingFailed: %t, want %t", r.Damaged, !counted, counted)
+			}
+			if twice := strings.Contains(c.damaged, "more than one mark"); errors.Is(r.Damaged, journal.ErrMoreThanOneMark) != twice {
+				t.Errorf("damaged: %v is under ErrMoreThanOneMark: %t, want %t", r.Damaged, !twice, twice)
 			}
 		})
 	}

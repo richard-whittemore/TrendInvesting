@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from marketdata import encode, nyse_calendar, record, tidata
+from marketdata.tests.test_marketdata import midnight_ms
 from marketdata.tests.test_compact import (CHURN_DAILY_SHA256, CHURN_FIRST, CHURN_LAST, CHURN_NAMES, CHURN_RETRACTED,
                                            FakeRanker,
                                            build_churn, churn_ranker, retract)
@@ -95,7 +96,7 @@ class FakeMassive:
             return {"status": "OK", "resultsCount": 0}
         if day not in self.bars:
             raise AssertionError("the job fetched the grouped bars of {}, which are recorded".format(day))
-        return {"status": "OK", "results": self.bars[day]}
+        return {"status": "OK", "adjusted": False, "results": self.bars[day]}
 
     def tickers(self, day, kind):
         self.calls.append(("tickers", day, kind))
@@ -544,7 +545,7 @@ def holiday_bars(day):
     i = HOLIDAY_DAYS.index(day)
 
     def bar(t, c, v):
-        return {"T": t, "o": c, "h": c + 1, "l": c - 1, "c": c, "v": v, "t": 0}
+        return {"T": t, "o": c, "h": c + 1, "l": c - 1, "c": c, "v": v, "t": midnight_ms(day)}
     return [bar("SPY", 600.0 + i, 1000), bar("IEF", 95.0, 5000), bar("AAA", 20.0 + i / 10, 3000),
             bar("BBB", 50.0 - i / 10, 2000), bar("CCC", 30.0, 10)]
 
@@ -1205,7 +1206,7 @@ class SharedRecordingCheckTest(unittest.TestCase):
                 def grouped(self, day):
                     record.write(d, {"kind": "grouped", "source": "massive", "session": day.isoformat(),
                                      "fetched_at": "2026-11-27T22:10:00Z", "adjusted": False, "bars": []})
-                    return {"results": bars_for(day)}
+                    return {"adjusted": False, "results": bars_for(day)}
             with self.assertRaises(history.Gap):
                 history.backfill(Racing(), d, D(2026, 11, 27), 1, now=lambda: after_settle(D(2026, 11, 27)))
 

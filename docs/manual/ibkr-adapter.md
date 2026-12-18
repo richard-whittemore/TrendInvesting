@@ -922,6 +922,11 @@ reference. The commands are run from the folder that holds the adapter's code:
 adapter's files: `sudo -u ti-trader python3 adapter/ibkr/relay.py ...`. Every
 command needs `--reason "..."`, also where a row leaves it out.
 
+If an order may have reached IBKR, [check IBKR first](../runbooks/first-paper-order.md#d2-the-program-stopped-while-sending).
+Look at open orders, executions and order history before choosing any
+command. If you cannot tell what happened, leave the adapter stopped
+and ask. For a refusal before sending, see [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
+
 `--resend` needs one thing more for an order the engine released on a fill, a
 cancel or a refusal (a rebalance's buys after its last sell, say): add
 `--journal ENGINE_LOG`, or it is refused.
@@ -933,12 +938,12 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | "was closed during placeOrder, so whether IBKR has the order is not known" | The connection closed as the order went out. It may have arrived | As the first row |
 | "was allowed to be sent again on" | A `--resend` permission from an earlier day: it expires with its day | Check IBKR's history for every day since. Seen at all: `resolve ... --sent`. No trace: if `PENDING_FILE.not-handed-over` names this order, `resolve ... --not-handed-over`; if not, `--sent`. With no trace, then the engine side (below) |
 | "was released for the session of ... not today's" with "its session is over" | No stop: the order was due on a day the link was down, its limit was for that day, so it is never sent. The adapter retires it by itself (the owner's decision of 2026-10-22), journals the retirement for the engine, and goes on; you get a routine "order ... retired (session over)" message | Nothing ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept"), unless it was a momentum sell with shares unsold: then the urgent sell-ended page follows ([missed rebalance](../runbooks/missed-rebalance.md), "A sell that ended without filling in full") |
-| "has no session it was released in", or "was released for the session of ... not today's" with "settles it with relay.py resolve --never-sent" | The order's session could not be read (the first message), or is a later day than today (the second): not a session that is over, so it is not retired | A fault: investigate (the first message on a fill or a cancel: [re-delivery](redelivery.md), "What can go wrong"). If the order is never to go, `resolve ... --never-sent --reason "..."`, then the engine side (below) |
+| "has no session it was released in", or "was released for the session of ... not today's" with "settles it with relay.py resolve --never-sent" | The order's session could not be read (the first message), or is a later day than today (the second): not a session that is over, so it is not retired | A fault: investigate (the first message on a fill or a cancel: [re-delivery](redelivery.md), "What can go wrong"). Only use `--never-sent` if the refusal meets the conditions in [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal). Then follow the engine steps below |
 | "released order quantity scale does not match adapter account policy" | The engine and adapter quantity policies differ; nothing was handed to IBKR | Stop the adapter, complete the engine/adapter migration in [first dry-run day](../runbooks/first-dry-run-day.md), including `account_snapshot_version: 6` for D7-F, then restart. Do not retire a valid release to fix this configuration mismatch |
 | "can never be sent as it stands" | Not a limit order, a fractional quantity on a whole-share account, more than four decimal places, or no usable contract number for the stock (none is named, the recorded one is invalid or differs from `con_ids`, or, for an IRA, the run's marks name more than one contract for it): the configured account cannot send it, so the adapter stops at it at every start; you are paged "order ... not acknowledged". If the message holds `adapter-limit:`, see the next row | Find the cause (a missing contract: add it to `con_ids`, a new configuration; "recorded marks name more than one contract": the stock's contract changed during the run, and `con_ids` does not help; anything else is a fault), then `retire ... --by <your name> --reason "..."` as `ti-trader` ([operator](operator.md), "Retiring an order the adapter can never send") and start the adapter. For marks that name more than one contract, also start a fresh run you approve (`docs/runbooks/durable-log.md`, "Restarting an engine") before the next rebalance, once no order of this one is working at IBKR: until then every later order for that stock stops the adapter the same way |
 | "can never be sent as it stands (adapter-limit:...", with a limit's name | The adapter's own check of the hard limits refused the order before "about to send". It stops at it at every start, even after the order's session is over, and you are paged as above | Find the limit in [momentum](momentum.md), "The hard limits in plain words", and report the defect. Then `retire ...` as in the row above, and start the adapter |
 | "adapter-limit:configuration" | The adapter cannot use the engine's configuration file: it is missing, unreadable or not the one this run started with. Normally it stops at start. Nothing is sent | Point `--engine-config` at the file the engine runs with, then start the adapter. Do not retire an order for this: the order is not at fault |
-| "was settled as never sent, but IBKR shows" | An order you settled `--never-sent` is at IBKR after all | `resolve ... --sent` (the only decision accepted), then reconcile |
+| "was settled as never sent, but IBKR shows" | IBKR shows an order the relay marked never sent, including a retired order | `resolve ... --sent` (the only decision accepted), then reconcile |
 | "is not among the accounts this IBKR login manages" | The Gateway is logged in to another login than the configured account's; nothing is sent | Compare the configured account with the paper account the Gateway logged in to. A corrected account is a new configuration and a new run |
 | "which is none of", "not an object of marks" or "is not JSON", naming the `.handover` file | The hand-over record holds something the adapter did not write | Restore it to the adapter's own marks, then settle each "handing-over" order with `resolve` ([re-delivery](redelivery.md)) |
 | "is not JSON" or "is not a refusal as the relay writes one", naming the `.refused` file | The refusal record holds something the adapter did not write; every start stops, and the file is never replaced or removed | No command gets past it, and never delete, edit or move it: restore it only from a snapshot copy that is exactly what the adapter last wrote for the waiting input: every field matches its source (the input's latest "can never be sent as it stands" stop for the order ID and the reason, and `unsendable` must be `true`; the waiting input in the pending file for `input_id`; the engine's log for `order`; a field whose source is missing or unreadable cannot be checked, so the copy fails), and no later fault at an order could have replaced it (one after a hard-limit refusal that names that order cannot; any other can); otherwise check IBKR and tell the developer ([re-delivery](redelivery.md), the row for the `.refused` file) |
@@ -995,7 +1000,7 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | `resolve ... --sent` | An order IBKR shows in any form (working, filled or cancelled): it is never sent again. For one IBKR shows cancelled or expired, the engine is not told, so go on to the engine side (below). Also an order stopped mid-send on an earlier day that IBKR shows no trace of, when `--not-handed-over` is refused: the engine is not told, so go on to the engine side (below) | — (it is always the safe answer once IBKR shows the order) |
 | `resolve ... --resend` | An order committed **today** that IBKR has no trace of today: sent once more at its original limit, the same day only and more than 5 minutes before that session's close (from then on the adapter retires the order instead). An order released on a fill, a cancel or a refusal also needs `--journal ENGINE_LOG` | For an order IBKR shows at all (the command cannot check this: you must), or one from an earlier day (refused) |
 | `resolve ... --not-handed-over` | An order marked "about to send" that the adapter recorded as never given to IB Gateway, on any day, once IBKR's order history shows no trace: never sent; the engine is not told | For an order stopped mid-send with no such record (refused), or one IBKR shows: `--sent` |
-| `resolve ... --never-sent` | The one order the adapter is refusing before it wrote "about to send", and always will: kept as a refusal with your reason; the engine is not told | For a link that is merely down today: that order goes out once the link is back. For an order IBKR can never accept or one outside a hard limit (refused): `retire` is its only settlement, since it tells the engine |
+| `resolve ... --never-sent` | Only the unmarked order refused for the waiting input, with `unsendable` set to `false`, once you know it must never go out. The relay keeps your reason. The engine is not told | For a link that is merely down today: that order goes out once the link is back. For an order IBKR can never accept or one outside a hard limit (refused): `retire` is its only settlement, since it tells the engine |
 | `retire PENDING_FILE CLIENT_ORDER_ID --by NAME --reason "..."` | The order the adapter stopped at because IBKR can never accept it as it stands, or because it is outside a hard limit: journalled for the engine as a refusal with your name and reason, and the adapter goes on. Owner only, as `ti-trader` | For any other stop (refused) |
 | `resolve --run-ended PENDING_FILE INPUT_ID --journal ENGINE_LOG --reason "..."` | The input an earlier run left unanswered, once a fresh run is running: the input and the orders it released unsent are never sent. It takes the input's ID, not an order's, and `ENGINE_LOG` is the fresh run's log | Before you have checked IBKR and cancelled what the stop names; the command cannot check it. For an input of the run now running (refused) |
 | `settle-ended-run PENDING_FILE --journal ENDED_LOG --by NAME --reason "..."` | Before you approve a fresh run, with the engine stopped: the orders the ended run released and the adapter never sent, written to a file for `operator approve -never-sent` ([re-delivery](redelivery.md)). Owner only, as `ti-trader` | While the engine runs (refused) |
@@ -1017,8 +1022,8 @@ previous-close books (`.basis`) sit beside the pending file too.
 
 ### The engine side of an order IBKR will never report on
 
-The adapter passing over an order does not tell the engine. In the engine
-the order stays released until IBKR reports on it. If IBKR never had the
+A retirement tells the engine the order ended. A `resolve` decision
+alone leaves it released until IBKR reports on it. If IBKR never had the
 order, no report comes. That is so after `--never-sent` and
 `--not-handed-over`, and after `--sent` for an order IBKR shows no trace of.
 It is also so after `--sent` for an order IBKR cancelled, or let expire,
@@ -1045,12 +1050,21 @@ unsent does not show at IBKR, so "IBKR shows nothing working" is not enough.
 **Every other order of the rebalance must first have its end in the engine's
 log.** Read `journal-query orders -account <IBKR account ID> <log>` and
 `journal-query fills -account <IBKR account ID> <log>` together, with
-`-account` before the log (`orders` lists no fills). A released
-order has ended only when `orders` has a `lifecycle-canceled`,
-`lifecycle-invalid` or `retired` row for it, or the `fills` rows for that
-stock and side since its release add up to its whole quantity. If any other
-order has no such end, wait. If it never gets one, or you cannot tell, do not
-clear: ask the developer.
+`-account` before the log (`orders` lists no fills). Judge each order by its
+own client order ID, never by its stock and side: two orders can share both.
+A released order has ended only when one of these holds:
+
+- **Its fills cover it.** In `fills`, take only the rows with its
+  `client_order_id` whose `engine` column says `accepted`. Match each
+  `fill_id` to an execution at IBKR and count it once. Together they make up
+  the order's whole quantity.
+- **The log has its end.** `orders` has a `lifecycle-canceled`,
+  `lifecycle-invalid` or `retired` row for that ID, and the engine did not
+  refuse that report ([how to check](engine.md#a-venue-report-the-engine-refuses)).
+
+If any other order has no such end, wait. If it never gets one, a row of its
+says `refused` or `not recorded`, or you cannot tell, do not clear: ask the
+developer. The full steps are in `docs/runbooks/missed-rebalance.md`.
 
 After `--never-sent` or `--not-handed-over`:
 
@@ -1062,9 +1076,10 @@ After `--never-sent` or `--not-handed-over`:
   that rebalance is never sent. A cleared sell still counts as being sold
   until a fresh run, so start one before the next month-end.
 - **Boost** lists the order as one IBKR has not ruled on
-  (`undecided_orders`) in every decision until you clear it the same way:
-  `operator rebalance-cleared` naming the decision that released it and
-  the order. The clearance only takes it off that list, and Boost refuses it for an
+  (`undecided_orders`) in every decision until you record a
+  [Boost clearance](../runbooks/first-paper-order.md#boost-clearance).
+  Use `operator rebalance-cleared` naming the decision and its one
+  order. The clearance only takes it off that list, and Boost refuses it for an
   order IBKR has already named (that order was sent). A never-sent sell
   keeps counting as being sold, so every later exit in the run is smaller
   (as in dry-run: [engine](engine.md), "What dry-run simulates"), and a

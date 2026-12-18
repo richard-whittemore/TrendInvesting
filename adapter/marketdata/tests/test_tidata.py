@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from marketdata import encode, massive, nyse_calendar, record, tidata
+from marketdata.tests.test_marketdata import midnight_ms
 
 D = dt.date
 UTC = dt.timezone.utc
@@ -38,7 +39,7 @@ def after_settle(day, minutes=65):
 
 def spy(day):
     c = 400.0 + (day - BASE).days
-    return {"T": "SPY", "o": c, "h": c + 1, "l": c - 1, "c": c, "v": 1000, "t": 0}
+    return {"T": "SPY", "o": c, "h": c + 1, "l": c - 1, "c": c, "v": 1000, "t": midnight_ms(day)}
 
 
 class FakeMassive:
@@ -51,7 +52,8 @@ class FakeMassive:
         self.calls.append(("grouped", day))
         if day in self.empty:
             return {"status": "OK", "resultsCount": 0}
-        return {"status": "OK", "results": [spy(day), {"T": "OTHER", "o": 9, "h": 9, "l": 9, "c": 9, "v": 1, "t": 0}]}
+        other = {"T": "OTHER", "o": 9, "h": 9, "l": 9, "c": 9, "v": 1, "t": midnight_ms(day)}
+        return {"status": "OK", "adjusted": False, "results": [spy(day), other]}
 
     def splits(self, first, last):
         self.calls.append(("splits", first, last))

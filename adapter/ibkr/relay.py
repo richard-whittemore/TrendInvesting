@@ -18,17 +18,21 @@ Each released order marked send is handed to the sender once, under its
 client order ID (IBKR's orderRef). Write-ahead (plan.md section 5, "No order
 sent twice"): once an order's request is built and just before it is handed
 over, the relay records on disk that it is about to send that client order
-ID, and once the sender returns, that it sent it; a request that cannot be
-built is never marked, since it never left the process. A recorded order is never handed over again. One recorded as
-about to be sent when the adapter stopped may or may not have reached the
-broker, so it is matched against IBKR's open orders and executions (ADR 0025
-point 5): if either carries its tag the broker has it; if neither does, it
-may have been taken and cancelled, or never arrived, which the relay cannot
-tell apart, so it raises HandoverUnconfirmed, sends nothing more, and the
-adapter stops for a person to decide. An order the broker already shows,
-open or executed under any client ID, is never sent either: a second order
-with the same tag is unknown to reconciliation. A dry-run release (send
-false) is never sent (ADR 0026 point 3, "Mode").
+ID, and once the sender returns, marks it sent. A request that cannot be
+built leaves no hand-over mark, since it never left the process.
+
+The relay also checks IBKR's open orders and executions under any client ID
+(ADR 0025 point 5). If either carries the order's tag, the relay marks it
+sent on disk under the step lock before the next order, whether unmarked,
+handing over or allowed a resend. A match for an order settled as never
+sent stops the relay instead (docs/manual/redelivery.md, "What it does").
+An order marked sent is never handed over again. A second order with the
+same tag is unknown to reconciliation. If neither list shows an order
+marked about to be sent when the adapter stopped, it may have been taken
+and cancelled or never arrived. The relay cannot tell which, so it raises
+HandoverUnconfirmed, sends nothing more, and the adapter stops for a person
+to decide. A dry-run release (send false) is never sent (ADR 0026 point 3,
+"Mode").
 
 The relay asks the sender's own check (a sender is an object with check and
 send) before it marks an order, whatever to_request does, so an order the
@@ -71,7 +75,7 @@ editing the record: `python3 adapter/ibkr/relay.py resolve PENDING_FILE
 CLIENT_ORDER_ID --sent | --resend | --never-sent | --not-handed-over
 --reason TEXT`. It writes only a known
 mark, settles only an order the record marks about to be sent or allowed to
-be sent again (a sent mark is the relay's own proof the sender returned),
+be sent again (a sent mark needs no further decision),
 or, as never sent, the unmarked order the relay is refusing or a marked
 order the relay recorded was not handed over, or, as sent, a never-sent
 order IBKR shows after all, and appends the decision, its
@@ -798,7 +802,7 @@ class PendingInput:
         """Record an order's mark durably, before the call it precedes returns.
 
         The mark is HANDING_OVER (about to be handed over), SENT (the sender
-        returned, or a person found it at IBKR), NEVER_SENT (a person settled
+        returned, or the relay or owner found it at IBKR), NEVER_SENT (a person settled
         an order the sender refused for good, or the order was retired:
         retire_order), AT_BROKER (IBKR shows an order settled never sent:
         _record_at_broker, or the owner's --sent on one, before its later
@@ -1459,6 +1463,14 @@ class Relay:
                     raise NeverSentAtBroker(cid)
                 continue
             if cid in broker:
+                # Except for orders settled as never sent, mark every order
+                # IBKR shows as sent (unmarked, handing over or holding a
+                # resend permission). A later order can stop this reply and
+                # a cancellation can hide the match on restart
+                # (docs/manual/redelivery.md, "What it does").
+                with self._step:
+                    self._require_held()
+                    self._pending.mark(cid, SENT)
                 self._sent.add(cid)
                 continue
             if mark == HANDING_OVER:
@@ -1680,8 +1692,8 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
 
     Refuses (ResolveRefused, nothing changed) while an adapter holds the
     pending file, an order the record does not hold or does not mark
-    HANDING_OVER or a resend permission (a SENT mark is the relay's proof
-    the sender returned), an unknown decision, an empty reason, a resend of
+    HANDING_OVER or a resend permission (a SENT mark cannot be undone),
+    an unknown decision, an empty reason, a resend of
     an order already allowed one, and a resend of an order not committed in
     today's session. A resend permission can only be withdrawn, by marking
     the order sent: the owner found it at IBKR after allowing it. The order's
@@ -2894,10 +2906,16 @@ def _refusal_reason(path, group):
     input than its group's, is refused (fail closed, AGENTS.md): passed
     over, it would leave a refused fill read as counted. So is one saying the
     engine counted the report and then failed (ADR 0027, note of 2026-12-17):
-    read as a refusal, it would leave a counted fill out.
+    read as a refusal, it would leave a counted fill out. So is a second mark
+    on one input, whatever either mark says: the engine records at most one.
     """
     reason = None
     source = group[0][2]
+    marks = [at for at, _, envelope in group if envelope["type"] == REFUSED_TYPE]
+    if len(marks) > 1:
+        raise _unreadable(path, marks[1], "its group's input carries more than one {} mark, and the engine records "
+                                          "at most one, so whether it counted the report is unknown (docs/manual/"
+                                          "engine.md, \"A report marked more than once\")".format(REFUSED_TYPE))
     for at, kind, envelope in group:
         if envelope["type"] != REFUSED_TYPE:
             continue

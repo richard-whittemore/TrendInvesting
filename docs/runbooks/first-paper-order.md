@@ -413,11 +413,12 @@ One order, from the Boost engine on the paper account:
   send" on disk, sends it under IBKR's next order number, then writes "sent".
   The order's client order ID travels to IBKR as its order reference
   (`orderRef`).
-- **When it goes out:** an order is for the session it was released in (New
-  York date). If the link is down or not yet matched, it waits and goes out
-  when the link is back the same day, more than 5 minutes before that session's close (from then on
-  the adapter retires the order: [order lifecycle](../manual/order-lifecycle.md), "An order IBKR can never accept"). An order that cannot go out in that
-  session is refused as stale and never sent (part D).
+- **When it goes out.** If the link is down, the order waits. It can go
+  out once the link is back and matched, more than 5 minutes before its
+  session's close. If the session ends before the adapter can send it,
+  the relay retires it automatically. See [D1](#d1-expiry-and-refusal).
+  If sending may have started, follow [D2](#d2-the-program-stopped-while-sending)
+  even if the session has since ended.
 
 ### B6. What gets journalled [AFTER SECOND HALF]
 
@@ -425,7 +426,7 @@ One order, from the Boost engine on the paper account:
 | --- | --- |
 | The engine's durable log (`-log`, in `/var/lib/trend-investing/engines/boost/`) | the order released with `mode: paper` and `send: true`; then each report IBKR sent, as the engine read it |
 | IBKR's reports, as records | an order-lifecycle record each time the order's state changes (working, cancelling, cancelled or refused, with IBKR's reason), and one fill record for each execution, with shares, price, IBKR's commission and IBKR's time. A fill is recorded only once IBKR's commission report arrives |
-| The adapter's own files beside its pending file (the file's name followed by a suffix) | `.handover` (the "about to send" and "sent" marks), `.handover.decisions` (every decision you make with `relay.py resolve`), `.refused` (an order the sender refused and why), `.corrections` and `.late-fills` (your acknowledgements) |
+| The adapter's own files beside its pending file (the file's name followed by a suffix) | `.handover` (the "about to send" and "sent" marks), `.handover.decisions` (retirements and your `relay.py resolve` decisions), `.refused` (an order the sender refused and why), `.corrections` and `.late-fills` (your acknowledgements) |
 | The adapter's held-reports file, `PENDING_FILE.held` (the pending file's name followed by `.held`; on the server `/var/lib/trend-investing/adapters/boost/pending.json.held`) | a cancellation or refusal waiting for a fill's commission before it is recorded |
 
 You never edit any of these files by hand. The adapter reads them strictly
@@ -468,7 +469,7 @@ Check in this order, and compare the three: they must agree.
 
    ```sh
    go run ./cmd/journal-query orders  <durable log>   # planned, released, IBKR's lifecycle changes
-   go run ./cmd/journal-query fills   <durable log>   # each fill: quantity, price, commission
+   go run ./cmd/journal-query fills   <durable log>   # each fill, its order and execution IDs, and the engine's answer; count only `accepted` rows
    go run ./cmd/journal-query refusals <durable log>  # nothing expected
    go run ./cmd/journal-query positions <durable log> # holding rebuilt from the fills
    go run ./cmd/journal-query reconcile <durable log> # fills against the account snapshots; it fails on an empty log or a torn (uncommitted) tail
@@ -522,69 +523,168 @@ happened. A stopped program costs nothing in a paper account, so a stop is
 not an emergency. The full list is "What can go wrong, and what the program
 does" in `docs/manual/paper-trading.md`.
 
-**Four rules for every case below:**
+**Four rules for every stop**
 
 1. Do not place the order by hand at IBKR.
 2. Stop the adapter first (the commands below refuse to run while it is
    running).
 3. Never edit a journal, a `.handover` file or any number to make things
    look right.
-4. If you are unsure: stop, look in IBKR, change nothing, and ask.
+4. If you are unsure, stop, look in IBKR, change nothing and ask.
 
-Three names are used in the commands. **PENDING_FILE** is the adapter's
-pending file: its path is named in the adapter's stop message and in its
-start command (added by the second half). **ENGINE_LOG** is the engine's
+**PENDING_FILE** is the adapter's pending file. Use the path from its
+start command, without a suffix such as `.handover`. **ENGINE_LOG** is the engine's
 `-log` file, the `<TI_RUN>.log` in `/var/lib/trend-investing/engines/boost/`
 (B4). **CLIENT_ORDER_ID** is the order's tag, shown in the stop message and
-in IBKR as the order's reference. Replace these capitals with the real
-values and leave everything else exactly as written. The `relay.py`
-commands below are on `main` now **[NOW]**.
+in IBKR as the order's reference. Replace the capitals and give your own
+reason. On the server, run the relay commands from
+`/opt/trend-investing/adapter` as the file owner, `ti-trader`. Put
+`sudo -u ti-trader` before `python3`.
 
-### D1. The order was never sent
+### D1. Expiry and refusal
 
-- **What you will see:** a message that the order "was released for the
-  session of ... not today's", or a line for it in the file
-  `PENDING_FILE.refused`.
-- **What it means:** the program refused the order before it wrote "about
-  to send", so IBKR never received it. If the connection was only down
-  during the same trading day, the order simply goes out when the
-  connection is back. After the day ends it is out of date and can never go
-  out.
-- **What to do:** if the day has not ended, do nothing. If it has: stop the
-  adapter, look in IBKR (orders, including cancelled ones) and confirm no
-  order has that CLIENT_ORDER_ID as its reference, then run this, replacing
-  the capitals:
+**If the order may have reached IBKR, go straight to [D2](#d2-the-program-stopped-while-sending).**
+
+**Ordinary expiry.** Before marking an order "about to send", the relay
+checks IBKR. If an open order or execution carries that `orderRef`, the
+relay treats the order as sent. For an unsent order the sender checks
+the session. The cut-off is 5 minutes before that session's close,
+including on early closes. If the sender sees a past date or the order
+reaches it at or after the cut-off, the relay retires it automatically.
+
+The relay queues `execution.order.retired` for the engine. Look for
+`reason` set to `session over` and `retired_by` set to `adapter`. It records the
+retirement in `PENDING_FILE.handover.decisions`, marks the order never
+sent and goes on. You get the routine notice
+`<account>: order <id> retired (session over)`. Nothing was cancelled at
+IBKR. Boost treats the order as unfilled and can plan again at its next
+decision (ADR 0026, point 2). **No command or fresh run is needed.** Do
+not use `resolve`, `retire` or a clearance for this notice. If the link
+failed, still investigate the outage (D6).
+
+#### A persistent refusal
+
+If the adapter stops at an order it refused before "about to send" (for
+example "can never be sent as it stands" or "has no session it was
+released in"), read `PENDING_FILE.refused`. After a hard-limit refusal such as
+`adapter-limit:price-band`, the relay checks the limit first on restart,
+even after the session ends. While the check fails, the adapter stops
+at the same order. You may get an urgent "order ... not acknowledged"
+page. Find the cause and report the defect. Do not wait
+for expiry or change the limit to get past it (ADR 0026, point 3).
+
+For `adapter-limit:configuration`, fix `--engine-config` to point to the
+engine's own configuration and restart the adapter. Do not retire an order
+for a file fault. A temporary link failure also needs no settlement.
+
+**Before either command below**, stop the adapter. Check IBKR's open
+orders, executions and order history, including cancellations. If you see
+the order or cannot rule out a send, stop and follow D2. An input must
+still be waiting in `PENDING_FILE`. Its ID and the client order ID must
+both match the recorded refusal. The order must have **no hand-over mark**
+in `PENDING_FILE.handover`. Check `unsendable` in `PENDING_FILE.refused`.
+If any check fails or the record is unclear, stop for a person.
+
+- **`unsendable` is `true`.** Only the owner can retire this order.
+  This covers a hard-limit refusal or an order IBKR cannot accept as
+  written, such as a missing contract number. After investigating, run
+  this as the file owner, never as root. Replace NAME with your own
+  name. The relay refuses the name `adapter`.
 
   ```sh
-  python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --never-sent --reason "released for DAY, refused as stale"
+  python3 adapter/ibkr/relay.py retire PENDING_FILE CLIENT_ORDER_ID --by "NAME" --reason "what was wrong and what you fixed"
   ```
 
-  Boost reads no operator clearance (`docs/manual/operator.md`, "A
-  rebalance clearance"), so after this reconcile the account
-  (`docs/runbooks/reconciliation.md`), then start a fresh run as
-  `docs/runbooks/durable-log.md` ("Restarting an engine") says. The manual's
-  rows on a stale order and on an order the adapter can never send (such as
-  a missing contract number in the adapter's `con_ids`) have the detail.
+  The relay refuses `--never-sent` here. It queues `execution.order.retired`
+  with reason `owner retired`. Restart the adapter. It checks IBKR
+  again before passing over the order. See
+  [owner retirement](../manual/operator.md#retiring-an-order-the-adapter-can-never-send).
+
+- **`unsendable` is `false`.** Fix a temporary cause and restart the
+  adapter. Use this command only if the refusal will persist and you
+  know the order must never go out. One example is a release whose
+  session cannot be determined even from the log.
+
+  ```sh
+  python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --never-sent --reason "why this order can never go out"
+  ```
+
+  The relay records your reason and marks the order never sent.
+  It tells the engine nothing. Follow the Boost steps below.
+
+#### Boost clearance
+
+Only clear an order you know was never sent, after `--never-sent` or a
+confirmed `--not-handed-over` (D2). Never clear a retirement.
+Boost accepts only a matching order that is still undecided and has no
+venue order ID. Even a submission report or an open-order listing can
+give it that ID. If any report suggests IBKR received it, even a report
+the engine refused, stop for a person.
+
+Use [`operator rebalance-cleared`](../manual/operator.md#a-rebalance-clearance)
+to record `operator.rebalance.cleared` (ADR 0026, point 2, "Boost").
+Name the Boost account, the decision and the one order it released.
+Restart the adapter so the engine can read the clearance before its next
+new input. Check the engine's log and operator notes for a refusal.
+If you cannot confirm acceptance, stop for a person.
+
+Boost moves the order from `undecided_orders` to `cleared_orders`.
+It counts as neither accepted nor rejected. The order stays released.
+A sell still counts as being sold. A buy is not planned again. Resuming
+the run preserves this state. [Reconcile the account](reconciliation.md) and
+[start a fresh run you approve](durable-log.md#start-a-fresh-run-after-an-earlier-one).
+If IBKR later reports a fill or status for that order, Boost refuses
+the report. Stop for a person and reconcile.
 
 ### D2. The program stopped while sending
 
-- **What you will see:** a message "was being handed to the broker when the
-  adapter stopped".
-- **What it means:** the adapter stopped at the moment of sending and IBKR
-  shows the order neither open nor executed. It may have been taken and
-  cancelled, or never arrived. The program will not guess.
-- **What to do:** in IBKR, look for an order with that CLIENT_ORDER_ID as
-  its reference. If you find it at all (working, filled or cancelled), run:
+**Check IBKR's open orders and executions first.** Keep the adapter
+stopped. Look for CLIENT_ORDER_ID as `orderRef`. Check order and trade
+history for every day since release, including cancelled and expired
+orders. A message saying the order "was being handed to the broker when
+the adapter stopped" means it may have reached IBKR. Today's lists alone
+cannot rule that out.
+
+**Never use `--never-sent` or `retire` for a marked order. Do not clear
+a Boost order that may have reached IBKR.** If the evidence is incomplete
+or conflicts, stop for a person. Do not resend or guess.
+
+- **IBKR shows the order in any form**, even cancelled. Never resend it.
+  If already marked `sent`, there is nothing to resolve. For a stopped
+  hand-over, mark it sent. This also applies if the relay stopped because
+  IBKR showed an order previously marked never sent.
 
   ```sh
   python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR showed"
   ```
 
-  Only if IBKR has no trace of it, and it was released today, run the same
-  command with `--resend` in place of `--sent`, then start the adapter the
-  same day, more than 5 minutes before that session's close (from then on the adapter retires the
-  order: [order lifecycle](../manual/order-lifecycle.md), "An order IBKR can never accept"). Never use `--resend` for an order IBKR shows in any form
-  (`docs/manual/redelivery.md`, "What can go wrong").
+  Reconcile with IBKR. The command does not tell the engine of a
+  cancellation or expiry.
+- **IBKR shows no trace and the adapter recorded that nothing reached
+  Gateway.** Only with the `handing-over` mark and a matching entry for
+  this input and order in `PENDING_FILE.not-handed-over` can you use
+  `resolve ... --not-handed-over` on any day. Use it if the order must
+  never go out. For Boost, then follow [Boost clearance](#boost-clearance).
+  Without this proof, never claim the order was never sent.
+- **No trace and a resend is still wanted.** Only consider `--resend`
+  for an order marked `handing-over` in its own session today. First
+  rule out any trace at IBKR. If in doubt, stop for a person. Use the command above
+  with `--resend` in place of `--sent`. It permits the original limit
+  only. For an order released by a fill, cancellation or refusal, add
+  `--journal ENGINE_LOG`. Restart that day more than 5 minutes before
+  the close. If you find the order at IBKR before restarting, withdraw
+  permission with `--sent`.
+- **The session has passed.** Never resend. A resend permission expires
+  with its day and the relay stops again. Check the full history again.
+  If there is no trace and no proof of a stop before placement, follow
+  the adapter manual's `--sent` procedure to prevent another send.
+  Record exactly what you found.
+  This does not prove delivery or allow a Boost clearance.
+
+For a missing report or a hand-over still unresolved, keep the adapter
+stopped and follow the [adapter's settlement steps](../manual/ibkr-adapter.md#every-stop-and-the-command-that-settles-it)
+and [engine checks](../manual/ibkr-adapter.md#the-engine-side-of-an-order-ibkr-will-never-report-on).
+If unsure, stop for a person.
 
 ### D3. IBKR reported the same trade twice
 

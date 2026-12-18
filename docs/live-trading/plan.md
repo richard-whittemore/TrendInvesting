@@ -436,19 +436,26 @@ Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
   IBKR's Excess Liquidity for the joint account every few minutes while the
   market is open, and alerts by Excess Liquidity as a share of the
   account's net liquidation value:
-  - **warning below 40%**: at 147% exposure under the standard 25%
-    maintenance requirement it is about 63%, so this needs a deep fall or a
-    higher IBKR house requirement. The owner checks the position the same
-    day;
-  - **urgent below 20%**: the system sells back to 98% (D6) and alerts the
-    owner; the sale is journalled like any other order;
-  - **no reading for 30 minutes** while the market is open counts as
-    urgent.
+  - **Warning from 20% to below 40%.** At 147% exposure under the standard
+    25% maintenance requirement the ratio is about 63%, so a warning needs
+    a deep fall or a higher IBKR house requirement. The owner checks the
+    position the same day.
+  - **Urgent below 20%** or on a reading with net liquidation of zero or
+    less, even when the market is closed. The system triggers the sale
+    back to 98% (D6) and alerts the owner. The sale is journalled like any
+    other order.
+  - **Silence alone cannot trigger the alarm.** The alarm turns urgent for
+    `no-reading` only when the engine accepts a full snapshot taken with the
+    market open and either figure unreadable. Its `as_of` must be at least
+    30 minutes after the latest reading's `as_of`, including time the market
+    was closed. With no reading yet, the run's first full snapshot starts
+    the clock.
+
   The thresholds are part of the account configuration and its one hash
   (ADR 0016; ADR 0026, point 6). The
   runbook, `docs/runbooks/margin-warning.md`, is written in Phase 3 with
-  the action, who acts (the owner), and when the alarm clears (back above
-  40%). It is rehearsed in paper trading before Phase 5.
+  the action, who acts (the owner), and when the alarm clears (40% or
+  higher). It is rehearsed in paper trading before Phase 5.
 - **No order sent twice**: a stable ID derived from the decision is only a
   label. What prevents a resend is that:
   - every order is written to the journal before it is sent, and its

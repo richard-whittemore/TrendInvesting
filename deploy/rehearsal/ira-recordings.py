@@ -21,8 +21,8 @@ def stamp(t):
     return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def bar(ticker, close, volume):
-    return {"T": ticker, "o": close, "h": close + 1, "l": close - 1, "c": close, "v": volume, "t": 0}
+def bar(ticker, close, volume, ms):
+    return {"T": ticker, "o": close, "h": close + 1, "l": close - 1, "c": close, "v": volume, "t": ms}
 
 
 def main(data):
@@ -30,8 +30,9 @@ def main(data):
     latest = tidata.settled_session(now, dt.timedelta(minutes=60))
     days = [d for d in nyse_calendar.sessions(latest - dt.timedelta(days=400), latest)][-SESSIONS:]
     for i, day in enumerate(days):
-        bars = [bar("SPY", 500.0 + i * 0.5, 1000000), bar("IEF", 95.0, 50000), bar("SHY", 82.0, 50000)]
-        bars += [bar(t, 20.0 + n + (i % 9) * 0.1, 100000 - 1000 * n) for n, t in enumerate(NAMES)]
+        ms = int(dt.datetime.combine(day, dt.time(), nyse_calendar.NEW_YORK).timestamp()) * 1000
+        bars = [bar("SPY", 500.0 + i * 0.5, 1000000, ms), bar("IEF", 95.0, 50000, ms), bar("SHY", 82.0, 50000, ms)]
+        bars += [bar(t, 20.0 + n + (i % 9) * 0.1, 100000 - 1000 * n, ms) for n, t in enumerate(NAMES)]
         fetched = stamp(nyse_calendar.session_close(day) + dt.timedelta(minutes=70))
         record.write(data, {"kind": "grouped", "source": "massive", "session": day.isoformat(), "fetched_at": fetched,
                             "adjusted": False, "bars": bars})

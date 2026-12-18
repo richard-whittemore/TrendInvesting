@@ -164,6 +164,8 @@ engine may run on machines whose clocks differ by that much.
 
 A file the engine cannot read (hand-edited, damaged, or holding more than
 one record) is never used.
+The engine refuses a record file without recording it if a field name
+appears twice or uses the wrong capitalization, even inside the payload.
 One the engine refuses (for another account, backdated before a later kill
 switch, or a clearance that does not match) is recorded with no effect. The engine prints
 `engine: refused operator record <file>` and the reason on its output
@@ -351,10 +353,11 @@ that is still open, no more and no fewer. The engine refuses anything else
 (a different decision, a missing or extra order, nothing in progress), so a
 clearance never means more than you said. Once the engine accepts it, those orders
 count as finished, the rest of that rebalance (its buys, if still waiting)
-is never sent, and the next decision time decides afresh. `journal-query
-orders` and `journal-query fills`, read together, show which orders are open
-(`orders` lists no fills); the
-[missed-rebalance runbook](../runbooks/missed-rebalance.md) has the steps.
+is never sent, and the next decision time decides afresh. Use `journal-query orders` and
+`journal-query fills` to check each client order ID. Match each execution ID
+to IBKR and count only accepted fills. Check IBKR's open orders too. Never
+clear an order if you cannot tell which trades belong to it. Follow the
+[missed-rebalance runbook](../runbooks/missed-rebalance.md).
 
 A cleared IRA **sell** that IBKR never reported ended still counts as being
 sold until a fresh run (ADR 0026, point 2.5), so a later month's exit of that
@@ -889,7 +892,7 @@ nothing when it refuses.
 | `.delivered` and a `.refused` note saying `kill switch for account "..."; this gate is "<account>"` | Recorded with no effect. The account differs from the running engine's | Follow [Checking the switch](#checking-the-switch). Check the instance and its installed configuration against the run before using [the command above](#the-kill-switch) again |
 | `.refused`: `kill switch <id> states <time>, earlier than <id>, already applied ...` | Recorded with no effect: backdated with `-at` before a kill switch already applied | Record it again with the current time |
 | `.refused`: `... states <time>, later than now (...) by more than the 5m0s the clocks may differ ...` | Never recorded: any instruction more than five minutes ahead of the engine's clock | Record it again with the current time |
-| `.refused`: `operator: decode the operator record: ...`, `... has more after the record ...`, `... is not the record its payload makes ... edited or damaged ...`, or an unknown type or schema version | Never recorded: the file was edited or damaged, or written by another build | Record the instruction again with the tool; never edit inbox files |
+| `.refused`: `operator: decode the operator record: ...` (or `... record (it claims <id>): ...`), `... duplicate field ...`, `... unknown field ... (field names are case-sensitive)`, `... payload: ...`, `... has more after the record ...`, `... is not the record its payload makes ... edited or damaged ...`, or an unknown type or schema version | Never recorded: the file was edited or damaged, or written by another build | Record the instruction again with the tool; never edit inbox files |
 | `.refused`: `acknowledgement ... is for account "..."; this run decides "<account>"` | Recorded with no effect; the alert keeps repeating | [Acknowledge again](#acknowledging-an-alert) with the whole key and the installed account matching the part after the last `@` |
 | The alert keeps repeating after a delivered acknowledgement with no `.refused` note | The account or key may be wrong | Check the engine output for a refusal and the key against the alert. [Acknowledge again](#acknowledging-an-alert) if wrong |
 | `.refused`: `... names orders [...], but the orders not terminal are [...]`, `names <id>, but the rebalance in progress is <id>`, or `no rebalance is in progress ...` | Recorded with no effect | Clear again naming exactly the decision and orders the note lists |

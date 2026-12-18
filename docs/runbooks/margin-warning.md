@@ -4,29 +4,62 @@ Boost borrows to hold 147% of the joint account in SPY while its boost is
 on (its target, 98% x 1.5); the separate hard limit no buy may exceed is
 150% ([boost](../manual/boost.md)). The
 margin-cushion alarm watches IBKR's Excess Liquidity as a share of net
-liquidation from every full broker snapshot and every intraday margin
-reading (plan.md section 5; ADR 0026, point 6 and the note of 2026-12-15).
-The adapter sends a margin reading every 5 minutes while the market is open
-([the IBKR adapter](../manual/ibkr-adapter.md#the-margin-reading-during-the-day)).
+liquidation using full broker snapshots and intraday margin
+readings (plan.md section 5; ADR 0026, point 6 and the note of 2026-12-15).
+The [IBKR adapter](../manual/ibkr-adapter.md#the-margin-reading-during-the-day)
+tries to send a margin reading every 5 minutes while the market is open.
 One that fails is simply missing. If IBKR never finishes sending one, they all
 stop until the next full account read makes the connection again, normally
 after the close; the adapter's journal then says `an earlier account-values
 download never ended; no reading until the connection is made again`
-(`journalctl -u ti-adapter-boost`). Nothing pages you yet when they stop:
-during a fast fall, look at Excess Liquidity in IBKR's own app too. Its thresholds are in the account's hashed configuration
+(`journalctl -u ti-adapter-boost`).
+
+**During a fast fall, watch Excess Liquidity in IBKR's own app.** Nothing
+pages you just because the readings stop.
+
+Silence alone cannot trigger the alarm. The engine checks for `no-reading`
+only when it accepts a full broker snapshot. A snapshot read before the
+latest intraday margin reading leaves the alarm unchanged. Otherwise, if
+both figures are readable, the engine uses them even after a long gap.
+Net liquidation of zero or less is urgent even when the market is closed.
+If either figure is unreadable, `no-reading` requires the snapshot to
+report the market open. Its `as_of` must be at least 30 minutes after the
+last reading's `as_of`, including time the market was closed. With no
+reading yet, count from the run's first full snapshot instead.
+
+The alarm thresholds are in the account's hashed configuration
 (`excess_liquidity_warning`, `excess_liquidity_urgent`,
 `excess_liquidity_stale_minutes`). Each change of level is recorded as a
 `risk.margin.alarm` decision and alerted: "margin cushion warning" and
 "margin cushion clear" as routine messages, "margin cushion urgent" as an
-urgent one, each with the reading and the thresholds
-([alerts-and-dashboard](../manual/alerts-and-dashboard.md); on the server the
-reporter checks every 5 minutes, around the clock, seven days a week).
+urgent one. Each alert states the thresholds and gives the reading or
+says there was none. On the server the [reporter](../manual/alerts-and-dashboard.md)
+checks every 5 minutes, around the clock, seven days a week.
 
 | Level | When | What the program does | What you do |
 | --- | --- | --- | --- |
-| **warning** | below the warning threshold (40%) | records and alerts; orders as usual | check the position the same day (below) |
-| **urgent** | below the urgent threshold (20%), a net liquidation of zero or less, or no reading for the stale period while the market is open | records, alerts, and sells back to 98% once per urgent alarm (ADR 0019, amended 2026-10-15; ADR 0026, point 4) | below |
-| **clear** | back above the warning threshold | records and alerts the clear | nothing |
+| **warning** | from 20% to below 40% | records and alerts; orders as usual | check the position the same day (below) |
+| **urgent** | below 20%, a reading with net liquidation of zero or less, or a full snapshot showing the market open and either figure unreadable after at least 30 minutes without a reading | records, alerts, and triggers the sale back to 98% once per urgent alarm (ADR 0019, amended 2026-10-15; ADR 0026, point 4) | below |
+| **clear** | 40% or higher | records and alerts the clear | nothing |
+
+## Before you intervene
+
+**Check IBKR's open orders and executions first.** The alert
+"sale back to 98% released for sending" means the engine released the sale.
+It cannot tell you whether IBKR received it. Check even if no alert arrived.
+
+1. Match the client order ID from the alert or the `released` note in
+   `journal-query orders <log>` to the order reference at IBKR.
+2. Run `journal-query fills <log>`. Match `client_order_id` to that reference
+   and `fill_id` to each IBKR execution ID. Compare the shares on each trade.
+   Count each execution once, only on an `accepted` row, for the engine's
+   total. A sell has a negative quantity.
+3. A `refused` trade may still have happened at IBKR. Read the reason.
+   If a row says `not recorded`, an ID is uncertain or the records disagree,
+   do not clear the order or place another sale on that evidence. Check
+   the actual holding and settle the difference with IBKR first. Follow
+   [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely)
+   before any hand sale. Check again after stopping the adapter and engine.
 
 ## A warning
 
@@ -56,9 +89,9 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    withheld to wait for a fresh account reading*, nothing
    had been sold when the alarm was raised: it came from a reading during the
    day, and the latest full IBKR snapshot was too old to size the sale. **First
-   look for "sale back to 98% sent"**, with the page or just after it: the
-   adapter takes one extra full snapshot at once, and the program can sell
-   from it during the session. If there is none, read the adapter's
+   look for "sale back to 98% released for sending"** with the page or just
+   after it. The adapter takes one extra full snapshot at once. The program
+   can sell from it during the session. If no release alert arrived, read the adapter's
    journal (`journalctl -u ti-adapter-boost | grep 'extra full snapshot'`):
    `not sent` or `dropped unsent` means it failed and is not tried again for
    this alarm. (The adapter's part is on the server since 2026-12-16; until
@@ -68,12 +101,13 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    the alarm, normally after the close, if the alarm is still urgent. A full
    snapshot read before that reading is passed over, and nothing records or
    alerts that: the journal shows the snapshot and no sale, and the sale is
-   still waiting. If you cannot wait, sell by hand now, and **stop
-   the adapter, then the engine, first** (the manual's "Selling by hand
-   safely"): the attempt is unspent, so the program could sell beside you.
+   still waiting. If you cannot wait, [check IBKR first](#before-you-intervene).
+   **Stop the adapter, then the engine** before selling by hand. Follow
+   "Selling by hand safely". The program could still sell beside you.
    **Otherwise the program sells back to 98%** from the latest IBKR snapshot,
-   once for this alarm. Watch for the alert that it was sent ("sale back to 98%
-   sent") and one for each fill the engine accepts ("filled N of M").
+   once for this alarm. Watch for "sale back to 98% released for sending"
+   and one alert for each fill the engine accepts ("filled N of M").
+   [Check the order reference at IBKR before you act](#before-you-intervene).
    If IBKR cancels or rejects it, the urgent page says "sale back to 98%
    failed". Its count can miss a refused fill or a later execution.
    Follow [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely)
@@ -124,9 +158,9 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      stopped until a reviewed fix does. The steps, for this and for any other
      refused report, are in
      [order lifecycle](../manual/order-lifecycle.md), "After a refused report".
-3. **No reading** (the cause says `no-reading`): the adapter has had no
-   Excess Liquidity for the stale period. Check the gateway first
-   (`gateway-login.md`).
+3. **If the cause is `no-reading`**, the full snapshot marked Excess
+   Liquidity, net liquidation or both unreadable. Check the gateway first
+   ([Gateway login](gateway-login.md)).
 4. **After the sale**, the account stays Normal unless something else
    moved it; the boost may buy again when Boost's rule says so. If you want
    it not to, engage the kill switch or stop the

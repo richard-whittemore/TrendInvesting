@@ -252,9 +252,11 @@ waits in the adapter, and goes out once the Gateway is back the same day,
 more than 5 minutes before that session's close (from then on the adapter retires the order: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"). A
 fresh run's adapter never sends an earlier run's order: it stops naming it,
 and you settle it with `relay.py resolve --run-ended` ([paper
-trading](paper-trading.md), "What can go wrong"); one the adapter refuses
-for good is settled `--never-sent` ([server](server.md), "Reading the logs
-and the kill switch on the server").
+trading](paper-trading.md), "What can go wrong"). For a refusal in the
+current run, follow [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
+The relay retires an expired release itself. A hard-limit refusal, or an
+order IBKR cannot accept as written, needs the owner's `retire` command. If the order may have reached IBKR,
+[check IBKR first](../runbooks/first-paper-order.md#d2-the-program-stopped-while-sending).
 
 ## Your deposits and withdrawals
 
@@ -389,10 +391,14 @@ strategies do. The refusal still reaches the adapter, which still stops.
   does not start on it, for either strategy (`whether the engine of run ...
   counted a report is not known`), and refuses the buys of a Momentum rebalance
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
-  at IBKR, and open an issue. The comparison after the close, journal-query, the
-  daily summary and the state page at the reporter's start do not read it yet,
-  so they still show or count a refused report as any other (journal-query reads
-  only version 2 of the record, below, and refuses the log). Nor do three of the
+  at IBKR, and open an issue.
+- [`journal-query fills`](journal-query.md) shows each refused fill with its
+  reason. Match both the client order ID and the execution ID at IBKR.
+  Count only `accepted` rows. If a refusal cannot be paired with its input,
+  unmarked fills show `not recorded`. Every query refuses a version 2 failure.
+- Other journal-query views, the comparison after the close, the daily summary
+  and the state page at the reporter's start still show or count a refused
+  report like any other. The same applies to three of the
   adapter's own checks: which earlier runs' logs it still needs, whether an
   order is still open before planned maintenance, and whether the order named
   in `acknowledge-late-fill` had ended. The alerts on a sale back to 98% don't
@@ -526,6 +532,30 @@ enter it again. Start no run from the log until the cause is found. If the
 Traditional IRA must run before then, its log goes to quarantine as a log that
 cannot be read does (`docs/runbooks/durable-log.md`, "An unrecoverable log"),
 and the approval states the book you read at IBKR once every order is finished.
+
+#### A report marked more than once
+
+A run marks a report at most once. A report that carries two marks, such as a
+refusal and a processing failure, or two refusals, says nothing sure about
+whether the engine counted it, so every reader fails closed: none takes the
+report as uncounted.
+
+- **`-resume` refuses the log** (`marks one report more than once`) and makes no
+  new log.
+- **The reporter pages that the orders cannot be read**; the dashboard counts no
+  fill from that report and names any automatic sale back to 98% as unresolved.
+- **The Traditional IRA's sell pages read the report as counted**, never as
+  shares still outstanding, and say the engine may have stopped, so no buys are
+  taken as planned.
+- **The adapter reads the mark as damaged**, as it does a processing failure's
+  (`more than one strategy.input.refused mark`), so each of its readers that
+  judges an order by that report refuses the log rather than reading the report
+  as refused or counted.
+
+What to do: leave the log unchanged, start no run from it, and check the order
+the report names, and every open order and trade, at IBKR: the log cannot say
+whether the engine counted the report, so take IBKR's holdings and executions
+as the truth. Then open an issue.
 
 **A log of rules version 1.43.0 can't tell the two apart.** There the engine
 marked such a report as refused (version 1), and went on running. The reporter,
