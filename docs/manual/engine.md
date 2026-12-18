@@ -377,11 +377,13 @@ strategies do. The refusal still reaches the adapter, which still stops.
   When the log ended in an incident, they check its sales even if you clear
   the incident or state the sale attempted. They also check any never-sent
   settlements supplied to them, even if the log ended Normal. A damaged
-  mark on a retirement, fill or order status that may name one of those
-  orders, or on the input a settlement names, stops both checks
+  mark beside or naming a retirement, fill or order status that may name
+  one of those orders, or the input a settlement names, stops both checks
   (`the sale attempt in ... cannot be read back`). A fill or status with
-  an unknown order ID may name any order already released. For damage
-  elsewhere, `operator approve` warns `CHECK IBKR FIRST` and requires the book
+  an unknown order ID may name any order already released. A mark whose
+  input ID can't be read may name any input, so it stops both checks
+  wherever it stands once the log plans a sale of the incident or a
+  settlement is supplied. For damage elsewhere, `operator approve` warns `CHECK IBKR FIRST` and requires the book
   ([operator](operator.md), "A refused report on a sale").
 - The reporter refuses either log, as for any order record it cannot read.
   The adapter does not start on it, for either strategy (`whether the engine of run ...
