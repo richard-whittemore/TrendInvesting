@@ -484,7 +484,8 @@ For other alerts, including heartbeat warnings, startup notices and daily
 summaries, the reporter masks sensitive keys without issuing aliases.
 
 [`operator acknowledge`](operator.md#acknowledging-an-alert) accepts the
-whole alias or the original key. It looks up the alias on the server and
+whole alias or the original key. It verifies the alias against the local
+key and the server's random nonce before it
 puts the original key in the engine's inbox. The engine writes that key to
 the log in an `operator.alert.acknowledged` input. Only that original key
 and account stop repeats. A journalled alias has no effect. With an older
@@ -690,6 +691,8 @@ The delivery rules:
   The instance belongs in unit names. The journal and local alert state
   keep the original evidence. Earlier messages already delivered
   to a topic or phone may still contain the number.
+- For a generated client order ID, both phone channels show an opaque
+  [order reference](#looking-up-a-phone-order-reference).
 - A failed-unit page names the host and unit. Even on your own ntfy server,
   the journal excerpt is omitted because the hook cannot know every account
   that may appear there. Read it locally with `journalctl -u <unit>`.
@@ -920,6 +923,40 @@ acknowledge it or it expires. An answer with anything after its one JSON object
 cancel a page: it stops the
 reporter's repeats, and the page already sent expires on its own or when you
 acknowledge it in the app.
+
+## Looking up a phone order reference
+
+A generated client order ID depends on the account and the decision.
+Both ntfy and Pushover replace it with `ord:` and 32 hex digits. **Never
+search IBKR for the phone reference or place a duplicate order.** On the
+server, choose the instance on the page and the run that raised it. For
+the current run read `TI_RUN` in that engine's `run.env`. Use the earlier
+log for an older page.
+
+```sh
+instance=boost
+run='<TI_RUN for this alert>'
+ref='<paste the complete ord: reference>'
+sudo -u ti-trader /opt/trend-investing/bin/ti-reporter order-ref \
+  -state "/var/lib/trend-investing/reports/$instance.reporter.json" \
+  -journal "/var/lib/trend-investing/engines/$instance/$run.log" -ref "$ref"
+```
+
+The command verifies the journal and prints `orderRef: tw-…` for a unique
+match. Check that exact `tw-` ID in IBKR's open orders and trades before
+placing anything by hand. A match alone says nothing about whether IBKR
+received the order. If the lookup fails or the page shows `[redacted]`,
+check the instance and run, then read the actual client order ID on the
+local dashboard. If you cannot identify the order, leave it alone and
+follow [order lifecycle](order-lifecycle.md).
+
+The reporter saves a random 32-byte key at `<state>.orders.key` (mode
+`0600`) before publishing a reference. It takes the first 16 bytes of
+HMAC-SHA-256 of the client order ID under that key. Both channels and
+later firings use the same reference. Keep the key private and with the
+instance's state. Losing it makes earlier references unresolvable.
+A key the reporter cannot read or save leaves the warning in place with
+the ID redacted.
 
 ## Alerts as GitHub Issues
 
@@ -1569,10 +1606,20 @@ file it refused. Nothing is lost; the next run tries again.
 ### The reporter's memory
 
 The reporter stores phone aliases only for alerts that repeat until
-acknowledged. After a successful firing saves its final state, it drops
-aliases with no remaining delivery record. It limits the alias file to
-4 MiB and refuses to overwrite a larger file. A busy lock causes immediate
-redaction. Neither a damaged mapping nor a busy lock stops a warning.
+acknowledged. After a successful firing saves its final state, it keeps
+aliases only for incidents still awaiting acknowledgement in the verified
+journal. It keeps delivery history separately so old alerts stay closed.
+A missing or unreadable journal or a broken history prevents pruning.
+The alias file is limited to 4 MiB. A damaged mapping, busy alias lock
+or full file causes redaction without delaying a warning.
+
+The reporter holds `<state>.firing.lock` from before it reads delivery
+state through the final save and pruning. A second firing for that same
+state exits with a firing lock error. Let the active firing finish before
+trying again. The timer will try again at its next firing. If storage
+prevents taking the lock, the firing reports the error and can still
+send warnings with references redacted. It cannot replace delivery
+state or aliases, so a later firing may repeat a warning.
 
 A firing reads the run's log as a stream and recovers it once, for the alerts,
 the summary and the chain of earlier runs alike; an earlier run's log is read

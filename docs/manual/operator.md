@@ -501,14 +501,23 @@ alias and saves it on the server before sending the notification.
 `operator acknowledge` accepts that alias
 or the original local key. Give `-state` the same path the reporter uses.
 The tool looks up the alias in the file beside it (`<state>.aliases.json`),
-checks the account after the last `@` in the local key and writes the local
-key to the inbox. The engine journals that original key. Only the original
+verifies its binding to the exact local key, checks the account after the
+last `@` and writes the local key to the inbox. Each alias is the first
+16 bytes of HMAC-SHA-256 over the local key, in lower-case hex after `ack:`.
+The reporter uses a fresh random 16-byte nonce as the HMAC key and stores
+it alongside the alias on the server. Swapping two entries invalidates both.
+Keep the nonce on the server. The engine journals that original key. Only the original
 key stops repeats. The reporter and dashboard ignore any alias recorded
 directly in the journal.
 
 The reporter creates the alias file on first use with mode `0640` so the
 operator can read it through the shared group. Both commands refuse a
 different mode, a symbolic link, or a damaged or ambiguous mapping.
+An older mapping without nonces also fails verification. Preserve the file
+for investigation and use the original key from the local dashboard.
+Once the journal records an acknowledgement, a successful reporter firing
+can drop its alias. A phone order reference (`ord:`) is only for
+[looking up an order](alerts-and-dashboard.md#looking-up-a-phone-order-reference).
 
 **Check the installed operator after an upgrade or rollback.** The reporter
 can update while the operator stays on the engine's build

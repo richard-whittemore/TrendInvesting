@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/alertalias"
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/aliastest"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
@@ -127,10 +129,9 @@ func TestJournalledAliasCannotStopRepeats(t *testing.T) {
 	entries := haltedEntries(t)
 	local := alertKey(t, entries, report.KindHalted)
 	state := filepath.Join(dir, "s.json")
-	const alias = "ack:00000000000000000000000000000001"
-	if err := os.WriteFile(state+".aliases.json", []byte(`{"`+local+`":"`+alias+`"}`), 0o640); err != nil {
-		t.Fatal(err)
-	}
+	binding := alertalias.Bind(local, [16]byte{1})
+	alias := binding.Alias()
+	aliastest.Write(t, state+".aliases.json", `{"`+local+`":"`+string(binding)+`"}`)
 	r := &relay{sent: map[string][]string{}}
 	fire := func(after time.Duration) {
 		t.Helper()
@@ -148,5 +149,45 @@ func TestJournalledAliasCannotStopRepeats(t *testing.T) {
 		if n := count(r.to(ntfyHost), "engine halted"); n != i+2 {
 			t.Errorf("after alias for %s got %d halt pages, want %d", account, n, i+2)
 		}
+	}
+}
+
+// TestSwappedAliasesCannotRedirectAcknowledgement exercises the inbox boundary
+// with two real phone aliases for the same account (ADR 0026).
+func TestSwappedAliasesCannotRedirectAcknowledgement(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s")
+	tool := filepath.Join(dir, "operator")
+	if out, err := exec.Command("go", "build", "-o", tool, "../operator").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	const a, b = "halt:A@joint", "halt:B@joint"
+	n := notificationSettings{state: state}
+	x, y := n.alias(a), n.alias(b)
+	if x == y || x == report.Redacted || y == report.Redacted {
+		t.Fatal("missing aliases")
+	}
+	path := state + ".aliases.json"
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bindings map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &bindings); err != nil {
+		t.Fatal(err)
+	}
+	bindings[a], bindings[b] = bindings[b], bindings[a]
+	swapped, err := json.Marshal(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliastest.Write(t, path, string(swapped))
+	inbox := t.TempDir()
+	out, err := exec.Command(tool, "acknowledge", "-state", state, "-inbox", inbox, "-account", "joint", "-alert", x, "-by", "owner").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "binding") {
+		t.Errorf("swapped aliases: %v: %s", err, out)
+	}
+	if files, err := os.ReadDir(inbox); err != nil || len(files) != 0 {
+		t.Fatalf("inbox: %v, %v", files, err)
 	}
 }

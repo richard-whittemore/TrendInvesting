@@ -223,8 +223,8 @@ func localAlertKey(key, account, state string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("operator: read alert aliases: %w", err)
 	}
-	for local, alias := range aliases {
-		if alias == key && strings.HasSuffix(local, "@"+account) && !strings.ContainsAny(local, "\r\n") {
+	for local, binding := range aliases {
+		if binding.Alias() == key && strings.HasSuffix(local, "@"+account) && !strings.ContainsAny(local, "\r\n") {
 			return local, nil
 		}
 	}

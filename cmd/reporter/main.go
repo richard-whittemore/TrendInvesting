@@ -12,7 +12,8 @@
 // in an urgent alert on the other channels and in the daily summary, and the
 // others still deliver. It only reads the journal. It writes its own state
 // file of delivered incident keys and when each channel last took each,
-// the phone aliases beside that file (manual "Acknowledging an alert") and,
+// the phone aliases and private order key beside it (manual "Acknowledging
+// an alert", "Looking up a phone order reference") and,
 // with -clock-check, the host's clock state and its lock, shared by every
 // reporter on the host. Every rule lives in internal/report; this is
 // composition.
@@ -89,6 +90,9 @@ type delivered struct {
 var channelBaseline = func(start time.Time) time.Time { return start }
 
 func run(args []string, getenv func(string) string, now func() time.Time, out io.Writer, client *http.Client) error {
+	if len(args) > 0 && args[0] == "order-ref" {
+		return lookupOrderRef(args[1:], out)
+	}
 	if len(args) > 0 && args[0] == "notify-unit-failed" {
 		return notifyUnitFailed(args[1:], getenv, now, out, client)
 	}
@@ -220,9 +224,31 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	for _, unit := range tradingUnits {
 		failedNow[unit] = unitSamples[unit].failed
 	}
+	// No other firing may publish against a newer journal while this one
+	// can still replace its state or prune its aliases (manual "The reporter's memory").
+	phoneState := *statePath
+	firing, lockErr := lockFile(*statePath + ".firing.lock")
+	if lockErr != nil {
+		lockErr = fmt.Errorf("reporter: firing lock: %w", lockErr)
+		if errors.Is(lockErr, syscall.EWOULDBLOCK) {
+			return errors.Join(append(failures, lockErr)...)
+		}
+		// A storage fault must not silence urgent warnings (ADR 0019, "Alerting").
+		// Refuse every state replacement and publish no aliases without the lock.
+		failures = append(failures, lockErr)
+		phoneState = ""
+	} else {
+		defer func() { _ = firing.Close() }()
+	}
 	seen, sent, repeats, baselines, err := loadState(*statePath)
 	if err != nil {
 		return errors.Join(append(failures, err)...)
+	}
+	record := func() error {
+		if lockErr != nil {
+			return lockErr
+		}
+		return saveState(*statePath, seen, sent, repeats, baselines)
 	}
 	// A maintenance window is open for this firing only if it was open when
 	// the firing started and is still open at the moment of each decision it
@@ -257,7 +283,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	start := now()
 	if pruneReceipts(seen, sent, repeats, start) {
-		if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
+		if err := record(); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -267,7 +293,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// One that cannot be saved is dropped: the channel is then sent the whole
 	// log, which fails noisy, never silent (ADR 0019, "Alerting").
 	if added := baseline(baselines, seen, senders, setAside, channelBaseline(start)); len(added) > 0 {
-		if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
+		if err := record(); err != nil {
 			failures = append(failures, err)
 			for _, name := range added {
 				delete(baselines, name)
@@ -303,7 +329,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	withNotifications(senders, notificationSettings{instance: *accountName, account: account, state: *statePath, warn: out})
+	withNotifications(senders, notificationSettings{instance: *accountName, account: account, state: phoneState, warn: out})
 	examined := false
 	var forgotten []string
 	withIssueEvidence(senders, *journalPath)
@@ -390,7 +416,6 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// (ADR 0019, "Alerting"). The state is saved once more at the end, so the
 	// file exists after a run that delivered nothing.
 	at := now()
-	record := func() error { return saveState(*statePath, seen, sent, repeats, baselines) }
 	unitStatePath := *unitState
 	if unitStatePath == "" {
 		unitStatePath = filepath.Join(filepath.Dir(*statePath), "unit-failures.json")
@@ -450,7 +475,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if err := closeForgotten(senders, forgotten, seen, sent, repeats); err != nil {
 		failures = append(failures, err)
 	}
-	if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
+	if err := record(); err != nil {
 		failures = append(failures, err)
 	}
 	// A failed trading unit is paged by the OnFailure hook at the moment it
@@ -528,10 +553,10 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
+	if err := record(); err != nil {
 		failures = append(failures, err)
-	} else if len(failures) == 0 {
-		if err := pruneAliases(*statePath, seen); err != nil {
+	} else if len(failures) == 0 && !waiting && refused == nil && history.Broken == nil {
+		if err := pruneAliases(*statePath, alerts); err != nil {
 			_, _ = fmt.Fprintf(out, "reporter: could not prune alert aliases: %v\n", err)
 		}
 	}

@@ -2279,9 +2279,9 @@ readers, the memory sampler, the CPU steal check, the network watchdog and the G
 `ti-unit-failed@%n.service` in `OnFailure=`. When one fails, systemd starts that unit under the failed
 unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
-notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
-secrets) and the manual row to read. ntfy and the alerts repository have it
-within a minute of the stop, not after two sessions of silence.
+notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit and the manual row to read.
+ntfy and the alerts repository receive the notice within a minute of the stop.
+Read the reason in the failed unit's journal on the server with `journalctl -u <unit>`.
 
 **When it rings your phone.** A session is near on weekdays 05:30–16:00 New
 York time, on a day the NYSE trades. Then Pushover takes the page at once.

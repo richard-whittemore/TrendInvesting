@@ -421,7 +421,7 @@ func (n notificationSettings) notification(a report.Alert) report.Alert {
 	if !report.ValidInstance(instance) || containsAccount {
 		instance = report.Redacted
 	}
-	mask := func(text string) string {
+	maskAccounts := func(text string) string {
 		// The approval in a hand-sale instruction requires the installed
 		// account, never a unit label (manual, "Reading the account").
 		if account != "" {
@@ -432,6 +432,25 @@ func (n notificationSettings) notification(a report.Alert) report.Alert {
 			text = strings.ReplaceAll(text, account, instance)
 		}
 		return accountid.MaskEmbedded(text, report.Redacted)
+	}
+	mask := maskAccounts
+	if clientOrderID.MatchString(a.Title) || clientOrderID.MatchString(a.Body) || clientOrderID.MatchString(a.PublicBody) || clientOrderID.MatchString(a.Key) {
+		key, err := orderKey(n.state, true)
+		guidance := "Use ti-reporter order-ref on the server to retrieve the actual orderRef before checking IBKR. "
+		if err != nil {
+			key = nil
+			guidance = "Order reference unavailable. Read the actual orderRef on the local dashboard before checking IBKR. "
+			if n.warn != nil {
+				_, _ = fmt.Fprintf(n.warn, "reporter: order reference redacted: %v\n", err)
+			}
+		}
+		mask = func(text string) string { return phoneOrders(text, key, maskAccounts) }
+		if clientOrderID.MatchString(a.Body) {
+			a.Body = guidance + a.Body
+		}
+		if clientOrderID.MatchString(a.PublicBody) {
+			a.PublicBody = guidance + a.PublicBody
+		}
 	}
 	// Mask the surrounding text separately. A random hexadecimal alias can
 	// itself contain a letter followed by five digits.

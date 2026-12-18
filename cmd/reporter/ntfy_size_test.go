@@ -3,13 +3,14 @@ package main
 import (
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/alertalias"
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/aliastest"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -79,11 +80,10 @@ func TestNtfyKeepsTheRepeatInstructionWithItsAlias(t *testing.T) {
 	const account = "DU0000001"
 	const key = "reconciliation:r@" + account
 	const instruction = "This alert repeats until you acknowledge it; acknowledge with alert key: "
-	const alias = "ack:ab123456789012345678901234567890"
+	binding := alertalias.Bind(key, [16]byte{1})
+	alias := binding.Alias()
 	state := filepath.Join(t.TempDir(), "state")
-	if err := os.WriteFile(state+".aliases.json", []byte(`{"`+key+`":"`+alias+`"}`), 0o640); err != nil {
-		t.Fatal(err)
-	}
+	aliastest.Write(t, state+".aliases.json", `{"`+key+`":"`+string(binding)+`"}`)
 	for _, extra := range []string{"", strings.Repeat("x", ntfyMessageLimit)} {
 		p := &posts{}
 		n := ntfySender{server: "https://ntfy.private.test", topic: "t", client: &http.Client{Transport: p}, notifications: notificationSettings{account: account, instance: "boost", state: state}}

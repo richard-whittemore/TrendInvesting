@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/alertalias"
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/aliastest"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
@@ -1320,14 +1322,11 @@ func boostDecision(latched bool) event.TargetsDecidedPayload {
 // TestUnknownNotificationAliasIsRefused prevents an acknowledgement that
 // cannot stop any repeat (manual "Acknowledging an alert").
 func TestUnknownNotificationAliasIsRefused(t *testing.T) {
-	const (
-		unknown = "ack:00000000000000000000000000000000"
-		known   = "ack:00000000000000000000000000000001"
-	)
+	const unknown = "ack:00000000000000000000000000000000"
+	binding := alertalias.Bind("halt@joint", [16]byte{1})
+	known := binding.Alias()
 	state := filepath.Join(t.TempDir(), "state.json")
-	if err := os.WriteFile(state+".aliases.json", []byte(`{"halt@joint":"`+known+`"}`), 0o640); err != nil {
-		t.Fatal(err)
-	}
+	aliastest.Write(t, state+".aliases.json", `{"halt@joint":"`+string(binding)+`"}`)
 	for _, tc := range []struct{ state, alias, account string }{
 		{"", unknown, "joint"}, {state, unknown, "joint"}, {state, known, "other"},
 	} {
@@ -1340,18 +1339,16 @@ func TestUnknownNotificationAliasIsRefused(t *testing.T) {
 }
 
 func TestDuplicateAliasMembersRefuseAcknowledgement(t *testing.T) {
-	const x = "ack:00000000000000000000000000000001"
-	const y = "ack:00000000000000000000000000000002"
+	first := alertalias.Bind("A@joint", [16]byte{1})
+	x, y := string(first), string(alertalias.Bind("A@joint", [16]byte{2}))
 	for _, again := range []string{"A@joint", "A\\u0040joint"} {
 		state := filepath.Join(t.TempDir(), "state")
 		raw := `{"A@joint":"` + x + `","` + again + `":"` + y + `","B@joint":"` + x + `"}`
-		if err := os.WriteFile(state+".aliases.json", []byte(raw), 0o640); err != nil {
-			t.Fatal(err)
-		}
+		aliastest.Write(t, state+".aliases.json", raw)
 		inbox := t.TempDir()
-		_, err := invoke(t, "acknowledge", "-inbox", inbox, "-state", state, "-account", "joint", "-alert", x, "-by", "owner", "-at", at)
-		if err == nil || len(inboxRecords(t, inbox)) != 0 {
-			t.Errorf("ambiguous member %q redirected acknowledgement", again)
+		_, err := invoke(t, "acknowledge", "-inbox", inbox, "-state", state, "-account", "joint", "-alert", first.Alias(), "-by", "owner", "-at", at)
+		if err == nil || !strings.Contains(err.Error(), "invalid or duplicate alert key") || len(inboxRecords(t, inbox)) != 0 {
+			t.Errorf("ambiguous member %q: %v", again, err)
 		}
 	}
 }

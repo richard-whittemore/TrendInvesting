@@ -2,14 +2,12 @@ package main
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/richard-whittemore/TrendInvesting/cmd/internal/alertalias"
@@ -39,7 +37,7 @@ func storedAlias(state, key string, random io.Reader) (string, error) {
 	if !alertalias.ValidKey(key) {
 		return "", errors.New("invalid local alert key")
 	}
-	lock, err := lockAliases(state)
+	lock, err := lockFile(alertalias.Path(state) + ".lock")
 	if err != nil {
 		return "", err
 	}
@@ -48,33 +46,33 @@ func storedAlias(state, key string, random io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if alias := aliases[key]; alias != "" {
-		return alias, syncDirectory(filepath.Dir(alertalias.Path(state)))
+	if binding := aliases[key]; binding != "" {
+		return binding.Alias(), syncDirectory(filepath.Dir(alertalias.Path(state)))
 	}
-	var token [16]byte
-	if _, err := io.ReadFull(random, token[:]); err != nil {
+	var nonce [16]byte
+	if _, err := io.ReadFull(random, nonce[:]); err != nil {
 		return "", err
 	}
-	alias := alertalias.Prefix + hex.EncodeToString(token[:])
+	binding := alertalias.Bind(key, nonce)
 	for _, existing := range aliases {
-		if alias == existing {
+		if binding.Alias() == existing.Alias() {
 			return "", errors.New("duplicate alert alias")
 		}
 	}
-	aliases[key] = alias
-	return alias, saveAliases(state, aliases)
+	aliases[key] = binding
+	return binding.Alias(), saveAliases(state, aliases)
 }
 
-// lockAliases serialises replacements without waiting for another firing
+// lockFile serialises firings or file replacements without waiting
 // (ADR 0019, "Alerting"). The caller must close the lock after the sync.
-func lockAliases(state string) (*os.File, error) {
-	lock, err := os.OpenFile(alertalias.Path(state)+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+func lockFile(path string) (*os.File, error) {
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	info, err := lock.Stat()
 	if err == nil && !info.Mode().IsRegular() {
-		err = errors.New("alert alias lock is not a regular file")
+		err = errors.New("lock is not a regular file")
 	}
 	if err == nil {
 		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
@@ -86,16 +84,17 @@ func lockAliases(state string) (*os.File, error) {
 	return lock, nil
 }
 
-// pruneAliases drops mappings with no delivery left after the firing's final
-// successful save (manual "The reporter's memory"). Keys can contain pipes.
-func pruneAliases(state string, seen map[string]bool) error {
+// pruneAliases keeps only incidents still awaiting acknowledgement in
+// the verified journal (manual "The reporter's memory"). Hold the firing
+// lock from before loading state through this replacement.
+func pruneAliases(state string, alerts []report.Alert) error {
 	if _, err := os.Lstat(alertalias.Path(state)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	lock, err := lockAliases(state)
+	lock, err := lockFile(alertalias.Path(state) + ".lock")
 	if err != nil {
 		return err
 	}
@@ -104,11 +103,10 @@ func pruneAliases(state string, seen map[string]bool) error {
 	if err != nil {
 		return err
 	}
-	kept := make(map[string]string)
-	for record := range seen {
-		_, key, ok := strings.Cut(record, "|")
-		if ok && aliases[key] != "" {
-			kept[key] = aliases[key]
+	kept := make(map[string]alertalias.Binding)
+	for _, a := range alerts {
+		if a.Repeat && a.Attention() == report.ActionNeeded && !a.Acknowledged && !a.Ended && aliases[a.Key] != "" {
+			kept[a.Key] = aliases[a.Key]
 		}
 	}
 	if len(kept) == len(aliases) {
@@ -119,7 +117,7 @@ func pruneAliases(state string, seen map[string]bool) error {
 
 // saveAliases publishes only a mapping both commands can read back
 // (manual "Acknowledging an alert"). The caller holds the alias lock.
-func saveAliases(state string, aliases map[string]string) error {
+func saveAliases(state string, aliases map[string]alertalias.Binding) error {
 	raw, err := json.Marshal(aliases)
 	if err != nil {
 		return err

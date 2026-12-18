@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/alertalias"
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/aliastest"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -128,11 +130,11 @@ type aliasWatch struct {
 func (w *aliasWatch) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !w.checked {
 		w.checked = true
-		var aliases map[string]string
+		var aliases map[string]alertalias.Binding
 		raw, err := os.ReadFile(w.path)
 		info, statErr := os.Stat(w.path)
 		w.stored = err == nil && statErr == nil && info.Mode().Perm() == 0o640 && json.Unmarshal(raw, &aliases) == nil
-		w.first = aliases[w.local]
+		w.first = aliases[w.local].Alias()
 	}
 	return w.relay.RoundTrip(req)
 }
@@ -227,8 +229,9 @@ func TestNotificationMasksUnrecognisedAccount(t *testing.T) {
 func TestNotificationRefusesInvalidAliasState(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state.json")
 	const bad = `{"halt@DU0000001":"ack:DU0000001"}`
-	if err := os.WriteFile(state+".aliases.json", []byte(bad), 0o640); err != nil {
-		t.Fatal(err)
+	aliastest.Write(t, state+".aliases.json", bad)
+	if _, err := alertalias.Load(state); err == nil || !strings.Contains(err.Error(), "invalid alert alias binding") {
+		t.Fatalf("invalid binding: %v", err)
 	}
 	a := report.Alert{Repeat: true, Key: "halt@DU0000001", AccountID: "DU0000001", Body: "alert key: halt@DU0000001"}
 	got := notificationSettings{instance: "boost", state: state}.notification(a)
