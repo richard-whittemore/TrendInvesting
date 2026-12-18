@@ -254,10 +254,11 @@ in.
 ## A restart mid-rebalance
 
 A crash is resumed from the durable log and carries on where it was (ADR
-0027). A fresh run (you stopped the engine, a reboot, a new build) starts with
-no record of the previous run's orders, so the engine holds it instead: a
-restart mid-rebalance sends nothing for that decision time until you clear it
-(ADR 0026, point 5).
+0027). When you start a fresh Momentum run after a stop, reboot or build
+change, the approval carries the unfinished rebalance and the client order
+IDs still unresolved in the approved log. Those IDs carry over again at
+each fresh start until you clear the rebalance. Meanwhile the engine sends
+nothing more for that decision and withholds later months (ADR 0026, point 5).
 
 The fresh run never released those orders, so it refuses any IBKR report on
 them, and the adapter stops. So every order must have ended at IBKR **before**

@@ -598,9 +598,20 @@ Alerts come from the reporter, whose urgent alerts do not repeat; see
 | The engine refuses a lifecycle report naming an order "which this run did not release" | IBKR reported an order this run never released, for example one left working by the previous run. The engine applies nothing from it, and the reporter raises no alert for it, except in a Boost dry run, where it is paged as "not read". It is reconciliation's to explain. | Follow [reconciliation](reconciliation.md) and `docs/runbooks/reconciliation.md`. |
 | No alert ever fires in dry-run | Expected: dry-run orders are recorded with `send` false and never sent, so none is ever waiting for IBKR, and the engine's own synthetic report acknowledges nothing. | Nothing. |
 
-Two things to know about which reports count. A fresh run after an approval does not
-know the previous run's orders that are still working, so IBKR's report
-about one of them is refused by the engine and raises no "not read" alert.
-And a Boost run's fills are read by the risk gate's rule, which the reporter
-shares: an accepted fill acknowledges its order, and a refused one
-acknowledges nothing and raises the "not read" alert.
+A fresh Momentum run carries the client order IDs of every order still
+unfinished at the end of the approved log. The approved run may have
+released the orders itself or carried them in from an earlier run. If it
+carried them in, take the IDs from the carried rebalance in the approved
+log. In both cases, check IBKR's executions against `journal-query fills`
+on the releasing run's log.
+
+The fresh run never released those orders, so it refuses IBKR's fills and
+status reports for them. A report naming such an order raises no "not read"
+alert. Later months stay blocked until you clear the decision and exactly
+those IDs (ADR 0026, point 5). Follow
+[A restart mid-rebalance](../runbooks/missed-rebalance.md#a-restart-mid-rebalance)
+to settle the orders at IBKR and record the clearance before starting the adapter.
+
+The reporter reads a Boost run's fills by the same rule as the risk gate.
+An accepted fill acknowledges its order, and a refused one acknowledges
+nothing and raises the "not read" alert.
