@@ -885,3 +885,22 @@ func TestStandingRestoresAllDecisionOwnersBeforeLearning(t *testing.T) {
 		}
 	}
 }
+
+// A restored decision's undecided order is one the earlier run released:
+// the reporter reads the venue's second rejection of it as the engine does,
+// with no release record repeated after the restore (ADR 0026, point 2,
+// "Boost"; the engine's decision recovery).
+func TestStandingReadsARejectionOfARestoredUndecidedOrder(t *testing.T) {
+	l := newBoostLog(t)
+	b := event.BoostFigures{InstrumentID: "SPY", Close: 100, LatchedBefore: true, LatchedAfter: true, VenueRejections: 1, RejectedInARow: []event.BoostRejectedOrder{{ClientOrderID: "rejected", VenueOrderID: "v1"}},
+		UndecidedOrders: []event.BoostUndecidedOrder{{ClientOrderID: "order", Side: event.OrderSideBuy, Released: 10, LimitPrice: 101}}}
+	p := event.TargetsDecidedPayload{AccountID: "joint", StrategyID: event.TargetWeightStrategyBoost, DecisionTime: day(1), SessionPeriodEnd: day(1), Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 0.98}}, Boost: b}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	l.add(event.TargetsDecidedEventType, p.SchemaVersion(), "targets:1", day(1), p)
+	l.report(3, "order", event.OrderLifecycleStatusInvalid)
+	if a, ok := stateAtStart(t, l.stream); !ok || !strings.Contains(a.Body, "buys are stopped") {
+		t.Errorf("second rejection of a restored order hid the buy stop: %+v %v", a, ok)
+	}
+}

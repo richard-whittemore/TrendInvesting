@@ -256,6 +256,7 @@ type boostRejections struct {
 	instrument string                                // the Boost decision's instrument, for a clearance
 	boostTags  map[string]bool                       // IDs of the Boost decisions seen
 	released   map[string]event.OrderReleasedPayload // each order's first release
+	restored   map[string]bool                       // released entries restored from a decision, replaced by a release record
 	fills      *boostFills
 	named      map[string]bool // orders a venue named: a report or an execution, read or refused, or a broker listing
 	cleared    map[string]bool // orders the owner's clearance the engine applies settled
@@ -266,7 +267,7 @@ type boostRejections struct {
 
 func newBoostRejections(account, strategy string) *boostRejections {
 	return &boostRejections{account: account, strategy: strategy, boostTags: map[string]bool{}, released: map[string]event.OrderReleasedPayload{}, fills: newBoostFills(),
-		named: map[string]bool{}, cleared: map[string]bool{}, retired: map[string]bool{}}
+		named: map[string]bool{}, cleared: map[string]bool{}, retired: map[string]bool{}, restored: map[string]bool{}}
 }
 
 // freshRun starts the count a fresh run starts with: none (ADR 0026, point
@@ -280,6 +281,28 @@ func (r *boostRejections) decided(id string, b event.BoostFigures, version uint3
 	r.boostTags[id] = true
 	r.instrument = b.InstrumentID
 	r.verdicts.Recover(b, version)
+	// The orders a recovered decision restores are ones the earlier run
+	// released, as the engine's decision recovery restores them: the venue's
+	// reports on them are read with no release record repeated (ADR 0026,
+	// point 2, "Boost").
+	restore := func(id, side string, released int64, limit float64) {
+		if _, ok := r.released[id]; !ok && id != "" {
+			r.released[id] = event.OrderReleasedPayload{AccountID: r.account, ClientOrderID: id, InstrumentID: b.InstrumentID, Side: side, Quantity: released, LimitPrice: limit}
+			r.restored[id] = true
+		}
+	}
+	if w := b.Watched; !w.IsZero() {
+		restore(w.ClientOrderID, w.Side, w.Released, w.LimitPrice)
+	}
+	for _, o := range b.UndecidedOrders {
+		restore(o.ClientOrderID, o.Side, o.Released, o.LimitPrice)
+	}
+	for _, o := range b.WorkingOrders {
+		restore(o.ClientOrderID, o.Side, o.Released, o.LimitPrice)
+	}
+	if sale := b.RestoredSale; sale != nil && sale.Order != nil {
+		restore(sale.Order.ClientOrderID, sale.Order.Side, sale.Order.Released, sale.Order.LimitPrice)
+	}
 	r.listings.Remember(b.Watched.ClientOrderID, b.Watched.VenueOrderID)
 	for _, o := range b.RejectedInARow {
 		r.listings.Remember(o.ClientOrderID, o.VenueOrderID)
@@ -307,7 +330,8 @@ func (r *boostRejections) decided(id string, b event.BoostFigures, version uint3
 // release records an order's first release, and an order a Boost decision
 // released to a venue as awaiting the venue's word.
 func (r *boostRejections) release(p event.OrderReleasedPayload) {
-	if _, ok := r.released[p.ClientOrderID]; !ok {
+	if _, ok := r.released[p.ClientOrderID]; !ok || r.restored[p.ClientOrderID] {
+		delete(r.restored, p.ClientOrderID)
 		r.released[p.ClientOrderID] = p
 		r.fills.release(p)
 	}
