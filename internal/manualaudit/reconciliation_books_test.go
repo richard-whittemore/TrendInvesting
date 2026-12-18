@@ -47,7 +47,7 @@ func TestReconciliationRunbookSeparatesUnchangedAndChangedBooks(t *testing.T) {
 		"the only way forward is a book you check at IBKR",
 		"write down what you found (step 1)",
 		"never halts, with or without a later snapshot",
-		"keep or resume that run until the Flex reader settles the difference",
+		"keep the engine running until the Flex reader",
 		"the account is Halted on it, which is the safe outcome",
 		"takes a posting within the adapter's drift bound as drift",
 	} {
