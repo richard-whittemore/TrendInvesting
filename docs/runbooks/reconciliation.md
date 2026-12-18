@@ -140,20 +140,26 @@ so it must follow a real check.
    working at IBKR. Cancel any you decide to end and wait for IBKR to show
    it cancelled.
 
-   **If an IRA rebalance is unfinished**, let the run that released the
-   orders record their outcomes before you stop it. If it has already
-   stopped or a fresh run carries the rebalance, follow
-   [A restart mid-rebalance](missed-rebalance.md#a-restart-mid-rebalance).
-   **Keep the adapter stopped** until IBKR shows no open orders (including
-   cancellations pending) and you have matched every execution to an
-   accepted fill in the releasing run's log. If either record has an
-   unmatched trade or an ID is uncertain, do not clear or restart.
+   **If an IRA rebalance is unfinished** and the run that released the
+   orders is still running, leave the adapter running so that the engine
+   can record each order's outcome before you stop it.
+
+   If the releasing run has already stopped or a fresh run carries the
+   unfinished IRA rebalance, **keep the adapter stopped** and follow
+   steps 2 and 3 of [A restart mid-rebalance](missed-rebalance.md#a-restart-mid-rebalance).
+   Wait until IBKR shows no open orders (including cancellations pending).
+   Match every execution to an accepted fill with `journal-query fills`
+   on the releasing run's log. If either record has an unmatched trade
+   or an ID is uncertain, do not clear or restart.
 
    The approval carries the rebalance decision, phase and sorted client
-   order IDs of every released order the log still shows as unfinished,
-   even if it has ended at IBKR. The fresh Momentum run never released
-   those orders, so it refuses their fills and status reports. It sends
-   nothing more for that rebalance and withholds later monthly rebalances
+   order IDs of all orders still unfinished at the end of the approved
+   log, even if they have ended at IBKR. If the approved run itself
+   carried the rebalance, take the IDs from that rebalance in the approved
+   log. Look for fills in the earlier log of the run that released the
+   orders. The fresh Momentum run never released those orders, so it
+   refuses their fills and status reports. It sends nothing more for
+   that rebalance and withholds later monthly rebalances
    (`rebalance-in-progress`) until you clear it (ADR 0026, point 5).
    Clearing the reconciliation incident does not clear the rebalance.
 
