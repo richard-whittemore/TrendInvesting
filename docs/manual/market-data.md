@@ -1101,7 +1101,10 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    glide sections as the configuration the engine logged (the ranker reads
    the file, so an edited file would rank another market). The
    configuration must say `"universe_input": "compact"`. Before that
-   comparison, the job picks the latest settled session as Boost's job does.
+   comparison, the job picks the latest settled session (or checks that a
+   named one has settled); it steps back over a session recorded as
+   cancelled only later, when it fetches, where Boost's job does that
+   before its comparison.
 3. Reads from the same log **which stocks you hold**: the positions of the
    engine's last account snapshot (version 3, 4, 6 or 7), or, before
    the first one, of the Run approval's starting book, plus every stock
