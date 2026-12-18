@@ -106,7 +106,12 @@ Two things the morning check never sees, so check them yourself:
 
 ## Recover
 
-**No command records a missed event today.** There is no way to tell the
+**No command records a missed event today.** This includes an execution
+the adapter saved as pending that IBKR never replays: the adapter stops
+with "its pending binding in ... never cleared" on every start
+([paper trading](../manual/paper-trading.md#recovering-a-pending-execution)).
+Leave it stopped and settle the trade with IBKR's own reports as below.
+There is no way to tell the
 program "this dividend, fee, interest charge, fill or corporate action
 happened": the `operator` tool has four commands (the kill switch, an
 approval, a rebalance clearance and an acknowledgement), and none of them

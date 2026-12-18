@@ -1336,6 +1336,32 @@ func TestBoostListingEvidenceRequiresVersion12(t *testing.T) {
 	}
 }
 
+// An explicit null or non-boolean listed flag must not decode as false and
+// drop a clearance veto; an omitted flag keeps its documented meaning (ADR 0026).
+func TestBoostUndecidedListedFlagDecodedStrictly(t *testing.T) {
+	for _, raw := range []string{
+		`{"client_order_id":"tw-1","listed":null}`,
+		`{"client_order_id":"tw-1","listed":"true"}`,
+		`{"client_order_id":"tw-1","listed":1}`,
+		`{"client_order_id":"tw-1","unknown":true}`,
+	} {
+		var o event.BoostUndecidedOrder
+		if err := event.DecodeStrict([]byte(raw), &o); err == nil {
+			t.Errorf("%s decoded as %+v", raw, o)
+		}
+	}
+	for raw, want := range map[string]bool{
+		`{"client_order_id":"tw-1"}`:                false,
+		`{"client_order_id":"tw-1","listed":false}`: false,
+		`{"client_order_id":"tw-1","listed":true}`:  true,
+	} {
+		var o event.BoostUndecidedOrder
+		if err := event.DecodeStrict([]byte(raw), &o); err != nil || o.Listed != want || o.ClientOrderID != "tw-1" {
+			t.Errorf("%s: %+v, %v", raw, o, err)
+		}
+	}
+}
+
 func TestLifecycleAgreesWithVenue(t *testing.T) {
 	p := event.LimitOrderLifecyclePayload{OrderID: "X"}
 	if !p.AgreesWithVenue("") || !p.AgreesWithVenue("X") || p.AgreesWithVenue("Y") {

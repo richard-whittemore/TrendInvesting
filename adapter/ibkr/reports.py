@@ -135,6 +135,34 @@ class UnreportableOrder(Exception):
     """IBKR reported on this engine's order in a form the engine cannot read; the run must stop."""
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate field in execution evidence")
+    return fields
+
+
+def read_identities(path, account_id, client_id):
+    """Restore execution bindings before callbacks, including a stop before the fill write (ADR 0019)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f, object_pairs_hook=_unique_fields)
+    except FileNotFoundError:
+        return {}
+    except ValueError as err:
+        raise UnreportableOrder("{}: {}".format(path, err)) from None
+    if (not isinstance(data, dict) or set(data) != {"account", "client", "executions"}
+            or data["account"] != account_id or not _is_id(data["client"])
+            or data["client"] != client_id or not isinstance(data["executions"], dict)):
+        raise UnreportableOrder("invalid execution identities in {}".format(path))
+    for eid, binding in data["executions"].items():
+        _exec_base(eid)
+        if (not isinstance(binding, list) or len(binding) != 3 or type(binding[2]) is not bool
+                or not _is_text(binding[0]) or not _is_id(binding[1])):
+            raise UnreportableOrder("invalid execution {} in {}".format(eid, path))
+    return data["executions"]
+
+
 def _utc(at, what):
     """at in UTC, refusing a time with no zone: astimezone would read it in the server's own zone."""
     if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
@@ -302,17 +330,59 @@ class OrderReportJournal:
         self._raise_floor = raise_floor
         self._require_lock()
         self._identity_path = str(held_path) + ".executions"
-        self._identities = self._load_identities()
+        self._identities = read_identities(self._identity_path, self.account_id, self.client_id)
         for record in journalled:
             self._seed(record)
         self._awaiting_replay = {}
-        for eid, (ref, order, pending) in self._identities.items():
-            if pending and eid not in self._fills:
-                self._awaiting_replay[eid] = (self.client_id, order)
-                self._note_order_id(self.client_id, order)
-                self._remember_key((self.client_id, order), ref)
+        self._resolved_corrections = set()
         self._load_held()
+        self._restore_pending()
         self._release_held()
+
+    def _restore_pending(self):
+        """Finish interrupted writes and reserve any outstanding executions before callbacks (ADR 0019)."""
+        held_ids = set()
+        for (_, order), (record, _, awaits) in self._held.items():
+            ref = record.payload["client_order_id"]
+            for eid in sorted(awaits):
+                _exec_base(eid)
+                saved = self._identities.get(eid)
+                if (eid in held_ids or self._fill_refs.get(eid, ref) != ref
+                        or (saved is not None and saved[:2] != [ref, order])):
+                    raise UnreportableOrder("held order {} conflicts with execution {}".format(ref, eid))
+                held_ids.add(eid)
+                # A further trade of a held order reaches the hold before the binding (ADR 0019).
+                if saved is None and eid not in self._fills:
+                    self._save_binding(eid, [ref, order, True])
+        for eid, (ref, order, pending) in self._identities.items():
+            if not pending and eid not in held_ids:
+                continue
+            if eid in self._fills:
+                if pending:
+                    self._save_binding(eid, [ref, order, False])
+                continue
+            key = (self.client_id, order)
+            self._note_order_id(*key)
+            self._remember_key(key, ref)
+            self._check_key(key, ref)
+            first = self._seen.get(_exec_base(eid))
+            if first is not None or eid in self._acknowledged:
+                if (first is None or first != self._acknowledged.get(eid) or first not in self._fills
+                        or self._fill_refs[first] != ref):
+                    raise UnreportableOrder("pending execution {} conflicts with original {}; "
+                                            "check the correction in IBKR (docs/manual/paper-trading.md)".format(
+                                                eid, first))
+                self._resolved_corrections.add(eid)
+                if pending:
+                    self._save_binding(eid, [ref, order, False])
+                continue
+            if eid in self._late_fills:
+                if self._late_fills[eid] != ref or self._status.get(key) not in TERMINAL:
+                    raise UnreportableOrder("execution {} has no matching acknowledged order end".format(eid))
+                self._save_binding(eid, [ref, order, False])
+                self._seen[_exec_base(eid)] = eid
+                continue
+            self._awaiting_replay[eid] = key
 
     def _quantity(self, value, what):
         """Encode exact broker shares under the account policy (ADR 0026, D7-F); never round."""
@@ -408,26 +478,6 @@ class OrderReportJournal:
             self._seen[_exec_base(payload["fill_id"])] = payload["fill_id"]
             self._fills.add(payload["fill_id"])
 
-    def _load_identities(self):
-        """Restore execution bindings before callbacks, including a stop before the fill write (ADR 0019)."""
-        try:
-            with open(self._identity_path, encoding="utf-8") as f:
-                data = json.load(f)
-        except FileNotFoundError:
-            return {}
-        except ValueError as err:
-            raise UnreportableOrder("{}: {}".format(self._identity_path, err)) from None
-        if (not isinstance(data, dict) or set(data) != {"account", "client", "executions"}
-                or data["account"] != self.account_id or not _is_id(data["client"])
-                or data["client"] != self.client_id or not isinstance(data["executions"], dict)):
-            raise UnreportableOrder("invalid execution identities in {}".format(self._identity_path))
-        for eid, binding in data["executions"].items():
-            _exec_base(eid)
-            if (not isinstance(binding, list) or len(binding) != 3 or type(binding[2]) is not bool
-                    or not _is_text(binding[0]) or not _is_id(binding[1])):
-                raise UnreportableOrder("invalid execution {} in {}".format(eid, self._identity_path))
-        return data["executions"]
-
     def _bind_execution(self, report, pending):
         """Save the binding before accepting a trade and mark it complete after the fill write (ADR 0019)."""
         eid = report.exec_id
@@ -435,8 +485,11 @@ class OrderReportJournal:
         previous = self._identities.get(eid)
         if previous is not None and previous[:2] != binding[:2]:
             raise UnreportableOrder("execution {} changed broker identity".format(eid))
-        if previous == binding:
-            return
+        if previous != binding:
+            self._save_binding(eid, binding)
+
+    def _save_binding(self, eid, binding):
+        """Persist completion even when the fill write survived a stop before this update (ADR 0019)."""
         updated = dict(self._identities)
         updated[eid] = binding
         try:
@@ -535,7 +588,7 @@ class OrderReportJournal:
         """
         for key in sorted(self._held):
             record, status, awaits = self._held[key]
-            if self._waiting(key) or not awaits <= self._fills:
+            if self._waiting(key) or awaits - self._fills - self._resolved_corrections:
                 continue
             self._require_lock()
             self._check_key(key, record.payload["client_order_id"])
@@ -568,7 +621,7 @@ class OrderReportJournal:
                         exec_id, self._commission_wait))
         if self._started is not None and (now - self._started).total_seconds() >= self._commission_wait:
             for key, (record, status, awaits) in sorted(self._held.items()):
-                missing = sorted((awaits - self._fills) - set(self._executions))
+                missing = sorted(awaits - self._fills - self._resolved_corrections - set(self._executions))
                 if missing:
                     raise UnreportableOrder(
                         "order {} was reported {} while execution {} waited for its commission, and IBKR has not "
@@ -579,9 +632,13 @@ class OrderReportJournal:
                             self._commission_wait))
 
             if self._awaiting_replay:
-                raise UnreportableOrder("IBKR has not replayed execution {} within {} s of reconciliation; "
-                                        "check the trades in IBKR (docs/manual/paper-trading.md)".format(
-                                            min(self._awaiting_replay), self._commission_wait))
+                # A pending binding that never clears fails closed: the adapter stops on
+                # every start until it is reconciled; no command clears it (ADR 0019).
+                raise UnreportableOrder(
+                    "IBKR has not replayed execution {} within {} s of reconciliation, and its pending binding "
+                    "in {} never cleared: leave the adapter stopped and follow docs/runbooks/reconciliation.md, "
+                    "\"Recover\" (docs/manual/paper-trading.md)".format(
+                        min(self._awaiting_replay), self._commission_wait, self._identity_path))
 
     def sent(self, record):
         """Remember the request an order was sent as, for a refusal IBKR reports before any openOrder."""
@@ -770,6 +827,10 @@ class OrderReportJournal:
             raise UnreportableOrder("execution {} has side {!r}".format(report.exec_id, report.side))
         self._quantity(report.shares, "execution {}".format(report.exec_id))
         base = _exec_base(report.exec_id)
+        for eid in self._awaiting_replay:
+            if eid != report.exec_id and _exec_base(eid) == base:
+                raise UnreportableOrder("execution {} is a correction of pending execution {}, which was "
+                                        "never recorded as a fill; reconcile before continuing".format(report.exec_id, eid))
         first = self._seen.get(base)
         if first == report.exec_id:
             if self._fill_refs.get(first, report.client_order_id) != report.client_order_id:

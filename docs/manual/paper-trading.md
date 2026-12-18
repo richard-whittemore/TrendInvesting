@@ -134,6 +134,33 @@ When those all agree, one order goes out like this:
    Each report describes the order as IBKR holds it, not as the adapter
    meant it, so the engine can see if the two differ and refuse the report.
 
+### Recovering a pending execution
+
+If the adapter stops between saving the trade and recording its fill,
+restart normally first. While any binding is pending, startup checks the
+whole chain of approved logs, including runs outside IBKR's replay window,
+and the adapter's durable inputs. A matching fill finishes the interrupted
+write without recording another fill. A refused input still needs the
+[refused report procedure](order-lifecycle.md#after-a-refused-report).
+A matching `acknowledge-late-fill` needs the saved order end. A matching
+`acknowledge-correction` needs the original fill for the same order. Neither
+adds shares. See [What can go wrong](#what-can-go-wrong-and-what-the-program-does)
+for those two commands.
+
+If the original execution or commission never reappears, the adapter
+stops after `commission_wait` with "its pending binding in ... never
+cleared". The message names the `.held.executions` file beside the
+pending file, and the stop pages through the adapter unit's failure
+alert. This fails closed: it stops again on every start, and **no command
+clears it**. Stopping and starting again does not erase the evidence.
+Leave the adapter stopped, never edit the pending, held or execution
+files, and do not enter the trade by hand. Keep the original broker trade
+and commission reports, check the order and all its fills against
+`journal-query fills` on the releasing run, and follow
+[reconciliation](../runbooks/reconciliation.md), "Recover". A supported
+recovery command is not built yet: it needs an ADR note first, since a
+person's transcription is not a venue report.
+
 ## Starting the adapter
 
 Start the **engine first**: the adapter reads the engine's durable log (the

@@ -1145,6 +1145,99 @@ class OrderReportJournalTests(unittest.TestCase):
         self.assertEqual([r.event_type for r in inputs], [FILL_TYPE, LIFECYCLE_TYPE])
         self.assertFalse(after.awaiting_commission())
 
+    def test_acknowledged_pending_correction_releases_hold_only_with_original(self):
+        _, written, correction = self.held_cancellation()
+        original = correction.exec_id[:-2] + "00"
+        from snapshot import Record
+        ack = {correction.exec_id: original}
+
+        def restart(records, **kwargs):
+            inputs = []
+            journal = OrderReportJournal(ACCOUNT, 11, inputs.append, lambda: RECEIVED, COMMISSION_WAIT,
+                                         self.held_path, lambda: True, lambda: True, journalled=records, **kwargs)
+            return journal, inputs
+
+        with self.assertRaises(UnreportableOrder):
+            restart(written, acknowledged=ack)
+        fill = Record(*kinds.TARGET_WEIGHT_FILL, {"account_id": ACCOUNT, "client_order_id": "tw-1",
+                                                 "fill_id": original, "quantity": 1})
+        with self.assertRaises(UnreportableOrder):
+            restart(written + [fill])
+        after, more = restart(written + [fill], acknowledged=ack)
+        self.assertFalse(after.awaiting_commission())
+        self.assertEqual([r.payload["status"] for r in more], ["canceled"])
+        after.on_record(correction)
+        self.assertEqual(len(more), 1)
+
+    def test_pending_base_stops_correction_before_replay(self):
+        j, written, ex = self.held_cancellation()
+        after, more = self.journal(journalled=written)
+        with self.assertRaisesRegex(UnreportableOrder, "correction"):
+            after.on_record(ex._replace(exec_id=ex.exec_id[:-2] + "02"))
+        self.assertEqual(more, [])
+        after.on_record(ex)
+        after.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        self.assertEqual([r.event_type for r in more], [FILL_TYPE, LIFECYCLE_TYPE])
+
+    def test_hold_restores_trade_after_interrupted_binding_write(self):
+        j, written, ex = self.held_cancellation()
+        another = ex._replace(exec_id="another.01")
+        with mock.patch.object(j, "_bind_execution", side_effect=Died), self.assertRaises(Died):
+            j.on_record(another)
+        after, more = self.journal(journalled=written)
+        after.on_record(ex)
+        after.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        self.assertTrue(after.awaiting_commission())
+        self.assertEqual([r.event_type for r in more], [FILL_TYPE])
+        with self.assertRaises(UnreportableOrder):
+            after.on_record(another._replace(client_order_id="other", broker_order_id=9))
+        after.on_record(another)
+        after.on_record(CommissionReport(another.exec_id, Decimal("1"), "USD"))
+        self.assertEqual([r.event_type for r in more], [FILL_TYPE, FILL_TYPE, LIFECYCLE_TYPE])
+
+    def test_hold_rejects_another_orders_execution(self):
+        _, written, ex = self.held_cancellation()
+        path = Path(self.held_path + ".executions")
+        saved = json.loads(path.read_text())
+        saved["executions"][ex.exec_id] = ["other", 9, True]
+        path.write_text(json.dumps(saved))
+        with self.assertRaises(UnreportableOrder):
+            self.journal(journalled=written)
+
+    def test_duplicate_binding_keys_stop_restart(self):
+        path = Path(self.held_path + ".executions")
+        path.write_text(json.dumps({"account": ACCOUNT, "client": 11})[:-1] +
+                        ', "executions":{"trade.01":["tw-1",7,true],"trade.01":["tw-1",7,false]}}')
+        with self.assertRaises(UnreportableOrder):
+            self.journal()
+
+    def test_restart_finishes_binding_after_durable_fill(self):
+        j, written, ex = self.held_cancellation()
+        with mock.patch("reports.os.replace", side_effect=OSError("disk full")), self.assertRaises(UnreportableOrder):
+            j.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        self.assertEqual(written[-1].event_type, FILL_TYPE)
+        with mock.patch("reports.os.replace", side_effect=OSError("disk full")), self.assertRaises(UnreportableOrder):
+            self.journal(journalled=written)
+        after, more = self.journal(journalled=written)
+        self.assertEqual([r.payload["status"] for r in more], ["canceled"])
+        self.assertFalse(after.awaiting_commission())
+        later, _ = self.journal()
+        self.assertFalse(later.awaiting_commission(), "the fill may be outside the next run's log window")
+
+    def test_restart_resolves_acknowledged_pending_late_fill(self):
+        j, written = self.journal()
+        self.sent(j)
+        j.on_record(self.status("canceled"))
+        ex = execution_report(contract(), execution(order_ref="tw-1"))
+        before, _ = self.journal()
+        before.on_record(ex)
+        after, more = self.journal(journalled=written, late_fills={ex.exec_id: "tw-1"})
+        self.assertFalse(after.awaiting_commission())
+        after.on_record(ex)
+        self.assertEqual(more, [])
+        later, _ = self.journal()
+        self.assertFalse(later.awaiting_commission())
+
     def test_identity_pending_at_restart_requires_replay(self):
         j, _ = self.journal()
         j.on_record(execution_report(contract(), execution(order_ref="tw-1")))
@@ -1152,8 +1245,13 @@ class OrderReportJournalTests(unittest.TestCase):
         after, _ = self.journal(now=lambda: now)
         after.check_overdue()
         now += timedelta(seconds=COMMISSION_WAIT)
-        with self.assertRaises(UnreportableOrder):
+        # A binding that never clears fails closed, and the stop (which pages
+        # through the unit's failure alert) names the file and the runbook step.
+        with self.assertRaises(UnreportableOrder) as stop:
             after.check_overdue()
+        self.assertIn(self.held_path + ".executions", str(stop.exception))
+        self.assertIn("docs/runbooks/reconciliation.md", str(stop.exception))
+        self.assertIn('"Recover"', str(stop.exception))
 
     def test_identity_of_legacy_fill_needs_replay_before_another_execution(self):
         from snapshot import Record

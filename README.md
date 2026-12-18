@@ -109,7 +109,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   three reads (ADR 0025, amended 2026-12-14; `docs/manual/ibkr-adapter.md`).
 - The engine checks IBKR order IDs on buys and sells, including after a
   restart. The adapter saves each execution's broker ID and stops if it
-  cannot attribute a status or fill to one order ([paper trading](docs/manual/paper-trading.md)).
+  cannot attribute a status or fill to one order. A pending execution
+  that IBKR never replays stops it on every start until it is reconciled
+  by hand; no command clears it yet ([paper trading](docs/manual/paper-trading.md#recovering-a-pending-execution)).
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain

@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -395,6 +396,30 @@ type BoostUndecidedOrder struct {
 	Released      int64   `json:"released,omitempty"`
 	LimitPrice    float64 `json:"limit_price,omitempty"`
 	VenueOrderID  string  `json:"venue_order_id,omitempty"`
+}
+
+// UnmarshalJSON refuses an explicitly null listed flag, which would
+// otherwise decode as false and drop a clearance veto (ADR 0026); an omitted
+// flag keeps its meaning. Unknown fields stay refused (ADR 0015).
+func (o *BoostUndecidedOrder) UnmarshalJSON(raw []byte) error {
+	type plain BoostUndecidedOrder
+	var stated struct {
+		plain
+		Listed json.RawMessage `json:"listed"`
+	}
+	if err := DecodeStrict(raw, &stated); err != nil {
+		return err
+	}
+	*o = BoostUndecidedOrder(stated.plain)
+	switch string(stated.Listed) {
+	case "":
+	case "true":
+		o.Listed = true
+	case "false":
+	default:
+		return fmt.Errorf("boost undecided order %s: listed must be true or false", o.ClientOrderID)
+	}
+	return nil
 }
 
 // BoostRetiredOrder is an order retired as never sent

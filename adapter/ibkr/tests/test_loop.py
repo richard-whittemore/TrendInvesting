@@ -2167,6 +2167,21 @@ class LoopTests(unittest.TestCase):
         loop.close()
         self.assertEqual(len(self.engine.inputs(FILL_TYPE)), 2)
 
+    def test_old_durable_fill_resolves_pending_binding_beyond_replay_window(self):
+        self.filled_under_the_first_run()
+        identity = Path(self.pending + ".held.executions")
+        data = json.loads(identity.read_text())
+        eid = self.engine.inputs(FILL_TYPE)[-1]["payload"]["fill_id"]
+        data["executions"][eid][2] = True
+        identity.write_text(json.dumps(data))
+        second = self.fresh_run("engine.log", "run-2.log")
+        loop = self.loop(fake=self.gateway(), engine=second, engine_log=second.path,
+                         today=lambda: date(2027, 1, 11))
+        loop.start()
+        self.assertFalse(loop.reports.awaiting_commission())
+        self.assertFalse(json.loads(identity.read_text())["executions"][eid][2])
+        self.assertEqual(second.inputs(FILL_TYPE), [])
+
     def test_a_fresh_run_after_a_same_day_fill_starts_and_records_nothing_twice(self):
         # IBKR replays the day's executions under this client ID and the
         # first run's orderRef. The fresh run's Run approval names the run

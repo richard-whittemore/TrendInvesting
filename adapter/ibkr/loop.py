@@ -209,7 +209,7 @@ from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, released_quantity, run_logs)
-from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
+from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, read_identities
 from quantities import INT64_MAX, SCALE, quantity_scale, shares, valid_scale
 from wire import kinds
 import report_versions
@@ -819,7 +819,12 @@ class AdapterLoop:
         # The earlier runs' reports too: IBKR replays the day's executions
         # and the session's orders after a fresh run starts, and a report an
         # earlier run's engine recorded is never recorded again.
-        logs = run_logs(self._engine_log_path, self._session(), settled=self.pending.settled_orders())
+        # A fill written just before a stop may already be outside the replay window (ADR 0019).
+        identities = read_identities(self._pending_path + HELD_SUFFIX + ".executions", cfg.account_id, cfg.client_id)
+        if any(pending for _, _, pending in identities.values()):
+            logs = [path for path, _, _ in run_chain(self._engine_log_path)]
+        else:
+            logs = run_logs(self._engine_log_path, self._session(), settled=self.pending.settled_orders())
         chain = [(run_identity(path), read_engine_log(path)) for path in logs]
         self.reports = OrderReportJournal(
             cfg.account_id, cfg.client_id, self._record, now=self._now, commission_wait=cfg.commission_wait,
