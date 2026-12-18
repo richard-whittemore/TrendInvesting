@@ -300,8 +300,13 @@ urgent and repeats until you acknowledge it ([alerts](alerts-and-dashboard.md),
 | A held stock listed as `short-history` | Fewer than 253 prices in its last 260 sessions (more than seven missing, or too new). Sold at the rebalance, as the backtest left it out too. | Nothing. |
 | The market-data step refuses the whole stream when you name a holding with `--optional` and its bar is unusable (a missing or negative price, a split or dividend that cannot be adjusted) | No stream is written, so the engine receives no input and decides nothing for the session. | Fix the data ([market data](market-data.md)), then encode again. |
 
-The engine **stops the run** with a message, and decides nothing from the
-input, when it meets any of these:
+The engine **stops the run** on the errors below and makes no decision from
+the refused input. If several bars end at the wrong time, the engine reports
+the first mismatch in the session's sorted instrument list. A refused session
+close leaves prices and buffered histories unchanged. If the last history
+for a decision pending after a retraction conflicts with an earlier close,
+the decision and the histories already accepted stay pending. Replay reports
+the same error and leaves the same state.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
