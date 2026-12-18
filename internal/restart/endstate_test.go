@@ -2,6 +2,7 @@ package restart_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -282,38 +283,158 @@ func TestReadEndStateReadsAnEngineOrderRecordOnlyAtItsSchema(t *testing.T) {
 	}
 }
 
-// A refused retirement cannot free the incident's attempt, and a refused
-// venue report still names its order (ADR 0019, reading 4; journal.Refusals).
+func refusalMark(t *testing.T, input journal.Entry) journal.Entry {
+	t.Helper()
+	return recorded(t, journal.KindDecision, "refused:"+input.Envelope.ID, event.InputRefusedEventType, event.InputRefusedSchemaVersion,
+		event.InputRefusedPayload{InputID: input.Envelope.ID, InputType: input.Envelope.Type, Reason: "refused by the gate"})
+}
+
+// A marked retirement leaves the incident's attempt spent even if the adapter
+// later settles the sale (ADR 0019, amended 2026-10-17, reading 4; ADR 0027,
+// note of 2026-12-17).
 func TestRefusedRetirementLeavesSaleAttempted(t *testing.T) {
 	const sale = "joint-sale-1"
-	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
-	released := []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, sale)}
+	released := endedWithAnUnsentSale(t)
 	retired := retiredEntry(t, sale)
-	mark := func(input journal.Entry) journal.Entry {
-		return recorded(t, journal.KindDecision, "refused:"+input.Envelope.ID, event.InputRefusedEventType, event.InputRefusedSchemaVersion,
-			event.InputRefusedPayload{InputID: input.Envelope.ID, InputType: input.Envelope.Type, Reason: "refused by the gate"})
-	}
-	unspent := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentInForce: &event.IncidentInForce{
-		IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false), SaleRetiredAttempts: 1}}
+	t.Run("settlement after marked retirement", func(t *testing.T) {
+		entries := append(slices.Clone(released), retired, refusalMark(t, retired))
+		settlement := neverSent(sale)
+		end, err := restart.ReadEndState(entries, "joint", "run-1.log", settlement)
+		if err == nil || !strings.Contains(err.Error(), "settlement of order "+sale) || !strings.Contains(err.Error(), "marks its retirement as refused") {
+			t.Errorf("ReadEndState: attempted=%v retired=%d err=%v, want settlement of %s refused", end.SaleAttempted, end.SaleRetiredAttempts, err, sale)
+		}
+		approval := saleApproval(false, 1)
+		approval.IncidentInForce.SaleSettlements = []event.NeverSentSettlement{settlement}
+		if err := restart.CheckSaleAttempt(entries, approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), "settlement of order "+sale) || !strings.Contains(err.Error(), "marks its retirement as refused") {
+			t.Errorf("CheckSaleAttempt = %v, want settlement of %s refused", err, sale)
+		}
+	})
+	again := retired
+	again.Envelope.ID = "retired:again"
+	unknown := atVersion(retired, 99)
 	report := saleReported(t, sale)
 	fill := fillOf(t, sale, "joint")
-	for name, tail := range map[string][]journal.Entry{
-		"marked retirement": {retired, mark(retired)},
-		"marked lifecycle":  {report, mark(report), retired},
-		"marked fill":       {fill, mark(fill), retired},
+	for _, c := range []struct {
+		name  string
+		tail  []journal.Entry
+		count int
+	}{
+		{"marked retirement", []journal.Entry{retired, refusalMark(t, retired)}, 0},
+		{"later matching retirement", []journal.Entry{retired, refusalMark(t, retired), again}, 0},
+		{"marked unknown version then matching retirement", []journal.Entry{unknown, refusalMark(t, unknown), again}, 0},
+		{"second sale retired", []journal.Entry{retired, refusalMark(t, retired), sessionInput(t, "session:2"),
+			incidentSaleAgain(t, incidentID), saleReleased(t, "joint-sale-2"), retiredEntry(t, "joint-sale-2")}, 2},
+		{"marked lifecycle still names sale", []journal.Entry{report, refusalMark(t, report), retired}, 0},
+		{"marked fill still names sale", []journal.Entry{fill, refusalMark(t, fill), retired}, 0},
 	} {
-		entries := append(slices.Clone(released), tail...)
-		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
-		if err != nil || !end.SaleAttempted || end.SaleClientOrderID != sale || end.SaleRetiredAttempts != 0 {
-			t.Errorf("%s: attempted=%v order=%q retired=%d err=%v, want the released sale still attempted", name, end.SaleAttempted, end.SaleClientOrderID, end.SaleRetiredAttempts, err)
-		}
-		if err := restart.CheckSaleAttempt(entries, unspent, "run-1.log"); err == nil || !strings.Contains(err.Error(), sale) {
-			t.Errorf("%s: CheckSaleAttempt = %v, want refusal naming %s", name, err, sale)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			entries := append(slices.Clone(released), c.tail...)
+			end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+			if err != nil || !end.SaleAttempted || end.SaleClientOrderID != sale || end.SaleRetiredAttempts != c.count {
+				t.Errorf("attempted=%v order=%q retired=%d err=%v, want %s attempted and %d retired", end.SaleAttempted, end.SaleClientOrderID, end.SaleRetiredAttempts, err, sale, c.count)
+			}
+			if err := restart.CheckSaleAttempt(entries, saleApproval(false, 2), "run-1.log"); err == nil || !strings.Contains(err.Error(), sale) {
+				t.Errorf("CheckSaleAttempt = %v, want refusal naming %s", err, sale)
+			}
+		})
 	}
-	damaged := append(slices.Clone(released), retired, mark(report))
-	if _, err := restart.ReadEndState(damaged, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "run-1.log") || !strings.Contains(err.Error(), retired.Envelope.ID) {
-		t.Errorf("damaged mark: ReadEndState error = %v, want refusal naming the log and retirement", err)
+}
+
+func saleApproval(attempted bool, retired int) event.OperatorRunApprovedPayload {
+	return event.OperatorRunApprovedPayload{AccountID: "joint", IncidentInForce: &event.IncidentInForce{
+		IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(attempted), SaleRetiredAttempts: retired}}
+}
+
+// A mark that leaves the sale's state unknown refuses both readings, even
+// when the approval clears the incident or states the attempt spent (ADR
+// 0027, notes of 2026-12-17; journal.Refusals).
+func TestDamagedSaleMarkRefusesApprovalAndStart(t *testing.T) {
+	const sale = "joint-sale-1"
+	retired := retiredEntry(t, sale)
+	failed := recorded(t, journal.KindDecision, "failed:"+retired.Envelope.ID, event.InputRefusedEventType, event.InputProcessingFailedVersion,
+		event.InputProcessingFailedPayload{InputID: retired.Envelope.ID, InputType: retired.Envelope.Type, Outcome: event.OutcomeProcessingFailed, Reason: "failed to count retirement"})
+	wrong := refusalMark(t, saleReported(t, "other"))
+	for _, c := range []struct {
+		name             string
+		input, mark      journal.Entry
+		processingFailed bool
+	}{
+		{"retirement", retired, wrong, false},
+		{"processing failed", retired, failed, true},
+		{"fill", fillOf(t, sale, "joint"), wrong, false},
+		{"lifecycle", saleReported(t, sale), wrong, false},
+		{"unknown order may name the sale", saleReported(t, "unknown"), wrong, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			entries := append(endedWithAnUnsentSale(t), c.input, c.mark)
+			check := func(reader string, err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") || errors.Is(err, journal.ErrProcessingFailed) != c.processingFailed {
+					t.Errorf("%s = %v, want unreadable sale attempt in run-1.log (processing failure %v)", reader, err, c.processingFailed)
+				}
+			}
+			_, err := restart.ReadEndState(entries, "joint", "run-1.log")
+			check("ReadEndState", err)
+			check("unspent", restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"))
+			check("spent", restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run-1.log"))
+			cleared := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}
+			check("clear", restart.CheckSaleAttempt(entries, cleared, "run-1.log"))
+		})
+	}
+}
+
+// Only marks on evidence for the incident's sales or a supplied settlement
+// affect this reading (ADR 0019, amended 2026-10-17, reading 4). An unknown
+// order may name every earlier release (ADR 0026, point 2, "Boost").
+func TestDamagedMarkOutsideTheSaleAttempt(t *testing.T) {
+	const sale = "joint-sale-1"
+	wrong := refusalMark(t, saleReported(t, "wrong"))
+	for _, input := range []journal.Entry{saleCleared(t, "other"), retiredEntry(t, "other"), fillOf(t, "other", "joint"), saleReported(t, "other")} {
+		t.Run(input.Envelope.Type, func(t *testing.T) {
+			entries := append(endedWithAnUnsentSale(t), saleReleased(t, "other"), input, wrong, retiredEntry(t, sale))
+			end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+			if err != nil || end.SaleAttempted || end.SaleRetiredAttempts != 1 {
+				t.Errorf("ReadEndState: attempted=%v retired=%d err=%v, want only the sale retired", end.SaleAttempted, end.SaleRetiredAttempts, err)
+			}
+			if err := restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"); err != nil {
+				t.Errorf("CheckSaleAttempt = %v, want no error", err)
+			}
+		})
+	}
+	t.Run("Normal", func(t *testing.T) {
+		entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, sale), retiredEntry(t, sale), wrong}
+		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+		if err != nil || end.IncidentID != "" || end.SaleAttempted {
+			t.Errorf("ReadEndState = %+v, %v, want Normal", end, err)
+		}
+	})
+}
+
+// A settlement is checked even for a log ending Normal (ADR 0019, "A sale
+// an ended run never sent"). A damaged mark on its order refuses the reading.
+func TestDamagedMarkOnASettledOrder(t *testing.T) {
+	const sale = "joint-sale-1"
+	wrong := refusalMark(t, saleReported(t, "wrong"))
+	t.Run("release input", func(t *testing.T) {
+		entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, sale), wrong}
+		if _, err := restart.ReadEndState(entries, "joint", "run-1.log", neverSent(sale)); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
+			t.Errorf("ReadEndState = %v, want unreadable sale attempt in run-1.log", err)
+		}
+	})
+	t.Run("unrelated mark before release", func(t *testing.T) {
+		entries := []journal.Entry{saleReported(t, "unknown"), wrong, sessionInput(t, "session:1"), saleReleased(t, sale)}
+		if _, err := restart.ReadEndState(entries, "joint", "run-1.log", neverSent(sale)); err != nil {
+			t.Errorf("ReadEndState = %v, want the settlement accepted", err)
+		}
+	})
+	for _, input := range []journal.Entry{retiredEntry(t, sale), fillOf(t, sale, "joint"), saleReported(t, sale)} {
+		t.Run(input.Envelope.Type, func(t *testing.T) {
+			entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, sale), input, wrong}
+			_, err := restart.ReadEndState(entries, "joint", "run-1.log", neverSent(sale))
+			if err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
+				t.Errorf("ReadEndState = %v, want unreadable sale attempt in run-1.log", err)
+			}
+		})
 	}
 }
 
@@ -405,8 +526,8 @@ func TestCheckSaleAttemptRefusesAnUnreadableInheritedApproval(t *testing.T) {
 // never attempts it again when told (ADR 0019, amended 2026-10-15: one
 // attempt per incident, never retried automatically). So an approval
 // carrying the incident in force with the sale not attempted is refused
-// when the approved log records an attempt; stating it attempted is always
-// accepted, since the owner may have sold by hand.
+// when the approved log records an attempt. A readable log need not
+// record an attempt the owner made by hand.
 func TestAnApprovalNeverUnderstatesTheSaleAttempt(t *testing.T) {
 	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
 	carried := func(attempted bool) event.OperatorRunApprovedPayload {

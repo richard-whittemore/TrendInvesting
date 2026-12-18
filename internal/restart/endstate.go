@@ -95,10 +95,11 @@ type PendingCashRead struct {
 // accountID, end in, with the adapter's settlements of the orders that log
 // released and the adapter never sent (ReadSettlements): those of another
 // log are left out, and each of logName's is applied after the log's last
-// record, since its run had ended (saleAttemptAtEnd). A record that is
-// evidence of it and cannot be decoded, and a settlement the log does not
-// bear out, refuses, naming it in logName, rather than being read as
-// nothing.
+// record, since its run had ended (saleAttemptAtEnd). A retirement marked
+// refused leaves the sale attempted (ADR 0027, note of 2026-12-17). A
+// damaged mark on evidence for the incident's sales or a settlement,
+// undecodable evidence or a settlement the log does not bear out refuses
+// the reading, naming logName, even if the owner will clear the incident.
 func ReadEndState(entries []journal.Entry, accountID, logName string, settlements ...event.NeverSentSettlement) (EndState, error) {
 	var end EndState
 	var err error
@@ -212,8 +213,8 @@ type saleAttempt struct {
 	clientOrderID string
 	retired       int
 	settled       []event.NeverSentSettlement
-	// passed are the incident's sales whose recorded retirement this
-	// build's rule refuses, not counted in retired (countPassed), and
+	// passed are the incident's sales whose recorded retirement the log
+	// or this build refuses, not counted in retired (countPassed), and
 	// counted those this log's records count there.
 	passed, counted map[string]bool
 	// spentBy is the first sale countPassed counted, empty when none: the
@@ -230,21 +231,29 @@ type saleAttempt struct {
 // after it was planned is no attempt, since nothing was sent (ADR 0019,
 // amended 2026-10-17, reading 4, as the owner's decision of 2026-10-22
 // reads it), but only by a retirement the engine applies (retirements):
-// one it refuses leaves the attempt spent, even when the log plans and
-// retires a later sale (countPassed; fail closed, AGENTS.md). So is
-// a sale settled, after the log's run ended, by the adapter's settlement
-// that it never sent it (event.NeverSentSettlement), which the run's engine
-// could never be told: each of settlements is applied after the log's last
-// record by the same rule, and must name the input whose committed reply
-// released its order; any it does not bear out refuses, naming it, since a
-// settlement is the owner's statement, never silently dropped (fail
-// closed). It returns the attempt's client order ID when the sale was sent,
-// and how many of the incident's sales were retired, counting those the
-// log's own approval carried and those the recording engine retired by an
-// earlier rule (countPassed), so the next attempt's client order ID is never
-// a retired order's (ADR 0026, point 2, "Order identity"), with the
-// settlements that retired the incident's sales. A log that ended Normal has
-// no incident and no attempt; its settlements are still checked.
+// a refusal leaves the attempt spent even if the log plans and retires a
+// later sale (countPassed).
+//
+// A retirement marked refused retired nothing (ADR 0027, note of 2026-12-17).
+// Rules 1.43.0 could also mark a report the engine counted. To fail closed,
+// neither a later retirement nor an adapter settlement of that order can
+// free the attempt. A marked fill or lifecycle report still names its order
+// (ADR 0026, point 2, "Boost"). A damaged mark, including a processing
+// failure (journal.Refusals), on a retirement or venue report that may name
+// an incident sale or an order being settled, or on the input a settlement
+// names, refuses the reading and names logName (AGENTS.md).
+//
+// Each settlement (event.NeverSentSettlement) is checked after the last
+// record by the same retirement rule and must name the input whose committed
+// reply released the order. A settlement the log does not bear out refuses
+// the reading by name. The owner's statement is never silently dropped.
+//
+// The result includes the attempt's client order ID when sent, the settlements
+// that retired incident sales and the retirement count. This counts retirements
+// carried by the log's approval and those under earlier rules (countPassed)
+// so the next attempt never reuses a retired ID (ADR 0026, point 2, "Order
+// identity"). A Normal log has no incident or attempt. Its settlements are
+// still checked.
 func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName string, settlements []event.NeverSentSettlement) (saleAttempt, error) {
 	if incident == "" && len(settlements) == 0 {
 		return saleAttempt{}, nil
@@ -261,17 +270,23 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	}
 	a := saleAttempt{passed: map[string]bool{}, counted: map[string]bool{}}
 	sales := map[string]bool{} // the incident's planned sales, by client order ID
-	input := ""                // the input whose decisions the entry is among
+	settling, settlementInputs := map[string]bool{}, map[string]bool{}
+	for _, s := range settlements {
+		settling[s.Retirement.ClientOrderID] = true
+		settlementInputs[s.InputID] = true
+	}
+	markedRetirements := map[string]bool{}
+	input := "" // the input whose decisions the entry is among
 	r := newRetirements(accountID)
 	refusals := journal.Refusals(entries)
 	for i, entry := range entries {
 		env := entry.Envelope
 		refusal, marked := refusals[i]
-		if refusal.Damaged != nil {
-			return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, refusal.Damaged)
-		}
 		if entry.Kind == journal.KindInput {
 			input = env.ID
+			if refusal.Damaged != nil && (settlementInputs[input] || r.reportNamesSale(env, sales, settling)) {
+				return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, refusal.Damaged)
+			}
 		}
 		switch {
 		case entry.Kind == journal.KindInput && env.Type == event.OperatorRunApprovedEventType:
@@ -305,6 +320,22 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			if err := decode(env, &p); err != nil {
 				return saleAttempt{}, err
 			}
+			id := p.ClientOrderID
+			if refusal.Damaged != nil && (sales[id] || settling[id]) {
+				return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, refusal.Damaged)
+			}
+			// Keep the refusal even at a schema this build cannot apply.
+			// A later retirement or settlement cannot undo the mark
+			// (ADR 0027, note of 2026-12-17; journal.Refusals).
+			if marked {
+				markedRetirements[id] = true
+			}
+			if markedRetirements[id] {
+				if sales[id] {
+					a.refuse(id)
+				}
+				continue
+			}
 			// The engine refuses a retirement it cannot read (ADR 0015), so
 			// it retired nothing and the attempt stays spent. Boost's engine
 			// reads version 1 only; version 2 holds fractional quantities
@@ -313,16 +344,13 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			if !slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) || p.ValidateSchema(env.SchemaVersion) != nil {
 				continue
 			}
-			// A marked retirement retired nothing (journal.Refusals).
-			// Marked fills and lifecycle reports still name orders in
-			// observe (ADR 0026, point 2, "Boost").
-			applied := !marked && r.retire(env.ID, p) == nil
+			err := r.retire(env.ID, p)
 			switch {
-			case !sales[p.ClientOrderID]:
-			case !applied:
-				a.refuse(p.ClientOrderID)
+			case !sales[id]:
+			case err != nil:
+				a.refuse(id)
 			default:
-				a.retireSale(p.ClientOrderID)
+				a.retireSale(id)
 			}
 		default:
 			if err := r.observe(entry, input, logName, decode); err != nil {
@@ -334,6 +362,9 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		id := s.Retirement.ClientOrderID
 		if err := s.Validate(); err != nil {
 			return saleAttempt{}, fmt.Errorf("restart: the adapter's settlement for %s is refused: %w", logName, err)
+		}
+		if markedRetirements[id] {
+			return saleAttempt{}, fmt.Errorf("restart: the adapter's settlement of order %s as never sent is refused: %s marks its retirement as refused", id, logName)
 		}
 		if err := r.retire("never-sent:"+s.InputID+":"+id, s.Retirement); err != nil {
 			return saleAttempt{}, fmt.Errorf("restart: the adapter's settlement of order %s as never sent is refused: %s does not bear it out: %w", id, logName, err)
@@ -349,7 +380,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	return a, nil
 }
 
-// refuse records that this build's rule refuses a recorded retirement of the
+// refuse records that the log or this build refuses a retirement of the
 // incident's sale id, unless the sale is counted in retired already.
 func (a *saleAttempt) refuse(id string) {
 	if !a.counted[id] {
@@ -358,13 +389,12 @@ func (a *saleAttempt) refuse(id string) {
 }
 
 // countPassed counts, when the log plans the incident's sale next, each
-// earlier sale whose recorded retirement this build's rule refuses: the next
-// attempt is planned only once the one before is retired (ADR 0019, amended
-// 2026-10-17, reading 4), so the engine that recorded the log applied that
-// retirement. An engine of rules version 1.41.0 or earlier did, after a
-// report it had refused (targetweight.RulesVersion). The sale's client order
-// ID is used up, so a later attempt never has it (ADR 0026, point 2, "Order
-// identity").
+// earlier sale whose recorded retirement the log or this build refuses.
+// The next attempt requires a retirement (ADR 0019, amended 2026-10-17,
+// reading 4). Rules 1.41.0 and earlier could apply one after a refused
+// venue report (targetweight.RulesVersion). Even if a mark contradicts
+// the later plan, reserve the earlier client order ID against reuse
+// (ADR 0026, point 2, "Order identity").
 //
 // Invariant: the sale may have reached the venue, so it spends the
 // incident's one attempt for the rest of the reading, whatever becomes of a
@@ -423,6 +453,21 @@ type retirements struct {
 
 func newRetirements(account string) *retirements {
 	return &retirements{account: account, released: map[string]event.OrderReleasedPayload{}, releasedBy: map[string]string{}, retired: map[string]bool{}, named: map[string]bool{}}
+}
+
+// reportNamesSale reports whether a fill or lifecycle report may name a
+// sale of the incident or an order being settled. As in observe, an
+// unrecognised ID may name any earlier release (ADR 0026, point 2, "Boost").
+func (r *retirements) reportNamesSale(env event.Envelope, sales, settling map[string]bool) bool {
+	names, ok := event.VenueReportNames(env, func(id string) bool { _, ok := r.released[id]; return ok })
+	if ok {
+		for id := range r.released {
+			if (sales[id] || settling[id]) && names(id) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // observe records what entry says of an order a retirement may name, as the
@@ -542,13 +587,15 @@ func (s SaleRetirements) Retire(inputID string, p event.OrderRetiredPayload) boo
 // identity"). The adapter's settlements of never-sent sales the approval
 // carries are read as ReadEndState reads them, by the engine's own rule:
 // one the log does not bear out, or that is of no sale of the incident,
-// refuses the approval (fail closed, AGENTS.md). Stating an attempt is
-// always accepted, since the owner may have sold by hand. logName names the
-// approved log in a refusal.
+// refuses the approval (fail closed, AGENTS.md). The owner may state a hand
+// sale the log does not record. Even then, or when clearing the incident,
+// the attempt must be readable, including its refusal marks (ADR 0027,
+// note of 2026-12-17). logName names the approved log in a refusal.
 func CheckSaleAttempt(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
 	in := approval.IncidentInForce
-	if in == nil || *in.SaleAttempted && len(in.SaleSettlements) == 0 {
-		return nil
+	if in == nil {
+		_, err := saleAttemptAtEnd(entries, approval.IncidentID, approval.AccountID, logName, nil)
+		return err
 	}
 	sale, err := saleAttemptAtEnd(entries, in.IncidentID, approval.AccountID, logName, in.SaleSettlements)
 	if err != nil {

@@ -76,6 +76,9 @@ runbook has the template; the file must also hold the key `starting_book`,
   incident (ADR 0019), so a new run told "attempted" never tries it again.
   If the log marks a retirement as refused (`strategy.input.refused`), the
   sale still counts as attempted even when the retirement matches the release.
+  A later retirement of that order cannot free the attempt. Both
+  `operator approve` and the start check refuse a never-sent settlement
+  of that order. Keep the evidence unchanged and check the order at IBKR.
   The attempt also stays used up when the log retires the sale as never sent
   after a report from IBKR that the engine refused and that may have been
   about that sale: the sale may have reached IBKR. Engines before rules
@@ -153,17 +156,21 @@ fraction of a share, don't start the run, and open an issue.
 
 If a refusal mark is damaged or names the wrong input, `operator approve`
 can't tell whether the engine counted the report. It refuses the log with
-`cannot be read back` for the Traditional IRA and when checking Boost's
-incident sale or a never-sent settlement. Leave the log where it is,
-unchanged, check every open order at IBKR, and open an issue.
+`cannot be read back` for the Traditional IRA. For Boost, it and the fresh
+run's start check refuse a damaged mark on a retirement, fill or order
+status that may name an incident sale or an order being settled, or on the
+input a settlement names. Both check the sales of the incident the log
+ended in, even when the approval clears it or states the attempt spent.
+Neither `-clear-incident` nor `-sale-attempted` bypasses a refusal. Leave
+the log unchanged, check every open order at IBKR and open an issue.
 
 **A report the engine counted before it failed** (rules version 1.44.0 on)
 refuses the log the same way, saying the `state needs investigation`. The engine
 stopped itself at that report, and `-resume` refuses the log too, so a fresh run
-is the only way on, once the cause is known. For Boost with no incident in
-force and no settlement to check, `operator approve` warns
-`CHECK IBKR FIRST` and needs the book. See [engine](engine.md), "A report counted
-before the engine failed".
+is the only way on once the cause is known. For Boost, if the mark affects
+neither an incident sale nor a settlement, `operator approve -log` warns
+`CHECK IBKR FIRST` and requires the book (`-positions`, `-cash`, `-currency`).
+See [engine](engine.md), "A report counted before the engine failed".
 
 A log of rules before 1.43.0 (its first line names the version) holds no such
 record. There the tool reads the sell as cancelled and gives no warning, so
@@ -245,7 +252,7 @@ runbook"); the section is named where there is one.
 | `<id> in ... is at schema version <n>, not one of [...] this build reads`, or an order record that `cannot be read back` (read when the incident names an order) | Refuses: a record of the state, the last decision (which states Boost's latch), a reconciliation result (which may leave a cash difference pending), one that may place the incident's order, or one that may be the incident's one sale back to 98% (planned, released or withheld) is never passed over. `operator approve` refuses the same way, and also for a kill switch or for the cash reading paired with the latest account snapshot. A decision below version 7 is refused too: those are from builds before 2026-10-22. | Use the build that wrote the log, or a newer one. The cash reading is the adapter's record, not the engine's: if the adapter was newer than the engine, use the `operator` of the engine build that matches that adapter. |
 | `the approval clears incident "...", but ... ended ... in incident ...: an approval clears only that incident, by its ID`, or `the approval carries incident "..." in force, but ... the incident in force is that one, under its ID` | Refuses, naming the log's incident: the continued incident's ID, or else the ID of the first `strategy.engine.state` record out of Normal. | Use that ID. |
 | `the approval clears incident "...", but ... records no incident: it ended normal`, or `the approval carries incident "..." in force, but ... records no incident: it ended normal` | Refuses: there is nothing to clear or continue. | Write `"incident_id": ""` and `"incident_in_force": null`. |
-| `... records an attempt of incident ...'s one sale back to 98% ..., but the approval states it not attempted` | Refuses: the new run would try the sale again, and the rule is one attempt per incident (ADR 0019, amended 2026-10-15). Saying attempted is always accepted. | Write the approval again with `operator approve`, without hand edits and without `-sale-attempted`: the tool takes the recorded attempt from the log and carries it attempted (it refuses the flag here, since the log already records the attempt) ([operator](operator.md), "An approval"). |
+| `... records an attempt of incident ...'s one sale back to 98% ..., but the approval states it not attempted` | Refuses: the new run would try the sale again, and the rule is one attempt per incident (ADR 0019, amended 2026-10-15). You may state a hand sale once the attempt can be read. | Write the approval again with `operator approve`, without hand edits and without `-sale-attempted`: the tool takes the recorded attempt from the log and carries it attempted (it refuses the flag here, since the log already records the attempt) ([operator](operator.md), "An approval"). |
 | `the approval carries the settlement of order(s) ... as never sent, which ... does not record as a sale of incident ...`, or `... records <n> of incident ...'s sales back to 98% retired as never sent, but the approval states <m>` | Refuses: the approval's account of the incident's sales is not the log's. | Write the approval again with `operator approve`, without hand edits. |
 | `restart: ... ends with a cash difference pending a reading of IBKR's statement and not yet decided: ...` | Refuses an approval that states no starting book: the fresh run would forget the difference (ADR 0019, amended 2026-10-21). | If the difference is a transfer you made, check the account in IBKR after the transfer and write the approval again with that book (`-positions`, `-cash`, `-currency`): the book you state replaces the pending difference, which is then no longer tracked. If you can't explain it, don't state a book to get past this: follow [reconciliation](reconciliation.md) first. Waiting works only while the run can still go on: a crashed run can be resumed and left to settle the difference, but a run you stopped cannot, so next time stop the engine only once it is settled. |
 | `... holds nothing past its configuration, and this run's configuration input is the one it opens with ...: resume ... with -resume, or declare a new start with -as-of` | Refuses: the latest log is a start cut short with this very start (configuration and `-as-of`), and a crash of this run before its approval was recorded could not be told apart from it. | Resume that log, or pick a new `TI_AS_OF`. |
