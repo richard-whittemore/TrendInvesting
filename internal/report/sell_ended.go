@@ -93,7 +93,7 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 // count is unknown and the engine may have stopped.
 func (l sellLog) buyPhase(tag string) string {
 	if l.markedTwice {
-		return "A report from IBKR or the adapter carries more than one mark in the log, so whether the engine counted it is unknown; it is read here as counted, and the engine may have stopped, so take no buys as planned. Start no run from this log, step (4) below included, until the cause is found: docs/manual/engine.md, 'A report counted before the engine failed', says what to do."
+		return "A report from IBKR or the adapter carries more than one mark in the log, so whether the engine counted it is unknown; it is read here as counted, and the engine may have stopped, so take no buys as planned. Start no run from this log, step (4) below included, until the cause is found: docs/manual/engine.md, 'A report marked more than once', says what to do."
 	}
 	if l.failed {
 		return "The engine counted a report from IBKR or the adapter, then failed and stopped, so it plans no more buys. Start no run from this log, step (4) below included, until the cause is found: docs/manual/engine.md, 'A report counted before the engine failed', says what to do."
