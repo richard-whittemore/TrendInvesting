@@ -426,7 +426,9 @@ real defect in the order path, and it fails closed.
 Before IRA paper trading, [plan.md §9 Phase 3](../live-trading/plan.md#9-phases)
 requires one real month-end decided cleanly plus one rehearsed month
 (2026-10-28 owner decision). Use [shadow replay](shadow-replay.md#rehearsing-an-ira-month)
-on the Mac mini with the installed build's commit and recorded start time.
+on the server with the installed engine, a copy of the selected log and
+the recorded start time. Require its PASS and the separate recorded month
+checks.
 For the Traditional IRA the owner replaced the real month-end with about one
 week of clean dry-run deliveries (2026-11-04), so its first real month-end,
 2026-11-30, is decided in paper.

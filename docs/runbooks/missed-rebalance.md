@@ -309,9 +309,10 @@ order".
 ## Rehearsing a month
 
 For the [IRA dry-run gate](../live-trading/plan.md#9-phases), replay a
-recorded month on the Mac mini with **the installed engine's commit**.
-Use [shadow replay](../manual/shadow-replay.md#running-it) and the checks
-below. A shadow PASS alone can reproduce a bad month perfectly. Richard
+recorded month **on the server through the installed engine** (owner
+decision, 2026-10-28). Require both a [shadow replay](../manual/shadow-replay.md#rehearsing-an-ira-month)
+PASS on a private copy and a successful `ira-month-check` on the same
+bytes. A shadow PASS alone can reproduce a bad month perfectly. Richard
 still signs both halves in the [checklist](ira-drill-checklist.md).
 This cannot repair a missed month, establish fractional adapter readiness
 (M6b) or authorize orders. The Traditional IRA is already on paper. Never
@@ -341,7 +342,6 @@ ssh "$server" 'sudo ti-release --status' | tee ~/shadow/install.txt
 stamp=$(scripts/build-stamp.sh --require-clean)
 grep -Fx "engine: $stamp" ~/shadow/install.txt
 grep -Fx "  ti-engine: $stamp" ~/shadow/install.txt
-make engine
 ```
 
 Require a known engine tag and no unfinished install or warning. The
@@ -371,33 +371,88 @@ requires a separate replay folder.
 
 ### Replay and check the selected run
 
-Run the manual's command **without** `-expected`. Keep the report and check
-the selected log in the main section, above any older-rules section.
-Require a complete comparison and identical full `recorded by` and
-`re-decided by` versions for that log. An abandoned start, older-rules
-report, stop, skipped input or difference cannot qualify.
+Optionally run the [pre-install comparison](../manual/shadow-replay.md#running-it)
+on the Mac mini first, without `-expected`. Its report can flag problems
+early. Only the server replay counts toward this gate.
+
+**Run the installed engine on the server.** Continue in the same Mac mini
+Bash session. The SSH commands put the frozen log in a new private folder
+under the SSH user's home, verify its checksum and run the installed binary
+there as that user. Never pass the live log or engine directory to replay.
+Keep the copy separate from service state and retain its location privately.
 
 ```bash
-bin/ti-engine shadow-replay ~/shadow/boost ~/shadow/"$ira" 2>&1 | tee ~/shadow/report.txt
-tail -n 1 ~/shadow/report.txt | grep '^PASS: '
+remote=$(ssh "$server" 'umask 077; mktemp -d ira-month.XXXXXXXX')
+[[ $remote =~ ^ira-month[.][a-zA-Z0-9]{8}$ ]] || exit 1
+printf '%s\n' "$remote" > ~/shadow/server-folder.txt
+ssh "$server" "umask 077; cat > '$remote/month.log'" < "$log"
+digest=$(shasum -a 256 < "$log")
+verify_copy() {
+  printf '%s  month.log\n' "${digest%% *}" | ssh "$server" "cd '$remote' && sha256sum -c -"
+}
+verify_copy
 ```
 
-Run the same comparison on the selected log alone to isolate its refusal
-count. Even a matching replay can have refused an input. The durable log
-does not store the original wire reply, so an empty decision group cannot
-prove what happened (`internal/journal/recorder.go`, ADR 0027). Require
-**no** `the candidate refused` line. A refusal leaves the gate pending.
+Run the installed binary below. If you know the installed tag predates
+the subcommand, keep the failed invocation's output in `month.txt` and
+follow the same-tag instructions below. This exception applies only to
+an unavailable subcommand. A failed comparison always stops the gate.
 
 ```bash
-bin/ti-engine shadow-replay "$log" 2>&1 | tee ~/shadow/month.txt
+ssh "$server" "cd '$remote' && /opt/trend-investing/bin/ti-engine shadow-replay month.log" 2>&1 | tee ~/shadow/month.txt
 tail -n 1 ~/shadow/month.txt | grep '^PASS: '
 awk '/the candidate refused/ {exit 1}' ~/shadow/month.txt
+verify_copy
+```
+
+Require exit zero and **PASS** without `-expected`. Check the selected log
+in the main section, above any older-rules section. Require a complete
+comparison from the recorded start time and identical full `recorded by`
+and `re-decided by` versions. An abandoned start, older-rules report, stop,
+skipped input or difference cannot qualify. Replay this log alone so the
+refusal count applies to it. Require **no** `the candidate refused` line.
+Even a matching replay can have refused an input. The durable log lacks
+the original wire reply, so an empty decision group cannot prove what
+happened (`internal/journal/recorder.go`, ADR 0027).
+
+**If the installed build predates `shadow-replay`**, keep its diagnostic.
+Also run that exact tag's own Linux x86_64 `ti-engine` release asset on
+the server against the same verified copy. Verify its checksum and build
+attestation as for [an installed release](../manual/server.md#upgrading-the-programs).
+Place the verified executable in the private server folder, leaving the
+installation untouched. If Bash exited, restore the same settings and
+variables, read `remote` from `~/shadow/server-folder.txt` and redefine
+`verify_copy` above. Keep the original copies and reports.
+
+```bash
+verify_copy
+ssh "$server" "cd '$remote' && sha256sum ti-engine && ./ti-engine shadow-replay month.log" 2>&1 | tee ~/shadow/release-month.txt
+tail -n 1 ~/shadow/release-month.txt | grep '^PASS: '
+awk '/the candidate refused/ {exit 1}' ~/shadow/release-month.txt
+verify_copy
+```
+
+Apply the same version and comparison checks. Record the missing
+subcommand, tag, binary checksum, which binary ran and both outcomes.
+If the same-tag asset also lacks the subcommand or cannot produce the
+required PASS, leave the gate pending. Never substitute a different tag
+or a Mac build.
+
+**Check the recorded month on the Mac mini.** The server has no Go.
+Use the private copies, including predecessor logs. Verify the installed
+engine still matches the recorded tag.
+
+```bash
+ssh "$server" 'sudo ti-release --status' | tee ~/shadow/install-after.txt
+grep -Fx "engine: $stamp" ~/shadow/install-after.txt
+grep -Fx "  ti-engine: $stamp" ~/shadow/install-after.txt
 go run ./scripts/ira-month-check ~/shadow/"$ira.config" "$stamp" "$log" "$close" 2>&1 | tee ~/shadow/check.txt
 shasum -a 256 -c ~/shadow/SHA256SUMS
 ```
 
-Require `<close> recorded month checks passed` and successful exits
-throughout. The helper only reads committed records. It uses the engine's
+Require `<close> recorded month checks passed` and successful exits.
+That includes **no withheld picks** and explicit **`send=false` on every
+release**. The helper reads committed records only. It uses the engine's
 configuration loader and restart checks because a file checksum cannot
 reproduce load-time defaults or establish the state an approval must carry.
 

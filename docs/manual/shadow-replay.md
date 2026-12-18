@@ -36,16 +36,16 @@ real session to date in minutes, but only the sessions recorded under the
 rules version production runs now decide whether it passes: those
 recorded under older rules are reported, not gated (see "Logs recorded
 under older rules" below). Right after a rule change that can be a short
-span; the report names each account's first and last gated session. It
-runs on the Mac mini (or in CI), never on
-the trading server, and needs no IBKR login and no market data: everything
-it reads is in the logs.
+span; the report names each account's first and last gated session. The
+pre-install comparison runs on the Mac mini or in CI. The [IRA month
+rehearsal](#rehearsing-an-ira-month) runs on the trading server. Both
+read copied logs and need no IBKR login or market data.
 
 It is `ti-engine shadow-replay`, a subcommand of the engine program itself,
 so the build you test is the same commit as the build you install,
 re-deciding through the same composition the engine uses to run
-(`cmd/engine/shadow.go`, `internal/shadow`). It is not the same binary: the
-Mac mini builds for macOS on Apple silicon, and the server installs the
+(`cmd/engine/shadow.go`, `internal/shadow`). For the pre-install check the
+Mac mini builds for macOS on Apple silicon. The server installs the
 release's Linux x86_64 program, built from that commit by `release.yml`.
 
 ## Running it
@@ -92,13 +92,22 @@ chain) fails.
 ## Rehearsing an IRA month
 
 For the [IRA dry-run gate](../runbooks/missed-rebalance.md#rehearsing-a-month),
-use the installed engine's commit and no declared differences. The replay
-takes the start time from the recorded configuration. Leave the server
-running. A PASS can reproduce a withheld decision or a refusal exactly.
-Follow the runbook to check the selected log's refusal count and run
-`go run ./scripts/ira-month-check` on the private copies. It checks the
-installed configuration, approval history, month-end and order evidence.
-Only Richard signs the gate.
+[replay a private copy of the selected log on the server](../runbooks/missed-rebalance.md#replay-and-check-the-selected-run)
+with `/opt/trend-investing/bin/ti-engine shadow-replay`. Leave services
+running. Require PASS with no declared differences, identical full versions
+and no refused inputs. Replay uses the recorded start time. A Mac mini
+replay is an optional early check and cannot satisfy the gate.
+
+If the installed build predates the subcommand, also run the same tag's
+verified Linux release binary on the server against that copy. Record the
+exception and both results. Without a same-tag server PASS the gate stays
+pending.
+
+A PASS can reproduce a withheld decision or an order refusal exactly.
+Also run `go run ./scripts/ira-month-check` on the Mac mini using the same
+frozen log, installed configuration and approval history. Require a clean
+month-end with no withheld picks or refusals for that decision and explicit
+`send=false` on every release in the run. Only Richard signs the gate.
 
 ## In the release and nightly on main
 

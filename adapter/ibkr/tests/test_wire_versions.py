@@ -19,9 +19,12 @@ import config  # noqa: E402
 import engine_client  # noqa: E402
 import engine_config  # noqa: E402
 import flex  # noqa: E402
+import loop  # noqa: E402
+import margin_reading  # noqa: E402
 import quantities  # noqa: E402
 import relay  # noqa: E402
 import reports  # noqa: E402
+import snapshot  # noqa: E402
 from wire import kinds  # noqa: E402
 
 CONST = re.compile(r'^(?:const\s+|\t)(\w+)(?:[ \t]+\w+)?[ \t]+=[ \t]+(?:"([^"]*)"|(\d+))[ \t]*(?://.*)?$', re.M)
@@ -87,6 +90,25 @@ class WireVersionsTest(unittest.TestCase):
                  and isinstance(value[0], str) and isinstance(value[1], int)}
         self.assertEqual(pairs, {name: (self.event[kind], self.event[version])
                                  for name, (kind, version) in PAIRS.items()})
+
+    def test_socket_sources_match_the_outbox_writers(self):
+        """Each socket type belongs to the sender that stamps it (ADR 0025, point 3)."""
+        self.assertEqual(loop.SOURCE, self.event["AdapterIBKR"])
+        outbox = {kind for kind, _ in kinds.ADAPTER_KINDS}
+        outbox.update(kinds.VENUE_REPORT_VERSIONS)
+        outbox.update((snapshot.RECONCILIATION_TYPE, margin_reading.MARGIN_READING_TYPE, relay.RETIRED_TYPE))
+        forwarded = {kind for kind, _ in kinds.KINDS}
+        # Classify every new wire kind. Flex ledger entries (ADR 0019) and
+        # the engine's own refusals never travel to the engine.
+        off_socket = {kinds.CASH_MOVEMENT_TRANSFER[0], kinds.COST[0], kinds.INPUT_REFUSED[0]}
+        self.assertEqual({getattr(kinds, name)[0] for name in PAIRS}, outbox | forwarded | off_socket)
+
+        source = (REPO / "cmd/engine/adapter_identity.go").read_text()
+        self.assertEqual(go_constants("cmd/engine")["sourceMarketData"], kinds.SOURCE)
+        table = source.split("sourceByType: map[string]string{", 1)[1].split("}", 1)[0]
+        entries = re.findall(r"^\s*event\.(\w+):\s*(\S+),", table, re.M)
+        self.assertEqual({self.event[name] for name, sender in entries if sender == "c.adapter"}, outbox)
+        self.assertEqual({self.event[name] for name, sender in entries if sender == "sourceMarketData"}, forwarded)
 
     def test_the_run_approval_versions_are_the_engines(self):
         self.assertEqual(kinds.RUN_APPROVED_VERSIONS,
