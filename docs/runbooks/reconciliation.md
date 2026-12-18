@@ -126,7 +126,7 @@ any halt**. For holdings, only a run stopped before any batch was delivered
 since the change would halt. A cash posting (a dividend, fee or interest
 charge) within the adapter's drift bound never halts, with or without a
 later snapshot: the adapter takes it as drift, so you must still explain
-it at IBKR and record it ([reconciliation](../manual/reconciliation.md)).
+it at IBKR and write down what you found (step 1) ([reconciliation](../manual/reconciliation.md)).
 So never rely on the halt as a check: explain the
 difference at IBKR first, and state the book you checked whenever
 something changed that no fill explains. The approval is your attestation,
@@ -141,6 +141,14 @@ so it must follow a real check.
    it cancelled. For an IRA in the middle of a rebalance, record the
    clearance in the old run first (`docs/runbooks/missed-rebalance.md`):
    a fresh run does not know the earlier run's working orders.
+   **Before you stop anything, check for an undecided pending cash
+   difference.** Run `grep '"risk.reconciliation.result"' <log> | tail -n 1`
+   ("Find the cause"): if the latest verdict's classification is
+   `pending-cash-read`, or the alert said `pending-cash-read` and no later
+   result decided it, keep the engine running until the Flex reader
+   settles it (usually the next morning). A run you have stopped cannot be
+   resumed to settle it: `operator approve` then refuses any approval that
+   states no book.
 3. **Stop the adapter, then the engine**, as two commands:
    `sudo systemctl stop ti-adapter-boost` (an IRA's is
    `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`.
@@ -216,9 +224,13 @@ so it must follow a real check.
    difference is explained. If the old log ends with a cash difference
    pending a reading of IBKR's statement, `operator approve` refuses any
    approval that states no book (`ends with a cash difference pending a
-   reading of IBKR's statement`): keep or resume that run until the Flex
-   reader settles the difference, as the refusal's row in
-   [restart](../manual/restart.md) says, rather than stating a book.
+   reading of IBKR's statement`). That is why step 2 says to check before
+   stopping. Once the run is stopped, the only way forward is a book you
+   check at IBKR after the transfer or posting and state (`-positions`,
+   `-cash`, `-currency USD`): it replaces the pending difference, which is
+   then no longer tracked, so use it only when you can explain the
+   difference ([restart](../manual/restart.md)). If you cannot, do not
+   stop the engine.
 6. If the tool warns that the kill switch was engaged, and you still want
    it on: a fresh run starts with it released. [Record it again](../manual/states-and-kill-switch.md#the-kill-switch)
    in the account's inbox before the start (`docs/runbooks/durable-log.md`, "Start a fresh run after
