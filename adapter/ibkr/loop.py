@@ -204,7 +204,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
-from order_id_mark import MARK_SUFFIX, OrderIDMark
+from order_id_mark import MARK_SUFFIX, OrderIDMark, OrderIDNotSaved
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
@@ -778,7 +778,14 @@ class AdapterLoop:
                                while_waiting=self._incomplete.judge_clock)
         mark = OrderIDMark(self._pending_path + MARK_SUFFIX, cfg.client_id,
                            lambda: self.relay is not None and self.relay.holds())
-        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today, reserve=mark.reserve)
+
+        def bind(order_id, request):
+            try:
+                self.reports.reserve(order_id, request)
+            except OSError as err:
+                raise OrderIDNotSaved(request.client_order_id, order_id, self.reports.request_path, err) from err
+
+        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today, reserve=mark.reserve, bind=bind)
         # The relay takes the adapter's exclusive lock first; the report
         # journal reads its held file only while that lock is held.
         recorded_contracts = ReleasedContracts(self._engine_log_path)
@@ -791,7 +798,8 @@ class AdapterLoop:
                            lambda order, session: release_to_request(order, cfg.mode, cfg.con_ids, session,
                                                                      recorded_contracts=recorded_contracts),
                            today=self._today, settled=lambda envelope: self.outbox.strike(envelope["id"]),
-                           now=self._now, released_session=released_sessions, limit_check=limit_check)
+                           now=self._now, released_session=released_sessions, limit_check=limit_check,
+                           before_send=lambda ref, resend: self.reports.check_send(ref, resend))
         # Read under the lock the relay just took, and first: a mark that
         # cannot be read stops the start before the engine or IBKR is
         # contacted (order_id_mark.py).
@@ -1809,7 +1817,6 @@ class AdapterLoop:
                  record.client_id, record.broker_order_id)
         self._sent_orders.add((record.request.account_id, record.client_id, record.broker_order_id,
                                record.request.client_order_id))
-        self.reports.sent(record)
         self.tracker.placed(record.broker_order_id)
 
     def _await_engine(self, worker):

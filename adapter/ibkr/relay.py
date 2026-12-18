@@ -1324,7 +1324,7 @@ class Relay:
     """
 
     def __init__(self, connect, sender, pending, broker_orders, to_request, reconnects=1, today=None,
-                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None, released_session=None, *, limit_check):
+                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None, released_session=None, *, limit_check, before_send=None):
         _positive_seconds("close_timeout", close_timeout)
         if limit_check is not UNCHECKED and not callable(limit_check):
             raise TypeError("the relay's limit_check must be the limit check, or UNCHECKED by name: no order is sent "
@@ -1343,6 +1343,7 @@ class Relay:
         self._to_request = to_request
         self._released_session = released_session
         self._limit_check = limit_check
+        self._before_send = before_send
         self._reconnects = reconnects
         self._settled = settled
         self._engine = None
@@ -1482,6 +1483,8 @@ class Relay:
                         self._require_held()
                         self._pending.mark(cid, HANDING_OVER)
                     raise ResendExpired(cid, allowed_on, today)
+            if self._before_send is not None:
+                self._before_send(cid, mark is not None)
             # Built and checked by the sender before the mark: a request that
             # cannot be built, or that the sender would refuse, never reaches
             # the sender's send, so it leaves no mark to stop a restart.

@@ -49,6 +49,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 	var kills killSwitchOrder
 	headline := "Normal"
 	rej := newBoostRejections(account, strategy)
+	rej.mode = configuredMode(envelopes)
 	var lastBoost event.Envelope
 	var lastFigures event.BoostFigures
 	refusals := standingRefusals(envelopes)
@@ -106,9 +107,13 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 				continue
 			}
 			if isBoost(p.StrategyID) {
+				if !rej.decided(e.ID, p.Boost, e.SchemaVersion) {
+					line := fmt.Sprintf("Decision %s conflicts with earlier broker listings. Treat the buy stop as possibly in force.", e.ID)
+					unreadable = []string{line, line}
+					continue
+				}
 				stopped, unreadable = nil, nil
 				lastBoost, lastFigures = e, p.Boost
-				rej.decided(e.ID, p.Boost, e.SchemaVersion)
 				if rej.verdicts.Stopped() {
 					line := boostStopped(e.EventTime, lastFigures, rej.verdicts)
 					stopped = []string{line, line}
@@ -250,7 +255,8 @@ func standingRefusals(envelopes []event.Envelope) map[int]journal.Refusal {
 type boostRejections struct {
 	account    string
 	strategy   string // the account's, from its configuration
-	dryRun     bool   // its configuration's mode; set only by OrderLifecycles, which judges a report on an order never released
+	mode       string
+	early      []event.BrokerOrder
 	verdicts   targetweight.BoostVerdicts
 	listings   event.ListingHistory
 	instrument string                                // the Boost decision's instrument, for a clearance
@@ -277,54 +283,71 @@ func (r *boostRejections) freshRun() {
 }
 
 // decided takes a Boost decision's recorded count as the count in force.
-func (r *boostRejections) decided(id string, b event.BoostFigures, version uint32) {
+func (r *boostRejections) decided(id string, b event.BoostFigures, version uint32) bool {
+	orders := []event.BoostWatchedOrder{b.Watched}
+	for _, o := range b.UndecidedOrders {
+		if o.ClientOrderID != b.Watched.ClientOrderID {
+			orders = append(orders, event.BoostWatchedOrder{ClientOrderID: o.ClientOrderID, Side: o.Side, Released: o.Released, LimitPrice: o.LimitPrice, VenueOrderID: o.VenueOrderID})
+		}
+	}
+	orders = append(orders, b.WorkingOrders...)
+	sale := b.RestoredSale
+	if sale != nil && sale.Order != nil {
+		w := sale.Order.Watched()
+		w.Side = event.OrderSideSell
+		orders = append(orders, w)
+	}
+	if !r.listings.RestoreBoost(b, orders, r.early) {
+		return false
+	}
 	r.boostTags[id] = true
 	r.instrument = b.InstrumentID
 	r.verdicts.Recover(b, version)
-	// The orders a recovered decision restores are ones the earlier run
-	// released, as the engine's decision recovery restores them: the venue's
-	// reports on them are read with no release record repeated (ADR 0026,
-	// point 2, "Boost").
-	restore := func(id, side string, released int64, limit float64) {
-		if _, ok := r.released[id]; !ok && id != "" {
-			r.released[id] = event.OrderReleasedPayload{AccountID: r.account, ClientOrderID: id, InstrumentID: b.InstrumentID, Side: side, Quantity: released, LimitPrice: limit}
-			r.restored[id] = true
+	// A decision can restore the only release and executions available
+	// in this log. Repeated fills count once (ADR 0026, point 5).
+	for _, w := range orders {
+		client := w.ClientOrderID
+		if client == "" {
+			continue
+		}
+		if _, ok := r.released[client]; !ok {
+			o := event.OrderReleasedPayload{AccountID: r.account, ClientOrderID: client, InstrumentID: b.InstrumentID, Side: w.Side, Quantity: w.Released, LimitPrice: w.LimitPrice}
+			if sale != nil && sale.Order != nil && sale.Order.ClientOrderID == client {
+				o.Mode, o.Tag = r.mode, sale.IncidentID
+			}
+			r.released[client], r.restored[client] = o, true
+			r.fills.release(o)
+		}
+		for _, f := range w.Fills {
+			_ = r.fills.accept(w.Fill(r.account, b.InstrumentID, f))
 		}
 	}
-	if w := b.Watched; !w.IsZero() {
-		restore(w.ClientOrderID, w.Side, w.Released, w.LimitPrice)
+	if sale != nil && sale.Order != nil && sale.Order.Named {
+		r.named[sale.Order.ClientOrderID] = true
 	}
-	for _, o := range b.UndecidedOrders {
-		restore(o.ClientOrderID, o.Side, o.Released, o.LimitPrice)
+	for _, l := range r.early {
+		if o, ok := r.released[l.ClientOrderID]; ok && l.InstrumentID == o.InstrumentID {
+			r.named[l.ClientOrderID] = true
+			r.verdicts.Listed(l.ClientOrderID)
+			if o.Side == l.Side {
+				r.verdicts.LearnVenueID(l.ClientOrderID, l.BrokerOrderID)
+			}
+		}
 	}
-	for _, o := range b.WorkingOrders {
-		restore(o.ClientOrderID, o.Side, o.Released, o.LimitPrice)
-	}
-	if sale := b.RestoredSale; sale != nil && sale.Order != nil {
-		restore(sale.Order.ClientOrderID, sale.Order.Side, sale.Order.Released, sale.Order.LimitPrice)
-	}
-	r.listings.Remember(b.Watched.ClientOrderID, b.Watched.VenueOrderID)
-	for _, o := range b.RejectedInARow {
-		r.listings.Remember(o.ClientOrderID, o.VenueOrderID)
-	}
-	for _, o := range b.UndecidedOrders {
-		r.listings.Remember(o.ClientOrderID, o.VenueOrderID)
-	}
-	for _, o := range b.WorkingOrders {
-		r.listings.Remember(o.ClientOrderID, o.VenueOrderID)
-	}
-	if sale := b.RestoredSale; sale != nil && sale.Order != nil {
-		r.listings.Remember(sale.Order.ClientOrderID, sale.Order.VenueOrderID)
-	}
+	r.early = nil
 	for _, o := range b.ClearedOrders {
 		r.cleared[o.ClientOrderID] = true
 	}
 	for _, o := range b.RetiredOrders {
 		r.retired[o.ClientOrderID] = true
 	}
+	for _, id := range b.ProvenVenueNames() {
+		r.named[id] = true
+	}
 	for _, id := range b.NamedOrders {
 		r.named[id] = true
 	}
+	return true
 }
 
 // release records an order's first release, and an order a Boost decision
@@ -333,7 +356,9 @@ func (r *boostRejections) release(p event.OrderReleasedPayload) {
 	if _, ok := r.released[p.ClientOrderID]; !ok || r.restored[p.ClientOrderID] {
 		delete(r.restored, p.ClientOrderID)
 		r.released[p.ClientOrderID] = p
-		r.fills.release(p)
+		if r.fills.orders[p.ClientOrderID] == nil {
+			r.fills.release(p)
+		}
 	}
 	if r.boostTags[p.Tag] && p.Send {
 		r.verdicts.Release(p.ClientOrderID)
@@ -366,7 +391,7 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		}
 		// neverSent moves no count here, since such an order awaits no word,
 		// and is checked so that this reading is the engine's.
-		if o, ok := r.released[p.ClientOrderID]; !ok || r.neverSent(p.ClientOrderID) != nil || !p.Describes(o) || !r.verdicts.AcceptsLifecycle(p) {
+		if o, ok := r.released[p.ClientOrderID]; !ok || r.neverSent(p.ClientOrderID) != nil || !p.Describes(o) || !r.listings.AcceptsVenue(p.ClientOrderID, p.OrderID) || !r.verdicts.AcceptsLifecycle(p) {
 			return r.refusedReport(e)
 		}
 		r.named[p.ClientOrderID] = true
@@ -479,6 +504,9 @@ func (r *boostRejections) listed(e event.Envelope) {
 		return r.released[id], r.retired[id] || r.cleared[id]
 	}) {
 		return
+	}
+	if len(r.boostTags) == 0 {
+		r.early = append(r.early, p.OpenOrders...)
 	}
 	for _, l := range p.OpenOrders {
 		if o, ok := r.released[l.ClientOrderID]; ok && l.ClientOrderID != "" && o.InstrumentID == l.InstrumentID {

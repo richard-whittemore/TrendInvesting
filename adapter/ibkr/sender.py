@@ -301,7 +301,8 @@ class PaperSender:
     required, is called with the IBKR order ID and the client order ID just
     before place_order and returns only once that ID is saved on disk as
     used (order_id_mark.OrderIDMark.reserve); whatever it raises, nothing is
-    placed, and the ID is not used again. Its one
+    placed, and the ID is not used again. The loop supplies bind to persist
+    the matching request after reserve and before placement. Its one
     clock is conn's (Connection.now_utc), the clock the clock check
     validates against IBKR's (ADR 0026, amended 2026-12-11); today returns
     the current session's New York date (by default, that clock's).
@@ -310,11 +311,12 @@ class PaperSender:
     PRE_CLOSE_MARGIN, 5 minutes).
     """
 
-    def __init__(self, conn, journal, today=None, pre_close_margin=PRE_CLOSE_MARGIN, *, reserve):
+    def __init__(self, conn, journal, today=None, pre_close_margin=PRE_CLOSE_MARGIN, *, reserve, bind=None):
         _require_paper(conn.config)
         self._conn = conn
         self._journal = journal
         self._reserve = reserve
+        self._bind = bind
         self._pre_close_margin = _valid_margin(pre_close_margin)
         self._today = today or (lambda: conn.now_utc().astimezone(SESSION_ZONE).date())
 
@@ -453,6 +455,8 @@ class PaperSender:
         self._conn.next_order_id = order_id + 1
         self._conn.order_id_floor = order_id + 1
         self._reserve(order_id, request.client_order_id)
+        if self._bind is not None:
+            self._bind(order_id, request)
         # The save waited on the disk, so the clock check is timed again.
         self._require_prompt(request)
         self._conn.placing(order_id)
@@ -578,7 +582,7 @@ def _is_date(value):
     return isinstance(value, date) and not isinstance(value, datetime)
 
 
-def make_sender(config, journal, conn=None, today=None, reserve=None):
+def make_sender(config, journal, conn=None, today=None, reserve=None, bind=None):
     """Return the sender for a configuration: dry-run journals only, paper sends on conn, live is refused.
 
     Paper needs reserve, which saves each order ID before it is used
@@ -591,7 +595,7 @@ def make_sender(config, journal, conn=None, today=None, reserve=None):
             raise SendRefused("paper sends only on the connection built from this configuration")
         if reserve is None:
             raise SendRefused("paper sends only with the saved order-ID mark (order_id_mark.py); none was given")
-        return PaperSender(conn, journal, today, reserve=reserve)
+        return PaperSender(conn, journal, today, reserve=reserve, bind=bind)
     if config.mode == "live":
         raise LiveSendingDisabled("mode 'live' is disabled until the limited-live gate (AGENTS.md rule 5)")
     raise ValueError("unknown mode {!r}".format(config.mode))

@@ -14,8 +14,11 @@ order explains, which takes the engine out of Normal at the next start.
 import io
 import os
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -24,7 +27,12 @@ if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
 import rehearse_paper
-from fake_tws import FakeTWS
+from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
+from loop import HELD_SUFFIX
+from orders import CommissionReport, execution_report
+from relay import OUTBOX_SUFFIX, Outbox
+from reports import OrderReportJournal, read_identities
+from snapshot import Record
 
 
 class RehearsalTests(unittest.TestCase):
@@ -33,6 +41,30 @@ class RehearsalTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env), redirect_stdout(out):
             status = rehearse_paper.main()
         return status, out.getvalue()
+
+    def test_approval_fill_allows_the_next_execution_without_replay(self):
+        gateway = FakeTWS()
+        gateway.callbacks = mock.Mock()
+        gateway.client_id = 11
+        gateway.accept(7, contract(), order(order_ref="tw-1"))
+        with tempfile.TemporaryDirectory() as folder:
+            pending = Path(folder) / "pending.json"
+            rehearse_paper.seed_approval_fill(pending, gateway, date(2026, 10, 15), 401.25)
+            self.assertEqual(gateway.executions, [])
+            entry, = Outbox(str(pending) + OUTBOX_SUFFIX).load()
+            old = Record(entry["event_type"], entry["schema_version"], entry["payload"])
+            self.assertEqual(old.payload["filled_at"], "2026-10-15T14:00:00Z")
+            held = str(pending) + HELD_SUFFIX
+            self.assertEqual(read_identities(held + ".executions", ACCOUNT, 11),
+                             {old.payload["fill_id"]: ["tw-1", 7, False]})
+            later = execution_report(contract(), execution(order_ref="tw-1", shares="1", cum_qty="2"))
+            inputs = []
+            journal = OrderReportJournal(ACCOUNT, 11, inputs.append, now=lambda: later.occurred_at,
+                                         commission_wait=30, held_path=held, owns_lock=lambda: True,
+                                         ready=lambda: True, journalled=[old])
+            journal.on_record(later)
+            journal.on_record(CommissionReport(later.exec_id, Decimal("0.50"), "USD"))
+            self.assertEqual([r.payload["fill_id"] for r in inputs], [later.exec_id])
 
     def test_the_rehearsal_passes_against_the_fake_gateway(self):
         status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")

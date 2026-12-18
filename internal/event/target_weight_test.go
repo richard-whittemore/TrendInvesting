@@ -705,6 +705,9 @@ func TestBoostUndecidedOrdersValidate(t *testing.T) {
 	if err := v.Validate(); err != nil {
 		t.Fatalf("a rejection, an undecided order and the watched order are valid: %v", err)
 	}
+	if got := v.Boost.ProvenVenueNames(); !slices.Equal(got, []string{"tw-1"}) {
+		t.Errorf("proven venue names %v, want only the undecided order with a venue ID", got)
+	}
 	if (event.BoostFigures{UndecidedOrders: v.Boost.UndecidedOrders}).IsZero() {
 		t.Error("figures with an undecided order are not empty")
 	}
@@ -1112,6 +1115,7 @@ func TestBoostRestoredSaleOrderValidate(t *testing.T) {
 	// fill id or venue order ID with one (ADR 0019, "Explained means"; ADR
 	// 0026, point 5, amended 2026-10-18).
 	w := validTargetsDecidedWatching()
+	w.Boost.NamedOrders = []string{"tw-0", "tw-1"}
 	w.Boost.RestoredSale = sale(namedSaleOrder())
 	if err := w.ValidateWritten(); err != nil {
 		t.Fatalf("a live sale beside a watched, a working and a retired order is valid: %v", err)
@@ -1150,7 +1154,7 @@ func namedSaleOrder() *event.BoostRestoredSaleOrder {
 // as it was written, and refused if it carries a field of version 8; a
 // record written now states the sale's side and attempt (ADR 0015).
 func TestBoostRestoredSaleOrderAtVersion7(t *testing.T) {
-	if got, want := event.TargetsDecidedVersions(), []uint32{event.TargetsDecidedRetiredVersion, event.TargetsDecidedLiveSaleVersion, event.TargetsDecidedEndedSaleVersion, event.TargetsDecidedSchemaVersion, event.TargetsDecidedFractionalVersion, event.TargetsDecidedListingVersion}; !slices.Equal(got, want) {
+	if got, want := event.TargetsDecidedVersions(), []uint32{event.TargetsDecidedRetiredVersion, event.TargetsDecidedLiveSaleVersion, event.TargetsDecidedEndedSaleVersion, event.TargetsDecidedSchemaVersion, event.TargetsDecidedFractionalVersion, event.TargetsDecidedListingVersion, event.TargetsDecidedEchoVersion}; !slices.Equal(got, want) {
 		t.Fatalf("decision versions read are %v, want %v", got, want)
 	}
 	if event.TargetsDecidedRetiredVersion != 7 || event.TargetsDecidedLiveSaleVersion != 8 || event.TargetsDecidedEndedSaleVersion != 9 || event.TargetsDecidedSchemaVersion != 10 {
@@ -1312,6 +1316,37 @@ func TestBoostRestoredSaleEqual(t *testing.T) {
 	}
 }
 
+func TestBoostWritesEveryProvenVenueName(t *testing.T) {
+	for _, missing := range []string{"tw-0", "tw-1"} {
+		p := validTargetsDecidedWatching()
+		p.Boost.NamedOrders = slices.DeleteFunc([]string{"tw-0", "tw-1"}, func(id string) bool { return id == missing })
+		if err := p.ValidateSchema(10); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.ValidateWritten(); err == nil || !strings.Contains(err.Error(), missing) {
+			t.Errorf("omitted %s, got %v", missing, err)
+		}
+	}
+}
+
+func TestBoostAdditionalVenueClaimsRequireVersion13(t *testing.T) {
+	p := validTargetsDecided()
+	claim := event.BoostVenueEcho{ClientOrderID: "prior", VenueOrderID: "Y"}
+	p.Boost.VenueEchoes = []event.BoostVenueEcho{claim}
+	if p.SchemaVersion() != 13 || p.ValidateSchema(13) != nil || p.ValidateSchema(12) == nil {
+		t.Fatalf("venue claims require schema 13, got %d, %v", p.SchemaVersion(), p.ValidateSchema(13))
+	}
+	p.Boost.NoVenue = event.TradingModeDryRun
+	if p.ValidateSchema(13) == nil {
+		t.Fatal("a dry run cannot carry venue claims")
+	}
+	p.Boost.NoVenue = ""
+	p.Boost.VenueEchoes = append(p.Boost.VenueEchoes, claim)
+	if p.ValidateSchema(13) == nil {
+		t.Fatal("duplicate claim accepted")
+	}
+}
+
 func TestBoostListingEvidenceRequiresVersion12(t *testing.T) {
 	p := validTargetsDecided()
 	p.Boost.NamedOrders = []string{"tw-1"}
@@ -1339,7 +1374,16 @@ func TestBoostListingEvidenceRequiresVersion12(t *testing.T) {
 // An explicit null or non-boolean listed flag must not decode as false and
 // drop a clearance veto; an omitted flag keeps its documented meaning (ADR 0026).
 func TestBoostUndecidedListedFlagDecodedStrictly(t *testing.T) {
+	for _, raw := range []string{"", `{bad:true}`, `{"listed":}`, `{"listed":true}{}`} {
+		var o event.BoostUndecidedOrder
+		if err := o.UnmarshalJSON([]byte(raw)); err == nil {
+			t.Errorf("accepted malformed order %q", raw)
+		}
+	}
 	for _, raw := range []string{
+		`{"client_order_id":"tw-1","listed":true,"listed":false}`,
+		`{"client_order_id":"tw-1","listed":null,"LISTED":false}`,
+		`{"client_order_id":"tw-1","CLIENT_ORDER_ID":"tw-2"}`,
 		`{"client_order_id":"tw-1","listed":null}`,
 		`{"client_order_id":"tw-1","listed":"true"}`,
 		`{"client_order_id":"tw-1","listed":1}`,

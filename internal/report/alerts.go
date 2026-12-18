@@ -298,6 +298,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// record it was evaluated from for what it is.
 	marginReadings := map[string]bool{}
 	var inForce *gateState
+	refusalMarks := standingRefusals(envelopes)
 	incident := incidentSale{retirements: restart.NewSaleRetirements(account)}
 	// ordersUnknown holds for the rest of a run whose approval, recorded
 	// before event.OperatorRunApprovedOrderScopeVersion, carried a Degraded
@@ -321,6 +322,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	var engine *boostRejections
 	if reports.accepted == nil {
 		engine = newBoostRejections(account, strategy)
+		engine.mode = configuredMode(envelopes)
 	}
 	// paged holds the by-hand, withheld-pick and held-back pages already
 	// raised: a sale withheld again for values that are not positive is the
@@ -365,7 +367,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
 	for i, e := range envelopes {
 		out = readings.settle(out, &e)
-		incident.retirements.Observe(e)
+		_, marked := refusalMarks[i]
+		incident.retirements.ObserveMarked(e, marked)
 		engineReads := reports.accepted[i]
 		if engine != nil {
 			engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
@@ -544,7 +547,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			// An input the engine refused when it does not read, so it
 			// retired nothing (ADR 0015).
 			var p event.OrderRetiredPayload
-			if read(e, retiredVersions, &p) == nil {
+			if !marked && read(e, retiredVersions, &p) == nil {
 				incident.retired(e.ID, p)
 			}
 		case event.OrderReleasedEventType:

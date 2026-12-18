@@ -62,6 +62,8 @@ type RestoredOwnSale struct {
 // is the order of restoration, so a list restored latest first is given
 // latest first.
 type Recovery struct {
+	// VenueEchoes reserves conflicting claims without establishing ownership (ADR 0026, point 5).
+	VenueEchoes []event.BoostVenueEcho
 	// NeverSent includes cleared and retired IDs even when also watched
 	// (ADR 0026, points 2 and 5).
 	NeverSent    map[string]bool
@@ -103,6 +105,10 @@ func (g *Gate) RestoreWithIdentities(r Recovery) (map[string]RestoredIdentity, e
 	}
 	// Every part was checked above against the gate and the parts before
 	// it, so each applies.
+	for _, e := range r.VenueEchoes {
+		g.ledger.rememberEcho(e.VenueOrderID, e.ClientOrderID)
+		g.ledger.recoveredEchoes[e.ClientOrderID] = true
+	}
 	maps.Copy(g.ledger.rejected, st.rejected)
 	for _, o := range r.Released {
 		g.applyReleased(o, st)
@@ -202,6 +208,12 @@ func (g *Gate) checkRecovery(r Recovery, st *recoveryStage) error {
 		st.venues[venue] = id
 		st.rejected[id] = venue
 	}
+	for _, e := range r.VenueEchoes {
+		id, venue := e.ClientOrderID, e.VenueOrderID
+		if other := st.venues[venue]; id == "" || venue == "" || r.NeverSent[id] || other != "" && other != id || g.venueHolder(venue, id) != "" {
+			return fmt.Errorf("risklimit: conflicting recovered venue echo %q for order %q", venue, id)
+		}
+	}
 	if len(st.orders) == 0 && len(st.venues) == 0 && len(r.NeverSent) == 0 {
 		return nil
 	}
@@ -219,6 +231,23 @@ func (g *Gate) checkRecovery(r Recovery, st *recoveryStage) error {
 	return nil
 }
 
+// VenueEchoes records the distinct claims checkEchoes still guards beyond
+// the established venue IDs, in replay order (ADR 0026, point 5).
+func (g *Gate) VenueEchoes() []event.BoostVenueEcho {
+	var out []event.BoostVenueEcho
+	for _, venue := range slices.Sorted(maps.Keys(g.ledger.echoes)) {
+		for _, id := range slices.Sorted(slices.Values(g.ledger.echoes[venue])) {
+			if g.orders[id] == nil && g.ledger.rejected[id] == "" && !g.ledger.recoveredEchoes[id] {
+				continue
+			}
+			if g.venueHolder(venue, "") == "" {
+				out = append(out, event.BoostVenueEcho{ClientOrderID: id, VenueOrderID: venue})
+			}
+		}
+	}
+	return out
+}
+
 // checkEchoes checks a proposed owner against every release previously
 // listed under this venue, including releases staged for recovery (ADR 0026, point 5).
 func (g *Gate) checkEchoes(venue, owner string, st *recoveryStage, neverSent map[string]bool) error {
@@ -226,7 +255,7 @@ func (g *Gate) checkEchoes(venue, owner string, st *recoveryStage, neverSent map
 		if neverSent[client] {
 			return fmt.Errorf("risklimit: broker listed order %s under venue order %s, but the decision records it as never sent; reconcile the account with IBKR", client, venue)
 		}
-		known := g.orders[client] != nil || g.ledger.rejected[client] != ""
+		known := g.orders[client] != nil || g.ledger.rejected[client] != "" || g.ledger.recoveredEchoes[client]
 		if st != nil {
 			_, staged := st.orders[client]
 			known = known || staged || st.rejected[client] != ""

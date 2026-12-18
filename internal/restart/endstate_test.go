@@ -12,6 +12,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // recorded is a journal entry of kind holding p as eventType, under id.
@@ -1120,5 +1121,82 @@ func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 		if r.Retire("retired:3", p) {
 			t.Errorf("a retirement after a venue's %s that does not decode was applied", name)
 		}
+	}
+}
+
+func TestRefusedMixedListingPreservesSaleRetirement(t *testing.T) {
+	const sale = "joint-sale-1"
+	for _, prior := range []string{"retired", "owned", "historical", "accepted", "refused retirement", "cleared", "refused clearance"} {
+		t.Run(prior, func(t *testing.T) {
+			entries := append(endedWithAnUnsentSale(t), saleReleased(t, "other"))
+			other := retiredEntry(t, "other")
+			switch prior {
+			case "retired", "historical":
+				entries = append(entries, other)
+			case "cleared", "refused clearance":
+				clearance := recorded(t, journal.KindInput, "clear", event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, event.RebalanceClearedPayload{
+					AccountID: "joint", AsOf: time.Unix(90, 0), DecisionID: "targets:1", ClientOrderIDs: []string{"other"}, Operator: "owner", Detail: "never sent",
+				})
+				entries = append(entries, clearance)
+				if prior == "refused clearance" {
+					entries = append(entries, refusalMark(t, clearance))
+				}
+			case "refused retirement":
+				entries = append(entries, other, refusalMark(t, other))
+			case "owned":
+				entries = append(entries, saleReported(t, "other"))
+			}
+			x := event.BrokerOrder{ClientOrderID: "other", BrokerOrderID: "ib-0", InstrumentID: "SPY", Side: event.OrderSideSell, RemainingQuantity: 5, Status: event.BrokerOrderWorking}
+			y := x
+			y.ClientOrderID, y.BrokerOrderID = sale, "ib-1"
+			p := event.BrokerSnapshotPayload{AccountID: "joint", AsOf: time.Unix(100, 0), NetLiquidation: 4000, ExcessLiquidity: 3000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{x, y}}
+			if err := p.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			entries = append(entries, recorded(t, journal.KindInput, "mixed", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, p), retiredEntry(t, sale))
+			for i := range entries {
+				if prior != "historical" {
+					entries[i].Envelope.StrategyVersion = event.ComposeStrategyVersion("boost", targetweight.RulesVersion, "test")
+				}
+			}
+			want := prior == "retired" || prior == "owned" || prior == "cleared"
+			end, err := restart.ReadEndState(entries, "joint", "log")
+			if err != nil || end.SaleAttempted == want || (end.SaleRetiredAttempts == 1) != want {
+				t.Errorf("want retired %v, got attempted %v, retired %d, %v", want, end.SaleAttempted, end.SaleRetiredAttempts, err)
+			}
+			r := restart.NewSaleRetirements("joint")
+			for i, e := range entries {
+				if prior == "refused retirement" && e.Envelope.ID == other.Envelope.ID {
+					continue
+				}
+				r.ObserveMarked(e.Envelope, prior == "refused clearance" && e.Envelope.Type == event.RebalanceClearedEventType)
+				if e.Envelope.Type == event.OrderRetiredEventType {
+					var retirement event.OrderRetiredPayload
+					if err := json.Unmarshal(e.Envelope.Payload, &retirement); err != nil {
+						t.Fatal(err)
+					}
+					if got := r.Retire(e.Envelope.ID, retirement); i == len(entries)-1 && got != want {
+						t.Errorf("reporter retired %t, want %t", got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCurrentBoostSaleRetirementRequiresReadableSnapshot(t *testing.T) {
+	const sale = "joint-sale-1"
+	snapshot := recorded(t, journal.KindInput, "broker", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion,
+		event.BrokerSnapshotPayload{AccountID: "joint", OpenOrders: []event.BrokerOrder{{ClientOrderID: sale, InstrumentID: "SPY"}}})
+	snapshot.Envelope.StrategyVersion = event.ComposeStrategyVersion("boost", targetweight.RulesVersion, "test")
+	read := func() (restart.EndState, error) {
+		return restart.ReadEndState(append(endedWithAnUnsentSale(t), snapshot, retiredEntry(t, sale)), "joint", "run.log")
+	}
+	if end, err := read(); err != nil || end.SaleAttempted || end.SaleRetiredAttempts != 1 {
+		t.Fatalf("an invalid listing vetoed retirement: %+v, %v", end, err)
+	}
+	snapshot.Envelope.Payload = saleListed(t, sale).Envelope.Payload
+	if _, err := read(); err == nil || !strings.Contains(err.Error(), snapshot.Envelope.ID) || !strings.Contains(err.Error(), "run.log") {
+		t.Fatalf("want a decode error identifying the snapshot and log, got %v", err)
 	}
 }

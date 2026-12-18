@@ -1074,11 +1074,11 @@ class OrderReportJournalTests(unittest.TestCase):
         self.assertIn("within {} s of the link being up and reconciled".format(COMMISSION_WAIT), str(raised.exception))
         self.assertEqual(inputs, [])
 
-    def sent(self, j, order_id=7, client_order_id="tw-1"):
+    def sent(self, j, order_id=7, client_order_id="tw-1", client_id=11):
         request = release_to_request({"account_id": ACCOUNT, "client_order_id": client_order_id,
                                       "instrument_id": "SPY", "side": "sell", "quantity": 3, "limit_price": 401.5,
                                       "mode": "paper", "send": True}, "paper", CON_IDS, SESSION)
-        j.sent(SentRecord(request, True, 11, order_id))
+        j.sent(SentRecord(request, True, client_id, order_id))
 
     def status(self, lifecycle, order_id=7, client_id=11, client_order_id="tw-1", reason=None):
         return OrderStatusReport(client_id=client_id, broker_order_id=order_id, perm_id=None,
@@ -1238,6 +1238,23 @@ class OrderReportJournalTests(unittest.TestCase):
         later, _ = self.journal()
         self.assertFalse(later.awaiting_commission())
 
+    def test_held_and_replayed_timeouts_name_recovery(self):
+        _, written, ex = self.held_cancellation()
+        for replay in (False, True):
+            now = RECEIVED
+            after, _ = self.journal(now=lambda: now, journalled=written)
+            after.check_overdue()
+            if replay:
+                after.on_record(ex)
+            now += timedelta(seconds=COMMISSION_WAIT)
+            with self.assertRaises(UnreportableOrder) as stop:
+                after.check_overdue()
+            for detail in (ex.exec_id, self.held_path + ".executions", 'docs/runbooks/reconciliation.md', '"Recover"'):
+                with self.subTest(replay=replay, detail=detail):
+                    self.assertIn(detail, str(stop.exception))
+            if not replay:
+                self.assertIn("canceled", str(stop.exception))
+
     def test_identity_pending_at_restart_requires_replay(self):
         j, _ = self.journal()
         j.on_record(execution_report(contract(), execution(order_ref="tw-1")))
@@ -1263,6 +1280,88 @@ class OrderReportJournalTests(unittest.TestCase):
             j.on_record(ex._replace(exec_id="next.01", broker_order_id=8))
         j.on_record(ex)
         j.on_record(ex._replace(exec_id="next.01"))
+
+    def test_execution_requires_api_order_id(self):
+        ex = execution_report(contract(), execution(order_ref="tw-1"))
+        path = Path(self.held_path + ".executions")
+        j, _ = self.journal()
+        for bad in (0, 2**31, True, 7.0):
+            with self.subTest(live=bad), self.assertRaises(UnreportableOrder):
+                j.on_record(ex._replace(broker_order_id=bad))
+            path.write_text(json.dumps({"account": ACCOUNT, "client": 11,
+                                        "executions": {ex.exec_id: ["tw-1", bad, True]}}))
+            with self.subTest(saved=bad), self.assertRaises(UnreportableOrder):
+                self.journal()
+
+    def test_tracker_rejects_changed_execution_identity(self):
+        from orders import UnrecognisedOrderReport
+        j, inputs = self.journal()
+        tracker = OrderTracker(ACCOUNT, 11, j.on_record)
+        for oid in (7, 7):
+            tracker._on_exec_details(-1, contract(), execution(order_id=oid, order_ref="tw-1"))
+        for oid, ref in ((8, "tw-1"), (7, "other"), (7.0, "tw-1")):
+            with self.subTest(order_id=oid, ref=ref), self.assertRaises(UnrecognisedOrderReport):
+                tracker._on_exec_details(-1, contract(), execution(order_id=oid, order_ref=ref))
+        self.assertEqual(inputs, [])
+
+    def test_held_cancel_waits_for_unbound_earlier_fill(self):
+        from snapshot import Record
+        _, written, ex = self.held_cancellation()
+        old = ex._replace(exec_id="earlier.01")
+        for trade in (old, ex):
+            written.append(Record(*kinds.TARGET_WEIGHT_FILL, {"account_id": ACCOUNT, "client_order_id": "tw-1",
+                                                               "quantity": 1, "fill_id": trade.exec_id}))
+        after, more = self.journal(journalled=written)
+        self.assertEqual(more, [])
+        after.on_record(old)
+        after.on_record(self.status("canceled"))
+        self.assertEqual([r.payload["status"] for r in more], ["canceled"])
+
+    def test_sent_cannot_save_another_clients_number_as_ours(self):
+        j, _ = self.journal()
+        with self.assertRaises(UnreportableOrder):
+            self.sent(j, client_id=12)
+        after, _ = self.journal()
+        self.assertEqual(after.highest_order_id(), 0)
+
+    def test_reservation_does_not_authorize_another_send(self):
+        j, _ = self.journal()
+        self.sent(j)
+        after, _ = self.journal()
+        with self.assertRaises(UnreportableOrder):
+            after.check_send("tw-1")
+
+    def test_resend_keeps_ownership_of_both_numbers(self):
+        j, _ = self.journal()
+        self.sent(j)
+        self.sent(j, order_id=8)
+        after, inputs = self.journal()
+        with self.assertRaises(UnreportableOrder):
+            after.on_record(execution_report(contract(), execution(order_ref="other", order_id=7)))
+        after.on_record(self.status("submitted", order_id=8))
+        self.assertEqual(len(inputs), 1)
+
+    def test_listing_cannot_bind_a_legacy_fill(self):
+        from snapshot import Record
+        ex = execution_report(contract(), execution(order_ref="tw-1"))
+        old = Record(*kinds.TARGET_WEIGHT_FILL, {"account_id": ACCOUNT, "client_order_id": "tw-1",
+                                                 "fill_id": ex.exec_id, "quantity": 1})
+        listing = Record(*kinds.BROKER_SNAPSHOT, {"account_id": ACCOUNT, "open_orders": [
+            {"client_order_id": "tw-1", "broker_order_id": "order:11:7"}]})
+        for seeded in (False, True):
+            self.held_path = str(Path(self.dir.name) / str(seeded))
+            j, inputs = self.journal(journalled=[old, listing] if seeded else [old])
+            if not seeded:
+                j.on_record(self.new_order_7(order_ref="tw-1"))
+            with self.subTest(seeded=seeded), self.assertRaisesRegex(UnreportableOrder, "earlier fill"):
+                j.on_record(ex._replace(exec_id="next.01"))
+            j.on_record(self.new_order_7(order_ref="tw-1"))
+            with self.subTest(cancel=seeded), self.assertRaisesRegex(UnreportableOrder, "earlier fill"):
+                j.on_record(self.status("canceled"))
+            self.assertEqual(inputs, [])
+            j.on_record(ex)
+            j.on_record(self.status("canceled"))
+            self.assertEqual(len(inputs), 1)
 
     def test_identity_evidence_read_strictly(self):
         path = Path(self.held_path + ".executions")
@@ -1293,6 +1392,7 @@ class OrderReportJournalTests(unittest.TestCase):
         other = execution_report(contract(), execution(order_id=8, order_ref="tw-1", side="SLD"))
         for source in ("sent", "listing", "restart", "snapshot", "two listings", "waiting"):
             with self.subTest(source=source):
+                self.held_path = str(Path(self.dir.name) / source)
                 j, inputs = self.journal()
                 if source == "listing":
                     j.on_record(self.new_order_7(order_ref="tw-1", action="SELL"))

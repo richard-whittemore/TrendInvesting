@@ -398,7 +398,7 @@ class LoopMarkTests(unittest.TestCase):
     def test_a_fresh_run_that_no_longer_reads_an_older_runs_log_never_reuses_its_order_id(self):
         # The first run's orders have all ended and its last input is from
         # before yesterday's session, so the fresh run does not read its log
-        # (relay.run_logs): only the saved mark still holds its order ID.
+        # (relay.run_logs). The reservation and high-water mark both survive.
         self.filled_under_the_first_run()
         first = self.fake.placed[0][0]
         days_later = datetime(2026, 10, 21, 14, 0, tzinfo=timezone.utc)
@@ -408,7 +408,7 @@ class LoopMarkTests(unittest.TestCase):
         self.fake.next_order_id = 1
         loop = self.loop(engine=second, engine_log=second.path, today=lambda: date(2026, 10, 21))
         loop.start()
-        self.assertEqual(loop.reports.highest_order_id(), 0, "no log read at this start names the order ID")
+        self.assertEqual(loop.reports.highest_order_id(), first, "the saved request still owns the ID")
         self.assertEqual(loop.conn.next_order_id, 1)
         self.assertEqual(loop.conn.order_id_floor, first + 1)
         self.assertEqual(self.saved(), first)

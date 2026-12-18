@@ -1,10 +1,12 @@
 package event
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -127,11 +129,15 @@ const TargetsDecidedEndedSaleVersion uint32 = 9
 // matching venue ID from a refused report (ADR 0026, points 2 and 5).
 const TargetsDecidedListingVersion uint32 = 12
 
+// TargetsDecidedEchoVersion preserves additional broker IDs listed for
+// a release without making them its established ID (ADR 0015, ADR 0026 point 5).
+const TargetsDecidedEchoVersion uint32 = 13
+
 // TargetsDecidedVersions are the schema versions a reader of the log reads
 // a decision at: versions 7, 8 and 9, which earlier builds wrote, whole-share versions
-// 10 and 12, and fractional version 11.
+// 10, 12 and 13, and fractional version 11.
 func TargetsDecidedVersions() []uint32 {
-	return []uint32{TargetsDecidedRetiredVersion, TargetsDecidedLiveSaleVersion, TargetsDecidedEndedSaleVersion, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion, TargetsDecidedListingVersion}
+	return []uint32{TargetsDecidedRetiredVersion, TargetsDecidedLiveSaleVersion, TargetsDecidedEndedSaleVersion, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion, TargetsDecidedListingVersion, TargetsDecidedEchoVersion}
 }
 
 // The two outcomes of a target decision (ADR 0026, point 1).
@@ -331,6 +337,8 @@ type BoostFigures struct {
 	// the decision refuses it as the full run does (ADR 0026, point 2,
 	// "Boost", and point 5, amended 2026-10-22). Omitted when none.
 	NamedOrders []string `json:"named_orders,omitempty"`
+	// VenueEchoes are additional claims, sorted by venue then client (ADR 0026, point 5).
+	VenueEchoes []BoostVenueEcho `json:"venue_echoes,omitempty"`
 	// WorkingOrders are the orders the venue accepted (an execution, or any
 	// lifecycle report but submitted) that still work, neither fully filled
 	// nor ended, besides the watched order, in the order the venue accepted
@@ -373,6 +381,13 @@ type BoostFigures struct {
 // a fresh run (ADR 0026, point 2, "Boost", amended 2026-10-18).
 const BoostVenueRejectionLimit = 2
 
+// BoostVenueEcho reserves a listing against another order claiming its
+// venue ID, even after a clean snapshot (ADR 0026, point 5).
+type BoostVenueEcho struct {
+	ClientOrderID string `json:"client_order_id"`
+	VenueOrderID  string `json:"venue_order_id"`
+}
+
 // BoostRejectedOrder is one of the orders BoostFigures.VenueRejections
 // counts: its client order ID and, when a lifecycle report or a broker
 // snapshot's open-order listing named it, the venue's own ID for it, so the
@@ -409,6 +424,23 @@ func (o *BoostUndecidedOrder) UnmarshalJSON(raw []byte) error {
 	}
 	if err := DecodeStrict(raw, &stated); err != nil {
 		return err
+	}
+	// encoding/json otherwise keeps the last spelling of a field, even
+	// when it contradicts an earlier listing (ADR 0026, point 5).
+	// DecodeStrict already consumed this exact JSON object (or null),
+	// so the second pass cannot fail reading a key or skipping its value.
+	d := json.NewDecoder(bytes.NewReader(raw))
+	_, _ = d.Token()
+	var keys []string
+	for d.More() {
+		token, _ := d.Token()
+		key, ok := token.(string)
+		if !ok || slices.ContainsFunc(keys, func(k string) bool { return strings.EqualFold(k, key) }) {
+			return fmt.Errorf("invalid or duplicate boost undecided order field %q", key)
+		}
+		keys = append(keys, key)
+		var value json.RawMessage
+		_ = d.Decode(&value)
 	}
 	*o = BoostUndecidedOrder(stated.plain)
 	switch string(stated.Listed) {
@@ -619,7 +651,7 @@ func (b BoostFigures) IsZero() bool {
 		b.ExitMean == 0 && !b.ExitMeanReady && !b.LatchedBefore && !b.LatchedAfter && b.TargetInForce == 0 &&
 		!b.TargetInForceSet && !b.ReplanPending && b.Replan == (BoostReplan{}) && len(b.GapSessions) == 0 &&
 		b.ReplanWithheld == (BoostReplan{}) && b.Watched.IsZero() && b.VenueRejections == 0 &&
-		len(b.RejectedInARow) == 0 && len(b.UndecidedOrders) == 0 && len(b.ClearedOrders) == 0 && len(b.RetiredOrders) == 0 && b.RestoredSale == nil && len(b.NamedOrders) == 0 && len(b.WorkingOrders) == 0 && len(b.RejectedWhileStopped) == 0 && b.RejectionsWhileStopped == 0 &&
+		len(b.RejectedInARow) == 0 && len(b.UndecidedOrders) == 0 && len(b.ClearedOrders) == 0 && len(b.RetiredOrders) == 0 && b.RestoredSale == nil && len(b.VenueEchoes) == 0 && len(b.NamedOrders) == 0 && len(b.WorkingOrders) == 0 && len(b.RejectedWhileStopped) == 0 && b.RejectionsWhileStopped == 0 &&
 		b.UndecidedBeforeRejection == 0 && b.NoVenue == ""
 }
 
@@ -1131,6 +1163,11 @@ func (n MomentumName) validateHoldingFigures(netLiquidation float64) []error {
 // not require it, so a record written before gap sessions existed is read.
 func (p TargetsDecidedPayload) ValidateWritten() error {
 	errs := []error{p.Validate()}
+	for _, id := range p.Boost.ProvenVenueNames() {
+		if !slices.Contains(p.Boost.NamedOrders, id) {
+			errs = append(errs, fmt.Errorf("boost order %s with venue evidence must be named", id))
+		}
+	}
 	// A live sale written now states its side and its attempt (version 8);
 	// Validate reads a version 7 record, which states neither.
 	if err := p.Boost.RestoredSale.versioned(); err != nil {
@@ -1151,13 +1188,16 @@ func (p TargetsDecidedPayload) ValidateWritten() error {
 // sale that ended or filled in full, which only version 9 records, so a
 // record carrying a later version's field is refused. Below version 10,
 // per-pick withholding is likewise refused (ADR 0015; ADR 0026,
-// point 2, "Order identity"). Only version 12 carries listing evidence
+// point 2, "Order identity"). Versions 12 and 13 carry listing evidence
 // separately. Missing or unknown versions are refused.
 func (p TargetsDecidedPayload) ValidateSchema(version uint32) error {
 	if err := quantitySchema(p.QuantityScale, version, TargetsDecidedFractionalVersion); err != nil {
 		return err
 	}
-	if version != TargetsDecidedListingVersion && p.Boost.hasListingEvidence() {
+	if len(p.Boost.VenueEchoes) != 0 && version != TargetsDecidedEchoVersion {
+		return fmt.Errorf("additional venue echoes require version 13")
+	}
+	if version < TargetsDecidedListingVersion && p.Boost.hasListingEvidence() {
 		return fmt.Errorf("a version %d decision records separate listing evidence, which requires version 12", version)
 	}
 	if version == TargetsDecidedFractionalVersion {
@@ -1168,8 +1208,8 @@ func (p TargetsDecidedPayload) ValidateSchema(version uint32) error {
 	}
 	r := p.Boost.RestoredSale
 	switch {
-	case version == 0 || version > TargetsDecidedListingVersion:
-		return fmt.Errorf("targets decided schema version %d is not recognised: whole-share decisions are versions 1 to %d and 12 and fractional ones version %d", version, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion)
+	case version == 0 || version > TargetsDecidedEchoVersion:
+		return fmt.Errorf("targets decided schema version %d is not recognised: whole-share decisions are versions 1 to %d and 12 to 13 and fractional ones version %d", version, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion)
 	case version < TargetsDecidedLiveSaleVersion:
 		if r != nil && r.Order != nil && r.Order.recordsVersion8() {
 			return fmt.Errorf("a version %d decision's restored sale records its side, attempt, naming, venue order ID, executions or end, which only version 8 and later record", version)
@@ -1380,8 +1420,8 @@ func (b BoostFigures) validateRejections() []error {
 	case b.NoVenue == "":
 	case b.NoVenue != TradingModeDryRun:
 		errs = append(errs, fmt.Errorf("boost records no venue only for a dry-run, not %q", b.NoVenue))
-	case len(b.UndecidedOrders) > 0 || b.VenueRejections > 0 || len(b.ClearedOrders) > 0 || len(b.RetiredOrders) > 0 || len(b.WorkingOrders) > 0 || len(b.NamedOrders) > 0:
-		errs = append(errs, errors.New("a dry-run boost decision lists no undecided, cleared, retired, named or working order and counts no rejection: no venue receives its orders, so there is nothing to rule on, clear or retire"))
+	case len(b.UndecidedOrders) > 0 || b.VenueRejections > 0 || len(b.ClearedOrders) > 0 || len(b.RetiredOrders) > 0 || len(b.WorkingOrders) > 0 || len(b.NamedOrders) > 0 || len(b.VenueEchoes) > 0:
+		errs = append(errs, errors.New("a dry-run boost decision lists no undecided, cleared, retired, named or working order, carries no venue echo and counts no rejection: no venue receives its orders, so there is nothing to rule on, clear or retire"))
 	}
 	if r := b.RestoredSale; r != nil && (r.IncidentID == "" || r.RetiredAttempts < 0) {
 		errs = append(errs, fmt.Errorf("a restored sale attempt names its incident and counts no fewer than no retired attempts; got %q and %d", r.IncidentID, r.RetiredAttempts))
@@ -1538,6 +1578,18 @@ func (b BoostFigures) validateRejections() []error {
 			}
 		}
 		named(o.ClientOrderID, o.VenueOrderID)
+	}
+	for i, echo := range b.VenueEchoes {
+		id, venue := echo.ClientOrderID, echo.VenueOrderID
+		if id == "" || venue == "" || venueOf[venue] != "" || retired[id] || cleared[id] {
+			errs = append(errs, fmt.Errorf("invalid additional venue echo %q for order %q", venue, id))
+		}
+		if i > 0 {
+			prev := b.VenueEchoes[i-1]
+			if prev.VenueOrderID > venue || prev.VenueOrderID == venue && prev.ClientOrderID >= id {
+				errs = append(errs, errors.New("boost venue echoes must be strictly ascending by venue and client"))
+			}
+		}
 	}
 	// An order a venue named is one the decision restores as released: the
 	// watched order, an undecided or a working one, named once, ascending.
@@ -2236,6 +2288,24 @@ func (w BoostWatchedOrder) unsentRelease(side string, quantity int64, limit floa
 	return w.Side == side && w.Released == quantity && w.LimitPrice == limit && w.VenueOrderID == "" && w.Filled == 0 && len(w.Fills) == 0
 }
 
+// ProvenVenueNames returns the orders whose own evidence rules out retirement,
+// even when an earlier decision omitted their names (ADR 0026, points 2 and 5).
+func (b BoostFigures) ProvenVenueNames() []string {
+	var ids []string
+	if w := b.Watched; w.VenueOrderID != "" || len(w.Fills) != 0 {
+		ids = append(ids, w.ClientOrderID)
+	}
+	for _, o := range b.WorkingOrders {
+		ids = append(ids, o.ClientOrderID)
+	}
+	for _, o := range b.UndecidedOrders {
+		if o.VenueOrderID != "" {
+			ids = append(ids, o.ClientOrderID)
+		}
+	}
+	return ids
+}
+
 func (b BoostFigures) hasListingEvidence() bool {
 	return slices.ContainsFunc(b.UndecidedOrders, func(o BoostUndecidedOrder) bool { return o.Listed })
 }
@@ -2244,6 +2314,9 @@ func (b BoostFigures) hasListingEvidence() bool {
 func (p TargetsDecidedPayload) SchemaVersion() uint32 {
 	if p.QuantityScale != 0 {
 		return TargetsDecidedFractionalVersion
+	}
+	if len(p.Boost.VenueEchoes) != 0 {
+		return TargetsDecidedEchoVersion
 	}
 	// A named order with no venue ID needs version 12 even for Listed=false:
 	// earlier decisions cannot distinguish a refused report from a listing (ADR 0026, point 5).

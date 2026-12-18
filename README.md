@@ -108,8 +108,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   for a delivery waiting behind it. With an order due it still stops after
   three reads (ADR 0025, amended 2026-12-14; `docs/manual/ibkr-adapter.md`).
 - The engine checks IBKR order IDs on buys and sells, including after a
-  restart. The adapter saves each execution's broker ID and stops if it
-  cannot attribute a status or fill to one order. A pending execution
+  restart. Before placement the adapter saves the order reference and
+  broker ID together. It checks each execution against that identity and
+  holds a resend while the execution or commission is outstanding. A pending execution
   that IBKR never replays stops it on every start until it is reconciled
   by hand; no command clears it yet ([paper trading](docs/manual/paper-trading.md#recovering-a-pending-execution)).
 - **Reconciliation** checks each engine's book against IBKR's account every

@@ -540,3 +540,74 @@ func TestBrokerSnapshotConvertsToRefusesAnOpenOrderThatCannotUpcast(t *testing.T
 		t.Fatal("whole shares upcast to D7-F's ticks only")
 	}
 }
+
+func TestRestoreBoostDistinguishesOwnersFromListingClaims(t *testing.T) {
+	var h event.ListingHistory
+	b := event.BoostFigures{
+		InstrumentID:   "SPY",
+		RejectedInARow: []event.BoostRejectedOrder{{ClientOrderID: "rejected", VenueOrderID: "v1"}},
+		VenueEchoes:    []event.BoostVenueEcho{{ClientOrderID: "sell", VenueOrderID: "v2"}},
+	}
+	orders := []event.BoostWatchedOrder{{}, {ClientOrderID: "sell", Side: event.OrderSideSell}}
+	early := []event.BrokerOrder{
+		{BrokerOrderID: "external"},
+		{ClientOrderID: "unknown", BrokerOrderID: "other"},
+		{ClientOrderID: "sell", BrokerOrderID: "wrong-side", InstrumentID: "SPY", Side: event.OrderSideBuy},
+		{ClientOrderID: "sell", BrokerOrderID: "first", InstrumentID: "SPY", Side: event.OrderSideSell},
+		{ClientOrderID: "sell", BrokerOrderID: "later", InstrumentID: "SPY", Side: event.OrderSideSell},
+	}
+	if !h.RestoreBoost(b, orders, early) {
+		t.Fatal("compatible listings refused")
+	}
+	if !h.AcceptsVenue("sell", "first") || h.AcceptsVenue("sell", "later") || h.AcceptsVenue("sell", "wrong-side") {
+		t.Error("only the first matching listing should establish the sell's venue")
+	}
+	for _, venue := range []string{"v1", "v2", "first", "later", "wrong-side"} {
+		if h.AcceptsVenue("another", venue) {
+			t.Errorf("another order could claim %s", venue)
+		}
+	}
+	for _, venue := range []string{"external", "other"} {
+		if !h.AcceptsVenue("another", venue) {
+			t.Errorf("unrelated listing reserved %s", venue)
+		}
+	}
+}
+
+func TestRestoreBoostRejectsConflictsAtomically(t *testing.T) {
+	for _, conflict := range []string{"retired", "cleared", "listed owner", "echo against decision", "echo against history", "changed venue"} {
+		t.Run(conflict, func(t *testing.T) {
+			var h event.ListingHistory
+			h.Remember("prior", "old")
+			b := event.BoostFigures{InstrumentID: "SPY"}
+			orders := []event.BoostWatchedOrder{{ClientOrderID: "new", VenueOrderID: "reserved", Side: event.OrderSideSell}}
+			row := event.BrokerOrder{ClientOrderID: "listed", BrokerOrderID: "reserved", InstrumentID: "SPY", Side: event.OrderSideSell}
+			var early []event.BrokerOrder
+			switch conflict {
+			case "retired":
+				b.RetiredOrders = []event.BoostRetiredOrder{{ClientOrderID: row.ClientOrderID}}
+				early = append(early, row)
+			case "cleared":
+				b.ClearedOrders = []event.BoostUndecidedOrder{{ClientOrderID: row.ClientOrderID}}
+				early = append(early, row)
+			case "listed owner", "echo against decision", "echo against history":
+				orders = append(orders, event.BoostWatchedOrder{ClientOrderID: row.ClientOrderID, Side: row.Side})
+				if conflict != "listed owner" {
+					row.Side = event.OrderSideBuy
+				}
+				if conflict == "echo against history" {
+					row.BrokerOrderID = "old"
+				}
+				early = append(early, row)
+			case "changed venue":
+				orders = append(orders, event.BoostWatchedOrder{ClientOrderID: "prior", VenueOrderID: "changed"})
+			}
+			if h.RestoreBoost(b, orders, early) {
+				t.Fatal("accepted contradictory decision")
+			}
+			if !h.AcceptsVenue("prior", "old") || h.AcceptsVenue("another", "old") || !h.AcceptsVenue("another", "reserved") {
+				t.Error("refused decision changed the listing history")
+			}
+		})
+	}
+}

@@ -418,7 +418,8 @@ import (
 //     records which orders IBKR named before recovery. A listing that
 //     cannot establish a venue ID is recorded separately on an undecided
 //     order (decision version 12) because it also blocks clearance. A
-//     listing contradicting a never-sent order is refused.
+//     listing contradicting a never-sent order is refused. Version 13
+//     retains additional venue claims across recovery (ADR 0026, point 5).
 //     The recorded detail of an unknown working sell changes too.
 const RulesVersion = "1.46.0"
 
@@ -881,6 +882,9 @@ func (h *Handler) applyRecovery(in event.Envelope) error {
 	// An order a venue named before the decision reached IBKR, so the
 	// restarted run refuses its retirement as the full run does (ADR 0026,
 	// point 2, "Boost", and point 5, amended 2026-10-22).
+	for _, id := range p.Boost.ProvenVenueNames() {
+		h.name(id)
+	}
 	for _, id := range p.Boost.NamedOrders {
 		h.name(id)
 	}
@@ -926,7 +930,7 @@ func clearedIDs(cleared []event.BoostUndecidedOrder) []string {
 // client order ID must be the attempt's it records (ADR 0026, point 2,
 // "Order identity"; fail closed, AGENTS.md).
 func (h *Handler) recovery(p event.TargetsDecidedPayload) (risklimit.Recovery, error) {
-	rec := risklimit.Recovery{Rejected: p.Boost.RejectedInARow, NeverSent: make(map[string]bool)}
+	rec := risklimit.Recovery{VenueEchoes: p.Boost.VenueEchoes, Rejected: p.Boost.RejectedInARow, NeverSent: make(map[string]bool)}
 	order := func(id, tag, side string, released int64, limit float64) event.OrderReleasedPayload {
 		return event.OrderReleasedPayload{AccountID: h.cfg.AccountID, Tag: tag, ClientOrderID: id, InstrumentID: h.cfg.Boost.InstrumentID,
 			Side: side, Quantity: released, LimitPrice: limit}
@@ -2169,6 +2173,7 @@ func (h *Handler) figures(r boost.Readings, latchedBefore bool) event.BoostFigur
 		VenueRejections: h.verdicts.rejections, RejectedInARow: slices.Clone(h.verdicts.inARow), UndecidedOrders: h.undecidedFigures(), ClearedOrders: h.clearedFigures(), RetiredOrders: slices.Clone(h.retired),
 		UndecidedBeforeRejection: h.verdicts.olderThanRejection, RejectionsWhileStopped: h.verdicts.whileStopped, NoVenue: h.noVenue(),
 	}
+	b.VenueEchoes = h.gate.VenueEchoes()
 	b.NamedOrders = h.namedFigures(b)
 	b.RestoredSale = h.restoredSale()
 	return b

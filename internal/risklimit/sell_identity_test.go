@@ -3,6 +3,7 @@ package risklimit_test
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -388,5 +389,60 @@ func TestRecoveryChecksEarlyEchoOfRejectedOrder(t *testing.T) {
 	rec := risklimit.Recovery{Rejected: []event.BoostRejectedOrder{{ClientOrderID: "rejected", VenueOrderID: "ib-z"}}, Working: []risklimit.RestoredOrder{{Order: restoredSell(20), VenueOrderID: x.BrokerOrderID}}}
 	if err := g.RestoreRecovery(rec); err == nil {
 		t.Fatal("ignored conflicting echo of a rejected order")
+	}
+}
+
+func TestVenueEchoesSurviveRecoveryWithoutBecomingOwners(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	observe(t, g, "early", boosted(listed("unknown", event.BrokerOrderWorking, 10)))
+	a := event.BoostVenueEcho{ClientOrderID: "a", VenueOrderID: "ib-z"}
+	b := event.BoostVenueEcho{ClientOrderID: "b", VenueOrderID: "ib-z"}
+	c := event.BoostVenueEcho{ClientOrderID: "c", VenueOrderID: "ib-a"}
+	owned := event.BoostVenueEcho{ClientOrderID: "rejected", VenueOrderID: "ib-r"}
+	rec := risklimit.Recovery{
+		Rejected:    []event.BoostRejectedOrder{{ClientOrderID: owned.ClientOrderID, VenueOrderID: owned.VenueOrderID}},
+		VenueEchoes: []event.BoostVenueEcho{b, a, owned, c},
+	}
+	if err := g.RestoreRecovery(rec); err != nil {
+		t.Fatal(err)
+	}
+	want := []event.BoostVenueEcho{c, a, b}
+	if got := g.VenueEchoes(); !slices.Equal(got, want) {
+		t.Fatalf("additional claims in replay order: got %+v, want %+v", got, want)
+	}
+	next := gate(t, limits(), event.TradingModePaper)
+	if err := next.RestoreRecovery(risklimit.Recovery{VenueEchoes: g.VenueEchoes()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.RestoreReleased(restoredSell(20), nil, time.Time{}, "ib-z"); err == nil || !strings.Contains(err.Error(), "ib-z") {
+		t.Fatalf("recovered claims should veto another owner: %v", err)
+	}
+	pendingIs(t, next, 0, "echoes do not restore working shares")
+}
+
+func TestConflictingRecoveredEchoLeavesGateUnchanged(t *testing.T) {
+	for _, tc := range []struct{ name, client, venue string }{
+		{"missing client", "", "ib-a"},
+		{"missing venue", "a", ""},
+		{"never sent", "cleared", "ib-a"},
+		{"staged owner", "a", "ib-sell"},
+		{"prior owner", "a", "ib-rejected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModePaper)
+			if err := g.RestoreRecovery(risklimit.Recovery{Rejected: []event.BoostRejectedOrder{{ClientOrderID: "prior", VenueOrderID: "ib-rejected"}}}); err != nil {
+				t.Fatal(err)
+			}
+			rec := risklimit.Recovery{
+				Working:     []risklimit.RestoredOrder{{Order: restoredSell(20), VenueOrderID: "ib-sell"}},
+				NeverSent:   map[string]bool{"cleared": true},
+				VenueEchoes: []event.BoostVenueEcho{{ClientOrderID: "first", VenueOrderID: "ib-first"}, {ClientOrderID: tc.client, VenueOrderID: tc.venue}},
+			}
+			ids, err := g.RestoreWithIdentities(rec)
+			if err == nil || !strings.Contains(err.Error(), "conflicting recovered venue echo") || ids != nil || len(g.VenueEchoes()) != 0 {
+				t.Fatalf("want atomic refusal, got identities %v, echoes %v, error %v", ids, g.VenueEchoes(), err)
+			}
+			pendingIs(t, g, 0, "refusal restores no working sell")
+		})
 	}
 }

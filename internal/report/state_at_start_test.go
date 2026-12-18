@@ -904,3 +904,53 @@ func TestStandingReadsARejectionOfARestoredUndecidedOrder(t *testing.T) {
 		t.Errorf("second rejection of a restored order hid the buy stop: %+v %v", a, ok)
 	}
 }
+
+func TestStandingRecoversAcceptanceWithoutRepeatedRelease(t *testing.T) {
+	l := newBoostLog(t)
+	l.inARow = []event.BoostRejectedOrder{{ClientOrderID: "first"}}
+	l.undecided = []string{"accepted", "later"}
+	l.decide(1)
+	l.filled(2, "accepted")
+	l.report(3, "later", event.OrderLifecycleStatusInvalid)
+	if a, ok := stateAtStart(t, l.stream); ok {
+		t.Errorf("a recovered acceptance should reset the count: %s", a.Body)
+	}
+}
+
+func TestStandingRecoversEarlierListing(t *testing.T) {
+	l := newBoostLog(t)
+	list := func(n int, id string) {
+		x := event.BrokerOrder{ClientOrderID: id, BrokerOrderID: "X", InstrumentID: "SPY", Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: 10}
+		l.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "list:"+id, day(n), event.BrokerSnapshotPayload{AccountID: "joint", AsOf: day(n), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{x}})
+	}
+	list(0, "working")
+	b := event.BoostFigures{InstrumentID: "SPY", Close: 100, VenueRejections: 1, RejectedInARow: []event.BoostRejectedOrder{{ClientOrderID: "first"}},
+		WorkingOrders:   []event.BoostWatchedOrder{{ClientOrderID: "working", Side: event.OrderSideBuy, Released: 10, LimitPrice: 101}},
+		UndecidedOrders: []event.BoostUndecidedOrder{{ClientOrderID: "later", Side: event.OrderSideBuy, Released: 10, LimitPrice: 101}}}
+	l.add(event.TargetsDecidedEventType, 10, "targets:1", day(1), event.TargetsDecidedPayload{AccountID: "joint", StrategyID: event.TargetWeightStrategyBoost, DecisionTime: day(1), SessionPeriodEnd: day(1), Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 0.98}}, Boost: b})
+	list(2, "later")
+	l.report(3, "later", event.OrderLifecycleStatusInvalid)
+	if a, ok := stateAtStart(t, l.stream); !ok || !strings.Contains(a.Body, "buys are stopped") {
+		t.Errorf("conflicting listing hid second rejection: %s", a.Body)
+	}
+}
+
+func TestStandingWarnsWhenDecisionContradictsEarlierListing(t *testing.T) {
+	l := newBoostLog(t)
+	l.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", day(0), event.BrokerSnapshotPayload{
+		AccountID: "joint", AsOf: day(0), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{},
+		OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-7", ClientOrderID: "working", InstrumentID: "SPY",
+			Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: 10}}})
+	l.inARow = []event.BoostRejectedOrder{{ClientOrderID: "rejected", VenueOrderID: "ib-7"}}
+	l.undecided = []string{"working"}
+	l.decide(1)
+	a, ok := stateAtStart(t, l.stream)
+	if !ok || a.Severity != report.Urgent {
+		t.Fatalf("want urgent standing alert, got %+v", a)
+	}
+	for _, want := range []string{"targets:1 conflicts with earlier broker listings", "buy stop as possibly in force"} {
+		if !strings.Contains(a.Body, want) || !strings.Contains(a.PublicBody, want) {
+			t.Errorf("standing missing %q: %+v", want, a)
+		}
+	}
+}

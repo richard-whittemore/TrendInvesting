@@ -59,6 +59,7 @@ is never printed.
 import atexit
 import contextlib
 import datetime as dt
+import fcntl
 import io
 import json
 import os
@@ -88,8 +89,10 @@ from fake_tws import FakeTWS, contract as fake_contract  # noqa: E402
 import flex  # noqa: E402
 from ibapi_pin import _archive_pin, read_pin  # noqa: E402
 from marketdata import nyse_calendar, tidata  # noqa: E402
-from relay import OUTBOX_SUFFIX, RELEASED, Outbox  # noqa: E402
-from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE  # noqa: E402
+from loop import HELD_SUFFIX  # noqa: E402
+from orders import CommissionReport, execution_report  # noqa: E402
+from relay import OUTBOX_SUFFIX, RELEASED, Outbox, PendingInput  # noqa: E402
+from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal  # noqa: E402
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, MARK_TYPE, RECONCILIATION_TYPE  # noqa: E402
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -288,6 +291,28 @@ class Phase:
                 return True
             act()
         return False
+
+
+def seed_approval_fill(pending, gateway, eve, fill_price):
+    """Journal the historical execution and its broker identity before Gateway forgets it (ADR 0019)."""
+    def enqueue(record):
+        Outbox(str(pending) + OUTBOX_SUFFIX).append({
+            "id": "rehearsal-approval-fill", "event_type": record.event_type, "schema_version": record.schema_version,
+            "event_time": record.payload["filled_at"], "payload": record.payload})
+
+    gateway.fill(7, shares=str(BEFORE_APPROVAL), price=fill_price, exec_id="0001f4e8.rehearsal.00.01",
+                 cum_qty=str(BEFORE_APPROVAL), commission="0.50",
+                 time="{} 10:00:00 US/Eastern".format(eve.strftime("%Y%m%d")))
+    trade = execution_report(*gateway.executions[-1])
+    fees = gateway.commissions[trade.exec_id]
+    with open(PendingInput(str(pending)).lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        journal = OrderReportJournal(trade.account_id, trade.client_id, enqueue, lambda: trade.occurred_at,
+                                     commission_wait=30, held_path=str(pending) + HELD_SUFFIX,
+                                     owns_lock=lambda: not lock.closed, ready=lambda: True)
+        journal.on_record(trade)
+        journal.on_record(CommissionReport(trade.exec_id, Decimal(fees.commissionAndFees), fees.currency))
+    gateway.executions = []
 
 
 def rehearse(work, account):
@@ -561,18 +586,7 @@ def rehearse(work, account):
         # adapter leaves it; Gateway cannot replay it after its day's midnight.
         # This preserves the approval cutoff through crash resume without
         # inventing a live callback several days older than its receipt.
-        historical_at = stamp(datetime.combine(eve, dt.time(10), NEW_YORK))
-        Outbox(str(pending) + OUTBOX_SUFFIX).append({
-            "id": "rehearsal-approval-fill", "event_type": FILL_TYPE, "schema_version": FILL_VERSION,
-            "event_time": historical_at, "payload": {
-                "account_id": account, "client_order_id": released["client_order_id"],
-                "fill_id": "0001f4e8.rehearsal.00.01", "instrument_id": "SPY", "side": "buy",
-                "quantity": BEFORE_APPROVAL, "price": fill_price, "commission": 0.50,
-                "filled_at": historical_at}})
-        gateway.fill(7, shares=str(BEFORE_APPROVAL), price=fill_price, exec_id="0001f4e8.rehearsal.00.01",
-                     cum_qty=str(BEFORE_APPROVAL), commission="0.50",
-                     time="{} 10:00:00 US/Eastern".format(eve.strftime("%Y%m%d")))
-        gateway.executions = []
+        seed_approval_fill(pending, gateway, eve, fill_price)
         calendar["day"] = second
         gateway.server_time = int(datetime.combine(second, dt.time(16, 30, 4), NEW_YORK).timestamp())
 

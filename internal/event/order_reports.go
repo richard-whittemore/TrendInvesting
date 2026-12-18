@@ -348,18 +348,13 @@ func (h *ListingHistory) Accept(p BrokerSnapshotPayload, lookup func(string) (Or
 		}
 	}
 	h.last = p.AsOf
-	if h.echoes == nil {
-		h.echoes = map[string][]string{}
-	}
 	for _, l := range p.OpenOrders {
 		id, v := l.ClientOrderID, l.BrokerOrderID
 		o, _ := lookup(id)
 		if o.ClientOrderID == "" && h.venues[id] == "" {
 			continue
 		}
-		if !slices.Contains(h.echoes[v], id) {
-			h.echoes[v] = append(h.echoes[v], id)
-		}
+		h.rememberEcho(id, v)
 		if o.Side == l.Side && o.InstrumentID == l.InstrumentID {
 			h.Remember(id, v)
 		}
@@ -402,4 +397,83 @@ func (h *ListingHistory) ReadListings(e Envelope, account string, books ...*Orde
 			book.Listed(p)
 		}
 	}
+}
+
+// AcceptsVenue checks a lifecycle report against established IDs and
+// additional broker claims (ADR 0026, point 5).
+func (h *ListingHistory) AcceptsVenue(client, venue string) bool {
+	if id := h.venues[client]; id != "" && venue != id {
+		return false
+	}
+	if owner := h.owners[venue]; owner != "" && owner != client {
+		return false
+	}
+	return !slices.ContainsFunc(h.echoes[venue], func(other string) bool { return other != client })
+}
+
+func (h *ListingHistory) rememberEcho(client, venue string) {
+	if h.echoes == nil {
+		h.echoes = map[string][]string{}
+	}
+	if !slices.Contains(h.echoes[venue], client) {
+		h.echoes[venue] = append(h.echoes[venue], client)
+	}
+}
+
+// RestoreBoost stages the decision's owners before applying earlier accepted
+// listings in snapshot order. Journal identities take precedence (ADR 0026, point 5).
+func (h *ListingHistory) RestoreBoost(b BoostFigures, orders []BoostWatchedOrder, early []BrokerOrder) bool {
+	staged := ListingHistory{}
+	known := map[string]BoostWatchedOrder{}
+	for _, o := range orders {
+		if o.ClientOrderID != "" {
+			known[o.ClientOrderID] = o
+			staged.Remember(o.ClientOrderID, o.VenueOrderID)
+		}
+	}
+	for _, o := range b.RejectedInARow {
+		staged.Remember(o.ClientOrderID, o.VenueOrderID)
+	}
+	claims := slices.Clone(b.VenueEchoes)
+	for _, l := range early {
+		id := l.ClientOrderID
+		if id == "" {
+			continue
+		}
+		if slices.ContainsFunc(b.RetiredOrders, func(o BoostRetiredOrder) bool { return o.ClientOrderID == id }) ||
+			slices.ContainsFunc(b.ClearedOrders, func(o BoostUndecidedOrder) bool { return o.ClientOrderID == id }) {
+			return false
+		}
+		o, ok := known[id]
+		if !ok && staged.venues[id] == "" {
+			continue
+		}
+		if l.InstrumentID == b.InstrumentID && l.Side == o.Side {
+			if owner := staged.owners[l.BrokerOrderID]; owner != "" && owner != id {
+				return false
+			}
+			staged.Remember(id, l.BrokerOrderID)
+		}
+		claims = append(claims, BoostVenueEcho{ClientOrderID: id, VenueOrderID: l.BrokerOrderID})
+	}
+	for _, e := range claims {
+		if owner := staged.owners[e.VenueOrderID]; owner != "" && owner != e.ClientOrderID {
+			return false
+		}
+		if owner := h.owners[e.VenueOrderID]; owner != "" && owner != e.ClientOrderID {
+			return false
+		}
+	}
+	for id, venue := range staged.venues {
+		if !h.AcceptsVenue(id, venue) {
+			return false
+		}
+	}
+	for id, venue := range staged.venues {
+		h.Remember(id, venue)
+	}
+	for _, e := range claims {
+		h.rememberEcho(e.ClientOrderID, e.VenueOrderID)
+	}
+	return true
 }

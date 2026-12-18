@@ -92,10 +92,12 @@ import json
 import math
 import os
 import re
+from collections import namedtuple
 from datetime import datetime, timezone
 from decimal import Decimal
 
 from orders import CommissionReport, ExecutionReport, OpenOrderRecord, OrderStatusReport
+from sender import MAX_ORDER_ID, NotReconciled
 from snapshot import BROKER_SNAPSHOT_TYPE, Record
 from quantities import INT64_MAX, shares, units, valid_scale
 import report_versions
@@ -122,6 +124,9 @@ LIFECYCLE_FIELDS = ("account_id", "client_order_id", "instrument_id", "limit_pri
                     "order_id", "quantity", "side", "status")
 # A whole-second UTC time, as _stamp writes it.
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+_Request = namedtuple("_Request", "client_order_id symbol action quantity limit_price quantity_scale")
 
 
 class RefusedRecord(Record):
@@ -158,7 +163,7 @@ def read_identities(path, account_id, client_id):
     for eid, binding in data["executions"].items():
         _exec_base(eid)
         if (not isinstance(binding, list) or len(binding) != 3 or type(binding[2]) is not bool
-                or not _is_text(binding[0]) or not _is_id(binding[1])):
+                or not _is_text(binding[0]) or not _api_order_id(binding[1])):
             raise UnreportableOrder("invalid execution {} in {}".format(eid, path))
     return data["executions"]
 
@@ -226,8 +231,8 @@ def _order_key(order_id):
 class OrderReportJournal:
     """Turns OrderTracker records on this engine's orders into lifecycle and fill inputs passed to sink.
 
-    Subscribe on_record as the OrderTracker's sink, and pass every SentRecord
-    the paper sender journals to sent before the connection is next pumped.
+    Subscribe on_record as the OrderTracker's sink and give the paper sender
+    reserve to bind the release before placement (ADR 0026 point 2).
     A lifecycle report is journalled when an order's ADR 0022 status
     changes, not for every orderStatus IBKR repeats. A fill is journalled
     when its commission arrives, which IBKR sends after the execution; an
@@ -289,6 +294,7 @@ class OrderReportJournal:
         self._now = now
         self._commission_wait = commission_wait
         self._requests = {}
+        self._observed = set()
         self._broker_keys = {}
         self._owners = {}
         self._fill_refs = {}
@@ -333,6 +339,8 @@ class OrderReportJournal:
         self._identities = read_identities(self._identity_path, self.account_id, self.client_id)
         for record in journalled:
             self._seed(record)
+        self.request_path = str(held_path) + ".requests"
+        self._load_requests()
         self._awaiting_replay = {}
         self._resolved_corrections = set()
         self._load_held()
@@ -352,8 +360,9 @@ class OrderReportJournal:
                     raise UnreportableOrder("held order {} conflicts with execution {}".format(ref, eid))
                 held_ids.add(eid)
                 # A further trade of a held order reaches the hold before the binding (ADR 0019).
-                if saved is None and eid not in self._fills:
-                    self._save_binding(eid, [ref, order, True])
+                if saved is None:
+                    self._save_binding(eid, [ref, order, eid not in self._fills])
+                    self._unbound.discard(eid)
         for eid, (ref, order, pending) in self._identities.items():
             if not pending and eid not in held_ids:
                 continue
@@ -372,6 +381,9 @@ class OrderReportJournal:
                     raise UnreportableOrder("pending execution {} conflicts with original {}; "
                                             "check the correction in IBKR (docs/manual/paper-trading.md)".format(
                                                 eid, first))
+                if first in self._unbound:
+                    self._save_binding(first, [ref, order, False])
+                    self._unbound.remove(first)
                 self._resolved_corrections.add(eid)
                 if pending:
                     self._save_binding(eid, [ref, order, False])
@@ -531,7 +543,7 @@ class OrderReportJournal:
         if not isinstance(entry, dict) or tuple(sorted(entry)) != HELD_FIELDS:
             return None
         record, awaits = entry["record"], entry["awaits"]
-        if (not _is_id(entry["client_id"]) or not _is_id(entry["order_id"]) or entry["status"] not in TERMINAL
+        if (not _is_id(entry["client_id"]) or not _api_order_id(entry["order_id"]) or entry["status"] not in TERMINAL
                 or not isinstance(awaits, list) or not awaits
                 or not all(isinstance(a, str) and a for a in awaits)
                 or not isinstance(record, dict) or tuple(sorted(record)) != RECORD_FIELDS
@@ -588,7 +600,8 @@ class OrderReportJournal:
         """
         for key in sorted(self._held):
             record, status, awaits = self._held[key]
-            if self._waiting(key) or awaits - self._fills - self._resolved_corrections:
+            if (self._waiting(key) or awaits - self._fills - self._resolved_corrections
+                    or self._unbound_for(record.payload["client_order_id"])):
                 continue
             self._require_lock()
             self._check_key(key, record.payload["client_order_id"])
@@ -613,38 +626,101 @@ class OrderReportJournal:
             self._started = None
         elif self._started is None:
             self._started = now
+        recovery = ('its pending binding in {} never cleared: leave the adapter stopped and follow '
+                    'docs/runbooks/reconciliation.md, "Recover" (docs/manual/paper-trading.md)'.format(
+                        self._identity_path))
         for exec_id, (_, arrived) in self._executions.items():
             if (now - arrived).total_seconds() >= self._commission_wait:
                 raise UnreportableOrder(
                     "execution {} has waited {} s or more for IBKR's commission report, without which its fill "
-                    "cannot be recorded; check the trade in IBKR (docs/manual/paper-trading.md)".format(
-                        exec_id, self._commission_wait))
+                    "cannot be recorded; check the trade in IBKR; {}".format(exec_id, self._commission_wait, recovery))
         if self._started is not None and (now - self._started).total_seconds() >= self._commission_wait:
             for key, (record, status, awaits) in sorted(self._held.items()):
-                missing = sorted(awaits - self._fills - self._resolved_corrections - set(self._executions))
+                missing = sorted((awaits - self._fills - self._resolved_corrections - set(self._executions))
+                                 | self._unbound_for(record.payload["client_order_id"]))
                 if missing:
                     raise UnreportableOrder(
                         "order {} was reported {} while execution {} waited for its commission, and IBKR has not "
                         "replayed that execution within {} s of the link being up and reconciled: neither can be "
                         "recorded; check the "
-                        "order and its trades in IBKR (docs/manual/paper-trading.md)".format(
+                        "order and its trades in IBKR; {}".format(
                             record.payload.get("client_order_id"), status, ", ".join(missing),
-                            self._commission_wait))
+                            self._commission_wait, recovery))
 
             if self._awaiting_replay:
                 # A pending binding that never clears fails closed: the adapter stops on
                 # every start until it is reconciled; no command clears it (ADR 0019).
                 raise UnreportableOrder(
-                    "IBKR has not replayed execution {} within {} s of reconciliation, and its pending binding "
-                    "in {} never cleared: leave the adapter stopped and follow docs/runbooks/reconciliation.md, "
-                    "\"Recover\" (docs/manual/paper-trading.md)".format(
-                        min(self._awaiting_replay), self._commission_wait, self._identity_path))
+                    "IBKR has not replayed execution {} within {} s of reconciliation, and {}".format(
+                        min(self._awaiting_replay), self._commission_wait, recovery))
 
     def sent(self, record):
         """Remember the request an order was sent as, for a refusal IBKR reports before any openOrder."""
-        self._remember_key((record.client_id, record.broker_order_id), record.request.client_order_id)
-        self._requests[(record.client_id, record.broker_order_id)] = record.request
-        self._note_order_id(record.client_id, record.broker_order_id)
+        if not _is_id(record.client_id) or record.client_id != self.client_id:
+            raise UnreportableOrder("sent order belongs to another API client")
+        self.reserve(record.broker_order_id, record.request)
+
+    def _load_requests(self):
+        """Restore the sender's reservations before callbacks, independent of hand-over outcome (ADR 0026 point 2)."""
+        try:
+            with open(self.request_path, encoding="utf-8") as f:
+                data = json.load(f, object_pairs_hook=_unique_fields)
+            if (not isinstance(data, dict) or set(data) != {"account", "client", "requests"}
+                    or data["account"] != self.account_id or not _is_id(data["client"])
+                    or data["client"] != self.client_id or not isinstance(data["requests"], list)):
+                raise ValueError("invalid request file")
+            latest = {}
+            for row in data["requests"]:
+                if not isinstance(row, list) or len(row) != 7:
+                    raise ValueError("invalid request")
+                order, ref, symbol, action, quantity, scale, limit = row
+                if (not _api_order_id(order) or (self.client_id, order) in self._requests
+                        or not _is_text(ref) or not _is_text(symbol) or not _is_text(action) or action not in SIDES
+                        or shares(quantity, scale) <= 0 or not _is_price(limit)):
+                    raise ValueError("invalid reserved order")
+                request = _Request(ref, symbol, action, shares(quantity, scale), Decimal(str(limit)), scale)
+                self._remember_request(order, request)
+                latest[ref] = max(order, latest.get(ref, 0))
+            # Resends use increasing API numbers. Keep ownership of the earlier
+            # numbers, but only the latest can stand in for a missing openOrder.
+            for ref, order in latest.items():
+                self._broker_keys.setdefault(ref, set()).add((self.client_id, order))
+        except FileNotFoundError:
+            return
+        except (ValueError, OverflowError) as err:
+            raise UnreportableOrder("{}: {}".format(self.request_path, err)) from None
+
+    def _remember_request(self, order, request):
+        key = (self.client_id, order)
+        ref = request.client_order_id
+        self._take_order_id(key, ref)
+        self._owners[key] = ref
+        self._requests[key] = request
+        self._note_order_id(*key)
+
+    def reserve(self, order, request):
+        """Bind the API number to the release before placement, even if no callback follows (ADR 0019)."""
+        ref = request.client_order_id
+        if not _api_order_id(order) or request.account_id != self.account_id:
+            raise UnreportableOrder("invalid order reservation for {}".format(ref))
+        self._remember_request(order, request)
+        # A permitted resend supersedes only a reservation with no broker evidence.
+        if ref not in self._observed:
+            self._broker_keys.pop(ref, None)
+        self._broker_keys.setdefault(ref, set()).add((self.client_id, order))
+        rows = [[oid, r.client_order_id, r.symbol, r.action, units(r.quantity, r.quantity_scale),
+                 r.quantity_scale, float(r.limit_price)] for (_, oid), r in sorted(self._requests.items())]
+        self._save_json(self.request_path, {"account": self.account_id, "client": self.client_id, "requests": rows})
+
+    def check_send(self, ref, resend=False):
+        """Hold the relay before its hand-over mark while execution identity is outstanding (ADR 0019)."""
+        if any(self._identities[eid][0] == ref for eid in self._awaiting_replay.keys() | self._executions.keys()):
+            raise NotReconciled("order {} awaits execution or commission replay".format(ref))
+        self._require_bound(ref)
+        if not resend and ref in self._broker_keys:
+            raise UnreportableOrder("order {} already has a broker number; reconcile before sending".format(ref))
+        if ref in self._observed or ref in self._fill_refs.values():
+            raise UnreportableOrder("order {} already has broker evidence; reconcile before sending".format(ref))
 
     def _note_order_id(self, client_id, order_id):
         """Count an order ID of this client ID toward the sender's floor, passing each rise to raise_floor."""
@@ -679,6 +755,9 @@ class OrderReportJournal:
             self._release_held()
             self.check_overdue()
             return
+        if (isinstance(record, ExecutionReport) and record.account_id == self.account_id
+                and self._ours(record.client_id, record.client_order_id) and not _api_order_id(record.broker_order_id)):
+            raise UnreportableOrder("execution {} has no valid API order ID".format(record.exec_id))
         if isinstance(record, (OpenOrderRecord, OrderStatusReport, ExecutionReport)):
             # IBKR's replay after a connect can name an order of this client
             # that no run read at start journalled: its ID is in the floor
@@ -765,6 +844,8 @@ class OrderReportJournal:
             raise UnreportableOrder("IBKR reported order {} of client {} as {} before showing it, and this "
                                     "adapter did not send it".format(report.broker_order_id, report.client_id,
                                                                      report.lifecycle))
+        if report.lifecycle in TERMINAL:
+            self._require_bound(client_order_id)
         self._check_key(key, client_order_id)
         if limit is None or limit <= 0 or action not in SIDES:
             raise UnreportableOrder("order {} is not a buy or sell limit order".format(client_order_id))
@@ -807,6 +888,7 @@ class OrderReportJournal:
     def _remember_key(self, key, ref):
         """Keep every broker identity for a reference, including conflicting listings (ADR 0019)."""
         if ref:
+            self._observed.add(ref)
             self._take_order_id(key, ref)
             self._owners[key] = ref
             self._broker_keys.setdefault(ref, set()).add(key)
@@ -819,6 +901,15 @@ class OrderReportJournal:
                 "order {} under {} conflicts with broker orders {}: reconcile in IBKR before "
                 "continuing (docs/manual/paper-trading.md)".format(ref, key, sorted(known)))
         self._take_order_id(key, ref)
+
+    def _unbound_for(self, ref):
+        return {eid for eid in self._unbound if self._fill_refs[eid] == ref}
+
+    def _require_bound(self, ref):
+        """A listing cannot identify a previous execution under the same reference (ADR 0019)."""
+        if self._unbound_for(ref):
+            raise UnreportableOrder("order {} has an earlier fill with no broker ID; reconcile before "
+                                    "continuing".format(ref))
 
     def _on_execution(self, report):
         if report.account_id != self.account_id or not self._ours(report.client_id, report.client_order_id):
@@ -863,10 +954,7 @@ class OrderReportJournal:
                 "check the order's trades in IBKR and reconcile it (docs/manual/paper-trading.md)".format(
                     report.exec_id, first))
         key = (report.client_id, report.broker_order_id)
-        if (report.client_order_id not in self._broker_keys and
-                any(self._fill_refs[eid] == report.client_order_id for eid in self._unbound)):
-            raise UnreportableOrder("order {} has an earlier fill with no broker ID; reconcile before "
-                                    "continuing".format(report.client_order_id))
+        self._require_bound(report.client_order_id)
         self._check_key(key, report.client_order_id)
         # A trade the owner acknowledged stays passed over, even where the
         # engine refused the report that ended its order.
@@ -955,6 +1043,10 @@ class OrderReportJournal:
         self._fills.add(report.exec_id)
         self._filled[report.client_order_id] = self._filled.get(report.client_order_id, 0) + report.shares
         del self._executions[commission.exec_id]
+
+
+def _api_order_id(value):
+    return _is_id(value) and 1 <= value <= MAX_ORDER_ID
 
 
 def _is_id(value):

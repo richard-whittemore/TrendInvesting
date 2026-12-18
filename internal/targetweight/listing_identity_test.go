@@ -336,3 +336,47 @@ func TestRecoveryReservesRejectedVenue(t *testing.T) {
 		})
 	}
 }
+
+func TestBoostRecoversUnlistedWorkingVeto(t *testing.T) {
+	full := simulate(t, options{closes: syntheticCloses()[:1]})
+	d := ofType(full.decisions, event.TargetsDecidedEventType)[0]
+	o := releasedBy(t, full.decisions, 0)[0]
+	var p event.TargetsDecidedPayload
+	decode(t, d, &p)
+	p.Boost.WorkingOrders = []event.BoostWatchedOrder{{ClientOrderID: "prior", Side: event.OrderSideSell, Released: 3, LimitPrice: 100, VenueOrderID: "X"}}
+	h, s := configured(t)
+	mustApply(t, h, s.envelope(t, d.Type, 10, d.ID, d.EventTime, p))
+	o.ClientOrderID, o.Side, o.Quantity, o.LimitPrice = "prior", event.OrderSideSell, 3, 100
+	at := sessionEnd(1)
+	mustRefuse(t, h, s.envelope(t, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retire", at, lateRetirement(o, at)), "named")
+}
+
+func TestBoostRecoversVenueConflictAfterCleanSnapshot(t *testing.T) {
+	full := simulate(t, options{brokers: true, closes: syntheticCloses()[:21], unsent: []int{20}})
+	d := ofType(full.decisions, event.TargetsDecidedEventType)[20]
+	o := releasedBy(t, full.decisions, 20)[0]
+	if o.Side != event.OrderSideSell {
+		t.Fatal("expected a second sell")
+	}
+	var p event.TargetsDecidedPayload
+	decode(t, d, &p)
+	p.Boost.WorkingOrders = []event.BoostWatchedOrder{{ClientOrderID: "prior", Side: event.OrderSideSell, Released: 3, LimitPrice: 100, VenueOrderID: "X"}}
+	p.Boost.NamedOrders = []string{"prior"}
+	h, s := configured(t)
+	mustApply(t, h, s.envelope(t, d.Type, 10, d.ID, d.EventTime, p))
+	at := sessionEnd(21)
+	b := borrowing(at.Add(-time.Hour))
+	b.OpenOrders = []event.BrokerOrder{{ClientOrderID: "prior", BrokerOrderID: "Y", Side: event.OrderSideSell, InstrumentID: o.InstrumentID, Status: event.BrokerOrderWorking, RemainingQuantity: 3}}
+	mustApply(t, h, s.broker(t, "echo", b))
+	mustApply(t, h, s.broker(t, "clean", borrowing(at.Add(-time.Minute))))
+	out := mustApply(t, h, s.envelope(t, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "close", at, event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"QQQ"}}))
+	next := ofType(out, event.TargetsDecidedEventType)[0]
+	if next.SchemaVersion != 13 {
+		t.Errorf("missing versioned venue claims, got %d", next.SchemaVersion)
+	}
+	restarted, rs := configured(t)
+	mustApply(t, restarted, next)
+	cancel := event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "Y", InstrumentID: o.InstrumentID, Side: o.Side, Quantity: o.Quantity, LimitPrice: o.LimitPrice, Status: event.OrderLifecycleStatusCanceled, OccurredAt: at}
+	mustRefuse(t, h, s.envelope(t, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "cancel", at, cancel), "Y")
+	mustRefuse(t, restarted, rs.envelope(t, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "cancel", at, cancel), "Y")
+}

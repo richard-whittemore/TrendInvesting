@@ -670,6 +670,16 @@ null, or anything but true or false, is refused, never read as false. An earlier
 cannot distinguish these cases. On recovery the engine and reporter
 treat that ambiguous name as a listing and refuse clearance.
 
+If IBKR also lists a release under another ID, Boost uses decision
+version 13 to keep those additional claims in `venue_echoes`. A clean
+snapshot or a restart cannot free that ID for a different order.
+Recovery also treats working orders and orders with recorded fills or
+venue IDs as named when an older decision omitted them from `named_orders`.
+The engine refuses duplicate fields on undecided orders, including
+capitalization changes. When replaying a current run for approval, a
+snapshot that lists a retired or cleared order supplies no evidence
+against retirement of another sale in that snapshot.
+
 *A settlement after the run has ended* (`relay.py settle-ended-run`) is checked
 by the same rule. If the ended log holds a refused report that may be about the
 sale, `operator approve -never-sent` refuses the settlement and writes nothing.

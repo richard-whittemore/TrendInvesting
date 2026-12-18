@@ -365,7 +365,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				a.retireSale(id)
 			}
 		default:
-			if err := r.observe(entry, input, logName, decode); err != nil {
+			if err := r.observe(entry, input, logName, marked || damage != nil, decode); err != nil {
 				return saleAttempt{}, err
 			}
 		}
@@ -491,12 +491,11 @@ func (a *saleAttempt) count(id string) {
 // the log records of each sale as the engine reads it: its first release,
 // the retirements applied, the broker listings naming it that the engine
 // reads, and the venue's reports and executions naming it (ADR 0026, point 2, "Boost",
-// amended 2026-10-22, and point 5: recovered, never recomputed). No
-// clearance the engine applies names a sale: it clears only an order its
-// Boost count holds as awaiting a decided session's verdict
-// (targetweight.BoostVerdicts.ClearNeverSent), which a sale never is, so
-// neither a clearance nor the count is read.
+// amended 2026-10-22, and point 5: recovered, never recomputed). A clearance
+// cannot clear a sale, but can invalidate a listing beside it.
 type retirements struct {
+	listings event.ListingHistory
+	cleared  map[string]bool
 	account  string
 	released map[string]event.OrderReleasedPayload
 	// releasedBy names the input among whose decisions each order's first
@@ -507,7 +506,7 @@ type retirements struct {
 }
 
 func newRetirements(account string) *retirements {
-	return &retirements{account: account, released: map[string]event.OrderReleasedPayload{}, releasedBy: map[string]string{}, retired: map[string]bool{}, named: map[string]bool{}}
+	return &retirements{account: account, cleared: map[string]bool{}, released: map[string]event.OrderReleasedPayload{}, releasedBy: map[string]string{}, retired: map[string]bool{}, named: map[string]bool{}}
 }
 
 // reportNamesSale reports whether a fill or lifecycle report may name a
@@ -533,16 +532,16 @@ func (r *retirements) reportNamesSale(env event.Envelope, sales, settling map[st
 // record that cannot be decoded refuses, through decode, and so does a
 // release that does not read at its schema version (readDecision).
 //
-// Invariant: none of the three is validated beyond the above. One that does
-// not validate, at any version, still names its order: it is evidence that
-// the order may have been sent, and passing it over could apply a retirement
-// the engine refused and attempt the incident's one sale twice (ADR 0015;
-// ADR 0019, amended 2026-10-15; fail closed, AGENTS.md).
+// A refused venue report still names its order. Only current Boost rules
+// let us establish that a contradictory snapshot named nothing. Older
+// evidence remains a veto against a second sale (ADR 0019, ADR 0027).
 //
 // input is the input whose decisions entry is among, recorded with an
 // order's first release.
-func (r *retirements) observe(entry journal.Entry, input, logName string, decode func(event.Envelope, any) error) error {
+func (r *retirements) observe(entry journal.Entry, input, logName string, marked bool, decode func(event.Envelope, any) error) error {
 	env := entry.Envelope
+	strategy, rules, _, err := event.DecomposeStrategyVersion(env.StrategyVersion)
+	current := err == nil && strategy == event.TargetWeightStrategyBoost && rules == targetweight.RulesVersion
 	switch {
 	case entry.Kind == journal.KindDecision && env.Type == event.OrderReleasedEventType:
 		p, err := readDecision[event.OrderReleasedPayload](env, event.OrderReleasedVersions(), logName)
@@ -565,8 +564,37 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 		if env.Type == event.FillEventType {
 			return decode(env, &event.TargetWeightFillPayload{})
 		}
-		return decode(env, &event.LimitOrderLifecyclePayload{})
+		var p event.LimitOrderLifecyclePayload
+		if err := decode(env, &p); err != nil {
+			return err
+		}
+		if current && !marked && env.SchemaVersion == event.OrderLifecycleLimitVersion && p.ValidateSchema(env.SchemaVersion) == nil && p.Describes(r.released[p.ClientOrderID]) {
+			r.listings.Remember(p.ClientOrderID, p.OrderID)
+		}
+	case current && !marked && env.Type == event.RebalanceClearedEventType:
+		// A current run marks every refused clearance (ADR 0027).
+		var p event.RebalanceClearedPayload
+		if env.SchemaVersion == event.RebalanceClearedSchemaVersion && decode(env, &p) == nil && p.Validate() == nil && p.AccountID == r.account {
+			for _, id := range p.ClientOrderIDs {
+				r.cleared[id] = true
+			}
+		}
 	case env.Type == event.BrokerSnapshotEventType:
+		if current {
+			var snapshot event.BrokerSnapshotPayload
+			if err := decode(env, &snapshot); err != nil {
+				return err
+			}
+			valid := snapshot.ValidateSchema(env.SchemaVersion) == nil
+			if env.ID == "" || !valid || snapshot.AccountID != r.account || snapshot.QuantityScale != 0 {
+				break
+			}
+			if !r.listings.Accept(snapshot, func(id string) (event.OrderReleasedPayload, bool) {
+				return r.released[id], r.retired[id] || r.cleared[id]
+			}) {
+				break
+			}
+		}
 		var p struct {
 			AccountID  string `json:"account_id"`
 			OpenOrders []struct {
@@ -620,11 +648,17 @@ func NewSaleRetirements(account string) SaleRetirements {
 // (retirements.observe). One that does not decode says nothing here; the
 // approval's own reading refuses the log over it.
 func (s SaleRetirements) Observe(env event.Envelope) {
+	s.ObserveMarked(env, false)
+}
+
+// ObserveMarked keeps refused reports as names without learning broker
+// identities or applying refused clearances (ADR 0027).
+func (s SaleRetirements) ObserveMarked(env event.Envelope, marked bool) {
 	kind := journal.KindInput
 	if env.Type == event.OrderReleasedEventType {
 		kind = journal.KindDecision
 	}
-	_ = s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+	_ = s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", marked, func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
 }
 
 // Retire reports whether the engine applies retirement p, journalled as input

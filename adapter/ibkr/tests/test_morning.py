@@ -657,7 +657,7 @@ class MorningTests(unittest.TestCase):
                     self.fake.summary = [(a, t, "99594.00" if t == "TotalCashValue" else v, c)
                                          for a, t, v, c in SUMMARY]
                 self.fake.executions = [(contract(), execution(order_id=0, perm_id=7474, order_ref="", client_id=0,
-                                                               time="20270114 16:30:00 EST"))]
+                                                               exec_id="manual.01", time="20270114 16:30:00 EST"))]
                 reason = loop._gateway_problem()
                 self.assertTrue(reason)
                 self.deliver(THURSDAY, loop)

@@ -116,6 +116,13 @@ When those all agree, one order goes out like this:
    the broker number belongs to this reference. It checks each trade
    again when the commission arrives and each held status before release.
 
+   Before placing an order the adapter saves its reference, broker number
+   and request details in `PENDING_FILE.held.requests`. The hand-over
+   record still determines whether IB Gateway took the order. A saved
+   request alone cannot prove that. A trade needs an API order number
+   from 1 through 2147483647. A repeated execution ID that changes its
+   broker identity stops the adapter.
+
    The adapter saves each trade's ID, order reference and broker number
    in `PENDING_FILE.held.executions` before waiting for commission. At
    restart it checks that file, saved and held statuses, and open orders
@@ -128,7 +135,10 @@ When those all agree, one order goes out like this:
    An unreadable snapshot or conflicting identity stops the adapter.
    For an older fill with no saved broker number, the adapter can learn
    it from a repeat of the execution. If the number is still unknown,
-   a new execution for that order stops the adapter. Check the order
+   a new execution or terminal status for that order stops the adapter.
+   An open-order listing cannot identify that earlier fill. Even with
+   resend permission, the relay keeps the input pending while a trade
+   on the order awaits replay or commission. Check the order
    numbers and trades in IBKR and reconcile before continuing.
 
    Each report describes the order as IBKR holds it, not as the adapter

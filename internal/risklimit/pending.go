@@ -191,8 +191,9 @@ type sellLedger struct {
 	firstEcho map[listingKey]listingEcho
 	// Keep distinct client echoes by venue, including those that did not
 	// establish an identity, and rejected owners without pending quantities (ADR 0026, point 5).
-	echoes   map[string][]string
-	rejected map[string]string
+	echoes          map[string][]string
+	recoveredEchoes map[string]bool
+	rejected        map[string]string
 }
 
 type listingKey struct {
@@ -209,7 +210,7 @@ func newSellLedger() sellLedger {
 	return sellLedger{
 		sells: map[string]*ledgerSell{}, byInstrument: map[string][]*ledgerSell{},
 		held: map[int]map[string]int64{}, unknown: map[string]map[string][]stamped{},
-		firstEcho: map[listingKey]listingEcho{}, echoes: map[string][]string{}, rejected: map[string]string{},
+		firstEcho: map[listingKey]listingEcho{}, echoes: map[string][]string{}, recoveredEchoes: map[string]bool{}, rejected: map[string]string{},
 	}
 }
 
@@ -277,6 +278,12 @@ func (l *sellLedger) matchSell(o event.BrokerOrder) *ledgerSell {
 	return l.byVenue(o)
 }
 
+func (l *sellLedger) rememberEcho(venue, id string) {
+	if !slices.Contains(l.echoes[venue], id) {
+		l.echoes[venue] = append(l.echoes[venue], id)
+	}
+}
+
 // listOpenOrders records client echoes for recovery and matches each sell
 // for sizing and incident sales (ADR 0026, points 4 and 5). The first
 // matching echo wins in snapshot order. Validation requires ascending
@@ -286,9 +293,7 @@ func (l *sellLedger) listOpenOrders(v view, orders []event.BrokerOrder) {
 	for _, o := range orders {
 		if o.ClientOrderID != "" {
 			key := listingKey{o.ClientOrderID, o.InstrumentID}
-			if !slices.Contains(l.echoes[o.BrokerOrderID], o.ClientOrderID) {
-				l.echoes[o.BrokerOrderID] = append(l.echoes[o.BrokerOrderID], o.ClientOrderID)
-			}
+			l.rememberEcho(o.BrokerOrderID, o.ClientOrderID)
 			echo := l.firstEcho[key]
 			if o.Side == event.OrderSideSell && echo.sell == "" {
 				echo.sell = o.BrokerOrderID

@@ -169,7 +169,7 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		}
 		account, _, _ := AccountOf(envelopes) // unknown: no clearance is judged by account
 		boost = newBoostRejections(account, strategyID)
-		boost.dryRun = dryRun(envelopes)
+		boost.mode = configuredMode(envelopes)
 	}
 	refusals := journal.Refusals(entries)
 	for i, entry := range entries {
@@ -388,7 +388,7 @@ func acknowledge(e event.Envelope, marked error, strategyID string, byID map[str
 				_, refused = reports.Lifecycle(p)
 			}
 		} else if o, ok := byID[client]; !ok {
-			if boost != nil && boost.dryRun {
+			if boost != nil && boost.mode == event.TradingModeDryRun {
 				return unread(client, strayInDryRun(client).Error())
 			}
 			return nil, false // reconciliation's to explain (ADR 0019)
@@ -419,7 +419,7 @@ func acknowledge(e event.Envelope, marked error, strategyID string, byID map[str
 		switch {
 		case ok:
 			unsent = o.neverSent(boost)
-		case boost != nil && boost.dryRun:
+		case boost != nil && boost.mode == event.TradingModeDryRun:
 			unsent = strayInDryRun(client)
 		default:
 			return nil, false // reconciliation's to explain (ADR 0019)

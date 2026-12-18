@@ -374,7 +374,7 @@ class OrderTracker:
         self._held = {}
         self._last = {}
         self._rejections = {}
-        self._executions = set()
+        self._executions = {}
         self._commissions = set()
         self._placed = set()
 
@@ -495,12 +495,17 @@ class OrderTracker:
         if not names_this_account(self.account_id, execution.acctNumber, execution.orderId, execution,
                                   exec_id=execution.execId):
             return
+        # Preserve the API number's type. Python considers 7.0 equal to 7,
+        # but only the integer can bind the execution (ADR 0019).
+        identity = (execution.clientId, type(execution.orderId), execution.orderId, execution.permId, execution.orderRef)
         if execution.execId in self._executions:
+            if self._executions[execution.execId] != identity:
+                raise UnrecognisedOrderReport("execution {} changed broker identity".format(execution.execId))
             return
         unchecked = self._unverified_receipt()
         report = execution_report(contract, execution, (received_at or unchecked) if unchecked is not None else None)
         self._sink(report)
-        self._executions.add(execution.execId)
+        self._executions[execution.execId] = identity
 
     def _on_commission_report(self, report):
         # A commission report carries no account; it belongs to this account

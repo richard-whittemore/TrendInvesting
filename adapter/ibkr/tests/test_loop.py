@@ -1013,6 +1013,47 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(contract.conId, 101)
         self.assertEqual(order.totalQuantity, Decimal("1.2345"))
 
+    def test_crash_after_placement_preserves_request_identity(self):
+        from orders import execution_report
+        loop = self.loop()
+        loop.start()
+        self.session_closed(loop)
+        with mock.patch.object(loop.relay._sender, "_journal", side_effect=RuntimeError("stop")), \
+                self.assertRaisesRegex(RuntimeError, "stop"):
+            loop.step()
+        self.assertEqual(len(self.fake.placed), 1)
+        loop.close()
+        pending = PendingInput(self.pending)
+        resolve(pending, "tw-paper-1", "sent", "confirmed at broker", today=RECEIVED.date())
+        after = self.loop(fake=self.gateway())
+        after.start()
+        for ref, oid in (("tw-paper-1", 8), ("other", 7)):
+            with self.subTest(ref=ref), self.assertRaises(UnreportableOrder):
+                after.reports.on_record(execution_report(contract(), execution(order_ref=ref, order_id=oid)))
+        after.tracker._on_error(7, 201, "rejected")
+        self.settle(after)
+        self.assertEqual(self.engine.inputs(LIFECYCLE_TYPE)[0]["payload"]["client_order_id"], "tw-paper-1")
+
+    def test_pending_execution_holds_permitted_resend(self):
+        from orders import execution_report
+        loop = self.loop(engine=Unanswered(self.engine, commits=True))
+        loop.start()
+        self.session_closed(loop)
+        with self.assertRaises(EngineUnavailable):
+            loop.step()
+        loop.reports.on_record(execution_report(contract(), execution(order_ref="tw-paper-1")))
+        loop.close()
+        pending = PendingInput(self.pending)
+        pending.mark("tw-paper-1", relay_module.HANDING_OVER)
+        resolve(pending, "tw-paper-1", "resend", "no order in broker list", today=RECEIVED.date())
+        waiting, marks = pending.load(), pending.handovers()
+        after = self.loop()
+        after.start()
+        self.settle(after, steps=2)
+        self.assertEqual(self.fake.placed, [])
+        self.assertEqual(pending.load(), waiting)
+        self.assertEqual(pending.handovers(), marks)
+
     def test_one_released_order_is_sent_once_and_its_status_and_fills_reach_the_engine(self):
         loop = self.loop()
         self.fake.on_place = self.fake.accept

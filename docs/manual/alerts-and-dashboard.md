@@ -715,6 +715,9 @@ The delivery rules:
 - If the summary cannot be built (a decision record the program cannot read),
   the incident alerts still go out and are remembered, and the run ends with
   an error naming the record.
+- At startup the reporter restores the releases and fills in a recovered
+  Boost decision and checks earlier broker listings, so it can count later
+  fills and rejections even when the log contains no separate release record.
 - A **new or lost state file replays no history, but pages what is in
   force.** The first time the reporter sees a channel with no record in the
   state file (the file is new, was lost, or you have just named the channel

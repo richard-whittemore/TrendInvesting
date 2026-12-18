@@ -1015,7 +1015,8 @@ why), `.not-handed-over` (an order that never reached IB Gateway), `.run`
 (the engine run the waiting input was sent to), `.outbox` (inputs not yet sent
 to the engine), `.order-id` ("The saved order number", above),
 `.urgent-snapshot` and `.incomplete-read`. The
-held-reports file (`.held`), the delivery record (`.delivered`), the staged
+held-reports file (`.held`), saved requests (`.held.requests`), execution
+identities (`.held.executions`), the delivery record (`.delivered`), the staged
 batch it names (`.delivered.staged`: the inputs of the market-data batch being
 put in the outbox a part at a time) and the kept
 previous-close books (`.basis`) sit beside the pending file too.
