@@ -35,6 +35,7 @@ Run from `adapter/`. Every command takes `--out DIR`, the recordings folder.
 | `python3 -m marketdata sectors --out DIR` | iShares' IWV holdings file and Nasdaq's stock screener, for sector labels, for the latest settled session only | no |
 | `python3 -m marketdata encode --out DIR --first YYYY-MM-DD --asof YYYY-MM-DD --configuration-hash H --strategy-version V --run-id R --stream FILE ...` (all of these but `--asof` are required: the engine's configuration hash, strategy version and run identity come from its durable log; `--run-id` takes the run's name, the value the data job stamps on every envelope as its correlation id: the `TI_RUN` of the run that began the chain, which is its durable log's file name without `.log`, for a paper run and a dry-run first run alike. It is not the run's identity, the Run approval's ID or, for a dry-run first run, the configuration's hash and as-of time, which the job uses only to find the run's folder) | the engines' input stream (below) | no, and it never uses the network |
 | `python3 -m marketdata retract --out DIR --session YYYY-MM-DD --reason TEXT` | that the exchange cancelled a session (below) | no |
+| `python3 -m marketdata verify --out DIR --first YYYY-MM-DD --asof YYYY-MM-DD` (give `--asof` the last recorded session: its default, today, reports today's unrecorded session as missing; a span with no NYSE session is refused) | nothing: it checks the whole-market bar recordings dated `--first` to `--asof` (file identity, the raw flag, each bar's New York date, a day's two files agreeing) and names each session with no recording; it prints each failure and the count, and exits 1 if any failed ("Checking recordings before an upgrade") | no, and it never uses the network |
 
 If your recordings hold an older 253-session backfill, extend it to 260
 before a fresh run's first decision: `backfill --sessions 260` resumes and
@@ -58,10 +59,30 @@ only to `https://api.massive.com`. It is never printed, logged or written.
 Each answer becomes `DIR/<kind>_<session>.json` (splits and dividends also
 carry the start of their window in the name). The file holds the raw rows as
 Massive sent them, the source, the time they were fetched and a SHA-256
-fingerprint of the content. A file is never overwritten: asking for a
-session already on disk is refused, and the backfill skips it. A file is
-written in full or not at all, and the folder is flushed to disk after it,
+fingerprint of the content. The job never overwrites a file. It refuses a
+repeat request, and a backfill verifies an existing recording before
+skipping it. The job writes the entire file and flushes the folder to disk
 so a power cut cannot leave half a file under the final name (ADR 0018).
+
+For whole-market bars, the job requires Massive's `adjusted` flag to be
+`false` and saves that value. Every bar's `t` (milliseconds since the Unix
+epoch) must fall on the requested date in New York, including bars the
+strategy will never use. The job repeats both checks when it reads a
+`grouped` or `universe` recording and checks that the kind and session
+inside match the file name. If both files exist, each must pass and their
+bars must agree.
+
+A missing or invalid flag, timestamp or file identity stops the job. The
+message names the response or file and the mismatch. A bad Massive response
+writes nothing, so the next firing retries it. A recording on disk that
+fails is read again at every firing, so waiting does not clear it, and
+neither job fetches again a session older than its run's last written file:
+the job stays stopped until a person decides. Keep the file unchanged and
+never edit it (the row for these messages in "What can go wrong, and what
+the step does", below). Older recordings carry a locally set `adjusted`
+flag, so replay cannot prove what Massive originally reported. Check the
+server's recordings before installing a build with these checks
+("Checking recordings before an upgrade", below).
 
 ## Adjusting
 
@@ -2004,6 +2025,48 @@ or held instrument. For a universe member, invalid converted cash removes that
 date's actions and excludes one session, including any other dividends on that
 date.
 
+## Checking recordings before an upgrade
+
+The bar checks under [Recording](#recording) (the raw `adjusted` flag, each
+bar's New York date, the file's kind and session) apply to recordings
+already on the server, not only to new ones. Boost's and the IRA's jobs
+re-encode their runs from the base at every firing, so one historical file
+that fails stops both jobs at the first firing after the install. Before
+installing the first build with these checks, and before a later build that
+tightens them, check the recordings with the new build's own command, on the
+server, as the job's user, pointing `PYTHONPATH` at the new build's
+`ti-data` file (copied to the server, not yet installed over
+`/opt/trend-investing/bin/ti-data`). It only reads; it writes and moves
+nothing:
+
+```
+sudo -u ti-trader env PYTHONPATH=<path of the new ti-data file> \
+  python3 -m marketdata verify --out /var/lib/trend-investing/data \
+  --first <earliest base> --asof <last recorded session>
+```
+
+`<earliest base>` is the earlier of the two runs' bases. Boost's base is its
+configuration's `warm_up_start`. The IRA's configuration has none: its base
+is the first session of the calendar in its run's first stream file, the
+date its warm-up was given as `--backfill-from` (the first line of the
+oldest
+`/var/lib/trend-investing/data/streams/trad-ira/<TI_RUN>/trad-ira-<YYYY-MM-DD>.jsonl`
+is the calendar, and its first session is the base; "A job for the IRAs").
+Give `--asof` the last session both jobs have recorded, since a session not
+yet recorded is reported as missing.
+
+The command reads every grouped and universe recording named for a day in
+that span and checks its digest, its kind and session against its name, the
+raw `adjusted` flag and each bar's New York date, and that a day's two files
+agree. It names each NYSE session with neither file and no recorded
+retraction, so an empty or wrong folder fails. It goes on past a failure so
+every problem is named, and ends with "N recordings checked, M failed". It
+does not check bar values, splits, dividends, sectors or the written
+streams, so exit 0 means only that these bar checks will not stop the jobs.
+On exit 1, do not install yet: the named files cannot be cleared by the jobs
+themselves (the row for these messages under "What can go wrong, and what
+the step does"), so stop and bring the list to a person.
+
 ## Upgrading to dividend currency conversion
 
 This applies only to an IRA run whose files were written by a data job older
@@ -2030,6 +2093,7 @@ for the recording and encoding steps.
 | "stale ECB archive" or "incomplete ECB archive" | The firing warns, writes no FX recording and continues with existing recordings, granting no coverage | Let the next firing retry. Required foreign-dividend conversion refuses while coverage is incomplete |
 | "invalid ECB recording <name>: ..." or "unreadable ECB recording" | A recorded ECB file fails the checks when it is loaded, so the run refuses; waiting does not clear it, because the file is already on disk | Restore the named recording from the backup if it was damaged. If it cannot be restored, quarantine the fx recordings as for other recordings and let the next firing bootstrap again. Any IRA run whose files used the old rates then needs a fresh run |
 | The ECB recording is missing or malformed, or converted dividend cash is outside 0 < cash < prior close | Missing or malformed ECB input refuses publication. Invalid converted cash refuses required or held instruments, naming ticker and ex-date. For universe members it removes that date's actions and excludes one session | Check the recorded input and the issuer's dividend notice; preserve the existing recordings |
+| `ti-data refused:` "expected adjusted=false, got ...", "bar N (TICKER) timestamp t=... is <date> in New York, expected <date>", "bar N has invalid timestamp t=...", "expected kind ...", "expected session ..." or "the grouped and universe recordings of <date> hold different bars" ("Recording") | No file is written. A message beginning "Massive grouped response for <date>" is Massive's answer, which is not recorded. One naming a `grouped_` or `universe_` file is a recording on disk: it is read again at every firing, a retraction for its day is refused while it is there, and neither job fetches again a session older than its run's last written file, so waiting, or moving the file aside, does not clear it (moving it leaves "no recording for trading day <date>") | For a Massive response, let the next firing retry it; if it repeats, Massive's feed has changed, so tell the orchestrator. For a named file, leave it in place and unchanged and stop for a person: the paper run waits. There is no documented way yet to fetch one old session again for a running job. `marketdata verify` names every failing file at once ("Checking recordings before an upgrade") |
 | `ti-data refused:` "no secrets file", "cannot read MASSIVE_API_KEY from the secrets file" or "MASSIVE_API_KEY is not set in the secrets file" | No file is written; the unit shows as failed. The key is never printed | Put the key on the `MASSIVE_API_KEY=` line of `secrets.env` (`sudo ti-secrets edit secrets.env`; the file is stored encrypted), then `sudo systemctl start ti-data` ("What can go wrong" under "The daily data job") |
 | `ti-data refused:` "run ... has no stream yet: run the warm-up once first" | No file is written | Run the one-time warm-up with the date it names ("The one-time warm-up") |
 | `ti-data refused:` the engine's durable log "cannot be read", "is not an engine durable log", "holds no committed configuration input: start the engine first", "holds no committed input, so it names no run", or the run's first input "is not its configuration" | No file is written | Start the engine once (so `run.env` and its log exist), check `TI_RUN`, and restore a log that cannot be read from the backup as the engine wrote it; never edit it |
@@ -2073,8 +2137,12 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - **The split or dividend recordings do not cover the sessions**, or two
   recordings hold different copies of one action. Refused, naming the first
   uncovered day or the action.
-- **The whole-market and universe recordings of one session disagree.**
-  Refused.
+- **Whole-market bars have the wrong date or adjustment flag, the file name
+  disagrees with its contents, or two copies disagree.** The job refuses
+  the entire session, even if only one unranked stock has the wrong date.
+  See [Recording](#recording); the table row for these messages, above,
+  says what to do (a recording on disk stops the job until a person
+  decides).
 - **A bar or row is malformed**: a missing or repeated ticker, a price that is
   not a positive number, a high below the close, a volume below zero. For a
   stock written only as a universe member, or listed only in a universe
@@ -2121,8 +2189,9 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   ADR 0015 (event and schema versions) and plan.md section 4 (sectors).
 - `adapter/marketdata/README.md` lists the commands and flags.
 - Tests in `adapter/marketdata/tests/`: `test_encode.py` (stream shape,
-  adjustment, universe rows, every refusal above, byte-identical replays
-  with the network disabled), `test_forward_adjust.py` (the forward form
+  adjustment, universe rows, byte-identical replays with the network
+  disabled), `test_grouped.py` (raw status, New York dates across daylight
+  saving time and recording names at fetch and replay), `test_forward_adjust.py` (the forward form
   agrees with the backward one, including two dividends on one ex-date and a
   split dated on a non-trading day just before an ex-date),
   `test_history.py`, `test_marketdata.py`, `test_nyse_calendar.py`,

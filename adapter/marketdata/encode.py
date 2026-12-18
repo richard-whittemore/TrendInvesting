@@ -281,6 +281,64 @@ def _read_listed(directory, name, listing):
     return rec
 
 
+def _read_bar_recording(directory, name, listing, kind, day):
+    """Verify each file before using any of its bars (manual, Market data, Recording)."""
+    path = os.path.join(directory, name)
+    rec = record.read(path) if listing is None else _read_listed(directory, name, listing)
+    steps.check_bar_recording(rec, path, kind, day, Gap)
+    return rec
+
+
+def verify_recordings(directory, first, last):
+    """(files checked, [failure]) for the grouped and universe recordings of
+    first..last in ``directory``: each file named for a day in the span is
+    read and checked as iter_sessions checks it (digest, kind, session, the
+    raw adjusted flag and each bar's New York date), a day with both files is
+    checked for agreement, and each NYSE session with neither file and no
+    recorded retraction is named, so an empty or wrong folder fails. It does
+    not check bar values, splits, dividends, sectors or the streams.
+    Read-only, and it goes on past a failure so every problem is named at
+    once (manual, Market data, "Checking recordings before an upgrade").
+    A span that holds no NYSE session (first after last, or only closed
+    days) is refused, so a mistyped date cannot pass by checking nothing."""
+    span = nyse_calendar.sessions(first, last)
+    if not span:
+        raise MissingData("{} to {} holds no NYSE session to check".format(first, last))
+    days = collections.defaultdict(dict)
+    for kind in ("grouped", "universe"):
+        for path in glob.glob(os.path.join(directory, kind + "_*.json")):
+            stem = os.path.basename(path)[len(kind) + 1:-len(".json")]
+            try:
+                day = dt.date.fromisoformat(stem)
+            except ValueError:
+                continue
+            if stem == day.isoformat() and first <= day <= last:
+                days[day][kind] = os.path.basename(path)
+    checked, failed = 0, []
+    try:
+        retracted = load_retractions(directory)
+    except Exception as e:   # reported like any other failure
+        retracted = {}
+        failed.append("{}: the retractions cannot be read: {}: {}".format(directory, type(e).__name__, e))
+    for day in span:
+        if day not in days and day not in retracted:
+            failed.append("no recording for trading day {}".format(day))
+    for day in sorted(days):
+        good = {}
+        if day in retracted:
+            failed.append("{}: the exchange-cancelled session {} has bar recordings".format(directory, day))
+        for kind, name in sorted(days[day].items()):
+            checked += 1
+            try:
+                good[kind] = sorted(map(record.canonical, _read_bar_recording(directory, name, None, kind, day)["bars"]))
+            except Exception as e:   # any failure is reported; the check never stops at the first
+                failed.append("{}: {}: {}".format(os.path.join(directory, name), type(e).__name__, e))
+        if len(good) == 2 and good["grouped"] != good["universe"]:
+            failed.append("{}: the grouped and universe recordings of {} hold different bars".format(
+                os.path.join(directory, days[day]["universe"]), day))
+    return checked, failed
+
+
 def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=None):
     """The sessions of load_sessions, read, checked and yielded one at a
     time, so a caller that keeps only part of each holds one day's
@@ -302,15 +360,14 @@ def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=No
             name = "{}_{}.json".format(kind, day.isoformat())
             if exists(name):
                 path = os.path.join(directory, name)
-                found.append((kind, path, record.read(path) if listing is None else _read_listed(directory, name, listing)))
+                rec = _read_bar_recording(directory, name, listing, kind, day)
+                found.append((kind, path, rec))
         if not found:
             raise Gap("no recording for trading day {}".format(day))
         if len(found) == 2 and (sorted(map(record.canonical, found[0][2]["bars"]))
                                 != sorted(map(record.canonical, found[1][2]["bars"]))):
             raise Conflict("the grouped and universe recordings of {} hold different bars".format(day))
         _, path, rec = found[0]
-        if not rec.get("bars"):
-            raise Gap("the recording for {} has no bars".format(day))
         bars, seen = {}, set()
         for row in rec["bars"]:
             ticker = row.get("T")
@@ -878,7 +935,7 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
             name = "universe_{}.json".format(day.isoformat())
             if day in retractions or name not in listing:
                 continue
-            rec = _read_listed(directory, name, listing)
+            rec = _read_bar_recording(directory, name, listing, "universe", day)
             listed = {t.get("ticker") for t in rec.get("tickers") or ()}
             members |= listed & {r.get("T") for r in rec["bars"]}
             del rec

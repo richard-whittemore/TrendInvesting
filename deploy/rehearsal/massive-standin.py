@@ -14,6 +14,7 @@ import http.server
 import json
 import ssl
 import sys
+from zoneinfo import ZoneInfo
 
 cert, key, request_log = sys.argv[1:4]
 ORIGIN = dt.date(2025, 1, 2)
@@ -21,7 +22,8 @@ ORIGIN = dt.date(2025, 1, 2)
 
 def bar(symbol, day, offset):
     c = round(400.0 + offset + (day - ORIGIN).days * 0.05, 2)
-    return {"T": symbol, "o": c, "h": c + 1, "l": c - 1, "c": c, "v": 1000, "t": 0}
+    ms = int(dt.datetime.combine(day, dt.time(), ZoneInfo("America/New_York")).timestamp()) * 1000
+    return {"T": symbol, "o": c, "h": c + 1, "l": c - 1, "c": c, "v": 1000, "t": ms}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -31,7 +33,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             f.write(path + "\n")
         if path.startswith("/v2/aggs/grouped/locale/us/market/stocks/"):
             day = dt.date.fromisoformat(path.rsplit("/", 1)[1])
-            body = {"status": "OK", "results": [bar("SPY", day, 0), bar("OTHER", day, -300)]}
+            body = {"status": "OK", "adjusted": False, "results": [bar("SPY", day, 0), bar("OTHER", day, -300)]}
         elif path in ("/v3/reference/splits", "/v3/reference/dividends"):
             body = {"status": "OK", "results": []}
         else:
