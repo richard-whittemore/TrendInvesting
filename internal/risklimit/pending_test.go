@@ -1419,6 +1419,43 @@ func TestPendingSellsCountsConflictingVenueIDsSeparately(t *testing.T) {
 	}
 }
 
+// Without a recorded venue ID, only the first matching listing belongs to
+// the restored sell. The other order must block an incident sale (ADR 0026,
+// points 4 and 5).
+func TestRestoredSellLearnsOnlyOneVenueID(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		listedFirst bool
+	}{
+		{"restore before listing", false},
+		{"restore after listing", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModePaper)
+			first := listed("tw-old", event.BrokerOrderWorking, 20)
+			second := first
+			second.BrokerOrderID = "ib-z"
+			snapshot := boosted(first, second)
+			if tc.listedFirst {
+				observe(t, g, "broker:1", snapshot)
+			}
+			if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, ""); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.listedFirst {
+				observe(t, g, "broker:1", snapshot)
+			}
+			pendingIs(t, g, 40, "two venue orders under the restored client ID")
+			halt(t, g)
+			s, ok := requestSale(t, g, event.SaleTriggerExit)
+			if !ok || s.Order != nil || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell ||
+				!strings.Contains(s.Withheld.Detail, second.BrokerOrderID) {
+				t.Fatalf("order %+v, withheld %+v, want unknown-working-sell for %s", s.Order, s.Withheld, second.BrokerOrderID)
+			}
+		})
+	}
+}
+
 // TestAReleasedSellListedWithoutItsClientOrderIDIsMatchedByItsVenueOrderID:
 // the venue's lifecycle report names a released sell's venue order ID, so a
 // broker listing under that ID with no client order ID echoed, read before
