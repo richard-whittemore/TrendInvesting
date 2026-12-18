@@ -380,6 +380,86 @@ func TestHaltedSendsOnlyTheSaleOncePerIncident(t *testing.T) {
 	}
 }
 
+// A listed sell must match a released sell on that instrument, even when
+// its venue ID is known (ADR 0026, point 5, and ADR 0019, reading 8).
+func TestIncidentSaleRejectsMismatchedReleases(t *testing.T) {
+	for _, tc := range []struct {
+		name, side, instrument, client string
+	}{
+		{"released buy", event.OrderSideBuy, "SPY", "tw-buy"},
+		{"other instrument", event.OrderSideSell, "IEF", "tw-sell"},
+		{"conflicting client", event.OrderSideSell, "SPY", "tw-other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModePaper)
+			o := order(tc.side, 20, 147)
+			o.Planned.InstrumentID = tc.instrument
+			released(t, check(t, g, o)[0])
+			if tc.instrument == "SPY" && tc.side == event.OrderSideSell {
+				sellStatus(t, g, "tw-sell", event.OrderLifecycleStatusSubmitted, 20, 1, 0)
+			}
+			halt(t, g)
+			listing := unechoed("ib-tw-sell", 20)
+			listing.ClientOrderID = tc.client
+			observe(t, g, "broker:1", boosted(listing))
+			s, ok := requestSale(t, g, event.SaleTriggerExit)
+			if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell {
+				t.Fatalf("order %+v, withheld %+v, want unknown-working-sell", s.Order, s.Withheld)
+			}
+			if _, ok := requestSale(t, g, event.SaleTriggerExit); ok {
+				t.Fatal("unknown sell did not spend the incident attempt")
+			}
+		})
+	}
+}
+
+// ADR 0026, point 5, and ADR 0019, reading 4: a sell already covering the
+// excess leaves the attempt available, including after journal recovery.
+func TestIncidentSaleRecognisesVenueOnlySell(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		restore, listedFirst bool
+	}{
+		{"lifecycle", false, false},
+		{"lifecycle after listing", false, true},
+		{"restored before listing", true, false},
+		{"restored after listing", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModePaper)
+			const venue = "ib-tw-sell"
+			snapshot := boosted(unechoed(venue, 54))
+			if !tc.restore {
+				released(t, check(t, g, order(event.OrderSideSell, 54, 147))[0])
+			}
+			if tc.listedFirst {
+				observe(t, g, "broker:1", snapshot)
+			}
+			if !tc.restore {
+				sellStatus(t, g, "tw-sell", event.OrderLifecycleStatusSubmitted, 54, 1, 0)
+			} else if err := g.RestoreReleased(restoredSell(54), nil, time.Time{}, venue); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.listedFirst {
+				observe(t, g, "broker:1", snapshot)
+			}
+			halt(t, g)
+			s, ok := requestSale(t, g, event.SaleTriggerExit)
+			if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldNothingToSell {
+				t.Fatalf("withheld %+v, want nothing-to-sell", s.Withheld)
+			}
+			next := later(boosted(unechoed(venue, 54)), 1)
+			next.Positions[0].Quantity = 157
+			observe(t, g, "broker:2", next)
+			s, ok = requestSale(t, g, event.SaleTriggerExit)
+			if !ok || s.Order == nil || s.Order.Quantity != 10 || s.Order.Sale.WorkingSells != 54 {
+				t.Fatalf("later exit got %+v, want 10 after counting the working 54 once", s.Order)
+			}
+			released(t, check(t, g, saleOrder(s.Order))[0])
+		})
+	}
+}
+
 func TestHaltedSaleChecks(t *testing.T) {
 	ours := event.BrokerOrder{BrokerOrderID: "ib-1", ClientOrderID: "tw-ours", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 20}
 	t.Run("net of a working sell", func(t *testing.T) {
