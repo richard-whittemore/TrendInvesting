@@ -142,13 +142,19 @@ so it must follow a real check.
    clearance in the old run first (`docs/runbooks/missed-rebalance.md`):
    a fresh run does not know the earlier run's working orders.
    **Before you stop anything, check for an undecided pending cash
-   difference.** Run `grep '"risk.reconciliation.result"' <log> | tail -n 1`
-   ("Find the cause"): if the latest verdict's classification is
-   `pending-cash-read`, or the alert said `pending-cash-read` and no later
-   result decided it, keep the engine running until the Flex reader
-   settles it (usually the next morning). A run you have stopped cannot be
-   resumed to settle it: `operator approve` then refuses any approval that
-   states no book.
+   difference.** On the server, list the pending cash reads no later result
+   has decided, in the engine's own way (a later result for the same input
+   decides it; one for another input does not):
+
+   ```
+   sudo -u ti-trader jq -rs '[.[] | .record? | select(.kind == "decision" and .envelope.type == "risk.reconciliation.result") | .envelope.payload] | reduce .[] as $p ({}; if $p.classification == "pending-cash-read" then .[$p.input_id] = $p.reconciliation_id else del(.[$p.input_id]) end) | to_entries[] | "\(.key) \(.value)"' <log>
+   ```
+
+   Each line is an input and its reconciliation, still undecided. If it
+   prints any line, keep the engine running until the Flex reader settles
+   it (usually the next morning). A run you have stopped cannot be resumed
+   to settle it: `operator approve` then refuses any approval that states
+   no book.
 3. **Stop the adapter, then the engine**, as two commands:
    `sudo systemctl stop ti-adapter-boost` (an IRA's is
    `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`.

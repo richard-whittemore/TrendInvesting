@@ -44,6 +44,8 @@ func TestReconciliationRunbookSeparatesUnchangedAndChangedBooks(t *testing.T) {
 		"Do not state a book to get past a difference you cannot explain",
 		"the Flex reader recorded",
 		"check for an undecided pending cash difference",
+		"a later result for the same input decides it; one for another input does not",
+		"del(.[$p.input_id])",
 		"the only way forward is a book you check at IBKR",
 		"write down what you found (step 1)",
 		"never halts, with or without a later snapshot",
