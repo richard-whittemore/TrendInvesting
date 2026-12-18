@@ -360,9 +360,12 @@ the daily summary. A sale the gate refused alerts as a refused order (and,
 refused as `broker-holding`, with the "sell by hand" page above), and one
 IBKR never reported on alerts as an order not acknowledged. The sale alerts
 read the records the engine already writes: the planned sale, its release, the
-fills and IBKR's reports on it. A fill or report the engine could not read
-raises no sale alert; an IBKR report of that kind alerts as "a report from
-IBKR the engine did not read".
+fills and IBKR's reports on it. If the engine could not read a report or
+marked it as refused, you get the venue report warning even when the
+details match the released order. A refused cancellation raises no sale
+failure alert. A refused fill adds nothing to the share count, so a later
+cancellation the engine accepts still triggers the failure alert if the
+sale is incomplete.
 
 A trade the momentum engine skipped (one share costs more than its target,
 or it waits for a working sell: [momentum minimum lot](momentum-minimum-lot.md))

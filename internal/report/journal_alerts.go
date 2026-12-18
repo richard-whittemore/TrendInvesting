@@ -55,10 +55,11 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 	if err != nil {
 		return "", nil, nil, nil, err
 	}
-	if out, err = alerts(envelopes, instance, requireInstance); err != nil {
+	accepted := make(map[int]bool)
+	orders, unread, unreadable := orderLifecycles(entries, strategy, accepted)
+	if out, err = alerts(envelopes, instance, requireInstance, accepted); err != nil {
 		return "", nil, nil, nil, err
 	}
-	orders, unread, unreadable := OrderLifecycles(entries, strategy)
 	out = append(out, UnreadReportAlerts(account, unread)...)
 	out = append(out, IncompleteSellAlerts(instance, entries, strategy)...)
 	out = append(out, SellEndedAlerts(instance, entries, strategy)...)

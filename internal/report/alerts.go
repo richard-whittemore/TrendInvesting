@@ -252,7 +252,7 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 // Momentum callers must supply it; Boost retains its fixed unit names.
 // Invalid nonempty momentum names are unknown and omit unit commands.
 func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, true)
+	return alerts(envelopes, instance, true, nil)
 }
 
 // AlertsForDashboard preserves incidents when the deployment instance is
@@ -260,10 +260,10 @@ func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
 // must come from a provisioned engine folder (docs/manual/server.md); invalid
 // names are treated as unknown.
 func AlertsForDashboard(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, false)
+	return alerts(envelopes, instance, false, nil)
 }
 
-func alerts(envelopes []event.Envelope, instance string, requireInstance bool) ([]Alert, error) {
+func alerts(envelopes []event.Envelope, instance string, requireInstance bool, accepted map[int]bool) ([]Alert, error) {
 	account, strategy, err := AccountOf(envelopes)
 	if err != nil {
 		return nil, err
@@ -314,9 +314,12 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
 	pending := sales{}
-	// engine reads each fill as the engine does, so one it refused counts
-	// nothing toward a sale.
-	engine := newBoostRejections(account, strategy)
+	// Only envelope-only callers lack the journal's verdict for each report
+	// (orderLifecycles) and must judge fills here by the gate's rule.
+	var engine *boostRejections
+	if accepted == nil {
+		engine = newBoostRejections(account, strategy)
+	}
 	// paged holds the by-hand, withheld-pick and held-back pages already
 	// raised: a sale withheld again for values that are not positive is the
 	// same incident, as is a decision's record repeated in the journal.
@@ -358,10 +361,13 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// the day a pending cash read names.
 	readAt := map[string]time.Time{}
 	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
-	for _, e := range envelopes {
+	for i, e := range envelopes {
 		out = readings.settle(out, &e)
 		incident.retirements.Observe(e)
-		engineReads := engine.readsFill(e)
+		engineReads := accepted[i]
+		if engine != nil {
+			engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
+		}
 		switch e.Type {
 		case event.AccountSnapshotEventType:
 			p, _, err := readSnapshot(e, strategy)
@@ -553,7 +559,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			// sale alert; UnreadReportAlerts pages it (ADR 0019,
 			// "Alerting").
 			var p event.TargetWeightFillPayload
-			if !engineReads || read(e, targetWeightFillVersions, &p) != nil {
+			if !engineReads || read(e, targetWeightFillVersions, &p) != nil || p.AccountID != account {
 				continue
 			}
 			if a, ok := pending.fill(account, e, p); ok {
@@ -561,7 +567,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			}
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
-			if read(e, lifecycleVersions, &p) != nil {
+			if !engineReads || read(e, lifecycleVersions, &p) != nil {
 				continue
 			}
 			if a, ok := pending.lifecycle(account, instance, e, p, &incident); ok {

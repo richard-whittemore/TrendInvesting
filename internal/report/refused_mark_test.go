@@ -382,6 +382,78 @@ func TestABoostReportUnderAnotherOrdersVenueIDAcknowledgesNothing(t *testing.T) 
 
 const markedReason = "the engine refused it"
 
+// A refused report on the automatic sale pages as unread even when it
+// describes the release exactly (docs/manual/alerts-and-dashboard.md).
+func TestJournalAlertsRefusedBoostSaleReports(t *testing.T) {
+	for _, typ := range []string{event.OrderLifecycleEventType, event.FillEventType} {
+		t.Run(typ, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			if typ == event.FillEventType {
+				s.twFill(1, "refused", "sale", 20)
+			} else {
+				s.lifecycle(1, "refused", "sale", event.OrderLifecycleStatusCanceled)
+			}
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:refused", day(1),
+				event.InputRefusedPayload{InputID: "refused", InputType: typ, Reason: markedReason})
+			if typ == event.FillEventType {
+				s.twFill(2, "accepted", "sale", 5)
+				s.lifecycle(2, "ended", "sale", event.OrderLifecycleStatusCanceled)
+			}
+
+			got, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := report.UnreadReportAlerts("joint", []report.UnreadReport{{
+				InputID: "refused", Type: typ, ClientOrderID: "sale", At: day(1), Reason: markedReason,
+			}})
+			if pages := ofKind(got, report.KindVenueReportUnread); !slices.Equal(pages, want) {
+				t.Errorf("unread pages = %+v, want %+v", pages, want)
+			}
+			failed := ofKind(got, report.KindSaleFailed)
+			if typ == event.OrderLifecycleEventType {
+				if len(failed) != 0 {
+					t.Errorf("refused cancellation raised %q", failed[0].Title)
+				}
+				return
+			}
+			if fills := ofKind(got, report.KindSaleFilled); len(fills) != 1 || fills[0].Key != "sale-filled:accepted@joint" || !strings.Contains(fills[0].Body, "5 of 20 filled") {
+				t.Errorf("fill alerts = %+v, want only the accepted 5 of 20", fills)
+			}
+			if len(failed) != 1 || !strings.Contains(failed[0].Body, "5 of 20 filled") {
+				t.Errorf("failure alerts = %+v, want the accepted cancellation with 5 of 20 filled", failed)
+			}
+		})
+	}
+}
+
+// A damaged mark leaves the order unreadable (ADR 0015). The dashboard
+// keeps the release but cannot say the sale failed.
+func TestDashboardDamagedBoostSaleRefusal(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "ended", "sale", event.OrderLifecycleStatusCanceled)
+	log := &logRun{t: t, seq: s.seq, out: entriesOf(s)}
+	log.markRefused("another", event.OrderLifecycleEventType, day(1))
+	envelopes := envelopesOf(log.out)
+	if _, _, err := report.JournalAlerts(envelopes, log.out, "boost"); err == nil {
+		t.Error("reporter accepted the damaged mark")
+	}
+	got, err := report.JournalAlertsForDashboard(envelopes, log.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Kind != report.KindSaleSent || got[1].Kind != report.KindJournalRefused {
+		for _, a := range got {
+			t.Log(a.Title)
+		}
+		t.Error("want only the release and unreadable orders")
+	}
+}
+
 // markRefused adds the mark of a refusal of input id, the log's last.
 func (r *logRun) markRefused(id, inputType string, at time.Time) {
 	r.t.Helper()

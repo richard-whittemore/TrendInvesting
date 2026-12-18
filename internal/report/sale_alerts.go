@@ -113,7 +113,7 @@ func (s sales) release(account string, e event.Envelope, p event.OrderReleasedPa
 // fill returns the alert for one execution of a released sale (execution.fill
 // versions 5 and 6), once per fill ID: a redelivered fill is the same execution.
 // Owner text shows shares (ADR 0026 D7-F). The caller must pass only a fill the
-// engine reads (boostRejections.readsFill): one it refused would tell a sale
+// engine reads (OrderLifecycles): one it refused would tell a sale
 // as filled that is not, and silence the failed page (lifecycle).
 func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPayload) (Alert, bool) {
 	sl, ok := s[p.ClientOrderID]
@@ -138,7 +138,8 @@ func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPa
 
 // lifecycle returns the alert that IBKR ended a released sale before it
 // filled in full: canceled or invalid, by a venue's report (versions 2 and 4) that
-// describes the order as released, which is the report the engine reads. The
+// describes the order as released. The caller must pass only reports the
+// engine read (OrderLifecycles), even for an exact match to the release. The
 // sale is not retried (ADR 0019, amended 2026-10-15: once per incident), so
 // the owner checks the quantity again at IBKR
 // (docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 5).
