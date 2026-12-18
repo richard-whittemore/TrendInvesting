@@ -100,7 +100,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	date := flags.String("date", "", "summary date, YYYY-MM-DD, sent once the log records that day's session closed (default: the latest closed session)")
 	summary := flags.Bool("summary", false, "also deliver the daily summary")
 	sessions := flags.Int("heartbeat-sessions", 2, "NYSE sessions that may close with nothing written to the journal before a heartbeat alert fires (at least 2); weekends and holidays close none")
-	accountName := flags.String("account", "", "deployment instance (%i, e.g. trad-ira), required for IRA alert unit commands; also the alert label when the journal cannot name its account (default label: the journal file's name)")
+	accountName := flags.String("account", "", "deployment instance (%i, e.g. trad-ira) for notification labels, required for IRA alert unit commands; also the alert label when the journal cannot name its account (default label: the journal file's name)")
 	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed")
 	repeat := flags.Duration("repeat-interval", defaultRepeatInterval, "how often a Degraded, Halted or reconciliation alert that needs action is sent again until the journal records its acknowledgement (the owner's setting, ADR 0019); one for information is sent once")
 	secretsFile := flags.String("secrets-file", "", "KEY=VALUE file of channel secrets, read for any not set in the environment (under systemd: %d/secrets, the credential file)")
@@ -205,6 +205,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		failures = append(failures, f.err)
 	}
 	withRedaction(senders, secretValues(getenv, *secretsFile))
+	withNotificationInstance(senders, *accountName)
 	// systemd is asked once for the trading units, at the start of the firing,
 	// before anything is delivered (the data job is asked again, under the
 	// unit-failure record's lock, by unitStep): a unit that fails while the firing runs is paged by its

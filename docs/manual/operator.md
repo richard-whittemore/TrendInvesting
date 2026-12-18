@@ -493,21 +493,39 @@ and at weekends included, until you acknowledge it
 "When the reporter runs"). A pending cash read that is for information is
 sent once and needs no acknowledgement ("Action needed or for information"
 there). A repeating alert's text ends with `acknowledge with
-alert key: <key>`. The account is the part **after the last `@`** in that
-key. It must match the [installed account](#reading-the-account). Paste the
-whole key, including that ending. For Boost, after defining `engine_account`
-above (for the IRA use `instance=trad-ira`):
+alert key: <key>`. On Pushover, copy the key after `Alert:` without the
+parenthesised label. Use the instance named on the alert. The command below
+checks the [installed account](#reading-the-account) before writing.
+For a local or older key it checks the account after the last `@`. For an
+opaque `ack:` key it checks for a matching delivery in the instance's local
+reporter state with that same account ending. Paste the whole key in either
+case. Define `engine_account` above first. For the IRA use `instance=trad-ira`.
 
 ```sh
 instance=boost
 key='<paste the whole alert key here>'
 account=$(engine_account "$instance") &&
-[ "${key##*@}" = "$account" ] &&
+sudo -u ti-trader python3 -I -c '
+import hashlib, json, sys
+account, key, path = sys.argv[1:]
+if key.startswith("ack:"):
+    for item in json.load(open(path))["keys"]:
+        channel, _, local = item.partition("|")
+        if channel in ("ntfy", "pushover") and local.endswith("@" + account):
+            if "ack:" + hashlib.sha256(local.encode()).hexdigest() == key:
+                sys.exit(0)
+elif key.endswith("@" + account):
+    sys.exit(0)
+sys.exit("check the alert key and instance")
+' "$account" "$key" "/var/lib/trend-investing/reports/$instance.reporter.json" &&
 sudo -u ti-operator operator acknowledge -inbox "/var/lib/trend-investing/engines/$instance/operator" \
   -account "$account" -alert "$key" -by owner -detail "seen, reconciling at IBKR"
 ```
 
-If the account differs, the command writes nothing. Check the key and instance.
+If the check fails, the command writes nothing. Check the key and instance.
+If the reporter lost its state or has yet to save the delivery, use the
+original key on the local dashboard or wait for the next repeat. The engine
+records the key as entered. The reporter recognises both forms for that account.
 
 Put the key in single quotes: it can hold `|` and other characters your
 shell would otherwise read. `-detail` is optional here; `-at` works as for

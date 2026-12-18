@@ -1,6 +1,7 @@
 package report
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"slices"
@@ -144,6 +145,13 @@ type Alert struct {
 	// it lasted, or none could (docs/manual/market-data.md, "When a failed
 	// reading pages you"). It is never set while the condition may still hold.
 	Ended bool
+}
+
+// OpaqueKey names the same alert on a notification that cannot carry its
+// account number (docs/manual/operator.md, "Acknowledging an alert"). Hash
+// the complete original key, independent of the display label and channel.
+func (a Alert) OpaqueKey() string {
+	return fmt.Sprintf("ack:%x", sha256.Sum256([]byte(a.Key)))
 }
 
 // Due reports whether a is to be sent to a channel now: never delivered to
@@ -648,7 +656,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		if write, ok := text[i]; ok {
 			out[i] = write()
 		}
-		out[i].Acknowledged = acknowledged[out[i].Key]
+		out[i].Acknowledged = acknowledged[out[i].Key] || acknowledged[out[i].OpaqueKey()]
 	}
 	if reports.accepted != nil {
 		out = append(out, reports.warnings(account, instance, envelopes[len(envelopes)-1].RecordedAt, pending, &incident)...)

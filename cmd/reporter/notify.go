@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -378,10 +379,66 @@ func (s stdoutSender) send(a report.Alert, _ int) error {
 	return err
 }
 
+// withNotificationInstance supplies the deployment label from -account,
+// never the journal filename or broker ID (manual, "Pushover details").
+func withNotificationInstance(senders []sender, instance string) {
+	for i, s := range senders {
+		switch ch := s.(type) {
+		case ntfySender:
+			ch.instance = instance
+			senders[i] = ch
+		case *pushoverSender:
+			ch.instance = instance
+		}
+	}
+}
+
+// notification masks a delivery copy before splitting or shortening it
+// (ADR 0028; docs/manual/alerts-and-dashboard.md, "Pushover details").
+// Replace the whole key before its account occurrences. Only the original
+// key identifies local deliveries, repeats and emergency receipts.
+func notification(a report.Alert, instance string) report.Alert {
+	if !gatewayInstanceName.MatchString(instance) || accountid.Is(strings.ToUpper(instance)) {
+		instance = report.Redacted
+	}
+	account := a.AccountID
+	known := accountid.Is(account)
+	mask := func(text string) string {
+		// The approval in a hand-sale instruction requires the installed
+		// account, never a unit label (manual, "Reading the account").
+		if known {
+			text = strings.ReplaceAll(text, "-account "+account+" ", "-account <installed-account> ")
+		}
+		text = accountid.Replace(text, func(id string) string {
+			if id == account {
+				return instance
+			}
+			return report.Redacted
+		})
+		// The configured number can also be embedded in a longer identifier.
+		if known {
+			text = strings.ReplaceAll(text, account, instance)
+		}
+		return text
+	}
+	if mask(a.Key) != a.Key {
+		key := a.OpaqueKey()
+		a.Body = strings.ReplaceAll(a.Body, a.Key, key)
+		a.PublicBody = strings.ReplaceAll(a.PublicBody, a.Key, key)
+		a.Key = key
+	}
+	a.Title = mask(a.Title)
+	a.Body = mask(a.Body)
+	a.PublicBody = mask(a.PublicBody)
+	a.AccountID = mask(account)
+	return a
+}
+
 // ntfySender posts to an ntfy server (https://docs.ntfy.sh/publish/). The
 // topic is the credential: it never appears in an error or in output.
 type ntfySender struct {
 	server, topic string
+	instance      string
 	client        *http.Client
 	public        bool
 }
@@ -410,6 +467,7 @@ const ntfyMessageLimit = 4096
 // alone and the other channels are reached without waiting (ADR 0019,
 // "Alerting": one channel's fault must not silence another).
 func (n ntfySender) send(a report.Alert, _ int) error {
+	a = notification(a, n.instance)
 	body := a.Body
 	if n.public && a.PublicBody != "" {
 		body = a.PublicBody
@@ -552,6 +610,7 @@ func pushoverFullTextLine(a report.Alert) string {
 // of transport fault.
 type pushoverSender struct {
 	url, token, user string
+	instance         string
 	client           *http.Client
 	// warn receives the reporter's fixed warnings; nil discards them.
 	warn io.Writer
@@ -597,6 +656,7 @@ func pushoverMessage(a report.Alert) string {
 }
 
 func (p *pushoverSender) send(a report.Alert, repeat int) error {
+	a = notification(a, p.instance)
 	form := url.Values{
 		"token":    {p.token},
 		"user":     {p.user},

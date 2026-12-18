@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -602,6 +603,28 @@ func TestAHeartbeatTheReporterCannotCheckIsItselfAnUrgentAlertKeyedByTheProblem(
 // ack adds an acknowledgement record to the stream as the journal holds it.
 func (s *stream) ack(id string, version uint32, p event.AlertAcknowledgedPayload) {
 	s.add(event.AlertAcknowledgedEventType, version, id, day(1), p)
+}
+
+// TestNotificationKeyAcknowledgesOnlyItsIncident keeps the account and the
+// complete local key binding a repeat to its acknowledgement (ADR 0019,
+// "Alerting"; docs/manual/operator.md, "Acknowledging an alert").
+func TestNotificationKeyAcknowledgesOnlyItsIncident(t *testing.T) {
+	const account = "U0000000"
+	s := newStreamFor(t, account)
+	s.engineState(0, event.EngineStateHalted, event.EngineStateReasonRiskLimitBreached)
+	s.engineState(1, event.EngineStateDegraded, event.EngineStateReasonReconciliationUnexplained, "SPY")
+	before, err := report.Alerts(s.out, "boost")
+	if err != nil || len(before) != 2 {
+		t.Fatalf("alerts = %v, %v", before, err)
+	}
+	alias := fmt.Sprintf("ack:%x", sha256.Sum256([]byte(before[0].Key)))
+	s.ack("ack", event.AlertAcknowledgedSchemaVersion, event.AlertAcknowledgedPayload{
+		AccountID: account, AlertKey: alias, AcknowledgedBy: "owner", AcknowledgedAt: day(1),
+	})
+	after, err := report.AlertsForDashboard(s.out, "")
+	if err != nil || len(after) != 2 || !after[0].Acknowledged || after[1].Acknowledged || after[0].Key != before[0].Key {
+		t.Errorf("only the first local incident should be acknowledged, got %d alerts, %v", len(after), err)
+	}
 }
 
 // TestOnlyAnAcknowledgementTheEngineDeliveredStopsTheRepeats: the journal

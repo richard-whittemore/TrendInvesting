@@ -152,10 +152,13 @@ runs one engine per account, each in its own mode. It runs eight Go programs
 (`ti-engine`, `ti-reporter`, `ti-dashboard`, `operator`, `journal-query`,
 `ti-gateway-start`, `ti-gateway-heal` and `universe-rank`), the Python IBKR
 adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
-ntfy server. Alerts go to Pushover (urgent pages: a short page with the title, what to do
-now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert it lists), a Healthchecks heartbeat,
-the project's own ntfy (the daily summary) and issues in a private alerts
-repository. Built, not yet installed there: a watchdog that restarts
+ntfy server. Pushover pages give the title, what to do now and the alert key.
+The project's own ntfy carries the full alert and the daily summary. Both
+channels mask IBKR account numbers and use [opaque acknowledgement keys](docs/manual/operator.md#acknowledging-an-alert)
+when the local key contains an account number. The dashboard retains the
+full text for the alerts it lists. The reporter also sends a Healthchecks
+heartbeat and opens issues in a private alerts repository.
+Built, not yet installed there: a watchdog that restarts
 networking when the server's network interface fails, and a page when CPU
 steal stays high. When something goes wrong, start with `docs/runbooks/halted-account.md`.
 

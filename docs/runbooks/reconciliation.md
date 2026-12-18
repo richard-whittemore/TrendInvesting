@@ -45,8 +45,9 @@ stops ordering, not an order resting at the broker.
    bring the account back to Normal. Only a fresh run you approve does
    ([Recover](#recover)).
 3. **[Acknowledge the alert](../manual/operator.md#acknowledging-an-alert)** so
-   it stops repeating. The part after the last `@` in the key must match the
-   installed account.
+   it stops repeating. Copy the entire `ack:` key from ntfy or Pushover,
+   or the original local key. The linked command checks the key against the
+   installed account for that instance.
    Acknowledging changes nothing else.
 4. **Do not trade by hand while a sale of the program's is working.** If
    you must act at IBKR first, [stop the adapter, then the

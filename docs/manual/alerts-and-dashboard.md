@@ -472,7 +472,15 @@ asks for "a fixed interval" and leaves its length to you; 30 minutes is the
 program's default and the server's setting, not a recorded decision of yours.
 Change it with `-repeat-interval` in the unit if you want another.
 
-The alert's text ends with its **alert key**. You acknowledge it by recording
+The alert's text ends with its **alert key**. If the key contains an IBKR
+account number, ntfy and Pushover show the same opaque key, `ack:` followed
+by the 64 hexadecimal digits of the SHA-256 hash of the complete local key.
+Copy it whole. The reporter matches either form against the same incident for
+the installed account. Local keys in the dashboard and reporter state stay
+unchanged, so earlier acknowledgements, pending repeats and delivery records
+still count. No state migration is needed.
+
+You acknowledge the alert by recording
 an `operator.alert.acknowledged` input naming that key, which the engine
 writes to the log like any other input; the reporter reads it there and
 stops repeating that alert. Acknowledging changes no state: the account stays
@@ -667,14 +675,24 @@ The delivery rules:
 - Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
   that does not answer in time has failed and is retried next run, so one
   stalled channel cannot hold up the other alerts.
+- For both ntfy servers and Pushover, the reporter replaces the alert's IBKR
+  account number with the deployment instance from `-account` (such as
+  `boost` or `trad-ira`). It masks other recognised account numbers and
+  uses `[redacted]` when the instance is missing or invalid. This covers
+  titles, message text, the Pushover account label and keys embedded in
+  the text, before any message is split or shortened. In an `operator approve`
+  example, replace `<installed-account>` with the [installed account](operator.md#reading-the-account).
+  The instance belongs in unit names. The journal and local alert state
+  keep the original evidence. Earlier messages already delivered
+  to a topic or phone may still contain the number.
 - On the public ntfy.sh relay, a reconciliation alert is sent in a shorter
   form that names what is in doubt (the instruments and the cash) but no
-  figure; the figures go to your own ntfy server and the alerts repository
-  (Pushover carries only the short page, "Pushover details" below). When the
+  figure. Your own ntfy server receives the figures. Pushover carries only
+  the short page ("Pushover details" below). When the
   reconciliation could not be verified (Halted), the short form says only
   that, and that you should look at the private channel: the reasons it could
-  not compare can carry amounts and share counts, so they go to your own ntfy
-  server and the alerts repository alone.
+  not compare can carry amounts and share counts, so only your own ntfy
+  server gets those details.
 - **A page always means an incident.** Pushover pages you for every
   alert it is sent, so it is sent incidents only. The daily summary is routine
   and carries your balances, so it goes to your own ntfy server and nowhere
@@ -821,23 +839,23 @@ page has four parts, each separated by a blank line:
    took its card off the dashboard. The dashboard does list an order not
    acknowledged and a report or clearance not read or refused ("Reading the
    page", below); their pages just do not mention it;
-4. `Alert: <key> (<account>)`, the key you acknowledge it with.
+4. `Alert: <key> (<label>)`. Copy just the key to acknowledge the alert.
 
 For example, a reconciliation that found an unexplained difference pages:
 
 ```text
-joint: reconciliation unexplained (morning:r)
+trad-ira: reconciliation unexplained (morning:r)
 
 Follow docs/runbooks/reconciliation.md, "First, in every case".
 
 Full text: the reporter's other channels and the dashboard
 
-Alert: reconciliation:reconciliation-result:joint:r@joint (joint)
+Alert: ack:fc3ac84509fef03d115f67fb11ba2937977089bf8f8cdcbd7cf5bb9150340365 (trad-ira)
 ```
 
-Your own ntfy server and the alerts repository still carry the full text,
-unchanged (the public ntfy.sh relay carries the public short form, and a
-channel the reporter cannot deliver to carries nothing until it recovers). What to
+Your own ntfy server carries the full text with the masking above. The
+public ntfy.sh relay carries the masked short form. The alerts repository
+has its own redaction rules under "Alerts as GitHub Issues". What to
 do and the full-text line are never cut. When the message would be too long,
 the title is cut first, with an ellipsis, down to 120 characters; then the
 key and account, which are otherwise kept whole up to their own limits (the
@@ -853,8 +871,9 @@ One alert is always one
 message, so a long alert never opens a second emergency. A page carries priority 2 with `retry` 60
 (seconds between the phone's repeats; Pushover's minimum is 30) and `expire`
 1800 (when it stops; Pushover's maximum is 10800); anything else is priority 1.
-It carries no account number and no secret. The reporter reads Pushover's answer back, in full
-and within a size limit: only a 2xx answer whose whole body is one JSON object
+When the local key contains an IBKR account number, Pushover receives the
+opaque key shown above. The API credentials travel in separate form fields.
+The reporter reads Pushover's answer back, in full and within a size limit: only a 2xx answer whose whole body is one JSON object
 with `"status":1` is a delivery. Any other answer, a cut-off or oversized one,
 or none, is a failure that is retried at the next firing, and the error is a
 fixed message with the HTTP status code, or the kind of network fault (timeout,
@@ -2508,7 +2527,7 @@ unresolved names before a reading is delivered. If the log has no adapter
 failure evidence, the page says `unknown`.
 
 This is one incident per account, decision month and instrument, repeated
-until acknowledged like a withheld-rebalance page. Its alert key begins
+until acknowledged like a withheld-rebalance page. Its local alert key begins
 `pick-withheld:`. The matching order refusal produces no duplicate page.
 The unbought allocation stays in cash; it is not redistributed. The missing
 mark does not degrade the account, and every other limit still applies to
@@ -2778,6 +2797,7 @@ nor that nothing was analysed ("Its log", above).
   `TestTheDailySummaryNeverGoesThroughThePublicRelayOrToTheIncidentsChannel`,
   `TestTheSecretsFileSuppliesTheChannelSecrets`,
   `TestOneChannelsBadSecretNeverSilencesTheOther`,
+  `TestReconciliationNotificationPrivacy`,
   `TestPushoverPostsTheDocumentedFormFieldsAndPagesAtEmergencyPriority`,
   `TestPushoverAnswerThatIsNotAcceptedIsNotADeliveryAndLeaksNothing`,
   `TestAMalformedSecretsLineSetsAsideOnlyWhatItLeavesUnset`,
