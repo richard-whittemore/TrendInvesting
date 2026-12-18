@@ -129,7 +129,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled
-  without the owner otherwise.
+  without the owner otherwise. For Boost's automatic sale back to 98%, a
+  refused venue report cannot mark the sale as filled or failed. The
+  urgent warning tells you to check IBKR before selling by hand. If the
+  journal's orders cannot be verified, the dashboard names each sale whose
+  outcome is unknown and the reporter pages that it cannot read the log.
 
 `docs/architecture.md` draws the boundaries, `docs/adr/` records every
 decision, `docs/live-trading/plan.md` is the owner's plan and its gates, and

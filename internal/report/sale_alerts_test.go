@@ -2,6 +2,7 @@ package report_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +87,35 @@ func alertsOf(t *testing.T, s *stream) []report.Alert {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fromLog, _, err := report.JournalAlerts(s.out, entriesOf(s), instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compareSaleAlerts(t, got, fromLog)
 	return got
+}
+
+// Compare only the sale notices. The journal also pages unread inputs.
+func compareSaleAlerts(t *testing.T, envelopes, fromLog []report.Alert) {
+	t.Helper()
+	for _, kind := range []report.Kind{report.KindSaleSent, report.KindSaleFilled, report.KindSaleFailed, report.KindSaleByHand} {
+		if a, b := ofKind(envelopes, kind), ofKind(fromLog, kind); !slices.Equal(a, b) {
+			t.Errorf("%s from Alerts = %+v, from JournalAlerts = %+v", kind, a, b)
+		}
+	}
+}
+
+// A late execution still counts after an accepted cancellation (ADR 0022).
+func TestBoostSaleLateFillAfterCancellation(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(2, "late", "sale", 20)
+	got := alertsOf(t, s)
+	if len(got) != 3 || got[1].Kind != report.KindSaleFailed || got[2].Kind != report.KindSaleFilled || !strings.Contains(got[2].Body, "the sale is complete") {
+		t.Errorf("want release, failure and late fill, got %+v", got)
+	}
 }
 
 func ofKind(alerts []report.Alert, kind report.Kind) []report.Alert {

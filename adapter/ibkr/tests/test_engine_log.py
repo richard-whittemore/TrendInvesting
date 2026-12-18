@@ -92,12 +92,29 @@ class EngineLogTests(unittest.TestCase):
         for name, entries in (("another input", [fill, refusal("e:9")]), ("another type", [fill, refusal(
                 "e:1", "execution.order.lifecycle")]), ("no reason", [fill, refusal("e:1", reason=" ")]),
                 ("not a report", [close, refusal("e:1", "market.session.closed")]),
-                ("damaged then whole", [fill, refusal("e:9"), refusal("e:1")])):
+                ("damaged then whole", [fill, refusal("e:9"), refusal("e:1")]),
+                ("refused twice", [fill, refusal("e:1"), refusal("e:1", reason="another reason")])):
             with self.subTest(name):
                 self.write(log_group(1, entries))
                 item, = read_engine_log(str(self.path)).inputs
                 self.assertIsNone(item.refused)
                 self.assertIn("strategy.input.refused", item.damaged)
+
+    def test_a_second_mark_in_any_order_is_named_as_more_than_one_mark(self):
+        # docs/manual/engine.md, "A report marked more than once".
+        fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
+        failed = ("decision", "strategy.input.refused", 2, {"input_id": "e:1", "input_type": "execution.fill",
+                                                            "outcome": "processing_failed", "reason": "no buys"})
+        damaged = ("decision", "strategy.input.refused", 1, "x")
+        for name, marks in (("refused, then failed", [refusal("e:1"), failed]), ("failed, then refused", [failed, refusal("e:1")]),
+                            ("failed, then damaged", [failed, damaged]), ("damaged, then failed", [damaged, failed]),
+                            ("refused twice", [refusal("e:1"), refusal("e:1")])):
+            with self.subTest(name):
+                self.write(log_group(1, [fill] + marks))
+                item, = read_engine_log(str(self.path)).inputs
+                self.assertIsNone(item.refused)
+                self.assertIn("more than one strategy.input.refused mark", item.damaged)
+                self.assertNotIn("state needs investigation", item.damaged)
 
     def test_a_report_the_engine_counted_before_it_failed_is_damage_never_a_refusal(self):
         # testdata/engine_log_processing_failed.jsonl is written by the
