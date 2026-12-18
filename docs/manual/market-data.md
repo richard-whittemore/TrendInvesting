@@ -600,11 +600,14 @@ open either way.
 
 **What it does, in order.**
 
-1. Picks the latest settled session, stepping back over one recorded as
-   cancelled once Massive confirms it has no bars for it ("A session the
-   exchange cancels", above).
-2. Reads the Boost engine's durable log (the `-log` file of the run named by
-   `TI_RUN` in the engine's `run.env`) for the run's configuration hash and
+1. Verifies the hash chain of every committed record in the Boost engine's
+   durable log (the `-log` file of the run named by `TI_RUN` in the engine's
+   `run.env`). Both Boost and Momentum do this before using the logged
+   configuration, reading the configuration file or choosing a stream folder.
+   A break stops the job and names the log and the first broken record.
+   Nothing is published, even during warm-up. An uncommitted tail does
+   not count.
+2. Reads the verified log for the run's configuration hash and
    strategy version, and uses the run's name (the log's file name without `.log`; the
    run's *identity* is a separate thing, used only to find its folder) as the
    stream's correlation id, so the stream carries exactly the name the engine expects. The log's
@@ -612,7 +615,9 @@ open either way.
    if `/etc/trend-investing/engines/boost.config` no longer agrees with it on
    the instrument, `warm_up_start` or an indicator length, since the stream
    would then carry the run's hash over a history built for another
-   configuration.
+   configuration. The job picks the latest settled session, stepping back
+   over one recorded as cancelled once Massive confirms it has no bars for
+   it ("A session the exchange cancels", above).
 3. Fetches from Massive, once, the whole-market bars of each session since
    the last stream it wrote, confirmed cancelled ones left out (one request a session,
    about 13 seconds each at the free plan's 5 a minute) and the splits and dividends of the last two
@@ -845,13 +850,15 @@ A run is taken for a resume of the run whose folder it finds only when its
 log begins with that run's records, copied exactly: `-resume` writes the
 crashed run's records into the new log one for one under the same header,
 so each keeps its `record_hash`, and the earlier log's committed records
-are the first records of the new one, hash for hash, in the same order (the
-resumed run's own records follow). The hashes are not taken on trust: each
-one compared is computed again from its record and the one before it, the
-way the engine chains them, in both logs, and a log whose stated hashes are
-not the ones its records give was changed after the engine wrote it. Both
-stop, naming it ("does not follow its record hash chain"); restore it from
-the backup as the engine wrote it, never edit it. That run must also have committed more
+are the first records of the new one, hash for hash, in the same order.
+The data job and the adapter recompute the hashes of the copied records
+in both logs, chaining them as the engine does. A mismatch between a
+stored hash and the recomputed hash stops both. The data job also checks
+every record the resumed run committed after the copy. If it reports
+"does not follow its record hash chain", restore the named log from the
+backup as the engine wrote it. Never edit it.
+
+The first run must also have committed more
 than its configuration: the hash chain cannot tell a resume of a run that
 committed only its configuration from a second start of the same run,
 whose configuration record is the same, byte for byte. Otherwise both stop,
@@ -1084,14 +1091,16 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
 
 **What it does, in order.**
 
-1. Picks the latest settled session, as Boost's job does.
-2. Reads the IRA engine's durable log (the run named by `TI_RUN` in
-   `/var/lib/trend-investing/engines/trad-ira/run.env`) for the run's
+1. Verifies the committed record hash chain in the IRA engine's durable
+   log (the run named by `TI_RUN` in
+   `/var/lib/trend-investing/engines/trad-ira/run.env`), as Boost's job does.
+2. Reads the verified log for the run's
    configuration hash, strategy version and name, and refuses unless
    `/etc/trend-investing/engines/trad-ira.config` holds the same momentum and
    glide sections as the configuration the engine logged (the ranker reads
    the file, so an edited file would rank another market). The
-   configuration must say `"universe_input": "compact"`.
+   configuration must say `"universe_input": "compact"`. The job picks
+   the latest settled session as Boost's job does.
 3. Reads from the same log **which stocks you hold**: the positions of the
    engine's last account snapshot (version 3, 4, 6 or 7), or, before
    the first one, of the Run approval's starting book, plus every stock

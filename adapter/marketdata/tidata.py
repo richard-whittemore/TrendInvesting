@@ -2,14 +2,16 @@
 one shared data step records each day's market data once, and each engine
 reads the recordings as its input stream).
 
-For the Boost engine, each run:
+For both engines, every run first verifies the durable log's entire
+committed record hash chain (docs/manual/market-data.md, "A crash resume").
+For the Boost engine, each run then:
 
 1. picks the latest settled session: the latest NYSE trading day whose close
    (4 p.m. New York, 1 p.m. on an early close) plus ``--settle-minutes``
    has passed, so a bar still moving is never recorded as a close
    (steps.require_settled; plan.md section 4). ``--session`` names one
    instead, and is refused until it has settled;
-2. reads the run's identity from the engine's durable log (ADR 0027): the
+2. uses the run's identity from the verified log (ADR 0027): the
    header's configuration hash and strategy version, which every input
    carries (ADR 0016), and the run's name, the log's file name without
    ``.log``, as the stream's correlation id. The log's first committed input
@@ -123,7 +125,7 @@ the same file contract, with these differences:
   positions of its last account snapshot, else of its Run approval's
   starting book, plus every instrument filled since; a log with none holds
   nothing, and a snapshot, fill or approval of a version kinds.py does not
-  name, or a log whose record hash chain breaks, is refused;
+  name is refused;
 - the ranker reads a private copy of the configuration bytes checked
   against the engine's log, never the file's path;
 - the stream is encode's compact stream (``ranker``: cmd/universe-rank
@@ -236,11 +238,9 @@ EngineLog = namedtuple("EngineLog",
 """The engine's durable log as the job reads it: the header's identity, the
 log's own run name (its file name without ``.log``), the Boost
 configuration, the run's identity (see read_engine_log), the IDs of its
-committed inputs in order, every committed record's hash in order, its
-hash chain (a crash resume's begin with the crashed run's), and the
-sequence of the first committed record whose stored hash is not the one
-LOG_CHAIN_ALGORITHM gives over the records before it (engine_log.chain_next), or None
-when every one's is, and the count of committed delivered inputs (the data
+committed inputs in order, the committed record hashes in order (a crash
+resume's chain begins with the crashed run's), chain_break (always None
+after read_engine_log), and the count of committed delivered inputs (the data
 job's kinds and the adapter's broker snapshot, kinds.DELIVERED_KINDS), the history a fresh run's log cannot hold,
 and, for a momentum log, the instruments it holds (holdings). For a momentum log ``boost`` is its Momentum
 configuration."""
@@ -345,12 +345,22 @@ def _refused(err):
     return _log_error(err.path, err.line, err.why)
 
 
+def _require_intact_chain(path, log):
+    """Refuse any broken committed record, including those after a resume's copied prefix
+    (docs/manual/market-data.md, "A crash resume")."""
+    if log.chain_break is not None:
+        raise Refused("the engine's durable log {} does not follow its record hash chain at record {}. The stored "
+                      "hash differs from the hash computed over the records (LOG_CHAIN_ALGORITHM). Nothing is "
+                      "written. Restore the log from the backup as the engine wrote it. Never edit it "
+                      "(docs/manual/market-data.md, \"A crash resume\")".format(path, log.chain_break))
+
+
 def read_engine_log(path, engine=ENGINE):
     """The run's identity and configuration from the engine's durable log, read strictly by the reader the
     adapter shares (engine_log.read): a header line, then per input a group of records closed by a commit naming
     the group's last record and its hash; only committed groups count (the tail may be a group still being
-    written). The first committed group's input must be the run's Boost configuration. A log not of that shape
-    is refused, never read as empty.
+    written). The entire committed chain must verify before the first input is used as the engine's
+    configuration (docs/manual/market-data.md, "A crash resume").
 
     The run's identity is the ID of its Run approval, else its first
     committed input's ID and recorded time (engine_log.identity, as
@@ -363,9 +373,7 @@ def read_engine_log(path, engine=ENGINE):
     configuration and, of every later input, its ID, type, version and
     recorded time, with the holdings worked out as each group is committed
     (_Holdings), so memory holds one line of the log, never its universe
-    snapshots and histories (docs/live-trading/lessons-2026-10.md L1). One
-    whose record hash chain breaks is refused: its holdings would come from
-    records changed after the engine wrote them (AGENTS.md rule 5)."""
+    snapshots and histories (docs/live-trading/lessons-2026-10.md L1)."""
     run = os.path.basename(path)[:-len(".log")]
     if not path.endswith(".log") or not run:
         raise Refused("{} is not an engine durable log (<run>.log)".format(path))
@@ -374,15 +382,10 @@ def read_engine_log(path, engine=ENGINE):
         log = engine_log.read(path, keep=held.keep if held else None)
     except engine_log.LogUnreadable as err:
         raise _refused(err) from None
+    _require_intact_chain(path, log)
     if not log.groups:
         raise Refused("the engine's durable log {} holds no committed configuration input: start the engine "
                       "first".format(path))
-    if held and log.chain_break is not None:
-        raise Refused("the engine's durable log {} does not follow its record hash chain at record {}: the hash it "
-                      "states is not the one its records give (LOG_CHAIN_ALGORITHM), so it was changed after the "
-                      "engine wrote it, and neither its configuration nor its holdings are read. Restore it from the "
-                      "backup as the engine wrote it; never edit it (docs/manual/market-data.md, \"A crash "
-                      "resume\")".format(path, log.chain_break))
     n, _, first = log.groups[0][0]
     configuration = _logged_configuration(path, log.header, n, first, engine)
     inputs = [group[0][2] for group in log.groups]
@@ -564,6 +567,7 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
     history a fresh run's cannot, so it is a crash resume whose first run's
     log is missing, and it is refused with that case named, never sent to a
     warm-up (_own_or_resume)."""
+    _require_intact_chain(engine_log, log)
     if warn is None:
         def warn(text):
             print("ti-data warning: " + text, file=sys.stderr)
@@ -613,16 +617,6 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
     if not found:
         return _own_or_resume(engine_streams, logs, engine_log, log)
     earlier = chains[found[0]]
-    broken = [(path, chain.chain_break) for path, chain in ((os.path.join(logs, found[0] + ".log"), earlier),
-                                                            (engine_log, log))
-              if chain.chain_break is not None and chain.chain_break <= len(earlier.record_hashes)]
-    if broken:
-        raise Refused(
-            "the log {} does not follow its record hash chain at record {}: the hash it states is not the one its "
-            "records give (LOG_CHAIN_ALGORITHM), so it was changed after the engine wrote it, nothing shows the run "
-            "of {} is the crash resume of the run of the stream folder {}, and nothing is written. Restore it from "
-            "the backup as the engine wrote it; never edit it (docs/manual/market-data.md, \"A crash "
-            "resume\")".format(broken[0][0], broken[0][1], engine_log, os.path.join(engine_streams, found[0])))
     if len(earlier.inputs) < 2:
         why = "that run committed nothing but its configuration"
     elif log.record_hashes[:len(earlier.record_hashes)] != earlier.record_hashes:
@@ -873,6 +867,7 @@ def _confirm_cancelled(client, days, latest, now):
 def run(data, streams, config, engine_log, key, now, settle, session=None, backfill_from=None,
         client_factory=massive.Client):
     """Runs the job once (see above) and returns the stream's path."""
+    log = read_engine_log(engine_log)
     cfg = read_config(config)
     if backfill_from is not None and backfill_from != cfg.warm_up_start:
         raise Refused("--backfill-from {} is not the configuration's warm_up_start {}: the indicators are seeded "
@@ -888,7 +883,6 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
     requested, session = session, _last_real_session(data, session, retracted)
     if session < cfg.warm_up_start:
         raise Refused("session {} precedes the warm-up start {}".format(session, cfg.warm_up_start))
-    log = read_engine_log(engine_log)
     if log.boost != cfg:
         raise Refused("the Boost configuration {} is not the one the engine's durable log {} holds ({} there, {} "
                       "here): the stream would carry the run's configuration hash over another history".format(
@@ -1119,6 +1113,7 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
     """Runs the momentum engine's job once (see above) and returns the stream's path. The ranker is
     ``ranker`` if given, else cmd/universe-rank at ``ranker_bin``, run on a private copy of the configuration's
     bytes checked against the engine's log, never on the file's path, which may change while the job runs."""
+    log = read_engine_log(engine_log, MOMENTUM)
     if warn is None:
         def warn(text):
             print("ti-data warning: " + text, file=sys.stderr)
@@ -1134,7 +1129,6 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
         session = settled_session(now(), settle)
     else:
         steps.require_settled(session, now, settle)
-    log = read_engine_log(engine_log, MOMENTUM)
     if log.boost != cfg:
         raise Refused("the momentum configuration {} is not the one the engine's durable log {} holds: the stream "
                       "would carry the run's configuration hash over another ranking".format(config, engine_log))

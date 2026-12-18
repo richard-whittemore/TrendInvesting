@@ -2501,7 +2501,7 @@ class LogChainTests(unittest.TestCase):
         """(the adapter's chain_break, the data job's) for the log at path."""
         from marketdata import tidata
         from relay import _committed_groups
-        return _committed_groups(str(path)).chain_break, tidata.read_engine_log(str(path)).chain_break
+        return _committed_groups(str(path)).chain_break, tidata.engine_log.read(str(path)).chain_break
 
     def canonical_cases(self):
         """The envelopes (and payloads) the canonical bytes are held to: Go's string escapes (<, >, &, U+2028,
@@ -2617,6 +2617,7 @@ class LogChainTests(unittest.TestCase):
                          (None, None))
 
     def test_a_record_that_does_not_follow_the_chain_is_named_and_a_torn_tail_is_not(self):
+        from marketdata import tidata
         engine = LoggedEngine(str(self.root / "run-a.log"), configuration=json.loads(
             (tests_dir.parents[2] / "deploy" / "etc" / "engines" / "boost.config").read_text()))
         commit(engine, "input-a")
@@ -2629,9 +2630,13 @@ class LogChainTests(unittest.TestCase):
             with self.subTest(name):
                 Path(engine.path).write_text(text, encoding="utf-8")
                 self.assertEqual(self.breaks(engine.path), (want, want))
+                if want is None:
+                    self.assertIsNone(tidata.read_engine_log(str(engine.path)).chain_break)
+                else:
+                    with self.assertRaisesRegex(tidata.Refused, "record hash chain at record {}".format(want)):
+                        tidata.read_engine_log(str(engine.path))
         # A time no engine writes, which both readers (one module) refuse
         # outright: its envelope is not one the engine writes.
-        from marketdata import tidata
         from relay import ResolveRefused
         Path(engine.path).write_text(good.replace('"event_time":"2027-01-14T22:05:00Z"',
                                                   '"event_time":"2027-13-14T22:05:00Z"', 1), encoding="utf-8")
