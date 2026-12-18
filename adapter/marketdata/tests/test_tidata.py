@@ -51,17 +51,17 @@ class FakeMassive:
     def grouped(self, day):
         self.calls.append(("grouped", day))
         if day in self.empty:
-            return {"status": "OK", "resultsCount": 0}
+            return {"status": "OK", "resultsCount": 0, "results": []}
         other = {"T": "OTHER", "o": 9, "h": 9, "l": 9, "c": 9, "v": 1, "t": midnight_ms(day)}
-        return {"status": "OK", "adjusted": False, "results": [spy(day), other]}
+        return {"status": "OK", "adjusted": False, "resultsCount": 2, "results": [spy(day), other]}
 
     def splits(self, first, last):
         self.calls.append(("splits", first, last))
-        return [{"results": list(self.splits_rows)}]
+        return [{"status": "OK", "results": list(self.splits_rows)}]
 
     def all_dividends(self, first, last):
         self.calls.append(("dividends", first, last))
-        return [{"results": list(self.dividends)}]
+        return [{"status": "OK", "results": list(self.dividends)}]
 
 
 def shipped_config():
@@ -560,6 +560,23 @@ class EngineLogTest(unittest.TestCase):
 
 
 class WarmUpTest(unittest.TestCase):
+    def test_bad_action_page_leaves_no_coverage_or_stream_and_the_retry_fetches_again(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            args = (after_settle(WARM), "--backfill-from", BASE.isoformat())
+            with mock.patch.object(job.client, "all_dividends", return_value=[{"status": "OK", "count": 1}]):
+                status, _, err = job.main(*args)
+            self.assertEqual(status, 1, err)
+            self.assertIn("ti-data refused:", err)
+            self.assertFalse(list(job.data.glob("splits_*.json")))
+            self.assertFalse(list(job.data.glob("dividends_*.json")))
+            self.assertFalse(list(job.stream_dir().glob("*.jsonl")))
+            job.client.calls.clear()
+            status, _, err = job.main(*args)
+            self.assertEqual(status, 0, err)
+            self.assertEqual([call[0] for call in job.client.calls], ["splits", "dividends"])
+            self.assertTrue(job.envelopes(WARM))
+
     def test_the_warm_up_records_the_history_and_writes_the_first_stream(self):
         with tempfile.TemporaryDirectory() as root:
             job = Job(root)
@@ -1031,7 +1048,9 @@ class BoostRetractionTest(unittest.TestCase):
         for answer in ({}, None, [], {"status": "OK"}, {"status": "DELAYED", "resultsCount": 0}, {"resultsCount": 0},
                        {"status": "OK", "resultsCount": 3}, {"status": "OK", "resultsCount": False},
                        {"status": "OK", "resultsCount": 0, "results": "none"},
-                       {"status": "OK", "resultsCount": 0, "results": {}}):
+                       {"status": "OK", "resultsCount": 0, "results": {}},
+                       {"status": "OK", "resultsCount": 0, "results": [], "next_url": False},
+                       {"status": "OK", "resultsCount": 0}):
             with mock.patch.object(self.job.client, "grouped",
                                    lambda day, a=answer: a if day == self.CANCELLED else normal(day)):
                 for day in (self.CANCELLED, D(2026, 3, 18)):

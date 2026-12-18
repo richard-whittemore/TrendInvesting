@@ -21,7 +21,7 @@ import datetime as dt
 import glob
 import os
 
-from . import nyse_calendar, record
+from . import massive, nyse_calendar, record
 from .steps import SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_recording, grouped_bars, require_settled
 
 KINDS = ("splits", "dividends")
@@ -118,12 +118,15 @@ def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
             record.read(p)   # raises Corrupt
     if all(present):
         raise record.AlreadyRecorded(paths[0])
-    fetch = {"splits": client.splits, "dividends": client.all_dividends}
-    fetched = [(k, fetch[k](first, last)) for k, there in zip(KINDS, present) if not there]
+    fetch = {"splits": (massive.SPLITS, client.splits), "dividends": (massive.DIVIDENDS, client.all_dividends)}
+    fetched = {}
+    for kind, there in zip(KINDS, present):
+        if not there:
+            path, request = fetch[kind]
+            fetched[kind] = massive.page_rows(path, request(first, last))
     stamp = _stamp(now)
     written = {}
-    for kind, pages in fetched:
-        rows = [r for p in pages for r in (p.get("results") or ())]
+    for kind, rows in fetched.items():
         try:
             written[kind] = record.write(directory, {"kind": kind, "source": SOURCE, "session": last.isoformat(),
                                                      "from": first.isoformat(), "fetched_at": stamp, "rows": rows})

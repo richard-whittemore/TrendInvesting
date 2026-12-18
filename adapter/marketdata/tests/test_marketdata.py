@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 import zoneinfo
 
-from marketdata import massive, record, steps
+from marketdata import history, massive, record, steps
 
 NEW_YORK = zoneinfo.ZoneInfo("America/New_York")
 KEY = "SECRET-KEY-do-not-leak-0123456789"
@@ -90,6 +90,10 @@ def agg(day, c):
     return {"o": c, "h": c, "l": c, "c": c, "v": 1, "t": ms}
 
 
+def daily(day, close, adjusted):
+    return {"status": "OK", "adjusted": adjusted, "resultsCount": 1, "results": [agg(day, close)]}
+
+
 class ClientTest(unittest.TestCase):
     def test_key_goes_in_a_header_never_in_the_url(self):
         client, opener, _ = make_client(grouped(bar("AAA")))
@@ -155,7 +159,7 @@ class ClientTest(unittest.TestCase):
         self.assertNotIn(KEY, json.dumps(pages))
 
     def test_next_url_on_another_host_is_refused(self):
-        page1 = {"status": "OK", "results": [], "next_url": "https://evil.example/x?cursor=1"}
+        page1 = {"status": "OK", "results": [ticker("AAA")], "next_url": "https://evil.example/x?cursor=1"}
         client, opener, _ = make_client(page1)
         with self.assertRaises(massive.MarketDataError):
             client.tickers(DAY, "CS")
@@ -363,11 +367,12 @@ class SettleTest(unittest.TestCase):
 class BarsTest(unittest.TestCase):
     def test_records_raw_split_adjusted_and_dividends_per_instrument(self):
         client, opener, _ = make_client(
-            {"status": "OK", "results": [agg(DAY, 100.0)]},                 # SPY raw
-            {"status": "OK", "results": [agg(DAY, 50.0)]},                  # SPY split-adjusted
-            {"status": "OK", "results": [{"ex_dividend_date": "2026-03-20", "currency": "USD", "cash_amount": 1.5}]},
-            {"status": "OK", "results": [agg(DAY, 90.0)]},                  # IEF raw
-            {"status": "OK", "results": [agg(DAY, 90.0)]},
+            daily(DAY, 100.0, adjusted=False),                 # SPY raw
+            daily(DAY, 50.0, adjusted=True),                  # SPY split-adjusted
+            {"status": "OK", "results": [{"id": "D", "ticker": "SPY", "ex_dividend_date": "2026-03-20",
+                                          "currency": "USD", "cash_amount": 1.5}]},
+            daily(DAY, 90.0, adjusted=False),                  # IEF raw
+            daily(DAY, 90.0, adjusted=True),
             {"status": "OK", "results": []})                                # no dividends is fine
         rec = steps.fetch_bars(client, ["SPY", "IEF"], DAY, lookback_days=30, now=lambda: NOW)
         self.assertEqual(rec["kind"], "bars")
@@ -381,8 +386,8 @@ class BarsTest(unittest.TestCase):
 
     def test_an_instrument_without_the_sessions_bar_fails_the_whole_step(self):
         old = DAY - dt.timedelta(days=1)
-        client, _, _ = make_client({"status": "OK", "results": [agg(old, 1.0)]},
-                                   {"status": "OK", "results": [agg(old, 1.0)]},
+        client, _, _ = make_client(daily(old, 1.0, adjusted=False),
+                                   daily(old, 1.0, adjusted=True),
                                    {"status": "OK", "results": []})
         with self.assertRaises(steps.MissingData):
             steps.fetch_bars(client, ["SPY"], DAY, lookback_days=30, now=lambda: NOW)
@@ -552,6 +557,132 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(TypeError):
                 record.write(d, bad)
             self.assertEqual(os.listdir(d), [])
+
+
+class ResponseTest(unittest.TestCase):
+    """Only complete Massive answers can establish coverage (manual, Market data, Recording)."""
+
+    empty = {"status": "OK", "count": 0, "results": []}
+    next_page = massive.BASE + "/v3/reference/tickers?cursor="
+
+    def test_duplicate_fields_cannot_replace_results_or_a_failure_status(self):
+        for body in (b'{"status":"OK","results":[{}],"results":[]}',
+                     b'{"status":"ERROR","status":"OK","results":[]}'):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                response = FakeResponse(None)
+                response.body = body
+                client = massive.Client(KEY, min_interval=0, opener=mock.Mock(side_effect=[
+                    FakeResponse(self.empty), response]))
+                with self.assertRaises(massive.MarketDataError):
+                    history.record_actions(client, DAY, DAY, d, now=lambda: NOW)
+                self.assertEqual(os.listdir(d), [])
+
+    def test_malformed_dividends_leave_both_windows_uncovered(self):
+        for bad in ({}, [], {"results": []}, {"status": "OK"}, {"status": "OK", "count": 1},
+                    {"status": "OK", "resultsCount": 0}, dict(self.empty, status="ERROR"),
+                    *(dict(self.empty, results=value) for value in (None, False, "", {}, [None], [{}])),
+                    *(dict(self.empty, count=value) for value in (1, -1, False, None, 0.0, "0")),
+                    dict(self.empty, resultsCount=1), {"status": "OK", "resultsCount": 1},
+                    dict(self.empty, next_url=None),
+                    dict(self.empty, status="DELAYED"), dict(self.empty, queryCount=1)):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                client, _, _ = make_client(self.empty, bad)
+                with self.assertRaises(massive.MarketDataError):
+                    history.record_actions(client, DAY, DAY, d, now=lambda: NOW)
+                self.assertEqual(os.listdir(d), [])
+                for kind in history.KINDS:
+                    with self.assertRaises(history.Gap):
+                        history.load_actions(d, kind, DAY, DAY)
+
+    def test_a_bad_split_or_incomplete_dividend_chain_records_neither_kind(self):
+        dividend = dict(id="D", ticker="AAA", cash_amount=1, ex_dividend_date=str(DAY))
+        first = dict(status="OK", results=[dividend], next_url=massive.BASE + "/v3/reference/dividends?cursor=2")
+        for pages in (({}, self.empty), (dict(status="OK", results=[dividend]), self.empty),
+                      (self.empty, dict(status="OK", results=[dict(dividend, cash_amount=None)])),
+                      (self.empty, dict(status="OK", results=[dict(dividend, ex_dividend_date="bad")])),
+                      (self.empty, first, {}), (self.empty, first, {"status": "OK", "count": 1})):
+            with self.subTest(pages=pages), tempfile.TemporaryDirectory() as d:
+                client, _, _ = make_client(*pages)
+                with self.assertRaises(massive.MarketDataError):
+                    history.record_actions(client, DAY, DAY, d, now=lambda: NOW)
+                self.assertEqual(os.listdir(d), [])
+
+    def test_each_action_fetch_must_return_complete_pages_before_either_write(self):
+        row = dict(id="D", ticker="AAA", cash_amount=1, ex_dividend_date=str(DAY))
+        unfinished = dict(status="OK", results=[row], next_url=massive.BASE + "/v3/reference/dividends?cursor=2")
+        for pages in ([], [{}], [unfinished], [unfinished, unfinished, self.empty],
+                      [self.empty, self.empty], [dict(self.empty, count=1, results=[{}])]):
+            with self.subTest(pages=pages), tempfile.TemporaryDirectory() as d:
+                client = mock.Mock()
+                client.splits.return_value = [self.empty]
+                client.all_dividends.return_value = pages
+                with self.assertRaises(massive.MarketDataError):
+                    history.record_actions(client, DAY, DAY, d, now=lambda: NOW)
+                self.assertEqual(os.listdir(d), [])
+
+    def test_explicit_empty_actions_establish_coverage(self):
+        with tempfile.TemporaryDirectory() as d:
+            client, _, _ = make_client(self.empty, {"status": "OK", "results": []})
+            history.record_actions(client, DAY, DAY, d, now=lambda: NOW)
+            for kind in history.KINDS:
+                self.assertEqual(history.load_actions(d, kind, DAY, DAY), [])
+
+    def test_bad_first_middle_or_final_page_refuses_the_universe(self):
+        for index in range(3):
+            for change in ({}, {"status": None}, {"results": None}, {"results": [None]}, {"results": [{}]},
+                           {"count": 0}, {"count": True}, {"resultsCount": 2}):
+                pages = [dict(status="OK", count=1, results=[ticker(t)]) for t in ("AAA", "BBB", "CCC")]
+                for i in (0, 1):
+                    pages[i]["next_url"] = self.next_page + str(i + 1)
+                pages[index] = dict(pages[index], **change) if change else {}
+                with self.subTest(index=index, change=change), tempfile.TemporaryDirectory() as d:
+                    client, opener, _ = make_client(grouped(bar("AAA")), *pages)
+                    with self.assertRaises(massive.MarketDataError):
+                        steps.run_universe(client, DAY, d, now=lambda: NOW)
+                    self.assertEqual(os.listdir(d), [])
+                    self.assertEqual(len(opener.requests), index + 2)
+
+    def test_bad_continuation_cannot_end_or_redirect_a_listing(self):
+        first = dict(status="OK", results=[ticker("A")], next_url=self.next_page + "1")
+        last = dict(status="OK", results=[ticker("C")])
+        for link in (False, 0, "", [], {}, None, " ", self.next_page, self.next_page + "2&cursor=3",
+                     self.next_page + "%zz", self.next_page + "%00", self.next_page + "2#anchor",
+                     self.next_page + "1&other=2", massive.BASE + "/v3/reference/splits?cursor=2",
+                     massive.BASE + "/v3/reference/tickers?limit=2", "https://[bad?apiKey=" + KEY):
+            with self.subTest(link=link), tempfile.TemporaryDirectory() as d:
+                middle = dict(status="OK", results=[ticker("B")], next_url=link)
+                client, opener, _ = make_client(grouped(bar("A")), first, middle, last)
+                with self.assertRaises(massive.MarketDataError) as caught:
+                    steps.run_universe(client, DAY, d, now=lambda: NOW)
+                self.assertNotIn(KEY, str(caught.exception))
+                self.assertEqual(len(opener.requests), 3)
+                self.assertEqual(os.listdir(d), [])
+
+    def test_grouped_requires_a_complete_single_page(self):
+        good = grouped(bar("A"))
+        for bad in (dict(good, resultsCount=True), dict(good, resultsCount=0),
+                    dict(good, queryCount=-1), dict(good, results=[{}]), dict(good, next_url=self.next_page + "2"),
+                    {k: v for k, v in good.items() if k != "status"},
+                    {k: v for k, v in good.items() if k != "resultsCount"}):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                client, _, _ = make_client(bad)
+                with self.assertRaises(massive.MarketDataError):
+                    history.backfill(client, d, DAY, 1, now=lambda: NOW)
+                self.assertEqual(os.listdir(d), [])
+
+    def test_bad_daily_bars_or_dividends_refuse_the_instrument_file(self):
+        raw = daily(DAY, 1, adjusted=False)
+        split = dict(raw, adjusted=True)
+        for pages in ((dict(raw, resultsCount=2), split, self.empty),
+                      (dict(raw, results=[dict(agg(DAY, 1), t=10**30)]), split, self.empty),
+                      (raw, dict(split, adjusted=False), self.empty),
+                      (raw, dict(split, resultsCount=2, results=split["results"] + [{}]), self.empty),
+                      (raw, split, {"status": "OK", "count": 1})):
+            with self.subTest(pages=pages), tempfile.TemporaryDirectory() as d:
+                client, _, _ = make_client(*pages)
+                with self.assertRaises(massive.MarketDataError):
+                    steps.run_bars(client, ["AAA"], DAY, d, now=lambda: NOW)
+                self.assertEqual(os.listdir(d), [])
 
 
 class EndToEndTest(unittest.TestCase):

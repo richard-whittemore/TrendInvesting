@@ -137,14 +137,14 @@ class SyntheticMassive:
     def grouped(self, day):
         close = 400.0 + day.toordinal() % 7
         ms = int(datetime.combine(day, dt.time(), NEW_YORK).timestamp()) * 1000
-        return {"status": "OK", "adjusted": False,
+        return {"status": "OK", "adjusted": False, "resultsCount": 1,
                 "results": [{"T": "SPY", "o": close, "h": close + 1, "l": close - 1, "c": close, "v": 1000, "t": ms}]}
 
     def splits(self, first, last):
-        return [{"results": []}]
+        return [{"status": "OK", "results": []}]
 
     def all_dividends(self, first, last):
-        return [{"results": []}]
+        return [{"status": "OK", "results": []}]
 
 
 def official_close(day):

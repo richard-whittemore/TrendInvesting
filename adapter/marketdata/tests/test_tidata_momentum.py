@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from marketdata import encode, nyse_calendar, record, tidata
-from marketdata.tests.test_marketdata import midnight_ms
+from marketdata.tests.test_marketdata import grouped, midnight_ms
 from marketdata.tests.test_compact import (CHURN_DAILY_SHA256, CHURN_FIRST, CHURN_LAST, CHURN_NAMES, CHURN_RETRACTED,
                                            FakeRanker,
                                            build_churn, churn_ranker, retract)
@@ -93,22 +93,22 @@ class FakeMassive:
     def grouped(self, day):
         self.calls.append(("grouped", day))
         if day in self.empty:
-            return {"status": "OK", "resultsCount": 0}
+            return {"status": "OK", "resultsCount": 0, "results": []}
         if day not in self.bars:
             raise AssertionError("the job fetched the grouped bars of {}, which are recorded".format(day))
-        return {"status": "OK", "adjusted": False, "results": self.bars[day]}
+        return grouped(*self.bars[day])
 
     def tickers(self, day, kind):
         self.calls.append(("tickers", day, kind))
-        return [{"results": list(TICKERS)}]
+        return [{"status": "OK", "results": list(TICKERS)}]
 
     def splits(self, first, last):
         self.calls.append(("splits", first, last))
-        return [{"results": []}]
+        return [{"status": "OK", "results": []}]
 
     def all_dividends(self, first, last):
         self.calls.append(("dividends", first, last))
-        return [{"results": []}]
+        return [{"status": "OK", "results": []}]
 
 
 def sector_pages(url):
@@ -198,7 +198,7 @@ class ChurnMassive(FakeMassive):
 
     def tickers(self, day, kind):
         self.calls.append(("tickers", day, kind))
-        return [{"results": [{"ticker": t, "type": "CS", "market": "stocks"} for t in CHURN_NAMES]}]
+        return [{"status": "OK", "results": [{"ticker": t, "type": "CS", "market": "stocks"} for t in CHURN_NAMES]}]
 
 
 class MomentumOutputContractTest(unittest.TestCase):
@@ -1206,7 +1206,7 @@ class SharedRecordingCheckTest(unittest.TestCase):
                 def grouped(self, day):
                     record.write(d, {"kind": "grouped", "source": "massive", "session": day.isoformat(),
                                      "fetched_at": "2026-11-27T22:10:00Z", "adjusted": False, "bars": []})
-                    return {"adjusted": False, "results": bars_for(day)}
+                    return grouped(*bars_for(day))
             with self.assertRaises(history.Gap):
                 history.backfill(Racing(), d, D(2026, 11, 27), 1, now=lambda: after_settle(D(2026, 11, 27)))
 
@@ -1219,10 +1219,10 @@ class SharedRecordingCheckTest(unittest.TestCase):
             class Racing:
                 def splits(self, first, last):
                     record.write(d, dict(window, kind="splits"))
-                    return [{"results": []}]
+                    return [{"status": "OK", "results": []}]
 
                 def all_dividends(self, first, last):
-                    return [{"results": []}]
+                    return [{"status": "OK", "results": []}]
             paths = history.record_actions(Racing(), D(2026, 11, 13), D(2026, 11, 27), d,
                                            now=lambda: after_settle(D(2026, 11, 27)))
             self.assertTrue(all(os.path.exists(p) for p in paths))

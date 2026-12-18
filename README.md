@@ -40,7 +40,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   replay and the durable log (`internal/`, pure; `cmd/` is composition only).
 - The **IBKR adapter** (`adapter/ibkr/`, Python) owns live market data and
   brokerage through IB Gateway (ADR 0025). The [data job](docs/manual/market-data.md#recording)
-  fetches daily bars from Massive. At fetch and replay it checks the raw
+  checks every page of Massive's bars, ticker listings, splits and dividends
+  before recording them. A malformed page leaves the affected session or
+  action window open for retry. At fetch and replay it checks the raw
   adjustment flag and each bar's New York date. LEAN, which fed the Turtle
   backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
