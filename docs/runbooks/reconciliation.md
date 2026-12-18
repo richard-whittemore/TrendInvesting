@@ -142,19 +142,43 @@ so it must follow a real check.
    clearance in the old run first (`docs/runbooks/missed-rebalance.md`):
    a fresh run does not know the earlier run's working orders.
    **Before you stop anything, check for an undecided pending cash
-   difference.** On the server, list the pending cash reads no later result
-   has decided, in the engine's own way (a later result for the same input
-   decides it; one for another input does not):
+   difference.** On the server, list the pending cash reads no later result has decided, in the engine's own way (a later result for the same input decides it; one for another input does not). The script skips only an incomplete last line, which the engine may be writing, and stops with an error on any other line it cannot read:
 
    ```
-   sudo -u ti-trader jq -rs '[.[] | .record? | select(.kind == "decision" and .envelope.type == "risk.reconciliation.result") | .envelope.payload] | reduce .[] as $p ({}; if $p.classification == "pending-cash-read" then .[$p.input_id] = $p.reconciliation_id else del(.[$p.input_id]) end) | to_entries[] | "\(.key) \(.value)"' <log>
+   sudo -u ti-trader python3 - <log> <<'PY'
+   import json, sys
+   pending = {}
+   lines = open(sys.argv[1], "rb").read().split(b"\n")
+   for n, raw in enumerate(lines, 1):
+       if not raw.strip():
+           continue
+       try:
+           line = json.loads(raw)
+       except ValueError:
+           if n == len(lines):
+               continue
+           sys.exit("line %d is not JSON: keep the engine running" % n)
+       rec = line.get("record") if isinstance(line, dict) else None
+       if not rec or rec.get("kind") != "decision" or rec["envelope"].get("type") != "risk.reconciliation.result":
+           continue
+       p = rec["envelope"]["payload"]
+       if p["classification"] == "pending-cash-read":
+           pending[p["input_id"]] = p["reconciliation_id"]
+       else:
+           pending.pop(p["input_id"], None)
+   for k, v in pending.items():
+       print("pending", k, v)
+   if not pending:
+       print("nothing pending")
+   PY
    ```
 
-   Each line is an input and its reconciliation, still undecided. If it
-   prints any line, keep the engine running until the Flex reader settles
-   it (usually the next morning). A run you have stopped cannot be resumed
-   to settle it: `operator approve` then refuses any approval that states
-   no book.
+   **Only the line `nothing pending`, with exit status 0, means nothing is
+   pending.** A `pending` line, an error, a missing command or no output at
+   all means keep the engine running until the Flex reader settles the
+   difference (usually the next morning). A run you have stopped cannot be
+   resumed to settle it: `operator approve` then refuses any approval that
+   states no book.
 3. **Stop the adapter, then the engine**, as two commands:
    `sudo systemctl stop ti-adapter-boost` (an IRA's is
    `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`.
