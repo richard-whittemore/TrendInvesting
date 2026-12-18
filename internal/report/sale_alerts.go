@@ -110,11 +110,18 @@ func (s sales) release(account string, e event.Envelope, p event.OrderReleasedPa
 	return a, true
 }
 
-// fill returns the alert for one execution of a released sale (execution.fill
-// versions 5 and 6), once per fill ID: a redelivered fill is the same execution.
-// Owner text shows shares (ADR 0026 D7-F). The caller must pass only a fill the
-// engine reads (OrderLifecycles): one it refused would tell a sale
-// as filled that is not, and silence the failed page (lifecycle).
+// unknownOutcome gives the checks before any hand sale when the log
+// cannot establish the result at IBKR (ADR 0019, amended 2026-10-15;
+// docs/manual/states-and-kill-switch.md, "Selling by hand safely").
+func (sl *sale) unknownOutcome(account, instance string, incident *incidentSale) string {
+	return fmt.Sprintf(" For the automatic sale back to 98%% (orderRef %s, %s), the final fill count and whether the order ended are unknown from this record. It may have ended unfilled. The program does not retry a failed sale. Check IBKR for this order and its executions. If a hand sale is needed, follow the stops below first. Once no order is working, recheck executions and recalculate from IBKR's current holding, net liquidation and price. At or below 98%% of net liquidation, sell nothing. %s",
+		sl.released.ClientOrderID, sl.released.InstrumentID, handSaleSteps(account, instance, incident.adviceFor(sl.planned.Tag)))
+}
+
+// fill reports shares sold once per fill ID (execution.fill versions 5 and
+// 6, ADR 0026 D7-F). The journal path requires orderLifecycles' acceptance.
+// The envelope-only path uses boostRejections.readsFill without the journal's
+// marks. Counting a refused fill could hide an incomplete sale (lifecycle).
 func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPayload) (Alert, bool) {
 	sl, ok := s[p.ClientOrderID]
 	if !ok || sl.released == nil || sl.fills[p.FillID] {
@@ -138,8 +145,9 @@ func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPa
 
 // lifecycle returns the alert that IBKR ended a released sale before it
 // filled in full: canceled or invalid, by a venue's report (versions 2 and 4) that
-// describes the order as released. The caller must pass only reports the
-// engine read (OrderLifecycles), even for an exact match to the release. The
+// describes the order as released. The journal path requires orderLifecycles'
+// acceptance even for an exact match. The envelope-only path cannot judge
+// the engine's verdict and passes every decodable lifecycle report. The
 // sale is not retried (ADR 0019, amended 2026-10-15: once per incident), so
 // the owner checks the quantity again at IBKR
 // (docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 5).

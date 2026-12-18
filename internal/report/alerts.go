@@ -153,7 +153,9 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 	return !delivered || a.Repeat && !a.Acknowledged && now.Sub(last) >= every
 }
 
-// Alerts returns the journal's alerts in recording order, each incident once.
+// Alerts returns the envelopes' alerts in recording order, each incident once.
+// Use JournalAlerts for the engine's report verdicts. Envelopes alone
+// cannot establish whether it accepted a cancellation (ADR 0027).
 //
 //   - Every risk.order.refused is its own incident, except that a kill-switch
 //     engagement, a stale episode and a pending cash decrease alert once:
@@ -252,7 +254,7 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 // Momentum callers must supply it; Boost retains its fixed unit names.
 // Invalid nonempty momentum names are unknown and omit unit commands.
 func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, true, nil)
+	return alerts(envelopes, instance, true, journalReports{})
 }
 
 // AlertsForDashboard preserves incidents when the deployment instance is
@@ -260,10 +262,10 @@ func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
 // must come from a provisioned engine folder (docs/manual/server.md); invalid
 // names are treated as unknown.
 func AlertsForDashboard(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, false, nil)
+	return alerts(envelopes, instance, false, journalReports{})
 }
 
-func alerts(envelopes []event.Envelope, instance string, requireInstance bool, accepted map[int]bool) ([]Alert, error) {
+func alerts(envelopes []event.Envelope, instance string, requireInstance bool, reports journalReports) ([]Alert, error) {
 	account, strategy, err := AccountOf(envelopes)
 	if err != nil {
 		return nil, err
@@ -317,7 +319,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, a
 	// Only envelope-only callers lack the journal's verdict for each report
 	// (orderLifecycles) and must judge fills here by the gate's rule.
 	var engine *boostRejections
-	if accepted == nil {
+	if reports.accepted == nil {
 		engine = newBoostRejections(account, strategy)
 	}
 	// paged holds the by-hand, withheld-pick and held-back pages already
@@ -364,7 +366,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, a
 	for i, e := range envelopes {
 		out = readings.settle(out, &e)
 		incident.retirements.Observe(e)
-		engineReads := accepted[i]
+		engineReads := reports.accepted[i]
 		if engine != nil {
 			engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
 		}
@@ -647,6 +649,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, a
 			out[i] = write()
 		}
 		out[i].Acknowledged = acknowledged[out[i].Key]
+	}
+	if reports.accepted != nil {
+		out = append(out, reports.warnings(account, instance, envelopes[len(envelopes)-1].RecordedAt, pending, &incident)...)
 	}
 	return out, nil
 }

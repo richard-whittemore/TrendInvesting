@@ -409,8 +409,13 @@ func TestJournalAlertsRefusedBoostSaleReports(t *testing.T) {
 			want := report.UnreadReportAlerts("joint", []report.UnreadReport{{
 				InputID: "refused", Type: typ, ClientOrderID: "sale", At: day(1), Reason: markedReason,
 			}})
-			if pages := ofKind(got, report.KindVenueReportUnread); !slices.Equal(pages, want) {
-				t.Errorf("unread pages = %+v, want %+v", pages, want)
+			pages := ofKind(got, report.KindVenueReportUnread)
+			if len(pages) != 1 || !strings.HasPrefix(pages[0].Body, want[0].Body) {
+				t.Fatalf("want the unread warning with sale advice, got %+v", pages)
+			}
+			checkUnknownSale(t, pages[0], "sale")
+			if pages[0].Key != want[0].Key || pages[0].Title != want[0].Title || !pages[0].At.Equal(want[0].At) {
+				t.Errorf("changed the unread incident: %+v", pages[0])
 			}
 			failed := ofKind(got, report.KindSaleFailed)
 			if typ == event.OrderLifecycleEventType {
@@ -429,28 +434,104 @@ func TestJournalAlertsRefusedBoostSaleReports(t *testing.T) {
 	}
 }
 
-// A damaged mark leaves the order unreadable (ADR 0015). The dashboard
-// keeps the release but cannot say the sale failed.
+func checkUnknownSale(t *testing.T, page report.Alert, id string) {
+	t.Helper()
+	if page.Severity != report.Urgent || !strings.Contains(page.Body, "automatic sale back to 98%") ||
+		!strings.Contains(page.Body, "orderRef "+id) || !strings.Contains(page.Body, "unknown") ||
+		!strings.Contains(page.Body, "Check IBKR") || !strings.Contains(page.Body, "executions") {
+		t.Errorf("missing urgent sale uncertainty or execution check for %s: %s", id, page.Body)
+		return
+	}
+	carriesHandSaleSteps(t, id, page.Body)
+}
+
+// A damaged mark stops the order reading (ADR 0015). Even an exact match
+// after that point cannot establish a fill or cancellation.
 func TestDashboardDamagedBoostSaleRefusal(t *testing.T) {
-	s := newStream(t)
-	s.salePlanned(0, "sale")
-	s.saleReleased(0, "sale", true)
-	s.lifecycle(1, "ended", "sale", event.OrderLifecycleStatusCanceled)
-	log := &logRun{t: t, seq: s.seq, out: entriesOf(s)}
-	log.markRefused("another", event.OrderLifecycleEventType, day(1))
-	envelopes := envelopesOf(log.out)
-	if _, _, err := report.JournalAlerts(envelopes, log.out, "boost"); err == nil {
-		t.Error("reporter accepted the damaged mark")
+	for _, earlier := range []bool{false, true} {
+		t.Run(fmt.Sprintf("earlier=%t", earlier), func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale-open")
+			s.saleReleased(0, "sale-open", true)
+			if earlier {
+				s.lifecycle(1, "stray", "unrelated", event.OrderLifecycleStatusSubmitted)
+			} else {
+				s.lifecycle(1, "ended", "sale-open", event.OrderLifecycleStatusCanceled)
+			}
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:another", day(1),
+				event.InputRefusedPayload{InputID: "another", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+			if earlier {
+				s.twFill(2, "part", "sale-open", 5)
+				s.lifecycle(2, "ended", "sale-open", event.OrderLifecycleStatusCanceled)
+			}
+			entries := entriesOf(s)
+			if _, _, err := report.JournalAlerts(s.out, entries, "boost"); err == nil {
+				t.Error("reporter accepted the damaged mark")
+			}
+			got, err := report.JournalAlertsForDashboard(s.out, entries, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 2 || got[0].Kind != report.KindSaleSent || got[1].Kind != report.KindJournalRefused {
+				t.Fatalf("want only release and urgent unreadable orders warning, got %+v", got)
+			}
+			checkUnknownSale(t, got[1], "sale-open")
+		})
 	}
-	got, err := report.JournalAlertsForDashboard(envelopes, log.out, "boost")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[0].Kind != report.KindSaleSent || got[1].Kind != report.KindJournalRefused {
-		for _, a := range got {
-			t.Log(a.Title)
-		}
-		t.Error("want only the release and unreadable orders")
+}
+
+// A processing failure proves the engine counted that input, but still
+// refuses the journal for orders (ADR 0027, note of 2026-12-17).
+func TestDashboardBoostSaleCountedBeforeFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		quantity int64
+		want     report.Kind
+		text     string
+		unknown  bool
+	}{
+		{"canceled", 0, report.KindSaleFailed, "15 unfilled", false},
+		{"complete", 20, report.KindSaleFilled, "the sale is complete", false},
+		{"partial", 5, report.KindSaleFilled, "15 still to fill", true},
+		{"overfill", 21, "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale-open")
+			s.saleReleased(0, "sale-open", true)
+			if tc.quantity == 0 {
+				s.twFill(1, "part", "sale-open", 5)
+				s.lifecycle(2, "last", "sale-open", event.OrderLifecycleStatusCanceled)
+			} else {
+				s.twFill(2, "last", "sale-open", tc.quantity)
+			}
+			s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-processing-failed:last", day(2),
+				event.InputProcessingFailedPayload{InputID: "last", InputType: s.out[len(s.out)-1].Type, Outcome: event.OutcomeProcessingFailed, Reason: "processing failed"})
+			entries := entriesOf(s)
+			if _, _, err := report.JournalAlerts(s.out, entries, "boost"); !errors.Is(err, journal.ErrProcessingFailed) {
+				t.Fatalf("reporter error = %v", err)
+			}
+			got, err := report.JournalAlertsForDashboard(s.out, entries, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if len(ofKind(got, report.KindSaleFilled)) != 0 {
+					t.Error("counted an overfill")
+				}
+			} else if a := ofKind(got, tc.want); len(a) != 1 || !strings.Contains(a[0].Body, tc.text) {
+				t.Errorf("want %s saying %q, got %+v", tc.want, tc.text, a)
+			}
+			warnings := ofKind(got, report.KindJournalRefused)
+			if len(warnings) != 1 || warnings[0].Severity != report.Urgent {
+				t.Fatalf("order warnings = %+v", warnings)
+			}
+			if tc.unknown {
+				checkUnknownSale(t, warnings[0], "sale-open")
+			} else if strings.Contains(warnings[0].Body, "sale-open") {
+				t.Error("sale outcome already known")
+			}
+		})
 	}
 }
 

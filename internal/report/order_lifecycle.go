@@ -149,7 +149,9 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 // orderLifecycles also records the venue reports the engine read, by entry
 // position, when accepted is supplied for sale alerts (ADR 0019, "Alerting").
 // A repeated refusal may raise no new page, so only an explicit acceptance
-// counts. An unreadable record leaves the rest of the log undecided.
+// counts. A processing failure permits that input alone to pass the usual
+// checks for paging (journal.Refusals, ADR 0027, note of 2026-12-17).
+// The orders still fail to read and later reports remain undecided.
 func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[int]bool) ([]Order, []UnreadReport, error) {
 	var orders []*Order
 	var unread []UnreadReport
@@ -172,6 +174,11 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		e := entry.Envelope
 		var marked error // why the engine refused e, as the log marks it
 		if refusal, ok := refusals[i]; refusal.Damaged != nil {
+			if accepted != nil && errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
+				if _, counted := acknowledge(e, nil, strategyID, byID, reports, fills, boost); counted {
+					accepted[i] = true
+				}
+			}
 			return nil, nil, fmt.Errorf("report: %w", refusal.Damaged)
 		} else if ok {
 			marked = errors.New(refusal.Reason)

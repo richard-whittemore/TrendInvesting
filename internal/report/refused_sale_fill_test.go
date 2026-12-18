@@ -129,19 +129,30 @@ func (r *saleRun) cancel(o event.OrderReleasedPayload) {
 	_ = r.status(50, o, event.OrderLifecycleStatusCanceled)
 }
 
-// alerts is what a reporter starting now reads from the log: the alerts, and
-// the pages for the venue's reports the engine did not read.
+// alerts checks both paths where the engine accepts the cancellation.
+// Only the journal knows which matching cancellations the engine refused.
 func (r *saleRun) alerts() (alerts, unread []report.Alert) {
+	r.t.Helper()
+	envelopes, _ := r.readAlerts(false)
+	alerts, unread = r.readAlerts(true)
+	compareSaleAlerts(r.t, envelopes, alerts)
+	return alerts, unread
+}
+
+func (r *saleRun) readAlerts(fromJournal bool) (alerts, unread []report.Alert) {
 	r.t.Helper()
 	_, entries, err := report.LoadEntries(r.log.Bytes())
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	envelopes := make([]event.Envelope, len(entries))
-	for i, e := range entries {
-		envelopes[i] = e.Envelope
+	if fromJournal {
+		alerts, _, err = report.JournalAlerts(envelopesOf(entries), entries, "boost")
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return alerts, ofKind(alerts, report.KindVenueReportUnread)
 	}
-	if alerts, err = report.Alerts(envelopes, "boost"); err != nil {
+	if alerts, err = report.Alerts(envelopesOf(entries), "boost"); err != nil {
 		r.t.Fatal(err)
 	}
 	_, reports, err := report.OrderLifecycles(entries, event.TargetWeightStrategyBoost)
@@ -164,7 +175,8 @@ func executed(o event.OrderReleasedPayload, id string, shares int64) event.Targe
 // to 98% that the Boost engine refuses adds nothing to what the sale has
 // filled: it sends no routine fill message, raises the unread-report page
 // once, and leaves the sale unfilled, so IBKR's cancel after it still pages
-// the sale as failed with the log's unfilled count. The refusals are the
+// the sale as failed with the log's unfilled count if the engine accepts
+// the cancel. A refused cancel pages as unread too. The refusals are the
 // real handler's (ADR 0019, "Alerting"; ADR 0026, point 2, "Boost";
 // docs/manual/alerts-and-dashboard.md, "What triggers an alert").
 func TestAFillTheEngineRefusesCountsNothingTowardTheSale(t *testing.T) {
@@ -207,30 +219,43 @@ func TestAFillTheEngineRefusesCountsNothingTowardTheSale(t *testing.T) {
 		}, 0, "0 of 20"},
 		"on a sale a dry-run never sent": {event.TradingModeDryRun, refused(func(*event.TargetWeightFillPayload) {}, "dry-run"), 0, "0 of 20"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			r := newSaleRun(t, c.mode)
-			o := r.sale(10)
-			c.feed(r, o)
-			alerts, unread := r.alerts()
-			if fills := ofKind(alerts, report.KindSaleFilled); len(fills) != c.fills {
-				t.Errorf("fill messages %+v, want %d: the refused fill sends none", fills, c.fills)
-			}
-			if len(unread) != 1 || unread[0].Key != "venue-report-unread:refused@"+saleAccount || unread[0].Severity != report.Urgent {
-				t.Errorf("unread-report pages %+v, want one for the refused fill", unread)
-			}
-			r.cancel(o)
-			alerts, _ = r.alerts()
-			failed := ofKind(alerts, report.KindSaleFailed)
-			if len(failed) != 1 || failed[0].Severity != report.Urgent || !strings.Contains(failed[0].Body, c.filled+" filled") {
-				t.Errorf("sale-failed pages %+v, want one urgent page saying %s filled", failed, c.filled)
-			}
-			const check = "After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused."
-			for _, a := range failed {
-				if at := strings.Index(a.Body, check); at < 0 || at > strings.Index(a.Body, "unfilled in the log") {
-					t.Errorf("the page lacks the execution check or refused-fill warning before the log's unfilled count: %s", a.Body)
+		for _, path := range []struct {
+			name    string
+			journal bool
+		}{{"Alerts", false}, {"JournalAlerts", true}} {
+			t.Run(name+"/"+path.name, func(t *testing.T) {
+				r := newSaleRun(t, c.mode)
+				o := r.sale(10)
+				c.feed(r, o)
+				alerts, unread := r.readAlerts(path.journal)
+				if fills := ofKind(alerts, report.KindSaleFilled); len(fills) != c.fills {
+					t.Errorf("fill messages %+v, want %d: the refused fill sends none", fills, c.fills)
 				}
-			}
-		})
+				if len(unread) != 1 || unread[0].Key != "venue-report-unread:refused@"+saleAccount || unread[0].Severity != report.Urgent {
+					t.Errorf("unread-report pages %+v, want one for the refused fill", unread)
+				}
+				cancelErr := r.status(50, o, event.OrderLifecycleStatusCanceled)
+				alerts, unread = r.readAlerts(path.journal)
+				failed := ofKind(alerts, report.KindSaleFailed)
+				// Only the journal can tell that the engine refused this
+				// matching cancellation of an unsent order (ADR 0026).
+				if path.journal && cancelErr != nil {
+					if len(failed) != 0 || len(unread) != 2 {
+						t.Errorf("refused cancellation: failures %+v, unread %+v", failed, unread)
+					}
+					return
+				}
+				if len(failed) != 1 || failed[0].Severity != report.Urgent || !strings.Contains(failed[0].Body, c.filled+" filled") {
+					t.Errorf("sale-failed pages %+v, want one urgent page saying %s filled", failed, c.filled)
+				}
+				const check = "After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused."
+				for _, a := range failed {
+					if at := strings.Index(a.Body, check); at < 0 || at > strings.Index(a.Body, "unfilled in the log") {
+						t.Errorf("the page lacks the execution check or refused-fill warning before the log's unfilled count: %s", a.Body)
+					}
+				}
+			})
+		}
 	}
 }
 
