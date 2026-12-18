@@ -260,8 +260,8 @@ func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 	if held < 6 {
 		t.Fatalf("only %d sell-by-hand clauses held to the guard: the test checks too little", held)
 	}
-	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") {
-		t.Errorf("unknown-working-sell does not say CONTAINMENT REQUIRED: %q", got)
+	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED: the program cannot match a working sell at IBKR to a sell it released on this instrument") {
+		t.Errorf("unknown-working-sell does not explain containment: %q", got)
 	}
 }
 

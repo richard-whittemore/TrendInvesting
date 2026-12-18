@@ -446,6 +446,12 @@ program's as larger than expected, or still working after its end
 ([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
 A log in which that changed a decision fails until you have looked at it.
 
+1.46.0 has no file. The [sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)
+can change when the sell ledger identifies a working sell differently.
+A conflicting IBKR order ID also changes the pending count, and the
+recorded detail for `unknown-working-sell` has changed. A log with any
+of these differences fails until you have looked at it.
+
 ## At a fresh-run approval
 
 Run it before you approve a fresh run on a new build

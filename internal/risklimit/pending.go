@@ -185,7 +185,7 @@ type sellLedger struct {
 	unknown map[string]map[string]*unknownSell
 }
 
-// unknownSell is a sell the broker lists that the gate did not release: the
+// unknownSell is a listed sell the gate cannot match to a release: the
 // client order ID it was listed with, and its listings.
 type unknownSell struct {
 	client   string
@@ -214,7 +214,8 @@ func (l *sellLedger) release(client, instrumentID string, quantity int64) {
 // sells are counted once" above; ADR 0026, point 5, amended 2026-10-18):
 //
 //   - a listing under its client order ID and instrument, as listOpenOrders
-//     matches a released sell's, is taken onto it;
+//     matches a released sell's, is taken onto it only if its venue ID
+//     agrees with any the decision recorded;
 //   - failing that, a listing with no client order ID under the venue order
 //     ID venueID its decision recorded is taken onto it, and so is every
 //     later one (listOpenOrders).
@@ -230,7 +231,7 @@ func (l *sellLedger) restore(client, instrumentID string, quantity int64, venueI
 	s := &ledgerSell{instrumentID: instrumentID, released: quantity, venueID: venueID}
 	byID := l.unknown[instrumentID]
 	for _, id := range slices.Sorted(maps.Keys(byID)) {
-		if u := byID[id]; u.client == client || venueID != "" && u.client == "" && id == venueID {
+		if u := byID[id]; u.client == client && s.acceptsVenue(id) || venueID != "" && u.client == "" && id == venueID {
 			s.mergeListings(u.listings)
 			delete(byID, id)
 		}
@@ -260,6 +261,13 @@ func (l *sellLedger) snapshot(asOf time.Time, held map[string]int64, isReference
 	return v
 }
 
+// acceptsVenue keeps a second venue order under the same client ID
+// separate, even on restore (ADR 0026, points 4 and 5). The first echo
+// can still supply a missing venue ID.
+func (s *ledgerSell) acceptsVenue(id string) bool {
+	return s.venueID == "" || id == "" || s.venueID == id
+}
+
 // matchSell identifies a listing for both pending quantities and incident
 // sales (ADR 0026, point 5, amended 2026-10-18). Only a released sell of
 // this instrument can match. Only an absent client ID allows byVenue.
@@ -268,6 +276,9 @@ func (l *sellLedger) matchSell(o event.BrokerOrder) *ledgerSell {
 		return nil
 	}
 	if s := l.sells[o.ClientOrderID]; s != nil && s.instrumentID == o.InstrumentID {
+		if !s.acceptsVenue(o.BrokerOrderID) {
+			return nil
+		}
 		return s
 	}
 	return l.byVenue(o)
@@ -275,8 +286,7 @@ func (l *sellLedger) matchSell(o event.BrokerOrder) *ledgerSell {
 
 // listOpenOrders records the open orders a broker snapshot v read: each sell
 // of ours it lists, by its client order ID or, with none echoed, by its
-// venue order ID (learnVenue), and each sell it lists that the gate did not
-// release.
+// venue order ID (learnVenue), and each sell the gate cannot match.
 func (l *sellLedger) listOpenOrders(v view, orders []event.BrokerOrder) {
 	l.openOrders = append(l.openOrders, v)
 	for _, o := range orders {

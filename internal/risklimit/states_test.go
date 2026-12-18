@@ -384,11 +384,12 @@ func TestHaltedSendsOnlyTheSaleOncePerIncident(t *testing.T) {
 // its venue ID is known (ADR 0026, point 5, and ADR 0019, reading 8).
 func TestIncidentSaleRejectsMismatchedReleases(t *testing.T) {
 	for _, tc := range []struct {
-		name, side, instrument, client string
+		name, side, instrument, client, venue string
 	}{
-		{"released buy", event.OrderSideBuy, "SPY", "tw-buy"},
-		{"other instrument", event.OrderSideSell, "IEF", "tw-sell"},
-		{"conflicting client", event.OrderSideSell, "SPY", "tw-other"},
+		{"released buy", event.OrderSideBuy, "SPY", "tw-buy", "ib-tw-sell"},
+		{"other instrument", event.OrderSideSell, "IEF", "tw-sell", "ib-tw-sell"},
+		{"conflicting client", event.OrderSideSell, "SPY", "tw-other", "ib-tw-sell"},
+		{"conflicting venue", event.OrderSideSell, "SPY", "tw-sell", "ib-second"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := gate(t, limits(), event.TradingModePaper)
@@ -399,7 +400,7 @@ func TestIncidentSaleRejectsMismatchedReleases(t *testing.T) {
 				sellStatus(t, g, "tw-sell", event.OrderLifecycleStatusSubmitted, 20, 1, 0)
 			}
 			halt(t, g)
-			listing := unechoed("ib-tw-sell", 20)
+			listing := unechoed(tc.venue, 20)
 			listing.ClientOrderID = tc.client
 			observe(t, g, "broker:1", boosted(listing))
 			s, ok := requestSale(t, g, event.SaleTriggerExit)
