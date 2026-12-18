@@ -564,8 +564,9 @@ failed, still investigate the outage (D6).
 
 #### A persistent refusal
 
-If the adapter stops with "can never be sent as it stands", read
-`PENDING_FILE.refused`. After a hard-limit refusal such as
+If the adapter stops at an order it refused before "about to send" (for
+example "can never be sent as it stands" or "has no session it was
+released in"), read `PENDING_FILE.refused`. After a hard-limit refusal such as
 `adapter-limit:price-band`, the relay checks the limit first on restart,
 even after the session ends. While the check fails, the adapter stops
 at the same order. You may get an urgent "order ... not acknowledged"

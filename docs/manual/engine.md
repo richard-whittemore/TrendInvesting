@@ -241,8 +241,8 @@ fresh run's adapter never sends an earlier run's order: it stops naming it,
 and you settle it with `relay.py resolve --run-ended` ([paper
 trading](paper-trading.md), "What can go wrong"). For a refusal in the
 current run, follow [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
-The relay retires an expired release itself. A hard-limit refusal needs
-the owner's `retire` command. If the order may have reached IBKR,
+The relay retires an expired release itself. A hard-limit refusal, or an
+order IBKR cannot accept as written, needs the owner's `retire` command. If the order may have reached IBKR,
 [check IBKR first](../runbooks/first-paper-order.md#d2-the-program-stopped-while-sending).
 
 ## Your deposits and withdrawals

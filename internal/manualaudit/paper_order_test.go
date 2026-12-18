@@ -22,6 +22,7 @@ func TestFirstPaperOrderRecovery(t *testing.T) {
 		{"### D1.", "#### A persistent refusal", []string{
 			"the relay retires it automatically", "retired (session over)", "execution.order.retired",
 			"No command or fresh run is needed", "Do not use `resolve`, `retire` or a clearance",
+			"If the order may have reached IBKR, go straight to [D2]",
 		}},
 		{"#### A persistent refusal", "#### Boost clearance", []string{
 			"hard-limit refusal", "even after the session ends", "both match the recorded refusal", "no hand-over mark",
@@ -31,10 +32,12 @@ func TestFirstPaperOrderRecovery(t *testing.T) {
 		{"#### Boost clearance", "### D2.", []string{
 			"operator.rebalance.cleared", "still undecided", "no venue order ID", "neither accepted nor rejected",
 			"stays released", "still counts as being sold", "buy is not planned again",
+			"Only clear an order you know was never sent", "Never clear a retirement",
 		}},
 		{"### D2.", "### D3.", []string{
 			"Check IBKR's open orders and executions first", "Never use `--never-sent` or `retire`",
 			"Do not clear a Boost order", "stop for a person", "PENDING_FILE.not-handed-over",
+			"never claim the order was never sent", "Never resend",
 		}},
 	} {
 		_, rest, found := strings.Cut(text, tc.start)

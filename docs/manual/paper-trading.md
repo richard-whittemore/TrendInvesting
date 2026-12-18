@@ -495,7 +495,7 @@ reader's Trade Confirmation query ([reconciliation](reconciliation.md),
 session is withheld and nothing is ordered for it, and the page says which
 proof was missing. The morning's order is for that day. If it simply
 misses its session, the adapter retires it automatically. A hard-limit
-refusal still needs the owner. See [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
+refusal, or an order IBKR cannot accept as written, still needs the owner. See [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
 If the adapter stopped while sending, [check IBKR first](../runbooks/first-paper-order.md#d2-the-program-stopped-while-sending).
 
 **The first paper day.** Start in this order: the engine; the data job's
