@@ -415,7 +415,10 @@ import (
 //     as an unknown sell and withholds the incident sale. A conflicting
 //     lifecycle report is refused. When the journal lacks a venue ID,
 //     recovery uses the first matching listing in snapshot order. Boost
-//     records which orders IBKR named before recovery.
+//     records which orders IBKR named before recovery. A listing that
+//     cannot establish a venue ID is recorded separately on an undecided
+//     order (decision version 12) because it also blocks clearance. A
+//     listing contradicting a never-sent order is refused.
 //     The recorded detail of an unknown working sell changes too.
 const RulesVersion = "1.46.0"
 
@@ -899,6 +902,7 @@ func (h *Handler) applyRecovery(in event.Envelope) error {
 	// retirement and the next decision agree with it (ADR 0026, point 5).
 	for id, identity := range identities {
 		if identity.Listed {
+			h.verdicts.Listed(id)
 			h.name(id)
 			h.learnVenueID(id, identity.VenueOrderID)
 		}
@@ -922,7 +926,7 @@ func clearedIDs(cleared []event.BoostUndecidedOrder) []string {
 // client order ID must be the attempt's it records (ADR 0026, point 2,
 // "Order identity"; fail closed, AGENTS.md).
 func (h *Handler) recovery(p event.TargetsDecidedPayload) (risklimit.Recovery, error) {
-	var rec risklimit.Recovery
+	rec := risklimit.Recovery{NeverSent: make(map[string]bool)}
 	order := func(id, tag, side string, released int64, limit float64) event.OrderReleasedPayload {
 		return event.OrderReleasedPayload{AccountID: h.cfg.AccountID, Tag: tag, ClientOrderID: id, InstrumentID: h.cfg.Boost.InstrumentID,
 			Side: side, Quantity: released, LimitPrice: limit}
@@ -966,6 +970,7 @@ func (h *Handler) recovery(p event.TargetsDecidedPayload) (risklimit.Recovery, e
 	// sell never sent is still counted as sold. The watched one is restored
 	// above.
 	for _, r := range p.Boost.ClearedOrders {
+		rec.NeverSent[r.ClientOrderID] = true
 		if r.ClientOrderID != p.Boost.Watched.ClientOrderID {
 			rec.Released = append(rec.Released, risklimit.RestoredOrder{Order: order(r.ClientOrderID, "", r.Side, r.Released, r.LimitPrice)})
 		}
@@ -978,6 +983,7 @@ func (h *Handler) recovery(p event.TargetsDecidedPayload) (risklimit.Recovery, e
 	// is not the attempt's it records is refused (ADR 0026, point 2, "Order
 	// identity"; fail closed, AGENTS.md).
 	for _, r := range p.Boost.RetiredOrders {
+		rec.NeverSent[r.ClientOrderID] = true
 		if r.ClientOrderID != p.Boost.Watched.ClientOrderID {
 			rec.Released = append(rec.Released, risklimit.RestoredOrder{Order: order(r.ClientOrderID, "", r.Side, r.Released, r.LimitPrice), Ended: r.RetiredAt})
 		}
@@ -1682,6 +1688,7 @@ func (h *Handler) learnListings(listed []event.BrokerOrder) {
 			continue
 		}
 		h.name(l.ClientOrderID)
+		h.verdicts.Listed(l.ClientOrderID)
 		if o.Side == l.Side {
 			h.learnVenueID(l.ClientOrderID, l.BrokerOrderID)
 		}
@@ -1744,11 +1751,18 @@ func (h *Handler) refuseVenue(in event.Envelope, id, venueID string) error {
 	return nil
 }
 
-// refuseSharedVenue refuses a broker snapshot that lists an order this run
+// refuseSharedVenue refuses a broker snapshot that contradicts a clearance
+// or retirement as never sent (ADR 0026, point 5), or lists an order this run
 // released, under its client order ID, with a broker order ID another order
 // carries as its venue order ID (refuseVenue).
 func (h *Handler) refuseSharedVenue(in event.Envelope, listed []event.BrokerOrder) error {
 	for _, l := range listed {
+		if slices.Contains(h.cleared, l.ClientOrderID) {
+			return h.contradictsClearance(in, l.ClientOrderID)
+		}
+		if h.isRetired(l.ClientOrderID) {
+			return h.contradictsRetirement(in, l.ClientOrderID)
+		}
 		if o, ok := h.released[l.ClientOrderID]; ok && l.ClientOrderID != "" && o.InstrumentID == l.InstrumentID {
 			if err := h.refuseVenue(in, l.ClientOrderID, l.BrokerOrderID); err != nil {
 				return err
@@ -1852,6 +1866,7 @@ func (h *Handler) contradictsRetirement(in event.Envelope, id string) error {
 // venue order ID (learnVenueID, ADR 0026, point 5).
 type undecidedOrder struct {
 	id, venueID string
+	listed      bool
 }
 
 // observeOutcome reads the venue's first word on order id by Boost's count
@@ -1904,7 +1919,7 @@ func (h *Handler) applyClearance(in event.Envelope) error {
 		return fmt.Errorf("targetweight: clearance %s is for account %q; this run decides %q", in.ID, p.AccountID, h.cfg.AccountID)
 	}
 	sideOf := func(id string) string { return h.released[id].Side }
-	if err := h.verdicts.ClearNeverSent(in.ID, p, h.cfg.Boost.InstrumentID, sideOf, h.named); err != nil {
+	if err := h.verdicts.ClearNeverSent(in.ID, p, h.cfg.Boost.InstrumentID, sideOf); err != nil {
 		return err
 	}
 	h.counted = true
@@ -1996,6 +2011,10 @@ func (h *Handler) retirementState() RetirementState {
 
 // isRetired reports whether order id was retired as never sent.
 func (h *Handler) isRetired(id string) bool {
+	if h.momentum != nil {
+		o, ok := h.momentum.orders.Order(id)
+		return ok && o.Retired
+	}
 	return slices.ContainsFunc(h.retired, func(r event.BoostRetiredOrder) bool { return r.ClientOrderID == id })
 }
 
@@ -2229,7 +2248,7 @@ func (h *Handler) noVenue() string {
 func (h *Handler) undecidedFigures() []event.BoostUndecidedOrder {
 	var out []event.BoostUndecidedOrder
 	for _, r := range h.verdicts.undecided {
-		o := event.BoostUndecidedOrder{ClientOrderID: r.id}
+		o := event.BoostUndecidedOrder{ClientOrderID: r.id, Listed: r.listed && r.venueID == ""}
 		if h.watch == nil || h.watch.order.ClientOrderID != r.id {
 			released := h.released[r.id]
 			o.Side, o.Released, o.LimitPrice, o.VenueOrderID = released.Side, released.Quantity, released.LimitPrice, r.venueID
@@ -2316,7 +2335,7 @@ func (b *emissions) settleReplan(i int, decided event.TargetsDecidedPayload) {
 	decided.Boost.ReplanPending, decided.Boost.Watched, decided.Boost.UndecidedOrders = b.h.replan, watched, undecided
 	decided.Boost.WorkingOrders, decided.Boost.RestoredSale = working, sale
 	decided.Boost.NamedOrders = b.h.namedFigures(decided.Boost)
-	e, err := b.h.stamp(b.out[i].ID, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, b.at, b.in, decided)
+	e, err := b.h.stamp(b.out[i].ID, event.TargetsDecidedEventType, decided.SchemaVersion(), b.at, b.in, decided)
 	b.fail(err)
 	b.out[i] = e
 }
@@ -2356,7 +2375,7 @@ func (b *emissions) targets(figures event.BoostFigures, reason, detail string) (
 		p.Outcome, p.WithheldReason, p.Detail = event.TargetsOutcomeWithheld, reason, detail
 	}
 	id := decisionID(h.cfg.AccountID, b.at)
-	b.add(id, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, p)
+	b.add(id, event.TargetsDecidedEventType, p.SchemaVersion(), p)
 	return id, p
 }
 

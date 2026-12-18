@@ -165,3 +165,14 @@ func TestRetiringARebalancesSellsNeverStartsItsBuys(t *testing.T) {
 		t.Error("February planned no orders after the retirements")
 	}
 }
+
+func TestMomentumRefusesListingOfRetiredOrder(t *testing.T) {
+	o := januaryReleases(t)[0]
+	simulateMomentum(t, momentumOptions{silentVenue: true, refusals: map[string]string{"listing": "retired as never sent"}, beforeClose: func(s *stream, session string) []event.Envelope {
+		if session != "2025-02-28" {
+			return nil
+		}
+		b := event.BrokerSnapshotPayload{AccountID: o.AccountID, AsOf: closeOf(session), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{echoOf(o)}}
+		return []event.Envelope{retiredAt(t, s, "retired", session, o), s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "listing", b.AsOf, b)}
+	}})
+}

@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -50,7 +51,22 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 	rej := newBoostRejections(account, strategy)
 	var lastBoost event.Envelope
 	var lastFigures event.BoostFigures
-	for _, e := range envelopes {
+	refusals := standingRefusals(envelopes)
+	for i, e := range envelopes {
+		if mark, ok := refusals[i]; ok && !errors.Is(mark.Damaged, journal.ErrProcessingFailed) {
+			if mark.Damaged != nil {
+				return Alert{}, false, fmt.Errorf("report: %w", mark.Damaged)
+			}
+			switch e.Type {
+			case event.OrderLifecycleEventType, event.FillEventType:
+				rej.refusedReport(e)
+			case event.RebalanceClearedEventType:
+				if isBoost(strategy) {
+					rej.refused = append(rej.refused, e.ID)
+				}
+			}
+			continue
+		}
 		switch e.Type {
 		case event.OperatorRunApprovedEventType:
 			p, err := readApproval(e)
@@ -200,6 +216,28 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 	}, true, nil
 }
 
+// standingRefusals pairs marks by position, so a redelivery with the same
+// ID cannot inherit a refusal. Only venue inputs can carry marks (ADR 0027).
+func standingRefusals(envelopes []event.Envelope) map[int]journal.Refusal {
+	var entries []journal.Entry
+	var positions []int
+	for i, e := range envelopes {
+		kind := journal.KindInput
+		if e.Type == event.InputRefusedEventType {
+			kind = journal.KindDecision
+		} else if !event.RecordsRefusal(e.Type) {
+			continue
+		}
+		entries = append(entries, journal.Entry{Kind: kind, Envelope: e})
+		positions = append(positions, i)
+	}
+	out := map[int]journal.Refusal{}
+	for i, mark := range journal.Refusals(entries) {
+		out[positions[i]] = mark
+	}
+	return out
+}
+
 // boostRejections counts the venue's rejections of Boost's orders by the
 // engine's own rule (targetweight.BoostVerdicts; ADR 0026, point 2, "Boost",
 // amended 2026-10-18): from each Boost decision's recorded count and the
@@ -241,6 +279,9 @@ func (r *boostRejections) decided(id string, b event.BoostFigures) {
 	r.boostTags[id] = true
 	r.instrument = b.InstrumentID
 	r.verdicts.Recover(b)
+	for _, id := range b.NamedOrders {
+		r.named[id] = true
+	}
 }
 
 // release records an order's first release, and an order a Boost decision
@@ -281,7 +322,7 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		}
 		// neverSent moves no count here, since such an order awaits no word,
 		// and is checked so that this reading is the engine's.
-		if o, ok := r.released[p.ClientOrderID]; !ok || r.neverSent(p.ClientOrderID) != nil || !p.Describes(o) {
+		if o, ok := r.released[p.ClientOrderID]; !ok || r.neverSent(p.ClientOrderID) != nil || !p.Describes(o) || !r.verdicts.AcceptsLifecycle(p) {
 			return r.refusedReport(e)
 		}
 		r.named[p.ClientOrderID] = true
@@ -342,7 +383,7 @@ func (r *boostRejections) judgeClearance(e event.Envelope, marked error) *Unread
 		return &UnreadReport{InputID: e.ID, Type: e.Type, Reason: marked.Error(), At: e.RecordedAt, OrderIDs: p.ClientOrderIDs, Refused: true}
 	}
 	sideOf := func(id string) string { return r.released[id].Side }
-	if err := r.verdicts.ClearNeverSent(e.ID, p, r.instrument, sideOf, r.named); err != nil {
+	if err := r.verdicts.ClearNeverSent(e.ID, p, r.instrument, sideOf); err != nil {
 		return &UnreadReport{InputID: e.ID, Type: e.Type, Reason: err.Error(), At: e.RecordedAt, OrderIDs: p.ClientOrderIDs, Refused: true}
 	}
 	for _, id := range p.ClientOrderIDs {
@@ -389,11 +430,19 @@ func (r *boostRejections) listed(e event.Envelope) {
 	if read(e, brokerSnapshotVersions, &p) != nil || p.AccountID != r.account {
 		return
 	}
+	// A contradiction refuses the whole snapshot before any ID is learned
+	// (ADR 0026, point 5).
+	for _, l := range p.OpenOrders {
+		if r.retired[l.ClientOrderID] || r.cleared[l.ClientOrderID] {
+			return
+		}
+	}
 	for _, l := range p.OpenOrders {
 		if o, ok := r.released[l.ClientOrderID]; ok && l.ClientOrderID != "" && o.InstrumentID == l.InstrumentID {
 			if o.Side == l.Side {
 				r.verdicts.LearnVenueID(l.ClientOrderID, l.BrokerOrderID)
 			}
+			r.verdicts.Listed(l.ClientOrderID)
 			r.named[l.ClientOrderID] = true
 		}
 	}

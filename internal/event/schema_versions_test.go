@@ -34,12 +34,12 @@ func TestOrderDecisionVersionOneIsNamed(t *testing.T) {
 // The refusal of an unknown decision version names every version a
 // decision may have, the fractional one included.
 func TestTargetsDecidedRefusalNamesTheFractionalVersion(t *testing.T) {
-	err := validTargetsDecided().ValidateSchema(event.TargetsDecidedFractionalVersion + 1)
+	err := validTargetsDecided().ValidateSchema(event.TargetsDecidedListingVersion + 1)
 	if err == nil {
-		t.Fatal("version 12 accepted")
+		t.Fatal("version 13 accepted")
 	}
-	if !strings.Contains(err.Error(), "versions 1 to 10") || !strings.Contains(err.Error(), "version 11") {
-		t.Fatalf("refusal %q does not name whole-share versions 1 to 10 and fractional version 11", err)
+	if !strings.Contains(err.Error(), "versions 1 to 10 and 12") || !strings.Contains(err.Error(), "version 11") {
+		t.Fatalf("refusal %q does not name whole-share versions 1 to 10 and 12 and fractional version 11", err)
 	}
 }
 

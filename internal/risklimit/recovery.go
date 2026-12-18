@@ -60,6 +60,9 @@ type RestoredOwnSale struct {
 // is the order of restoration, so a list restored latest first is given
 // latest first.
 type Recovery struct {
+	// NeverSent includes cleared and retired IDs even when also watched
+	// (ADR 0026, points 2 and 5).
+	NeverSent    map[string]bool
 	Released     []RestoredOrder
 	SaleAttempt  *RestoredSaleAttempt
 	RetiredSales []RetiredSaleAttempt
@@ -91,7 +94,7 @@ type RestoredIdentity struct {
 // staged by client order ID for the next decision (ADR 0026, point 5).
 // A refusal returns no identities and leaves the entire gate unchanged.
 func (g *Gate) RestoreWithIdentities(r Recovery) (map[string]RestoredIdentity, error) {
-	st := &recoveryStage{orders: map[string]RestoredIdentity{}, venues: map[string]bool{}, fills: map[string]bool{}, retiredSales: map[string]int{}}
+	st := &recoveryStage{orders: map[string]RestoredIdentity{}, venues: map[string]string{}, fills: map[string]bool{}, retiredSales: map[string]int{}}
 	if err := g.checkRecovery(r, st); err != nil {
 		return nil, err
 	}
@@ -125,10 +128,11 @@ func (g *Gate) RestoreWithIdentities(r Recovery) (map[string]RestoredIdentity, e
 // restored, the incident's sale attempt, and the retired sale attempts, by
 // saleKey.
 type recoveryStage struct {
-	orders        map[string]RestoredIdentity
-	venues, fills map[string]bool
-	attempt       *RestoredSaleAttempt
-	retiredSales  map[string]int
+	orders       map[string]RestoredIdentity
+	venues       map[string]string
+	fills        map[string]bool
+	attempt      *RestoredSaleAttempt
+	retiredSales map[string]int
 }
 
 // restoredRetired is restoredRetired as the gate would hold it with the
@@ -178,6 +182,23 @@ func (g *Gate) checkRecovery(r Recovery, st *recoveryStage) error {
 	for _, o := range r.Working {
 		if err := g.checkReleased(o, st); err != nil {
 			return err
+		}
+	}
+	// Check even echoes that lost to the journal or an earlier listing.
+	// Only now are all venue owners known (ADR 0026, point 5).
+	for _, pair := range g.ledger.echoes {
+		if r.NeverSent[pair.client] {
+			return fmt.Errorf("risklimit: broker listed order %s under venue order %s, but the decision records it as never sent; reconcile the account with IBKR", pair.client, pair.venue)
+		}
+		if _, staged := st.orders[pair.client]; !staged && g.orders[pair.client] == nil {
+			continue
+		}
+		owner := st.venues[pair.venue]
+		if owner == "" {
+			owner = g.venueHolder(pair.venue, "")
+		}
+		if owner != "" && owner != pair.client {
+			return fmt.Errorf("risklimit: broker listed order %s under venue order %s, which order %s carries", pair.client, pair.venue, owner)
 		}
 	}
 	return nil
@@ -269,7 +290,7 @@ func (g *Gate) checkRestored(r RestoredOrder, st *recoveryStage, filledInFull bo
 		return fmt.Errorf("risklimit: order %q is already known, or unnamed, and cannot be restored", o.ClientOrderID)
 	case o.Quantity <= 0:
 		return fmt.Errorf("risklimit: restored order %s releases %d shares", o.ClientOrderID, o.Quantity)
-	case r.VenueOrderID != "" && (g.ledger.venueTaken(r.VenueOrderID) || st.venues[r.VenueOrderID]):
+	case r.VenueOrderID != "" && (g.venueHolder(r.VenueOrderID, "") != "" || st.venues[r.VenueOrderID] != ""):
 		return fmt.Errorf("risklimit: restored order %s names venue order %s, which another order carries; a venue order ID names one order", o.ClientOrderID, r.VenueOrderID)
 	}
 	var filled int64
@@ -299,7 +320,7 @@ func (g *Gate) checkRestored(r RestoredOrder, st *recoveryStage, filledInFull bo
 	}
 	st.orders[o.ClientOrderID] = RestoredIdentity{Listed: listed, VenueOrderID: r.VenueOrderID}
 	if r.VenueOrderID != "" {
-		st.venues[r.VenueOrderID] = true
+		st.venues[r.VenueOrderID] = o.ClientOrderID
 	}
 	for id := range seen {
 		st.fills[id] = true
@@ -321,6 +342,8 @@ func (g *Gate) applyReleased(r RestoredOrder, st *recoveryStage) {
 		if !r.Ended.IsZero() {
 			s.ended, s.end = true, r.Ended.Truncate(time.Second)
 		}
+	} else {
+		g.orders[o.ClientOrderID].buyVenueID = st.orders[o.ClientOrderID].VenueOrderID
 	}
 	for _, f := range r.Fills {
 		// Checked against the order and its shares, so it applies.

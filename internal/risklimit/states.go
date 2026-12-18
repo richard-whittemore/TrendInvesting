@@ -316,7 +316,7 @@ func (g *Gate) checkBroker(id string, s event.BrokerSnapshotPayload) error {
 	if g.broker != nil && !s.AsOf.After(g.broker.AsOf) {
 		return fmt.Errorf("risklimit: broker snapshot as of %s does not follow the last, %s", s.AsOf, g.broker.AsOf)
 	}
-	return g.ledger.refuseSharedVenue(id, s.OpenOrders)
+	return g.refuseSharedVenue(id, s.OpenOrders)
 }
 
 // retriesExit reports whether snapshot s decides again a sale Boost's exit

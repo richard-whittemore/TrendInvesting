@@ -90,7 +90,7 @@ func (v *BoostVerdicts) Recover(b event.BoostFigures) {
 		olderThanRejection: b.UndecidedBeforeRejection, whileStopped: b.RejectionsWhileStopped,
 	}
 	for _, r := range b.UndecidedOrders {
-		o := undecidedOrder{id: r.ClientOrderID, venueID: r.VenueOrderID}
+		o := undecidedOrder{id: r.ClientOrderID, venueID: r.VenueOrderID, listed: r.Listed}
 		if !b.Watched.IsZero() && r.ClientOrderID == b.Watched.ClientOrderID {
 			o.venueID = b.Watched.VenueOrderID
 		}
@@ -106,6 +106,31 @@ func (v *BoostVerdicts) Release(id string) {
 		return
 	}
 	v.undecided = append(v.undecided, undecidedOrder{id: id})
+}
+
+// Listed records an actual broker listing even if its side cannot
+// identify the venue order (ADR 0026, points 2 and 5).
+func (v *BoostVerdicts) Listed(id string) {
+	for i := range v.undecided {
+		if v.undecided[i].id == id {
+			v.undecided[i].listed = true
+		}
+	}
+}
+
+// AcceptsLifecycle checks the identities of orders still awaiting a verdict
+// before a report can move the rejection count (ADR 0026, points 2 and 5).
+func (v *BoostVerdicts) AcceptsLifecycle(p event.LimitOrderLifecyclePayload) bool {
+	for _, o := range v.undecided {
+		if o.id == p.ClientOrderID {
+			if !p.AgreesWithVenue(o.venueID) {
+				return false
+			}
+		} else if o.venueID != "" && o.venueID == p.OrderID {
+			return false
+		}
+	}
+	return true
 }
 
 // LearnVenueID records venueID as the venue order ID of order id while it
@@ -185,10 +210,9 @@ func (v *BoostVerdicts) leave(i int) bool {
 // the venue, else the whole settlement is refused and nothing is cleared, so
 // a clearance never means more than the owner said (fail closed), and an
 // order named twice is refused too: an order
-// the venue has named, even only as submitted, was sent. The caller
-// supplies named for evidence that need not establish a venue ID, such
-// as a listing on the wrong side.
-func (v *BoostVerdicts) ClearNeverSent(inputID string, p event.RebalanceClearedPayload, instrumentID string, sideOf func(id string) string, named map[string]bool) error {
+// the venue has named, even only as submitted, was sent. A refused report alone
+// blocks retirement only (ADR 0026, clarification of 2026-12-16).
+func (v *BoostVerdicts) ClearNeverSent(inputID string, p event.RebalanceClearedPayload, instrumentID string, sideOf func(id string) string) error {
 	for n, id := range p.ClientOrderIDs {
 		if slices.Contains(p.ClientOrderIDs[:n], id) {
 			return fmt.Errorf("targetweight: clearance %s names order %s twice; a settlement names each order once", inputID, id)
@@ -199,7 +223,7 @@ func (v *BoostVerdicts) ClearNeverSent(inputID string, p event.RebalanceClearedP
 			return fmt.Errorf("targetweight: clearance %s names order %s, which is not an order this run released that the venue has not ruled on; Boost clears only an order the adapter never sent", inputID, id)
 		case v.undecided[i].venueID != "":
 			return fmt.Errorf("targetweight: clearance %s names order %s, which the venue has already named as order %s; it was sent, so it is not an order the adapter never sent, and Boost clears only an order the adapter never sent", inputID, id, v.undecided[i].venueID)
-		case named[id]:
+		case v.undecided[i].listed:
 			return fmt.Errorf("targetweight: clearance %s names order %s, which the venue has already named", inputID, id)
 		}
 		if orderplan.ClientOrderID(p.DecisionID, instrumentID, sideOf(id)) != id {
@@ -244,6 +268,8 @@ func (v *BoostVerdicts) retirable(inputID, id string) (int, error) {
 	switch {
 	case i < 0:
 		return 0, fmt.Errorf("targetweight: retirement %s names order %s, which is not among the orders awaiting the venue's word", inputID, id)
+	case v.undecided[i].listed && v.undecided[i].venueID == "":
+		return 0, fmt.Errorf("targetweight: retirement %s names order %s, which a venue has named in a listing", inputID, id)
 	case v.undecided[i].venueID != "":
 		return 0, fmt.Errorf("targetweight: retirement %s names order %s, which the venue has already named as order %s; it was sent, and only an order no venue received is retired", inputID, id, v.undecided[i].venueID)
 	}

@@ -1087,6 +1087,34 @@ class OrderReportJournalTests(unittest.TestCase):
                                  filled=Decimal("0"), remaining=Decimal("3"), avg_fill_price=None,
                                  last_fill_price=None, ibkr_code=None, reason=reason)
 
+    def test_execution_requires_one_broker_order_per_reference(self):
+        other = execution_report(contract(), execution(order_id=8, order_ref="tw-1", side="SLD"))
+        for source in ("sent", "listing", "restart", "snapshot", "two listings", "waiting"):
+            with self.subTest(source=source):
+                j, inputs = self.journal()
+                if source == "listing":
+                    j.on_record(self.new_order_7(order_ref="tw-1", action="SELL"))
+                elif source in ("snapshot", "two listings"):
+                    from snapshot import BROKER_SNAPSHOT_TYPE, Record
+                    orders = [{"client_order_id": "tw-1", "broker_order_id": "order:11:7"}]
+                    if source == "two listings":
+                        orders.append({"client_order_id": "tw-1", "broker_order_id": "order:11:8"})
+                    j, inputs = self.journal(journalled=[Record(BROKER_SNAPSHOT_TYPE, 1, {
+                        "account_id": ACCOUNT, "open_orders": orders})])
+                elif source == "waiting":
+                    j.on_record(other)
+                    self.sent(j)
+                else:
+                    self.sent(j)
+                    if source == "restart":
+                        j.on_record(self.status("submitted"))
+                        j, inputs = self.journal(journalled=inputs)
+                with self.assertRaisesRegex(UnreportableOrder, "tw-1"):
+                    if source != "waiting":
+                        j.on_record(other)
+                    j.on_record(CommissionReport(other.exec_id, Decimal("1"), "USD"))
+                self.assertEqual(inputs, [])
+
     def test_another_clients_orders_and_executions_are_not_this_engines_reports(self):
         j, inputs = self.journal()
         j.on_record(self.status("submitted", client_id=0, client_order_id=None))

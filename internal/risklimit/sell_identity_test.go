@@ -254,3 +254,75 @@ func TestRestoreUsesOnlyTheReleasedSide(t *testing.T) {
 	}
 	pendingIs(t, g, 20, "sell beside the restored buy stays unknown")
 }
+
+func TestRecoveryChecksEveryEchoBeforeApplying(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		g := gate(t, limits(), event.TradingModePaper)
+		a := risklimit.RestoredOrder{Order: restoredSell(20), VenueOrderID: "ib-a"}
+		b := risklimit.RestoredOrder{Order: restoredSell(10), VenueOrderID: "ib-b"}
+		b.Order.ClientOrderID = "other"
+		rec := risklimit.Recovery{Released: []risklimit.RestoredOrder{a}, Working: []risklimit.RestoredOrder{b}}
+		x := listed(a.Order.ClientOrderID, event.BrokerOrderWorking, 20)
+		y := x
+		x.BrokerOrderID, y.BrokerOrderID = a.VenueOrderID, b.VenueOrderID
+		if early {
+			observe(t, g, "broker:1", boosted(x, y))
+			observe(t, g, "broker:2", later(boosted(), 1))
+			if err := g.RestoreRecovery(rec); err == nil || !strings.Contains(err.Error(), "ib-b") {
+				t.Fatalf("want refusal of second echo, got %v", err)
+			}
+			rec.Working[0].VenueOrderID = "ib-c"
+			if err := g.RestoreRecovery(rec); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := g.RestoreRecovery(rec); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.ObserveBroker("broker:1", boosted(x, y)); err == nil || !strings.Contains(err.Error(), "ib-b") {
+				t.Fatalf("want refusal of snapshot, got %v", err)
+			}
+			observe(t, g, "broker:1", boosted())
+		}
+		pendingIs(t, g, 30, "only the two restored releases")
+	}
+}
+
+func TestBuyListingGuardsVenueOnBothSides(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	o := restoredSell(20)
+	o.Side = event.OrderSideBuy
+	if err := g.RestoreReleased(o, nil, time.Time{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	x := listed(o.ClientOrderID, event.BrokerOrderWorking, 20)
+	x.Side = event.OrderSideBuy
+	observe(t, g, "broker:1", boosted(x))
+	p := sellIdentityReport(o.ClientOrderID, event.OrderLifecycleStatusCanceled)
+	p.Side = o.Side
+	if err := g.ObserveLifecycle(p); err == nil || !strings.Contains(err.Error(), x.BrokerOrderID) {
+		t.Fatalf("buy lost venue: %v", err)
+	}
+	y := restoredSell(10)
+	y.ClientOrderID = "other"
+	if err := g.RestoreReleased(y, nil, time.Time{}, x.BrokerOrderID); err == nil {
+		t.Fatal("sell took buy's venue")
+	}
+	p.OrderID = x.BrokerOrderID
+	if err := g.ObserveLifecycle(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoveryRefusesWrongSideListingOfNeverSentOrder(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	o := restoredSell(20)
+	x := listed(o.ClientOrderID, event.BrokerOrderWorking, 20)
+	x.Side = event.OrderSideBuy
+	observe(t, g, "broker:1", boosted(x))
+	rec := risklimit.Recovery{Released: []risklimit.RestoredOrder{{Order: o}}, NeverSent: map[string]bool{o.ClientOrderID: true}}
+	if err := g.RestoreRecovery(rec); err == nil || !strings.Contains(err.Error(), "never sent") {
+		t.Fatalf("want contradiction, got %v", err)
+	}
+	pendingIs(t, g, 0, "refusal adds no sell")
+}

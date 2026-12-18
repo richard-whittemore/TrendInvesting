@@ -1726,6 +1726,10 @@ class AdapterLoop:
                        for e in self.outbox.load() if e["id"] not in placed_ids)
         records = []
         for where, input_id, event_type, schema_version, payload, marked in sources:
+            # A listing can establish identity before the first status (ADR 0026, point 5).
+            if event_type == BROKER_SNAPSHOT_TYPE and payload.get("open_orders"):
+                records.append(Record(event_type, schema_version, payload))
+                continue
             if event_type not in EVENT_TIME_FIELD:
                 continue
             unlisted = report_versions.unlisted(input_id, event_type, schema_version, payload)

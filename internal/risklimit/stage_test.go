@@ -49,6 +49,7 @@ func TestStageIRADecisionIsolatesMutableFields(t *testing.T) {
 		"ledger.held":       "only snapshots record holdings",
 		"ledger.refs":       "only snapshots add references",
 		"ledger.openOrders": "only broker snapshots add open order readings",
+		"ledger.echoes":     "only broker snapshots record client and venue pairings",
 		"ledger.firstEcho":  "only broker snapshots record the first echo",
 		"ledger.unknown":    "synthetic cancellations have no venue ID to match to an unknown sell",
 	}

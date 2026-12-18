@@ -133,10 +133,12 @@ type stamped struct {
 // those reports, in the order applied, with the index in the gate's changes
 // of each one's change (changeAt[i] is fills[i]'s).
 type releasedOrder struct {
-	planned  event.OrderPlannedPayload
-	reported int64
-	fills    []event.TargetWeightFillPayload
-	changeAt []int
+	// The sell ledger holds the corresponding identity for sells.
+	buyVenueID string
+	planned    event.OrderPlannedPayload
+	reported   int64
+	fills      []event.TargetWeightFillPayload
+	changeAt   []int
 }
 
 // ledgerSell is a released sell and the facts recorded of it.
@@ -187,6 +189,12 @@ type sellLedger struct {
 	// firstEcho keeps the first broker ID listed under each client ID
 	// by instrument and side, in snapshot order (ADR 0026, point 5).
 	firstEcho map[listingKey]listingEcho
+	// Keep every pairing in observation order for the ownership check on recovery.
+	echoes []listingPair
+}
+
+type listingPair struct {
+	client, venue string
 }
 
 type listingKey struct {
@@ -280,6 +288,7 @@ func (l *sellLedger) listOpenOrders(v view, orders []event.BrokerOrder) {
 	for _, o := range orders {
 		if o.ClientOrderID != "" {
 			key := listingKey{o.ClientOrderID, o.InstrumentID}
+			l.echoes = append(l.echoes, listingPair{o.ClientOrderID, o.BrokerOrderID})
 			echo := l.firstEcho[key]
 			if o.Side == event.OrderSideSell && echo.sell == "" {
 				echo.sell = o.BrokerOrderID
@@ -307,17 +316,14 @@ func (l *sellLedger) listOpenOrders(v view, orders []event.BrokerOrder) {
 	}
 }
 
-// refuseSharedVenue refuses broker snapshot id when it lists a sell of ours
-// under its client order ID with a broker order ID another sell of ours
-// carries as its venue order ID: a venue order ID names one order, and the
-// listing would give a second sell the ID (ADR 0026, point 5). One snapshot never
-// lists two orders under one broker order ID: its validation requires them
-// non-empty and strictly ascending.
-func (l *sellLedger) refuseSharedVenue(id string, orders []event.BrokerOrder) error {
+// refuseSharedVenue checks each echoed release against all venue owners
+// before recording any listing (ADR 0026, point 5). Snapshot validation
+// already requires strictly ascending, non-empty broker IDs.
+func (g *Gate) refuseSharedVenue(id string, orders []event.BrokerOrder) error {
 	for _, o := range orders {
-		if s := l.sells[o.ClientOrderID]; o.Side == event.OrderSideSell && s != nil && s.instrumentID == o.InstrumentID {
-			if other := l.venueHolder(o.BrokerOrderID, o.ClientOrderID); other != "" {
-				return fmt.Errorf("risklimit: broker snapshot %s lists order %s under venue order %s, which sell %s already carries; a venue order ID names one order", id, o.ClientOrderID, o.BrokerOrderID, other)
+		if g.orders[o.ClientOrderID] != nil {
+			if other := g.venueHolder(o.BrokerOrderID, o.ClientOrderID); other != "" {
+				return fmt.Errorf("risklimit: broker snapshot %s lists order %s under venue order %s, which order %s already carries; a venue order ID names one order", id, o.ClientOrderID, o.BrokerOrderID, other)
 			}
 		}
 	}
@@ -384,24 +390,27 @@ func (l *sellLedger) byVenue(o event.BrokerOrder) *ledgerSell {
 	return match
 }
 
-// venueTaken reports whether a sell of ours already carries venueID as its
-// venue order ID.
-func (l *sellLedger) venueTaken(venueID string) bool {
-	return l.venueHolder(venueID, "") != ""
+// venueID returns the first venue identity established for a release
+// by a listing, lifecycle report or recovery (ADR 0026, point 5).
+func (g *Gate) venueID(client string) string {
+	if s := g.ledger.sells[client]; s != nil {
+		return s.venueID
+	}
+	return g.orders[client].buyVenueID
 }
 
-// venueHolder returns the client order ID of a sell of ours other than
+// venueHolder returns the client order ID of an order of ours other than
 // except that carries venueID as its venue order ID, or none; a synthetic
 // report names no venue order ID, and nothing carries none. With more than
 // one holder it names the least client order ID, so the answer does not
 // depend on map order.
-func (l *sellLedger) venueHolder(venueID, except string) string {
+func (g *Gate) venueHolder(venueID, except string) string {
 	if venueID == "" {
 		return ""
 	}
 	var holder string
-	for client, s := range l.sells {
-		if s.venueID == venueID && client != except && (holder == "" || client < holder) {
+	for client := range g.orders {
+		if g.venueID(client) == venueID && client != except && (holder == "" || client < holder) {
 			holder = client
 		}
 	}
@@ -645,6 +654,11 @@ func (g *Gate) recordBroker(next event.BrokerSnapshotPayload) {
 	g.brokerView = g.ledger.snapshot(next.AsOf, held, held != nil && orders)
 	if orders {
 		g.ledger.listOpenOrders(g.brokerView, next.OpenOrders)
+		for _, l := range next.OpenOrders {
+			if o := g.orders[l.ClientOrderID]; o != nil && o.planned.Side == event.OrderSideBuy && l.Side == o.planned.Side && l.InstrumentID == o.planned.InstrumentID && o.buyVenueID == "" {
+				o.buyVenueID = l.BrokerOrderID
+			}
+		}
 	}
 }
 
@@ -829,14 +843,16 @@ func (g *Gate) ObserveLifecycle(p event.LimitOrderLifecyclePayload) error {
 		return fmt.Errorf("risklimit: a lifecycle report on order %s reports %d at %v; the order is %d at %v", p.ClientOrderID, p.Quantity, p.LimitPrice, o.planned.Quantity, o.planned.LimitPrice)
 	}
 	s := g.ledger.sells[p.ClientOrderID]
-	if other := g.ledger.venueHolder(p.OrderID, p.ClientOrderID); s != nil && other != "" {
-		return fmt.Errorf("risklimit: lifecycle report on order %s names venue order %s, which sell %s already carries; a venue order ID names one order", p.ClientOrderID, p.OrderID, other)
+	if other := g.venueHolder(p.OrderID, p.ClientOrderID); other != "" {
+		return fmt.Errorf("risklimit: lifecycle report on order %s names venue order %s, which order %s already carries; a venue order ID names one order", p.ClientOrderID, p.OrderID, other)
+	}
+	if known := g.venueID(p.ClientOrderID); !p.AgreesWithVenue(known) {
+		return fmt.Errorf("risklimit: lifecycle report on order %s names venue order %s, but the %s carries %s", p.ClientOrderID, p.OrderID, p.Side, known)
 	}
 	if s != nil {
-		if !s.acceptsVenue(p.OrderID) {
-			return fmt.Errorf("risklimit: lifecycle report on order %s names venue order %s, but the sell carries %s", p.ClientOrderID, p.OrderID, s.venueID)
-		}
 		g.ledger.learnVenue(s, p.OrderID)
+	} else if p.OrderID != "" {
+		o.buyVenueID = p.OrderID
 	}
 	if s != nil && p.Terminal() {
 		if end := p.OccurredAt.Truncate(time.Second); !s.ended || end.Before(s.end) {

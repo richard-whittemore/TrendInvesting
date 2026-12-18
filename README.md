@@ -107,6 +107,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   rather than stop; the reporter pages once after 60 minutes, or at once
   for a delivery waiting behind it. With an order due it still stops after
   three reads (ADR 0025, amended 2026-12-14; `docs/manual/ibkr-adapter.md`).
+- The engine checks IBKR order IDs on buys and sells, including after a
+  restart. The adapter stops if it cannot distinguish two broker orders
+  when recording a fill ([paper trading](docs/manual/paper-trading.md)).
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain

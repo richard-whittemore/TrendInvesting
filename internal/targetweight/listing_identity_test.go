@@ -164,3 +164,128 @@ func TestBoostRecoversListingBesideWatch(t *testing.T) {
 		}
 	}
 }
+
+func TestBoostRefusesListingOfNeverSentOrder(t *testing.T) {
+	for _, kind := range []string{"cleared", "retired", "retired incident sale"} {
+		t.Run(kind, func(t *testing.T) {
+			full := simulate(t, options{closes: syntheticCloses()[:1]})
+			d := ofType(full.decisions, event.TargetsDecidedEventType)[0]
+			o := releasedBy(t, full.decisions, 0)[0]
+			var state event.Envelope
+			if kind == "retired incident sale" {
+				_, state, o, d = haltedExitSale(t)
+			}
+			h, s := configured(t)
+			if state.ID != "" {
+				mustApply(t, h, state)
+			}
+			mustApply(t, h, d)
+			at := d.EventTime.Add(time.Hour)
+			if kind == "cleared" {
+				p := event.RebalanceClearedPayload{AccountID: o.AccountID, AsOf: at, DecisionID: o.Tag, ClientOrderIDs: []string{o.ClientOrderID}, Operator: "owner", Detail: "never sent"}
+				mustApply(t, h, s.envelope(t, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", at, p))
+			} else {
+				mustApply(t, h, s.envelope(t, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retire", at, lateRetirement(o, at)))
+			}
+			end := at.Add(24 * time.Hour)
+			out := mustApply(t, h, s.envelope(t, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "close", end, event.SessionClosedPayload{PeriodEnd: end, InstrumentIDs: []string{"QQQ"}}))
+			next := ofType(out, event.TargetsDecidedEventType)[0]
+			listing := echoOf(o)
+			listing.RemainingQuantity = 1
+			t.Run("after", func(t *testing.T) {
+				b := borrowing(end.Add(time.Minute))
+				b.OpenOrders = []event.BrokerOrder{listing}
+				mustRefuse(t, h, s.broker(t, "listed", b), "never sent")
+				b.OpenOrders = []event.BrokerOrder{}
+				mustApply(t, h, s.broker(t, "clean", b))
+			})
+			t.Run("before", func(t *testing.T) {
+				restarted, _ := configured(t)
+				if state.ID != "" {
+					mustApply(t, restarted, state)
+				}
+				mustApply(t, restarted, beforeDecision(t, listing))
+				mustRefuse(t, restarted, next, "never sent")
+				mustApply(t, restarted, d)
+			})
+		})
+	}
+}
+
+func TestBoostBuyRefusesConflictingTerminalVenue(t *testing.T) {
+	for _, working := range []bool{false, true} {
+		opts := options{closes: syntheticCloses()[:1]}
+		session := 0
+		if working {
+			opts = options{closes: syntheticCloses()[:21], partFill: map[int]int64{17: 5}, cancelAt: map[int]int{17: 21}}
+			session = 16
+		}
+		full := simulate(t, opts)
+		o := releasedBy(t, full.decisions, session)[0]
+		if o.Side != event.OrderSideBuy {
+			t.Fatal("expected buy")
+		}
+		ds := ofType(full.decisions, event.TargetsDecidedEventType)
+		d := ds[len(ds)-1]
+		x := echoOf(o)
+		if working {
+			w := targets(t, full.decisions)[20].Boost.WorkingOrders[0]
+			if w.ClientOrderID != o.ClientOrderID || w.VenueOrderID == "" {
+				t.Fatalf("want known working buy, got %+v", w)
+			}
+			x.BrokerOrderID = w.VenueOrderID
+		}
+		for _, early := range []bool{true, false} {
+			h, s := configured(t)
+			if early {
+				mustApply(t, h, beforeDecision(t, x))
+			}
+			mustApply(t, h, d)
+			if !early {
+				mustApply(t, h, beforeDecision(t, x))
+			}
+			at := d.EventTime.Add(time.Hour)
+			p := event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "ib-conflict", InstrumentID: o.InstrumentID, Side: o.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at}
+			if _, err := h.Apply(t.Context(), s.envelope(t, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "conflict", at, p)); err == nil || !strings.Contains(err.Error(), x.BrokerOrderID) {
+				t.Errorf("working %t early %t: expected conflict with %s, got %v", working, early, x.BrokerOrderID, err)
+			}
+			end := at.Add(24 * time.Hour)
+			out := mustApply(t, h, s.envelope(t, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "close", end, event.SessionClosedPayload{PeriodEnd: end, InstrumentIDs: []string{"QQQ"}}))
+			b := targets(t, out)[0].Boost
+			if working && len(b.WorkingOrders) != 1 || !working && (b.Watched.Status != "" || len(b.UndecidedOrders) != 1) {
+				t.Errorf("conflict changed order state: %+v", b)
+			}
+		}
+	}
+}
+
+func TestBoostRefusedReportBlocksOnlyRetirement(t *testing.T) {
+	full := simulate(t, options{closes: syntheticCloses()[:1]})
+	o := releasedBy(t, full.decisions, 0)[0]
+	d := ofType(full.decisions, event.TargetsDecidedEventType)[0]
+	for _, listed := range []bool{false, true} {
+		h, s := configured(t)
+		mustApply(t, h, d)
+		at := sessionEnd(1)
+		mustRefuse(t, h, s.envelope(t, event.FillEventType, 99, "bad", at, map[string]any{"client_order_id": 7}), "schema")
+		if listed {
+			x := echoOf(o)
+			x.Side = event.OrderSideSell
+			mustApply(t, h, beforeDecision(t, x))
+		}
+		out := mustApply(t, h, s.envelope(t, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "close", at, event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"QQQ"}}))
+		next := ofType(out, event.TargetsDecidedEventType)[0]
+		for _, restart := range []bool{false, true} {
+			if restart {
+				h, s = configured(t)
+				mustApply(t, h, next)
+			}
+			mustRefuse(t, h, s.envelope(t, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retire", at, lateRetirement(o, at)), "named")
+			p := event.RebalanceClearedPayload{AccountID: o.AccountID, AsOf: at, DecisionID: o.Tag, ClientOrderIDs: []string{o.ClientOrderID}, Operator: "owner", Detail: "never sent"}
+			_, err := h.Apply(t.Context(), s.envelope(t, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", at, p))
+			if (err != nil) != listed {
+				t.Errorf("listed %t restart %t: clearance error %v", listed, restart, err)
+			}
+		}
+	}
+}

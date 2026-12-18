@@ -111,6 +111,13 @@ When those all agree, one order goes out like this:
      configured wait (`commission_wait`, in seconds, in the adapter's
      configuration), the adapter stops rather than leave a trade unrecorded.
 
+   **If two IBKR orders carry one client order ID**, the adapter stops
+   before recording an ambiguous fill. It checks the execution's broker
+   ID when the trade arrives and again when the commission arrives. On
+   restart it also checks against saved status reports, held reports and
+   open orders in broker snapshots. Check the IBKR order numbers and
+   trades and reconcile the account before continuing.
+
    Each report describes the order as IBKR holds it, not as the adapter
    meant it, so the engine can see if the two differ and refuse the report.
 

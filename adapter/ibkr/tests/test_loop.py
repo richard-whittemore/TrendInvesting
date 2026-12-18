@@ -4043,6 +4043,14 @@ class LoopTests(unittest.TestCase):
         # Counted as well as refused, its copy reads as counted.
         self.assertEqual(seeded([waiting, report("tw-c", 3)])[-1], ("tw-c", False))
 
+    def test_restart_seeds_broker_identity_from_snapshot(self):
+        item = SimpleNamespace(id="broker:1", event_type="account.broker.snapshot", schema_version=1,
+                               payload={"account_id": ACCOUNT, "open_orders": [
+                                   {"client_order_id": "tw-1", "broker_order_id": "order:11:7"}]},
+                               refused=None, damaged=None)
+        records = self.loop()._journalled([("run-1", SimpleNamespace(inputs=[item]))])
+        self.assertEqual([r.payload for r in records], [item.payload])
+
     def test_a_damaged_mark_stops_the_adapter_at_start(self):
         item = SimpleNamespace(id="in:1", event_type="market.session.closed", schema_version=1, payload={},
                                refused=None, damaged="the log cannot be read at line 4")

@@ -21,7 +21,7 @@ func TestBoostRecordsAReportOnlyForAnOrderItReleased(t *testing.T) {
 	s := &stream{hash: r.hash, sequence: uint64(len(r.inputs))}
 	at := sessionEnd(len(syntheticCloses())).Add(time.Hour)
 	report := func(mutate func(*event.LimitOrderLifecyclePayload)) event.LimitOrderLifecyclePayload {
-		p := event.LimitOrderLifecyclePayload{AccountID: order.AccountID, ClientOrderID: order.ClientOrderID, OrderID: "7", InstrumentID: order.InstrumentID,
+		p := event.LimitOrderLifecyclePayload{AccountID: order.AccountID, ClientOrderID: order.ClientOrderID, OrderID: "ib-" + order.ClientOrderID, InstrumentID: order.InstrumentID,
 			Side: order.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: order.Quantity, LimitPrice: order.LimitPrice, OccurredAt: at}
 		if mutate != nil {
 			mutate(&p)

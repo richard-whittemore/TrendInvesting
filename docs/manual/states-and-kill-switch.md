@@ -318,16 +318,26 @@ the attempt. If a recognised sell already covers the excess above 98%
 and none is unknown, the program records `nothing-to-sell` and keeps the
 attempt available.
 
-A lifecycle report that gives a known sell a different IBKR order ID
-is refused. A cancellation or rejection under that ID frees no shares.
-If two released sells would share one IBKR order ID, the program refuses
-the report, snapshot or entire recovery that would assign it twice.
+The engine refuses a status report that gives a known buy or sell a
+different IBKR order ID. That report cannot free shares, trigger a
+replacement buy or change Boost's rejection count. The reporter checks
+the ID and reads the engine's refusal when reconstructing the buy stop.
+
+Two released orders cannot share an IBKR order ID. Recovery checks every
+earlier listing against all the restored orders, even when the decision
+already gives the order a different ID. A later clean snapshot cannot
+erase a conflict. The engine refuses the conflicting report or snapshot,
+or the entire recovery if the snapshot came first.
 
 Boost's next decision records which orders IBKR named before recovery
 and the IBKR order IDs it could establish.
 A listing naming the order on the same instrument blocks both clearance
 and retirement as never sent. A buy listing cannot supply a sell's
-IBKR order ID, even when it names the sell.
+IBKR order ID, even when it names the sell. If a listing names an order
+already cleared or retired as never sent, the engine refuses the snapshot
+before it can trigger another sale. It also refuses recovery from a
+decision that contradicts an earlier listing. Check both orders and
+reconcile the account with IBKR before restarting.
 
 **When IBKR shows more still working** (rules version 1.45.0 on). Say
 you hold 100 shares and the program sent a sell for 10. If IBKR now lists

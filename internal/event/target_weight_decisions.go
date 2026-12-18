@@ -12,9 +12,8 @@ import (
 // only; it never names an order.
 const TargetsDecidedEventType = "strategy.targets.decided"
 
-// TargetsDecidedSchemaVersion is the newest whole-share schema version of
-// TargetsDecidedPayload; TargetsDecidedFractionalVersion, version 11, is the
-// newest of all.
+// TargetsDecidedSchemaVersion is the whole-share schema version of
+// TargetsDecidedPayload without separate listing evidence (ADR 0015).
 //
 //   - Version 1 recorded Boost decisions only.
 //   - Version 2 adds momentum decisions: StrategyID momentum, the Momentum
@@ -123,11 +122,15 @@ const TargetsDecidedLiveSaleVersion uint32 = 8
 // was recorded; historical decisions remain readable as written (ADR 0015).
 const TargetsDecidedEndedSaleVersion uint32 = 9
 
+// TargetsDecidedListingVersion distinguishes a broker listing with no
+// matching venue ID from a refused report (ADR 0026, points 2 and 5).
+const TargetsDecidedListingVersion uint32 = 12
+
 // TargetsDecidedVersions are the schema versions a reader of the log reads
-// a decision at: versions 7, 8 and 9, which earlier builds wrote, the newest
-// whole-share version 10, and the fractional version 11.
+// a decision at: versions 7, 8 and 9, which earlier builds wrote, whole-share versions
+// 10 and 12, and fractional version 11.
 func TargetsDecidedVersions() []uint32 {
-	return []uint32{TargetsDecidedRetiredVersion, TargetsDecidedLiveSaleVersion, TargetsDecidedEndedSaleVersion, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion}
+	return []uint32{TargetsDecidedRetiredVersion, TargetsDecidedLiveSaleVersion, TargetsDecidedEndedSaleVersion, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion, TargetsDecidedListingVersion}
 }
 
 // The two outcomes of a target decision (ADR 0026, point 1).
@@ -321,8 +324,9 @@ type BoostFigures struct {
 	RestoredSale *BoostRestoredSale `json:"restored_sale,omitempty"`
 	// NamedOrders are the client order IDs, strictly ascending, of the
 	// watched, undecided and working orders a venue has named (a lifecycle
-	// report, an execution or a broker snapshot's open-order listing): each
-	// reached IBKR, so its retirement is refused, and a run restarted from
+	// report, an execution, a broker snapshot's open-order listing or a
+	// refused report that may concern it). Each may have reached IBKR,
+	// so its retirement is refused, and a run restarted from
 	// the decision refuses it as the full run does (ADR 0026, point 2,
 	// "Boost", and point 5, amended 2026-10-22). Omitted when none.
 	NamedOrders []string `json:"named_orders,omitempty"`
@@ -383,6 +387,9 @@ type BoostRejectedOrder struct {
 // as released and its venue order ID once a lifecycle report or a broker
 // snapshot's open-order listing named it.
 type BoostUndecidedOrder struct {
+	// Listed preserves a clearance veto when a listing establishes no
+	// venue ID. A refused report alone vetoes only retirement (ADR 0026).
+	Listed        bool    `json:"listed,omitempty"`
 	ClientOrderID string  `json:"client_order_id"`
 	Side          string  `json:"side,omitempty"`
 	Released      int64   `json:"released,omitempty"`
@@ -1119,11 +1126,14 @@ func (p TargetsDecidedPayload) ValidateWritten() error {
 // sale that ended or filled in full, which only version 9 records, so a
 // record carrying a later version's field is refused. Below version 10,
 // per-pick withholding is likewise refused (ADR 0015; ADR 0026,
-// point 2, "Order identity"). No version, or one above the fractional
-// version 11, is refused.
+// point 2, "Order identity"). Only version 12 carries listing evidence
+// separately. Missing or unknown versions are refused.
 func (p TargetsDecidedPayload) ValidateSchema(version uint32) error {
 	if err := quantitySchema(p.QuantityScale, version, TargetsDecidedFractionalVersion); err != nil {
 		return err
+	}
+	if version != TargetsDecidedListingVersion && p.Boost.hasListingEvidence() {
+		return fmt.Errorf("a version %d decision records separate listing evidence, which requires version 12", version)
 	}
 	if version == TargetsDecidedFractionalVersion {
 		return p.Validate()
@@ -1133,8 +1143,8 @@ func (p TargetsDecidedPayload) ValidateSchema(version uint32) error {
 	}
 	r := p.Boost.RestoredSale
 	switch {
-	case version == 0 || version > TargetsDecidedSchemaVersion:
-		return fmt.Errorf("targets decided schema version %d is not recognised: whole-share decisions are versions 1 to %d and fractional ones version %d", version, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion)
+	case version == 0 || version > TargetsDecidedListingVersion:
+		return fmt.Errorf("targets decided schema version %d is not recognised: whole-share decisions are versions 1 to %d and 12 and fractional ones version %d", version, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion)
 	case version < TargetsDecidedLiveSaleVersion:
 		if r != nil && r.Order != nil && r.Order.recordsVersion8() {
 			return fmt.Errorf("a version %d decision's restored sale records its side, attempt, naming, venue order ID, executions or end, which only version 8 and later record", version)
@@ -1278,6 +1288,9 @@ func (b BoostFigures) validateRejections() []error {
 			errs = append(errs, fmt.Errorf("boost order %s is both rejected and undecided", o.ClientOrderID))
 		}
 		seen[o.ClientOrderID] = true
+		if o.Listed && !slices.Contains(b.NamedOrders, o.ClientOrderID) {
+			errs = append(errs, fmt.Errorf("listed boost order %s must be named", o.ClientOrderID))
+		}
 		watched := o.ClientOrderID != "" && o.ClientOrderID == b.Watched.ClientOrderID
 		switch {
 		case watched && i != len(b.UndecidedOrders)-1:
@@ -1313,6 +1326,8 @@ func (b BoostFigures) validateRejections() []error {
 		case o.Side != OrderSideBuy && o.Side != OrderSideSell, o.Released <= 0, !isFinite(o.LimitPrice), o.LimitPrice <= 0:
 			errs = append(errs, fmt.Errorf("cleared boost order %s records its side, released shares and positive limit; got %q %d at %v",
 				o.ClientOrderID, o.Side, o.Released, o.LimitPrice))
+		case o.Listed:
+			errs = append(errs, fmt.Errorf("cleared boost order %s cannot be listed", o.ClientOrderID))
 		case o.VenueOrderID != "":
 			errs = append(errs, fmt.Errorf("cleared boost order %s names venue order %s; no venue named an order the adapter never sent", o.ClientOrderID, o.VenueOrderID))
 		}
@@ -2180,10 +2195,17 @@ const (
 	TargetsDecidedFractionalVersion uint32 = 11
 )
 
-// SchemaVersion states the target decision's quantity units (ADR 0015).
+func (b BoostFigures) hasListingEvidence() bool {
+	return slices.ContainsFunc(b.UndecidedOrders, func(o BoostUndecidedOrder) bool { return o.Listed })
+}
+
+// SchemaVersion states the decision's quantity units and listing evidence (ADR 0015).
 func (p TargetsDecidedPayload) SchemaVersion() uint32 {
 	if p.QuantityScale != 0 {
 		return TargetsDecidedFractionalVersion
+	}
+	if p.Boost.hasListingEvidence() {
+		return TargetsDecidedListingVersion
 	}
 	return TargetsDecidedSchemaVersion
 }

@@ -97,7 +97,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from orders import CommissionReport, ExecutionReport, OpenOrderRecord, OrderStatusReport
-from snapshot import Record
+from snapshot import BROKER_SNAPSHOT_TYPE, Record
 from quantities import INT64_MAX, shares, units, valid_scale
 import report_versions
 from wire import kinds
@@ -262,6 +262,7 @@ class OrderReportJournal:
         self._now = now
         self._commission_wait = commission_wait
         self._requests = {}
+        self._broker_keys = {}
         self._orders = {}
         self._status = {}
         # The order keys whose status in _status the engine refused, so it
@@ -346,9 +347,15 @@ class OrderReportJournal:
                 raise UnreportableOrder(
                     "a journalled {} at version {!r} and quantity_scale {!r} is not at a version this build reads for "
                     "that scale".format(record.event_type, record.schema_version, payload.get("quantity_scale", 0)))
-        if record.event_type == LIFECYCLE_TYPE:
+        if record.event_type == BROKER_SNAPSHOT_TYPE:
+            for listing in payload["open_orders"]:
+                ref = listing.get("client_order_id")
+                if ref:
+                    self._remember_key(_order_key(listing["broker_order_id"]), ref)
+        elif record.event_type == LIFECYCLE_TYPE:
             key = _order_key(payload.get("order_id"))
             if key is not None:
+                self._remember_key(key, payload.get("client_order_id"))
                 self._note_order_id(*key)
                 try:
                     quantity = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
@@ -403,6 +410,7 @@ class OrderReportJournal:
             # A held terminal report may be its order's only durable record.
             self._note_order_id(*key)
             record = Record(LIFECYCLE_TYPE, entry["record"]["schema_version"], entry["record"]["payload"])
+            self._remember_key(key, record.payload["client_order_id"])
             if self._status.get(key) != entry["status"]:
                 self._held[key] = (record, entry["status"], frozenset(entry["awaits"]))
 
@@ -509,6 +517,7 @@ class OrderReportJournal:
     def sent(self, record):
         """Remember the request an order was sent as, for a refusal IBKR reports before any openOrder."""
         self._take_order_id((record.client_id, record.broker_order_id), record.request.client_order_id)
+        self._remember_key((record.client_id, record.broker_order_id), record.request.client_order_id)
         self._requests[(record.client_id, record.broker_order_id)] = record.request
         self._note_order_id(record.client_id, record.broker_order_id)
 
@@ -572,6 +581,7 @@ class OrderReportJournal:
                     "IBKR shows order {} as {}, not as already reported to the engine ({}): a changed order is "
                     "not reported; check the order in IBKR (docs/manual/paper-trading.md)".format(
                         record.client_order_id, _figures(record), described))
+            self._remember_key(key, record.client_order_id)
             self._orders[key] = record
 
     def _take_order_id(self, key, client_order_id):
@@ -667,6 +677,21 @@ class OrderReportJournal:
         """Whether an execution of the order key names still waits for its commission."""
         return any((r.client_id, r.broker_order_id) == key for r, _ in self._executions.values())
 
+    def _remember_key(self, key, ref):
+        """Keep every broker identity for a reference, including conflicting listings (ADR 0019)."""
+        if ref:
+            self._broker_keys.setdefault(ref, set()).add(key)
+
+    def _check_execution_key(self, report):
+        """Refuse ambiguous attribution before a fill loses its broker ID (ADR 0019, ADR 0026 point 5)."""
+        key = (report.client_id, report.broker_order_id)
+        known = self._broker_keys.get(report.client_order_id)
+        if known and known != {key}:
+            raise UnreportableOrder(
+                "execution {} of {} under {} conflicts with broker orders {}: reconcile in IBKR before "
+                "continuing (docs/manual/paper-trading.md)".format(
+                    report.exec_id, report.client_order_id, key, sorted(map(str, known))))
+
     def _on_execution(self, report):
         if report.account_id != self.account_id or not self._ours(report.client_id, report.client_order_id):
             return
@@ -696,6 +721,7 @@ class OrderReportJournal:
                 "check the order's trades in IBKR and reconcile it (docs/manual/paper-trading.md)".format(
                     report.exec_id, first))
         key = (report.client_id, report.broker_order_id)
+        self._check_execution_key(report)
         self._take_order_id(key, report.client_order_id)
         # A trade the owner acknowledged stays passed over, even where the
         # engine refused the report that ended its order.
@@ -743,6 +769,7 @@ class OrderReportJournal:
                     "check the order in IBKR (docs/manual/paper-trading.md)".format(
                         report.exec_id, report.client_order_id, status, self._held_path, err)) from None
             self._held = held
+        self._remember_key(key, report.client_order_id)
         self._executions[report.exec_id] = (report, _utc(self._now(), "receipt time"))
         self._seen[base] = report.exec_id
 
@@ -759,6 +786,7 @@ class OrderReportJournal:
         if pending is None:
             return
         report = pending[0]
+        self._check_execution_key(report)
         amount = commission.commission
         if (commission.currency != BASE_CURRENCY or not isinstance(amount, Decimal) or not amount.is_finite()
                 or amount < 0 or amount >= self._notional(report)):

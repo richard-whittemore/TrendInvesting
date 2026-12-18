@@ -251,6 +251,12 @@ func (p LimitOrderLifecyclePayload) Describes(o OrderReleasedPayload) bool {
 		p.Side == o.Side && p.QuantityScale == o.QuantityScale && p.Quantity == o.Quantity && SameLimitPrice(p.LimitPrice, o.LimitPrice)
 }
 
+// AgreesWithVenue checks a validated report against the release's known
+// venue ID. A synthetic cancellation carries none (ADR 0026, points 2 and 5).
+func (p LimitOrderLifecyclePayload) AgreesWithVenue(known string) bool {
+	return known == "" || p.OrderID == "" || known == p.OrderID
+}
+
 // Terminal reports whether the order can no longer execute: canceled or invalid.
 func (p LimitOrderLifecyclePayload) Terminal() bool {
 	return p.Status == OrderLifecycleStatusCanceled || p.Status == OrderLifecycleStatusInvalid

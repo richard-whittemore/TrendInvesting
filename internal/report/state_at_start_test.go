@@ -744,3 +744,88 @@ func TestBoostStandingIgnoresWrongSideVenueID(t *testing.T) {
 		t.Fatalf("want the rejection's own broker ID in the standing, got %s", a.Body)
 	}
 }
+
+func TestBoostStandingAllowsClearanceAfterMalformedReport(t *testing.T) {
+	l := newBoostLog(t)
+	id := orderplan.ClientOrderID("targets:0", "SPY", event.OrderSideBuy)
+	l.decide(0, id)
+	l.add(event.OrderLifecycleEventType, 99, "bad", day(1), map[string]any{"client_order_id": 7})
+	l.add(event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", day(2), event.RebalanceClearedPayload{AccountID: "joint", AsOf: day(2), DecisionID: "targets:0", ClientOrderIDs: []string{id}, Operator: "owner", Detail: "never sent"})
+	if a, ok := stateAtStart(t, l.stream); ok {
+		t.Errorf("malformed report blocked clearance: %s", a.Body)
+	}
+}
+
+func TestBoostStandingExcludesRefusedRejections(t *testing.T) {
+	for _, source := range []string{"listing", "submitted", "refusal"} {
+		t.Run(source, func(t *testing.T) {
+			l := newBoostLog(t)
+			l.decide(0, "first")
+			l.report(1, "first", event.OrderLifecycleStatusInvalid)
+			l.add(event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:sell", day(2), event.OrderReleasedPayload{AccountID: "joint", PlanID: "plan:sell", Tag: "targets:0", ClientOrderID: "sell", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 10, LimitPrice: 95, Mode: event.TradingModePaper, Send: true, Figures: figures})
+			p := event.LimitOrderLifecyclePayload{AccountID: "joint", ClientOrderID: "sell", OrderID: "X", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 10, LimitPrice: 95, Status: event.OrderLifecycleStatusSubmitted, OccurredAt: day(2)}
+			switch source {
+			case "listing":
+				l.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", day(2), event.BrokerSnapshotPayload{AccountID: "joint", AsOf: day(2), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{{BrokerOrderID: "X", ClientOrderID: "sell", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 10}}})
+			case "submitted":
+				l.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "submitted", day(2), p)
+			}
+			p.OrderID, p.Status, p.OccurredAt = "Y", event.OrderLifecycleStatusInvalid, day(3)
+			l.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "invalid", day(3), p)
+			if source == "refusal" {
+				l.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "mark", day(3), event.InputRefusedPayload{InputID: "invalid", InputType: event.OrderLifecycleEventType, Reason: "refused"})
+			}
+			if a, ok := stateAtStart(t, l.stream); ok {
+				t.Errorf("refused rejection stopped buys: %s", a.Body)
+			}
+			p.OrderID, p.OccurredAt = "X", day(4)
+			l.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "true", day(4), p)
+			if a, ok := stateAtStart(t, l.stream); !ok || !strings.Contains(a.Body, "X") || strings.Contains(a.Body, "Y") {
+				t.Errorf("genuine rejection missing: %s", a.Body)
+			}
+		})
+	}
+}
+
+func TestBoostStandingRefusesDamagedMark(t *testing.T) {
+	l := newBoostLog(t)
+	l.decide(0, "first")
+	l.report(1, "first", event.OrderLifecycleStatusInvalid)
+	l.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "mark", day(1), event.InputRefusedPayload{InputID: "other", InputType: event.OrderLifecycleEventType, Reason: "refused"})
+	if _, _, err := report.StateAtStartAlert(l.out, nil); err == nil {
+		t.Fatal("misplaced mark gave a definite standing")
+	}
+}
+
+func TestBoostStandingHonoursMarkedClearanceRefusal(t *testing.T) {
+	l := newBoostLog(t)
+	id := orderplan.ClientOrderID("targets:0", "SPY", event.OrderSideBuy)
+	l.decide(0, "first", id)
+	l.report(1, "first", event.OrderLifecycleStatusInvalid)
+	l.add(event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", day(2), event.RebalanceClearedPayload{
+		AccountID: "joint", AsOf: day(2), DecisionID: "targets:0", ClientOrderIDs: []string{id}, Operator: "owner", Detail: "never sent"})
+	l.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "mark", day(2), event.InputRefusedPayload{InputID: "clear", InputType: event.RebalanceClearedEventType, Reason: "refused"})
+	l.report(3, id, event.OrderLifecycleStatusInvalid)
+	if a, ok := stateAtStart(t, l.stream); !ok || !strings.Contains(a.Body, "buys are stopped") || !strings.Contains(a.Body, "clearance") {
+		t.Fatalf("marked clearance changed verdicts: %s", a.Body)
+	}
+}
+
+func TestBoostStandingDiscardsSnapshotContradictingRetirement(t *testing.T) {
+	l := newBoostLog(t)
+	l.decide(0, "first", "second", "retired")
+	l.report(1, "first", event.OrderLifecycleStatusInvalid)
+	l.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retire", day(2), event.OrderRetiredPayload{
+		AccountID: "joint", ClientOrderID: "retired", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 10, LimitPrice: 101,
+		Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(2)})
+	l.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", day(3), event.BrokerSnapshotPayload{
+		AccountID: "joint", AsOf: day(3), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{},
+		OpenOrders: []event.BrokerOrder{
+			{BrokerOrderID: "X", ClientOrderID: "second", InstrumentID: "SPY", Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: 10},
+			{BrokerOrderID: "Y", ClientOrderID: "retired", InstrumentID: "SPY", Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: 10},
+		}})
+	l.report(4, "second", event.OrderLifecycleStatusInvalid)
+	if a, ok := stateAtStart(t, l.stream); !ok || !strings.Contains(a.Body, "ib-second") {
+		t.Fatalf("refused snapshot masked a rejection: %s", a.Body)
+	}
+}

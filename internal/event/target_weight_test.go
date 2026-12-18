@@ -1150,7 +1150,7 @@ func namedSaleOrder() *event.BoostRestoredSaleOrder {
 // as it was written, and refused if it carries a field of version 8; a
 // record written now states the sale's side and attempt (ADR 0015).
 func TestBoostRestoredSaleOrderAtVersion7(t *testing.T) {
-	if got, want := event.TargetsDecidedVersions(), []uint32{event.TargetsDecidedRetiredVersion, event.TargetsDecidedLiveSaleVersion, event.TargetsDecidedEndedSaleVersion, event.TargetsDecidedSchemaVersion, event.TargetsDecidedFractionalVersion}; !slices.Equal(got, want) {
+	if got, want := event.TargetsDecidedVersions(), []uint32{event.TargetsDecidedRetiredVersion, event.TargetsDecidedLiveSaleVersion, event.TargetsDecidedEndedSaleVersion, event.TargetsDecidedSchemaVersion, event.TargetsDecidedFractionalVersion, event.TargetsDecidedListingVersion}; !slices.Equal(got, want) {
 		t.Fatalf("decision versions read are %v, want %v", got, want)
 	}
 	if event.TargetsDecidedRetiredVersion != 7 || event.TargetsDecidedLiveSaleVersion != 8 || event.TargetsDecidedEndedSaleVersion != 9 || event.TargetsDecidedSchemaVersion != 10 {
@@ -1309,5 +1309,35 @@ func TestBoostRestoredSaleEqual(t *testing.T) {
 		if a.Equal(&other) {
 			t.Errorf("a record with %s is equal", name)
 		}
+	}
+}
+
+func TestBoostListingEvidenceRequiresVersion12(t *testing.T) {
+	p := validTargetsDecided()
+	p.Boost.NamedOrders = []string{"tw-1"}
+	if err := json.Unmarshal([]byte(`[{"client_order_id":"tw-1","side":"buy","released":10,"limit_price":100,"listed":true}]`), &p.Boost.UndecidedOrders); err != nil {
+		t.Fatal(err)
+	}
+	if p.SchemaVersion() != 12 || p.ValidateSchema(12) != nil || p.ValidateSchema(10) == nil {
+		t.Fatalf("listing evidence requires schema 12, got %d", p.SchemaVersion())
+	}
+	p.Boost.NamedOrders = nil
+	if p.Validate() == nil {
+		t.Fatal("listed order missing from retirement veto")
+	}
+	p.Boost.ClearedOrders, p.Boost.UndecidedOrders = p.Boost.UndecidedOrders, nil
+	if p.Validate() == nil {
+		t.Fatal("cleared order recorded as listed")
+	}
+}
+
+func TestLifecycleAgreesWithVenue(t *testing.T) {
+	p := event.LimitOrderLifecyclePayload{OrderID: "X"}
+	if !p.AgreesWithVenue("") || !p.AgreesWithVenue("X") || p.AgreesWithVenue("Y") {
+		t.Fatal("lifecycle must agree with established venue")
+	}
+	p.Synthetic, p.OrderID = true, ""
+	if !p.AgreesWithVenue("X") {
+		t.Fatal("synthetic cancellation has no venue")
 	}
 }

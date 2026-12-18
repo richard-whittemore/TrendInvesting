@@ -650,6 +650,13 @@ names no order. And your own clearance of a Boost order as never sent
 (`operator rebalance-cleared`) is not stopped by a refused report; the cleared
 order stays counted, so it is not planned again in that run.
 
+An accepted broker snapshot that lists the order on the same instrument
+blocks both clearance and retirement, even if IBKR reports the opposite
+side. When the listing provides no usable IBKR order ID, Boost records
+`listed` on the undecided order in decision version 12. That keeps the
+clearance check separate from `named_orders`, which also includes orders
+that a refused report may have named.
+
 *A settlement after the run has ended* (`relay.py settle-ended-run`) is checked
 by the same rule. If the ended log holds a refused report that may be about the
 sale, `operator approve -never-sent` refuses the settlement and writes nothing.

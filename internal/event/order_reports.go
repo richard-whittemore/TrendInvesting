@@ -49,6 +49,7 @@ type ReportedOrder struct {
 	Released OrderReleasedPayload
 	Filled   int64
 	Terminal bool
+	Retired  bool                               // ended as never sent, so a subsequent listing contradicts it (ADR 0026, point 5)
 	Fills    map[string]TargetWeightFillPayload // its fills read, by fill id
 	// Venue is set once a lifecycle report or a fill on it is read, or one
 	// the run refused names it (Refused): the venue received it, or may
@@ -196,7 +197,7 @@ func (r *OrderReports) Retire(p OrderRetiredPayload) (*ReportedOrder, error) {
 	if err != nil {
 		return nil, err
 	}
-	o.Terminal = true
+	o.Terminal, o.Retired = true, true
 	return o, nil
 }
 

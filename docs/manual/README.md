@@ -68,7 +68,7 @@ are what this build runs):
 | Record of a refused venue report (`strategy.input.refused`) the engine writes | 1 |
 | Record of a venue report counted before the engine failed (`strategy.input.refused`, with an outcome) | 2 |
 | Target-weight configuration schema | 7 |
-| Decision record (`strategy.targets.decided`) | 10 |
+| Decision record (`strategy.targets.decided`) | 10 for whole shares, 11 for fractional shares, 12 when Boost records a listing that names an undecided order without establishing its IBKR order ID |
 | Fresh-run approval (`operator.run.approved`); version 3 states the starting book, version 4 the incident's retired sale attempts, version 5 the adapter's settlements of its never-sent sales, version 6 an IRA's momentum state, version 7 the orders the incident's Degraded scope names, version 8 each such order's instrument and whether the orders are unknown | 8 |
 | Cash movement (`account.cash-movement`) the Flex reader writes; version 2 carries IBKR's transaction ID | 2 |
 | IB Gateway, pinned | 10.50.1f |
