@@ -615,9 +615,10 @@ open either way.
    if `/etc/trend-investing/engines/boost.config` no longer agrees with it on
    the instrument, `warm_up_start` or an indicator length, since the stream
    would then carry the run's hash over a history built for another
-   configuration. The job picks the latest settled session, stepping back
-   over one recorded as cancelled once Massive confirms it has no bars for
-   it ("A session the exchange cancels", above).
+   configuration. Before that comparison, the job picks the latest settled
+   session, stepping back over one recorded as cancelled once Massive
+   confirms it has no bars for it ("A session the exchange cancels",
+   above), so when both are wrong an unsettled session is reported first.
 3. Fetches from Massive, once, the whole-market bars of each session since
    the last stream it wrote, confirmed cancelled ones left out (one request a session,
    about 13 seconds each at the free plan's 5 a minute) and the splits and dividends of the last two
@@ -1099,8 +1100,8 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    `/etc/trend-investing/engines/trad-ira.config` holds the same momentum and
    glide sections as the configuration the engine logged (the ranker reads
    the file, so an edited file would rank another market). The
-   configuration must say `"universe_input": "compact"`. The job picks
-   the latest settled session as Boost's job does.
+   configuration must say `"universe_input": "compact"`. Before that
+   comparison, the job picks the latest settled session as Boost's job does.
 3. Reads from the same log **which stocks you hold**: the positions of the
    engine's last account snapshot (version 3, 4, 6 or 7), or, before
    the first one, of the Run approval's starting book, plus every stock
