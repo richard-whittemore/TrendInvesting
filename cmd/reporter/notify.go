@@ -379,6 +379,8 @@ func (s stdoutSender) send(a report.Alert, _ int) error {
 	return err
 }
 
+// notificationSettings supplies phone masking and durable key storage
+// for one reporter instance (manual "Pushover details").
 type notificationSettings struct {
 	instance, account, state string
 	warn                     io.Writer
@@ -404,11 +406,19 @@ func withNotifications(senders []sender, settings notificationSettings) {
 // key identifies local deliveries, repeats and emergency receipts.
 func (n notificationSettings) notification(a report.Alert) report.Alert {
 	instance, account := n.instance, n.account
-	if account == "" {
-		account = a.AccountID
+	// Host alerts carry a hostname in AccountID. The failed unit's journal
+	// may name any account, including one with no recognisable shape.
+	switch a.Kind {
+	case report.KindUnitFailed:
+		a.Body = a.PublicBody
+	case report.KindClockDrift, report.KindGatewayLoggedOut, report.KindGatewayResetWait:
+	default:
+		if account == "" && (a.AccountID != instance || accountid.Contains(a.AccountID)) {
+			account = a.AccountID
+		}
 	}
-	if !gatewayInstanceName.MatchString(instance) || accountid.Is(strings.ToUpper(instance)) ||
-		(account != "" && strings.Contains(instance, account)) {
+	containsAccount := account != "" && strings.Contains(strings.ToLower(instance), strings.ToLower(account))
+	if !report.ValidInstance(instance) || containsAccount {
 		instance = report.Redacted
 	}
 	mask := func(text string) string {
@@ -416,29 +426,34 @@ func (n notificationSettings) notification(a report.Alert) report.Alert {
 		// account, never a unit label (manual, "Reading the account").
 		if account != "" {
 			text = strings.ReplaceAll(text, "-account "+account+" ", "-account <installed-account> ")
-		}
-		text = accountid.Replace(text, func(id string) string {
-			if id == account {
-				return instance
+			if containsAccount {
+				text = strings.ReplaceAll(text, n.instance, report.Redacted)
 			}
-			return report.Redacted
-		})
-		// The configured number can also be embedded in a longer identifier.
-		if account != "" {
 			text = strings.ReplaceAll(text, account, instance)
 		}
-		return text
+		return accountid.MaskEmbedded(text, report.Redacted)
 	}
+	// Mask the surrounding text separately. A random hexadecimal alias can
+	// itself contain a letter followed by five digits.
+	field := mask
 	if mask(a.Key) != a.Key {
-		key := n.alias(a.Key)
-		a.Title = strings.ReplaceAll(a.Title, a.Key, key)
-		a.Body = strings.ReplaceAll(a.Body, a.Key, key)
-		a.PublicBody = strings.ReplaceAll(a.PublicBody, a.Key, key)
+		local, key := a.Key, report.Redacted
+		if a.Repeat && a.Attention() == report.ActionNeeded && account != "" &&
+			a.AccountID == account && strings.HasSuffix(local, "@"+account) {
+			key = n.alias(local)
+		}
+		field = func(text string) string {
+			parts := strings.Split(text, local)
+			for i := range parts {
+				parts[i] = mask(parts[i])
+			}
+			return strings.Join(parts, key)
+		}
 		a.Key = key
 	}
-	a.Title = mask(a.Title)
-	a.Body = mask(a.Body)
-	a.PublicBody = mask(a.PublicBody)
+	a.Title = field(a.Title)
+	a.Body = field(a.Body)
+	a.PublicBody = field(a.PublicBody)
 	a.AccountID = mask(a.AccountID)
 	return a
 }
@@ -500,9 +515,15 @@ func (n ntfySender) send(a report.Alert, _ int) error {
 	return nil
 }
 
+// phoneKeyLine keeps the repeat instruction and its copyable alias together
+// even when more detail follows (manual "Repeated until you acknowledge it").
+var phoneKeyLine = regexp.MustCompile(`(?:This alert repeats until you acknowledge it; )?acknowledge with alert key: (?:ack:[0-9a-f]{32}|\[redacted\])`)
+
 // splitMessage cuts text into parts of at most limit bytes, each ending at a
 // line's end where one falls in its second half, and never inside a UTF-8
-// character; joined, the parts are text.
+// character. Keep the final acknowledgement instruction together when it
+// fits a part (manual "Repeated until you acknowledge it"). Joined, the
+// parts are text.
 func splitMessage(text string, limit int) []string {
 	var parts []string
 	for len(text) > limit {
@@ -512,6 +533,12 @@ func splitMessage(text string, limit int) []string {
 		}
 		if nl := strings.LastIndexByte(text[:cut], '\n'); nl >= limit/2 {
 			cut = nl + 1
+		}
+		for _, span := range phoneKeyLine.FindAllStringIndex(text[:min(len(text), cut+limit)], -1) {
+			if span[0] > 0 && span[0] < cut && span[1] > cut && span[1]-span[0] <= limit {
+				cut = span[0]
+				break
+			}
 		}
 		parts = append(parts, text[:cut])
 		text = text[cut:]

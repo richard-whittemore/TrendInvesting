@@ -3,6 +3,8 @@ package main
 import (
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,5 +58,42 @@ func TestAnNtfyMessageOverTheServersLimitIsSentInNumberedParts(t *testing.T) {
 	}
 	if len(short.bodies) != 1 || short.titles[0] != "joint: engine halted" {
 		t.Errorf("a message within the limit is one post with its own title: %q", short.titles)
+	}
+}
+
+func TestNtfyKeepsAcknowledgementTogether(t *testing.T) {
+	const alias = "ack:ab123456789012345678901234567890"
+	const line = "acknowledge with alert key: " + alias
+	for i := 1; i < len(line); i++ {
+		body := strings.Repeat("x", ntfyMessageLimit-i) + line
+		parts := splitMessage(body, ntfyMessageLimit)
+		if len(parts) != 2 || !strings.HasSuffix(parts[1], line) || strings.Join(parts, "") != body || len(parts[0]) > ntfyMessageLimit || len(parts[1]) > ntfyMessageLimit {
+			t.Errorf("split the acknowledgement after byte %d", i)
+		}
+	}
+}
+
+// TestNtfyKeepsTheRepeatInstructionWithItsAlias exercises the actual
+// delivery copy with a long detail (manual "Repeated until you acknowledge it").
+func TestNtfyKeepsTheRepeatInstructionWithItsAlias(t *testing.T) {
+	const account = "DU0000001"
+	const key = "reconciliation:r@" + account
+	const instruction = "This alert repeats until you acknowledge it; acknowledge with alert key: "
+	const alias = "ack:ab123456789012345678901234567890"
+	state := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(state+".aliases.json", []byte(`{"`+key+`":"`+alias+`"}`), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range []string{"", strings.Repeat("x", ntfyMessageLimit)} {
+		p := &posts{}
+		n := ntfySender{server: "https://ntfy.private.test", topic: "t", client: &http.Client{Transport: p}, notifications: notificationSettings{account: account, instance: "boost", state: state}}
+		body := strings.Repeat("x", ntfyMessageLimit-len(instruction)-7) + instruction + key + extra
+		a := report.Alert{AccountID: account, Key: key, Kind: report.KindReconciliation, Repeat: true, Body: body}
+		if err := n.send(a, 0); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.bodies) < 2 || !strings.HasPrefix(p.bodies[1], instruction+alias) || strings.Join(p.bodies, "") != strings.ReplaceAll(body, key, alias) {
+			t.Errorf("split or mangled repeat instruction with %d trailing bytes", len(extra))
+		}
 	}
 }

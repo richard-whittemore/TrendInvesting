@@ -28,8 +28,8 @@ func TestReconciliationNotificationPrivacy(t *testing.T) {
 	if err := json.Unmarshal(events[3].Payload, &result); err != nil {
 		t.Fatal(err)
 	}
-	result.ReconciliationID = "morning:prefix" + account + "suffix"
-	result.Detail += " (other account U0000000)"
+	result.ReconciliationID = "morning:prefix" + account + "suffix:prefixDU7654321suffix"
+	result.Detail += " (other account U0000000, id preU7654321post)"
 	events[3] = envelope(t, 4, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, events[3].ID, events[3].EventTime, result)
 	events[3].CausationID = "r"
 	entries := []journal.Entry{
@@ -81,7 +81,7 @@ func TestReconciliationNotificationPrivacy(t *testing.T) {
 				t.Fatal(err)
 			}
 			for channel, payload := range map[string]string{"ntfy": ntfy[0], "pushover": push[0]} {
-				if strings.Contains(payload, account) || strings.Contains(payload, "U0000000") {
+				if strings.Contains(payload, account) || strings.Contains(payload, "U0000000") || strings.Contains(payload, "U7654321") {
 					t.Errorf("%s payload exposed an IBKR account number", channel)
 				}
 			}
@@ -227,8 +227,10 @@ func TestNotificationMasksUnrecognisedAccount(t *testing.T) {
 func TestNotificationRefusesInvalidAliasState(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state.json")
 	const bad = `{"halt@DU0000001":"ack:DU0000001"}`
-	writeFileT(t, state+".aliases.json", bad)
-	a := report.Alert{Key: "halt@DU0000001", AccountID: "DU0000001", Body: "alert key: halt@DU0000001"}
+	if err := os.WriteFile(state+".aliases.json", []byte(bad), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	a := report.Alert{Repeat: true, Key: "halt@DU0000001", AccountID: "DU0000001", Body: "alert key: halt@DU0000001"}
 	got := notificationSettings{instance: "boost", state: state}.notification(a)
 	if got.Key != report.Redacted || got.Body != "alert key: "+report.Redacted {
 		t.Error("unsafe alias copied from damaged state")
@@ -245,5 +247,124 @@ func TestNotificationAliasNeedsAllRandomBytes(t *testing.T) {
 	}
 	if _, err := os.Stat(state + ".aliases.json"); !os.IsNotExist(err) {
 		t.Fatalf("unexpected mapping after short random read: %v", err)
+	}
+}
+
+func TestEmbeddedAccountInPhoneKey(t *testing.T) {
+	const key = "heartbeat-lost:prefixDU7654321suffix"
+	a := report.Alert{Key: key, Body: "alert key: " + key}
+	got := notificationSettings{account: "DU0000001", instance: "boost"}.notification(a)
+	if got.Key != report.Redacted || strings.Contains(got.Body, "7654321") {
+		t.Fatalf("embedded number in delivery: %+v", got)
+	}
+}
+
+func TestUnsafeInstanceOnIRASellPages(t *testing.T) {
+	const account = "DU0000001"
+	entries := iraEntries(t, account)
+	var sell event.OrderReleasedPayload
+	if err := json.Unmarshal(entries[3].Envelope.Payload, &sell); err != nil {
+		t.Fatal(err)
+	}
+	at := t0.Add(30 * time.Hour)
+	cancel := event.LimitOrderLifecyclePayload{AccountID: account, ClientOrderID: sell.ClientOrderID, OrderID: "7", InstrumentID: sell.InstrumentID, Side: sell.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: sell.Quantity, LimitPrice: sell.LimitPrice, OccurredAt: at}
+	entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 6, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "cancel", at, cancel)})
+	for _, instance := range []string{"du0000001", "ira-du7654321-prod", "prefixDU7654321suffix"} {
+		n := notificationSettings{account: account, instance: instance}
+		beforeCancel := entries[:len(entries)-1]
+		pages := report.IncompleteSellAlerts(instance, beforeCancel, event.TargetWeightStrategyMomentum)
+		pages = append(pages, report.SellEndedAlerts(instance, entries, event.TargetWeightStrategyMomentum)...)
+		if len(pages) != 2 {
+			t.Fatalf("want both sell pages, got %d", len(pages))
+		}
+		for _, a := range pages {
+			if strings.Contains(a.Body, "sudo systemctl") || strings.Contains(a.Title, instance) {
+				t.Errorf("unsafe instance in local commands: %s", a.Title)
+			}
+			got := n.notification(a)
+			all := got.Title + got.Body + got.PublicBody + got.AccountID + got.Key + pushoverMessage(got)
+			if strings.Contains(all, "0000001") || strings.Contains(all, "7654321") || !strings.Contains(got.Title, "sell of AAA") {
+				t.Errorf("unsafe sell page for %s: %s", instance, got.Title)
+			}
+		}
+	}
+}
+
+func TestUnitFailurePhoneScope(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	const reason = "prefixDU7654321suffix and broker-id-X7Z"
+	saved := hostName
+	hostName = func() string { return "ti" }
+	t.Cleanup(func() { hostName = saved })
+	got := notificationSettings{}.notification(report.UnitFailedAlert("ti", unit, firstRun, reason, t0))
+	if got.Title != "ti: "+unit+" failed" || got.AccountID != "ti" || !strings.Contains(got.Body, "journalctl -u "+unit) || !strings.Contains(pushoverMessage(got), unit) {
+		t.Errorf("host or unit changed: %s", got.Title)
+	}
+	systemd := newStandInSystemd(t)
+	systemd.say(reason)
+	r := &relay{sent: map[string][]string{}}
+	if err := notify(t, r, t.TempDir(), systemd, twoChannels(), unit); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Join(r.to(ntfyHost), "\n")
+	if !strings.Contains(body, "ti: "+unit+" failed") || strings.Contains(body, "7654321") || strings.Contains(body, "X7Z") {
+		t.Errorf("unsafe or missing hook page: %s", body)
+	}
+}
+
+func TestPhoneAliasesRequireActionableKeys(t *testing.T) {
+	const account = "DU0000001"
+	state := filepath.Join(t.TempDir(), "state")
+	n := notificationSettings{instance: "boost", account: account, state: state}
+	for _, a := range []report.Alert{
+		{Key: "heartbeat-lost:" + account + ":2026-12-18"},
+		{Key: "state-at-start:" + account},
+		{Key: "sell-ended:tw-sell@" + account},
+		{Key: "reconciliation:r@" + account, Kind: report.KindReconciliation, NoAction: true},
+		{Key: "incident:" + account + "@other", Repeat: true},
+	} {
+		a.AccountID = account
+		a.Body = "alert key: " + a.Key
+		got := n.notification(a)
+		if got.Key != report.Redacted || strings.Contains(pushoverMessage(got)+got.Body, "ack:") {
+			t.Errorf("unusable alias for %s", a.Key)
+		}
+	}
+	if _, err := os.Stat(state + ".aliases.json"); !os.IsNotExist(err) {
+		t.Error("wrote unusable aliases")
+	}
+}
+
+func TestJournalRefusedKeepsInstanceOnBothPhones(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	r := &relay{sent: map[string][]string{}}
+	args := []string{"-journal", state + ".missing", "-account", "boost", "-state", state, "-channel", "ntfy,pushover"}
+	_ = run(args, withPushover, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r})
+	for _, host := range []string{ntfyHost, "api.pushover.net"} {
+		payload := strings.Join(r.to(host), "\n")
+		if host != ntfyHost {
+			var err error
+			payload, err = url.QueryUnescape(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !strings.Contains(payload, "boost: the reporter cannot read the journal") || strings.Contains(payload, "ack:") {
+			t.Errorf("journal refusal lost its instance on %s: %s", host, payload)
+		}
+	}
+	if _, err := os.Stat(state + ".aliases.json"); !os.IsNotExist(err) {
+		t.Error("created aliases for deployment labels")
+	}
+}
+
+func TestUnsafeInstanceAlreadyInPhoneText(t *testing.T) {
+	const account = "SYNTH-J7"
+	const instance = "ira-synth-j7"
+	n := notificationSettings{account: account, instance: instance}
+	a := report.Alert{Title: instance, Body: "unit@" + instance, PublicBody: instance, Key: "failure:" + instance, AccountID: account}
+	got := n.notification(a)
+	if strings.Contains(got.Title+got.Body+got.PublicBody+got.Key+got.AccountID, instance) {
+		t.Errorf("unsafe instance survived: %+v", got)
 	}
 }

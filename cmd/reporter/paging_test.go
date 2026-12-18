@@ -45,7 +45,7 @@ func TestPagingMatrix(t *testing.T) {
 						policy := &pagingPolicy{after: 30 * time.Minute, schedule: windows}
 						var a report.Alert
 						if capital {
-							_, _, _, alerts, err := readJournal(writeJournal(t, t.TempDir()), "sample", start, time.Minute, nil, nil)
+							_, _, _, alerts, err := readJournal(writeJournal(t, t.TempDir()), "sample", start, time.Minute, nil)
 							if err != nil {
 								t.Fatal(err)
 							}

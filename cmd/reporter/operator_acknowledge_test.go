@@ -120,15 +120,17 @@ func TestAnAcknowledgementTheOperatorToolRecordsStopsTheRepeats(t *testing.T) {
 	}
 }
 
-// TestJournalledAliasAcknowledgesOneAlert checks the reporter's stored
-// mapping for a directly journalled alias (ADR 0019, "Alerting").
-func TestJournalledAliasAcknowledgesOneAlert(t *testing.T) {
+// TestJournalledAliasCannotStopRepeats keeps mutable phone aliases
+// out of journal evidence (ADR 0019, "Alerting").
+func TestJournalledAliasCannotStopRepeats(t *testing.T) {
 	dir := t.TempDir()
 	entries := haltedEntries(t)
 	local := alertKey(t, entries, report.KindHalted)
 	state := filepath.Join(dir, "s.json")
 	const alias = "ack:00000000000000000000000000000001"
-	writeFileT(t, state+".aliases.json", `{"`+local+`":"`+alias+`"}`)
+	if err := os.WriteFile(state+".aliases.json", []byte(`{"`+local+`":"`+alias+`"}`), 0o640); err != nil {
+		t.Fatal(err)
+	}
 	r := &relay{sent: map[string][]string{}}
 	fire := func(after time.Duration) {
 		t.Helper()
@@ -143,8 +145,8 @@ func TestJournalledAliasAcknowledgesOneAlert(t *testing.T) {
 		p := event.AlertAcknowledgedPayload{AccountID: account, AlertKey: alias, AcknowledgedBy: "owner", AcknowledgedAt: at}
 		entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, uint64(6+i), event.AlertAcknowledgedEventType, event.AlertAcknowledgedSchemaVersion, "ack-"+account, t0, p)})
 		fire(at.Sub(t0))
-		if n := count(r.to(ntfyHost), "engine halted"); n != 2 {
-			t.Errorf("after acknowledgement for %s got %d halt pages, want 2", account, n)
+		if n := count(r.to(ntfyHost), "engine halted"); n != i+2 {
+			t.Errorf("after alias for %s got %d halt pages, want %d", account, n, i+2)
 		}
 	}
 }

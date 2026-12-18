@@ -304,8 +304,8 @@ func resolveAll(senders []sender, key string, seen map[string]bool, now time.Tim
 	return append(names, cancelled...), errors.Join(append(failures, err)...)
 }
 
-// hostName names this server in the clock alert; the clock is the host's.
-func hostName() string {
+// hostName identifies the server for host alerts (manual "A failed unit").
+var hostName = func() string {
 	h, err := os.Hostname()
 	if err != nil || h == "" {
 		return "this server"

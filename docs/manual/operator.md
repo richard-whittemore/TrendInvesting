@@ -496,13 +496,26 @@ there). A repeating alert's text ends with `acknowledge with
 alert key: <key>`. On Pushover, copy the key after `Alert:` without the
 parenthesised label. Use the instance named on the alert. The command below
 checks the [installed account](#reading-the-account) before writing.
-When a key would expose the account, the reporter creates a random `ack:`
+For a repeating alert whose key would expose an account, the reporter creates a random `ack:`
 alias and saves it on the server before sending the notification.
 `operator acknowledge` accepts that alias
 or the original local key. Give `-state` the same path the reporter uses.
 The tool looks up the alias in the file beside it (`<state>.aliases.json`),
 checks the account after the last `@` in the local key and writes the local
-key to the inbox. The engine journals that original key.
+key to the inbox. The engine journals that original key. Only the original
+key stops repeats. The reporter and dashboard ignore any alias recorded
+directly in the journal.
+
+The reporter creates the alias file on first use with mode `0640` so the
+operator can read it through the shared group. Both commands refuse a
+different mode, a symbolic link, or a damaged or ambiguous mapping.
+
+**Check the installed operator after an upgrade or rollback.** The reporter
+can update while the operator stays on the engine's build
+([server](server.md#installing-a-release)). If `operator acknowledge -h`
+does not list `-state`, use the original key from the local dashboard and
+omit the entire `-state` line below. Never give a phone alias to that build.
+It can record the alias verbatim and leave the incident repeating.
 
 Define `engine_account` above first. For the IRA use `instance=trad-ira`.
 
@@ -515,10 +528,15 @@ sudo -u ti-operator operator acknowledge -inbox "/var/lib/trend-investing/engine
   -account "$account" -alert "$key" -by owner -detail "seen, reconciling at IBKR"
 ```
 
-An unknown alias or an account mismatch stops this command before it writes
-anything. Check the key and instance. If the phone says `[redacted]`, the
-alias file is missing or the key came from an older phone message that the
-server cannot match, use the original key on the local dashboard.
+If a repeating alert shows `[redacted]`, the reporter could not read or
+save a durable alias. Check the reporter's journal output and use the
+original key from the local dashboard. Alerts that need no acknowledgement
+can also show `[redacted]` for a sensitive key.
+
+If the command reports `unknown alert alias`, check the instance, the
+installed account and the reporter's `-state` path. An unknown alias or
+account mismatch stops the command before it writes anything. If the
+mapping is unavailable, use the original dashboard key.
 
 Put the key in single quotes because it can hold `|` and other characters
 your shell would otherwise read. `-detail` is optional here. `-at` works as

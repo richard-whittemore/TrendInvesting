@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
@@ -254,7 +255,7 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 // Momentum callers must supply it; Boost retains its fixed unit names.
 // Invalid nonempty momentum names are unknown and omit unit commands.
 func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, true, journalReports{}, nil)
+	return alerts(envelopes, instance, true, journalReports{})
 }
 
 // AlertsForDashboard preserves incidents when the deployment instance is
@@ -262,10 +263,10 @@ func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
 // must come from a provisioned engine folder (docs/manual/server.md); invalid
 // names are treated as unknown.
 func AlertsForDashboard(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, false, journalReports{}, nil)
+	return alerts(envelopes, instance, false, journalReports{})
 }
 
-func alerts(envelopes []event.Envelope, instance string, requireInstance bool, reports journalReports, aliases map[string]string) ([]Alert, error) {
+func alerts(envelopes []event.Envelope, instance string, requireInstance bool, reports journalReports) ([]Alert, error) {
 	account, strategy, err := AccountOf(envelopes)
 	if err != nil {
 		return nil, err
@@ -276,7 +277,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	if requireInstance && !isMomentum(strategy) {
 		instance = "boost"
 	}
-	if instance != "" && !deploymentInstancePattern.MatchString(instance) {
+	if instance != "" && !ValidInstance(instance) {
 		instance = ""
 	} else if requireInstance || instance != "" {
 		instance = instanceOf(strategy, instance)
@@ -648,9 +649,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		if write, ok := text[i]; ok {
 			out[i] = write()
 		}
-		key := out[i].Key
-		alias := aliases[key]
-		out[i].Acknowledged = acknowledged[key] || alias != "" && acknowledged[alias]
+		out[i].Acknowledged = acknowledged[out[i].Key]
 	}
 	if reports.accepted != nil {
 		out = append(out, reports.warnings(account, instance, envelopes[len(envelopes)-1].RecordedAt, pending, &incident)...)
@@ -1184,6 +1183,12 @@ func degradedSale(boost bool, end string) string {
 		return end
 	}
 	return ", except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16)" + end
+}
+
+// ValidInstance permits only safe deployment labels in alert commands and
+// phone copies (ADR 0019, "Alerting", and ADR 0028).
+func ValidInstance(instance string) bool {
+	return deploymentInstancePattern.MatchString(instance) && !accountid.Contains(instance)
 }
 
 // deploymentInstancePattern restricts caller-supplied deployment names before

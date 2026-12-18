@@ -51,7 +51,7 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 	if !isMomentum(strategyID) {
 		return nil
 	}
-	if !deploymentInstancePattern.MatchString(instance) {
+	if !ValidInstance(instance) {
 		instance = ""
 	}
 	log := readSells(entries)

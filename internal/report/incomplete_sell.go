@@ -29,7 +29,7 @@ func IncompleteSellAlerts(instance string, entries []journal.Entry, strategyID s
 	if !isMomentum(strategyID) {
 		return nil
 	}
-	if !deploymentInstancePattern.MatchString(instance) {
+	if !ValidInstance(instance) {
 		instance = ""
 	}
 	log := readSells(entries)

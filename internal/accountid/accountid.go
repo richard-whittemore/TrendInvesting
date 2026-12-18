@@ -39,3 +39,35 @@ func Replace(s string, repl func(id string) string) string {
 		return repl(t)
 	})
 }
+
+// embedded matches account shapes anywhere in an identifier, including
+// lower-case deployment names (ADR 0028, manual "Pushover details").
+var embedded = regexp.MustCompile(`(?i)[a-z]\d{5}|u\d{4}|d[uf][a-z0-9]{5,}`)
+
+// Contains reports whether text could contain an account even inside a
+// longer identifier (ADR 0028). Paper account shapes must contain a digit.
+func Contains(text string) bool {
+	for _, word := range token.FindAllString(text, -1) {
+		if containsNumber(word) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsNumber requires a digit in the candidate itself (ADR 0028).
+func containsNumber(word string) bool {
+	match := embedded.FindStringIndex(word)
+	return len(match) > 0 && digit.MatchString(word[match[0]:])
+}
+
+// MaskEmbedded removes the entire identifier around a possible number,
+// reserving the stricter whole-token rule for other surfaces (ADR 0028).
+func MaskEmbedded(text, marker string) string {
+	return token.ReplaceAllStringFunc(text, func(word string) string {
+		if containsNumber(word) {
+			return marker
+		}
+		return word
+	})
+}

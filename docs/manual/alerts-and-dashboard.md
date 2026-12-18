@@ -472,19 +472,23 @@ asks for "a fixed interval" and leaves its length to you; 30 minutes is the
 program's default and the server's setting, not a recorded decision of yours.
 Change it with `-repeat-interval` in the unit if you want another.
 
-The alert's text ends with its **alert key**. When the key contains the
+A repeating alert that needs acknowledgement ends with its **alert key**. When the key contains the
 configured account ID or an IBKR account number, ntfy and Pushover show a
 random alias beginning with `ack:` followed by 32 hexadecimal digits. The
 reporter saves the alias on the server beside its delivery records before
 sending it. Both channels use the same alias, including after a restart.
-If the reporter cannot save the alias, it still sends the warning with
+If the file is busy, unreadable or unsafe, or the reporter cannot save
+the alias durably, it logs the fault and sends the warning immediately with
 `[redacted]` in place of the key. Use the original key on the local dashboard.
+For other alerts, including heartbeat warnings, startup notices and daily
+summaries, the reporter masks sensitive keys without issuing aliases.
 
 [`operator acknowledge`](operator.md#acknowledging-an-alert) accepts the
 whole alias or the original key. It looks up the alias on the server and
 puts the original key in the engine's inbox. The engine writes that key to
-the log in an `operator.alert.acknowledged` input. The reporter reads it and
-stops repeating that alert. The account stays
+the log in an `operator.alert.acknowledged` input. Only that original key
+and account stop repeats. A journalled alias has no effect. With an older
+operator that lacks `-state`, use the dashboard key and omit that flag. The account stays
 Degraded or Halted until recovery (`docs/runbooks/halted-account.md`, and
 `docs/runbooks/reconciliation.md` for a reconciliation).
 The engine journals the acknowledgement when it takes its next input from
@@ -676,14 +680,19 @@ The delivery rules:
 - For both ntfy servers and Pushover, the reporter replaces the configured
   account ID wherever it appears, whatever its format, with the deployment
   instance from `-account` (such as `boost` or `trad-ira`). It masks other
-  recognised account numbers and uses `[redacted]` when the instance is
-  missing or invalid. This covers
+  recognised account numbers even in longer identifiers or lower case.
+  An invalid or account-shaped instance cannot supply a unit command on a
+  sell page. A missing or unsafe replacement label gives `[redacted]`.
+  A journal failure still names the safe deployment instance. This covers
   titles, message text, the Pushover account label and keys embedded in
   the text, before any message is split or shortened. In an `operator approve`
   example, replace `<installed-account>` with the [installed account](operator.md#reading-the-account).
   The instance belongs in unit names. The journal and local alert state
   keep the original evidence. Earlier messages already delivered
   to a topic or phone may still contain the number.
+- A failed-unit page names the host and unit. Even on your own ntfy server,
+  the journal excerpt is omitted because the hook cannot know every account
+  that may appear there. Read it locally with `journalctl -u <unit>`.
 - On the public ntfy.sh relay, a reconciliation alert is sent in a shorter
   form that names what is in doubt (the instruments and the cash) but no
   figure. Your own ntfy server receives the figures. Pushover carries only
@@ -715,7 +724,8 @@ The delivery rules:
 - ntfy takes a message of at most 4096 bytes. A longer one (an alert naming
   many instruments, or a long summary) is sent as numbered parts, each titled
   with the alert's title and "(1/3)", "(2/3)" and so on; read them in order.
-  The parts together are the whole message. The time limit
+  The parts together are the whole message. The final acknowledgement
+  instruction and its phone alias stay together in one part. The time limit
   (`-send-timeout`) covers all the parts of one message together, not each
   part, so a message that cannot be sent within it fails the ntfy channel
   only and the other channels are sent the alert without waiting. If one part
@@ -838,7 +848,8 @@ page has four parts, each separated by a blank line:
    took its card off the dashboard. The dashboard does list an order not
    acknowledged and a report or clearance not read or refused ("Reading the
    page", below); their pages just do not mention it;
-4. `Alert: <key> (<label>)`. Copy just the key to acknowledge the alert.
+4. `Alert: <key> (<label>)`. For alerts that repeat until acknowledged,
+   copy just the key. If it says `[redacted]`, use the dashboard key.
 
 For example, a reconciliation that found an unexplained difference pages:
 
@@ -870,8 +881,8 @@ One alert is always one
 message, so a long alert never opens a second emergency. A page carries priority 2 with `retry` 60
 (seconds between the phone's repeats; Pushover's minimum is 30) and `expire`
 1800 (when it stops; Pushover's maximum is 10800); anything else is priority 1.
-When the local key contains an IBKR account number, Pushover receives the
-random alias shown above. The API credentials travel in separate form fields.
+When the key of an alert that needs acknowledgement contains an IBKR
+account number, Pushover receives the random alias shown above. The API credentials travel in separate form fields.
 The reporter reads Pushover's answer back, in full and within a size limit: only a 2xx answer whose whole body is one JSON object
 with `"status":1` is a delivery. Any other answer, a cut-off or oversized one,
 or none, is a failure that is retried at the next firing, and the error is a
@@ -1556,6 +1567,12 @@ If it exits with an error, read it: it names the channel that failed or the
 file it refused. Nothing is lost; the next run tries again.
 
 ### The reporter's memory
+
+The reporter stores phone aliases only for alerts that repeat until
+acknowledged. After a successful firing saves its final state, it drops
+aliases with no remaining delivery record. It limits the alias file to
+4 MiB and refuses to overwrite a larger file. A busy lock causes immediate
+redaction. Neither a damaged mapping nor a busy lock stops a warning.
 
 A firing reads the run's log as a stream and recovers it once, for the alerts,
 the summary and the chain of earlier runs alike; an earlier run's log is read
@@ -2671,7 +2688,7 @@ the other cards are unaffected.
 | `<account>: the run's settings file is missing`, urgent, and the unit failed | Class: capital-safety. `run.env` is missing or empty, but the account has run: the reporter's marker `<account>.ran` is in `/var/lib/trend-investing/reports`, or a `.log` file is in the engine's folder, or that folder cannot be listed. It does not know which log to read, so nothing in the log is sent and no summary; it does not check the heartbeat (the alert says why it is unchecked), sends no ping, and the firing fails | Write `run.env` back as `docs/runbooks/durable-log.md`, "Restarting an engine", says; the next firing follows the log. Never delete the marker to silence this: it records that a run happened |
 | The unit failed: the journal says the log named by `run.env` cannot be read or is missing | `run.env` exists, so a run was started and its log is expected: the reporter sends an alert for the unreadable journal on the channels it can and the firing fails, with no heartbeat ping. The unit's failure is paged once by the hook (`<host>: ti-reporter@boost.service failed`, below), not at every firing, with a reminder at most once an hour while every firing fails | Find the log `TI_RUN` names in `run.env` and restore it or correct `run.env` (`docs/runbooks/durable-log.md`); the next firing follows it |
 | `<account>: state at reporter start: <state>`, urgent, then each open alert with its title beginning "state at reporter start:" | Class: capital-safety. This channel began with the reporter after the log's earlier events: the state file is new or was lost (moved aside, say), or you just named the channel in `-channel`. It is sent no routine history, only what is in force: the page names the engine state and scope, an engaged kill switch, a pending cash read, the margin-cushion alarm, every open alert and, while a session is near, any failed trading unit (named with its manual row; at other hours its own alert tells you), and those open alerts repeat until acknowledged, except one for information, which is sent once. Once per channel | Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with `operator acknowledge` and the key it gives ([operator](operator.md), "Acknowledging an alert"). Check the account on the dashboard or with `journal-query` |
-| `<host>: <unit> failed`, urgent, once per failure: the unit is `ti-engine@boost.service`, `ti-adapter-boost.service`, `ti-reporter@boost.service`, `ti-gateway.service` (the Gateway: it holds back the outside heartbeat while it stays down, and [server](server.md) "What can go wrong" has its row) or `ti-gateway-guard.service` (the Gateway port guard: its hook pages once, a reporter firing retries a missed page and resolves the incident when the guard is `active (exited)`; no reminders or heartbeat hold, [server](server.md), "A failed unit") or `ti-data.service` (the data job, which has no reminders and never holds back the heartbeat; its page ends when a later run ends well, [server](server.md), "A failed unit"). The text names the unit, the failed run's own last journal line as the reason (or, for a run that wrote nothing, systemd's line about that run) and the manual row to read | Class: operational (capital-safety for trading units near a session). A unit failed. For the engine, the adapter and the reporter, systemd does not restart it, though the reporter's timer runs it again within 5 minutes; systemd restarts the Gateway after most stops, but not after exit 64, 65, 77 or 78, nor after three failed starts within 10 minutes. For the data job, its timer runs it again at the next firing. For every unit, the Gateways included, the `ti-unit-failed@<unit>.service` unit started by the unit's `OnFailure=` sent this incident to your own ntfy server and the alerts repository within a minute; Pushover follows the paging invariant above; it carries no balance, account number or secret. The page is keyed by the run that began the failure (systemd's invocation ID). Every run that fails before the unit is seen well again (a unit restarted that fails again, a reporter failing at each firing) is the same failure: no second page and no resolve-and-trigger of its incident, only (engine, adapter, reporter and Gateway; never the data job) `<host>: <unit> still failing`, no more than once per hour, or per escalation period if longer for as long as the unit stays failed, saying since when and, once two or more runs are known to have failed, how many. The reporter's every firing asks systemd for the engine's, the adapter's and the Gateway's state and run at its start too (the data job's only to page it once if the hook could not, and to end its incident when it is inactive): it pages a failure the hook missed, and forgets the page of a unit no longer failed (closing its GitHub issue and cancelling its Pushover emergency first); a failure after that pages again. A reporter's own failure is resolved by its next clean firing. While an engine, an adapter or a Gateway is failed the reporter sends no outside heartbeat ping ([server](server.md), "A failed unit") | Read the unit's row in its chapter (the engine's or the adapter's; for the data job, [server](server.md), "The data job fails"), `journalctl -u <unit>` for the whole reason, then start the engine or the adapter as that row says. Nothing restarts them for you, with one exception: the Gateway healer starts an adapter again after restarting its Gateway, when IBKR's link had not come back by the end of a scheduled window ([server](server.md#the-gateway-is-logged-out), "Gateway healer"); the data job's timer runs it again |
+| `<host>: <unit> failed`, urgent, once per failure: the unit is `ti-engine@boost.service`, `ti-adapter-boost.service`, `ti-reporter@boost.service`, `ti-gateway.service` (the Gateway: it holds back the outside heartbeat while it stays down, and [server](server.md) "What can go wrong" has its row) or `ti-gateway-guard.service` (the Gateway port guard: its hook pages once, a reporter firing retries a missed page and resolves the incident when the guard is `active (exited)`; no reminders or heartbeat hold, [server](server.md), "A failed unit") or `ti-data.service` (the data job, which has no reminders and never holds back the heartbeat; its page ends when a later run ends well, [server](server.md), "A failed unit"). The phone page names the unit and the manual row to read. The last journal line stays on the server | Class: operational (capital-safety for trading units near a session). A unit failed. For the engine, the adapter and the reporter, systemd does not restart it, though the reporter's timer runs it again within 5 minutes; systemd restarts the Gateway after most stops, but not after exit 64, 65, 77 or 78, nor after three failed starts within 10 minutes. For the data job, its timer runs it again at the next firing. For every unit, the Gateways included, the `ti-unit-failed@<unit>.service` unit started by the unit's `OnFailure=` sent this incident to your own ntfy server and the alerts repository within a minute; Pushover follows the paging invariant above; it carries no balance, account number or secret. The page is keyed by the run that began the failure (systemd's invocation ID). Every run that fails before the unit is seen well again (a unit restarted that fails again, a reporter failing at each firing) is the same failure: no second page and no resolve-and-trigger of its incident, only (engine, adapter, reporter and Gateway; never the data job) `<host>: <unit> still failing`, no more than once per hour, or per escalation period if longer for as long as the unit stays failed, saying since when and, once two or more runs are known to have failed, how many. The reporter's every firing asks systemd for the engine's, the adapter's and the Gateway's state and run at its start too (the data job's only to page it once if the hook could not, and to end its incident when it is inactive): it pages a failure the hook missed, and forgets the page of a unit no longer failed (closing its GitHub issue and cancelling its Pushover emergency first); a failure after that pages again. A reporter's own failure is resolved by its next clean firing. While an engine, an adapter or a Gateway is failed the reporter sends no outside heartbeat ping ([server](server.md), "A failed unit") | Read the unit's row in its chapter (the engine's or the adapter's; for the data job, [server](server.md), "The data job fails"), `journalctl -u <unit>` for the whole reason, then start the engine or the adapter as that row says. Nothing restarts them for you, with one exception: the Gateway healer starts an adapter again after restarting its Gateway, when IBKR's link had not come back by the end of a scheduled window ([server](server.md#the-gateway-is-logged-out), "Gateway healer"); the data job's timer runs it again |
 | `<host>: <unit> still failing`, urgent when escalated: "still failing since <time>", plus ", N failed runs" only when two or more runs are known | Class: operational (capital-safety for trading units near a session). The unit paged as `<host>: <unit> failed` is still failed and was never seen well between: a unit that failed once and stays failed (nothing restarts it) gets this reminder no more than once per hour (or per escalation period if longer) with no count, and one that has failed again, run after run, gets it with the count of its failed runs. This is a reminder of the same failure, not a new page. It carries no journal line. It stops when the unit is seen well (a firing finds the engine or the adapter not failed, or the reporter finishes a clean firing), which resolves the incident | Act on the first page's manual row; for the reporter, the row of its error (`journalctl -u ti-reporter@boost`), such as starting the engine once or fixing a channel |
 | A trading unit failed and no page about it came | The hook could not reach a channel (`systemctl status ti-unit-failed@<unit>` shows it failed), or the unit failed before the hook was installed. Outside session-near hours Pushover is held back on purpose, and ntfy and the alerts repository have it. Otherwise the next reporter firing pages it (within 5 minutes), and, while a session is near, the state-at-start page names every failed trading unit | Wait for the next firing; if nothing comes, `systemctl --failed` on the server shows the unit, and the reporter's own error (`journalctl -u ti-reporter@boost`) says why it could not page |
 | `<account>: the reporter cannot deliver to <channel>`, urgent, on the channels that still work | Class: capital-safety. One channel's secret is empty or malformed, or its name in `-channel` is unknown, so that channel is set aside; every alert still goes to the others, the daily summary ends with "Channels not delivering:" naming it, and the run ends with an error naming it (the rows below). Once per channel and problem; nothing reaches the channel set aside until it is fixed | Fix that channel's line in `secrets.env` (alerts and dashboard, "Where alerts go", names each channel's), or the unit's `-channel`; the next firing delivers to it everything it missed |

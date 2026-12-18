@@ -39,3 +39,21 @@ func TestReplaceHandsTheWholeNumberToTheCaller(t *testing.T) {
 		t.Fatalf("the replacement saw %q", seen)
 	}
 }
+
+// TestEmbeddedPhoneNumbers covers the broader phone rule without changing
+// the shared whole-token evidence table (ADR 0028).
+func TestEmbeddedPhoneNumbers(t *testing.T) {
+	for word, want := range map[string]string{
+		"prefixDU7654321suffix": "X", "preDUx1234post": "X", "preDf1234Asuffix": "X",
+		"preu1234post": "X", "prefixAB12345suffix": "X", "duration": "duration",
+		"ti-engine@boost.service": "ti-engine@boost.service", "trad-ira": "trad-ira",
+		"duration-2": "duration-2",
+	} {
+		if got := accountid.MaskEmbedded(word, "X"); got != want {
+			t.Errorf("masked %q as %q, want %q", word, got, want)
+		}
+		if accountid.Contains(word) != (want == "X") {
+			t.Errorf("disagree on %q", word)
+		}
+	}
+}

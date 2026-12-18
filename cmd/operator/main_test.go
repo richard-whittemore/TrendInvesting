@@ -1325,7 +1325,7 @@ func TestUnknownNotificationAliasIsRefused(t *testing.T) {
 		known   = "ack:00000000000000000000000000000001"
 	)
 	state := filepath.Join(t.TempDir(), "state.json")
-	if err := os.WriteFile(state+".aliases.json", []byte(`{"halt@joint":"`+known+`"}`), 0o600); err != nil {
+	if err := os.WriteFile(state+".aliases.json", []byte(`{"halt@joint":"`+known+`"}`), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ state, alias, account string }{
@@ -1335,6 +1335,23 @@ func TestUnknownNotificationAliasIsRefused(t *testing.T) {
 		_, err := invoke(t, "acknowledge", "-inbox", inbox, "-state", tc.state, "-account", tc.account, "-alert", tc.alias, "-by", "owner", "-at", at)
 		if err == nil || !strings.Contains(err.Error(), "unknown alert alias") || len(inboxRecords(t, inbox)) != 0 {
 			t.Errorf("%+v: want unknown alert alias refused before writing, got %v", tc, err)
+		}
+	}
+}
+
+func TestDuplicateAliasMembersRefuseAcknowledgement(t *testing.T) {
+	const x = "ack:00000000000000000000000000000001"
+	const y = "ack:00000000000000000000000000000002"
+	for _, again := range []string{"A@joint", "A\\u0040joint"} {
+		state := filepath.Join(t.TempDir(), "state")
+		raw := `{"A@joint":"` + x + `","` + again + `":"` + y + `","B@joint":"` + x + `"}`
+		if err := os.WriteFile(state+".aliases.json", []byte(raw), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		inbox := t.TempDir()
+		_, err := invoke(t, "acknowledge", "-inbox", inbox, "-state", state, "-account", "joint", "-alert", x, "-by", "owner", "-at", at)
+		if err == nil || len(inboxRecords(t, inbox)) != 0 {
+			t.Errorf("ambiguous member %q redirected acknowledgement", again)
 		}
 	}
 }

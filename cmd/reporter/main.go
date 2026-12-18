@@ -46,7 +46,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/richard-whittemore/TrendInvesting/cmd/internal/alertalias"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -294,11 +293,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		refused = lostRunEnv
 	default:
 		info, statErr = os.Stat(*journalPath)
-		aliases, err := alertalias.Load(*statePath)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("reporter: read alert aliases: %w", err))
-		}
-		history, envelopes, account, alerts, refused = journalReader(*journalPath, *accountName, now(), *ackWithin, seen, aliases)
+		history, envelopes, account, alerts, refused = journalReader(*journalPath, *accountName, now(), *ackWithin, seen)
 		if account != "" {
 			label = account
 		}
@@ -535,6 +530,10 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
 		failures = append(failures, err)
+	} else if len(failures) == 0 {
+		if err := pruneAliases(*statePath, seen); err != nil {
+			_, _ = fmt.Fprintf(out, "reporter: could not prune alert aliases: %v\n", err)
+		}
 	}
 	// A firing that finished without a fault resolves this reporter's own
 	// failure page (the OnFailure hook sent it when an earlier firing failed).
@@ -761,7 +760,7 @@ var openJournal = func(path string) (io.ReadCloser, error) { return os.Open(path
 // records kept and never holds the whole log beside them (manual, "The
 // reporter's memory"): on a 2 GB server a long run's log held whole, and
 // recovered twice, is what got the reporter killed.
-func readJournal(path, instance string, now time.Time, ackWithin time.Duration, seen map[string]bool, aliases map[string]string) (history report.History, envelopes []event.Envelope, account string, alerts []report.Alert, err error) {
+func readJournal(path, instance string, now time.Time, ackWithin time.Duration, seen map[string]bool) (history report.History, envelopes []event.Envelope, account string, alerts []report.Alert, err error) {
 	f, err := openJournal(path)
 	if err != nil {
 		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal: %w", err)
@@ -783,7 +782,7 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 	if err != nil {
 		return report.History{}, nil, "", nil, err
 	}
-	alerts, orders, err := report.JournalAlertsWithAliases(envelopes, entries, instance, aliases)
+	alerts, orders, err := report.JournalAlerts(envelopes, entries, instance)
 	if err != nil {
 		return report.History{}, nil, account, nil, err
 	}
@@ -1031,6 +1030,8 @@ func writeAtomic(path string, raw []byte) error {
 	return writeAtomicMode(path, raw, 0o600)
 }
 
+// writeAtomicMode durably replaces private state (0600) or group-readable
+// aliases (0640), setting the mode before publication (manual "Acknowledging an alert").
 func writeAtomicMode(path string, raw []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".reporter-state-*")
 	if err != nil {
@@ -1060,6 +1061,7 @@ func writeAtomicMode(path string, raw []byte, mode os.FileMode) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
+// syncDirectory makes a state rename durable before use (manual "Acknowledging an alert").
 func syncDirectory(path string) error {
 	dir, err := os.Open(path)
 	if err != nil {

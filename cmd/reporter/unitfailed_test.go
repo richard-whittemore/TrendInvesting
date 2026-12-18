@@ -19,8 +19,8 @@ import (
 // The unit-failure seam: systemd never restarts the engine or the adapter, so
 // a stopped one waits for the owner. The OnFailure hook runs `reporter
 // notify-unit-failed <unit>`, which sends one urgent page through the
-// reporter's channels naming the unit, its last journal line and the manual
-// row, once per failure; the reporter's own firings page a failed trading
+// reporter's channels naming the unit and the manual row once per failure.
+// Phone copies omit the journal line. The reporter's firings page a failed trading
 // unit the hook missed and resolve the page when the unit is no longer failed
 // (ADR 0019, "Alerting"). The channels, systemctl and journalctl are
 // stand-ins.
@@ -159,7 +159,11 @@ func TestTheHookPagesBothChannelsOnceWithTheUnitTheReasonAndTheManualRow(t *test
 		if pagesFor(r, host, "ti-adapter-boost.service") < 1 {
 			t.Fatalf("%s took no page for the unit:\n%s", host, got)
 		}
-		for _, want := range []string{"ReconcileIncomplete", "docs/manual/ibkr-adapter.md", "The adapter's unit failed"} {
+		reason := "ReconcileIncomplete"
+		if host == ntfyHost {
+			reason = "last journal line is on the server only"
+		}
+		for _, want := range []string{reason, "docs/manual/ibkr-adapter.md", "The adapter's unit failed"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: the page lacks %q:\n%s", host, want, got)
 			}
@@ -772,7 +776,7 @@ func TestTheReasonIsTheFailedRunsNeverAnEarlierOnes(t *testing.T) {
 		if err := notify(t, r, t.TempDir(), systemd, twoChannels(), unit); err != nil {
 			t.Fatal(err)
 		}
-		return strings.Join(r.to(ntfyHost), "\n")
+		return strings.Join(r.to(pdHost), "\n")
 	}
 	t.Run("the run wrote its own line", func(t *testing.T) {
 		systemd := newStandInSystemd(t)

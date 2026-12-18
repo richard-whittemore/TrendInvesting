@@ -624,11 +624,9 @@ func TestNotificationKeyAcknowledgesOnlyItsIncident(t *testing.T) {
 	if err != nil || len(unresolved) != 2 || unresolved[0].Acknowledged || unresolved[1].Acknowledged {
 		t.Fatalf("an unmapped alias matched a local incident: %v, %v", unresolved, err)
 	}
-	mapped, _, err := report.JournalAlertsWithAliases(s.out, entriesOf(s), "boost", map[string]string{
-		before[0].Key: alias, before[1].Key: "ack:00000000000000000000000000000002",
-	})
-	if err != nil || len(mapped) != 2 || !mapped[0].Acknowledged || mapped[1].Acknowledged || mapped[0].Key != before[0].Key {
-		t.Fatalf("stored alias must acknowledge only its local incident: %v, %v", mapped, err)
+	reported, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+	if err != nil || len(reported) != 2 || reported[0].Acknowledged || reported[1].Acknowledged {
+		t.Fatalf("direct alias must not stop repeats: %v, %v", reported, err)
 	}
 	s.ack("resolved", event.AlertAcknowledgedSchemaVersion, event.AlertAcknowledgedPayload{
 		AccountID: account, AlertKey: before[0].Key, AcknowledgedBy: "owner", AcknowledgedAt: day(1),

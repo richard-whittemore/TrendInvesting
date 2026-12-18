@@ -127,9 +127,9 @@ func episodeSentence(unit string) string {
 
 // UnitFailedAlert is the urgent page for a failed run of a unit: its name,
 // the reason (the failed run's own last line, or systemd's line about it,
-// already cleaned by UnitFailedReason) and the manual row to read. It carries
-// no account number, balance or secret, and its public text, for a public
-// ntfy relay, leaves out the journal line, which is read on the server.
+// already cleaned by UnitFailedReason) and the manual row to read. Phone
+// channels must use PublicBody because the journal can name accounts the
+// hook cannot identify (ADR 0028, manual "A failed unit").
 func UnitFailedAlert(host, unit, invocation, reason string, at time.Time) Alert {
 	head := fmt.Sprintf("The unit %s is failed as of %s.", unit, at.UTC().Format(time.RFC3339))
 	tail := fmt.Sprintf("%s Read %s, then `journalctl -u %s` on the server. %s", restartSentence(unit), UnitManualRow(unit), unit, episodeSentence(unit))

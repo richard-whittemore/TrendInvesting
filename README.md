@@ -153,11 +153,14 @@ runs one engine per account, each in its own mode. It runs eight Go programs
 `ti-gateway-start`, `ti-gateway-heal` and `universe-rank`), the Python IBKR
 adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Pushover pages give the title, what to do now and the alert key.
-The project's own ntfy carries the full alert and the daily summary. Both
-channels mask IBKR account numbers. When the local key contains an account
-number, the reporter stores a random `ack:` alias on the server and sends it
-to both channels. [`operator acknowledge`](docs/manual/operator.md#acknowledging-an-alert)
-accepts the alias or the original key. The dashboard retains the
+The project's own ntfy carries the daily summary and detailed alerts.
+Both phone channels mask account numbers even inside identifiers. Failed-unit
+pages leave the journal excerpt on the server. For alerts that repeat until
+acknowledged, the reporter replaces a sensitive key with a random `ack:`
+alias saved on the server. Other sensitive keys and keys it cannot safely
+save appear as `[redacted]`. [`operator acknowledge`](docs/manual/operator.md#acknowledging-an-alert)
+resolves the alias before recording the original key. With an older operator,
+use the dashboard key and omit `-state`. The dashboard retains the
 full text for the alerts it lists. The reporter also sends a Healthchecks
 heartbeat and opens issues in a private alerts repository.
 Built, not yet installed there: a watchdog that restarts

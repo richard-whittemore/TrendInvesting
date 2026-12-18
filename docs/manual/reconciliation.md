@@ -1254,9 +1254,9 @@ puts the status back to `"read"`.
 ti-flex@<instance>.service failed`: to
 ntfy and the alerts repository within a minute, and to Pushover only between
 5:30 a.m. and 4 p.m. New York on a trading day ([alerts and
-dashboard](alerts-and-dashboard.md)). Your own ntfy server's copy quotes the
-reading's last journal line; the alerts repository's and a public ntfy
-relay's leave it out. While a maintenance window is open (`ti-release` opens
+dashboard](alerts-and-dashboard.md)). The phone channels and alerts repository omit the
+reading's last journal line. Read it with `journalctl -u ti-flex@<instance>`
+on the server. While a maintenance window is open (`ti-release` opens
 one for an install, `ti-maintenance` by hand; 30 minutes at most) the page is
 held, and sent after it closes if the reader is still failed. It is not repeated: a reading that
 fails again, the next morning too, is the same failure until one reads well.
