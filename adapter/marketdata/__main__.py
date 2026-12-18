@@ -11,9 +11,10 @@ MASSIVE_API_KEY, --secrets-file, or the Mac Keychain, and is never printed;
 never the network, and writes the engines' input stream to --stream.
 ``retract --session D --reason TEXT`` records that the exchange cancelled
 the session D (no key, no network); the encoder then writes it as a
-market.session.retracted. ``verify --first D`` reads every whole-market bar
-recording in DIR dated D to --asof, checks each as the encoder does, prints
-every failure and exits 1 if any failed; it writes nothing (manual, Market
+market.session.retracted. ``verify --first D`` reads the whole-market bar
+recordings in DIR dated D to --asof, checks their file identity, raw flag and
+bar dates, names each session with no recording, prints every failure and
+exits 1 if any failed; it writes nothing (manual, Market
 data, "Checking recordings before an upgrade")."""
 import argparse
 import datetime as dt

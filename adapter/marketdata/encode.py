@@ -290,12 +290,15 @@ def _read_bar_recording(directory, name, listing, kind, day):
 
 
 def verify_recordings(directory, first, last):
-    """(files checked, [failure]) for every grouped and universe recording in
-    ``directory`` whose file-name date lies in first..last: each read and
-    checked as iter_sessions reads it, and a day with both checked for
-    agreement. Read-only, and it goes on past a failure so every bad file is
-    named at once (manual, Market data, "Checking recordings before an
-    upgrade")."""
+    """(files checked, [failure]) for the grouped and universe recordings of
+    first..last in ``directory``: each file named for a day in the span is
+    read and checked as iter_sessions checks it (digest, kind, session, the
+    raw adjusted flag and each bar's New York date), a day with both files is
+    checked for agreement, and each NYSE session with neither file and no
+    recorded retraction is named, so an empty or wrong folder fails. It does
+    not check bar values, splits, dividends, sectors or the streams.
+    Read-only, and it goes on past a failure so every problem is named at
+    once (manual, Market data, "Checking recordings before an upgrade")."""
     days = collections.defaultdict(dict)
     for kind in ("grouped", "universe"):
         for path in glob.glob(os.path.join(directory, kind + "_*.json")):
@@ -304,11 +307,21 @@ def verify_recordings(directory, first, last):
                 day = dt.date.fromisoformat(stem)
             except ValueError:
                 continue
-            if first <= day <= last:
+            if stem == day.isoformat() and first <= day <= last:
                 days[day][kind] = os.path.basename(path)
     checked, failed = 0, []
+    try:
+        retracted = load_retractions(directory)
+    except Exception as e:   # reported like any other failure
+        retracted = {}
+        failed.append("{}: the retractions cannot be read: {}: {}".format(directory, type(e).__name__, e))
+    for day in nyse_calendar.sessions(first, last):
+        if day not in days and day not in retracted:
+            failed.append("no recording for trading day {}".format(day))
     for day in sorted(days):
         good = {}
+        if day in retracted:
+            failed.append("{}: the exchange-cancelled session {} has bar recordings".format(directory, day))
         for kind, name in sorted(days[day].items()):
             checked += 1
             try:

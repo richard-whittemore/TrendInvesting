@@ -181,7 +181,37 @@ class VerifyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             for day in (before, after):
                 self.write(d, dict(recording(), session=str(day), adjusted=True), "grouped_{}.json".format(day))
-            self.assertEqual(encode.verify_recordings(d, DAY, DAY), (0, []))
+            self.write(d, recording())
+            self.assertEqual(encode.verify_recordings(d, DAY, DAY), (1, []))
+
+    def test_every_session_without_a_recording_is_named(self):
+        later = DAY + dt.timedelta(days=2)
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, recording())
+            checked, failed = encode.verify_recordings(d, DAY, later)
+            self.assertEqual(checked, 1)
+            self.assertEqual(failed, ["no recording for trading day 2026-03-11",
+                                      "no recording for trading day 2026-03-12"])
+            encode.record_retraction(d, dt.date(2026, 3, 11), "test closure")
+            self.assertEqual(encode.verify_recordings(d, DAY, later)[1],
+                             ["no recording for trading day 2026-03-12"])
+
+    def test_empty_or_wrong_folder_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual(checked, 0)
+            self.assertEqual(failed, ["no recording for trading day 2026-03-10"])
+            with patch("sys.stdout"):
+                self.assertEqual(cli.main(["verify", "--out", d, "--first", str(DAY), "--asof", str(DAY)]), 1)
+            with patch("sys.stdout"):
+                self.assertEqual(cli.main(["verify", "--out", os.path.join(d, "nowhere"),
+                                           "--first", str(DAY), "--asof", str(DAY)]), 1)
+
+    def test_only_the_iso_file_name_is_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, recording())
+            self.write(d, dict(recording("universe"), adjusted=True), "universe_20260310.json")
+            self.assertEqual(encode.verify_recordings(d, DAY, DAY), (1, []))
 
     def test_command_exit_status(self):
         with tempfile.TemporaryDirectory() as d:
