@@ -112,9 +112,15 @@ happened": the `operator` tool has four commands (the kill switch, an
 approval, a rebalance clearance and an acknowledgement), and none of them
 records a market or account event. What you can do is check the difference
 at IBKR, write down what you found, and either clear the incident or carry
-it into a fresh run. A fresh run's book starts from the first account
-snapshot it reads, so a difference you have explained is not seen again;
-that is why the approval is your attestation and must follow a real check.
+it into a fresh run. Explaining a difference does not make it the book. A
+fresh run never adopts IBKR's first reading because you understand it: the
+adapter compares that reading with a book it already has, either the
+previous run's last close (its holdings and total cash, adjusted by the
+fills recorded since) or the starting book your approval states, and it
+withholds the reading when it matches neither. With no book to hold, the
+engine finds that reading unverifiable and the account is **Halted** again
+on the fresh run's first reading. The approval is your attestation, so it
+must follow a real check.
 
 1. **Explain every difference at IBKR**, item by item, and write down what
    you found (in the issue for the incident, or your own notes; the
@@ -134,7 +140,28 @@ that is why the approval is your attestation and must follow a real check.
    Start the adapter again only after the fresh run's engine is running. Keep the log and the journal: they are evidence, never
    edited or deleted (ADR 0018).
 4. **To leave the incident behind** (every difference explained), write the
-   approval clearing it by its ID. `operator` is installed on the server
+   approval clearing it by its ID. First decide which of two approvals this
+   is; they differ in what the fresh run's first reading is compared with:
+
+   - **An unchanged-book approval** states no book. Use it only when
+     IBKR's holdings are still the previous close's adjusted by the fills
+     the log records, and the cash is still that close's adjusted by them.
+     The first reading is compared with that close: holdings must match
+     share for share, and total cash within 1% of net liquidation. A
+     reading that does not match is withheld and the account is Halted on
+     it.
+   - **A changed-book approval** adds `-positions`, `-cash` and
+     `-currency USD`. Use it whenever something changed that no fill in the
+     log explains: a trade by hand, a transfer, a corporate action, or a
+     difference you could only explain at IBKR. Read every holding and the
+     total cash (`TotalCashValue`) in USD at IBKR once no order of the
+     program's is still working, and type the approval right after: its
+     time is the book's cutoff. List every holding, and give
+     `-positions ''` when none are held. A book stated in another currency
+     is never compared.
+
+   Either way, the first reading must match the book the fresh run is
+   compared with, or it is withheld. `operator` is installed on the server
    ([server](../manual/server.md), "Reading the logs and the kill switch on
    the server"), so write it there, as `ti-trader`, with `-out` naming a
    file in the account's state directory. First define
@@ -146,6 +173,10 @@ that is why the approval is your attestation and must follow a real check.
      -clear-incident <incident id> -out /var/lib/trend-investing/engines/<instance>/approval-<new run>.json
    ```
 
+   For a changed-book approval, add `-positions 'SYM=shares,...'
+   -cash <TotalCashValue> -currency USD` to the same command, and leave out
+   `-at`.
+
    `operator approve` reads the incident's ID, the latch and the sale
    attempt from the log ([operator](../manual/operator.md), "An approval").
    Check that the file name the tool printed matches the log you approved.
@@ -154,7 +185,9 @@ that is why the approval is your attestation and must follow a real check.
 5. **To restart but stay restricted** (something is not yet explained),
    leave out `-clear-incident`: the approval carries the incident in force,
    in the same state and scope (`total-cash` included), and the new run
-   starts under it. Buys stay refused until you clear it in a later run.
+   starts under it. Buys stay refused until you clear it in a later run. The
+   fresh run's first reading is compared as in step 4, so a change no fill
+   explains needs the stated book here too, or that reading is withheld.
 6. If the tool warns that the kill switch was engaged, and you still want
    it on: a fresh run starts with it released. [Record it again](../manual/states-and-kill-switch.md#the-kill-switch)
    in the account's inbox before the start (`docs/runbooks/durable-log.md`, "Start a fresh run after
@@ -170,7 +203,10 @@ Some cases need one more step before step 4:
 
 - **A missed dividend, fee or interest charge (IRAs):** the account is
   Degraded on `total-cash`; every buy is refused, sells continue. Check the
-  item on IBKR's cash activity, then clear. Two items that cancel each other
+  item on IBKR's cash activity, then clear with a changed-book approval
+  stating the total cash you read in USD (and every holding): no fill or
+  journal entry explains that posting, so an unchanged-book approval
+  leaves the first reading to be judged against the old close. Two items that cancel each other
   out (a fee and a credit of the same amount) leave the total unchanged and
   are never detected: the statement is the only check.
 - **A fill IBKR made that the engine never recorded:** check the trade at
@@ -179,12 +215,16 @@ Some cases need one more step before step 4:
   its fill is not in the log: there is no tested procedure, so ask the
   developer (`docs/runbooks/missed-rebalance.md`, "A stuck rebalance").
 - **A trade by hand:** decide whether to keep it or undo it at IBKR (with
-  the kill switch on, and nothing of the program's working). The next
-  decision trades from what IBKR then holds.
+  the kill switch on, and nothing of the program's working). No fill of it
+  is recorded, so the fresh run needs a changed-book approval stating what
+  IBKR then holds: an unchanged-book approval would meet a first reading
+  that matches no earlier book, and halt on it. The next decision trades
+  from that stated book.
 - **A corporate action other than a split or dividend** (a merger, a
   delisting, a symbol change): the account is Halted, unverifiable. Check
   what IBKR now holds for that stock. There is no way to record the action
-  for the program; clear once the holding is understood. For an IRA, the
+  for the program; clear once the holding is understood, with a changed-book
+  approval stating the holdings and cash you read. For an IRA, the
   next rebalance sells what the rule no longer targets.
 
 ## If the system itself is silent
