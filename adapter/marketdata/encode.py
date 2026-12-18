@@ -289,6 +289,38 @@ def _read_bar_recording(directory, name, listing, kind, day):
     return rec
 
 
+def verify_recordings(directory, first, last):
+    """(files checked, [failure]) for every grouped and universe recording in
+    ``directory`` whose file-name date lies in first..last: each read and
+    checked as iter_sessions reads it, and a day with both checked for
+    agreement. Read-only, and it goes on past a failure so every bad file is
+    named at once (manual, Market data, "Checking recordings before an
+    upgrade")."""
+    days = collections.defaultdict(dict)
+    for kind in ("grouped", "universe"):
+        for path in glob.glob(os.path.join(directory, kind + "_*.json")):
+            stem = os.path.basename(path)[len(kind) + 1:-len(".json")]
+            try:
+                day = dt.date.fromisoformat(stem)
+            except ValueError:
+                continue
+            if first <= day <= last:
+                days[day][kind] = os.path.basename(path)
+    checked, failed = 0, []
+    for day in sorted(days):
+        good = {}
+        for kind, name in sorted(days[day].items()):
+            checked += 1
+            try:
+                good[kind] = sorted(map(record.canonical, _read_bar_recording(directory, name, None, kind, day)["bars"]))
+            except Exception as e:   # any failure is reported; the check never stops at the first
+                failed.append("{}: {}: {}".format(os.path.join(directory, name), type(e).__name__, e))
+        if len(good) == 2 and good["grouped"] != good["universe"]:
+            failed.append("{}: the grouped and universe recordings of {} hold different bars".format(
+                os.path.join(directory, days[day]["universe"]), day))
+    return checked, failed
+
+
 def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=None):
     """The sessions of load_sessions, read, checked and yielded one at a
     time, so a caller that keeps only part of each holds one day's

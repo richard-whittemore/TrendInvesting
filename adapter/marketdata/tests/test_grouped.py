@@ -6,6 +6,7 @@ import unittest
 from functools import partial
 from unittest.mock import Mock, patch
 
+from marketdata import __main__ as cli
 from marketdata import encode, history, massive, record, steps, tidata
 from marketdata.tests.test_marketdata import NOW, agg, ticker
 
@@ -126,3 +127,73 @@ class GroupedTest(unittest.TestCase):
                 bar["t"] = midnight
                 history.backfill(client, d, day, 1, now=lambda: NOW)
                 self.assertEqual(encode.load_sessions(d, day, day)[0].bars["A"], bar)
+
+
+class VerifyTest(unittest.TestCase):
+    """The read-only pre-upgrade check (manual, Market data, "Checking recordings before an upgrade")."""
+
+    def write(self, d, rec, name=None):
+        path = record.write(d, rec)
+        if name and os.path.basename(path) != name:
+            os.rename(path, os.path.join(d, name))
+        return name or os.path.basename(path)
+
+    def test_clean_folder_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, recording())
+            self.write(d, recording("universe"))
+            self.assertEqual(encode.verify_recordings(d, DAY, DAY), (2, []))
+
+    def test_every_failing_file_is_named_not_only_the_first(self):
+        later = DAY + dt.timedelta(days=1)
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, dict(recording(), adjusted=True))
+            self.write(d, dict(recording("universe"), session=str(later), bars=rows()),
+                       "universe_{}.json".format(later))
+            self.write(d, dict(recording(), session="2026-03-09"), "grouped_{}.json".format(later))
+            before = sorted(os.listdir(d))
+            checked, failed = encode.verify_recordings(d, DAY, later)
+            self.assertEqual(checked, 3)
+            self.assertEqual([os.path.basename(f.split(":")[0]) for f in failed],
+                             ["grouped_2026-03-10.json", "grouped_2026-03-11.json", "universe_2026-03-11.json"])
+            self.assertIn("adjusted", failed[0])
+            self.assertIn("session", failed[1])
+            self.assertIn("in New York", failed[2])
+            self.assertEqual(sorted(os.listdir(d)), before)
+
+    def test_pair_that_disagrees_and_unreadable_file_are_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, recording())
+            self.write(d, dict(recording("universe"), bars=rows()[:1]))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual(checked, 2)
+            self.assertEqual(len(failed), 1)
+            self.assertIn("different bars", failed[0])
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "grouped_{}.json".format(DAY)), "w") as f:
+                f.write("{}")
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual((checked, len(failed)), (1, 1))
+            self.assertIn("grouped_2026-03-10.json", failed[0])
+
+    def test_files_outside_the_span_are_not_read(self):
+        before, after = DAY - dt.timedelta(days=1), DAY + dt.timedelta(days=1)
+        with tempfile.TemporaryDirectory() as d:
+            for day in (before, after):
+                self.write(d, dict(recording(), session=str(day), adjusted=True), "grouped_{}.json".format(day))
+            self.assertEqual(encode.verify_recordings(d, DAY, DAY), (0, []))
+
+    def test_command_exit_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, recording())
+            with patch("sys.stdout") as out:
+                self.assertEqual(cli.main(["verify", "--out", d, "--first", str(DAY), "--asof", str(DAY)]), 0)
+            self.assertIn("1 recordings checked, 0 failed", "".join(c.args[0] for c in out.write.call_args_list))
+            self.write(d, dict(recording("universe"), adjusted=True))
+            with patch("sys.stdout") as out:
+                self.assertEqual(cli.main(["verify", "--out", d, "--first", str(DAY), "--asof", str(DAY)]), 1)
+            text = "".join(c.args[0] for c in out.write.call_args_list)
+            self.assertIn("universe_2026-03-10.json", text)
+            self.assertIn("2 recordings checked, 1 failed", text)
+            with patch("sys.stderr"):
+                self.assertEqual(cli.main(["verify", "--out", d]), 1)
