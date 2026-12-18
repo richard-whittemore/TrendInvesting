@@ -73,14 +73,15 @@ def _digest(text):
 
 
 def write_log(path, configuration_hash="hash-boost", strategy_version="boost/r1/test", inputs=1, config=None,
-              approval=None):
+              approval=None, first_fields=None):
     """A durable log in the engine's shape (testdata/boost-fixture.log is one
     the engine wrote): a header, then one committed group per input, the
     first the configuration input carrying ``config`` (default the shipped
     Boost configuration), the others inputs only, no decisions. With
     ``approval`` (an input ID), the second input is the run's Run approval
     under that ID, which names a fresh run after an earlier one. Each
-    record's hash is chained as LOG_CHAIN_ALGORITHM states."""
+    record's hash is chained as LOG_CHAIN_ALGORITHM states, including
+    any changes to the first envelope's ID or type in ``first_fields``."""
     header = {"chain_algorithm": CHAIN, "configuration_hash": configuration_hash, "log_version": 1,
               "strategy_version": strategy_version}
     lines = [json.dumps(header, sort_keys=True, separators=(",", ":"))]
@@ -98,6 +99,8 @@ def write_log(path, configuration_hash="hash-boost", strategy_version="boost/r1/
                     "source": "engine", "strategy_version": strategy_version,
                     "configuration_hash": configuration_hash,
                     "payload_hash": hashlib.sha256(raw.encode()).hexdigest(), "payload": payload}
+        if n == 1 and first_fields:
+            envelope.update(first_fields)
         chain = tidata.engine_log.chain_next(chain, "input", envelope, raw.encode("utf-8"))
         digest = "sha256:" + chain.hex()
         lines.append(json.dumps({"record": {"sequence": n, "kind": "input", "envelope": envelope,
@@ -492,13 +495,13 @@ class EngineLogTest(unittest.TestCase):
     def test_a_first_input_that_is_not_the_runs_configuration_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d, RUN + ".log")
-            for old, new in (('"type":"strategy.target-weight.configuration"', '"type":"x"'),
-                             ('"id":"configuration:hash-boost"', '"id":"configuration:hash-other"'),
-                             ('"strategy_id":"boost"', '"strategy_id":"momentum"')):
-                write_log(p)
-                p.write_text(p.read_text().replace(old, new, 1))
-                with self.assertRaises(tidata.Refused, msg=new):
+            for fields in ({"type": "x"}, {"id": "configuration:hash-other"}):
+                write_log(p, first_fields=fields)
+                with self.assertRaisesRegex(tidata.Refused, "first input is not its configuration", msg=fields):
                     tidata.read_engine_log(str(p))
+            write_log(p, config=dict(shipped_config(), strategy_id="momentum"))
+            with self.assertRaisesRegex(tidata.Refused, "not a Boost configuration"):
+                tidata.read_engine_log(str(p))
 
     def test_a_damaged_commit_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -658,6 +661,43 @@ class DailyTest(unittest.TestCase):
         self.assertEqual(status, 0, err)
         job.client.calls.clear()
         return job
+
+    def assert_broken_chain_refused(self, job, sequence, day, *extra):
+        lines = job.log.read_text().splitlines(keepends=True)
+        index = 2 * sequence - 1  # write_log writes one record and one commit per input.
+        lines[index] = lines[index].replace('"source":"engine"', '"source":"edited"')
+        job.log.write_text("".join(lines))
+        self.assertEqual(tidata.engine_log.read(str(job.log)).chain_break, sequence)
+        files, made = job.files(), job.made
+        with mock.patch.object(tidata, "read_config", wraps=tidata.read_config) as config, \
+                mock.patch.object(tidata, "stream_run", wraps=tidata.stream_run) as folder:
+            status, out, err = job.main(after_settle(day), *extra)
+        self.assertEqual(status, 1, out or err)
+        self.assertIn(str(job.log), err)
+        self.assertIn("record hash chain at record {}".format(sequence), err)
+        config.assert_not_called()
+        folder.assert_not_called()
+        self.assertEqual(job.made, made)
+        self.assertEqual(job.files(), files)
+
+    def test_broken_chain_in_own_folder_refuses_daily_stream(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            self.assert_broken_chain_refused(job, 1, D(2026, 3, 16))
+
+    def test_broken_chain_refuses_warm_up(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assert_broken_chain_refused(Job(root), 1, WARM, "--backfill-from", BASE.isoformat())
+
+    def test_broken_chain_after_valid_resume_prefix_refuses_daily_stream(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            job.write_log(inputs=2)
+            prefix = job.log.read_bytes()
+            job.log = Path(root, "run-resumed.log")
+            job.write_log(inputs=3)
+            self.assertTrue(job.log.read_bytes().startswith(prefix))
+            self.assert_broken_chain_refused(job, 3, D(2026, 3, 16))
 
     def test_the_next_session_is_its_own_stream_numbered_from_one(self):
         with tempfile.TemporaryDirectory() as root:
