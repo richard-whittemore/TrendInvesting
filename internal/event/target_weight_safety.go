@@ -797,3 +797,28 @@ func (p BrokerSnapshotPayload) SchemaVersion() uint32 {
 	}
 	return BrokerSnapshotSchemaVersion
 }
+
+// ConvertsTo reports whether the engine accepts p under an account whose
+// quantity scale is target: the same scale, or whole shares upcast to
+// D7-F's ticks when every quantity is nonnegative and fits (ADR 0026, D7-F;
+// the target-weight handler's quantity normalization).
+func (p BrokerSnapshotPayload) ConvertsTo(target int64) bool {
+	if p.QuantityScale == target {
+		return true
+	}
+	if target != FractionalQuantityScale || p.QuantityScale != 0 {
+		return false
+	}
+	fits := func(q int64) bool { return q >= 0 && q <= math.MaxInt64/FractionalQuantityScale }
+	for _, position := range p.Positions {
+		if !fits(position.Quantity) {
+			return false
+		}
+	}
+	for _, o := range p.OpenOrders {
+		if !fits(o.RemainingQuantity) {
+			return false
+		}
+	}
+	return true
+}

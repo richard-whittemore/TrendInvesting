@@ -135,7 +135,7 @@ func readSells(entries []journal.Entry) sellLog {
 			continue
 		}
 		switch e.Type {
-		case event.BrokerSnapshotEventType:
+		case event.TargetWeightConfigurationEventType, event.BrokerSnapshotEventType:
 			listings.ReadListings(e, account, log.reports, log.buys)
 		case event.SessionClosedEventType:
 			var p event.SessionClosedPayload

@@ -218,7 +218,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 			continue
 		}
 		switch env.Type {
-		case event.BrokerSnapshotEventType:
+		case event.TargetWeightConfigurationEventType, event.BrokerSnapshotEventType:
 			listings.ReadListings(env, accountID, reports)
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload

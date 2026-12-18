@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -677,5 +678,26 @@ func TestListingPreventsRetirementAtRestart(t *testing.T) {
 		if got, err := restart.RebalanceAtEnd(entries, "log"); err != nil || got == nil {
 			t.Errorf("%s: lost rebalance: %v %v", side, got, err)
 		}
+	}
+}
+
+// A listing in a snapshot the engine refused under the account's quantity
+// policy (a fractional snapshot to a whole-share IRA) vetoes nothing: the
+// engine never read it, so the later retirement counts as it did live (ADR
+// 0026, D7-F and point 5).
+func TestRefusedScaleSnapshotDoesNotVetoRetirementAtRestart(t *testing.T) {
+	b := event.BrokerSnapshotPayload{AccountID: iraLogAccount, AsOf: afterMonth, ReadAt: afterMonth, NotAsOfClose: "read during the session", NetLiquidation: 10000, ReadNetLiquidation: 10000, ExcessLiquidity: 10000,
+		QuantityScale: event.FractionalQuantityScale, Positions: []event.BrokerPosition{},
+		OpenOrders: []event.BrokerOrder{{BrokerOrderID: "v", ClientOrderID: "order", InstrumentID: "AAA", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 100000}}}
+	if err := b.ValidateSchema(event.BrokerSnapshotFractionalVersion); err != nil {
+		t.Fatal(err)
+	}
+	p := event.OrderRetiredPayload{AccountID: iraLogAccount, ClientOrderID: "order", InstrumentID: "AAA", Side: event.OrderSideSell, Quantity: 10, LimitPrice: 50, Reason: event.OrderRetiredSessionOver, Detail: "session ended", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: afterMonth}
+	retired := recorded(t, journal.KindInput, "retired", event.OrderRetiredEventType, p.SchemaVersion(), p)
+	without, errWithout := restart.RebalanceAtEnd(recordedLog(t, decidedRecord(t, janDecision), releasedRecord(t, "order", janDecision, event.OrderSideSell), retired), "log")
+	with, errWith := restart.RebalanceAtEnd(recordedLog(t, decidedRecord(t, janDecision), releasedRecord(t, "order", janDecision, event.OrderSideSell),
+		recorded(t, journal.KindInput, "listed", event.BrokerSnapshotEventType, event.BrokerSnapshotFractionalVersion, b), retired), "log")
+	if errWith != nil || errWithout != nil || !reflect.DeepEqual(with, without) {
+		t.Fatalf("refused snapshot changed the rebalance: %+v %v, want %+v %v", with, errWith, without, errWithout)
 	}
 }

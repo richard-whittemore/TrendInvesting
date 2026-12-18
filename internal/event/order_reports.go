@@ -298,6 +298,9 @@ func (r *OrderReports) Listed(p BrokerSnapshotPayload) {
 // without snapshot refusal marks (ADR 0026, points 2 and 5). A later
 // observation cannot erase an earlier claim on a venue order ID.
 type ListingHistory struct {
+	// scale is the account's quantity scale from the log's configuration
+	// input; nil until one is read, when every snapshot is judged as before.
+	scale  *int64
 	last   time.Time
 	owners map[string]string
 	venues map[string]string
@@ -366,9 +369,24 @@ func (h *ListingHistory) Accept(p BrokerSnapshotPayload, lookup func(string) (Or
 
 // ReadListings restores Momentum's retirement veto in all books of a
 // single account, even when sells and buys are read apart (ADR 0026, point 5).
+//
+// A configuration input sets the account's quantity policy: a snapshot the
+// engine refuses under it is journalled unmarked, so it is skipped here as
+// the engine skipped it (ADR 0026, D7-F).
 func (h *ListingHistory) ReadListings(e Envelope, account string, books ...*OrderReports) {
+	if e.Type == TargetWeightConfigurationEventType {
+		var c TargetWeightConfigurationPayload
+		if json.Unmarshal(e.Payload, &c) == nil {
+			scale := c.Execution.QuantityScale()
+			h.scale = &scale
+		}
+		return
+	}
 	var p BrokerSnapshotPayload
 	if e.ID == "" || json.Unmarshal(e.Payload, &p) != nil || p.ValidateSchema(e.SchemaVersion) != nil || account != "" && p.AccountID != account {
+		return
+	}
+	if h.scale != nil && !p.ConvertsTo(*h.scale) {
 		return
 	}
 	lookup := func(id string) (OrderReleasedPayload, bool) {

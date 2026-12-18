@@ -652,7 +652,11 @@ order stays counted, so it is not planned again in that run.
 
 For Momentum, an accepted listing of a released buy or sell on the same
 instrument rules out retirement as never sent. Restart and reporting
-keep that evidence even if no status or execution arrived.
+keep that evidence even if no status or execution arrived. They read only
+the snapshots the engine accepted under the account's quantity rule, taken
+from the log's configuration: a fractional snapshot to a whole-share
+account, or a whole-share one a fractional account cannot convert (a
+negative or too large quantity), lists nothing for them either.
 
 For Boost, an accepted broker snapshot that lists the order on the same instrument
 blocks both clearance and retirement, even if IBKR reports the opposite
@@ -661,7 +665,8 @@ side. When the listing provides no usable IBKR order ID, Boost records
 clearance check separate from `named_orders`, which also includes orders
 that a refused report may have named. Boost also uses version 12 when
 only a refused report named an undecided order with no IBKR ID. In that
-case it leaves `listed` unset and allows clearance. An earlier decision
+case it leaves `listed` unset and allows clearance. A decision whose `listed` is
+null, or anything but true or false, is refused, never read as false. An earlier decision
 cannot distinguish these cases. On recovery the engine and reporter
 treat that ambiguous name as a listing and refuse clearance.
 

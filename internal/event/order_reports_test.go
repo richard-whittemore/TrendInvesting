@@ -471,3 +471,72 @@ func TestReplayListingsChecksWholeSnapshotBeforeLearning(t *testing.T) {
 		t.Fatal("refusals consumed the timestamp or foreign echo claimed the venue")
 	}
 }
+
+// A listing replay accepts only a snapshot the engine would accept under the
+// account's quantity policy, read from the log's configuration input (ADR
+// 0026, D7-F): one the engine refused is journalled unmarked.
+func TestReplayListingsFollowsTheAccountsQuantityPolicy(t *testing.T) {
+	config := func(shares string) event.Envelope {
+		data, err := json.Marshal(map[string]any{"execution": map[string]any{"share_quantity": shares}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event.Envelope{ID: "config", Type: event.TargetWeightConfigurationEventType, Payload: data}
+	}
+	snapshot := func(scale int64, held int64) event.Envelope {
+		version := event.BrokerSnapshotSchemaVersion
+		if scale != 0 {
+			version = event.BrokerSnapshotFractionalVersion
+		}
+		p := event.BrokerSnapshotPayload{AccountID: "ira", AsOf: twSession.Add(time.Minute), NetLiquidation: 10000, ExcessLiquidity: 10000, QuantityScale: scale,
+			Positions:  []event.BrokerPosition{{InstrumentID: "BBB", Quantity: held}},
+			OpenOrders: []event.BrokerOrder{{ClientOrderID: "a", BrokerOrderID: "v1", InstrumentID: "AAA", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 5}}}
+		if scale != 0 {
+			p.ReadAt, p.NotAsOfClose, p.ReadNetLiquidation = p.AsOf, "read during the session", p.NetLiquidation
+		}
+		if err := p.ValidateSchema(version); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event.Envelope{ID: "broker", Type: event.BrokerSnapshotEventType, SchemaVersion: version, Payload: data}
+	}
+	for _, c := range []struct {
+		name, shares string
+		scale, held  int64
+		listed       bool
+	}{
+		{"whole-share account, fractional snapshot", "", event.FractionalQuantityScale, 10000, false},
+		{"fractional account, negative whole-share holding", event.ShareQuantityFractional, 0, -1, false},
+		{"fractional account, whole-share overflow", event.ShareQuantityFractional, 0, math.MaxInt64 / 1000, false},
+		{"fractional account, whole-share upcast", event.ShareQuantityFractional, 0, 3, true},
+		{"whole-share account, whole-share snapshot", "", 0, 3, true},
+		{"no configuration read, fractional snapshot", "none", event.FractionalQuantityScale, 10000, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var history event.ListingHistory
+			book := event.NewOrderReports()
+			book.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "a", InstrumentID: "AAA", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 10})
+			if c.shares != "none" {
+				history.ReadListings(config(c.shares), "ira", book)
+			}
+			history.ReadListings(snapshot(c.scale, c.held), "ira", book)
+			if a, _ := book.Order("a"); a.Venue != c.listed {
+				t.Fatalf("listed %v, want %v", a.Venue, c.listed)
+			}
+		})
+	}
+}
+
+func TestBrokerSnapshotConvertsToRefusesAnOpenOrderThatCannotUpcast(t *testing.T) {
+	p := event.BrokerSnapshotPayload{OpenOrders: []event.BrokerOrder{{RemainingQuantity: math.MaxInt64/event.FractionalQuantityScale + 1}}}
+	if p.ConvertsTo(event.FractionalQuantityScale) {
+		t.Fatal("an open order beyond four-place shares cannot be upcast")
+	}
+	p.OpenOrders[0].RemainingQuantity = 1
+	if !p.ConvertsTo(event.FractionalQuantityScale) || p.ConvertsTo(7) {
+		t.Fatal("whole shares upcast to D7-F's ticks only")
+	}
+}

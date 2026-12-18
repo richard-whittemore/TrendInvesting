@@ -194,7 +194,7 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		}
 		if entry.Kind == journal.KindInput {
 			group = e.ID
-			if isMomentum(strategyID) && e.Type == event.BrokerSnapshotEventType && marked == nil {
+			if isMomentum(strategyID) && (e.Type == event.TargetWeightConfigurationEventType || e.Type == event.BrokerSnapshotEventType) && marked == nil {
 				listings.ReadListings(e, accountID, reports)
 			}
 			for _, o := range orders {
