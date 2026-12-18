@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -87,34 +88,72 @@ func (r Record) Encode() []byte {
 	return append(raw, '\n')
 }
 
-// Decode reads a record back and refuses one the tool would not write: an
-// unknown key, anything but white space after the one record, an unknown
+// decodeObject checks each field name before encoding/json can merge repeated
+// fields or match names ignoring case (docs/manual/operator.md, "The operator
+// inbox"). Each field of T must have an explicit JSON name without options.
+func decodeObject[T any](raw []byte, dst *T) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return errors.New("expected a JSON object")
+	}
+	typ := reflect.TypeFor[T]()
+	seen := make(map[string]bool, typ.NumField())
+	for i := range typ.NumField() {
+		seen[typ.Field(i).Tag.Get("json")] = false
+	}
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		name, _ := token.(string)
+		if repeated, known := seen[name]; !known {
+			return fmt.Errorf("unknown field %q (field names are case-sensitive)", name)
+		} else if repeated {
+			return fmt.Errorf("duplicate field %q", name)
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return err
+		}
+	}
+	return event.DecodeStrict(raw, dst)
+}
+
+// Decode reads a record back and refuses one the tool would not write: a
+// repeated or unknown key, anything but white space after the one record, an unknown
 // type or version, a payload its type refuses, or any field that differs
 // from the record rebuilt from the payload, so a hand-edited or damaged
 // file is never read as another instruction.
 func Decode(raw []byte) (Record, error) {
 	var r Record
-	if err := event.DecodeStrict(raw, &r); errors.Is(err, event.ErrTrailingData) {
+	if err := decodeObject(raw, &r); errors.Is(err, event.ErrTrailingData) {
 		return Record{}, fmt.Errorf("operator: record %s has more after the record: a record file holds exactly one record", r.ID)
 	} else if err != nil {
-		return Record{}, fmt.Errorf("operator: decode the operator record: %w", err)
+		// Read only the claimed ID for the refusal (docs/manual/operator.md, "The operator inbox").
+		var ref struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(raw, &ref)
+		return Record{}, fmt.Errorf("operator: decode the operator record %q: %w", ref.ID, err)
 	}
 	var rebuilt Record
 	var err error
 	switch r.Type {
 	case event.KillSwitchEventType:
 		var p event.KillSwitchPayload
-		if err = json.Unmarshal(r.Payload, &p); err == nil {
+		if err = decodeObject(r.Payload, &p); err == nil {
 			rebuilt, err = KillSwitch(p)
 		}
 	case event.RebalanceClearedEventType:
 		var p event.RebalanceClearedPayload
-		if err = json.Unmarshal(r.Payload, &p); err == nil {
+		if err = decodeObject(r.Payload, &p); err == nil {
 			rebuilt, err = RebalanceCleared(p)
 		}
 	case event.AlertAcknowledgedEventType:
 		var p event.AlertAcknowledgedPayload
-		if err = json.Unmarshal(r.Payload, &p); err == nil {
+		if err = decodeObject(r.Payload, &p); err == nil {
 			rebuilt, err = AlertAcknowledged(p)
 		}
 	default:
@@ -122,7 +161,7 @@ func Decode(raw []byte) (Record, error) {
 	}
 	switch {
 	case err != nil:
-		return Record{}, fmt.Errorf("operator: record %s: %w", r.ID, err)
+		return Record{}, fmt.Errorf("operator: record %s: payload: %w", r.ID, err)
 	case r.SchemaVersion != rebuilt.SchemaVersion:
 		return Record{}, fmt.Errorf("operator: record %s is %s schema version %d, not the version %d this build reads (ADR 0015)", r.ID, r.Type, r.SchemaVersion, rebuilt.SchemaVersion)
 	case r.ID != rebuilt.ID || !r.At.Equal(rebuilt.At) || r.AccountID != rebuilt.AccountID || !bytes.Equal(r.Payload, rebuilt.Payload):

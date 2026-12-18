@@ -114,15 +114,18 @@ func TestADecodedRecordIsExactlyOneTheToolWrites(t *testing.T) {
 		want string
 	}{
 		"not json":              {[]byte("not json"), "decode the operator record"},
+		"invalid field name":    {[]byte(`{1:true}`), "decode the operator record"},
+		"missing value":         {[]byte(`{"id":}`), "decode the operator record"},
 		"an unknown key":        {edit(func(m map[string]any) { m["extra"] = 1 }), "unknown field"},
 		"an unknown type":       {edit(func(m map[string]any) { m["type"] = "operator.unknown" }), "not an operator input"},
 		"another version":       {edit(func(m map[string]any) { m["schema_version"] = 2 }), "schema version 2"},
 		"a released ID":         {edit(func(m map[string]any) { m["id"] = "operator.kill-switch:joint:2026-10-17T14:30:06Z" }), "is not the record"},
 		"an edited detail":      {edit(func(m map[string]any) { m["payload"].(map[string]any)["detail"] = "other" }), "is not the record"},
-		"a payload key":         {edit(func(m map[string]any) { m["payload"].(map[string]any)["extra"] = true }), "is not the record"},
+		"a payload key":         {edit(func(m map[string]any) { m["payload"].(map[string]any)["extra"] = true }), `unknown field "extra"`},
+		"payload whitespace":    {bytes.Replace(good.Encode(), []byte(`"engaged":`), []byte(`"engaged": `), 1), "is not the record"},
 		"an engaged null":       {edit(func(m map[string]any) { m["payload"].(map[string]any)["engaged"] = nil }), "engaged must be stated"},
-		"a bad clearance":       {edit(func(m map[string]any) { m["type"] = event.RebalanceClearedEventType }), "rebalance cleared"},
-		"a bad acknowledgement": {edit(func(m map[string]any) { m["type"] = event.AlertAcknowledgedEventType }), "alert acknowledged"},
+		"a bad clearance":       {edit(func(m map[string]any) { m["type"] = event.RebalanceClearedEventType }), `unknown field "engaged"`},
+		"a bad acknowledgement": {edit(func(m map[string]any) { m["type"] = event.AlertAcknowledgedEventType }), `unknown field "as_of"`},
 		"an invalid input":      {edit(func(m map[string]any) { m["payload"].(map[string]any)["operator"] = "" }), "operator is required"},
 		"a second record":       {append(good.Encode(), good.Encode()...), "after the record"},
 		"trailing bytes":        {append(good.Encode(), []byte("}")...), "after the record"},
@@ -130,6 +133,39 @@ func TestADecodedRecordIsExactlyOneTheToolWrites(t *testing.T) {
 		if _, err := operator.Decode(c.raw); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: Decode = %v, want a refusal saying %q", name, err, c.want)
 		}
+	}
+}
+
+func TestDecodeRequiresUniqueExactFieldNames(t *testing.T) {
+	r, err := operator.KillSwitch(engage())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(r.Encode())
+	for _, tc := range []struct {
+		name, field, replacement, want string
+	}{
+		{"duplicate payload", `"payload":`, `"payload":{"engaged":false},"payload":`, `duplicate field "payload"`},
+		{"duplicate type", `"type":`, `"type":"operator.unknown","type":`, `duplicate field "type"`},
+		{"escaped duplicate", `"type":`, `"t\u0079pe":"operator.unknown","type":`, `duplicate field "type"`},
+		{"outer case", `"payload":`, `"Payload":`, `unknown field "Payload"`},
+		{"duplicate payload field", `"engaged":`, `"engaged":false,"engaged":`, `duplicate field "engaged"`},
+		{"payload case", `"engaged":`, `"Engaged":`, `unknown field "Engaged"`},
+		{"valid", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := strings.Replace(raw, tc.field, tc.replacement, 1)
+			got, err := operator.Decode([]byte(input))
+			if tc.want == "" {
+				if err != nil || !bytes.Equal(got.Encode(), r.Encode()) {
+					t.Fatalf("Decode = %+v, %v, want the original record", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), r.ID) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Decode = %v, want record %s and %s", err, r.ID, tc.want)
+			}
+		})
 	}
 }
 

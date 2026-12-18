@@ -164,6 +164,8 @@ engine may run on machines whose clocks differ by that much.
 
 A file the engine cannot read (hand-edited, damaged, or holding more than
 one record) is never used.
+The engine refuses a record file without recording it if a field name
+appears twice or uses the wrong capitalization, even inside the payload.
 One the engine refuses (for another account, backdated before a later kill
 switch, or a clearance that does not match) is recorded with no effect. The engine prints
 `engine: refused operator record <file>` and the reason on its output
