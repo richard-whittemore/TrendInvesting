@@ -2,6 +2,7 @@
 Massive's own, so a rehearsal fails only for what it is meant to catch
 (manual, Market data, Recording)."""
 
+import datetime as dt
 import importlib.util
 import os
 import sys
@@ -10,7 +11,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 
-from adapter.marketdata import massive  # noqa: E402
+from adapter.marketdata import massive, steps  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("massive_standin", os.path.join(HERE, "massive-standin.py"))
 standin = importlib.util.module_from_spec(spec)
@@ -23,6 +24,11 @@ class StandinReplies(unittest.TestCase):
         body = standin.reply(path)
         self.assertIsNone(massive.check_page(path, body))
         self.assertEqual(body["resultsCount"], len(body["results"]))
+
+    def test_grouped_reply_passes_the_session_bar_checks(self):
+        session = dt.date(2026, 12, 17)
+        body = standin.reply("/v2/aggs/grouped/locale/us/market/stocks/" + session.isoformat())
+        self.assertEqual(steps.grouped_bars(body, session), body["results"])
 
     def test_reference_replies_pass_the_page_checks(self):
         for path in ("/v3/reference/splits", "/v3/reference/dividends"):
