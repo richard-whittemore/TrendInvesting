@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from marketdata import encode, massive, nyse_calendar, record, tidata
-from marketdata.tests.test_marketdata import midnight_ms
+from marketdata.tests.test_marketdata import make_client, midnight_ms
 
 D = dt.date
 UTC = dt.timezone.utc
@@ -51,7 +51,7 @@ class FakeMassive:
     def grouped(self, day):
         self.calls.append(("grouped", day))
         if day in self.empty:
-            return {"status": "OK", "resultsCount": 0, "results": []}
+            return {"status": "OK", "resultsCount": 0}
         other = {"T": "OTHER", "o": 9, "h": 9, "l": 9, "c": 9, "v": 1, "t": midnight_ms(day)}
         return {"status": "OK", "adjusted": False, "resultsCount": 2, "results": [spy(day), other]}
 
@@ -1044,24 +1044,22 @@ class BoostRetractionTest(unittest.TestCase):
         self.warm()
         self.fire(D(2026, 3, 16))
         self.retract(self.CANCELLED)
-        normal = self.job.client.grouped
         for answer in ({}, None, [], {"status": "OK"}, {"status": "DELAYED", "resultsCount": 0}, {"resultsCount": 0},
                        {"status": "OK", "resultsCount": 3}, {"status": "OK", "resultsCount": False},
                        {"status": "OK", "resultsCount": 0, "results": "none"},
                        {"status": "OK", "resultsCount": 0, "results": {}},
                        {"status": "OK", "resultsCount": 0, "results": [], "next_url": False},
-                       {"status": "OK", "resultsCount": 0}):
-            with mock.patch.object(self.job.client, "grouped",
-                                   lambda day, a=answer: a if day == self.CANCELLED else normal(day)):
-                for day in (self.CANCELLED, D(2026, 3, 18)):
-                    with self.subTest(answer=answer, day=day):
-                        err = self.refused(day)
-                        self.assertIn("2026-03-17", err)
-                        self.assertIn("does not confirm", err)
-        with mock.patch.object(self.job.client, "grouped",
-                               lambda day: {"status": "OK", "resultsCount": 0, "results": []}
-                               if day == self.CANCELLED else normal(day)):
-            self.assertEqual(self.fire(D(2026, 3, 18)), self.path("2026-03-18"))
+                       {"status": "OK", "resultsCount": 0, "results": None}):
+            for day in (self.CANCELLED, D(2026, 3, 18)):
+                with self.subTest(answer=answer, day=day):
+                    self.job.client, _, _ = make_client(answer)
+                    err = self.refused(day)
+                    self.assertIn("Refused: Massive's answer for 2026-03-17, which is retracted, "
+                                  "does not confirm that the day had no trading", err)
+        empty = {"status": "OK", "results": []}
+        following = D(2026, 3, 18)
+        self.job.client, _, _ = make_client(dict(empty, resultsCount=0), FakeMassive().grouped(following), empty, empty)
+        self.assertEqual(self.fire(following), self.path("2026-03-18"))
 
     def test_an_error_for_the_cancelled_day_is_no_confirmation(self):
         self.warm()

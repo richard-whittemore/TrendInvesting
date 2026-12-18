@@ -173,6 +173,21 @@ class ClientTest(unittest.TestCase):
             client.tickers(DAY, "CS")
         self.assertEqual(len(opener.requests), 2)
 
+    def test_distinct_cursors_cannot_keep_pagination_running(self):
+        requests = 0
+
+        def endless(req, timeout):
+            nonlocal requests
+            requests += 1
+            self.assertLessEqual(requests, 300)
+            return FakeResponse({"status": "OK", "results": [ticker("AAA")],
+                                 "next_url": massive.BASE + massive.TICKERS + "?cursor=" + str(requests)})
+
+        client = massive.Client(KEY, min_interval=0, opener=endless)
+        with self.assertRaisesRegex(massive.MarketDataError, "pagination of /v3/reference/tickers exceeded 300 pages"):
+            client.tickers(DAY, "CS")
+        self.assertEqual(requests, 300)
+
     @staticmethod
     def hop():
         return massive.HostOnlyRedirect(massive._is_massive, "redirect off Massive refused")
@@ -580,7 +595,8 @@ class ResponseTest(unittest.TestCase):
     def test_malformed_dividends_leave_both_windows_uncovered(self):
         for bad in ({}, [], {"results": []}, {"status": "OK"}, {"status": "OK", "count": 1},
                     {"status": "OK", "resultsCount": 0}, dict(self.empty, status="ERROR"),
-                    *(dict(self.empty, results=value) for value in (None, False, "", {}, [None], [{}])),
+                    *(dict(self.empty, results=value) for value in (None, False, "", {})),
+                    dict(self.empty, count=1, results=[None]),
                     *(dict(self.empty, count=value) for value in (1, -1, False, None, 0.0, "0")),
                     dict(self.empty, resultsCount=1), {"status": "OK", "resultsCount": 1},
                     dict(self.empty, next_url=None),
@@ -597,9 +613,7 @@ class ResponseTest(unittest.TestCase):
     def test_a_bad_split_or_incomplete_dividend_chain_records_neither_kind(self):
         dividend = dict(id="D", ticker="AAA", cash_amount=1, ex_dividend_date=str(DAY))
         first = dict(status="OK", results=[dividend], next_url=massive.BASE + "/v3/reference/dividends?cursor=2")
-        for pages in (({}, self.empty), (dict(status="OK", results=[dividend]), self.empty),
-                      (self.empty, dict(status="OK", results=[dict(dividend, cash_amount=None)])),
-                      (self.empty, dict(status="OK", results=[dict(dividend, ex_dividend_date="bad")])),
+        for pages in (({}, self.empty), (dict(status="OK", results=[None]), self.empty),
                       (self.empty, first, {}), (self.empty, first, {"status": "OK", "count": 1})):
             with self.subTest(pages=pages), tempfile.TemporaryDirectory() as d:
                 client, _, _ = make_client(*pages)
@@ -611,7 +625,7 @@ class ResponseTest(unittest.TestCase):
         row = dict(id="D", ticker="AAA", cash_amount=1, ex_dividend_date=str(DAY))
         unfinished = dict(status="OK", results=[row], next_url=massive.BASE + "/v3/reference/dividends?cursor=2")
         for pages in ([], [{}], [unfinished], [unfinished, unfinished, self.empty],
-                      [self.empty, self.empty], [dict(self.empty, count=1, results=[{}])]):
+                      [self.empty, self.empty], [dict(self.empty, count=1, results=[None])]):
             with self.subTest(pages=pages), tempfile.TemporaryDirectory() as d:
                 client = mock.Mock()
                 client.splits.return_value = [self.empty]
@@ -658,6 +672,18 @@ class ResponseTest(unittest.TestCase):
                 self.assertEqual(len(opener.requests), 3)
                 self.assertEqual(os.listdir(d), [])
 
+    def test_only_zero_count_ok_aggregates_can_omit_results(self):
+        empty = {"status": "OK", "resultsCount": 0}
+        client, _, _ = make_client(empty, empty)
+        with self.assertRaises(steps.MissingData):
+            steps.grouped_bars(client.grouped(DAY), DAY)
+        pages = client.daily_bars("AAA", DAY, DAY, adjusted=False)
+        self.assertEqual(massive.page_rows(massive.daily_path("AAA", DAY, DAY), pages), [])
+        for bad in (dict(empty, resultsCount=1), dict(empty, resultsCount=False),
+                    dict(empty, status="DELAYED"), dict(empty, results=None), {"status": "OK"}):
+            with self.subTest(bad=bad), self.assertRaises(massive.MarketDataError):
+                make_client(bad)[0].grouped(DAY)
+
     def test_grouped_requires_a_complete_single_page(self):
         good = grouped(bar("A"))
         for bad in (dict(good, resultsCount=True), dict(good, resultsCount=0),
@@ -677,6 +703,7 @@ class ResponseTest(unittest.TestCase):
                       (dict(raw, results=[dict(agg(DAY, 1), t=10**30)]), split, self.empty),
                       (raw, dict(split, adjusted=False), self.empty),
                       (raw, dict(split, resultsCount=2, results=split["results"] + [{}]), self.empty),
+                      (raw, split, {"status": "OK", "results": [{"ticker": "AAA"}]}),
                       (raw, split, {"status": "OK", "count": 1})):
             with self.subTest(pages=pages), tempfile.TemporaryDirectory() as d:
                 client, _, _ = make_client(*pages)

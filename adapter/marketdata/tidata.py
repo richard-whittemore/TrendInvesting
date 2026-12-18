@@ -855,20 +855,17 @@ def _confirm_cancelled(client, days, latest, now):
     for day in days:
         try:
             answer = client.grouped(day)
+            massive.check_page(massive.GROUPED + day.isoformat(), answer)
         except NotAvailableYet as e:
             raise _not_served(day, now, e) from None
-        answer = answer if isinstance(answer, dict) else {}
-        bars, count = answer.get("results"), answer.get("resultsCount")
-        if bars and isinstance(bars, list):
+        except massive.MarketDataError as e:
+            raise Refused("Massive's answer for {}, which is retracted, does not confirm that the day had no trading "
+                          "({}); no file is written past it".format(day, e)) from None
+        bars = answer.get("results")
+        if bars:
             raise Refused("{} is retracted, but Massive has bars for it ({}): a retraction contradicts bars that exist; "
                           "this stops the job for a person (docs/manual/market-data.md, \"A session the exchange "
                           "cancels\")".format(day, len(bars)))
-        try:
-            massive.check_page(massive.GROUPED + day.isoformat(), answer)
-        except massive.MarketDataError:
-            raise Refused("Massive's answer for {}, which is retracted, does not confirm that the day had no trading "
-                          "(status {!r}, count {!r}); no file is written past it".format(
-                              day, answer.get("status"), count)) from None
         print("ti-data: {} is recorded as cancelled and Massive has no bars for it: stepped over".format(day),
               file=sys.stderr)
 

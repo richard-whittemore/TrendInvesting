@@ -40,7 +40,7 @@ class Gap(Exception):
 
 class ConflictingActions(Exception):
     """Two recordings hold different copies of one corporate action, or a
-    recorded corporate action has no usable id."""
+    recorded corporate action lacks a usable field."""
 
 
 def _path(directory, day):
@@ -140,7 +140,7 @@ def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
     return [written.get(k, p) for k, p in zip(KINDS, paths)]
 
 
-def load_actions(directory, kind, first, last, tickers=None):
+def load_actions(directory, kind, first, last, tickers=None, *, members=frozenset()):
     """Every recorded row of ``kind`` (splits or dividends), oldest window
     first, each action once. Raises Gap unless the recorded windows cover
     every day of first..last, and ConflictingActions if two recordings hold
@@ -157,7 +157,13 @@ def load_actions(directory, kind, first, last, tickers=None):
     conflict is raised only when either copy is one of theirs, so a revised
     figure for an instrument the caller never reads does not refuse it; a
     copy that moves an action onto or off one of them still does. A row without
-    a usable id is ignored only if its ticker is a non-blank string outside the set."""
+    a usable id is ignored only if its ticker is a non-blank string outside the set.
+    Additional universe members need the same identity and conflict checks.
+    For members outside the named tickers, the encoder handles unusable dates
+    and amounts by excluding sessions (manual, Market data, Encoding, ADR 0026 point 5)."""
+    named = tickers
+    if members and tickers is not None:
+        tickers = tickers | members
     windows, rows, seen = [], [], {}
     fields = DIVIDEND_FIELDS if kind == "dividends" else SPLIT_FIELDS
     paths = sorted(glob.glob(os.path.join(directory, kind + "_*_*.json")))
@@ -173,33 +179,33 @@ def load_actions(directory, kind, first, last, tickers=None):
         relevant = set()
         for path in paths:
             for r in record.iter_rows(path, {}):
-                row_id = r.get("id")
-                if isinstance(row_id, str) and row_id.strip() and r.get("ticker") in tickers:
+                row_id, ticker = r.get("id"), r.get("ticker")
+                if isinstance(ticker, str) and ticker in tickers and isinstance(row_id, str) and row_id.strip():
                     relevant.add(row_id)
     for path in paths:
         rec = {}
         read = record.iter_rows(path, rec)
         for r in read:
-            row_id = r.get("id")
-            if not isinstance(row_id, str) or not row_id.strip():
-                ticker = r.get("ticker")
-                if tickers is not None and isinstance(ticker, str) and ticker.strip() and ticker not in tickers:
+            row_id, ticker = r.get("id"), r.get("ticker")
+            if tickers is not None and isinstance(ticker, str) and ticker.strip() and ticker not in tickers:
+                if not isinstance(row_id, str) or row_id not in relevant:
                     continue
+            invalid = massive.invalid_action_field(kind, r)
+            if invalid and (invalid in ("id", "ticker") or named is None or ticker in named):
                 for _ in read:   # to the end, for the window that names it (and the digest's check)
                     pass
-                raise ConflictingActions("{} row without an id in the window {} to {} (ticker {})".format(
-                    kind, rec["from"], rec["session"], r.get("ticker")))
-            if relevant is not None and row_id not in relevant:
-                continue
-            key = ("id", r["id"])
+                problem = "without an id" if invalid == "id" else "with invalid " + invalid
+                raise ConflictingActions("{} row {} in the window {} to {} (ticker {})".format(
+                    kind, problem, rec["from"], rec["session"], ticker))
+            key = ("id", row_id)
             material = record.canonical({field: r[field] for field in fields if field in r})
             if key in seen:
-                kept, ticker = seen[key]
-                if kept != material and (tickers is None or ticker in tickers or r.get("ticker") in tickers):
+                kept, previous_ticker = seen[key]
+                if kept != material and (tickers is None or previous_ticker in tickers or ticker in tickers):
                     raise ConflictingActions("{} {} differs between recordings".format(kind, key[1]))
                 continue
-            seen[key] = (material, r.get("ticker"))
-            if tickers is None or r.get("ticker") in tickers:
+            seen[key] = (material, ticker)
+            if tickers is None or ticker in tickers:
                 rows.append(r)
         windows.append((dt.date.fromisoformat(rec["from"]), dt.date.fromisoformat(rec["session"])))
     reach = first - dt.timedelta(days=1)

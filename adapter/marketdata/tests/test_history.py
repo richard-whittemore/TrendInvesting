@@ -113,12 +113,57 @@ class ActionsTest(unittest.TestCase):
             with self.assertRaises(record.AlreadyRecorded):
                 history.record_actions(make_client(sp, sp2, dv)[0], D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
 
+    def test_bulk_actions_keep_bad_rows_but_only_refuse_them_for_the_requested_ticker(self):
+        day = D(2026, 3, 27)
+        split = dict(ticker="AAA", execution_date=str(day), split_from=1, split_to=2)
+        dividend = dict(id="D", ticker="AAA", ex_dividend_date=str(day), cash_amount=None)
+        with tempfile.TemporaryDirectory() as d:
+            client, _, _ = make_client(dict(status="OK", results=[split]), dict(status="OK", results=[dividend]))
+            paths = history.record_actions(client, day, day, d, now=lambda: NOW)
+            for kind, path, row, field in (("splits", paths[0], split, "id"),
+                                           ("dividends", paths[1], dividend, "cash_amount")):
+                with self.subTest(kind=kind):
+                    self.assertEqual(record.read(path)["rows"], [row])
+                    self.assertEqual(history.load_actions(d, kind, day, day, tickers={"BBB"}), [])
+                    with self.assertRaises(history.ConflictingActions) as caught:
+                        history.load_actions(d, kind, day, day, tickers={"AAA"})
+                    self.assertIn("AAA", str(caught.exception))
+                    self.assertIn(field, str(caught.exception))
+
+    def test_a_requested_action_needs_its_date_and_numeric_fields(self):
+        day = D(2026, 3, 27)
+        split = dict(id="S", ticker="AAA", execution_date=str(day), split_from=1, split_to=2)
+        dividend = dict(id="D", ticker="AAA", ex_dividend_date=str(day), cash_amount=1)
+        for kind, row, field, value in (("splits", split, "execution_date", "bad"),
+                                        ("splits", split, "split_from", True),
+                                        ("splits", split, "split_to", None),
+                                        ("dividends", dividend, "ex_dividend_date", "2026-02-30"),
+                                        ("dividends", dividend, "cash_amount", "1")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as d:
+                bad = dict(row, **{field: value})
+                write_window(d, kind, str(day), str(day), [bad])
+                self.assertEqual(history.load_actions(d, kind, day, day, tickers={"BBB"}), [])
+                with self.assertRaises(history.ConflictingActions) as caught:
+                    history.load_actions(d, kind, day, day, tickers={"AAA"})
+                self.assertIn("AAA", str(caught.exception))
+                self.assertIn(field, str(caught.exception))
+
+    def test_an_unusable_ticker_cannot_be_excluded_by_a_filter(self):
+        day = D(2026, 3, 27)
+        for ticker in (None, "", [], {}):
+            with self.subTest(ticker=ticker), tempfile.TemporaryDirectory() as d:
+                row = dict(id="D", ticker=ticker, ex_dividend_date=str(day), cash_amount=1)
+                write_window(d, "dividends", str(day), str(day), [row])
+                with self.assertRaisesRegex(history.ConflictingActions, "ticker"):
+                    history.load_actions(d, "dividends", day, day, tickers={"AAA"})
+
     def test_load_actions_merges_recordings(self):
         with tempfile.TemporaryDirectory() as d:
-            for kind, rows, a, b in (("splits", [{"id": "SA", "ticker": "A"}], "2026-01-01", "2026-02-01"),
-                                     ("splits", [{"id": "SB", "ticker": "B"}], "2026-02-02", "2026-03-01"),
-                                     ("dividends", [{"id": "DC", "ticker": "C"}], "2026-01-01", "2026-03-01")):
-                write_window(d, kind, a, b, rows)
+            for ticker, a, b in (("A", "2026-01-01", "2026-02-01"), ("B", "2026-02-02", "2026-03-01")):
+                split = dict(id="S" + ticker, ticker=ticker, execution_date=b, split_from=1, split_to=2)
+                write_window(d, "splits", a, b, [split])
+            write_window(d, "dividends", "2026-01-01", "2026-03-01",
+                         [dict(id="DC", ticker="C", ex_dividend_date="2026-02-02", cash_amount=1)])
             got = history.load_actions(d, "splits", D(2026, 1, 1), D(2026, 3, 1))
             self.assertEqual([r["ticker"] for r in got], ["A", "B"])
 

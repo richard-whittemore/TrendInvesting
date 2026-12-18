@@ -383,10 +383,10 @@ def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=No
         del session
 
 
-def _actions(directory, kind, first, last, tickers=None):
+def _actions(directory, kind, first, last, named, members):
     """history.load_actions, with its refusals as this module's errors."""
     try:
-        return history.load_actions(directory, kind, first, last, tickers)
+        return history.load_actions(directory, kind, first, last, named, members=members)
     except history.Gap as e:
         raise MissingData(str(e)) from e
     except history.ConflictingActions as e:
@@ -733,10 +733,9 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
     # Check every ticker whose factors are computed, including members
     # whose bars are not emitted (docs/manual/market-data.md, "Two recordings
     # give different figures for one dividend").
-    scope = set(required) if boost else wanted | members
-    for r in _actions(directory, "splits", start, last, scope):
+    for r in _actions(directory, "splits", start, last, named, members):
         by_ticker[r.get("ticker")][0].append(r)
-    for r in _actions(directory, "dividends", start, last, scope):
+    for r in _actions(directory, "dividends", start, last, named, members):
         by_ticker[r.get("ticker")][1].append(r)
 
     rates = _rates(directory)
@@ -939,10 +938,9 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
             listed = {t.get("ticker") for t in rec.get("tickers") or ()}
             members |= listed & {r.get("T") for r in rec["bars"]}
             del rec
-        scope = named | members
-        for r in _actions(directory, "splits", start, last, scope):
+        for r in _actions(directory, "splits", start, last, named, members):
             by_ticker[r.get("ticker")][0].append(r)
-        for r in _actions(directory, "dividends", start, last, scope):
+        for r in _actions(directory, "dividends", start, last, named, members):
             by_ticker[r.get("ticker")][1].append(r)
     except Exception as e:
         actions_failed = e

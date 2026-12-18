@@ -93,7 +93,7 @@ class FakeMassive:
     def grouped(self, day):
         self.calls.append(("grouped", day))
         if day in self.empty:
-            return {"status": "OK", "resultsCount": 0, "results": []}
+            return {"status": "OK", "resultsCount": 0}
         if day not in self.bars:
             raise AssertionError("the job fetched the grouped bars of {}, which are recorded".format(day))
         return grouped(*self.bars[day])

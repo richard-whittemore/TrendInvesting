@@ -86,7 +86,7 @@ def grouped_bars(body, session):
     """Require a raw Massive response for this session (manual, Market data, Recording)."""
     label = "Massive grouped response for {}".format(session)
     massive.check_page(massive.GROUPED + session.isoformat(), body)
-    bars = body["results"]
+    bars = body.get("results", [])
     if not bars:
         raise MissingData("{}: no bars for trading day {}".format(label, session))
     _check_raw_bars(bars, body.get("adjusted"), session, label)
@@ -156,6 +156,10 @@ def fetch_bars(client, instruments, session, lookback_days=400, now=_now):
         raw = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=False), adjusted=False)
         split = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=True), adjusted=True)
         divs = massive.page_rows(massive.DIVIDENDS, client.dividends(sym, first, session))
+        for row in divs:
+            invalid = massive.invalid_action_field("dividends", row)
+            if invalid:
+                raise massive.MarketDataError("{} dividend has invalid {}".format(sym, invalid))
         for view, rows in (("raw", raw), ("split-adjusted", split)):
             try:
                 days = {_bar_day(r) for r in rows}

@@ -30,6 +30,7 @@ DIVIDENDS = "/v3/reference/dividends"
 SPLITS = "/v3/reference/splits"
 log = logging.getLogger("marketdata")
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+MAX_PAGES = 300
 DOWNLOAD_SECONDS = 300
 
 
@@ -175,10 +176,11 @@ def check_page(path, body):
     """Validate one Massive page before following or recording it (manual, Market data, Recording)."""
     if not isinstance(body, dict) or body.get("status") not in OK_STATUSES:
         raise MarketDataError("unusable response from {}".format(path))
-    rows = body.get("results")
+    aggregate = path.startswith((GROUPED, DAILY))
+    rows = body.get("results", [] if aggregate else None)
     if not isinstance(rows, list) or (not rows and body["status"] != "OK"):
         raise MarketDataError("invalid results from {}".format(path))
-    if path.startswith((GROUPED, DAILY)) and "resultsCount" not in body:
+    if aggregate and "resultsCount" not in body:
         raise MarketDataError("missing resultsCount from {}".format(path))
     for field in ("count", "resultsCount"):
         if field in body and (type(body[field]) is not int or body[field] != len(rows)):
@@ -214,17 +216,23 @@ def _row_shape(path, row):
         return type(row.get("t")) is int
     if path == TICKERS:
         return _text(row.get("ticker")) and _text(row.get("type"))
-    if path not in (SPLITS, DIVIDENDS) or not _text(row.get("id")) or not _text(row.get("ticker")):
-        return False
-    date = row.get("execution_date" if path == SPLITS else "ex_dividend_date")
+    return path in (SPLITS, DIVIDENDS)
+
+
+def invalid_action_field(kind, row):
+    """Name the first invalid field of an action in the caller's scope (manual, Market data, Recording)."""
+    for field in ("id", "ticker"):
+        if not _text(row.get(field)):
+            return field
+    field = "execution_date" if kind == "splits" else "ex_dividend_date"
+    date = row.get(field)
     try:
         if dt.date.fromisoformat(date).isoformat() != date:
-            return False
+            return field
     except (TypeError, ValueError):
-        return False
-    if path == SPLITS:
-        return _number(row.get("split_from")) and _number(row.get("split_to"))
-    return _number(row.get("cash_amount"))
+        return field
+    amounts = ("split_from", "split_to") if kind == "splits" else ("cash_amount",)
+    return next((name for name in amounts if not _number(row.get(name))), None)
 
 
 def page_rows(path, pages, adjusted=None):
@@ -239,7 +247,7 @@ def page_rows(path, pages, adjusted=None):
         seen.add(cursor)
         if adjusted is not None and page.get("adjusted") is not adjusted:
             raise MarketDataError("unexpected adjustment from {}".format(path))
-        rows.extend(page["results"])
+        rows.extend(page.get("results", []))
     return rows
 
 
@@ -295,6 +303,8 @@ class Client:
     def pages(self, path, params):
         out, seen = [self.get(path, params)], set()
         while "next_url" in out[-1]:
+            if len(out) >= MAX_PAGES:
+                raise MarketDataError("pagination of {} exceeded {} pages".format(path, MAX_PAGES))
             url = out[-1]["next_url"]
             cursor = _cursor(path, url)
             if cursor in seen:
