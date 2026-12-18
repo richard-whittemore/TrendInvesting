@@ -280,7 +280,6 @@ func (g *Gate) checkRestored(r RestoredOrder, st *recoveryStage, filledInFull bo
 // applyReleased restores r, which checkReleased accepted, as released.
 func (g *Gate) applyReleased(r RestoredOrder) {
 	o := r.Order
-	g.released[o.ClientOrderID] = true
 	g.orders[o.ClientOrderID] = &releasedOrder{
 		planned: event.OrderPlannedPayload{
 			AccountID: o.AccountID, Tag: o.Tag, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID,

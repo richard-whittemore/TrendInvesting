@@ -17,9 +17,9 @@ const salePhase = "sale-to-98"
 // its tag (the incident, kill-switch engagement or urgent alarm it serves),
 // kind and trigger, the unlevered weight it sells back to, the configured
 // price band, and the latest broker snapshot (nil when there is none) with
-// the client order IDs the journal has released and the shares already being
-// sold that the snapshot cannot show. Only the incident kind refuses to sell
-// beside an unknown working sell.
+// the shares already being sold that the snapshot cannot show. Only the
+// incident kind refuses to sell beside an unknown working sell (ADR 0026,
+// point 4, amended 2026-10-17).
 type SaleInput struct {
 	AccountID    string
 	Tag          string
@@ -30,7 +30,9 @@ type SaleInput struct {
 	PriceBand    float64
 	SnapshotID   string
 	Snapshot     *event.BrokerSnapshotPayload
-	Recognised   map[string]bool
+	// RecognisesSell checks the listing against the gate's sell ledger
+	// (ADR 0026, point 5). A nil check leaves every sell unknown.
+	RecognisesSell func(event.BrokerOrder) bool
 	// WorkingSells is every working and pending sell of the instrument that
 	// the snapshot cannot show, ours and unknown, cancel-pending included,
 	// by the risk gate's one pending rule (risklimit.Gate.PendingSells, here
@@ -141,7 +143,10 @@ func PlanSale(in SaleInput) (Sale, error) {
 	}
 	if in.Kind == event.SaleKindIncident {
 		for _, o := range s.OpenOrders {
-			if o.InstrumentID == in.InstrumentID && o.Side == event.OrderSideSell && !in.Recognised[o.ClientOrderID] {
+			if o.InstrumentID != in.InstrumentID || o.Side != event.OrderSideSell {
+				continue
+			}
+			if in.RecognisesSell == nil || !in.RecognisesSell(o) {
 				return withheld(event.SaleWithheldUnknownWorkingSell, fmt.Sprintf(
 					"working sell %s (client ID %q, %d shares, %s) on %s is not one the journal released: CONTAINMENT REQUIRED; act by hand",
 					o.BrokerOrderID, o.ClientOrderID, o.RemainingQuantity, o.Status, in.InstrumentID))

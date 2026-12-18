@@ -23,7 +23,11 @@ func saleInput(s *event.BrokerSnapshotPayload) orderplan.SaleInput {
 	return orderplan.SaleInput{
 		AccountID: "joint", Tag: "engine-state:joint:tw-1", InstrumentID: "SPY",
 		Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, Target: 0.98, PriceBand: 0.05,
-		SnapshotID: "broker-snapshot:1", Snapshot: s, Recognised: map[string]bool{"tw-ours": true},
+		SnapshotID: "broker-snapshot:1", Snapshot: s,
+		RecognisesSell: func(o event.BrokerOrder) bool {
+			return o.Side == event.OrderSideSell && o.InstrumentID == "SPY" &&
+				(o.ClientOrderID == "tw-ours" || o.ClientOrderID == "" && o.BrokerOrderID == "ib-1")
+		},
 		At: session, MaxSnapshotAge: 30 * time.Minute,
 	}
 }
@@ -145,6 +149,32 @@ func TestASaleAttemptedAfterARetirementHasAnIDOfItsOwn(t *testing.T) {
 	}
 }
 
+// ADR 0026, point 5: the journal released a buy and a sell. Only the sell
+// owns ib-1, and its venue ID can stand in only for an absent client ID.
+func TestPlanSaleRecognisesOnlyMatchingSells(t *testing.T) {
+	for _, tc := range []struct {
+		name, client, want string
+	}{
+		{"released buy", "tw-buy", event.SaleWithheldUnknownWorkingSell},
+		{"different client", "tw-other", event.SaleWithheldUnknownWorkingSell},
+		{"venue alone", "", event.SaleWithheldNothingToSell},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := workedExample()
+			s.OpenOrders = []event.BrokerOrder{{
+				BrokerOrderID: "ib-1", ClientOrderID: tc.client, InstrumentID: "SPY", Side: event.OrderSideSell,
+				Status: event.BrokerOrderWorking, RemainingQuantity: 54,
+			}}
+			in := saleInput(s)
+			in.WorkingSells = 54
+			w := sale(t, in).Withheld
+			if w == nil || w.Reason != tc.want {
+				t.Fatalf("withheld %+v, want %s", w, tc.want)
+			}
+		})
+	}
+}
+
 func TestNoSaleWithAnUnknownWorkingSell(t *testing.T) {
 	s := workedExample()
 	s.OpenOrders = []event.BrokerOrder{{
@@ -153,6 +183,11 @@ func TestNoSaleWithAnUnknownWorkingSell(t *testing.T) {
 	w := sale(t, saleInput(s)).Withheld
 	if w.Reason != event.SaleWithheldUnknownWorkingSell || !strings.Contains(w.Detail, "CONTAINMENT REQUIRED") || !strings.Contains(w.Detail, "ib-9") {
 		t.Fatalf("withheld %+v", w)
+	}
+	withoutLedger := saleInput(s)
+	withoutLedger.RecognisesSell = nil
+	if w := sale(t, withoutLedger).Withheld; w == nil || w.Reason != event.SaleWithheldUnknownWorkingSell {
+		t.Fatalf("without a ledger every sell is unknown, got %+v", w)
 	}
 	// A client ID the journal never released is just as unknown.
 	s.OpenOrders[0].ClientOrderID = "tw-someone-else"

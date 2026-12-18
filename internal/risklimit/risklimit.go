@@ -168,12 +168,9 @@ type Gate struct {
 	lastReadingSet bool
 	marginReadAt   time.Time
 
-	// released holds every client order ID the journal released, so a
-	// working broker order is recognised by it. saleTags holds the tags a
-	// sale back to 98% may carry; attempts, per tag, the one record of which
-	// sales were attempted, never planned again; pending the sale client IDs
-	// planned and not yet checked.
-	released map[string]bool
+	// saleTags holds the tags a sale back to 98% may carry. attempts is
+	// the one record per tag of sales attempted, never planned again.
+	// pending holds the sale client IDs planned and not yet checked.
 	saleTags map[string]bool
 	attempts map[string]*saleAttempt
 	pending  map[string]bool
@@ -330,7 +327,7 @@ func newGate(accountID string, limits event.MarginLimits, mode string, maxSnapsh
 	return &Gate{
 		accountID: accountID, limits: limits, mode: mode, decided: make(map[string]bool),
 		state: StateNormal, alarmLevel: event.MarginAlarmClear, maxSnapshotAge: maxSnapshotAge,
-		released: make(map[string]bool), saleTags: make(map[string]bool),
+		saleTags: make(map[string]bool),
 		attempts: make(map[string]*saleAttempt), pending: make(map[string]bool), retiredSales: make(map[string]int),
 		ledger: newSellLedger(), orders: make(map[string]*releasedOrder),
 		fills:            make(map[string]event.TargetWeightFillPayload),
@@ -371,7 +368,6 @@ func (g *Gate) checkQuantityScale(scale int64) error {
 func (g *Gate) StageIRADecision() *Gate {
 	next := *g
 	next.decided = maps.Clone(g.decided)
-	next.released = maps.Clone(g.released)
 	next.orders = maps.Clone(g.orders)
 	next.saleTags = maps.Clone(g.saleTags)         // entering a new incident
 	next.pendingCash = slices.Clone(g.pendingCash) // first refusal sets alerted
@@ -907,7 +903,6 @@ func (g *Gate) staleFor(p event.OrderPlannedPayload, at time.Time) string {
 // release releases o with figures f.
 func (g *Gate) release(o Order, f event.RiskFigures) Outcome {
 	p := o.Planned
-	g.released[p.ClientOrderID] = true
 	g.orders[p.ClientOrderID] = &releasedOrder{planned: p}
 	if p.Side == event.OrderSideSell {
 		g.ledger.release(p.ClientOrderID, p.InstrumentID, p.Quantity)

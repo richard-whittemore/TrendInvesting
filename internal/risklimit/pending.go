@@ -260,6 +260,19 @@ func (l *sellLedger) snapshot(asOf time.Time, held map[string]int64, isReference
 	return v
 }
 
+// matchSell identifies a listing for both pending quantities and incident
+// sales (ADR 0026, point 5, amended 2026-10-18). Only a released sell of
+// this instrument can match. Only an absent client ID allows byVenue.
+func (l *sellLedger) matchSell(o event.BrokerOrder) *ledgerSell {
+	if o.Side != event.OrderSideSell {
+		return nil
+	}
+	if s := l.sells[o.ClientOrderID]; s != nil && s.instrumentID == o.InstrumentID {
+		return s
+	}
+	return l.byVenue(o)
+}
+
 // listOpenOrders records the open orders a broker snapshot v read: each sell
 // of ours it lists, by its client order ID or, with none echoed, by its
 // venue order ID (learnVenue), and each sell it lists that the gate did not
@@ -267,11 +280,8 @@ func (l *sellLedger) snapshot(asOf time.Time, held map[string]int64, isReference
 func (l *sellLedger) listOpenOrders(v view, orders []event.BrokerOrder) {
 	l.openOrders = append(l.openOrders, v)
 	for _, o := range orders {
-		if o.Side != event.OrderSideSell {
-			continue
-		}
 		listing := stamped{at: v.at, by: v.by, quantity: o.RemainingQuantity}
-		if s := l.sells[o.ClientOrderID]; s != nil && s.instrumentID == o.InstrumentID {
+		if s := l.matchSell(o); s != nil {
 			s.listings = append(s.listings, listing)
 			// A listing echoing the client order ID shows the sell's venue
 			// order ID too, so a later listing under it with none echoed is
@@ -279,8 +289,7 @@ func (l *sellLedger) listOpenOrders(v view, orders []event.BrokerOrder) {
 			l.learnVenue(s, o.BrokerOrderID)
 			continue
 		}
-		if s := l.byVenue(o); s != nil {
-			s.listings = append(s.listings, listing)
+		if o.Side != event.OrderSideSell {
 			continue
 		}
 		byID := l.unknown[o.InstrumentID]
