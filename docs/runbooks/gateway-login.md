@@ -130,15 +130,19 @@ After correcting a configuration failure, use
 
 ## What the engines do while it is down
 
-Nothing reaches IBKR and nothing comes back. With no bars, account figures or
-broker snapshots, the engines cannot decide: a session without its bar or
-snapshot is withheld (`missing-bars`, `stale-account-snapshot`), a sell
-checked against an old broker snapshot is refused (`stale-broker-snapshot`,
-one urgent alert per outage), and with no Excess Liquidity reading for the
-stale period while the market is open the margin alarm turns urgent. The
-sale that alarm fires is withheld until a good snapshot arrives
-(`margin-warning.md`). Nothing is sent that was not checked against a fresh
-IBKR view.
+Nothing reaches IBKR and nothing comes back. The engines withhold a session
+without its bar or account snapshot (`missing-bars`, `stale-account-snapshot`).
+A sell checked against an old broker snapshot is refused
+(`stale-broker-snapshot`, one urgent alert per outage).
+
+**The margin alarm stays at its last level.** No full snapshot arrives
+while Gateway is down, so silence alone triggers neither a margin page
+nor a sale back to 98%. For `no-reading` to turn the alarm urgent, the
+engine must accept a full snapshot taken while the market is open with
+Excess Liquidity or net liquidation unreadable. Its `as_of` must be at
+least 30 minutes after the latest reading's `as_of`, counting time the
+market was closed. With no reading yet, count from the run's first full
+snapshot. See [the margin warning runbook](margin-warning.md).
 
 ## Steps
 

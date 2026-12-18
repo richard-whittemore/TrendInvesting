@@ -3,6 +3,9 @@ package manualaudit
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -21,6 +24,20 @@ func TestMarginAlarmTables(t *testing.T) {
 	urgent := fmt.Sprintf("%g%%", config.Limits.ExcessLiquidityUrgent*100)
 	warning := fmt.Sprintf("%g%%", config.Limits.ExcessLiquidityWarning*100)
 	stale := fmt.Sprintf("at least %d minutes", config.Limits.ExcessLiquidityStaleMinutes)
+	for _, path := range []string{"docs/manual/glossary.md", "README.md"} {
+		text := strings.Join(strings.Fields(readRepoFile(t, path)), " ")
+		for _, want := range []string{
+			"urgent below " + urgent,
+			"warning from " + urgent + " to below " + warning,
+			"clear at " + warning + " or higher",
+			"net liquidation of zero or less is urgent immediately",
+			stale + " without a reading, `no-reading` requires a full snapshot showing the market open and either figure unreadable",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: margin alarm lacks %q", path, want)
+			}
+		}
+	}
 	for _, path := range []string{"docs/runbooks/margin-warning.md", "docs/manual/states-and-kill-switch.md"} {
 		text := readRepoFile(t, path)
 		when := make(map[string]string)
@@ -46,5 +63,30 @@ func TestMarginAlarmTables(t *testing.T) {
 				t.Errorf("%s: urgent condition lacks %q", path, want)
 			}
 		}
+	}
+}
+
+// TestMarginAlarmSilence rejects descriptions of a timeout alone as the
+// trigger. Only an accepted full snapshot can give no-reading (risklimit.Gate.alarmFor).
+func TestMarginAlarmSilence(t *testing.T) {
+	silence := regexp.MustCompile(`(?i)\bno (?:excess liquidity |margin )?readings? for (?:the stale period|[0-9]+ minutes?)\b`)
+	check := func(path string) {
+		text := strings.Join(strings.Fields(plainText(readRepoFile(t, path))), " ")
+		if match := silence.FindString(text); match != "" {
+			t.Errorf("%s: %q implies silence alone can trigger the margin alarm", path, match)
+		}
+	}
+	check("README.md")
+	err := fs.WalkDir(os.DirFS(repoRoot(t)), "docs", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			check(path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

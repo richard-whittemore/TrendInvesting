@@ -14,15 +14,18 @@ after the close; the adapter's journal then says `an earlier account-values
 download never ended; no reading until the connection is made again`
 (`journalctl -u ti-adapter-boost`).
 
-**Silence alone cannot trigger the alarm.** During a fast fall, check
-Excess Liquidity in IBKR's own app too. The engine checks for `no-reading`
-only when it accepts a later full broker snapshot. A snapshot read before
-the latest intraday margin reading leaves the alarm unchanged. Otherwise,
-if both figures are readable, the engine uses them even after a long gap.
+**During a fast fall, watch Excess Liquidity in IBKR's own app.** Nothing
+pages you just because the readings stop.
+
+Silence alone cannot trigger the alarm. The engine checks for `no-reading`
+only when it accepts a full broker snapshot. A snapshot read before the
+latest intraday margin reading leaves the alarm unchanged. Otherwise, if
+both figures are readable, the engine uses them even after a long gap.
+Net liquidation of zero or less is urgent even when the market is closed.
 If either figure is unreadable, `no-reading` requires the snapshot to
 report the market open. Its `as_of` must be at least 30 minutes after the
-last reading's `as_of`. With no reading yet, count from the run's first
-full snapshot instead.
+last reading's `as_of`, including time the market was closed. With no
+reading yet, count from the run's first full snapshot instead.
 
 The alarm thresholds are in the account's hashed configuration
 (`excess_liquidity_warning`, `excess_liquidity_urgent`,
