@@ -74,6 +74,8 @@ runbook has the template; the file must also hold the key `starting_book`,
   its one sale back to 98% was already attempted, with
   that sale's client order ID if it was sent. The rule is one attempt per
   incident (ADR 0019), so a new run told "attempted" never tries it again.
+  If the log marks a retirement as refused (`strategy.input.refused`), the
+  sale still counts as attempted even when the retirement matches the release.
   The attempt also stays used up when the log retires the sale as never sent
   after a report from IBKR that the engine refused and that may have been
   about that sale: the sale may have reached IBKR. Engines before rules
@@ -149,15 +151,17 @@ message says before you start the run ([operator](operator.md), "A refused
 report on a sale"). `-positions` takes whole shares only: if the account holds a
 fraction of a share, don't start the run, and open an issue.
 
-For the Traditional IRA, a record of a refusal that is damaged, or that names another input than the one
-it stands beside, refuses the log with `cannot be read back`: the tool can't
-tell whether the engine counted the report. Leave the log where it is,
+If a refusal mark is damaged or names the wrong input, `operator approve`
+can't tell whether the engine counted the report. It refuses the log with
+`cannot be read back` for the Traditional IRA and when checking Boost's
+incident sale or a never-sent settlement. Leave the log where it is,
 unchanged, check every open order at IBKR, and open an issue.
 
 **A report the engine counted before it failed** (rules version 1.44.0 on)
 refuses the log the same way, saying the `state needs investigation`. The engine
 stopped itself at that report, and `-resume` refuses the log too, so a fresh run
-is the only way on, once the cause is known. For Boost, `operator approve` warns
+is the only way on, once the cause is known. For Boost with no incident in
+force and no settlement to check, `operator approve` warns
 `CHECK IBKR FIRST` and needs the book. See [engine](engine.md), "A report counted
 before the engine failed".
 

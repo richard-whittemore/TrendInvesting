@@ -361,7 +361,8 @@ strategies do. The refusal still reaches the adapter, which still stops.
   refused.** The log's first line names its rules version; below 1.43.0,
   "no record" never means "counted".
 - **These programs read the record:** `operator approve` and the fresh run's
-  start check, when they read the rebalance in progress; the reporter and the
+  start check, when they read the rebalance in progress or check the
+  incident's sale attempt and any never-sent settlements; the reporter and the
   dashboard, when they read what became of each order and which reports the
   engine refused; the adapter, when it reads at its start which orders have
   ended, and when it checks the buys a Momentum sale releases; and
@@ -370,10 +371,11 @@ strategies do. The refusal still reaches the adapter, which still stops.
   a report so marked, with one exception: in the adapter's check of those buys,
   a marked rejection or retirement still ends the sell, so a later fill of it
   refuses the buys. If a record is damaged, they can't tell whether the engine
-  counted the report. For the Traditional IRA, `operator approve` refuses
-  the log (`cannot be read back`). For Boost it warns `CHECK IBKR FIRST` and
-  writes no approval until you state the book; with the book stated it writes
-  one ([operator](operator.md), "A refused report on a sale"). The reporter
+  counted the report. `operator approve` refuses the log (`cannot be read back`)
+  for the Traditional IRA and for Boost when an incident remains in force
+  or a never-sent settlement needs checking. Otherwise for Boost it warns
+  `CHECK IBKR FIRST` and requires the book
+  ([operator](operator.md), "A refused report on a sale"). The reporter
   refuses the log of either, as for any order record it cannot read. The adapter
   does not start on it, for either strategy (`whether the engine of run ...
   counted a report is not known`), and refuses the buys of a Momentum rebalance
@@ -496,8 +498,10 @@ it does not know and stops, where it would pass over a type it does not know
 - **`-resume` refuses that log**, with the same words, and makes no new log.
 - **For the Traditional IRA, `operator approve` refuses the log** (`cannot be read
   back: ... state needs investigation`), and so does a fresh run's start check.
-- **For Boost, `operator approve` warns `CHECK IBKR FIRST`**, gives the reason,
-  and writes no approval until you state the book.
+- **For Boost, `operator approve` refuses the log** if an incident remains
+  in force or it must check a never-sent settlement (`the sale attempt in
+  ... cannot be read back`). Otherwise it warns `CHECK IBKR FIRST`, gives
+  the reason, and writes no approval until you state the book.
 - **The reporter pages that the orders cannot be read**, with the reason. Its other
   pages about a sale count the report. If a "sell incomplete" page is due, it
   leaves out a sale that filled and gives the shares left of one that filled in

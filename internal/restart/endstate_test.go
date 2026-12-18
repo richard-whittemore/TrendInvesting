@@ -282,6 +282,41 @@ func TestReadEndStateReadsAnEngineOrderRecordOnlyAtItsSchema(t *testing.T) {
 	}
 }
 
+// A refused retirement cannot free the incident's attempt, and a refused
+// venue report still names its order (ADR 0019, reading 4; journal.Refusals).
+func TestRefusedRetirementLeavesSaleAttempted(t *testing.T) {
+	const sale = "joint-sale-1"
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	released := []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, sale)}
+	retired := retiredEntry(t, sale)
+	mark := func(input journal.Entry) journal.Entry {
+		return recorded(t, journal.KindDecision, "refused:"+input.Envelope.ID, event.InputRefusedEventType, event.InputRefusedSchemaVersion,
+			event.InputRefusedPayload{InputID: input.Envelope.ID, InputType: input.Envelope.Type, Reason: "refused by the gate"})
+	}
+	unspent := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentInForce: &event.IncidentInForce{
+		IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false), SaleRetiredAttempts: 1}}
+	report := saleReported(t, sale)
+	fill := fillOf(t, sale, "joint")
+	for name, tail := range map[string][]journal.Entry{
+		"marked retirement": {retired, mark(retired)},
+		"marked lifecycle":  {report, mark(report), retired},
+		"marked fill":       {fill, mark(fill), retired},
+	} {
+		entries := append(slices.Clone(released), tail...)
+		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+		if err != nil || !end.SaleAttempted || end.SaleClientOrderID != sale || end.SaleRetiredAttempts != 0 {
+			t.Errorf("%s: attempted=%v order=%q retired=%d err=%v, want the released sale still attempted", name, end.SaleAttempted, end.SaleClientOrderID, end.SaleRetiredAttempts, err)
+		}
+		if err := restart.CheckSaleAttempt(entries, unspent, "run-1.log"); err == nil || !strings.Contains(err.Error(), sale) {
+			t.Errorf("%s: CheckSaleAttempt = %v, want refusal naming %s", name, err, sale)
+		}
+	}
+	damaged := append(slices.Clone(released), retired, mark(report))
+	if _, err := restart.ReadEndState(damaged, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "run-1.log") || !strings.Contains(err.Error(), retired.Envelope.ID) {
+		t.Errorf("damaged mark: ReadEndState error = %v, want refusal naming the log and retirement", err)
+	}
+}
+
 // TestARetirementTheEngineCannotReadLeavesTheSaleAttempted: the log keeps an
 // input the engine refused, and the engine refuses a retirement at a schema
 // version it does not read or that does not validate (ADR 0015), so the sale

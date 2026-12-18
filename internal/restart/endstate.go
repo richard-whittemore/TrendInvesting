@@ -263,8 +263,13 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	sales := map[string]bool{} // the incident's planned sales, by client order ID
 	input := ""                // the input whose decisions the entry is among
 	r := newRetirements(accountID)
-	for _, entry := range entries {
+	refusals := journal.Refusals(entries)
+	for i, entry := range entries {
 		env := entry.Envelope
+		refusal, marked := refusals[i]
+		if refusal.Damaged != nil {
+			return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, refusal.Damaged)
+		}
 		if entry.Kind == journal.KindInput {
 			input = env.ID
 		}
@@ -308,10 +313,13 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			if !slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) || p.ValidateSchema(env.SchemaVersion) != nil {
 				continue
 			}
-			err := r.retire(env.ID, p)
+			// A marked retirement retired nothing (journal.Refusals).
+			// Marked fills and lifecycle reports still name orders in
+			// observe (ADR 0026, point 2, "Boost").
+			applied := !marked && r.retire(env.ID, p) == nil
 			switch {
 			case !sales[p.ClientOrderID]:
-			case err != nil:
+			case !applied:
 				a.refuse(p.ClientOrderID)
 			default:
 				a.retireSale(p.ClientOrderID)
