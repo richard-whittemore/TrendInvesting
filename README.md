@@ -71,13 +71,16 @@ each piece does, which decision backs it, and what can go wrong. Its table
   engine without a PASS, and the other programs install either way; a
   nightly run builds `main` the same way and replays it, and a difference
   fails that run only.
-- The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
-  adapter reads it every 5 minutes while the market is open and sends a small
-  margin reading, which moves that alarm and nothing else (ADR 0026, note of
+- The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
+  watches IBKR's Excess Liquidity as a share of net liquidation. The
+  adapter tries to send a margin reading every 5 minutes while the market
+  is open. Each reading affects only the alarm (ADR 0026, note of
   2026-12-15). This adapter is on the server since 2026-12-16, but it sends
   no reading until an engine on rules 1.36.0 or later is installed there;
-  until then the alarm sees only the full account reading, normally after the close
-  (`docs/manual/states-and-kill-switch.md`). When such a reading turns the
+  until then the alarm sees only the full account reading, normally after the close.
+  **Silence alone cannot trigger the alarm.** After at least 30 minutes
+  without a reading, `no-reading` requires a full snapshot showing the
+  market open and either figure unreadable. When an intraday reading turns the
   alarm urgent and the last full snapshot is too old to size the sale back to
   98%, the adapter takes **one extra full snapshot at once**, so the sale can go
   during the session (`docs/manual/ibkr-adapter.md`, "The extra full snapshot

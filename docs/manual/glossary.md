@@ -240,10 +240,14 @@ Every order the engines release is a whole-share DAY limit order. See
 **Live.** The mode that would send real orders to a real account. Refused
 until the limited-live gate (plan section 9, Phase 5).
 
-**Margin-cushion alarm.** The joint account's watch on **Excess
-Liquidity**: warning below 40% of net liquidation, urgent below 20% (or no
-reading for 30 minutes while the market is open), which fires the sale
-back to 98%.
+**Margin-cushion alarm.** The joint account's **Excess Liquidity** as a
+share of net liquidation is urgent below 20%, warning from 20% to below
+40%, and clear at 40% or higher. A reading with net liquidation of zero
+or less is urgent immediately. Silence alone cannot trigger the alarm.
+After at least 30 minutes without a reading, `no-reading` requires a full
+snapshot showing the market open and either figure unreadable. Turning
+urgent triggers the sale back to 98%. See
+[states and kill switch](states-and-kill-switch.md#the-margin-cushion-alarm).
 
 **Margin reading** (`account.margin.reading`). IBKR's **Excess Liquidity**
 and net liquidation alone, read while the market is open. Only the

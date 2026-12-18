@@ -593,16 +593,32 @@ sale.
 
 ## The margin-cushion alarm
 
-Each full broker snapshot (`account.broker.snapshot`) is checked for the margin
-account's Excess Liquidity as a share of net liquidation, and so is each
-**margin reading** (`account.margin.reading`), a small record of those two
-figures alone, sent every 5 minutes while the market is open:
+The alarm measures the joint account's Excess Liquidity as a share of IBKR's
+own net liquidation at the same read. It gets those figures from full broker
+snapshots (`account.broker.snapshot`) and **margin readings**
+(`account.margin.reading`), which the adapter tries to send every 5 minutes
+while the market is open. Boost's configuration sets these levels.
 
 | Level | When |
 | --- | --- |
-| clear | 40% or more |
-| warning | below 40% |
-| urgent | below 20%, or no reading for 30 minutes while the market is open (judged when a full snapshot arrives, so a total silence is not seen here) |
+| clear | 40% or higher |
+| warning | from 20% to below 40% |
+| urgent | below 20%, a reading with net liquidation of zero or less, or a full snapshot showing the market open and either figure unreadable after at least 30 minutes without a reading |
+
+**Silence alone cannot trigger `no-reading`.** The gate checks for this
+cause only when it accepts a full snapshot. A snapshot read before the
+latest intraday margin reading leaves the level unchanged. Otherwise, if
+both figures are readable, the gate judges them immediately, even after a
+gap. Net liquidation of zero or less makes the alarm urgent at once, even
+with the market closed.
+There is no ratio in that case (cause `non-positive-net-liquidation`).
+
+If either figure is unreadable, the gate compares the snapshot's `as_of`
+with the latest reading's `as_of`. With no reading yet, the run's first
+full snapshot starts the clock. The gate counts elapsed minutes, including
+time the market was closed. The alarm is urgent for `no-reading` only if
+at least 30 minutes have elapsed and the snapshot reports the market open.
+Otherwise the level stands.
 
 **The adapter sends the margin readings** to a Boost engine on rules version
 1.36.0 or later ([when, and when not](ibkr-adapter.md#the-margin-reading-during-the-day)).
@@ -671,13 +687,6 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   none) with the `as_of` of the margin reading that raised the alarm.
 - **A reading that could not be taken leaves no record.** Silence never sells.
 - An IRA's engine refuses the record: it has no margin alarm.
-
-With no reading yet in a run, the 30 minutes run from the run's first IBKR
-snapshot, so a run started mid-session is not urgent at once. A net
-liquidation of zero or less, with Excess Liquidity readable, is a reading,
-and the worst one: there is no ratio, but it is below every threshold, so
-the alarm is urgent at once, market open or not (cause
-`non-positive-net-liquidation`).
 
 Every IBKR snapshot must say whether the market was open and list its open
 orders; a snapshot that leaves either out is refused as invalid. "No open
