@@ -396,21 +396,37 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 	report := saleReported(t, sale)
 	released := endedWithAnUnsentSale(t)
 	unrelated := sessionInput(t, "session:2")
+	afterRelease := func(tail ...journal.Entry) []journal.Entry {
+		return append(slices.Clone(released), tail...)
+	}
+	numericType := recorded(t, journal.KindDecision, "refused:numeric", event.InputRefusedEventType, event.InputRefusedSchemaVersion,
+		map[string]any{"input_id": retired.Envelope.ID, "input_type": 7, "reason": "refused by the gate"})
+	missingType := recorded(t, journal.KindDecision, "refused:missing", event.InputRefusedEventType, event.InputRefusedSchemaVersion,
+		map[string]any{"input_id": retired.Envelope.ID, "reason": "refused by the gate"})
+	wrongType := retired
+	wrongType.Envelope.Type = fill.Envelope.Type
 	for _, c := range []struct {
 		name        string
-		tail        []journal.Entry
+		before      []journal.Entry
 		mark        journal.Entry
+		after       []journal.Entry
 		settlements []event.NeverSentSettlement
 	}{
-		{"retirement", []journal.Entry{retired, unrelated}, refusalMark(t, retired), nil},
-		{"processing failed", []journal.Entry{retired, unrelated}, failedRetirementMark(t, retired), nil},
-		{"fill", []journal.Entry{fill, unrelated}, refusalMark(t, fill), nil},
-		{"lifecycle", []journal.Entry{report, unrelated}, refusalMark(t, report), nil},
-		{"settlement release", []journal.Entry{unrelated}, refusalMark(t, released[0]), []event.NeverSentSettlement{neverSent(sale)}},
+		{"retirement", afterRelease(retired, unrelated), refusalMark(t, retired), nil, nil},
+		{"numeric input type", afterRelease(retired, unrelated), numericType, nil, nil},
+		{"missing input type", afterRelease(retired, unrelated), missingType, nil, nil},
+		{"processing failed", afterRelease(retired, unrelated), failedRetirementMark(t, retired), nil, nil},
+		{"fill", afterRelease(fill, unrelated), refusalMark(t, fill), nil, nil},
+		{"lifecycle", afterRelease(report, unrelated), refusalMark(t, report), nil, nil},
+		{"before retirement", afterRelease(unrelated), refusalMark(t, retired), []journal.Entry{retired}, nil},
+		{"before fill", afterRelease(unrelated), refusalMark(t, fill), []journal.Entry{fill}, nil},
+		{"before lifecycle", afterRelease(unrelated), refusalMark(t, report), []journal.Entry{report}, nil},
+		{"right ID but wrong type", afterRelease(retired), refusalMark(t, wrongType), nil, nil},
+		{"before any input", nil, refusalMark(t, retired), afterRelease(retired), nil},
+		{"settlement release", afterRelease(unrelated), refusalMark(t, released[0]), nil, []event.NeverSentSettlement{neverSent(sale)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			entries := append(slices.Clone(released), c.tail...)
-			entries = append(entries, c.mark)
+			entries := slices.Concat(c.before, []journal.Entry{c.mark}, c.after)
 			approval := saleApproval(false, 1)
 			approval.IncidentInForce.SaleSettlements = c.settlements
 			check := func(reader string, err error) {
@@ -421,7 +437,13 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 			}
 			_, err := restart.ReadEndState(entries, "joint", "run-1.log", c.settlements...)
 			check("ReadEndState", err)
-			check("CheckSaleAttempt", restart.CheckSaleAttempt(entries, approval, "run-1.log"))
+			check("unspent", restart.CheckSaleAttempt(entries, approval, "run-1.log"))
+			// The release input matters only to an approval carrying its settlement.
+			if c.settlements == nil {
+				check("spent", restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run-1.log"))
+				cleared := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}
+				check("clear", restart.CheckSaleAttempt(entries, cleared, "run-1.log"))
+			}
 		})
 	}
 }
@@ -446,6 +468,11 @@ func TestDamagedMarkOutsideTheSaleAttempt(t *testing.T) {
 		other := fillOf(t, "other", "joint")
 		entries := append(endedWithAnUnsentSale(t), saleReleased(t, "other"), other, sessionInput(t, "session:2"), refusalMark(t, other), retiredEntry(t, sale))
 		checkRetired(t, entries)
+	})
+	t.Run("misplaced mark has no readable input ID", func(t *testing.T) {
+		mark := recorded(t, journal.KindDecision, "refused:unreadable", event.InputRefusedEventType, event.InputRefusedSchemaVersion,
+			map[string]any{"input_id": 7, "input_type": event.OrderRetiredEventType, "reason": "refused by the gate"})
+		checkRetired(t, append(endedWithAnUnsentSale(t), retiredEntry(t, sale), sessionInput(t, "session:2"), mark))
 	})
 	for _, input := range []journal.Entry{saleCleared(t, "other"), retiredEntry(t, "other"), fillOf(t, "other", "joint"), saleReported(t, "other")} {
 		t.Run(input.Envelope.Type, func(t *testing.T) {

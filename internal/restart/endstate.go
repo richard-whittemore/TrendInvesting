@@ -390,10 +390,13 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	return a, nil
 }
 
-// misplacedRefusalMarks indexes marks by the input ID they name outside
-// their own group (ADR 0027). journal.Refusals checks the input beside
-// each mark. Even a mark that fails validation can identify another input
-// whose evidence is in doubt, so read only the fields both versions share.
+// misplacedRefusalMarks maps each input ID named by a misplaced mark to
+// the error that refuses the reading (ADR 0027, note of 2026-12-17,
+// "a refused venue report is marked in the log"). A mark is misplaced
+// before any input or in another input's group, where the ID or type it
+// names differs from that of the input it follows. An unreadable or missing
+// type counts as a mismatch. A later misplaced mark for the same ID
+// replaces the earlier one.
 func misplacedRefusalMarks(entries []journal.Entry) map[string]error {
 	misplaced := map[string]error{}
 	var input event.Envelope
@@ -406,12 +409,14 @@ func misplacedRefusalMarks(entries []journal.Entry) map[string]error {
 		if mark.Type != event.InputRefusedEventType {
 			continue
 		}
-		var named struct {
-			ID   string `json:"input_id"`
-			Type string `json:"input_type"`
+		var fields map[string]json.RawMessage
+		var id, inputType string
+		if json.Unmarshal(mark.Payload, &fields) != nil || json.Unmarshal(fields["input_id"], &id) != nil || id == "" {
+			continue
 		}
-		if json.Unmarshal(mark.Payload, &named) == nil && named.ID != "" && (named.ID != input.ID || named.Type != input.Type) {
-			misplaced[named.ID] = fmt.Errorf("%s %s names input %s %s but is not recorded beside it", mark.Type, mark.ID, named.Type, named.ID)
+		typeErr := json.Unmarshal(fields["input_type"], &inputType)
+		if typeErr != nil || inputType == "" || id != input.ID || inputType != input.Type {
+			misplaced[id] = fmt.Errorf("%s %s names input %s %s but is not recorded beside it", mark.Type, mark.ID, inputType, id)
 		}
 	}
 	return misplaced
@@ -586,10 +591,9 @@ func (r *retirements) retire(inputID string, p event.OrderRetiredPayload) error 
 	return nil
 }
 
-// SaleRetirements applies a log's retirements of sales back to 98% record by
-// record, as saleAttemptAtEnd reads them at its end, so the reporter's pages
-// judge an attempt by the rule the approval is proposed by (ADR 0019, amended
-// 2026-10-17, reading 4).
+// SaleRetirements applies a log's retirements of sales back to 98% record
+// by record (ADR 0019, amended 2026-10-17, reading 4). It does not apply
+// refusal marks. The caller must apply them using journal.Refusals.
 type SaleRetirements struct{ r *retirements }
 
 // NewSaleRetirements reads the retirements of account's log.
