@@ -122,8 +122,12 @@ snapshot is whatever the old run last committed: the old run keeps
 delivering IBKR's readings after a difference arises, so once a batch has
 been delivered since a hand trade or a dividend, an approval that states no
 book **matches IBKR's changed figures and takes them as the book without
-any halt**. Only a run stopped before any batch was delivered since the
-change would halt. So never rely on the halt as a check: explain the
+any halt**. For holdings, only a run stopped before any batch was delivered
+since the change would halt. A cash posting (a dividend, fee or interest
+charge) within the adapter's drift bound never halts, with or without a
+later snapshot: the adapter takes it as drift, so you must still explain
+it at IBKR and record it ([reconciliation](../manual/reconciliation.md)).
+So never rely on the halt as a check: explain the
 difference at IBKR first, and state the book you checked whenever
 something changed that no fill explains. The approval is your attestation,
 so it must follow a real check.
@@ -208,8 +212,13 @@ so it must follow a real check.
    difference, which is then no longer tracked
    ([restart](../manual/restart.md)). Without one, the fresh run's first
    reading is compared as in step 4; if it matches nothing it is withheld
-   and the account stays Halted, which is the safe outcome until the
-   difference is explained.
+   and the account is Halted on it, which is the safe outcome until the
+   difference is explained. If the old log ends with a cash difference
+   pending a reading of IBKR's statement, `operator approve` refuses any
+   approval that states no book (`ends with a cash difference pending a
+   reading of IBKR's statement`): keep or resume that run until the Flex
+   reader settles the difference, as the refusal's row in
+   [restart](../manual/restart.md) says, rather than stating a book.
 6. If the tool warns that the kill switch was engaged, and you still want
    it on: a fresh run starts with it released. [Record it again](../manual/states-and-kill-switch.md#the-kill-switch)
    in the account's inbox before the start (`docs/runbooks/durable-log.md`, "Start a fresh run after
@@ -227,9 +236,10 @@ Some cases need one more step before step 4:
   Degraded on `total-cash`; every buy is refused, sells continue. Check the
   item on IBKR's cash activity, then clear with a changed-book approval
   stating the total cash you read in USD (and every holding): no fill or
-  journal entry explains that posting, so an unchanged-book approval
-  would either halt on the reading or, if the old run already committed a
-  snapshot after it, take IBKR's cash as the book unchecked. Two items that cancel each other
+  journal entry explains that posting. An unchanged-book approval takes a
+  posting within the adapter's drift bound as drift, never halting on it;
+  one beyond the bound halts the reading, or, if the old run already
+  committed a snapshot after it, is taken as the book unchecked. Two items that cancel each other
   out (a fee and a credit of the same amount) leave the total unchanged and
   are never detected: the statement is the only check.
 - **A fill IBKR made that the engine never recorded:** check the trade at

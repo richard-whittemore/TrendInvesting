@@ -43,6 +43,10 @@ func TestReconciliationRunbookSeparatesUnchangedAndChangedBooks(t *testing.T) {
 		"don't round it: stop and raise it",
 		"Do not state a book to get past a difference you cannot explain",
 		"the Flex reader recorded",
+		"never halts, with or without a later snapshot",
+		"keep or resume that run until the Flex reader settles the difference",
+		"the account is Halted on it, which is the safe outcome",
+		"takes a posting within the adapter's drift bound as drift",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("runbook lacks %q", want)
