@@ -138,9 +138,25 @@ so it must follow a real check.
    clear: go to step 5 and carry the incident.
 2. **Wait for the end of a session** with no order of the program's still
    working at IBKR. Cancel any you decide to end and wait for IBKR to show
-   it cancelled. For an IRA in the middle of a rebalance, record the
-   clearance in the old run first (`docs/runbooks/missed-rebalance.md`):
-   a fresh run does not know the earlier run's working orders.
+   it cancelled.
+
+   **If an IRA rebalance is unfinished**, let the run that released the
+   orders record their outcomes before you stop it. If it has already
+   stopped or a fresh run carries the rebalance, follow
+   [A restart mid-rebalance](missed-rebalance.md#a-restart-mid-rebalance).
+   **Keep the adapter stopped** until IBKR shows no open orders (including
+   cancellations pending) and you have matched every execution to an
+   accepted fill in the releasing run's log. If either record has an
+   unmatched trade or an ID is uncertain, do not clear or restart.
+
+   The approval carries the rebalance decision, phase and sorted client
+   order IDs of every released order the log still shows as unfinished,
+   even if it has ended at IBKR. The fresh Momentum run never released
+   those orders, so it refuses their fills and status reports. It sends
+   nothing more for that rebalance and withholds later monthly rebalances
+   (`rebalance-in-progress`) until you clear it (ADR 0026, point 5).
+   Clearing the reconciliation incident does not clear the rebalance.
+
    **Before you stop anything, check for an undecided pending cash
    difference.** On the server, list the pending cash reads no later result has decided, in the engine's own way (a later result for the same input decides it; one for another input does not). The script skips only an incomplete last line, which the engine may be writing, and stops with an error on any other line it cannot read:
 
@@ -185,8 +201,8 @@ so it must follow a real check.
    If the first fails, stop there and read the adapter's journal
    (`journalctl -u` and its unit). Stopping only the engine is not enough: an
    order it has released waits in the adapter. The engine writes its journal.
-   Start the adapter again only after the fresh run's engine is running. Keep the log and the journal: they are evidence, never
-   edited or deleted (ADR 0018).
+   Leave the adapter stopped until step 7. Keep the log and the journal
+   unchanged as evidence (ADR 0018).
 4. **To leave the incident behind** (every difference explained), write the
    approval clearing it by its ID. First decide which of two approvals this
    is; they differ in what the fresh run's first reading is compared with:
@@ -267,7 +283,12 @@ so it must follow a real check.
    an earlier one").
 7. **Start the fresh run**: `docs/runbooks/durable-log.md`, "Start a fresh
    run after an earlier one", steps 4 and 5, with `-approval` the file from
-   step 4 or 5.
+   step 4 or 5. Once the engine is running, **if the approval carries an
+   IRA rebalance**, record `operator rebalance-cleared` with the decision ID
+   and **exactly the list of client order IDs** printed by `operator approve`
+   before starting the adapter. Start the adapter and check that the engine
+   accepted any clearance as in
+   [steps 6 and 7 of the stopped-run procedure](missed-rebalance.md#a-restart-mid-rebalance).
 8. **Watch the first session** against IBKR before leaving it unattended.
    If the next reconciliation fails again, its alert names what is still
    unexplained: go back to *Find the cause*.

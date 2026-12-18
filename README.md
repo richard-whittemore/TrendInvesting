@@ -138,8 +138,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
 `docs/architecture.md` draws the boundaries, `docs/adr/` records every
 decision, `docs/live-trading/plan.md` is the owner's plan and its gates, and
 `docs/runbooks/` are the step-by-step procedures (for example the first
-dry-run day, first paper order, missed rebalance, Gateway login and halted
-account).
+dry-run day, first paper order, [a restart mid-rebalance](docs/runbooks/missed-rebalance.md#a-restart-mid-rebalance),
+Gateway login and halted account).
 
 ## What runs on the server
 
