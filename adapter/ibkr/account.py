@@ -357,8 +357,10 @@ def _server_time(conn, timeout):
 
 
 def _add_position(positions, account, row_account, contract, quantity, avg_cost):
-    """Add one position row to positions, by contract ID: another account's is skipped, and one that cannot be read
-    raises SnapshotInvalid.
+    """Store and return one position by contract ID, or return None for another account.
+
+    Keep every row for this account, including zeros, in positions for the whole read. A repeated contract
+    or an unreadable row raises SnapshotInvalid (ADR 0019).
 
     A row naming no account (orders.names_an_account) cannot be read, whatever its numbers: it may be this account's
     own holding, so the positions were not given in full (ADR 0019: a component that could not be read is missing,
@@ -371,13 +373,15 @@ def _add_position(positions, account, row_account, contract, quantity, avg_cost)
             "IBKR names no account on a position row: {} (contract {}), so nobody can tell whose it is".format(
                 contract.symbol, contract.conId), account))
     if row_account != account:
-        return
+        return None
     if contract.conId in positions:
         raise SnapshotInvalid("two position rows for contract {}".format(contract.conId))
     try:
-        positions[contract.conId] = Position(
+        row = Position(
             account_id=row_account, con_id=contract.conId, symbol=engine_symbol(contract.symbol),
             sec_type=contract.secType, currency=contract.currency,
             quantity=to_decimal(quantity, "position"), avg_cost=to_decimal(avg_cost, "avg_cost"))
     except ValueError as err:
         raise SnapshotInvalid(str(err)) from None
+    positions[contract.conId] = row
+    return row

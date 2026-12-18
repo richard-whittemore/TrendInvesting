@@ -195,6 +195,7 @@ def read_account(conn):
     unread = set()
     reasons = []
     scale = quantity_scale(conn.config)
+    position_rows = {}
     positions, balances, orders = {}, {}, {}
     received = conn.now_utc()
     done = {"positions": False, "summary": False, "orders": False}
@@ -223,7 +224,8 @@ def read_account(conn):
             for event in conn.events(conn.config.request_timeout):
                 if not conn.connected:
                     break
-                _take(event, account, summary, positions, orders, unread, done, conn.open_order_list(ticket), scale, reasons)
+                _take(event, account, summary, position_rows, positions, orders, unread, done,
+                      conn.open_order_list(ticket), scale, reasons)
                 done["orders"] = conn.open_order_list(ticket) == LIST_ENDED
                 if all(done.values()):
                     break
@@ -329,11 +331,11 @@ def _log_summary(conn, summary, balances, invalid):
     log.log(level, "ibkr account values %s", outcome)
 
 
-def _take(event, account, summary, positions, orders, unread, done, open_order_list, scale=0, reasons=None):
+def _take(event, account, summary, position_rows, positions, orders, unread, done, open_order_list, scale=0, reasons=None):
     """Apply one callback to the read; an open order counts only while the read's own list is answered."""
     name, args = event.name, event.args
     if name == "position":
-        _take_position(positions, account, unread, *args, scale=scale, reasons=reasons)
+        _take_position(position_rows, positions, account, unread, *args, scale=scale, reasons=reasons)
     elif name == "position_end":
         done["positions"] = True
     elif summary.take(event):
@@ -342,18 +344,17 @@ def _take(event, account, summary, positions, orders, unread, done, open_order_l
         _take_order(orders, account, unread, *args, scale=scale, reasons=reasons)
 
 
-def _take_position(positions, account, unread, row_account, contract, quantity, avg_cost, scale=0, reasons=None):
+def _take_position(position_rows, positions, account, unread, row_account, contract, quantity, avg_cost,
+                   scale=0, reasons=None):
     """One stock position under the configured D7 policy (ADR 0026), never rounded. Another account's is skipped; one
     naming no account leaves the positions unread (account._add_position; ADR 0019)."""
-    rows = {}
     try:
-        _add_position(rows, account, row_account, contract, quantity, avg_cost)
+        row = _add_position(position_rows, account, row_account, contract, quantity, avg_cost)
     except SnapshotInvalid as err:
         _quantity_refused(unread, POSITIONS, str(err), reasons)
         return
-    if not rows:
+    if row is None:
         return  # another account's
-    row = rows[contract.conId]
     try:
         count = units(row.quantity, scale, "position " + row.symbol)
     except ValueError as err:

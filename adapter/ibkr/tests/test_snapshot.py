@@ -142,6 +142,41 @@ class BrokerSnapshotTests(unittest.TestCase):
                 self.assertIn("positions", payload["unreadable"])
                 self.assertEqual(payload["positions"], [])
 
+    def test_a_repeated_contract_makes_all_positions_unreadable(self):
+        held = (ACCOUNT, contract(con_id=7, symbol="AAA"), Decimal("2"), 1.0)
+        renamed = (ACCOUNT, contract(con_id=7, symbol="BBB"), Decimal("1"), 1.0)
+        empty = (ACCOUNT, contract(con_id=7, symbol="AAA"), Decimal("0"), 1.0)
+        other = (ACCOUNT, contract(con_id=8, symbol="CCC"), Decimal("3"), 1.0)
+        for name, first, last in [
+            ("two symbols", held, renamed),
+            ("held then zero", held, empty),
+            ("zero then held", empty, held),
+            ("two zeros", empty, empty),
+            ("identical rows", held, held),
+        ]:
+            with self.subTest(name):
+                h = connected()
+                h.fake.summary = full_summary()
+                h.fake.positions = [first, other, last]
+                reading = read_account(h.conn)
+                for record in (broker_snapshot_record(reading, market_open=True, why=WHY),
+                               reconciliation_record(reading, "morning")):
+                    self.assertEqual(record.payload["unreadable"], ["positions"])
+                    self.assertEqual(record.payload["positions"], [])
+                self.assertIn("two position rows for contract 7", reading.summary)
+                with self.assertRaisesRegex(ValueError, "positions could not be read"):
+                    account_snapshot_record(reading, CLOSE)
+
+    def test_contract_ids_are_local_to_one_positions_read(self):
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.positions = [(ACCOUNT, contract(), Decimal("0"), 1.0)]
+        first = read_account(h.conn)
+        self.assertEqual((first.positions, first.unread), ({}, frozenset()))
+        h.fake.positions = [(ACCOUNT, contract(), Decimal("2"), 1.0)]
+        second = read_account(h.conn)
+        self.assertEqual((second.positions, second.unread), ({"SPY": 2}, frozenset()))
+
     def test_a_position_row_naming_no_account_leaves_the_positions_unread_whatever_its_numbers(self):
         # ADR 0019 and ADR 0025, amended 2026-12-14: nobody can tell whose the holding is, so the positions are a
         # component IBKR did not give, beside this account's own rows or alone, and the reading says why.
