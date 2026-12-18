@@ -374,7 +374,8 @@ strategies do. The refusal still reaches the adapter, which still stops.
   refused.** The log's first line names its rules version; below 1.43.0,
   "no record" never means "counted".
 - **These programs read the record:** `operator approve` and the fresh run's
-  start check, when they read the rebalance in progress; the reporter and the
+  start check, when they read the rebalance in progress or check the
+  incident's sale attempt and any never-sent settlements; the reporter and the
   dashboard, when they read what became of each order and which reports the
   engine refused; the adapter, when it reads at its start which orders have
   ended, and when it checks the buys a Momentum sale releases; and
@@ -383,12 +384,22 @@ strategies do. The refusal still reaches the adapter, which still stops.
   a report so marked, with one exception: in the adapter's check of those buys,
   a marked rejection or retirement still ends the sell, so a later fill of it
   refuses the buys. If a record is damaged, they can't tell whether the engine
-  counted the report. For the Traditional IRA, `operator approve` refuses
-  the log (`cannot be read back`). For Boost it warns `CHECK IBKR FIRST` and
-  writes no approval until you state the book; with the book stated it writes
-  one ([operator](operator.md), "A refused report on a sale"). The reporter
-  refuses the log of either, as for any order record it cannot read. The adapter
-  does not start on it, for either strategy (`whether the engine of run ...
+  counted the report. For the Traditional IRA, `operator approve` and the
+  fresh run's start check refuse the log (`cannot be read back`).
+- **For Boost, both checks refuse a damaged mark on evidence for the sale.**
+  When the log ended in an incident, they check its sales even if you clear
+  the incident or state the sale attempted. They also check any never-sent
+  settlements supplied to them, even if the log ended Normal. A damaged
+  mark beside or naming a retirement, fill or order status that may name
+  one of those orders, or the input a settlement names, stops both checks
+  (`the sale attempt in ... cannot be read back`). A fill or status with
+  an unknown order ID may name any order already released. A mark whose
+  input ID can't be read may name any input, so it stops both checks
+  wherever it stands once the log plans a sale of the incident or a
+  settlement is supplied. For damage elsewhere, `operator approve` warns `CHECK IBKR FIRST` and requires the book
+  ([operator](operator.md), "A refused report on a sale").
+- The reporter refuses either log, as for any order record it cannot read.
+  The adapter does not start on it, for either strategy (`whether the engine of run ...
   counted a report is not known`), and refuses the buys of a Momentum rebalance
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
   at IBKR, and open an issue.
@@ -476,11 +487,17 @@ record do for any log.
 
 `TestAReportOnlyTheGateRefusedEndsNoOrderAtTheLogsEnd`,
 `TestARebalanceAfterAClearedCollisionIsReadBack` and
-`TestADamagedRefusalMarkRefusesTheLog` (`internal/restart`) check what the
-approval reads, and `TestAFillAfterACancellationTheGateRefusedIsRead`,
+`TestADamagedRefusalMarkRefusesTheLog` check the IRA approval.
+`TestRefusedRetirementLeavesSaleAttempted`,
+`TestDamagedSaleMarkRefusesApprovalAndStart`,
+`TestMisplacedMarkNamesSaleEvidence` (a mark names sale evidence in
+another input's group),
+`TestDamagedMarkOutsideTheSaleAttempt` and `TestDamagedMarkOnASettledOrder`
+check the Boost sale attempt. All are in `internal/restart`.
+`TestAFillAfterACancellationTheGateRefusedIsRead`,
 `TestAClearanceOfBothSellsStopsTheIncompletePages`,
 `TestASubmittedReportTheGateRefusedAcknowledgesNothing` and
-`TestADamagedRefusalMarkIsNeverReadAsAReportCounted` (`internal/report`) what
+`TestADamagedRefusalMarkIsNeverReadAsAReportCounted` (`internal/report`) check what
 the reporter does. `test_a_fill_after_a_cancellation_the_engine_refused_is_journalled`,
 `test_a_report_a_runs_log_marks_as_refused_is_seeded_as_refused_wherever_a_copy_lies`
 and `AReportTheEngineRefusedEndsNoSell` (`adapter/ibkr`) check what the adapter
@@ -509,8 +526,12 @@ it does not know and stops, where it would pass over a type it does not know
 - **`-resume` refuses that log**, with the same words, and makes no new log.
 - **For the Traditional IRA, `operator approve` refuses the log** (`cannot be read
   back: ... state needs investigation`), and so does a fresh run's start check.
-- **For Boost, `operator approve` warns `CHECK IBKR FIRST`**, gives the reason,
-  and writes no approval until you state the book.
+- **For Boost, both checks treat version 2 as a damaged mark** on the
+  evidence described above. If it affects an incident sale or a settlement
+  they check, both refuse with `the sale attempt in ... cannot be read back`
+  and `state needs investigation`. Neither `-clear-incident` nor
+  `-sale-attempted` bypasses this check. Otherwise `operator approve` warns
+  `CHECK IBKR FIRST`, gives the reason and requires the book.
 - **The reporter pages that the orders cannot be read**, with the reason. Its other
   pages about a sale count the report. If a "sell incomplete" page is due, it
   leaves out a sale that filled and gives the shares left of one that filled in
