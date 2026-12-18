@@ -299,9 +299,11 @@ ID, it must match that sell. A buy's ID or another instrument's ID leaves
 the sell unknown, even if IBKR's own order ID looks familiar.
 
 The first listing with the sell's client ID can tell the program IBKR's
-order ID. Once known, that ID must agree too. If IBKR lists two orders
-with the same client ID but different IBKR order IDs, the program
-counts both listings when sizing a sale. The second order is unknown,
+order ID. If the journal recorded no IBKR order ID, the program sorts
+earlier listings by IBKR order ID when restoring the sell and adopts the
+first match. Once known, that ID must agree too. If IBKR lists
+two orders with the same client ID but different IBKR order IDs, the
+program counts both when sizing a sale. The unmatched order is unknown,
 so the program withholds the incident sale and spends the attempt.
 
 Only when IBKR omits the client order ID can its own order ID identify

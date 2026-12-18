@@ -213,9 +213,11 @@ func (l *sellLedger) release(client, instrumentID string, quantity int64) {
 // order ID, so the restored sell is counted once (the invariant "Unknown
 // sells are counted once" above; ADR 0026, point 5, amended 2026-10-18):
 //
-//   - a listing under its client order ID and instrument, as listOpenOrders
-//     matches a released sell's, is taken onto it only if its venue ID
-//     agrees with any the decision recorded;
+//   - a listing under its client order ID and instrument must agree with
+//     the decision's venue ID. If none was recorded, the first match in
+//     ascending venue ID order supplies it, as in listOpenOrders. Other
+//     venue IDs stay unknown for both sizing and incident sales (ADR 0026,
+//     points 4 and 5);
 //   - failing that, a listing with no client order ID under the venue order
 //     ID venueID its decision recorded is taken onto it, and so is every
 //     later one (listOpenOrders).
@@ -234,6 +236,7 @@ func (l *sellLedger) restore(client, instrumentID string, quantity int64, venueI
 		if u := byID[id]; u.client == client && s.acceptsVenue(id) || venueID != "" && u.client == "" && id == venueID {
 			s.mergeListings(u.listings)
 			delete(byID, id)
+			l.learnVenue(s, id)
 		}
 	}
 	l.sells[client] = s
