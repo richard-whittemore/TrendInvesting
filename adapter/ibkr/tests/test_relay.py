@@ -1429,6 +1429,24 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {}, "no mark is left for an order never handed over")
         self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its settlement")
 
+    def test_a_relay_closed_during_the_broker_read_neither_marks_nor_sends_an_open_order(self):
+        # An interrupted hand-over skips the retirement check for unmarked
+        # orders, so the broker confirmation must itself refuse to edit after
+        # close releases the lock (relay.py, Relay.close).
+        self.pending.save(envelope(0))
+        self.pending.mark("tw-1", relay_module.HANDING_OVER)
+
+        def broker_orders():
+            relay.close()
+            return BrokerOrders(open_orders=[Tagged("tw-1")], executions=[])
+
+        relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), broker=broker_orders)
+        with self.assertRaises(PendingInUse):
+            relay.exchange(envelope(0))
+        self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.HANDING_OVER})
+        self.assertEqual(self.pending.load(), envelope(0))
+        self.assertEqual(self.sent, [])
+
     def test_a_relay_closed_before_the_engine_is_asked_neither_connects_nor_asks(self):
         # The engine takes one connection at a time (cmd/engine), so one a
         # closed relay opened would refuse the next adapter's start.

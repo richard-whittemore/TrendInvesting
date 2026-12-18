@@ -275,6 +275,8 @@ and after a crash.
     and `test_each_relay_holds_its_own_lock_and_a_closed_relay_never_edits_or_sends`:
     the adapter and the command never edit the record at the same time, and
     a stopped relay edits and sends nothing.
+  - `test_a_relay_closed_during_the_broker_read_neither_marks_nor_sends_an_open_order`
+    shows that closing during the read leaves the hand-over mark unchanged and sends nothing.
   - `test_a_relay_closed_before_the_engine_is_asked_neither_connects_nor_asks`,
     `test_a_connection_opened_while_the_relay_was_being_closed_is_closed_and_never_asked`
     and `test_a_relay_closed_while_the_engine_is_asked_does_not_reconnect`:
