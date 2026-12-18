@@ -15,6 +15,53 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
+func TestStageReleasesKeepsNewOrdersOutOfTheLiveBook(t *testing.T) {
+	live := event.NewOrderReports()
+	staged := live.StageReleases()
+	staged.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-1", InstrumentID: "AAA", Side: event.OrderSideSell, Quantity: 9, LimitPrice: 10})
+	if got := staged.Working(); !slices.Equal(got, []string{"tw-1"}) {
+		t.Fatalf("staged working orders %v, want [tw-1]", got)
+	}
+	if _, ok := live.Order("tw-1"); ok {
+		t.Error("staged release reached the live book")
+	}
+}
+
+// Discarding a staged rebalance must leave even a reused order ID and both
+// indexes of its executions as they were (ADR 0017).
+func TestStageReleasesIsolatesReportsOnAnExistingOrder(t *testing.T) {
+	at := time.Date(2025, 2, 3, 21, 0, 0, 0, time.UTC)
+	order := event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-1", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 9, LimitPrice: 10}
+	first := event.TargetWeightFillPayload{AccountID: "ira", ClientOrderID: "tw-1", FillID: "f1", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 2, Price: 10, FilledAt: at}
+	live := event.NewOrderReports()
+	live.Release(order)
+	if _, _, err := live.Fill(first); err != nil {
+		t.Fatal(err)
+	}
+
+	staged := live.StageReleases()
+	staged.Release(order)
+	if _, seen, err := staged.CheckFill(first); err != nil || !seen {
+		t.Fatalf("staged book lost the first execution: redelivery %v, %v", seen, err)
+	}
+	second := first
+	second.FillID = "f2"
+	if _, seen, err := staged.Fill(second); err != nil || seen {
+		t.Fatalf("staged second execution: redelivery %v, %v", seen, err)
+	}
+	canceled := event.LimitOrderLifecyclePayload{AccountID: "ira", ClientOrderID: "tw-1", InstrumentID: "AAA", Side: event.OrderSideBuy,
+		Status: event.OrderLifecycleStatusCanceled, Quantity: 9, LimitPrice: 10, OccurredAt: at, OrderID: "7"}
+	if o, err := staged.Lifecycle(canceled); err != nil || !o.Terminal || o.Filled != 4 || len(o.Fills) != 2 {
+		t.Fatalf("staged cancellation: %+v, %v", o, err)
+	}
+	if o, ok := live.Order("tw-1"); !ok || o.Terminal || o.Filled != 2 || len(o.Fills) != 1 || o.Fills["f1"] != first {
+		t.Errorf("live order changed: %+v", o)
+	}
+	if _, seen, err := live.CheckFill(second); err != nil || seen {
+		t.Errorf("live book must still accept the second execution as new: redelivery %v, %v", seen, err)
+	}
+}
+
 // TestOrderReportsReadsAReportAsTheMomentumRunDoes: the one rule by which a
 // run that reads fills reads the venue's reports on its released orders. A
 // report naming no released order is ErrNotReleased; one that does not
