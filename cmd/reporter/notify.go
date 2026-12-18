@@ -292,6 +292,11 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 
 	var pending []sender
 	for _, s := range senders {
+		// A recovered phone channel cannot use an acknowledged incident's
+		// retired alias (manual "Repeated until you acknowledge it").
+		if a.Repeat && a.Acknowledged && (s.name() == "ntfy" || s.name() == "pushover") {
+			continue
+		}
 		_, echo := s.(echoOnly)
 		if t, ok := s.(summaryTaker); !echo && a.Kind == kindSummary && (!ok || !t.takesSummary()) {
 			continue
@@ -400,6 +405,11 @@ func withNotifications(senders []sender, settings notificationSettings) {
 	}
 }
 
+// diagnosticDigest covers configuration event IDs and bare SHA-256
+// digests in diagnostics. The configuration includes the account (ADR 0028,
+// manual "Pushover details").
+var diagnosticDigest = regexp.MustCompile(`(?i)(?:configuration:)?(?:sha256:)?[0-9a-f]{64}`)
+
 // notification masks a delivery copy before splitting or shortening it
 // (ADR 0028; docs/manual/alerts-and-dashboard.md, "Pushover details").
 // Replace the whole key before its account occurrences. Only the original
@@ -422,6 +432,7 @@ func (n notificationSettings) notification(a report.Alert) report.Alert {
 		instance = report.Redacted
 	}
 	maskAccounts := func(text string) string {
+		text = diagnosticDigest.ReplaceAllString(text, report.Redacted)
 		// The approval in a hand-sale instruction requires the installed
 		// account, never a unit label (manual, "Reading the account").
 		if account != "" {
@@ -434,28 +445,24 @@ func (n notificationSettings) notification(a report.Alert) report.Alert {
 		return accountid.MaskEmbedded(text, report.Redacted)
 	}
 	mask := maskAccounts
-	if clientOrderID.MatchString(a.Title) || clientOrderID.MatchString(a.Body) || clientOrderID.MatchString(a.PublicBody) || clientOrderID.MatchString(a.Key) {
+	if orderToken.MatchString(a.Title) || orderToken.MatchString(a.Body) || orderToken.MatchString(a.PublicBody) || orderToken.MatchString(a.Key) {
 		key, err := orderKey(n.state, true)
-		guidance := "Use ti-reporter order-ref on the server to retrieve the actual orderRef before checking IBKR. "
 		if err != nil {
 			key = nil
-			guidance = "Order reference unavailable. Read the actual orderRef on the local dashboard before checking IBKR. "
 			if n.warn != nil {
 				_, _ = fmt.Fprintf(n.warn, "reporter: order reference redacted: %v\n", err)
 			}
 		}
 		mask = func(text string) string { return phoneOrders(text, key, maskAccounts) }
-		if clientOrderID.MatchString(a.Body) {
-			a.Body = guidance + a.Body
-		}
-		if clientOrderID.MatchString(a.PublicBody) {
-			a.PublicBody = guidance + a.PublicBody
-		}
+		a.Body = orderGuidance(a.Body, key)
+		a.PublicBody = orderGuidance(a.PublicBody, key)
 	}
 	// Mask the surrounding text separately. A random hexadecimal alias can
 	// itself contain a letter followed by five digits.
 	field := mask
-	if mask(a.Key) != a.Key {
+	// The waiting set can include a retirement named by its client
+	// order ID. Its unkeyed digest is local only (ADR 0025, ADR 0028).
+	if a.Key != "" && (a.Kind == report.KindIncompleteReadDelivery || mask(a.Key) != a.Key) {
 		local, key := a.Key, report.Redacted
 		if a.Repeat && a.Attention() == report.ActionNeeded && account != "" &&
 			a.AccountID == account && strings.HasSuffix(local, "@"+account) {
@@ -534,9 +541,10 @@ func (n ntfySender) send(a report.Alert, _ int) error {
 	return nil
 }
 
-// phoneKeyLine keeps the repeat instruction and its copyable alias together
-// even when more detail follows (manual "Repeated until you acknowledge it").
-var phoneKeyLine = regexp.MustCompile(`(?:This alert repeats until you acknowledge it; )?acknowledge with alert key: (?:ack:[0-9a-f]{32}|\[redacted\])`)
+// phoneToken keeps order references and acknowledgement instructions
+// intact (manual "Looking up a phone order reference", "Repeated until
+// you acknowledge it").
+var phoneToken = regexp.MustCompile(`ord:[0-9a-f]{32}|(?:This alert repeats until you acknowledge it; )?acknowledge with alert key: (?:ack:[0-9a-f]{32}|\[redacted\])`)
 
 // splitMessage cuts text into parts of at most limit bytes, each ending at a
 // line's end where one falls in its second half, and never inside a UTF-8
@@ -553,7 +561,7 @@ func splitMessage(text string, limit int) []string {
 		if nl := strings.LastIndexByte(text[:cut], '\n'); nl >= limit/2 {
 			cut = nl + 1
 		}
-		for _, span := range phoneKeyLine.FindAllStringIndex(text[:min(len(text), cut+limit)], -1) {
+		for _, span := range phoneToken.FindAllStringIndex(text[:min(len(text), cut+limit)], -1) {
 			if span[0] > 0 && span[0] < cut && span[1] > cut && span[1]-span[0] <= limit {
 				cut = span[0]
 				break

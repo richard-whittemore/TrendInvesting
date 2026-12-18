@@ -330,13 +330,20 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	withNotifications(senders, notificationSettings{instance: *accountName, account: account, state: phoneState, warn: out})
-	examined := false
+	examined, currentSnapshot := false, false
 	var forgotten []string
 	withIssueEvidence(senders, *journalPath)
 	withIssueRecords(senders, repeats)
 	if !waiting && refused == nil {
 		var restored, current string
 		restored, current, examined = restoredLogNewer(*journalPath)
+		// A resume can finish between the alert read and ChainHead's
+		// classification (ADR 0027 §6). Never prune on the earlier prefix.
+		if examined && restored == "" && current == filepath.Base(*journalPath) && statErr == nil {
+			after, err := os.Stat(*journalPath)
+			currentSnapshot = err == nil && os.SameFile(info, after) &&
+				info.Size() == after.Size() && info.ModTime().Equal(after.ModTime())
+		}
 		if restored != "" {
 			alerts = append(alerts, report.RestoredLogNewerAlert(account, restored, current, now()))
 		}
@@ -555,7 +562,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	if err := record(); err != nil {
 		failures = append(failures, err)
-	} else if len(failures) == 0 && !waiting && refused == nil && history.Broken == nil {
+	} else if len(failures) == 0 && currentSnapshot && !history.Starting && history.Broken == nil {
 		if err := pruneAliases(*statePath, alerts); err != nil {
 			_, _ = fmt.Fprintf(out, "reporter: could not prune alert aliases: %v\n", err)
 		}

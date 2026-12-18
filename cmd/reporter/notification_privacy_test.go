@@ -371,3 +371,51 @@ func TestUnsafeInstanceAlreadyInPhoneText(t *testing.T) {
 		t.Errorf("unsafe instance survived: %+v", got)
 	}
 }
+
+func TestConfigurationDigestStaysLocal(t *testing.T) {
+	entries := paperEntries(t, false)
+	config := &entries[0].Envelope
+	var cfg event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(config.Payload, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.AccountID = "DU0000034"
+	*config = envelope(t, 1, config.Type, 99, "configuration:"+event.TargetWeightConfigurationHash(cfg), config.EventTime, cfg)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "run.log")
+	writeEntriesLog(t, path, entries[:1])
+	r := &relay{sent: map[string][]string{}}
+	var out bytes.Buffer
+	args := []string{"-journal", path, "-account", "boost", "-state", filepath.Join(dir, "state"), "-channel", "stdout,ntfy,pushover"}
+	err := run(args, withPushover, func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: r})
+	if err == nil || !strings.Contains(err.Error(), config.ID) || !strings.Contains(out.String(), config.ID) {
+		t.Fatalf("missing local diagnosis: %v, %s", err, &out)
+	}
+	for _, host := range []string{ntfyHost, "api.pushover.net"} {
+		msg, err := url.QueryUnescape(strings.Join(r.to(host), "\n"))
+		if err != nil || !strings.Contains(msg, "boost: the reporter cannot read the journal") || strings.Contains(msg, "configuration:sha256:") || strings.Contains(msg, strings.TrimPrefix(config.ID, "configuration:sha256:")) || strings.Contains(msg, cfg.AccountID) {
+			t.Errorf("unsafe refusal on %s: %s, %v", host, msg, err)
+		}
+	}
+}
+
+func TestWaitingDeliveryDigestStaysLocal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "episode")
+	writeEpisode(t, path, t0, `"order-retired:`+lookupID+`"`)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := report.IncompleteReadAlerts("boost", raw, t0.Add(30*time.Minute))
+	if err != nil || len(alerts) != 1 || alerts[0].Kind != report.KindIncompleteReadDelivery {
+		t.Fatalf("waiting delivery: %+v, %v", alerts, err)
+	}
+	a := alerts[0]
+	_, digest, ok := strings.Cut(a.Key, ":delivery:")
+	phone := notificationSettings{instance: "boost", state: filepath.Join(dir, "state")}.notification(a)
+	msg := phone.Body + pushoverMessage(phone)
+	if !ok || strings.Contains(msg, digest) || strings.Contains(msg, lookupID) || !strings.Contains(msg, "ord:") {
+		t.Fatalf("unsafe waiting delivery: %s", msg)
+	}
+}

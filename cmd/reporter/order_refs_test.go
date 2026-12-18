@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
@@ -102,6 +104,102 @@ func TestOrderLookupFaultStillWarns(t *testing.T) {
 	for _, msg := range []string{phone.Body, pushoverMessage(phone)} {
 		if strings.Contains(msg, id) || strings.Contains(msg, "ord:") || strings.Contains(msg, "lookup for [redacted]") || !strings.Contains(msg, "dashboard") || !strings.Contains(msg, "by hand") {
 			t.Errorf("lost safe fallback: %s", msg)
+		}
+	}
+}
+
+func lookupFixture(t *testing.T, path string) []string {
+	t.Helper()
+	state := filepath.Join(t.TempDir(), "state")
+	key, err := orderKey(state, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []string{"-state", state, "-journal", path, "-ref", orderReference(key, lookupID)}
+}
+
+const lookupID = "tw-0123456789abcdef01234567"
+
+func TestLookupRequiresValidatedRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		entries  []journal.Entry
+		index    int
+		from, to string
+	}{
+		{"longer ID", paperEntries(t, false), 2, "tw-a", lookupID + "-extra"},
+		{"detail", haltedEntries(t), 4, "figures", lookupID},
+		{"risk refusal", haltedEntries(t), 3, "tw-a", lookupID},
+		{"venue report", paperEntries(t, true), 3, "tw-a", lookupID},
+		{"other account", paperEntries(t, false), 2, "tw-a", lookupID},
+		{"unsupported release", paperEntries(t, false), 2, "tw-a", lookupID},
+		{"invalid release", paperEntries(t, false), 2, "tw-a", lookupID},
+		{"unsupported configuration", paperEntries(t, false), 2, "tw-a", lookupID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &tc.entries[tc.index].Envelope
+			e.Payload = bytes.ReplaceAll(e.Payload, []byte(tc.from), []byte(tc.to))
+			switch tc.name {
+			case "other account":
+				e.Payload = bytes.ReplaceAll(e.Payload, []byte("DU1234567"), []byte("DU0000002"))
+			case "unsupported release":
+				e.SchemaVersion = 99
+			case "invalid release":
+				e.Payload = bytes.ReplaceAll(e.Payload, []byte("SPY"), nil)
+			case "unsupported configuration":
+				tc.entries[0].Envelope.SchemaVersion = 99
+			}
+			e.PayloadHash = event.HashPayload(e.Payload)
+			path := filepath.Join(t.TempDir(), "run.log")
+			writeEntriesLog(t, path, tc.entries)
+			var out bytes.Buffer
+			if err := lookupOrderRef(lookupFixture(t, path), &out); err == nil || out.Len() != 0 {
+				t.Errorf("untrusted order: %q, %v", out.String(), err)
+			}
+		})
+	}
+}
+
+func TestLookupRejectsUnsafeJournal(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := lookupFixture(t, fifo)
+	done := make(chan error, 1)
+	go func() { done <- lookupOrderRef(args, io.Discard) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "regular file") {
+			t.Errorf("fifo: %v", err)
+		}
+	case <-time.After(time.Second):
+		if f, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+		t.Error("lookup blocked on FIFO")
+	}
+	link := filepath.Join(dir, "link")
+	entries := paperEntries(t, false)
+	e := &entries[2].Envelope
+	e.Payload = bytes.ReplaceAll(e.Payload, []byte("tw-a"), []byte(lookupID))
+	e.PayloadHash = event.HashPayload(e.Payload)
+	if err := os.Symlink(writeRun(t, dir, entries), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := lookupOrderRef(lookupFixture(t, link), io.Discard); err == nil {
+		t.Error("followed journal symlink")
+	}
+}
+
+func TestPhoneNeverPublishesTruncatedOrderID(t *testing.T) {
+	n := notificationSettings{instance: "boost", state: filepath.Join(t.TempDir(), "state")}
+	for _, id := range []string{lookupID + "-extra", lookupID + "a", "prefix" + lookupID} {
+		a := report.UnreadReportAlerts("DU0000001", []report.UnreadReport{{ClientOrderID: id, Type: event.OrderLifecycleEventType}})[0]
+		body := n.notification(a).Body
+		if strings.Contains(body, "ord:") || strings.Contains(body, lookupID) || !strings.Contains(body, report.Redacted) || !strings.Contains(body, "dashboard") || strings.Contains(body, "ti-reporter order-ref") {
+			t.Errorf("unsafe partial ID: %s", body)
 		}
 	}
 }

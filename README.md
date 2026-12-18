@@ -154,13 +154,14 @@ runs one engine per account, each in its own mode. It runs eight Go programs
 adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Pushover pages give the title, what to do now and the alert key.
 The project's own ntfy carries the daily summary and detailed alerts.
-Both phone channels mask account numbers even inside identifiers. They
-replace generated client order IDs with opaque `ord:` references. Use
+Both phone channels mask account numbers even inside identifiers and
+redact configuration hashes. They replace generated client order IDs
+with opaque `ord:` references. Use
 [`ti-reporter order-ref`](docs/manual/alerts-and-dashboard.md#looking-up-a-phone-order-reference)
-on the server to retrieve the broker's actual `orderRef`. Failed-unit
-pages leave the journal excerpt on the server. For alerts that repeat until
-acknowledged, the reporter replaces a sensitive key with a random `ack:`
-alias saved on the server. Other sensitive keys and keys it cannot safely
+on the server to retrieve the actual `orderRef` from a verified release
+for the journal's account. Failed-unit pages leave the journal excerpt on
+the server. For alerts that repeat until acknowledged, the reporter
+replaces a sensitive key with a random `ack:` alias saved on the server. Other sensitive keys and keys it cannot safely
 save appear as `[redacted]`. [`operator acknowledge`](docs/manual/operator.md#acknowledging-an-alert)
 verifies the alias against the original key before recording it. With an older operator,
 use the dashboard key and omit `-state`. The dashboard retains the

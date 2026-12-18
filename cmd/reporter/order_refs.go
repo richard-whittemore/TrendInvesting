@@ -15,12 +15,17 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// clientOrderID matches the planner's complete ID even inside another key
-// (ADR 0026, "Order identity"). Handle it before masking embedded accounts.
-var clientOrderID = regexp.MustCompile(`(?i)tw-[0-9a-f]{24}`)
+// Mask the entire token around a planner ID, but publish a reference
+// only for the exact planner shape (ADR 0026, "Order identity"). A longer
+// venue ID could share its prefix with a different, working order.
+var (
+	orderToken    = regexp.MustCompile(`(?i)[a-z0-9_-]*tw-[0-9a-f]{24}[a-z0-9_-]*`)
+	clientOrderID = regexp.MustCompile(`^tw-[0-9a-f]{24}$`)
+)
 
 // orderKey reads the private instance key for phone references (ADR 0028,
 // manual "Looking up a phone order reference"). Only a sending reporter
@@ -66,17 +71,34 @@ func orderReference(key []byte, id string) string {
 	return "ord:" + hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
+// orderGuidance directs the owner to the dashboard when the phone cannot
+// give a complete reference (manual "Looking up a phone order reference").
+func orderGuidance(text string, key []byte) string {
+	ids := orderToken.FindAllString(text, -1)
+	if len(ids) == 0 {
+		return text
+	}
+	for _, id := range ids {
+		if key != nil && clientOrderID.MatchString(id) {
+			return "Use ti-reporter order-ref on the server to retrieve the actual orderRef before checking IBKR. " + text
+		}
+	}
+	return "Order reference unavailable. Read the actual orderRef on the local dashboard before checking IBKR. " + text
+}
+
 // phoneOrders masks surrounding text separately so random hex cannot
 // trigger the account matcher (manual "Looking up a phone order reference").
 func phoneOrders(text string, key []byte, mask func(string) string) string {
 	var b strings.Builder
 	start := 0
-	for _, loc := range clientOrderID.FindAllStringIndex(text, -1) {
+	for _, loc := range orderToken.FindAllStringIndex(text, -1) {
 		before := text[start:loc[0]]
+		id := text[loc[0]:loc[1]]
+		available := key != nil && clientOrderID.MatchString(id)
 		switch {
 		case strings.HasSuffix(before, "orderRef is "):
 			before = strings.TrimSuffix(before, "orderRef is ") + "orderRef matches "
-			if key == nil {
+			if !available {
 				b.WriteString(mask(before + "the local dashboard entry"))
 				start = loc[1]
 				continue
@@ -88,10 +110,10 @@ func phoneOrders(text string, key []byte, mask func(string) string) string {
 			before = strings.TrimSuffix(before, "orderRef ") + "phone reference "
 		}
 		b.WriteString(mask(before))
-		if key == nil {
+		if !available {
 			b.WriteString(report.Redacted)
 		} else {
-			b.WriteString(orderReference(key, text[loc[0]:loc[1]]))
+			b.WriteString(orderReference(key, id))
 		}
 		start = loc[1]
 	}
@@ -121,26 +143,46 @@ func lookupOrderRef(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(*log)
+	f, err := os.OpenFile(*log, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("expected a regular file for the journal")
+	}
 	_, entries, _, err := report.LoadEntriesWithRecoveryFrom(f)
 	if err != nil {
 		return err
 	}
+	// Only a validated release identifies the broker reference. Unread
+	// reports and incidental text are not releases (ADR 0026, point 3).
+	envelopes := make([]event.Envelope, len(entries))
+	for i, entry := range entries {
+		envelopes[i] = entry.Envelope
+	}
+	account, strategy, err := report.AccountOf(envelopes)
+	if err != nil {
+		return err
+	}
+	orders, _, err := report.OrderLifecycles(entries, strategy)
+	if err != nil {
+		return err
+	}
 	match := ""
-	for _, entry := range entries {
-		for _, id := range clientOrderID.FindAll(entry.Envelope.Payload, -1) {
-			if orderReference(key, string(id)) != *ref {
-				continue
-			}
-			if match != "" && match != string(id) {
-				return errors.New("ambiguous phone order reference")
-			}
-			match = string(id)
+	for _, order := range orders {
+		id := order.ClientOrderID
+		if order.AccountID != account || !clientOrderID.MatchString(id) || orderReference(key, id) != *ref {
+			continue
 		}
+		if match != "" && match != id {
+			return errors.New("ambiguous phone order reference")
+		}
+		match = id
 	}
 	if match == "" {
 		return errors.New("unknown phone order reference for this state and journal")

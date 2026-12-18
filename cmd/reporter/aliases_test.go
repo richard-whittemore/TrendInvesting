@@ -127,7 +127,7 @@ func TestFiringPrunesHistoricalAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &relay{sent: map[string][]string{}}
-	args := []string{"-journal", writeJournal(t, dir), "-state", state, "-channel", "ntfy"}
+	args := []string{"-journal", writeDurableLog(t, dir), "-state", state, "-channel", "ntfy"}
 	if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,9 @@ func TestAcknowledgementReclaimsAliasCapacity(t *testing.T) {
 	fire := func(path string) error {
 		return run([]string{"-journal", path, "-state", state, "-channel", "ntfy"}, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, io.Discard, &http.Client{Transport: &relay{sent: map[string][]string{}}})
 	}
-	if err := fire(writeRun(t, dir, entries)); err != nil {
+	path := filepath.Join(dir, "run.log")
+	writeEntriesLog(t, path, entries)
+	if err := fire(path); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(alertalias.Path(state))
@@ -231,7 +233,8 @@ func TestAcknowledgementReclaimsAliasCapacity(t *testing.T) {
 	}
 	ack := event.AlertAcknowledgedPayload{AccountID: "joint", AlertKey: key, AcknowledgedBy: "owner", AcknowledgedAt: t0.Add(time.Hour)}
 	entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 6, event.AlertAcknowledgedEventType, event.AlertAcknowledgedSchemaVersion, "ack", t0, ack)})
-	if err := fire(writeRun(t, dir, entries)); err != nil {
+	writeEntriesLog(t, path, entries)
+	if err := fire(path); err != nil {
 		t.Fatal(err)
 	}
 	seen, _, _, _, err := loadState(state)
@@ -271,5 +274,92 @@ func TestFiringLockFaultStillPagesWithoutReplacingState(t *testing.T) {
 	}
 	if msg := strings.Join(r.to(ntfyHost), "\n"); !strings.Contains(msg, "engine halted") || !strings.Contains(msg, "alert key: "+report.Redacted) {
 		t.Errorf("missing redacted warning: %s", msg)
+	}
+}
+
+func TestRecoveredPhoneSkipsAcknowledgedHalt(t *testing.T) {
+	for _, host := range []string{ntfyHost, "api.pushover.net"} {
+		t.Run(host, func(t *testing.T) {
+			dir := t.TempDir()
+			path, state := filepath.Join(dir, "run.log"), filepath.Join(dir, "state")
+			entries := haltedEntries(t)
+			key := alertKey(t, entries, report.KindHalted)
+			f := &refusingHost{relay: &relay{sent: map[string][]string{}}, host: host, down: true}
+			fire := func() error {
+				writeEntriesLog(t, path, entries)
+				return run([]string{"-journal", path, "-state", state, "-account", "boost", "-channel", "ntfy,pushover"}, withPushover, func() time.Time { return t0.Add(time.Hour) }, io.Discard, &http.Client{Transport: f})
+			}
+			if err := fire(); err == nil {
+				t.Fatal("missed partial delivery failure")
+			}
+			aliases, err := alertalias.Load(state)
+			if err != nil || aliases[key] == "" {
+				t.Fatalf("missing published alias: %v", err)
+			}
+			ack := event.AlertAcknowledgedPayload{AccountID: "joint", AlertKey: key, AcknowledgedBy: "owner", AcknowledgedAt: t0.Add(time.Hour)}
+			entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 6, event.AlertAcknowledgedEventType, event.AlertAcknowledgedSchemaVersion, "ack", t0, ack)})
+			f.down = false
+			if err := fire(); err != nil {
+				t.Fatal(err)
+			}
+			msg := strings.Join(f.to(host), "\n")
+			if host != ntfyHost {
+				msg, err = url.QueryUnescape(msg)
+			}
+			if err != nil || !strings.Contains(msg, "order refused") || strings.Contains(msg, "engine halted") || strings.Contains(msg, aliases[key].Alias()) {
+				t.Errorf("unexpected delivery after recovery: %s, %v", msg, err)
+			}
+		})
+	}
+}
+
+func TestResumePreservesPublishedAlias(t *testing.T) {
+	for _, scenario := range []string{"starting", "prefix", "grew during read", "archived journal", "unreadable sibling"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			state := filepath.Join(dir, "state")
+			entries := haltedEntries(t)
+			key := alertKey(t, entries, report.KindHalted)
+			fire := func(name string, records []journal.Entry) string {
+				path := filepath.Join(dir, name)
+				if filepath.Ext(path) == ".journal" {
+					writeEntries(t, path, records)
+				} else {
+					writeEntriesLog(t, path, records)
+				}
+				if err := run([]string{"-journal", path, "-state", state, "-channel", "ntfy"}, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, io.Discard, &http.Client{Transport: &relay{sent: map[string][]string{}}}); err != nil {
+					t.Fatal(err)
+				}
+				aliases, err := alertalias.Load(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return aliases[key].Alias()
+			}
+			first := fire("first.log", entries)
+			name, prefix := "resume.log", entries[:2]
+			switch scenario {
+			case "starting":
+				prefix = entries[:1]
+			case "archived journal":
+				name = "old.journal"
+			case "unreadable sibling":
+				if err := os.WriteFile(filepath.Join(dir, "broken.log"), []byte("bad"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "grew during read":
+				saved := journalReader
+				defer func() { journalReader = saved }()
+				journalReader = func(path, instance string, now time.Time, within time.Duration, seen map[string]bool) (report.History, []event.Envelope, string, []report.Alert, error) {
+					h, e, a, alerts, err := saved(path, instance, now, within, seen)
+					ack := event.AlertAcknowledgedPayload{AccountID: "joint", AlertKey: key, AcknowledgedBy: "owner", AcknowledgedAt: t0.Add(time.Hour)}
+					writeEntriesLog(t, path, append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 6, event.AlertAcknowledgedEventType, event.AlertAcknowledgedSchemaVersion, "ack", t0, ack)}))
+					return h, e, a, alerts, err
+				}
+			}
+			if first == "" || fire(name, prefix) != first {
+				t.Error("lost published alias")
+			}
+		})
 	}
 }

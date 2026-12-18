@@ -674,6 +674,8 @@ The delivery rules:
 - An alert counts as delivered only when every real channel you named has
   taken it. One channel working does not make up for another failing.
 - A channel that failed is retried on the next run, and only that channel.
+  Once the journal records your acknowledgement of a repeating alert,
+  neither phone channel sends a missed copy when it recovers.
   A channel that already took the alert is not sent it again.
 - Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
   that does not answer in time has failed and is retried next run, so one
@@ -684,10 +686,13 @@ The delivery rules:
   recognised account numbers even in longer identifiers or lower case.
   An invalid or account-shaped instance cannot supply a unit command on a
   sell page. A missing or unsafe replacement label gives `[redacted]`.
-  A journal failure still names the safe deployment instance. This covers
-  titles, message text, the Pushover account label and keys embedded in
-  the text, before any message is split or shortened. In an `operator approve`
-  example, replace `<installed-account>` with the [installed account](operator.md#reading-the-account).
+  A journal failure still names the safe deployment instance. Both channels
+  redact SHA-256 digests, including configuration event IDs, because the
+  configuration contains the account. Read the full diagnostic locally.
+  A waiting delivery can name an order, so the hash of the waiting
+  deliveries stays on the server too. The reporter masks titles, message
+  text, the Pushover account label and embedded keys before splitting or
+  shortening a message. In an `operator approve` example, replace `<installed-account>` with the [installed account](operator.md#reading-the-account).
   The instance belongs in unit names. The journal and local alert state
   keep the original evidence. Earlier messages already delivered
   to a topic or phone may still contain the number.
@@ -807,8 +812,13 @@ The delivery rules:
 - The reporter remembers what each channel has taken in its own state file
   (`-state`), flushed to disk before the run ends, so a power cut cannot leave
   it empty. If it is unreadable the reporter stops rather than starting over,
-  because a new file forgets which alerts are open. Beside it the reporter
-  writes only records of its own: the ones every account's reporter shares
+  because a new file forgets which alerts are open. Save and restore
+  `<state>.aliases.json` (acknowledgement aliases, `0640`) and
+  `<state>.orders.key` (private order lookup key, `0600`) with that instance's
+  state. Losing them breaks previously issued phone keys and references.
+  The reporter creates `<state>.aliases.json.lock` and `<state>.firing.lock`
+  (both `0600`) as needed. Leave them in place while the reporter runs.
+  The same folder holds the records every account's reporter shares
   (`host-clock.json` for the clock, `unit-failures.json` for failed units),
   `host-gateway.json` or `host-gateway-<instance>.json` for the Gateway, and
   the marker `<account>.ran`, which says the account has run. An empty
@@ -927,7 +937,10 @@ acknowledge it in the app.
 ## Looking up a phone order reference
 
 A generated client order ID depends on the account and the decision.
-Both ntfy and Pushover replace it with `ord:` and 32 hex digits. **Never
+Both ntfy and Pushover replace it with `ord:` and 32 hex digits. Each
+reference stays in one ntfy message, even when a long alert spans several.
+If the ID appears inside a longer word, the reporter redacts the whole
+word to avoid pointing you to the wrong order. **Never
 search IBKR for the phone reference or place a duplicate order.** On the
 server, choose the instance on the page and the run that raised it. For
 the current run read `TI_RUN` in that engine's `run.env`. Use the earlier
@@ -942,10 +955,13 @@ sudo -u ti-trader /opt/trend-investing/bin/ti-reporter order-ref \
   -journal "/var/lib/trend-investing/engines/$instance/$run.log" -ref "$ref"
 ```
 
-The command verifies the journal and prints `orderRef: tw-…` for a unique
-match. Check that exact `tw-` ID in IBKR's open orders and trades before
-placing anything by hand. A match alone says nothing about whether IBKR
-received the order. If the lookup fails or the page shows `[redacted]`,
+Use the regular journal or log file itself. The command refuses symlinks
+and pipes. It verifies the journal and prints `orderRef: tw-…` only for a
+unique match to a complete client order ID in a validated release for the
+journal's account. A mention in a report or refusal alone cannot establish
+an order reference. Check that exact `tw-` ID in IBKR's open orders and
+trades before placing anything by hand. A match alone says nothing about
+whether IBKR received the order. If the lookup fails or the page shows `[redacted]`,
 check the instance and run, then read the actual client order ID on the
 local dashboard. If you cannot identify the order, leave it alone and
 follow [order lifecycle](order-lifecycle.md).
@@ -1609,7 +1625,10 @@ The reporter stores phone aliases only for alerts that repeat until
 acknowledged. After a successful firing saves its final state, it keeps
 aliases only for incidents still awaiting acknowledgement in the verified
 journal. It keeps delivery history separately so old alerts stay closed.
-A missing or unreadable journal or a broken history prevents pruning.
+Only a stable read of the current durable log allows pruning. The reporter
+keeps the aliases during startup or an incomplete resume, when the history
+is broken or the current run is uncertain, and when reading an archived
+journal. A missing or unreadable journal also prevents pruning.
 The alias file is limited to 4 MiB. A damaged mapping, busy alias lock
 or full file causes redaction without delaying a warning.
 

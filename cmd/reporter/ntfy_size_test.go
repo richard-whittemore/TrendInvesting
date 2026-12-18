@@ -97,3 +97,14 @@ func TestNtfyKeepsTheRepeatInstructionWithItsAlias(t *testing.T) {
 		}
 	}
 }
+
+func TestNtfyKeepsOrderReferenceTogether(t *testing.T) {
+	const ref = "ord:0123456789abcdef0123456789abcdef"
+	for i := 1; i < len(ref); i++ {
+		body := strings.Repeat("x", ntfyMessageLimit-i) + ref + " check all orders"
+		parts := splitMessage(body, ntfyMessageLimit)
+		if len(parts) != 2 || !strings.HasPrefix(parts[1], ref) || strings.Join(parts, "") != body || len(parts[0]) > ntfyMessageLimit || len(parts[1]) > ntfyMessageLimit {
+			t.Errorf("split the order reference after byte %d", i)
+		}
+	}
+}

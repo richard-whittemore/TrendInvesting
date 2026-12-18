@@ -48,8 +48,11 @@ checks every 5 minutes, around the clock, seven days a week.
 "sale back to 98% released for sending" means the engine released the sale.
 It cannot tell you whether IBKR received it. Check even if no alert arrived.
 
-1. Match the client order ID from the alert or the `released` note in
-   `journal-query orders <log>` to the order reference at IBKR.
+1. On a phone alert, resolve the `ord:` reference on the server with
+   [`ti-reporter order-ref`](../manual/alerts-and-dashboard.md#looking-up-a-phone-order-reference).
+   You can also read the `tw-` client order ID on the dashboard or in the
+   `released` note in `journal-query orders <log>`. Match that ID to the
+   `orderRef` at IBKR. If you cannot identify the order, stop.
 2. Run `journal-query fills <log>`. Match `client_order_id` to that reference
    and `fill_id` to each IBKR execution ID. Compare the shares on each trade.
    Count each execution once, only on an `accepted` row, for the engine's
