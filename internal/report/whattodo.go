@@ -106,7 +106,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: order %s acknowledged",
 		"Nothing.", nil, nil},
 	{"%s: order %s not acknowledged",
-		"Retrieve the actual orderRef with ti-reporter order-ref on the server or from the local dashboard, then check it in IBKR before placing anything by hand.", nil, &byHand{exempt: map[string]allowance{"": {"it asks for a look in IBKR before any hand order, not a sale", []string{"placing anything by hand"}}}}},
+		"Retrieve the actual orderRef from the local dashboard, then check it in IBKR before placing anything by hand.", nil, &byHand{exempt: map[string]allowance{"": {"it asks for a look in IBKR before any hand order, not a sale", []string{"placing anything by hand"}}}}},
 	{"%s: IB Gateway reset wait",
 		"Let the bounded reset wait finish.", nil, nil},
 	{"%s: margin cushion %s", "", map[string]string{
@@ -126,7 +126,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: broker snapshot record could not be read",
 		"Look at the account in IBKR's own app and read the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); if the adapter has stopped, settle it by the IBKR adapter chapter, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", then, after an approved fresh run of the engine, the row \"awaits its reply from an earlier engine run\".", nil, nil},
 	{"%s: sale back to 98%% released for sending (%s)",
-		"Retrieve the actual orderRef from the local dashboard or use ti-reporter order-ref with the phone order reference in the full text, then check it in IBKR.", nil, nil},
+		"Check IBKR for the actual order reference (orderRef) shown on the local dashboard.", nil, nil},
 	{"%s: sale back to 98%% released, not sent (%s)",
 		"If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR.", nil, &byHand{}},
 	{"%s: sale back to 98%% filled %s of %s (%s)",

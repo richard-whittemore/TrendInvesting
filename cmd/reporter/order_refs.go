@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,9 +20,8 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// Mask the entire token around a planner ID, but publish a reference
-// only for the exact planner shape (ADR 0026, "Order identity"). A longer
-// venue ID could share its prefix with a different, working order.
+// Free text can only trigger masking. Only a complete structured release
+// ID can produce a lookup reference (ADR 0026, "Order identity").
 var (
 	orderToken    = regexp.MustCompile(`(?i)[a-z0-9_-]*tw-[0-9a-f]{24}[a-z0-9_-]*`)
 	clientOrderID = regexp.MustCompile(`^tw-[0-9a-f]{24}$`)
@@ -71,57 +71,66 @@ func orderReference(key []byte, id string) string {
 	return "ord:" + hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
-// orderGuidance directs the owner to the dashboard when the phone cannot
-// give a complete reference (manual "Looking up a phone order reference").
-func orderGuidance(text string, key []byte) string {
-	ids := orderToken.FindAllString(text, -1)
-	if len(ids) == 0 {
-		return text
+// phoneOrderReference publishes only the order the release names, never
+// a match in a diagnostic (manual "Looking up a phone order reference").
+func (n notificationSettings) phoneOrderReference(id string) string {
+	if !clientOrderID.MatchString(id) {
+		return ""
 	}
-	for _, id := range ids {
-		if key != nil && clientOrderID.MatchString(id) {
-			return "Use ti-reporter order-ref on the server to retrieve the actual orderRef before checking IBKR. " + text
+	key, err := orderKey(n.state, true)
+	if err != nil {
+		if n.warn != nil {
+			_, _ = fmt.Fprintf(n.warn, "reporter: order reference redacted: %v\n", err)
 		}
+		return ""
 	}
-	return "Order reference unavailable. Read the actual orderRef on the local dashboard before checking IBKR. " + text
+	return orderReference(key, id)
 }
 
-// phoneOrders masks surrounding text separately so random hex cannot
-// trigger the account matcher (manual "Looking up a phone order reference").
-func phoneOrders(text string, key []byte, mask func(string) string) string {
-	var b strings.Builder
-	start := 0
-	for _, loc := range orderToken.FindAllStringIndex(text, -1) {
-		before := text[start:loc[0]]
-		id := text[loc[0]:loc[1]]
-		available := key != nil && clientOrderID.MatchString(id)
-		switch {
-		case strings.HasSuffix(before, "orderRef is "):
-			before = strings.TrimSuffix(before, "orderRef is ") + "orderRef matches "
-			if !available {
-				b.WriteString(mask(before + "the local dashboard entry"))
-				start = loc[1]
-				continue
+const unreleasedSale = "The program never released this sale. "
+
+func orderGuidance(text string, a report.Alert, mask func(string) string) string {
+	if text == "" {
+		return text
+	}
+	masked := mask(text)
+	if a.Kind == report.KindSaleByHand {
+		return unreleasedSale + masked
+	}
+	if a.OrderReference != "" {
+		return "Use ti-reporter order-ref on the server with " + a.OrderReference + " to retrieve the actual orderRef before checking IBKR. " + masked
+	}
+	if orderToken.MatchString(text) && a.Kind != report.KindRefusal && a.Kind != report.KindMissingData {
+		return "Order reference unavailable. Check the local dashboard before acting. " + masked
+	}
+	return masked
+}
+
+// checkOrderEvidence checks the original payloads before lifecycle deduplication
+// (ADR 0026 point 3, manual "Looking up a phone order reference"). The adapter
+// reads exact JSON names. Reject duplicate names and case variants even when
+// the journal hash is correct. AccountOf and OrderLifecycles check schemas.
+func checkOrderEvidence(envelopes []event.Envelope) error {
+	releases := make(map[string]event.OrderReleasedPayload)
+	for _, e := range envelopes {
+		switch e.Type {
+		case event.TargetWeightConfigurationEventType:
+			var config event.TargetWeightConfigurationPayload
+			if err := json.Unmarshal(e.Payload, &config, json.RejectUnknownMembers(true)); err != nil {
+				return fmt.Errorf("ambiguous or invalid configuration: %w", err)
 			}
-			before += "the local lookup for "
-		case strings.HasSuffix(before, "client order ID "):
-			before = strings.TrimSuffix(before, "client order ID ") + "phone reference "
-		case strings.HasSuffix(before, "orderRef "):
-			before = strings.TrimSuffix(before, "orderRef ") + "phone reference "
+		case event.OrderReleasedEventType:
+			var release event.OrderReleasedPayload
+			if err := json.Unmarshal(e.Payload, &release, json.RejectUnknownMembers(true)); err != nil {
+				return fmt.Errorf("ambiguous or invalid release: %w", err)
+			}
+			if prior, ok := releases[release.ClientOrderID]; ok && prior != release {
+				return errors.New("conflicting releases for one client order ID")
+			}
+			releases[release.ClientOrderID] = release
 		}
-		b.WriteString(mask(before))
-		if !available {
-			b.WriteString(report.Redacted)
-		} else {
-			b.WriteString(orderReference(key, id))
-		}
-		start = loc[1]
 	}
-	if start == 0 {
-		return mask(text)
-	}
-	b.WriteString(mask(text[start:]))
-	return b.String()
+	return nil
 }
 
 // lookupOrderRef returns a unique match in a verified journal without
@@ -164,6 +173,9 @@ func lookupOrderRef(args []string, out io.Writer) error {
 	envelopes := make([]event.Envelope, len(entries))
 	for i, entry := range entries {
 		envelopes[i] = entry.Envelope
+	}
+	if err := checkOrderEvidence(envelopes); err != nil {
+		return err
 	}
 	account, strategy, err := report.AccountOf(envelopes)
 	if err != nil {

@@ -150,7 +150,7 @@ func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPha
 	// Urgent even when retired: ADR 0026, amendment of 2026-12-05, "a Momentum
 	// sell that ends unfilled pages once".
 	a := Alert{
-		Key: fmt.Sprintf("sell-ended:%s@%s", r.ClientOrderID, r.AccountID), Kind: KindSellEnded, Severity: Urgent,
+		Key: fmt.Sprintf("sell-ended:%s@%s", r.ClientOrderID, r.AccountID), Kind: KindSellEnded, OrderReference: r.ClientOrderID, Severity: Urgent,
 		AccountID: r.AccountID, At: end.at.EventTime, History: history,
 		Title: fmt.Sprintf("%s: sell of %s ended %s, %s shares still held", label, r.InstrumentID, short, unsold),
 		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, ended without filling in full: it was %s, so it is no longer working and %s of its %s shares are still held. %s The program sends nothing more for this sale. If a still-working page came for this order, this page supersedes it. Either leave the shares, and the next month-end decides afresh from IBKR's holdings, or check how much to sell by hand now as docs/runbooks/missed-rebalance.md, 'A sell that ended without filling in full', says: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, including cancel-pending orders, then check this order's executions and the actual position. (3) "+iraHandSale+" (4) only after the manual order has filled or been cancelled, start a fresh run approved with the post-sale book; if that approval states a rebalance still in progress, record the clearance it prints with operator rebalance-cleared. This page comes once for this order.",

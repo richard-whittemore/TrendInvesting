@@ -9,40 +9,53 @@ ntfy_pages() { grep -c '^/rehearsal$' "$probe/posts" || true; }
 # and the text of a page is its form decoded.
 pushover_pages() { grep -c '^/1/messages.json$' "$probe/posts" || true; }
 decoded_bodies() { python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote_plus(sys.stdin.read()))' <"$probe/posts.bodies"; }
-# last_page: the latest ntfy message, whole and alone; empty when there is none.
-# ntfy's plain-text page carries the failed run's reason; Pushover's short page
-# does not (docs/manual/alerts-and-dashboard.md).
-last_page() {
+# Match each body to its own endpoint. The channels can post in either order.
+last_post() {
   local line
-  line=$(grep -n '^/rehearsal$' "$probe/posts" | tail -n 1 | cut -d: -f1) || true
+  line=$(grep -nFx "$1" "$probe/posts" | tail -n 1 | cut -d: -f1) || true
   test -z "$line" || sed -n "${line}p" "$probe/posts.bodies"
 }
-# check_silent_run_page text: the page of a run that wrote nothing gives
-# systemd's line about that run, never an earlier run's line
-# (docs/manual/server.md, "A failed unit").
-check_silent_run_page() {
-  case $1 in
-    *marker-A*) fail "the second page's reason is the first run's line" ;;
-    *"No entries"*) fail "the second page's reason is journalctl's own notice: $1" ;;
-    *"Failed with result 'exit-code'"*) ;;
-    *) fail "the second page's reason is not systemd's line about its run: $1" ;;
+last_page() { last_post /rehearsal; }
+
+# check_unit_pages unit: require the detailed ntfy instructions and the
+# short Pushover page, keeping journal evidence local (ADR 0028, manual
+# "A failed unit"). Only the latest page on each channel counts.
+check_unit_pages() {
+  local unit=$1 page push row
+  page=$(last_page)
+  push=$(last_post /1/messages.json | python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote_plus(sys.stdin.read()))')
+  case "$page $push" in
+    *marker-A*|*marker-D*|*marker-I*|*"HTTP 403"*|*"Failed with result"*|*"Failed to load environment files"*|*"No entries"*|*"last journal line:"*)
+      fail "a phone page for $unit includes private journal text" ;;
+  esac
+  case $unit in
+    ti-engine@*) row="docs/manual/engine.md, \"While it runs\", the row \"The engine's unit failed\"" ;;
+    ti-data.service|ti-data@*) row='docs/manual/server.md, "What can go wrong, and what happens then", the row "The data job fails"' ;;
+    *) fail "no expected manual row for $unit" ;;
+  esac
+  case $page in
+    *"The unit $unit is failed as of "*"Its last journal line is on the server only."*"Read $row, then \`journalctl -u $unit\` on the server."*) ;;
+    *) fail "missing redacted ntfy instructions for $unit" ;;
+  esac
+  case $push in
+    *"message="*"$unit failed"*"Read the unit's row in its chapter"*"journalctl -u <unit>"*"&title="*"$unit failed"*) ;;
+    *) fail "missing Pushover title or instructions for $unit" ;;
   esac
 }
-# check_ira_data_page ira page: the page of a failed IRA data job names that
-# account's own unit, gives the failed run's own line and the data job's manual
-# row (docs/manual/server.md, "The data job fails"). The page is the latest
-# one alone, so another account's page cannot satisfy the check.
-check_ira_data_page() {
-  case $2 in
-    *"The unit ti-data@$1.service is failed"*) ;;
-    *) fail "the page does not name ti-data@$1.service: $2" ;;
-  esac
-  case $2 in
-    *marker-I*) ;;
-    *) fail "the page's reason is not the failed IRA data job's own line: $2" ;;
-  esac
-  case $2 in
-    *"The data job fails"*) ;;
-    *) fail "the IRA data job's page does not give the data job's manual row: $2" ;;
+
+# Check the run's evidence on the host. For a silent run the reason
+# comes from PID 1 for that invocation (manual "A failed unit").
+check_failure_evidence() {
+  local unit=$1 run=$2 expected=$3 reason
+  test -n "$run" || fail "missing invocation for $unit"
+  reason=$(journalctl -q "_SYSTEMD_UNIT=$unit" "_SYSTEMD_INVOCATION_ID=$run" -n 1 -o cat --no-pager) ||
+    fail "could not read $unit invocation $run"
+  if test -z "$reason"; then
+    reason=$(journalctl -q _PID=1 "UNIT=$unit" "INVOCATION_ID=$run" -n 50 -o cat --no-pager | awk '/Failed/ && !found {print; found=1}') ||
+      fail "could not read systemd evidence for $unit invocation $run"
+  fi
+  case $reason in
+    *"$expected"*) ;;
+    *) fail "missing local failure evidence for $unit invocation $run" ;;
   esac
 }

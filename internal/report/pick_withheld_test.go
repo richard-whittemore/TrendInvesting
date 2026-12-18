@@ -103,3 +103,23 @@ func TestMissingMarkPickRefusalSharesItsDecisionPage(t *testing.T) {
 		t.Fatalf("pages = %+v, want per-pick page and both legacy refusal alerts", pages)
 	}
 }
+
+func TestEarlierAcknowledgementCannotSilenceFuturePick(t *testing.T) {
+	const detail = "no mark recorded for AAA at or after the session's close"
+	preview := newIRAStream(t)
+	withholdPick(t, preview, 2, "decision", "AAA", "unknown", detail)
+	ack := event.AlertAcknowledgedPayload{
+		AccountID: iraInstance, AlertKey: pagesOf(alertsOf(t, preview))[0].Key,
+		AcknowledgedBy: "owner", AcknowledgedAt: monthEnd(2).Add(time.Minute),
+	}
+	s := newIRAStream(t)
+	s.ack("early", event.AlertAcknowledgedSchemaVersion, ack)
+	withholdPick(t, s, 2, "decision", "AAA", "unknown", detail)
+	if page := pagesOf(alertsOf(t, s))[0]; page.Acknowledged || !page.Repeat {
+		t.Fatalf("earlier acknowledgement silenced a new incident: %+v", page)
+	}
+	s.ack("later", event.AlertAcknowledgedSchemaVersion, ack)
+	if !pagesOf(alertsOf(t, s))[0].Acknowledged {
+		t.Fatal("later acknowledgement ignored")
+	}
+}

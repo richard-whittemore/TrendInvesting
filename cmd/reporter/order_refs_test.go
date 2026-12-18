@@ -195,11 +195,155 @@ func TestLookupRejectsUnsafeJournal(t *testing.T) {
 
 func TestPhoneNeverPublishesTruncatedOrderID(t *testing.T) {
 	n := notificationSettings{instance: "boost", state: filepath.Join(t.TempDir(), "state")}
-	for _, id := range []string{lookupID + "-extra", lookupID + "a", "prefix" + lookupID} {
+	for _, id := range []string{lookupID + "-extra", lookupID + "a", "prefix" + lookupID, lookupID + ".2", lookupID + "/2", lookupID + ":2", "venue." + lookupID} {
 		a := report.UnreadReportAlerts("DU0000001", []report.UnreadReport{{ClientOrderID: id, Type: event.OrderLifecycleEventType}})[0]
 		body := n.notification(a).Body
 		if strings.Contains(body, "ord:") || strings.Contains(body, lookupID) || !strings.Contains(body, report.Redacted) || !strings.Contains(body, "dashboard") || strings.Contains(body, "ti-reporter order-ref") {
 			t.Errorf("unsafe partial ID: %s", body)
 		}
 	}
+}
+
+func TestLookupRejectsAmbiguousIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		index    int
+		from, to string
+	}{
+		{"mixed case client", 2, `"client_order_id":"` + lookupID + `"`, `"client_order_id":"tw-abcdef0123456789abcdef01","CLIENT_ORDER_ID":"` + lookupID + `"`},
+		{"duplicate client", 2, `"client_order_id":`, `"client_order_id":"tw-abcdef0123456789abcdef01","client_order_id":`},
+		{"release account", 2, `"account_id":`, `"account_id":"other","ACCOUNT_ID":`},
+		{"configuration account", 0, `"account_id":`, `"account_id":"other","ACCOUNT_ID":`},
+		{"configuration strategy", 0, `"strategy_id":`, `"strategy_id":"momentum","strategy_id":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := lookupEntries(t)
+			e := &entries[tc.index].Envelope
+			e.Payload = bytes.Replace(e.Payload, []byte(tc.from), []byte(tc.to), 1)
+			e.PayloadHash = event.HashPayload(e.Payload)
+			path := filepath.Join(t.TempDir(), "run.log")
+			writeEntriesLog(t, path, entries)
+			var out bytes.Buffer
+			if err := lookupOrderRef(lookupFixture(t, path), &out); err == nil || out.Len() != 0 {
+				t.Errorf("ambiguous identity: %q, %v", out.String(), err)
+			}
+		})
+	}
+}
+
+func lookupEntries(t *testing.T) []journal.Entry {
+	t.Helper()
+	entries := paperEntries(t, false)
+	e := &entries[2].Envelope
+	e.Payload = bytes.ReplaceAll(e.Payload, []byte("tw-a"), []byte(lookupID))
+	e.PayloadHash = event.HashPayload(e.Payload)
+	return entries
+}
+
+func TestLookupChecksEveryRelease(t *testing.T) {
+	for _, tc := range []struct{ name, from, to string }{
+		{"identical", "SPY", "SPY"},
+		{"instrument", "SPY", "AAA"},
+		{"quantity", `"quantity":9`, `"quantity":8`},
+		{"account", "DU1234567", "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := lookupEntries(t)
+			again := entries[2]
+			e := &again.Envelope
+			e.ID, e.Sequence = "another-release", 4
+			e.Payload = bytes.Replace(e.Payload, []byte(tc.from), []byte(tc.to), 1)
+			e.PayloadHash = event.HashPayload(e.Payload)
+			path := filepath.Join(t.TempDir(), "run.log")
+			writeEntriesLog(t, path, append(entries, again))
+			var out bytes.Buffer
+			err := lookupOrderRef(lookupFixture(t, path), &out)
+			if tc.name == "identical" {
+				if err != nil || out.String() != "orderRef: "+lookupID+"\n" {
+					t.Errorf("identical replay: %q, %v", out.String(), err)
+				}
+			} else if err == nil || out.Len() != 0 {
+				t.Errorf("conflicting releases: %q, %v", out.String(), err)
+			}
+		})
+	}
+}
+
+func TestPhoneUnreleasedSales(t *testing.T) {
+	plan := event.OrderPlannedPayload{AccountID: "joint", Tag: "alarm:u", ClientOrderID: lookupID, InstrumentID: "SPY",
+		Side: event.OrderSideSell, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, Quantity: 20, LimitPrice: 95,
+		TargetWeight: 0.98, NetLiquidation: 4000, HeldQuantity: 60, ReferencePrice: 100, PriceBand: 0.05,
+		Sale: event.SaleFigures{Kind: event.SaleKindUrgent, Trigger: event.SaleTriggerMarginUrgent, SnapshotID: "broker:u",
+			KeepShares: 40, ToTarget: 20, WithinHolding: 60, NeverBelow: 20}}
+	refused := event.OrderRefusedPayload{AccountID: "joint", PlanID: "plan", Tag: plan.Tag, ClientOrderID: lookupID,
+		InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95, Reason: event.RefusedBrokerHolding, Detail: "broker holds 10",
+		Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100, ExposureBefore: 1.5, ExposureAfter: 0.98,
+			OrderFraction: 0.5, OrdersInDecision: 1, RiskReducing: true, BrokerSet: true, BrokerHolding: 10}}
+	withheld := event.SaleWithheldPayload{AccountID: "joint", Tag: plan.Tag, ClientOrderID: lookupID, InstrumentID: "SPY",
+		Kind: plan.Sale.Kind, Trigger: plan.Sale.Trigger, Reason: event.SaleWithheldUnreadable, Detail: "missing values", SnapshotID: plan.Sale.SnapshotID}
+	cfg := haltedEntries(t)[0].Envelope
+	for name, records := range map[string][]event.Envelope{
+		"refused": {cfg, envelope(t, 2, event.OrderPlannedEventType, event.OrderPlannedSafetyVersion, "plan", t0, plan),
+			envelope(t, 3, event.OrderRefusedEventType, refused.SchemaVersion(), "refusal", t0, refused)},
+		"withheld": {cfg, envelope(t, 2, event.SaleWithheldEventType, event.SaleWithheldSchemaVersion, "withheld", t0, withheld)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			alerts, err := report.Alerts(records, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			hand := false
+			for _, a := range alerts {
+				phone := notificationSettings{instance: "boost", state: filepath.Join(t.TempDir(), "state")}.notification(a)
+				for _, msg := range []string{phone.Body, pushoverMessage(phone)} {
+					if strings.Contains(msg, lookupID) || strings.Contains(msg, "ord:") || strings.Contains(msg, "order-ref") || strings.Contains(msg, "actual orderRef") {
+						t.Errorf("lookup for an unreleased sale: %s", msg)
+					}
+					if a.Kind == report.KindSaleByHand {
+						hand = true
+						if !strings.Contains(msg, "never released") || !strings.Contains(msg, "adapter") || !strings.Contains(msg, "engine") {
+							t.Errorf("missing hand-sale warning: %s", msg)
+						}
+					}
+				}
+			}
+			if !hand {
+				t.Fatal("missing hand-sale page")
+			}
+		})
+	}
+}
+
+func TestPhoneRejectsFreeTextOrderReference(t *testing.T) {
+	n := notificationSettings{instance: "boost", state: filepath.Join(t.TempDir(), "state")}
+	a := report.UnreadReportAlerts("joint", []report.UnreadReport{{ClientOrderID: "other", Reason: "mentions " + lookupID, Type: event.OrderLifecycleEventType}})[0]
+	if body := n.notification(a).Body; strings.Contains(body, "ord:") || strings.Contains(body, lookupID) || strings.Contains(body, "ti-reporter order-ref") {
+		t.Errorf("free text became an order reference: %s", body)
+	}
+}
+
+func TestAmbiguousReleaseStillWarnsWithoutLookup(t *testing.T) {
+	entries := lookupEntries(t)
+	e := &entries[2].Envelope
+	e.Payload = bytes.Replace(e.Payload, []byte(`"client_order_id":`), []byte(`"client_order_id":"tw-abcdef0123456789abcdef01","CLIENT_ORDER_ID":`), 1)
+	e.PayloadHash = event.HashPayload(e.Payload)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "run.log")
+	writeEntriesLog(t, path, entries)
+	_, _, _, alerts, err := readJournal(path, "boost", t0.Add(time.Hour), time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range alerts {
+		if a.Kind == report.KindUnacknowledged {
+			phone := notificationSettings{instance: "boost", state: filepath.Join(dir, "state")}.notification(a)
+			for _, msg := range []string{phone.Body, pushoverMessage(phone)} {
+				if strings.Contains(msg, lookupID) || strings.Contains(msg, "ord:") || strings.Contains(msg, "ti-reporter order-ref") || !strings.Contains(msg, "dashboard") || !strings.Contains(msg, "by hand") {
+					t.Errorf("unsafe fallback: %s", msg)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("ambiguous evidence suppressed the warning")
 }

@@ -671,20 +671,20 @@ func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, d
 		case o.State == LifecycleRetired:
 			// Told once, whether or not it was paged as unacknowledged first.
 			out = append(out, Alert{
-				Key: "order-retired:" + o.ClientOrderID + "@" + o.AccountID, Kind: KindRetired, Severity: Routine, AccountID: o.AccountID, At: o.RetiredAt,
+				Key: "order-retired:" + o.ClientOrderID + "@" + o.AccountID, Kind: KindRetired, OrderReference: o.ClientOrderID, Severity: Routine, AccountID: o.AccountID, At: o.RetiredAt,
 				Title: fmt.Sprintf("%s: order %s retired (%s)", o.AccountID, o.ClientOrderID, o.Retirement),
 				Body: fmt.Sprintf("Order %s was never sent and was retired by %s at %s: %s. No venue received it, so none will acknowledge it; any earlier unacknowledged-order alert for it is answered. The engine re-plans at its next decision.",
 					order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.RetirementDetail),
 			})
 		case o.State == LifecycleAcknowledged && delivered(key):
 			out = append(out, Alert{
-				Key: "order-acknowledged:" + o.ClientOrderID + "@" + o.AccountID, Kind: KindAcknowledged, Severity: Routine, AccountID: o.AccountID, At: o.AcknowledgedAt,
+				Key: "order-acknowledged:" + o.ClientOrderID + "@" + o.AccountID, Kind: KindAcknowledged, OrderReference: o.ClientOrderID, Severity: Routine, AccountID: o.AccountID, At: o.AcknowledgedAt,
 				Title: fmt.Sprintf("%s: order %s acknowledged", o.AccountID, o.ClientOrderID),
 				Body:  fmt.Sprintf("The venue reported %s (%s) at %s. The earlier unacknowledged-order alert is cleared.", order, o.Acknowledgement, o.AcknowledgedAt.UTC().Format(time.RFC3339)),
 			})
 		case o.awaitsVenue() && now.Sub(o.CommittedAt) >= within:
 			out = append(out, Alert{
-				Key: key, Kind: KindUnacknowledged, Severity: Urgent, AccountID: o.AccountID, At: now,
+				Key: key, Kind: KindUnacknowledged, OrderReference: o.ClientOrderID, Severity: Urgent, AccountID: o.AccountID, At: now,
 				Title: unacknowledgedTitle(o),
 				Body:  fmt.Sprintf("Order %s was committed at %s and the venue has not acknowledged it within %s. %s %s", order, o.CommittedAt.UTC().Format(time.RFC3339), within, stateAdvice(o.State), o.handAdvice()),
 			})

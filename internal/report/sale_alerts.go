@@ -97,7 +97,7 @@ func (s sales) release(account string, e event.Envelope, p event.OrderReleasedPa
 	order := fmt.Sprintf("sell %s %s, limit %.2f, client order ID %s", event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.LimitPrice, p.ClientOrderID)
 	why := fmt.Sprintf("%s sale fired by %s", sl.planned.Sale.Kind, sl.planned.Sale.Trigger)
 	a := Alert{
-		Key: "sale-sent:" + p.ClientOrderID + "@" + account, Kind: KindSaleSent, Severity: Routine, AccountID: account, At: e.EventTime,
+		Key: "sale-sent:" + p.ClientOrderID + "@" + account, Kind: KindSaleSent, OrderReference: p.ClientOrderID, Severity: Routine, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% released for sending (%s)", account, p.InstrumentID),
 		Body: fmt.Sprintf("The sale back to 98%% of net liquidation (%s) was released to be sent at %s: %s, sized from broker snapshot %s. The log is written before the send, so check IBKR for an order whose orderRef is %s; you are told when it fills or IBKR ends it.",
 			why, e.EventTime.UTC().Format(time.RFC3339), order, sl.planned.Sale.SnapshotID, p.ClientOrderID),
@@ -144,7 +144,7 @@ func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPa
 		state = "the sale is complete"
 	}
 	return Alert{
-		Key: "sale-filled:" + e.ID + "@" + account, Kind: KindSaleFilled, Severity: Routine, AccountID: account, At: e.EventTime,
+		Key: "sale-filled:" + e.ID + "@" + account, Kind: KindSaleFilled, OrderReference: p.ClientOrderID, Severity: Routine, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% filled %s of %s (%s)", account, filled, wanted, p.InstrumentID),
 		Body: fmt.Sprintf("Order %s sold %s %s at %.2f at %s (fill %s): %s of %s filled, %s.",
 			p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Price, p.FilledAt.UTC().Format(time.RFC3339), p.FillID, filled, wanted, state),
@@ -167,7 +167,7 @@ func (s sales) lifecycle(account, instance string, e event.Envelope, p event.Lim
 	sl.failed = true
 	want := sl.released.Quantity
 	return Alert{
-		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, OrderReference: p.ClientOrderID, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% failed (%s, %s)", account, p.Status, p.InstrumentID),
 		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). The engine counted %s of %s filled. The program will not try the sale again. After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused. Use the %s unfilled in the log as a cross-check only. Before selling by hand, recalculate from IBKR's current holding, net liquidation and price (docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5). At or below 98%% of net liquidation, sell nothing. %s",
 			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale), event.FormatQuantity(want-sl.filled, p.QuantityScale), handSaleSteps(account, instance, incident.adviceFor(sl.planned.Tag))),

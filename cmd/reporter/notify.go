@@ -431,7 +431,9 @@ func (n notificationSettings) notification(a report.Alert) report.Alert {
 	if !report.ValidInstance(instance) || containsAccount {
 		instance = report.Redacted
 	}
-	maskAccounts := func(text string) string {
+	mask := func(text string) string {
+		text = orderToken.ReplaceAllString(text, report.Redacted)
+		text = strings.ReplaceAll(text, "orderRef is "+report.Redacted, "orderRef matches the local dashboard entry")
 		text = diagnosticDigest.ReplaceAllString(text, report.Redacted)
 		// The approval in a hand-sale instruction requires the installed
 		// account, never a unit label (manual, "Reading the account").
@@ -444,19 +446,7 @@ func (n notificationSettings) notification(a report.Alert) report.Alert {
 		}
 		return accountid.MaskEmbedded(text, report.Redacted)
 	}
-	mask := maskAccounts
-	if orderToken.MatchString(a.Title) || orderToken.MatchString(a.Body) || orderToken.MatchString(a.PublicBody) || orderToken.MatchString(a.Key) {
-		key, err := orderKey(n.state, true)
-		if err != nil {
-			key = nil
-			if n.warn != nil {
-				_, _ = fmt.Fprintf(n.warn, "reporter: order reference redacted: %v\n", err)
-			}
-		}
-		mask = func(text string) string { return phoneOrders(text, key, maskAccounts) }
-		a.Body = orderGuidance(a.Body, key)
-		a.PublicBody = orderGuidance(a.PublicBody, key)
-	}
+	a.OrderReference = n.phoneOrderReference(a.OrderReference)
 	// Mask the surrounding text separately. A random hexadecimal alias can
 	// itself contain a letter followed by five digits.
 	field := mask
@@ -478,8 +468,8 @@ func (n notificationSettings) notification(a report.Alert) report.Alert {
 		a.Key = key
 	}
 	a.Title = field(a.Title)
-	a.Body = field(a.Body)
-	a.PublicBody = field(a.PublicBody)
+	a.Body = orderGuidance(a.Body, a, field)
+	a.PublicBody = orderGuidance(a.PublicBody, a, field)
 	a.AccountID = mask(a.AccountID)
 	return a
 }
@@ -708,7 +698,13 @@ func cutRunes(text string, limit int) string {
 // pushoverTitleRoom characters, then the key and account.
 func pushoverMessage(a report.Alert) string {
 	const sep = "\n\n"
-	middle := sep + report.WhatToDoAbout(a) + sep + pushoverFullTextLine(a) + sep
+	advice := report.WhatToDoAbout(a)
+	if a.Kind == report.KindSaleByHand {
+		advice = unreleasedSale + advice
+	} else if strings.HasPrefix(a.OrderReference, "ord:") {
+		advice = "Use ti-reporter order-ref on the server with " + a.OrderReference + " for the actual orderRef. " + advice
+	}
+	middle := sep + advice + sep + pushoverFullTextLine(a) + sep
 	key := "Alert: " + cutRunes(a.Key, pushoverKeyLimit)
 	if a.AccountID != "" {
 		key += " (" + cutRunes(a.AccountID, pushoverAccountLimit) + ")"

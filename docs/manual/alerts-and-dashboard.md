@@ -487,8 +487,10 @@ summaries, the reporter masks sensitive keys without issuing aliases.
 whole alias or the original key. It verifies the alias against the local
 key and the server's random nonce before it
 puts the original key in the engine's inbox. The engine writes that key to
-the log in an `operator.alert.acknowledged` input. Only that original key
-and account stop repeats. A journalled alias has no effect. With an older
+the log in an `operator.alert.acknowledged` input. Only the original key
+and account stop repeats, and the incident must already exist in journal
+order. An earlier acknowledgement cannot silence a future incident, even
+if its key matches. A journalled alias has no effect. With an older
 operator that lacks `-state`, use the dashboard key and omit that flag. The account stays
 Degraded or Halted until recovery (`docs/runbooks/halted-account.md`, and
 `docs/runbooks/reconciliation.md` for a reconciliation).
@@ -696,7 +698,8 @@ The delivery rules:
   The instance belongs in unit names. The journal and local alert state
   keep the original evidence. Earlier messages already delivered
   to a topic or phone may still contain the number.
-- For a generated client order ID, both phone channels show an opaque
+- Both phone channels mask generated client order IDs. When an alert
+  identifies a verified release, they can give a separate opaque
   [order reference](#looking-up-a-phone-order-reference).
 - A failed-unit page names the host and unit. Even on your own ntfy server,
   the journal excerpt is omitted because the hook cannot know every account
@@ -800,13 +803,14 @@ The delivery rules:
   aside, and the state in force, reach it once it works. A channel that
   already has alerts recorded in a state file written by an earlier reporter
   is not new. If the reporter cannot write the file at that moment, the
-  baseline is dropped and that channel is sent every alert the log holds,
-  acknowledged Halted and Degraded incidents included, once each as it would
-  have been at the time (an emergency on Pushover); and since nothing could be
-  recorded, the same happens again at every firing until the file can be
-  written (ntfy and Pushover show each again). This is noisy but never silent, and
-  each such run ends with an error naming the write (the "reporter: write
-  state" row below). The daily summary is keyed by
+  reporter drops that channel's baseline. Earlier alerts become eligible
+  for delivery again. **ntfy and Pushover still skip acknowledged repeating
+  alerts**, including acknowledged Halted and Degraded incidents, even if
+  the channel never received them. Other channels can receive those
+  incidents once as history. While writes keep failing, the reporter can
+  resend eligible alerts at every firing, including new Pushover emergencies
+  for unacknowledged urgent incidents. Each such run ends with an error
+  naming the write (the "reporter: write state" row below). The daily summary is keyed by
   its day, not an event, so a new state file sends the latest closed day's
   summary once.
 - The reporter remembers what each channel has taken in its own state file
@@ -937,10 +941,13 @@ acknowledge it in the app.
 ## Looking up a phone order reference
 
 A generated client order ID depends on the account and the decision.
-Both ntfy and Pushover replace it with `ord:` and 32 hex digits. Each
-reference stays in one ntfy message, even when a long alert spans several.
-If the ID appears inside a longer word, the reporter redacts the whole
-word to avoid pointing you to the wrong order. **Never
+Both ntfy and Pushover mask it in message text. An alert tied to a
+released order can give a separate `ord:` reference with 32 hex digits.
+Each reference stays in one ntfy message, even when a long alert spans
+several. The reporter uses the complete ID from the release. It never
+infers an order from a diagnostic or a prefix of a longer venue ID.
+A refused or withheld sale has no release to look up. Follow the page's
+hand-sale instructions and check for working orders at IBKR first. **Never
 search IBKR for the phone reference or place a duplicate order.** On the
 server, choose the instance on the page and the run that raised it. For
 the current run read `TI_RUN` in that engine's `run.env`. Use the earlier
@@ -958,8 +965,11 @@ sudo -u ti-trader /opt/trend-investing/bin/ti-reporter order-ref \
 Use the regular journal or log file itself. The command refuses symlinks
 and pipes. It verifies the journal and prints `orderRef: tw-…` only for a
 unique match to a complete client order ID in a validated release for the
-journal's account. A mention in a report or refusal alone cannot establish
-an order reference. Check that exact `tw-` ID in IBKR's open orders and
+journal's account. The command rejects duplicate or unrecognised JSON
+members, including differently capitalised names, in configurations and
+releases. Repeated identical releases are allowed. Conflicting releases for
+the same ID prevent lookup. A mention in a report or refusal alone cannot
+establish an order reference. Check that exact `tw-` ID in IBKR's open orders and
 trades before placing anything by hand. A match alone says nothing about
 whether IBKR received the order. If the lookup fails or the page shows `[redacted]`,
 check the instance and run, then read the actual client order ID on the

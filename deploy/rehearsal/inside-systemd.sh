@@ -356,7 +356,7 @@ systemctl daemon-reload
 
 instances() { if test -e "$reports/hook-instances"; then wc -l <"$reports/hook-instances"; else echo 0; fi; }
 # The pages the stand-in recorded (ntfy_pages, pushover_pages, decoded_bodies,
-# last_page) and the check of a silent run's page.
+# last_page) and the separate checks of the phone text and local journal.
 # shellcheck source=deploy/rehearsal/pages.sh
 . /deploy/rehearsal/pages.sh
 # The wait for the host's uptime to pass the network watchdog's boot grace.
@@ -393,14 +393,14 @@ test "$(sed -n 1p "$reports/hook-instances")" = "$engine $run1" ||
   fail "the hook was given '$(sed -n 1p "$reports/hook-instances")', want '$engine $run1' (%i and MONITOR_INVOCATION_ID)"
 { test "$(ntfy_pages)" = 1 && test "$(pushover_pages)" = 1; } || fail "the first failed run did not page each channel once"
 test "$(grep -c '^POST /gh/repos/owner/repo/issues$' "$probe/posts.github" || true)" = 1 || fail "the first failed run did not open one issue in the alerts repository"
-decoded_bodies | grep -q "$engine failed" || fail "the page does not name $engine"
-decoded_bodies | grep -q 'marker-A' || fail "the page's reason is not the failed run's own line"
+check_unit_pages "$engine"
+check_failure_evidence "$engine" "$run1" "engine stopping: marker-A from the first run"
 grep -q "unit-failed:$engine/$run1" "$reports/unit-failures.json" || fail "the record is not keyed by the failed run"
 # The reporter's firing asks systemd the same, as ti-trader, over D-Bus.
 answer=$(runuser -u ti-trader -- systemctl show -p ActiveState -p InvocationID "$engine")
 { grep -qx 'ActiveState=failed' <<<"$answer" && grep -qx "InvocationID=$run1" <<<"$answer"; } ||
   fail "systemctl show, as ti-trader, does not name the failed run: $answer"
-pass "systemd accepts $hook, starts it on the engine's failure with %i = $engine and the failed run's invocation, and it pages both channels with the run's own line"
+pass "systemd accepts $hook, starts it on the engine's failure with %i = $engine and the failed run's invocation, and both channels point to the local journal"
 
 # Run 2: restarted from failed, it fails again writing nothing, before any
 # reporter firing saw it well: the same failure episode, so no second page and
@@ -430,9 +430,9 @@ new_episode
 fail_engine
 wait_hook 3
 { test "$(ntfy_pages)" = 2 && test "$(pushover_pages)" = 2; } || fail "a failure after the episode ended did not page again"
-second=$(last_page)
-check_silent_run_page "$second"
-pass "a failure after the episode ended pages again, keyed by its new run, with systemd's line about that run as the reason"
+check_unit_pages "$engine"
+check_failure_evidence "$engine" "$(run_of)" "Failed with result 'exit-code'"
+pass "a new episode pages again and systemd's reason stays on the host"
 
 # Run 4: a new episode, a start refused for a missing EnvironmentFile (the
 # engine's run.env): the run writes nothing at all.
@@ -440,12 +440,10 @@ new_episode
 rm -f "$probe/silent" "$probe/engine.env"
 fail_engine
 wait_hook 4
-third=$(last_page)
-case $third in
-  *"Failed to load environment files"*) ;;
-  *) fail "a refused start's page does not give systemd's reason: $third" ;;
-esac
-pass "a start refused for a missing environment file pages with systemd's own reason"
+{ test "$(ntfy_pages)" = 3 && test "$(pushover_pages)" = 3; } || fail "a refused start did not page both channels once"
+check_unit_pages "$engine"
+check_failure_evidence "$engine" "$(run_of)" "Failed to load environment files"
+pass "a refused start pages both channels and the missing environment file is diagnosed locally"
 
 # The exact name, started by hand: the hook takes the same failed run and
 # sends nothing again.
@@ -473,6 +471,7 @@ UNIT
 systemctl daemon-reload
 rm -f "$reports/unit-failures.json"
 before=$(instances)
+data_ntfy=$(ntfy_pages)
 data_pushover=$(pushover_pages)
 systemctl start ti-data.service 2>/dev/null && fail "the stand-in data job did not fail"
 for _ in $(seq 150); do
@@ -485,13 +484,14 @@ test "$(tail -n 1 "$reports/hook-instances")" = "ti-data.service $data_run" ||
   fail "the data job's hook was given '$(tail -n 1 "$reports/hook-instances")', want 'ti-data.service $data_run'"
 test "$(systemctl show -p Result --value "$data_hook")" = success || fail "$data_hook did not succeed"
 test "$(pushover_pages)" = "$((data_pushover + 1))" || fail "the failed data job did not page Pushover once"
-decoded_bodies | grep -q 'ti-data.service failed' || fail "the page does not name ti-data.service"
-decoded_bodies | grep -q 'marker-D' || fail "the page's reason is not the failed data job's own line"
+test "$(ntfy_pages)" = "$((data_ntfy + 1))" || fail "the failed data job did not page ntfy once"
+check_unit_pages ti-data.service
+check_failure_evidence ti-data.service "$data_run" "HTTP 403 for session 2026-10-23, marker-D"
 systemctl reset-failed ti-data.service
 cp /deploy/systemd/ti-data.service /etc/systemd/system/ti-data.service
 rm -f "$reports/unit-failures.json"
 systemctl daemon-reload
-pass "a failing data job starts $data_hook with %i = ti-data.service and the failed run's invocation, and it pages with the run's own line"
+pass "a failing data job starts $data_hook with %i = ti-data.service and the failed run's invocation, and the page points to the local journal"
 
 # The IRA's instance of the data job pages the same way: a stand-in
 # ti-data@.service with the real template's OnFailure= line.
@@ -510,6 +510,7 @@ UNIT
 systemctl daemon-reload
 rm -f "$reports/unit-failures.json"
 before=$(instances)
+data_ntfy=$(ntfy_pages)
 data_pushover=$(pushover_pages)
 systemctl start ti-data@${ira}.service 2>/dev/null && fail "the stand-in IRA data job did not fail"
 for _ in $(seq 150); do
@@ -522,14 +523,13 @@ test "$(tail -n 1 "$reports/hook-instances")" = "ti-data@${ira}.service $ira_run
   fail "the IRA data job's hook was given '$(tail -n 1 "$reports/hook-instances")', want 'ti-data@${ira}.service $ira_run'"
 test "$(systemctl show -p Result --value "$ira_data_hook")" = success || fail "$ira_data_hook did not succeed"
 test "$(pushover_pages)" = "$((data_pushover + 1))" || fail "the failed IRA data job did not page Pushover once"
-check_ira_data_page "$ira" "$(last_page)"
-# Pushover's page carries the title, which names this account's unit, so an
-# earlier account's page cannot satisfy it.
-decoded_bodies | grep -q "ti-data@${ira}.service failed" || fail "no Pushover title names ti-data@${ira}.service"
+test "$(ntfy_pages)" = "$((data_ntfy + 1))" || fail "the failed IRA data job did not page ntfy once"
+check_unit_pages "ti-data@${ira}.service"
+check_failure_evidence "ti-data@${ira}.service" "$ira_run" "HTTP 403 for session 2026-10-23, marker-I"
 systemctl reset-failed ti-data@${ira}.service
 rm -f "$reports/unit-failures.json"
 systemctl daemon-reload
-pass "a failing IRA data job starts $ira_data_hook with %i = ti-data@${ira}.service and the failed run's invocation, and it pages with the run's own line and the data job's manual row"
+pass "a failing IRA data job starts $ira_data_hook with %i = ti-data@${ira}.service and the failed run's invocation, and the page points to the local journal and the data job's manual row"
 
 done
 cp /deploy/systemd/ti-data@.service /etc/systemd/system/ti-data@.service

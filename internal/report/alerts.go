@@ -125,6 +125,10 @@ type Alert struct {
 	Title      string
 	Body       string
 	PublicBody string
+	// OrderReference names the release this alert describes (ADR 0026,
+	// point 3). Only the phone copy substitutes the private lookup alias
+	// (manual "Looking up a phone order reference").
+	OrderReference string `json:"-"`
 	// NoAction marks a reconciliation alert whose own condition left the
 	// account Normal with nothing withheld or stopped: it is for information
 	// (Attention). Unset, the alert needs action.
@@ -243,10 +247,9 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 // Engine-state, reconciliation, withheld monthly rebalance or pick, and
 // held-back sell alerts repeat until acknowledged, except a pending cash read
 // for information (Attention), which is sent once and is History and Ended
-// once the difference is decided; an
-// operator.alert.acknowledged anywhere in the journal acknowledges the alert
-// whose key it names, provided it is for this account: the journal records an
-// acknowledgement for another account with no effect. The engine journals only
+// once the difference is decided. An operator.alert.acknowledged applies only
+// to an earlier alert for this account with the named key (ADR 0019,
+// "Alerting"). The engine journals only
 // acknowledgements it could read, so one this build cannot read is a build
 // mismatch and a read error.
 //
@@ -286,7 +289,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	var lastState, runReason string
 	var runStart time.Time
 	reconciled := map[string]bool{}
-	acknowledged := map[string]bool{}
+	// Alert slots are appended in journal order, even for deferred text.
+	// Each acknowledgement covers only the slots already reserved.
+	acknowledgedThrough := map[string]int{}
 	caused, err := causedStates(envelopes)
 	if err != nil {
 		return nil, err
@@ -476,7 +481,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				return nil, err
 			}
 			if p.AccountID == account {
-				acknowledged[p.AlertKey] = true
+				acknowledgedThrough[p.AlertKey] = len(out)
 			}
 		case event.OrderRefusedEventType:
 			var p event.OrderRefusedPayload
@@ -649,7 +654,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		if write, ok := text[i]; ok {
 			out[i] = write()
 		}
-		out[i].Acknowledged = acknowledged[out[i].Key]
+		out[i].Acknowledged = i < acknowledgedThrough[out[i].Key]
 	}
 	if reports.accepted != nil {
 		out = append(out, reports.warnings(account, instance, envelopes[len(envelopes)-1].RecordedAt, pending, &incident)...)

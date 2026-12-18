@@ -290,8 +290,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// A new baseline is on disk before any delivery starts, so a run stopped
 	// midway (systemd stops one at its TimeoutStartSec) cannot leave the next
 	// run to take a later one and drop what the log recorded between the two.
-	// One that cannot be saved is dropped: the channel is then sent the whole
-	// log, which fails noisy, never silent (ADR 0019, "Alerting").
+	// An unsaved baseline is dropped. History becomes eligible again, except
+	// acknowledged repeats on phone channels (ADR 0019, "Alerting").
 	if added := baseline(baselines, seen, senders, setAside, channelBaseline(start)); len(added) > 0 {
 		if err := record(); err != nil {
 			failures = append(failures, err)
@@ -821,6 +821,21 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 	// The orders' notices need this firing's clock, -ack-within and what was
 	// delivered, so they are the reporter's to add (report.JournalAlerts).
 	alerts = append(alerts, report.UnacknowledgedAlerts(orders, now, ackWithin, func(key string) bool { return deliveredAnywhere(seen, key) })...)
+	// Preserve the warning even when the original releases cannot support
+	// a unique phone lookup (manual "Looking up a phone order reference").
+	released := make(map[string]bool)
+	if checkOrderEvidence(envelopes) == nil {
+		for _, order := range orders {
+			if order.AccountID == account {
+				released[order.ClientOrderID] = true
+			}
+		}
+	}
+	for i := range alerts {
+		if !released[alerts[i].OrderReference] {
+			alerts[i].OrderReference = ""
+		}
+	}
 	var notice *report.Alert
 	history, notice = reporterHistory(path, recovery, account, now)
 	if notice != nil {

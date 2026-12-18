@@ -415,7 +415,7 @@ func TestWaitingDeliveryDigestStaysLocal(t *testing.T) {
 	_, digest, ok := strings.Cut(a.Key, ":delivery:")
 	phone := notificationSettings{instance: "boost", state: filepath.Join(dir, "state")}.notification(a)
 	msg := phone.Body + pushoverMessage(phone)
-	if !ok || strings.Contains(msg, digest) || strings.Contains(msg, lookupID) || !strings.Contains(msg, "ord:") {
+	if !ok || strings.Contains(msg, digest) || strings.Contains(msg, lookupID) || strings.Contains(msg, "ord:") || strings.Contains(msg, "ti-reporter order-ref") || !strings.Contains(msg, report.Redacted) {
 		t.Fatalf("unsafe waiting delivery: %s", msg)
 	}
 }

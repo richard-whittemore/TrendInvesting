@@ -91,8 +91,10 @@ func (r journalReports) warnings(account, instance string, at time.Time, pending
 		switch {
 		case sl == nil || sl.released == nil || !sl.released.Send:
 		case sl.filled >= sl.released.Quantity:
+			pages[i].OrderReference = sl.released.ClientOrderID
 			pages[i].Body += sl.completeOutcome()
 		default:
+			pages[i].OrderReference = sl.released.ClientOrderID
 			pages[i].Body += sl.unknownOutcome(account, instance, incident)
 		}
 	}

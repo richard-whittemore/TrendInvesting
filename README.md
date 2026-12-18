@@ -154,22 +154,26 @@ runs one engine per account, each in its own mode. It runs eight Go programs
 adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Pushover pages give the title, what to do now and the alert key.
 The project's own ntfy carries the daily summary and detailed alerts.
-Both phone channels mask account numbers even inside identifiers and
-redact configuration hashes. They replace generated client order IDs
-with opaque `ord:` references. Use
+The dashboard retains the full text for the alerts it lists. The reporter
+also sends a Healthchecks heartbeat and opens issues in a private alerts
+repository. With the installed operator, use the dashboard key to
+acknowledge an alert and omit `-state`.
+
+**Built and awaiting installation on the server.** This build labels phone
+alerts by instance, masks account numbers even inside identifiers, redacts
+configuration hashes and keeps failed-unit journal excerpts on the host.
+For an identified release it can show an opaque `ord:` reference. After
+installation, use
 [`ti-reporter order-ref`](docs/manual/alerts-and-dashboard.md#looking-up-a-phone-order-reference)
-on the server to retrieve the actual `orderRef` from a verified release
-for the journal's account. Failed-unit pages leave the journal excerpt on
-the server. For alerts that repeat until acknowledged, the reporter
-replaces a sensitive key with a random `ack:` alias saved on the server. Other sensitive keys and keys it cannot safely
-save appear as `[redacted]`. [`operator acknowledge`](docs/manual/operator.md#acknowledging-an-alert)
-verifies the alias against the original key before recording it. With an older operator,
-use the dashboard key and omit `-state`. The dashboard retains the
-full text for the alerts it lists. The reporter also sends a Healthchecks
-heartbeat and opens issues in a private alerts repository.
-Built, not yet installed there: a watchdog that restarts
-networking when the server's network interface fails, and a page when CPU
-steal stays high. When something goes wrong, start with `docs/runbooks/halted-account.md`.
+to retrieve the actual `orderRef` from the verified journal. For repeating
+alerts the reporter saves a random `ack:` alias for a sensitive key and
+[`operator acknowledge`](docs/manual/operator.md#acknowledging-an-alert)
+verifies it before recording the original key. Other sensitive keys and
+keys the reporter cannot safely save appear as `[redacted]`.
+
+The network watchdog and the page for sustained high CPU steal also await
+installation. The watchdog restarts networking if the server’s network
+interface fails. When something goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
 `.github/workflows/release.yml`). A merge that changes one of them, or
