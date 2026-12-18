@@ -1388,6 +1388,37 @@ func TestARestoredSellWithNoVenueOrderIDIsCountedBesideAnUnechoedListing(t *test
 	})
 }
 
+// Two venue orders can both fill even when they echo the same client ID
+// (ADR 0026, points 4 and 5). Count both regardless of when the gate
+// learns the released sell's venue ID.
+func TestPendingSellsCountsConflictingVenueIDsSeparately(t *testing.T) {
+	for _, when := range []string{"first listing", "lifecycle", "restore after listing"} {
+		t.Run(when, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModePaper)
+			ours := listed("tw-sell", event.BrokerOrderWorking, 20)
+			if when == "restore after listing" {
+				ours = listed("tw-old", event.BrokerOrderWorking, 20)
+			} else {
+				released(t, check(t, g, order(event.OrderSideSell, 20, 147))[0])
+				if when == "lifecycle" {
+					sellStatus(t, g, "tw-sell", event.OrderLifecycleStatusSubmitted, 20, 1, 0)
+				}
+			}
+			second := ours
+			second.BrokerOrderID = "ib-z"
+			observe(t, g, "broker:1", boosted(ours, second))
+			if when == "restore after listing" {
+				if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, ours.BrokerOrderID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pendingIs(t, g, 40, "two venue orders under one client ID")
+			observe(t, g, "broker:2", later(boosted(unechoed(ours.BrokerOrderID, 20)), 1))
+			pendingIs(t, g, 20, "only the original venue order remains, with no client ID")
+		})
+	}
+}
+
 // TestAReleasedSellListedWithoutItsClientOrderIDIsMatchedByItsVenueOrderID:
 // the venue's lifecycle report names a released sell's venue order ID, so a
 // broker listing under that ID with no client order ID echoed, read before

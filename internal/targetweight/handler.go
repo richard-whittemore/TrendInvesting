@@ -408,7 +408,13 @@ import (
 //     still working than the release, fills, earlier listings or end allow
 //     (ADR 0026, points 2.5 and 4). Under 1.44.0 the earlier facts could
 //     leave more shares free, changing an exit or the sale back to 98%.
-const RulesVersion = "1.45.0"
+//   - 1.46.0 checks an incident sale's working sells against the sell ledger
+//     for that instrument (ADR 0026, points 4 and 5). Under 1.45.0 any
+//     released client ID sufficed and a known venue ID alone did not.
+//     A different venue ID under the same client ID now counts separately
+//     as an unknown sell and withholds the incident sale. The recorded
+//     detail of an unknown working sell changes too.
+const RulesVersion = "1.46.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

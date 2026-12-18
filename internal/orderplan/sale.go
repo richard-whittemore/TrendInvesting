@@ -95,8 +95,9 @@ func SaleAttemptClientOrderID(tag, instrumentID string, retired int) string {
 //   - no order when the snapshot is older at the trigger than MaxSnapshotAge,
 //     when the holding, net liquidation, open orders or mark cannot be read
 //     or net liquidation or the mark is not strictly positive, or, for the
-//     incident sale, when any working sell on the instrument is not one the
-//     journal released (CONTAINMENT REQUIRED).
+//     incident sale, when the journal's sell ledger cannot match a working
+//     sell to a released sell on this instrument (CONTAINMENT REQUIRED,
+//     ADR 0026, point 5).
 //
 // The sale is a limit at the band's lower edge around the snapshot's mark
 // (ADR 0026, point 2, "Order type and price"). An error is a defect in the
@@ -148,8 +149,8 @@ func PlanSale(in SaleInput) (Sale, error) {
 			}
 			if in.RecognisesSell == nil || !in.RecognisesSell(o) {
 				return withheld(event.SaleWithheldUnknownWorkingSell, fmt.Sprintf(
-					"working sell %s (client ID %q, %d shares, %s) on %s is not one the journal released: CONTAINMENT REQUIRED; act by hand",
-					o.BrokerOrderID, o.ClientOrderID, o.RemainingQuantity, o.Status, in.InstrumentID))
+					"CONTAINMENT REQUIRED: the journal's sell ledger cannot match this working sell to a released sell on %s (IBKR order %s, client ID %q, remaining quantity %d, %s). Act by hand",
+					in.InstrumentID, o.BrokerOrderID, o.ClientOrderID, o.RemainingQuantity, o.Status))
 			}
 		}
 	}

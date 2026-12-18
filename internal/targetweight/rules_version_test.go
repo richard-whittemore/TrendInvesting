@@ -624,3 +624,13 @@ func TestRulesVersionDeclaresContradictorySellListings(t *testing.T) {
 		t.Fatal("want 1.45.0 or later once a broker listing can override a sell's release or end")
 	}
 }
+
+// Matching a working sell can change both the incident sale and the
+// pending count, so a journal need not replay under 1.45.0 (ADR 0016).
+func TestRulesVersionDeclaresWorkingSellIdentity(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.45.0" {
+		t.Fatal("want 1.46.0 or later once the sell ledger checks working sell identity for incident sales and pending quantities")
+	}
+}

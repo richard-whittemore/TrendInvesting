@@ -26,7 +26,7 @@ func saleInput(s *event.BrokerSnapshotPayload) orderplan.SaleInput {
 		SnapshotID: "broker-snapshot:1", Snapshot: s,
 		RecognisesSell: func(o event.BrokerOrder) bool {
 			return o.Side == event.OrderSideSell && o.InstrumentID == "SPY" &&
-				(o.ClientOrderID == "tw-ours" || o.ClientOrderID == "" && o.BrokerOrderID == "ib-1")
+				o.BrokerOrderID == "ib-1" && (o.ClientOrderID == "tw-ours" || o.ClientOrderID == "")
 		},
 		At: session, MaxSnapshotAge: 30 * time.Minute,
 	}
@@ -149,20 +149,20 @@ func TestASaleAttemptedAfterARetirementHasAnIDOfItsOwn(t *testing.T) {
 	}
 }
 
-// ADR 0026, point 5: the journal released a buy and a sell. Only the sell
-// owns ib-1, and its venue ID can stand in only for an absent client ID.
+// The ledger recognises one sell, tw-ours at ib-1. Its venue ID can
+// stand in only for an absent client ID (ADR 0026, points 4 and 5).
 func TestPlanSaleRecognisesOnlyMatchingSells(t *testing.T) {
 	for _, tc := range []struct {
-		name, client, want string
+		name, client, venue, want string
 	}{
-		{"released buy", "tw-buy", event.SaleWithheldUnknownWorkingSell},
-		{"different client", "tw-other", event.SaleWithheldUnknownWorkingSell},
-		{"venue alone", "", event.SaleWithheldNothingToSell},
+		{"different venue", "tw-ours", "ib-2", event.SaleWithheldUnknownWorkingSell},
+		{"different client", "tw-other", "ib-1", event.SaleWithheldUnknownWorkingSell},
+		{"venue alone", "", "ib-1", event.SaleWithheldNothingToSell},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := workedExample()
 			s.OpenOrders = []event.BrokerOrder{{
-				BrokerOrderID: "ib-1", ClientOrderID: tc.client, InstrumentID: "SPY", Side: event.OrderSideSell,
+				BrokerOrderID: tc.venue, ClientOrderID: tc.client, InstrumentID: "SPY", Side: event.OrderSideSell,
 				Status: event.BrokerOrderWorking, RemainingQuantity: 54,
 			}}
 			in := saleInput(s)
@@ -183,6 +183,9 @@ func TestNoSaleWithAnUnknownWorkingSell(t *testing.T) {
 	w := sale(t, saleInput(s)).Withheld
 	if w.Reason != event.SaleWithheldUnknownWorkingSell || !strings.Contains(w.Detail, "CONTAINMENT REQUIRED") || !strings.Contains(w.Detail, "ib-9") {
 		t.Fatalf("withheld %+v", w)
+	}
+	if !strings.Contains(w.Detail, "the journal's sell ledger cannot match this working sell to a released sell on SPY") {
+		t.Errorf("missing sell ledger mismatch in %q", w.Detail)
 	}
 	withoutLedger := saleInput(s)
 	withoutLedger.RecognisesSell = nil
