@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -254,5 +255,25 @@ func TestALogWithAReportMarkedTwiceIsNotResumed(t *testing.T) {
 	}
 	if _, err := os.Stat(second.logPath); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the refused start's log: %v, want none", err)
+	}
+}
+
+// TestTheResumeRefusalIsTheSameForEveryRead: a log holding both a processing
+// failure and a report marked twice is always refused for the earliest such
+// input, whatever order the marks are read in.
+func TestTheResumeRefusalIsTheSameForEveryRead(t *testing.T) {
+	refusals := map[int]journal.Refusal{
+		2: {Damaged: fmt.Errorf("input b: %w", journal.ErrProcessingFailed)},
+		1: {Damaged: fmt.Errorf("input a carries %w", journal.ErrMoreThanOneMark)},
+		3: {Reason: "plain"},
+	}
+	for range 50 {
+		err := resumeRefusal(refusals)
+		if !errors.Is(err, journal.ErrMoreThanOneMark) || !strings.Contains(err.Error(), "input a") {
+			t.Fatalf("refusal %v, want the earliest input's, a", err)
+		}
+	}
+	if err := resumeRefusal(map[int]journal.Refusal{0: {Reason: "plain"}}); err != nil {
+		t.Errorf("a plain refusal: %v, want the log resumed", err)
 	}
 }

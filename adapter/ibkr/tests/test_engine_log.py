@@ -92,7 +92,8 @@ class EngineLogTests(unittest.TestCase):
         for name, entries in (("another input", [fill, refusal("e:9")]), ("another type", [fill, refusal(
                 "e:1", "execution.order.lifecycle")]), ("no reason", [fill, refusal("e:1", reason=" ")]),
                 ("not a report", [close, refusal("e:1", "market.session.closed")]),
-                ("damaged then whole", [fill, refusal("e:9"), refusal("e:1")])):
+                ("damaged then whole", [fill, refusal("e:9"), refusal("e:1")]),
+                ("refused twice", [fill, refusal("e:1"), refusal("e:1", reason="another reason")])):
             with self.subTest(name):
                 self.write(log_group(1, entries))
                 item, = read_engine_log(str(self.path)).inputs

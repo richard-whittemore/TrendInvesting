@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -138,7 +140,16 @@ func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, conf
 	if !bytes.Equal(event.CanonicalEnvelopeBytes(recovery.Entries[0].Envelope), event.CanonicalEnvelopeBytes(configEnvelope)) {
 		return errDifferentConfigurationInput
 	}
-	for _, refusal := range journal.Refusals(recovery.Entries) {
+	return resumeRefusal(journal.Refusals(recovery.Entries))
+}
+
+// resumeRefusal is why -resume refuses a log by its marks, nil when they
+// allow it: the earliest input whose engine counted it and then failed, or
+// that carries more than one mark, so the answer is the same on every read
+// (docs/manual/engine.md, "A report counted before the engine failed").
+func resumeRefusal(refusals map[int]journal.Refusal) error {
+	for _, i := range slices.Sorted(maps.Keys(refusals)) {
+		refusal := refusals[i]
 		if errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
 			return fmt.Errorf("engine: -resume refuses this log, whose engine stopped for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", refusal.Damaged)
 		}

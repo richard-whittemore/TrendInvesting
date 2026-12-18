@@ -2894,13 +2894,17 @@ def _refusal_reason(path, group):
     input than its group's, is refused (fail closed, AGENTS.md): passed
     over, it would leave a refused fill read as counted. So is one saying the
     engine counted the report and then failed (ADR 0027, note of 2026-12-17):
-    read as a refusal, it would leave a counted fill out.
+    read as a refusal, it would leave a counted fill out. So is a second mark
+    on one input: the engine records at most one.
     """
     reason = None
     source = group[0][2]
     for at, kind, envelope in group:
         if envelope["type"] != REFUSED_TYPE:
             continue
+        if reason is not None:
+            raise _unreadable(path, at, "its group's input carries more than one {} mark, and the engine records at "
+                                        "most one, so whether it counted the report is unknown".format(REFUSED_TYPE))
         payload = envelope["payload"]
         failed = envelope["schema_version"] == PROCESSING_FAILED_VERSION
         if (kind != LOG_DECISION or envelope["schema_version"] not in (REFUSED_VERSION, PROCESSING_FAILED_VERSION)

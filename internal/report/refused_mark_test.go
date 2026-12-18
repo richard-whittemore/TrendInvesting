@@ -804,3 +804,56 @@ func TestABoostSaleFillMarkedTwiceCountsNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestASellReportMarkedTwiceIsNeverReadAsUncounted: a report carrying a
+// processing failure and a second mark leaves unknown whether the engine
+// counted it, so the Momentum sell pages read it as counted, never as
+// shares still outstanding, and say the engine may have stopped (fail
+// closed, AGENTS.md; ADR 0027, note of 2026-12-17: no reader takes such a
+// report as uncounted).
+func TestASellReportMarkedTwiceIsNeverReadAsUncounted(t *testing.T) {
+	for name, refusedFirst := range map[string]bool{"refused, then failed": true, "failed, then refused": false} {
+		t.Run(name, func(t *testing.T) {
+			r, sells := twoSellRun(t)
+			if err := r.status("ended", sharedVenueID, event.OrderLifecycleStatusCanceled, february, sells[0]); err != nil {
+				t.Fatal(err)
+			}
+			o := sells[1]
+			log := &logRun{t: t, out: slices.Clone(r.recorder.Entries())}
+			log.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "canceled", february, event.LimitOrderLifecyclePayload{AccountID: o.AccountID,
+				ClientOrderID: o.ClientOrderID, OrderID: "9.1.2", InstrumentID: o.InstrumentID, Side: o.Side, Status: event.OrderLifecycleStatusCanceled,
+				Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: february})
+			failed := func() {
+				log.add(journal.KindDecision, event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-processing-failed:canceled", february,
+					event.InputProcessingFailedPayload{InputID: "canceled", InputType: event.OrderLifecycleEventType, Outcome: event.OutcomeProcessingFailed, Reason: "no buys planned"})
+			}
+			if refusedFirst {
+				log.markRefused("canceled", event.OrderLifecycleEventType, february)
+				failed()
+			} else {
+				failed()
+				log.markRefused("canceled", event.OrderLifecycleEventType, february)
+			}
+			closed := february.Add(6 * time.Hour)
+			log.add(journal.KindInput, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "session:2025-02-03", closed,
+				event.SessionClosedPayload{PeriodEnd: closed, InstrumentIDs: []string{"SPY"}})
+			if pages := report.IncompleteSellAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum); len(pages) != 0 {
+				t.Errorf("incomplete-sell pages %+v, want none: the report may have been counted", pages)
+			}
+			pages := report.SellEndedAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum)
+			if len(pages) != 2 {
+				t.Fatalf("sell-ended pages %+v, want both sells", pages)
+			}
+			for _, page := range pages {
+				if !strings.Contains(page.Body, "more than one mark") || !strings.Contains(page.Body, "Start no run from this log") {
+					t.Errorf("page %q doesn't say the count is unknown and the engine may have stopped", page.Body)
+				}
+				for _, wrong := range []string{"planned now", "goes ahead", "went ahead"} {
+					if strings.Contains(page.Body, wrong) {
+						t.Errorf("page says the buys follow (%q): %q", wrong, page.Body)
+					}
+				}
+			}
+		})
+	}
+}
