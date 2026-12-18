@@ -80,7 +80,7 @@ func TestBoostRecordsAReportOnTheSaleBackTo98(t *testing.T) {
 	}
 	s := &stream{hash: r.hash, sequence: uint64(len(r.inputs))}
 	at := sessionEnd(len(syntheticCloses())).Add(time.Hour)
-	report := event.LimitOrderLifecyclePayload{AccountID: sale.AccountID, ClientOrderID: sale.ClientOrderID, OrderID: "8", InstrumentID: sale.InstrumentID,
+	report := event.LimitOrderLifecyclePayload{AccountID: sale.AccountID, ClientOrderID: sale.ClientOrderID, OrderID: "ib-" + sale.ClientOrderID, InstrumentID: sale.InstrumentID,
 		Side: sale.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: sale.Quantity, LimitPrice: sale.LimitPrice, OccurredAt: at}
 	if out, err := r.recorder.Apply(context.Background(), s.envelope(t, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "lifecycle:sale", at, report)); err != nil || len(out) != 0 {
 		t.Fatalf("the report about the released sale: %v, %d decisions; want it recorded, deciding nothing", err, len(out))

@@ -1,0 +1,256 @@
+package risklimit_test
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
+)
+
+func sellIdentityReport(client, status string) event.LimitOrderLifecyclePayload {
+	return event.LimitOrderLifecyclePayload{
+		AccountID: "joint", ClientOrderID: client, OrderID: "ib-z", InstrumentID: "SPY",
+		Side: event.OrderSideSell, Status: status, Quantity: 20, LimitPrice: 1, OccurredAt: at.Add(time.Minute),
+	}
+}
+
+func TestRestoredListingRefusesConflictingReport(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	a := listed("tw-old", event.BrokerOrderWorking, 20)
+	z := a
+	a.BrokerOrderID, z.BrokerOrderID = "ib-a", "ib-z"
+	observe(t, g, "broker:1", boosted(a, z))
+	if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	err := g.ObserveLifecycle(sellIdentityReport("tw-old", event.OrderLifecycleStatusSubmitted))
+	if err == nil || !strings.Contains(err.Error(), "ib-a") || !strings.Contains(err.Error(), "ib-z") {
+		t.Fatalf("want refusal naming both venue IDs, got %v", err)
+	}
+	pendingIs(t, g, 40, "neither listing is discarded")
+}
+
+func TestForeignCancellationCannotEndSell(t *testing.T) {
+	for _, source := range []string{"listing", "lifecycle", "recorded", "before restore"} {
+		t.Run(source, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModePaper)
+			client := "tw-sell"
+			switch source {
+			case "listing", "lifecycle":
+				released(t, check(t, g, order(event.OrderSideSell, 20, 147))[0])
+				if source == "listing" {
+					observe(t, g, "broker:1", boosted(listed(client, event.BrokerOrderWorking, 20)))
+				} else {
+					sellStatus(t, g, client, event.OrderLifecycleStatusSubmitted, 20, 1, 0)
+				}
+			default:
+				client = "tw-old"
+				venue := "ib-tw-old"
+				if source == "before restore" {
+					observe(t, g, "broker:1", boosted(listed(client, event.BrokerOrderWorking, 20)))
+					venue = ""
+				}
+				if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, venue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, status := range []string{event.OrderLifecycleStatusCanceled, event.OrderLifecycleStatusInvalid} {
+				if err := g.ObserveLifecycle(sellIdentityReport(client, status)); err == nil || !strings.Contains(err.Error(), "ib-z") {
+					t.Errorf("want %s under ib-z refused as a venue conflict, got %v", status, err)
+				}
+			}
+			observe(t, g, "broker:2", later(boosted(), 2))
+			pendingIs(t, g, 20, "absence alone cannot free shares")
+			sellStatus(t, g, client, event.OrderLifecycleStatusCanceled, 20, 1, 3)
+			observe(t, g, "broker:3", later(boosted(), 4))
+			pendingIs(t, g, 0, "a later cancellation of the actual sell still applies")
+		})
+	}
+}
+
+// A recovery must recognise exactly the same orders and spend the same
+// incident attempt as continuous observation (ADR 0026, points 4 and 5).
+func TestRecoveryUsesSnapshotOrder(t *testing.T) {
+	first := listed("tw-old", event.BrokerOrderWorking, 20)
+	second := first
+	first.BrokerOrderID, second.BrokerOrderID = "ib-z", "ib-a"
+	for _, early := range []bool{true, false} {
+		g := restoreAroundListings(t, early, first, second)
+		pendingIs(t, g, 40, "the earlier venue stays pending and the later one is unknown")
+		halt(t, g)
+		s, ok := requestSale(t, g, event.SaleTriggerExit)
+		if !ok || s.Order != nil || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell || !strings.Contains(s.Withheld.Detail, "ib-a") {
+			t.Errorf("restored early %t: want unknown ib-a, got %+v", early, s)
+		}
+		if _, ok := requestSale(t, g, event.SaleTriggerExit); ok {
+			t.Error("unknown sell did not spend the attempt")
+		}
+	}
+}
+
+func restoreAroundListings(t *testing.T, early bool, first, second event.BrokerOrder) *risklimit.Gate {
+	t.Helper()
+	g := gate(t, limits(), event.TradingModePaper)
+	restore := func() {
+		if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if early {
+		restore()
+	}
+	observe(t, g, "broker:1", boosted(first))
+	observe(t, g, "broker:2", later(boosted(second), 1))
+	if !early {
+		restore()
+	}
+	return g
+}
+
+func TestRecoveryPreservesEachClientEcho(t *testing.T) {
+	first := listed("tw-old", event.BrokerOrderWorking, 20)
+	for _, early := range []bool{true, false} {
+		second := unechoed(first.BrokerOrderID, 20)
+		g := restoreAroundListings(t, early, first, second)
+		pendingIs(t, g, 20, "an absent echo does not erase the first")
+		halt(t, g)
+		s, ok := requestSale(t, g, event.SaleTriggerExit)
+		if !ok || s.Order == nil || s.Order.Quantity != 34 {
+			t.Errorf("restored early %t: expected 34 after one sell, got %+v", early, s)
+		}
+		second.ClientOrderID = "another"
+		g = restoreAroundListings(t, early, first, second)
+		pendingIs(t, g, 40, "a different client ID stays unknown")
+		halt(t, g)
+		s, ok = requestSale(t, g, event.SaleTriggerExit)
+		if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell {
+			t.Fatalf("conflicting echo: %+v", s)
+		}
+		observe(t, g, "broker:3", later(boosted(unechoed(first.BrokerOrderID, 20)), 2))
+		pendingIs(t, g, 20, "the original echo still identifies the venue")
+	}
+}
+
+func TestLearningVenueDoesNotAbsorbForeignEcho(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	foreign := listed("other", event.BrokerOrderWorking, 5)
+	foreign.BrokerOrderID = "ib-tw-old"
+	observe(t, g, "broker:1", boosted(unechoed(foreign.BrokerOrderID, 12)))
+	observe(t, g, "broker:2", later(boosted(foreign), 1))
+	if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	sellStatus(t, g, "tw-old", event.OrderLifecycleStatusSubmitted, 20, 1, 2)
+	observe(t, g, "broker:3", later(boosted(), 3))
+	pendingIs(t, g, 12, "only the unechoed listing can imply a partial fill")
+}
+
+func TestRecoveryStagesInferredVenue(t *testing.T) {
+	for _, first := range []string{"inferred", "recorded"} {
+		t.Run(first+" first", func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModePaper)
+			b := listed("tw-old", event.BrokerOrderWorking, 20)
+			observe(t, g, "broker:1", boosted(b))
+			a := restoredSell(10)
+			a.ClientOrderID = "other"
+			recorded := risklimit.RestoredOrder{Order: a, VenueOrderID: b.BrokerOrderID}
+			inferred := risklimit.RestoredOrder{Order: restoredSell(20)}
+			parts := []risklimit.RestoredOrder{recorded, inferred}
+			if first == "inferred" {
+				parts[0], parts[1] = parts[1], parts[0]
+			}
+			if err := g.RestoreRecovery(risklimit.Recovery{Released: parts}); err == nil || !strings.Contains(err.Error(), "venue order") {
+				t.Errorf("want venue collision, got %v", err)
+			}
+			pendingIs(t, g, 20, "only the unknown listing survives refusal")
+			recorded.VenueOrderID = "ib-other"
+			if err := g.RestoreRecovery(risklimit.Recovery{Released: []risklimit.RestoredOrder{recorded, inferred}}); err != nil {
+				t.Fatal(err)
+			}
+			pendingIs(t, g, 30, "clean retry")
+		})
+	}
+}
+
+func TestRestoredEchoCannotClaimHeldVenue(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	a := restoredSell(10)
+	a.ClientOrderID = "other"
+	b := listed("tw-old", event.BrokerOrderWorking, 20)
+	if err := g.RestoreReleased(a, nil, time.Time{}, b.BrokerOrderID); err != nil {
+		t.Fatal(err)
+	}
+	observe(t, g, "broker:1", boosted(b))
+	if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, ""); err == nil || !strings.Contains(err.Error(), "venue order") {
+		t.Fatalf("want refusal for an existing owner, got %v", err)
+	}
+	pendingIs(t, g, 30, "existing owner and unknown listing")
+}
+
+func TestRecoveryBreaksVenueTiesOnlyWithinSnapshot(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	a := listed("tw-old", event.BrokerOrderWorking, 20)
+	z := a
+	a.BrokerOrderID, z.BrokerOrderID = "ib-a", "ib-z"
+	observe(t, g, "broker:1", boosted(z))
+	observe(t, g, "broker:2", later(boosted(a, z), 1))
+	if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	halt(t, g)
+	sale, ok := requestSale(t, g, event.SaleTriggerExit)
+	if !ok || sale.Withheld == nil || sale.Withheld.Reason != event.SaleWithheldUnknownWorkingSell || !strings.Contains(sale.Withheld.Detail, "ib-a") {
+		t.Fatalf("the first snapshot identified ib-z, want ib-a unknown, got %+v", sale.Withheld)
+	}
+}
+
+// The adapter's snapshot includes every API client's orders. A foreign
+// reference cannot establish identity before our acknowledgement (ADR
+// 0025, point 5 and ADR 0026, points 4 and 5).
+func TestForeignClientSellBeforeAcknowledgement(t *testing.T) {
+	raw, err := os.ReadFile("../../adapter/ibkr/tests/testdata/foreign_sell.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foreign event.BrokerOrder
+	if err := json.Unmarshal(raw, &foreign); err != nil {
+		t.Fatal(err)
+	}
+	g := gate(t, limits(), event.TradingModePaper)
+	released(t, check(t, g, order(event.OrderSideSell, 20, 147))[0])
+	observe(t, g, "broker:1", boosted(foreign))
+	pendingIs(t, g, 25, "foreign sell alongside our full release")
+	halt(t, g)
+	s, ok := requestSale(t, g, event.SaleTriggerExit)
+	if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell {
+		t.Errorf("foreign sell must withhold: %+v", s)
+	}
+	ack := sellIdentityReport("tw-sell", event.OrderLifecycleStatusSubmitted)
+	ack.OrderID = "order:11:7"
+	if err := g.ObserveLifecycle(ack); err != nil {
+		t.Fatal(err)
+	}
+	pendingIs(t, g, 25, "genuine acknowledgement leaves foreign sell unknown")
+}
+
+func TestRestoreUsesOnlyTheReleasedSide(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	sell := listed("tw-old", event.BrokerOrderWorking, 20)
+	buy := sell
+	buy.Side, buy.BrokerOrderID = event.OrderSideBuy, "ib-a"
+	observe(t, g, "broker:1", boosted(buy, sell))
+	o := restoredSell(20)
+	o.Side = event.OrderSideBuy
+	ids, err := g.RestoreWithIdentities(risklimit.Recovery{Working: []risklimit.RestoredOrder{{Order: o}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids[o.ClientOrderID]; !got.Listed || got.VenueOrderID != buy.BrokerOrderID {
+		t.Fatalf("working buy has identity %+v, want %s", got, buy.BrokerOrderID)
+	}
+	pendingIs(t, g, 20, "sell beside the restored buy stays unknown")
+}

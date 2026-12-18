@@ -1,6 +1,8 @@
 package targetweight_test
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -630,7 +632,29 @@ func TestRulesVersionDeclaresContradictorySellListings(t *testing.T) {
 func TestRulesVersionDeclaresWorkingSellIdentity(t *testing.T) {
 	t.Parallel()
 
-	if targetweight.RulesVersion == "1.45.0" {
+	if !declaresSellIdentity(targetweight.RulesVersion) {
 		t.Fatal("want 1.46.0 or later once the sell ledger checks working sell identity for incident sales and pending quantities")
+	}
+}
+
+func declaresSellIdentity(version string) bool {
+	var major, minor, patch uint64
+	const format = "%d.%d.%d"
+	if _, err := fmt.Sscanf(version, format, &major, &minor, &patch); err != nil || version != fmt.Sprintf(format, major, minor, patch) {
+		return false
+	}
+	return slices.Compare([]uint64{major, minor, patch}, []uint64{1, 46, 0}) >= 0
+}
+
+func TestSellIdentityVersionFloor(t *testing.T) {
+	for _, version := range []string{"1.45.1", "1.9.99", "0.99.0", "1.46", "1.046.0", "1.46.0x", "invalid"} {
+		if declaresSellIdentity(version) {
+			t.Errorf("accepted %q below 1.46.0 or malformed", version)
+		}
+	}
+	for _, version := range []string{"1.46.0", "1.46.1", "1.100.0", "2.0.0"} {
+		if !declaresSellIdentity(version) {
+			t.Errorf("rejected %q", version)
+		}
 	}
 }

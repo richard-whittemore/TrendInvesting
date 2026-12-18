@@ -69,6 +69,15 @@ def fixture(name):
 
 
 class BrokerSnapshotTests(unittest.TestCase):
+    def test_foreign_client_cannot_echo_our_order_reference(self):
+        h = scripted()
+        h.fake.open_orders = [
+            (7, contract(), order(client_id=12, order_ref="tw-sell", action="SELL",
+                                  total_quantity=Decimal("5")), state("Submitted")),
+        ]
+        record = broker_snapshot_record(read_account(h.conn), market_open=True, marks={"SPY": Decimal("90")}, why=WHY)
+        self.assertEqual(record.payload["open_orders"], [fixture("foreign_sell.json")])
+
     def test_every_field_is_stated_from_one_read(self):
         h = scripted()
         record = broker_snapshot_record(read_account(h.conn), market_open=True, marks={"SPY": Decimal("90")}, why=WHY)

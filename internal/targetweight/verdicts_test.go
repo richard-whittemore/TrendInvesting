@@ -124,7 +124,7 @@ func TestBoostVerdictsClearAnOrderNeverSent(t *testing.T) {
 	v.Release("named")
 	v.LearnVenueID("named", "ib-n")
 	cleared := event.RebalanceClearedPayload{AccountID: "joint", DecisionID: decision, ClientOrderIDs: []string{id}}
-	if err := v.ClearNeverSent("clear:1", cleared, "SPY", side); err != nil {
+	if err := v.ClearNeverSent("clear:1", cleared, "SPY", side, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := v.Observe(id, true); got != targetweight.VerdictNone || v.Rejections() != 0 {
@@ -143,7 +143,7 @@ func TestBoostVerdictsClearAnOrderNeverSent(t *testing.T) {
 	} {
 		p := cleared
 		p.ClientOrderIDs = c.ids
-		if err := v.ClearNeverSent("clear:2", p, "SPY", side); err == nil || !strings.Contains(err.Error(), c.want) {
+		if err := v.ClearNeverSent("clear:2", p, "SPY", side, nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("clearing %v: %v; want %q", c.ids, err, c.want)
 		}
 	}
@@ -161,7 +161,7 @@ func TestBoostVerdictsRefuseAClearanceNamingAnOrderTwice(t *testing.T) {
 	var v targetweight.BoostVerdicts
 	v.Release(id)
 	p := event.RebalanceClearedPayload{AccountID: "joint", DecisionID: decision, ClientOrderIDs: []string{id, id}}
-	err := v.ClearNeverSent("clear:3", p, "SPY", func(string) string { return event.OrderSideBuy })
+	err := v.ClearNeverSent("clear:3", p, "SPY", func(string) string { return event.OrderSideBuy }, nil)
 	if err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Fatalf("a clearance naming %s twice: %v; want a refusal", id, err)
 	}

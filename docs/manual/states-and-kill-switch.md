@@ -298,19 +298,36 @@ from the journal (ADR 0026, points 4 and 5). If IBKR gives a client order
 ID, it must match that sell. A buy's ID or another instrument's ID leaves
 the sell unknown, even if IBKR's own order ID looks familiar.
 
-The first listing with the sell's client ID can tell the program IBKR's
-order ID. If the journal recorded no IBKR order ID, the program sorts
-earlier listings by IBKR order ID when restoring the sell and adopts the
-first match. Once known, that ID must agree too. If IBKR lists
-two orders with the same client ID but different IBKR order IDs, the
-program counts both when sizing a sale. The unmatched order is unknown,
-so the program withholds the incident sale and spends the attempt.
+IBKR lists orders from every API client on the account. The adapter
+passes along an order reference as a client order ID only for its own
+API client. Another client's sell still counts in full as an unknown
+sell, even if it copied the program's reference (ADR 0025, point 5).
 
-Only when IBKR omits the client order ID can its own order ID identify
-the sell. That ID must already be known from an order report, a listing
-with the client ID, or the restored decision, and must identify exactly
-one sell on that instrument. If that sell already covers the excess above
-98%, the program records `nothing-to-sell` and the attempt stays available.
+A recorded IBKR order ID takes precedence. Otherwise the first order
+report or matching sell listing supplies it. On recovery the program
+reads earlier listings in snapshot order, just as it does while running.
+Within one snapshot it reads IBKR order IDs in ascending order. A later
+listing that omits the client order ID cannot erase an earlier match.
+Only when the client order ID is absent can IBKR's ID alone identify
+the sell, and it must identify exactly one sell on that instrument.
+
+If IBKR lists two orders with the same client order ID but different
+IBKR IDs, the program counts both when sizing a sale. The unmatched
+order is unknown, so the program withholds the incident sale and spends
+the attempt. If a recognised sell already covers the excess above 98%
+and none is unknown, the program records `nothing-to-sell` and keeps the
+attempt available.
+
+A lifecycle report that gives a known sell a different IBKR order ID
+is refused. A cancellation or rejection under that ID frees no shares.
+If two released sells would share one IBKR order ID, the program refuses
+the report, snapshot or entire recovery that would assign it twice.
+
+Boost's next decision records which orders IBKR named before recovery
+and the IBKR order IDs it could establish.
+A listing naming the order on the same instrument blocks both clearance
+and retirement as never sent. A buy listing cannot supply a sell's
+IBKR order ID, even when it names the sell.
 
 **When IBKR shows more still working** (rules version 1.45.0 on). Say
 you hold 100 shares and the program sent a sell for 10. If IBKR now lists

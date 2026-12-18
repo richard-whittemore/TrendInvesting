@@ -75,13 +75,30 @@ type Recovery struct {
 // checked by the rule its own restore states: RestoreReleased,
 // RestoreSaleAttempt, RestoreRetiredSale and RestoreOwnSale.
 func (g *Gate) RestoreRecovery(r Recovery) error {
-	if err := g.checkRecovery(r); err != nil {
-		return err
+	_, err := g.RestoreWithIdentities(r)
+	return err
+}
+
+// RestoredIdentity distinguishes a listing that named the order from
+// proof of its venue ID. Even a wrong-side echo prevents retirement as
+// never sent (ADR 0026, point 5).
+type RestoredIdentity struct {
+	Listed       bool
+	VenueOrderID string
+}
+
+// RestoreWithIdentities applies RestoreRecovery and returns the identities
+// staged by client order ID for the next decision (ADR 0026, point 5).
+// A refusal returns no identities and leaves the entire gate unchanged.
+func (g *Gate) RestoreWithIdentities(r Recovery) (map[string]RestoredIdentity, error) {
+	st := &recoveryStage{orders: map[string]RestoredIdentity{}, venues: map[string]bool{}, fills: map[string]bool{}, retiredSales: map[string]int{}}
+	if err := g.checkRecovery(r, st); err != nil {
+		return nil, err
 	}
 	// Every part was checked above against the gate and the parts before
 	// it, so each applies.
 	for _, o := range r.Released {
-		g.applyReleased(o)
+		g.applyReleased(o, st)
 	}
 	if a := r.SaleAttempt; a != nil {
 		g.attempts[a.IncidentID] = &saleAttempt{earlier: a.Attempted, retired: a.Retired, instruments: make(map[string]bool)}
@@ -92,25 +109,26 @@ func (g *Gate) RestoreRecovery(r Recovery) error {
 		g.retiredSales[key] = max(g.retiredSales[key], s.Attempt-g.restoredRetired(s.Tag))
 	}
 	if s := r.OwnSale; s != nil {
-		g.applyReleased(s.RestoredOrder)
+		g.applyReleased(s.RestoredOrder, st)
 		g.orders[s.Order.ClientOrderID].planned.Sale = event.SaleFigures{Kind: event.SaleKindIncident, Trigger: s.Trigger}
 		g.ledger.sells[s.Order.ClientOrderID].endStatus = s.EndStatus
 		g.recordAttempt(s.Order.Tag, s.Order.InstrumentID)
 	}
 	for _, o := range r.Working {
-		g.applyReleased(o)
+		g.applyReleased(o, st)
 	}
-	return nil
+	return st.orders, nil
 }
 
 // recoveryStage is what a Recovery's parts checked so far would add to the
-// gate: the client order IDs, the sells' venue order IDs and the fill IDs
+// gate: the client order IDs, the venue order IDs and the fill IDs
 // restored, the incident's sale attempt, and the retired sale attempts, by
 // saleKey.
 type recoveryStage struct {
-	orders, venues, fills map[string]bool
-	attempt               *RestoredSaleAttempt
-	retiredSales          map[string]int
+	orders        map[string]RestoredIdentity
+	venues, fills map[string]bool
+	attempt       *RestoredSaleAttempt
+	retiredSales  map[string]int
 }
 
 // restoredRetired is restoredRetired as the gate would hold it with the
@@ -134,8 +152,7 @@ func (st *recoveryStage) retired(g *Gate, tag, instrumentID string) int {
 
 // checkRecovery checks every part of r in the order RestoreRecovery
 // restores them, each against the gate with the parts before it staged.
-func (g *Gate) checkRecovery(r Recovery) error {
-	st := &recoveryStage{orders: map[string]bool{}, venues: map[string]bool{}, fills: map[string]bool{}, retiredSales: map[string]int{}}
+func (g *Gate) checkRecovery(r Recovery, st *recoveryStage) error {
 	for _, o := range r.Released {
 		if err := g.checkReleased(o, st); err != nil {
 			return err
@@ -232,15 +249,28 @@ func (g *Gate) checkRestored(r RestoredOrder, st *recoveryStage, filledInFull bo
 		return err
 	}
 	o := r.Order
-	switch known := g.orders[o.ClientOrderID] != nil || st.orders[o.ClientOrderID]; {
+	// The journal takes precedence. Otherwise the first echo wins in
+	// snapshot order, with broker IDs ascending only within a snapshot
+	// (ADR 0026, point 5). Stage that same ID for validation and application.
+	echo, listed := g.ledger.firstEcho[listingKey{o.ClientOrderID, o.InstrumentID}]
+	if r.VenueOrderID == "" {
+		switch o.Side {
+		case event.OrderSideSell:
+			r.VenueOrderID = echo.sell
+		case event.OrderSideBuy:
+			r.VenueOrderID = echo.buy
+		}
+	}
+	_, staged := st.orders[o.ClientOrderID]
+	switch {
 	case o.AccountID != g.accountID:
 		return fmt.Errorf("risklimit: restored order %s is for account %q; this gate is %q", o.ClientOrderID, o.AccountID, g.accountID)
-	case known || o.ClientOrderID == "":
+	case g.orders[o.ClientOrderID] != nil || staged || o.ClientOrderID == "":
 		return fmt.Errorf("risklimit: order %q is already known, or unnamed, and cannot be restored", o.ClientOrderID)
 	case o.Quantity <= 0:
 		return fmt.Errorf("risklimit: restored order %s releases %d shares", o.ClientOrderID, o.Quantity)
-	case r.VenueOrderID != "" && o.Side == event.OrderSideSell && (g.ledger.venueTaken(r.VenueOrderID) || st.venues[r.VenueOrderID]):
-		return fmt.Errorf("risklimit: restored order %s names venue order %s, which another sell carries; a venue order ID names one order", o.ClientOrderID, r.VenueOrderID)
+	case r.VenueOrderID != "" && (g.ledger.venueTaken(r.VenueOrderID) || st.venues[r.VenueOrderID]):
+		return fmt.Errorf("risklimit: restored order %s names venue order %s, which another order carries; a venue order ID names one order", o.ClientOrderID, r.VenueOrderID)
 	}
 	var filled int64
 	seen := map[string]bool{}
@@ -267,8 +297,8 @@ func (g *Gate) checkRestored(r RestoredOrder, st *recoveryStage, filledInFull bo
 		seen[f.FillID] = true
 		filled += f.Quantity
 	}
-	st.orders[o.ClientOrderID] = true
-	if r.VenueOrderID != "" && o.Side == event.OrderSideSell {
+	st.orders[o.ClientOrderID] = RestoredIdentity{Listed: listed, VenueOrderID: r.VenueOrderID}
+	if r.VenueOrderID != "" {
 		st.venues[r.VenueOrderID] = true
 	}
 	for id := range seen {
@@ -278,7 +308,7 @@ func (g *Gate) checkRestored(r RestoredOrder, st *recoveryStage, filledInFull bo
 }
 
 // applyReleased restores r, which checkReleased accepted, as released.
-func (g *Gate) applyReleased(r RestoredOrder) {
+func (g *Gate) applyReleased(r RestoredOrder, st *recoveryStage) {
 	o := r.Order
 	g.orders[o.ClientOrderID] = &releasedOrder{
 		planned: event.OrderPlannedPayload{
@@ -287,7 +317,7 @@ func (g *Gate) applyReleased(r RestoredOrder) {
 		},
 	}
 	if o.Side == event.OrderSideSell {
-		s := g.ledger.restore(o.ClientOrderID, o.InstrumentID, o.Quantity, r.VenueOrderID)
+		s := g.ledger.restore(o.ClientOrderID, o.InstrumentID, o.Quantity, st.orders[o.ClientOrderID].VenueOrderID)
 		if !r.Ended.IsZero() {
 			s.ended, s.end = true, r.Ended.Truncate(time.Second)
 		}

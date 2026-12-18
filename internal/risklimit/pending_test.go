@@ -1334,14 +1334,11 @@ func TestARestoredSellWithNoVenueOrderIDIsCountedBesideAnUnechoedListing(t *test
 		pendingIs(t, g, 68, "the restored sell's 34 and the unechoed listing's 34, both counted")
 		return g
 	}
-	report := func(t *testing.T, g *risklimit.Gate, venueID string, minutes int) {
-		t.Helper()
-		if err := g.ObserveLifecycle(event.LimitOrderLifecyclePayload{
+	report := func(g *risklimit.Gate, venueID string, minutes int) error {
+		return g.ObserveLifecycle(event.LimitOrderLifecyclePayload{
 			AccountID: "joint", ClientOrderID: "tw-old", OrderID: venueID, InstrumentID: "SPY", Side: event.OrderSideSell,
 			Status: event.OrderLifecycleStatusSubmitted, Quantity: 54, LimitPrice: 1, OccurredAt: at.Add(time.Duration(minutes) * time.Minute),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 	}
 
 	t.Run("another venue order ID keeps both counted", func(t *testing.T) {
@@ -1351,7 +1348,9 @@ func TestARestoredSellWithNoVenueOrderIDIsCountedBesideAnUnechoedListing(t *test
 			t.Fatal(err)
 		}
 		pendingIs(t, g, 68, "the restored sell listed under ib-tw-old beside the listing under ib-a")
-		report(t, g, "ib-b", -1)
+		if err := report(g, "ib-b", -1); err == nil {
+			t.Fatal("accepted ib-b after listing under ib-tw-old")
+		}
 		observe(t, g, "broker:3", later(broker(127, unechoed("ib-a", 34)), 0))
 		if err := g.ObserveAccount(account(127, 1)); err != nil {
 			t.Fatal(err)
@@ -1360,7 +1359,9 @@ func TestARestoredSellWithNoVenueOrderIDIsCountedBesideAnUnechoedListing(t *test
 	})
 	t.Run("a report naming the listing's venue order ID ends the double count", func(t *testing.T) {
 		g := restored(t)
-		report(t, g, "ib-a", -3)
+		if err := report(g, "ib-a", -3); err != nil {
+			t.Fatal(err)
+		}
 		if err := g.ObserveAccount(account(127, -2)); err != nil {
 			t.Fatal(err)
 		}

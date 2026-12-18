@@ -214,7 +214,10 @@ Which orders stay on `undecided_orders`, and when they leave:
   (`TestAClearedNeverSentOrderIsNoLongerUndecided`). A clearance that names
   anything else is refused, and so is a clearance of an order IBKR has
   already named (even as "submitted"), or that IBKR has listed among its
-  open orders: that order was sent. Boost records each cleared order under
+  open orders. This includes a listing read before the decision was
+  restored. A listing on the wrong side still blocks clearance and
+  retirement, but cannot supply the order's IBKR ID (ADR 0026, point 5).
+  Boost records each cleared order under
   `cleared_orders`, with its release, in every later decision, so a run
   restarted from one still counts a cleared sell as sold, and a later
   exit is sized net of it (`TestAClearedNeverSentSellIsRecoveredFromALaterDecision`,
@@ -231,10 +234,10 @@ Which orders stay on `undecided_orders`, and when they leave:
   That holds too when the restart is from a decision taken while the order
   was still the watched one
   (`TestARunRecoveredWatchingAnOrderTheVenueAcceptedCountsAsTheFullRun`).
-  The entry carries IBKR's own order ID once a status report or an
-  open-order listing names it, even when IBKR's first word on the order
-  was a fill, so after a restart a listing of a working sell that does not
-  echo Boost's order ID is still counted once, not as a second sell
+  The entry carries IBKR's own order ID once a status report or a
+  matching open-order listing names it, even when IBKR first reported
+  a fill. After a restart, the program can then count the working sell
+  once even when the listing omits Boost's order ID
   (`TestARunRecoveredBehindAWorkingSellMatchesItsListingByVenueOrderID`).
   A record that lists an unnamed working order, or the same fill under two
   orders, is refused (`TestBoostWorkingOrdersValidate`); so is one whose

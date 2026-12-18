@@ -185,8 +185,10 @@ func (v *BoostVerdicts) leave(i int) bool {
 // the venue, else the whole settlement is refused and nothing is cleared, so
 // a clearance never means more than the owner said (fail closed), and an
 // order named twice is refused too: an order
-// the venue has named, even only as submitted, was sent.
-func (v *BoostVerdicts) ClearNeverSent(inputID string, p event.RebalanceClearedPayload, instrumentID string, sideOf func(id string) string) error {
+// the venue has named, even only as submitted, was sent. The caller
+// supplies named for evidence that need not establish a venue ID, such
+// as a listing on the wrong side.
+func (v *BoostVerdicts) ClearNeverSent(inputID string, p event.RebalanceClearedPayload, instrumentID string, sideOf func(id string) string, named map[string]bool) error {
 	for n, id := range p.ClientOrderIDs {
 		if slices.Contains(p.ClientOrderIDs[:n], id) {
 			return fmt.Errorf("targetweight: clearance %s names order %s twice; a settlement names each order once", inputID, id)
@@ -197,6 +199,8 @@ func (v *BoostVerdicts) ClearNeverSent(inputID string, p event.RebalanceClearedP
 			return fmt.Errorf("targetweight: clearance %s names order %s, which is not an order this run released that the venue has not ruled on; Boost clears only an order the adapter never sent", inputID, id)
 		case v.undecided[i].venueID != "":
 			return fmt.Errorf("targetweight: clearance %s names order %s, which the venue has already named as order %s; it was sent, so it is not an order the adapter never sent, and Boost clears only an order the adapter never sent", inputID, id, v.undecided[i].venueID)
+		case named[id]:
+			return fmt.Errorf("targetweight: clearance %s names order %s, which the venue has already named", inputID, id)
 		}
 		if orderplan.ClientOrderID(p.DecisionID, instrumentID, sideOf(id)) != id {
 			return fmt.Errorf("targetweight: clearance %s names order %s, which decision %s did not release", inputID, id, p.DecisionID)

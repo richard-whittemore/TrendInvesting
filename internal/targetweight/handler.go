@@ -412,8 +412,11 @@ import (
 //     for that instrument (ADR 0026, points 4 and 5). Under 1.45.0 any
 //     released client ID sufficed and a known venue ID alone did not.
 //     A different venue ID under the same client ID now counts separately
-//     as an unknown sell and withholds the incident sale. The recorded
-//     detail of an unknown working sell changes too.
+//     as an unknown sell and withholds the incident sale. A conflicting
+//     lifecycle report is refused. When the journal lacks a venue ID,
+//     recovery uses the first matching listing in snapshot order. Boost
+//     records which orders IBKR named before recovery.
+//     The recorded detail of an unknown working sell changes too.
 const RulesVersion = "1.46.0"
 
 // source names this handler on every envelope it emits.
@@ -808,13 +811,14 @@ func (h *Handler) applyRecovery(in event.Envelope) error {
 	// Every part of the decision the gate restores is checked before any of
 	// it is restored, and the gate restores all of it or none of it, so a
 	// refused decision leaves the run as it was (risklimit.Gate.
-	// RestoreRecovery; ADR 0026, point 5: recovered, never recomputed; fail
+	// RestoreWithIdentities; ADR 0026, point 5: recovered, never recomputed; fail
 	// closed, AGENTS.md). Nothing below it can be refused.
 	rec, err := h.recovery(p)
 	if err != nil {
 		return fmt.Errorf("targetweight: recovered decision %s: %w", in.ID, err)
 	}
-	if err := h.gate.RestoreRecovery(rec); err != nil {
+	identities, err := h.gate.RestoreWithIdentities(rec)
+	if err != nil {
 		return fmt.Errorf("targetweight: recovered decision %s: %w", in.ID, err)
 	}
 	h.recovered = true
@@ -889,6 +893,15 @@ func (h *Handler) applyRecovery(in event.Envelope) error {
 		!slices.ContainsFunc(p.Boost.UndecidedOrders, func(r event.BoostUndecidedOrder) bool { return r.ClientOrderID == w.ClientOrderID }) &&
 		!slices.ContainsFunc(p.Boost.ClearedOrders, func(r event.BoostUndecidedOrder) bool { return r.ClientOrderID == w.ClientOrderID }) {
 		h.working = append(h.working, undecidedOrder{id: w.ClientOrderID, venueID: w.VenueOrderID})
+	}
+	// A snapshot read before recovery can already have named these
+	// orders. Apply the gate's evidence after rebuilding every list, so
+	// retirement and the next decision agree with it (ADR 0026, point 5).
+	for id, identity := range identities {
+		if identity.Listed {
+			h.name(id)
+			h.learnVenueID(id, identity.VenueOrderID)
+		}
 	}
 	h.quietUntil = p.SessionPeriodEnd
 	return nil
@@ -1659,11 +1672,9 @@ func (h *Handler) refuseUnstatedSale(in event.Envelope, fires func() (urgent, re
 	return nil
 }
 
-// learnListings reads the open orders IBKR lists: one listed under the
-// client order ID of an order this run released reached IBKR, as a
-// lifecycle report naming it would show, so its broker order ID is its
-// venue order ID (learnVenueID), and the owner's clearance of it as never
-// sent is refused (applyClearance).
+// learnListings records which released orders IBKR named by client ID
+// and instrument, blocking clearance and retirement. Only the released
+// side can establish a venue order ID (ADR 0026, points 2 and 5).
 func (h *Handler) learnListings(listed []event.BrokerOrder) {
 	for _, l := range listed {
 		o, ok := h.released[l.ClientOrderID]
@@ -1671,12 +1682,14 @@ func (h *Handler) learnListings(listed []event.BrokerOrder) {
 			continue
 		}
 		h.name(l.ClientOrderID)
-		h.learnVenueID(l.ClientOrderID, l.BrokerOrderID)
+		if o.Side == l.Side {
+			h.learnVenueID(l.ClientOrderID, l.BrokerOrderID)
+		}
 	}
 }
 
 // learnVenueID records venueID as the venue order ID of order id, once a
-// lifecycle report or a broker snapshot's open-order listing names it, on
+// lifecycle report or a matching broker listing names it, on
 // every list the order is on that does not know one yet: the watched
 // order, the orders awaiting the venue's verdict and the working orders.
 // An order accepted before any report named it, by an execution, so
@@ -1835,8 +1848,8 @@ func (h *Handler) contradictsRetirement(in event.Envelope, id string) error {
 
 // undecidedOrder is an order a decided session released that the venue has
 // not yet ruled on, or one the venue accepted that still works, by client
-// order ID, and its venue order ID once a lifecycle report or a broker
-// snapshot's open-order listing named it (learnVenueID).
+// order ID and, once a lifecycle report or matching listing supplies it,
+// venue order ID (learnVenueID, ADR 0026, point 5).
 type undecidedOrder struct {
 	id, venueID string
 }
@@ -1891,7 +1904,7 @@ func (h *Handler) applyClearance(in event.Envelope) error {
 		return fmt.Errorf("targetweight: clearance %s is for account %q; this run decides %q", in.ID, p.AccountID, h.cfg.AccountID)
 	}
 	sideOf := func(id string) string { return h.released[id].Side }
-	if err := h.verdicts.ClearNeverSent(in.ID, p, h.cfg.Boost.InstrumentID, sideOf); err != nil {
+	if err := h.verdicts.ClearNeverSent(in.ID, p, h.cfg.Boost.InstrumentID, sideOf, h.named); err != nil {
 		return err
 	}
 	h.counted = true
@@ -2046,7 +2059,7 @@ func (h *Handler) unwatch() {
 // or invalid, and when that end occurred; empty while it may still execute.
 // afterRejection marks the one re-plan of an order the venue rejected;
 // venueID is the venue's own ID for it, from the first lifecycle report or
-// broker snapshot's open-order listing that names it (learnVenueID).
+// matching broker listing (learnVenueID, ADR 0026, point 5).
 type watched struct {
 	order          event.OrderReleasedPayload
 	status         string

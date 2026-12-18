@@ -342,7 +342,7 @@ func (r *boostRejections) judgeClearance(e event.Envelope, marked error) *Unread
 		return &UnreadReport{InputID: e.ID, Type: e.Type, Reason: marked.Error(), At: e.RecordedAt, OrderIDs: p.ClientOrderIDs, Refused: true}
 	}
 	sideOf := func(id string) string { return r.released[id].Side }
-	if err := r.verdicts.ClearNeverSent(e.ID, p, r.instrument, sideOf); err != nil {
+	if err := r.verdicts.ClearNeverSent(e.ID, p, r.instrument, sideOf, r.named); err != nil {
 		return &UnreadReport{InputID: e.ID, Type: e.Type, Reason: err.Error(), At: e.RecordedAt, OrderIDs: p.ClientOrderIDs, Refused: true}
 	}
 	for _, id := range p.ClientOrderIDs {
@@ -381,11 +381,9 @@ func (r *boostRejections) retire(e event.Envelope) bool {
 	return true
 }
 
-// listed reads a broker snapshot e as the Boost engine does for the orders
-// it lists: one listed under the client order ID of an order this run
-// released reached IBKR, so it is named, and its venue order ID is learnt
-// for the count, whose rule then refuses its retirement (targetweight's
-// learnListings).
+// listed marks the orders IBKR named against retirement or clearance.
+// Only a listing on the released side supplies the venue ID for a
+// rejection (ADR 0026, points 2 and 5).
 func (r *boostRejections) listed(e event.Envelope) {
 	var p event.BrokerSnapshotPayload
 	if read(e, brokerSnapshotVersions, &p) != nil || p.AccountID != r.account {
@@ -393,7 +391,9 @@ func (r *boostRejections) listed(e event.Envelope) {
 	}
 	for _, l := range p.OpenOrders {
 		if o, ok := r.released[l.ClientOrderID]; ok && l.ClientOrderID != "" && o.InstrumentID == l.InstrumentID {
-			r.verdicts.LearnVenueID(l.ClientOrderID, l.BrokerOrderID)
+			if o.Side == l.Side {
+				r.verdicts.LearnVenueID(l.ClientOrderID, l.BrokerOrderID)
+			}
 			r.named[l.ClientOrderID] = true
 		}
 	}

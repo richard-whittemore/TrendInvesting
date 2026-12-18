@@ -726,3 +726,21 @@ func TestAFillOnAnOrderNeverSentUsesUpNoFillIDInTheStanding(t *testing.T) {
 		})
 	}
 }
+
+// A wrong-side listing names the order for retirement, but cannot give
+// Boost's rejection a different broker ID (ADR 0026, points 2 and 5).
+func TestBoostStandingIgnoresWrongSideVenueID(t *testing.T) {
+	l := newBoostLog(t)
+	id := orderplan.ClientOrderID("targets:0", "SPY", event.OrderSideBuy)
+	l.decide(0, "tw-first", id)
+	l.report(1, "tw-first", event.OrderLifecycleStatusInvalid)
+	l.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:1", day(2), event.BrokerSnapshotPayload{
+		AccountID: "joint", AsOf: day(2), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{},
+		OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-foreign", ClientOrderID: id, InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 10}}})
+	l.add(event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "cleared:x", day(2), event.RebalanceClearedPayload{
+		AccountID: "joint", AsOf: day(2), DecisionID: "targets:0", ClientOrderIDs: []string{id}, Operator: "owner", Detail: "never sent"})
+	l.report(3, id, event.OrderLifecycleStatusInvalid)
+	if a, ok := stateAtStart(t, l.stream); !ok || !strings.Contains(a.Body, "ib-"+id) || strings.Contains(a.Body, "ib-foreign") {
+		t.Fatalf("want the rejection's own broker ID in the standing, got %s", a.Body)
+	}
+}

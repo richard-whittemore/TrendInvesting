@@ -226,7 +226,7 @@ def read_account(conn):
             for event in conn.events(conn.config.request_timeout):
                 if not conn.connected:
                     break
-                _take(event, account, summary, position_rows, positions, orders, unread, done,
+                _take(event, conn.config, summary, position_rows, positions, orders, unread, done,
                       conn.open_order_list(ticket), scale, reasons)
                 done["orders"] = conn.open_order_list(ticket) == LIST_ENDED
                 if all(done.values()):
@@ -333,17 +333,17 @@ def _log_summary(conn, summary, balances, invalid):
     log.log(level, "ibkr account values %s", outcome)
 
 
-def _take(event, account, summary, position_rows, positions, orders, unread, done, open_order_list, scale=0, reasons=None):
+def _take(event, config, summary, position_rows, positions, orders, unread, done, open_order_list, scale=0, reasons=None):
     """Apply one callback to the read; an open order counts only while the read's own list is answered."""
     name, args = event.name, event.args
     if name == "position":
-        _take_position(position_rows, positions, account, unread, *args, scale=scale, reasons=reasons)
+        _take_position(position_rows, positions, config.account_id, unread, *args, scale=scale, reasons=reasons)
     elif name == "position_end":
         done["positions"] = True
     elif summary.take(event):
         done["summary"] = summary.answered
     elif name == "open_order" and open_order_list == LIST_READING:
-        _take_order(orders, account, unread, *args, scale=scale, reasons=reasons)
+        _take_order(orders, config, unread, *args, scale=scale, reasons=reasons)
 
 
 def _take_position(position_rows, positions, account, unread, row_account, contract, quantity, avg_cost,
@@ -375,10 +375,15 @@ def _take_position(position_rows, positions, account, unread, row_account, contr
     positions[row.symbol] = shares(count, scale) if scale else count
 
 
-def _take_order(orders, account, unread, order_id, contract, order, order_state, scale=0, reasons=None):
+def _take_order(orders, config, unread, order_id, contract, order, order_state, scale=0, reasons=None):
     """One open order as the payload lists it, keyed by its identity across the login; AccountNotNamed if IBKR names
-    no account on it (orders.names_this_account)."""
-    if not names_this_account(account, order.account, order_id, order):
+    no account on it (orders.names_this_account).
+
+    Keep every client's order in the account, but only this API client's
+    reference can identify a release (ADR 0025 point 5, ADR 0026 point 5).
+    The broker ID retains the originating client for API orders (order_key).
+    """
+    if not names_this_account(config.account_id, order.account, order_id, order):
         return
     status = getattr(order_state, "status", None)
     if status in FINISHED:
@@ -400,7 +405,7 @@ def _take_order(orders, account, unread, order_id, contract, order, order_state,
         return
     orders[key] = {
         "broker_order_id": order_label(key),
-        "client_order_id": record.client_order_id or "",
+        "client_order_id": (record.client_order_id or "") if record.client_id == config.client_id else "",
         "instrument_id": record.symbol,
         "side": side,
         "status": OPEN_STATUS[status],
