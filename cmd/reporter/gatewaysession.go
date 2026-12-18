@@ -63,12 +63,16 @@ func (g gatewayTarget) sessionNotices(h *hostGateway, events []time.Time, scanne
 	return errors.Join(failures...)
 }
 
+// kindGatewaySession is a host alert: AccountID carries the hostname
+// (manual server, "When another login takes the Gateway's session").
+const kindGatewaySession report.Kind = "gateway-session"
+
 func (g gatewayTarget) sendSessionNotice(n *gatewaySessionNotice, host string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, record func() error) (bool, error) {
 	key := "gateway-session:" + g.scope(host) + ":" + n.At.UTC().Format(time.RFC3339Nano)
 	deliveryPending := !n.Resolving && len(setAside) > 0
 	if !n.Resolving {
 		a := report.Alert{
-			Key: key, Kind: "gateway-session", Severity: report.Urgent, AccountID: host, At: n.At,
+			Key: key, Kind: kindGatewaySession, Severity: report.Urgent, AccountID: host, At: n.At,
 			Title: fmt.Sprintf("%s: %s session used by another login", host, g.name()),
 			Body:  fmt.Sprintf("Another login, for example the IBKR app or website, used this Gateway's username (%s, event at %s). IBC 3.24.2 documents primary as keeping or recovering the existing session against another TWS or Gateway session. The same is expected for the IBKR app or website, but is not yet confirmed by a real event. Stop using this Gateway's username anywhere else. If the Gateway's logged-out page follows, the setting did not hold, and that page's remedy applies. See docs/manual/server.md, \"When another login takes the Gateway's session\".", g.unit(), n.At.UTC().Format(time.RFC3339Nano)),
 		}

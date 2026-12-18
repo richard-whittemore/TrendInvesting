@@ -405,6 +405,19 @@ func withNotifications(senders []sender, settings notificationSettings) {
 	}
 }
 
+// journalRefusedPhone is the phone copy of a journal refusal: fixed text,
+// with the heartbeat's status but neither reason (ADR 0028).
+func journalRefusedPhone(body, instance string) string {
+	if !report.ValidInstance(instance) || accountid.Contains(instance) {
+		instance = "<instance>"
+	}
+	heartbeat := " The heartbeat is still checked."
+	if strings.Contains(body, "The heartbeat is NOT checked") {
+		heartbeat = " The heartbeat is NOT checked."
+	}
+	return "The reporter refused the journal. The reason is on the server only: check the file with journal-query and read journalctl -u ti-reporter@" + instance + ". No alert recorded in it can be sent until it reads, and the daily summary is not sent." + heartbeat + " Stops and orders at the broker are unaffected; recovery is a person's."
+}
+
 // diagnosticDigest covers configuration event IDs and bare SHA-256
 // digests in diagnostics. The configuration includes the account (ADR 0028,
 // manual "Pushover details").
@@ -421,7 +434,14 @@ func (n notificationSettings) notification(a report.Alert) report.Alert {
 	switch a.Kind {
 	case report.KindUnitFailed:
 		a.Body = a.PublicBody
-	case report.KindClockDrift, report.KindGatewayLoggedOut, report.KindGatewayResetWait:
+	case report.KindClockDrift, report.KindGatewayLoggedOut, report.KindGatewayResetWait, kindGatewaySession:
+	case report.KindJournalRefused:
+		// The refusal quotes the journal, which may name the configured
+		// account in a shape no matcher recognises: fail closed and keep the
+		// reason on the server (ADR 0028; manual "Pushover details").
+		a.Body = journalRefusedPhone(a.Body, instance)
+		a.PublicBody = a.Body
+		a.Key = report.Redacted
 	default:
 		if account == "" && (a.AccountID != instance || accountid.Contains(a.AccountID)) {
 			account = a.AccountID
