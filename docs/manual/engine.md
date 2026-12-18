@@ -475,6 +475,8 @@ record do for any log.
 `TestADamagedRefusalMarkRefusesTheLog` check the IRA approval.
 `TestRefusedRetirementLeavesSaleAttempted`,
 `TestDamagedSaleMarkRefusesApprovalAndStart`,
+`TestMisplacedMarkNamesSaleEvidence` (a mark names sale evidence in
+another input's group),
 `TestDamagedMarkOutsideTheSaleAttempt` and `TestDamagedMarkOnASettledOrder`
 check the Boost sale attempt. All are in `internal/restart`.
 `TestAFillAfterACancellationTheGateRefusedIsRead`,

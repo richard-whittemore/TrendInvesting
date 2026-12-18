@@ -159,7 +159,9 @@ can't tell whether the engine counted the report. It refuses the log with
 `cannot be read back` for the Traditional IRA. For Boost, it and the fresh
 run's start check refuse the log if a damaged mark stands beside or names
 a retirement, fill or order status that may identify an incident sale or
-an order being settled, or the input a settlement names. Both check the
+an order being settled, or the input a settlement names. If the mark's input
+ID is unreadable, either a planned sale of the incident or any settlement
+for the log is enough to refuse the reading. Both check the
 sales of the incident the log ended in, even when the approval clears it
 or states the attempt spent.
 Neither `-clear-incident` nor `-sale-attempted` bypasses a refusal. Leave

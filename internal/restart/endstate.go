@@ -245,7 +245,9 @@ type saleAttempt struct {
 // failure (journal.Refusals), refuses the reading and names logName if it
 // stands beside or names a retirement or venue report that may identify
 // an incident sale or an order being settled, or the input a settlement
-// names (AGENTS.md).
+// names. A mark with no readable input ID could name any input, so it
+// refuses the reading for any planned sale of the incident or any
+// settlement (AGENTS.md).
 //
 // Each settlement (event.NeverSentSettlement) is checked after the last
 // record by the same retirement rule and must name the input whose committed
@@ -283,7 +285,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	input := "" // the input whose decisions the entry is among
 	r := newRetirements(accountID)
 	refusals := journal.Refusals(entries)
-	misplaced := misplacedRefusalMarks(entries)
+	misplaced, unreadableID := misplacedRefusalMarks(entries)
 	for i, entry := range entries {
 		env := entry.Envelope
 		refusal, marked := refusals[i]
@@ -368,6 +370,9 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			}
 		}
 	}
+	if unreadableID != nil && (len(sales) != 0 || len(settlements) != 0) {
+		return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, unreadableID)
+	}
 	for _, s := range settlements {
 		id := s.Retirement.ClientOrderID
 		if err := s.Validate(); err != nil {
@@ -396,9 +401,11 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 // before any input or in another input's group, where the ID or type it
 // names differs from that of the input it follows. An unreadable or missing
 // type counts as a mismatch. A later misplaced mark for the same ID
-// replaces the earlier one.
-func misplacedRefusalMarks(entries []journal.Entry) map[string]error {
+// replaces the earlier one. The second result names the last mark whose
+// input ID cannot be read, if any.
+func misplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 	misplaced := map[string]error{}
+	var unreadableID error
 	var input event.Envelope
 	for _, entry := range entries {
 		if entry.Kind == journal.KindInput {
@@ -412,14 +419,20 @@ func misplacedRefusalMarks(entries []journal.Entry) map[string]error {
 		var fields map[string]json.RawMessage
 		var id, inputType string
 		if json.Unmarshal(mark.Payload, &fields) != nil || json.Unmarshal(fields["input_id"], &id) != nil || id == "" {
+			unreadableID = fmt.Errorf("%s %s has no readable input ID", mark.Type, mark.ID)
 			continue
 		}
-		typeErr := json.Unmarshal(fields["input_type"], &inputType)
-		if typeErr != nil || inputType == "" || id != input.ID || inputType != input.Type {
-			misplaced[id] = fmt.Errorf("%s %s names input %s %s but is not recorded beside it", mark.Type, mark.ID, inputType, id)
+		unreadableType := json.Unmarshal(fields["input_type"], &inputType) != nil || inputType == ""
+		if unreadableType {
+			inputType = "unreadable type"
+		}
+		if id != input.ID {
+			misplaced[id] = fmt.Errorf("%s %s names input %s %s but is outside that input's group", mark.Type, mark.ID, inputType, id)
+		} else if unreadableType || inputType != input.Type {
+			misplaced[id] = fmt.Errorf("%s %s names input %s %s, but its recorded type is %s", mark.Type, mark.ID, inputType, id, input.Type)
 		}
 	}
-	return misplaced
+	return misplaced, unreadableID
 }
 
 // refuse records that the log or this build refuses a retirement of the
@@ -592,8 +605,10 @@ func (r *retirements) retire(inputID string, p event.OrderRetiredPayload) error 
 }
 
 // SaleRetirements applies a log's retirements of sales back to 98% record
-// by record (ADR 0019, amended 2026-10-17, reading 4). It does not apply
-// refusal marks. The caller must apply them using journal.Refusals.
+// by record (ADR 0019, amended 2026-10-17, reading 4). It applies no
+// refusal marks. Callers must reproduce saleAttemptAtEnd's handling of marks,
+// including refusing marks that name an input from another group and keeping
+// a marked order refused for later retirements.
 type SaleRetirements struct{ r *retirements }
 
 // NewSaleRetirements reads the retirements of account's log.

@@ -403,6 +403,10 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 		map[string]any{"input_id": retired.Envelope.ID, "input_type": 7, "reason": "refused by the gate"})
 	missingType := recorded(t, journal.KindDecision, "refused:missing", event.InputRefusedEventType, event.InputRefusedSchemaVersion,
 		map[string]any{"input_id": retired.Envelope.ID, "reason": "refused by the gate"})
+	unreadable := func(payload any) journal.Entry {
+		return recorded(t, journal.KindDecision, "refused:unreadable", event.InputRefusedEventType, event.InputRefusedSchemaVersion, payload)
+	}
+	numericID := unreadable(map[string]any{"input_id": 7, "input_type": event.OrderRetiredEventType, "reason": "refused by the gate"})
 	wrongType := retired
 	wrongType.Envelope.Type = fill.Envelope.Type
 	for _, c := range []struct {
@@ -413,6 +417,11 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 		settlements []event.NeverSentSettlement
 	}{
 		{"retirement", afterRelease(retired, unrelated), refusalMark(t, retired), nil, nil},
+		{"misplaced mark has no readable input ID", afterRelease(retired, unrelated), numericID, nil, nil},
+		{"missing ID before sale", []journal.Entry{unrelated}, unreadable(map[string]any{}), released, nil},
+		{"empty ID", afterRelease(unrelated), unreadable(map[string]any{"input_id": ""}), nil, nil},
+		{"non-object mark", afterRelease(unrelated), unreadable("refused"), nil, nil},
+		{"unreadable ID with settlement only", []journal.Entry{released[0], saleReleased(t, sale), unrelated}, numericID, nil, []event.NeverSentSettlement{neverSent(sale)}},
 		{"numeric input type", afterRelease(retired, unrelated), numericType, nil, nil},
 		{"missing input type", afterRelease(retired, unrelated), missingType, nil, nil},
 		{"processing failed", afterRelease(retired, unrelated), failedRetirementMark(t, retired), nil, nil},
@@ -437,6 +446,9 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 			}
 			_, err := restart.ReadEndState(entries, "joint", "run-1.log", c.settlements...)
 			check("ReadEndState", err)
+			if c.mark.Envelope.ID == missingType.Envelope.ID && (err == nil || !strings.Contains(err.Error(), "unreadable type "+retired.Envelope.ID)) {
+				t.Errorf("ReadEndState = %v, want unreadable type and the retirement ID", err)
+			}
 			check("unspent", restart.CheckSaleAttempt(entries, approval, "run-1.log"))
 			// The release input matters only to an approval carrying its settlement.
 			if c.settlements == nil {
@@ -469,10 +481,14 @@ func TestDamagedMarkOutsideTheSaleAttempt(t *testing.T) {
 		entries := append(endedWithAnUnsentSale(t), saleReleased(t, "other"), other, sessionInput(t, "session:2"), refusalMark(t, other), retiredEntry(t, sale))
 		checkRetired(t, entries)
 	})
-	t.Run("misplaced mark has no readable input ID", func(t *testing.T) {
+	t.Run("unreadable input ID without an incident sale or settlement", func(t *testing.T) {
 		mark := recorded(t, journal.KindDecision, "refused:unreadable", event.InputRefusedEventType, event.InputRefusedSchemaVersion,
 			map[string]any{"input_id": 7, "input_type": event.OrderRetiredEventType, "reason": "refused by the gate"})
-		checkRetired(t, append(endedWithAnUnsentSale(t), retiredEntry(t, sale), sessionInput(t, "session:2"), mark))
+		entries := append(endedWithAnUnsentSale(t)[:2], sessionInput(t, "session:2"), mark)
+		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+		if err != nil || end.IncidentID != incidentID || end.SaleAttempted || end.SaleRetiredAttempts != 0 {
+			t.Errorf("ReadEndState = %+v, %v, want the incident with no sale", end, err)
+		}
 	})
 	for _, input := range []journal.Entry{saleCleared(t, "other"), retiredEntry(t, "other"), fillOf(t, "other", "joint"), saleReported(t, "other")} {
 		t.Run(input.Envelope.Type, func(t *testing.T) {
