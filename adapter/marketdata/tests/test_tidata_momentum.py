@@ -737,6 +737,16 @@ class LogHoldingsRefusalTest(unittest.TestCase):
         self.assertIn(str(self.log), why)
         self.assertIn("hash chain", why)
 
+    def test_broken_chain_is_refused_before_reading_the_configuration_file(self):
+        job = MomentumJob(self.tmp.name)
+        write_momentum_log(job.log, job.cfg, [snapshot("CCC")], broken=2)
+        job.config.write_text("invalid")
+        status, _, err = job.main(after_settle(D(2026, 11, 30)))
+        self.assertEqual(status, 1)
+        self.assertIn(str(job.log), err)
+        self.assertIn("record hash chain at record 2", err)
+        self.assertFalse(job.streams.exists())
+
     def test_a_firing_on_a_log_whose_chain_breaks_writes_nothing(self):
         data = Path(self.tmp.name) / "data"
         data.mkdir()
