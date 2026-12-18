@@ -70,7 +70,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: no engine heartbeat",
 		"systemctl status ti-engine@<instance> and journalctl -u ti-engine@<instance>.", nil, nil},
 	{"%s: the orders in the journal cannot be read",
-		"Check open orders and executions at IBKR for each order reference.", nil, nil},
+		"Check all open orders and executions at IBKR, and each order reference the warning names.", nil, nil},
 	{"%s: the reporter cannot read the journal",
 		"Check the file with sudo -u ti-trader journal-query (journal-query); never edit it.", nil, nil},
 	{"%s: the run's settings file is missing",
