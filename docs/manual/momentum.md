@@ -424,11 +424,14 @@ real defect in the order path, and it fails closed.
 ## One IRA month, end to end
 
 Before IRA paper trading, [plan.md §9 Phase 3](../live-trading/plan.md#9-phases)
-requires one real month-end decided cleanly plus one rehearsed month replayed
-through the server with the engine's `-as-of` option (2026-10-28 owner decision).
+requires one real month-end decided cleanly plus one rehearsed month
+(2026-10-28 owner decision). Use [shadow replay](shadow-replay.md#rehearsing-an-ira-month)
+on the server with the installed engine, a copy of the selected log and
+the recorded start time. Require its PASS and the separate recorded month
+checks.
 For the Traditional IRA the owner replaced the real month-end with about one
 week of clean dry-run deliveries (2026-11-04), so its first real month-end,
-2026-11-30, is decided in paper.
+2026-11-30, was decided in paper.
 Follow [Rehearsing a month](../runbooks/missed-rebalance.md#rehearsing-a-month)
 and record both halves in the [IRA drill checklist](../runbooks/ira-drill-checklist.md).
 Each account paper-trades on its own paper login (2026-11-03, superseding the

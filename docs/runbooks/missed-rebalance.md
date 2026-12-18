@@ -323,97 +323,176 @@ order".
 
 ## Rehearsing a month
 
-The [Phase 3 gate](../live-trading/plan.md#9-phases) is **one real
-month-end decided cleanly plus one rehearsed month replayed through the
-server with `-as-of`** (2026-10-28 owner decision). Record both halves in
-[the checklist](ira-drill-checklist.md); a withheld decision is a failed
-attempt, never a quiet pass (lesson L11). Richard signs the gate.
+For the [IRA dry-run gate](../live-trading/plan.md#9-phases), replay a
+recorded month **on the server through the installed engine** (owner
+decision, 2026-10-28). Require both a [shadow replay](../manual/shadow-replay.md#rehearsing-an-ira-month)
+PASS on a private copy and a successful `ira-month-check` on the same
+bytes. A shadow PASS alone can reproduce a bad month perfectly. Richard
+still signs both halves in the [checklist](ira-drill-checklist.md).
+This cannot repair a missed month, establish fractional adapter readiness
+(M6b) or authorize orders. The Traditional IRA is already on paper. Never
+switch it back or relabel a paper log to run this check.
 
-Use the installed, stamped engine and the same dry-run configuration/build
-as the recorded month. The recorded stream must include the calendar with
-the following session, warm-up bars/histories, universe, account snapshots
-and marks. Use the engine's **durable `.log`**, which has all these inputs;
-the market-data job's stream alone lacks the account and marks. Broker snapshots, Flex inputs, the run approval and owner instructions
-(including page acknowledgements) are replayed in their recorded delivery order.
-Keep the earlier durable logs beside the source when its approval names a
-previous run: the command copies that history privately for the engine to
-validate the unchanged approval. A `.journal`
-without durable input records is not a replay source.
+### Freeze the evidence
 
-In the commands below, replace the example close with the recorded month's
-actual NYSE close (UTC, including early closes) and `recorded.log` with its
-path. Set `ira=roth-ira` for the Roth. Run in a shell with `set -euo pipefail`.
-Stop the adapter first and the engine second, then freeze the input by
-copying it. Leave their logs, inbox, notes and `run.env` intact:
+In Bash on the Mac mini, use a clean checkout of the installed release.
+Substitute the SSH host, the selected durable log's basename and the
+actual NYSE close in UTC (including early closes). For the Roth, use
+`ira=roth-ira`. Use a fresh
+private `~/shadow` outside the repository and iCloud. Archive any previous
+attempt intact before starting. Stop on **any** error and keep even partial
+copies and failed reports.
 
 ```bash
+set -euo pipefail
+umask 077
+server=SERVER
 ira=trad-ira
-sudo systemctl stop "ti-adapter@$ira.service" "ti-data@$ira.timer"
-sudo systemctl stop "ti-engine@$ira.service"
-sudo -u ti-trader /usr/local/libexec/trend-investing/ira-replay.sh \
-  "$ira" 2025-01-31T21:00:00Z "/var/lib/trend-investing/engines/$ira/recorded.log"
+month=recorded.log
+close=2025-01-31T21:00:00Z
+case "$ira" in trad-ira|roth-ira) ;; *) exit 1 ;; esac
+case "$month" in */*) exit 1 ;; *.log) ;; *) exit 1 ;; esac
+mkdir ~/shadow
+ssh "$server" 'sudo ti-release --status' | tee ~/shadow/install.txt
+stamp=$(scripts/build-stamp.sh --require-clean)
+grep -Fx "engine: $stamp" ~/shadow/install.txt
+grep -Fx "  ti-engine: $stamp" ~/shadow/install.txt
 ```
 
-Expected lines (evidence suffix is unique for every attempt):
+Require a known engine tag and no unfinished install or warning. The
+`ti-engine` line checks the installed bytes against release records
+(`deploy/release.sh`, `tag_of`). The `engine` line reads the installed
+`BUILD`. Other programs can be newer. Leave services, timers, inboxes,
+notes and `run.env` alone. Copy all durable logs, preserving names and
+modification times for predecessor order. A data stream or end-of-run
+journal alone lacks the required inputs.
 
-```text
-Evidence: /tmp/ira-replay-<unique>
-2025-01-31T21:00:00Z strategy.targets.decided decided
-Replay gate: PASS (owner must still sign the real-month half)
+```bash
+for instance in boost "$ira"; do
+  mkdir ~/shadow/"$instance"
+  ssh "$server" "sudo -u ti-trader sh -c 'cd /var/lib/trend-investing/engines/$instance && tar --format=pax -cf - *.log'" |
+    tar -C ~/shadow/"$instance" -xf -
+done
+ssh "$server" "sudo -u ti-trader cat /etc/trend-investing/engines/$ira.config" > ~/shadow/"$ira.config"
+log=~/shadow/"$ira/$month"
+test -f "$log"
+shasum -a 256 ~/shadow/"$ira.config" ~/shadow/{boost,"$ira"}/*.log > ~/shadow/SHA256SUMS
 ```
 
-The script passes the recorded run start through `-as-of`, supplies its
-recorded approval through `-approval`, replays every committed input, and
-waits synchronously for each engine reply. The requested close selects the
-decision to compare, never filters input timestamps: an after-close broker
-reading can arrive before its close-stamped account snapshot. Each record
-and commit must match the durable hash chain; an uncommitted tail is retained
-as evidence and never replayed. The installed configuration hash and strategy
-version must match the recording. It refuses a running or starting systemd
-engine unit, an unknown unit state, an existing live socket (even stale), and
-any configuration outside momentum dry-run. It starts no adapter and releases only `send=false` orders.
-Every run gets a new private socket, log and journal under `TI_TEST_SOCKET_DIR`
-when set, otherwise `/tmp`; it never
-uses the original run's output folders or operator inbox. The byte-for-byte
-input copy, configuration, durable replay log, journal and engine output
-stay there on success or failure. Preserve the folder in private durable
-storage before `/tmp` is cleared. No command prints an IBKR identifier.
+Check the copy covers the latest close as in the manual. If copying an
+active log raced a write, take another complete copy in a fresh attempt.
+Keep the whole history even if the manual's former-account exception
+requires a separate replay folder.
 
-The reader retains compact committed-input offsets and only the selected
-rebalance's decisions; payloads are streamed through the evidence copy and
-replay (lessons-2026-10.md L1).
+### Replay and check the selected run
 
-A reducer input refusal leaves this gate pending. The durable format stores
-input/decision groups but no original reply status or refusal message
-(`internal/journal/recorder.go`, `record`; ADR 0027). A refused input and a
-successful input that emitted no decisions can therefore have identical
-recorded groups. Replay cannot verify that a refusal reproduces the original
-outcome from this source alone, and reports that limitation. The fake-venue
-drill can check its specifically declared refusal; a historical replay has
-no such independent expectation. Verifying historical refusals requires
-persisted outcome evidence before this restriction can be lifted.
+Optionally run the [pre-install comparison](../manual/shadow-replay.md#running-it)
+on the Mac mini first, without `-expected`. Its report can flag problems
+early. Only the server replay counts toward this gate.
 
-A withheld attempt instead prints, for example:
+**Run the installed engine on the server.** Continue in the same Mac mini
+Bash session. The SSH commands put the frozen log in a new private folder
+under the SSH user's home, verify its checksum and run the installed binary
+there as that user. Never pass the live log or engine directory to replay.
+Keep the copy separate from service state and retain its location privately.
 
-```text
-2025-01-31T21:00:00Z strategy.targets.decided withheld insufficient-trend-history
+```bash
+remote=$(ssh "$server" 'umask 077; mktemp -d ira-month.XXXXXXXX')
+[[ $remote =~ ^ira-month[.][a-zA-Z0-9]{8}$ ]] || exit 1
+printf '%s\n' "$remote" > ~/shadow/server-folder.txt
+ssh "$server" "umask 077; cat > '$remote/month.log'" < "$log"
+digest=$(shasum -a 256 < "$log")
+verify_copy() {
+  printf '%s  month.log\n' "${digest%% *}" | ssh "$server" "cd '$remote' && sha256sum -c -"
+}
+verify_copy
 ```
 
-It exits nonzero, retains evidence, and leaves the gate pending. A decided
-month with withheld picks or refused orders under that decision's rebalance tag also fails.
-A withheld recorded decision fails with `recorded run withheld: <reason>`
-before field comparison. The command compares the selected decision, all its
-plans and its releases/refusals field by field against the recording, ignoring
-envelope run identity and sequence. Client order IDs are normalized through
-a one-to-one mapping shared by plans, outcomes and references; missing IDs,
-collisions and broken references fail. It prints the first difference and fails
-if any field, order or count differs. PASS appears only after the child exits
-cleanly and the durable output passes comparison. This
-replay never repairs a missed real month and does not prove fractional
-adapter/reporting readiness (M6b). Return the production instance via a
-**fresh approval** and the restart procedure in [durable-log.md](durable-log.md#restarting-an-engine),
-then start its data timer and adapter; never reuse the old `run.env` after a
-deliberate stop. Run the same-day IRA probe before leaving (lesson L10).
+Run the installed binary below. If you know the installed tag predates
+the subcommand, keep the failed invocation's output in `month.txt` and
+follow the same-tag instructions below. This exception applies only to
+an unavailable subcommand. A failed comparison always stops the gate.
+
+```bash
+ssh "$server" "cd '$remote' && /opt/trend-investing/bin/ti-engine shadow-replay month.log" 2>&1 | tee ~/shadow/month.txt
+tail -n 1 ~/shadow/month.txt | grep '^PASS: '
+awk '/the candidate refused/ {exit 1}' ~/shadow/month.txt
+verify_copy
+```
+
+Require exit zero and **PASS** without `-expected`. Check the selected log
+in the main section, above any older-rules section. Require a complete
+comparison from the recorded start time and identical full `recorded by`
+and `re-decided by` versions. An abandoned start, older-rules report, stop,
+skipped input or difference cannot qualify. Replay this log alone so the
+refusal count applies to it. Require **no** `the candidate refused` line.
+Even a matching replay can have refused an input. The durable log lacks
+the original wire reply, so an empty decision group cannot prove what
+happened (`internal/journal/recorder.go`, ADR 0027).
+
+**If the installed build predates `shadow-replay`**, keep its diagnostic.
+Also run that exact tag's own Linux x86_64 `ti-engine` release asset on
+the server against the same verified copy. Verify its checksum and build
+attestation as for [an installed release](../manual/server.md#upgrading-the-programs).
+Place the verified executable in the private server folder, leaving the
+installation untouched. If Bash exited, restore the same settings and
+variables, read `remote` from `~/shadow/server-folder.txt` and redefine
+`verify_copy` above. Keep the original copies and reports.
+
+```bash
+verify_copy
+ssh "$server" "cd '$remote' && sha256sum ti-engine && ./ti-engine shadow-replay month.log" 2>&1 | tee ~/shadow/release-month.txt
+tail -n 1 ~/shadow/release-month.txt | grep '^PASS: '
+awk '/the candidate refused/ {exit 1}' ~/shadow/release-month.txt
+verify_copy
+```
+
+Apply the same version and comparison checks. Record the missing
+subcommand, tag, binary checksum, which binary ran and both outcomes.
+If the same-tag asset also lacks the subcommand or cannot produce the
+required PASS, leave the gate pending. Never substitute a different tag
+or a Mac build.
+
+**Check the recorded month on the Mac mini.** The server has no Go.
+Use the private copies, including predecessor logs. Verify the installed
+engine still matches the recorded tag.
+
+```bash
+ssh "$server" 'sudo ti-release --status' | tee ~/shadow/install-after.txt
+grep -Fx "engine: $stamp" ~/shadow/install-after.txt
+grep -Fx "  ti-engine: $stamp" ~/shadow/install-after.txt
+go run ./scripts/ira-month-check ~/shadow/"$ira.config" "$stamp" "$log" "$close" 2>&1 | tee ~/shadow/check.txt
+shasum -a 256 -c ~/shadow/SHA256SUMS
+```
+
+Require `<close> recorded month checks passed` and successful exits.
+That includes **no withheld picks** and explicit **`send=false` on every
+release**. The helper reads committed records only. It uses the engine's
+configuration loader and restart checks because a file checksum cannot
+reproduce load-time defaults or establish the state an approval must carry.
+
+| Evidence required | Where it is checked |
+| --- | --- |
+| No broker, adapter, serving engine or live socket involved | [Shadow replay](../manual/shadow-replay.md#what-it-does-and-why-it-exists) reads copies in process. There is no listener to wait for, live unit or stale socket to guard, child to shut down, or production restart. Both commands must finish cleanly. |
+| Intact records, payload hashes, commits and chain | `cmd/engine/shadow.go` (`readShadowLog`) and the helper use `journal.RecoverLog`. Save any torn tail but count nothing after the last commit. A damaged log fails. |
+| One opening configuration, same IRA, Momentum dry-run, same strategy, rules, build and configuration | The install checks above and `ira-month-check` compare the installed configuration after defaults, its ADR 0016 hash, full version and every input's account where present. `shadowLog` recomposes the recorded configuration without defaults at its original event time (the former `-as-of`) and checks the hash and envelope. |
+| Unchanged approval as the second input, required after an earlier run | `shadowLog` arms the handler and replays the original approval. The helper checks every selected log's history. It sets aside the selected run's crashed sources and abandoned copies, and rejects other repeated starts. If an earlier run remains, the approval must name the latest one and its final committed hash. The helper validates the account and Momentum shape and checks the rebalance, incident, sale attempt and pending cash against the last state even across configuration-only starts (ADR 0027). |
+| All committed inputs in delivery order, including warm-up, universe, marks, broker and account snapshots, Flex and owner instructions | `internal/shadow/shadow.go` (`Replay`) checks canonical input bytes and rejects duplicate input IDs. No sender rewrite or time filter. An after-close reading may precede its close-stamped snapshot. This does not test socket admission. |
+| Exactly one clean decision for the requested month-end | The helper requires the exact close and the earliest following calendar session in a later New York month, one matching `strategy.targets.decided`, outcome `decided` and no withheld picks. |
+| No sendable order anywhere, no refusal for this rebalance | The helper requires explicit `send=false` on **every** release in the log and rejects `risk.order.refused` under the selected decision's tag in either phase. Other months' order refusals are separate. |
+| Order identities and comparisons | The helper checks nonempty client IDs, unique plan and outcome IDs, matching prefixes, earlier plan links and resolved order references in causation and correlation IDs. `compareGroup` and `FirstDifference` compare exact IDs, counts, order and fields of all decisions, including targets, plans, releases and refusals. Only sequence and strategy version are aligned for comparison. The full version is checked separately. |
+| Private evidence, including failures | Keep the unchanged copies, configuration, checksums, install status and reports together. Shadow replay masks broker IDs and writes no new journal. Keep raw evidence private and record only a dated result and private reference in the checklist (lessons L11 and L12). |
+
+For a shadow replay failure, read the first difference in the report.
+For an `ira-month-check` failure, read `check.txt`. Predecessor log numbers
+count all earlier `.log` files from 1 by modification time, oldest first,
+with ties in filename order. The damage report gives the physical line
+number in that file, counting the header as line 1 and including commit lines.
+To inspect line N privately, replace N in `sed -n 'Np'` and run it on the
+private copy of that file. For order refusals,
+inspect `go run ./cmd/journal-query refusals "$log"` privately. Record a
+failed attempt and leave the gate pending. Never edit a log or waive a
+difference to obtain a pass.
 
 ## Restart and missed-rebalance drill with a fake venue
 
@@ -421,8 +500,16 @@ A normal dry-run completes its sells and buys at the same close using
 synthetic cancellations (ADR 0026 point 2); stopping it cannot leave sells
 working. Use the isolated fake below to exercise the real paper-mode engine
 and operator CLI **without an adapter or broker connection**. Do this before
-any IRA paper order; keep the production IRA units stopped as above. Do not
-change their mode or start a paper adapter. The real account remains No
+any IRA paper order. For this separate server drill, stop the production
+IRA adapter and data timer first, then its engine. Leave logs, inbox, notes and `run.env` intact.
+
+```bash
+ira=trad-ira
+sudo systemctl stop "ti-adapter@$ira.service" "ti-data@$ira.timer"
+sudo systemctl stop "ti-engine@$ira.service"
+```
+
+Do not change their mode or start a paper adapter. The real account remains No
 Borrow Margin and needs fractional trading enabled before M6b/paper.
 
 From the installed repository checkout containing the synthetic fixture,
@@ -505,11 +592,11 @@ its fake, with these focused tests (no real account or market data):
 TMPDIR=/tmp python3 -m unittest discover -s deploy/rehearsal -p 'test_ira*.py'
 ```
 
-The replay test records the synthetic month through the real engine with
-an approval, broker readings, Flex inputs and an owner acknowledgement, then
-replays that committed log. `ira-stream.py --month-fixture` publishes a
+`ira-stream.py --month-fixture` publishes a
 complete synthetic stream atomically; its default mode remains the
 non-decision warm-up. Preserve the evidence, record dated PASS/FAIL rows, restore the
-production instance by fresh approval, and perform the same-day probe.
+production instance by [fresh approval](durable-log.md#restarting-an-engine)
+(never reuse the old `run.env`), start its data timer and adapter, and perform
+the same-day probe.
 Gateway restart, logged-out pages, withheld-rebalance pages and real
 month-end observations remain Richard's server checks (lessons L4/L10/L11).

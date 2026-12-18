@@ -36,16 +36,16 @@ real session to date in minutes, but only the sessions recorded under the
 rules version production runs now decide whether it passes: those
 recorded under older rules are reported, not gated (see "Logs recorded
 under older rules" below). Right after a rule change that can be a short
-span; the report names each account's first and last gated session. It
-runs on the Mac mini (or in CI), never on
-the trading server, and needs no IBKR login and no market data: everything
-it reads is in the logs.
+span; the report names each account's first and last gated session. The
+pre-install comparison runs on the Mac mini or in CI. The [IRA month
+rehearsal](#rehearsing-an-ira-month) runs on the trading server. Both
+read copied logs and need no IBKR login or market data.
 
 It is `ti-engine shadow-replay`, a subcommand of the engine program itself,
 so the build you test is the same commit as the build you install,
 re-deciding through the same composition the engine uses to run
-(`cmd/engine/shadow.go`, `internal/shadow`). It is not the same binary: the
-Mac mini builds for macOS on Apple silicon, and the server installs the
+(`cmd/engine/shadow.go`, `internal/shadow`). For the pre-install check the
+Mac mini builds for macOS on Apple silicon. The server installs the
 release's Linux x86_64 program, built from that commit by `release.yml`.
 
 ## Running it
@@ -88,6 +88,34 @@ re-decides the committed records before it, exactly what a resume trusts
 (ADR 0027), and says so: `left out a torn tail of N byte(s) at byte M`. A
 log damaged in any other way (cut inside its header, a broken record hash
 chain) fails.
+
+## Rehearsing an IRA month
+
+For the [IRA dry-run gate](../runbooks/missed-rebalance.md#rehearsing-a-month),
+[replay a private copy of the selected log on the server](../runbooks/missed-rebalance.md#replay-and-check-the-selected-run)
+with `/opt/trend-investing/bin/ti-engine shadow-replay`. Leave services
+running. Require PASS with no declared differences, identical full versions
+and no refused inputs. Replay uses the recorded start time. A Mac mini
+replay is an optional early check and cannot satisfy the gate.
+
+If the installed build predates the subcommand, also run the same tag's
+verified Linux release binary on the server against that copy. Record the
+exception and both results. Without a same-tag server PASS the gate stays
+pending.
+
+A PASS can reproduce a withheld decision or an order refusal exactly.
+Also run `go run ./scripts/ira-month-check` on the Mac mini using the same
+frozen log, installed configuration and approval history. Keep the original
+modification times. On a crash resume, the helper sets aside the crashed
+logs and abandoned copies whose headers match and whose committed records
+exactly match the start of the selected log (ADR 0027 §6). A clean stop
+rules out a resume. If an earlier run remains, the approval must name the
+latest one and its final committed hash. Only a first dry-run can omit
+approval or use a first-run approval. A configuration-only
+start carries no new state, so the helper checks the approval against the
+last earlier run with state. Require a clean month-end with no withheld
+picks or refusals for that decision and explicit `send=false` on every
+release in the run. Only Richard signs the gate.
 
 ## In the release and nightly on main
 
@@ -445,7 +473,9 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
 
 - **Refusals.** The log records what an input decided, not whether the
   engine refused it, so a refusal is compared only through the records it
-  changed. The report counts the inputs the candidate refused.
+  changed. If the candidate refused any inputs, the report prints
+  `the candidate refused N input(s)` with the count. It omits that line
+  when the count is zero (`internal/shadow/report.go`).
 - **Who sent an input.** A serving engine refuses any adapter but its own
   and records nothing of it ([engine](engine.md), "What can go wrong"), so
   a copied log holds no such refusal to compare. The replay does not judge

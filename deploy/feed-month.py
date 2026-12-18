@@ -30,6 +30,9 @@ import sys
 PLACEHOLDER = "trad-ira"
 DRY_RUN = "dry-run"
 CONFIGURATION = "strategy.target-weight.configuration"
+# This standalone script forwards the data job's kinds (adapter/marketdata/kinds.py, KINDS; ADR 0025, point 3).
+MARKET_DATA = {"market.session.calendar", "market.bar.completed", "market.session.closed",
+               "market.universe.snapshot", "market.close.history", "market.session.retracted"}
 
 
 def read_log(log_path):
@@ -51,7 +54,8 @@ def stamp(line, header, account, sequence):
     raw = json.dumps(payload, separators=(",", ":"))
     return {"id": line["id"], "type": line["type"], "envelope_version": 1, "schema_version": line["schema_version"],
             "event_time": line["event_time"], "recorded_at": line["event_time"], "sequence": sequence,
-            "source": "ibkr", "strategy_version": header["strategy_version"],
+            "source": "marketdata" if line["type"] in MARKET_DATA else "ibkr",
+            "strategy_version": header["strategy_version"],
             "configuration_hash": header["configuration_hash"],
             "payload_hash": hashlib.sha256(raw.encode()).hexdigest(), "payload": json.loads(raw)}
 

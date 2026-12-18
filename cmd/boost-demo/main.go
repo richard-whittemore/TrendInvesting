@@ -187,9 +187,15 @@ func (f *feeder) send(eventType string, version uint32, id string, at time.Time,
 	if err != nil {
 		return err
 	}
+	// The adapter forwards bars and closes with the data job's source
+	// (adapter/marketdata/kinds.py, SOURCE; ADR 0025, point 3).
+	source := event.AdapterIBKR
+	if eventType == event.CompletedBarEventType || eventType == event.SessionClosedEventType {
+		source = "marketdata"
+	}
 	in := event.Envelope{
 		ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version,
-		EventTime: at, RecordedAt: at, Sequence: f.sequence, Source: event.AdapterIBKR,
+		EventTime: at, RecordedAt: at, Sequence: f.sequence, Source: source,
 		StrategyVersion: f.version, ConfigurationHash: f.hash, PayloadHash: event.HashPayload(raw), Payload: raw,
 	}
 	f.sequence++

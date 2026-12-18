@@ -763,8 +763,9 @@ sequence = 2  # the run's configuration is input 1
 def send(kind, version, ident, payload):
     global sequence
     raw = json.dumps(payload, separators=(",", ":"))
+    source = "marketdata" if kind in {"market.bar.completed", "market.session.closed"} else "ibkr"
     envelope = {"id": ident, "type": kind, "envelope_version": 1, "schema_version": version,
-                "event_time": at, "recorded_at": at, "sequence": sequence, "source": "ibkr",
+                "event_time": at, "recorded_at": at, "sequence": sequence, "source": source,
                 "strategy_version": header["strategy_version"], "configuration_hash": header["configuration_hash"],
                 "payload_hash": hashlib.sha256(raw.encode()).hexdigest(), "payload": json.loads(raw)}
     sock.sendall((json.dumps(envelope, separators=(",", ":")) + "\n").encode())
@@ -1079,8 +1080,8 @@ pass "ti-release refuses without gh, installs a fake release with --unverified i
 for f in $(find / -xdev -type f -print0 2>/dev/null | xargs -0 grep -lF -- "$marker" 2>/dev/null || true); do
   fail "the migrated secret is on disk at the end: $f"
 done
-# plan.md section 9: the private as-of replay and missed-rebalance recovery,
-# with the real engine/operator and a fake venue, never a broker connection.
+# Missed-rebalance recovery with the real engine and operator and a fake
+# venue, never a broker connection (docs/runbooks/missed-rebalance.md).
 TI_DRILL_ENGINE=/opt/trend-investing/bin/ti-engine TI_DRILL_OPERATOR=/opt/trend-investing/bin/operator \
   TI_DRILL_MONTH=/dist/momentum-month.jsonl TI_DRILL_CONFIG=/dist/momentum-dry-run.json \
   TMPDIR=/tmp python3 -m unittest discover -s /root/deploy/rehearsal -p 'test_ira*.py'

@@ -12,13 +12,11 @@ import (
 const sourceMarketData = "marketdata"
 
 // adapterIdentity is the live engine's identity check (ADR 0025, point 3):
-// it refuses every envelope arriving over the socket that names neither the
-// adapter the configuration names nor the data job whose envelopes that
-// adapter forwards. Every envelope is checked, not only a connection's
-// first, because the first after a reconnect may be a forwarded one. The
-// wire guard applies it (wireGuard.answer).
+// each type has exactly one socket source. Check every envelope because the
+// first after a reconnect can be one the adapter forwards (wireGuard.answer).
 type adapterIdentity struct {
-	adapter string
+	adapter      string
+	sourceByType map[string]string
 }
 
 // servingIdentity returns the identity check every run of c serves its
@@ -27,16 +25,38 @@ type adapterIdentity struct {
 // the wire guard: their sources are recorded evidence and are not judged
 // again (AGENTS.md rule 6).
 func servingIdentity(c composition) *adapterIdentity {
-	return &adapterIdentity{adapter: c.adapter}
+	return &adapterIdentity{
+		adapter: c.adapter,
+		sourceByType: map[string]string{
+			// The adapter stamps its own outbox entries (adapter/ibkr/loop.py).
+			event.AccountSnapshotEventType: c.adapter,
+			event.BrokerSnapshotEventType:  c.adapter,
+			event.ReconciliationEventType:  c.adapter,
+			event.MarginReadingEventType:   c.adapter,
+			event.MarkRecordedEventType:    c.adapter,
+			event.MarkUnavailableEventType: c.adapter,
+			event.FillEventType:            c.adapter,
+			event.OrderLifecycleEventType:  c.adapter,
+			event.OrderRetiredEventType:    c.adapter,
+
+			// Forwarded with the data job's source (adapter/marketdata/kinds.py, KINDS).
+			event.SessionCalendarEventType:  sourceMarketData,
+			event.UniverseSnapshotEventType: sourceMarketData,
+			event.CompletedBarEventType:     sourceMarketData,
+			event.SessionClosedEventType:    sourceMarketData,
+			event.CloseHistoryEventType:     sourceMarketData,
+			event.SessionRetractedEventType: sourceMarketData,
+		},
+	}
 }
 
-// check returns the refusal of input, or nil when the configured adapter
-// sent it. The envelope's own text is quoted, so a sender cannot forge a line
+// check returns the refusal of input, or nil when its type is one the socket
+// takes and its source is that type's one sender (ADR 0025, point 3). The envelope's own text is quoted, so a sender cannot forge a line
 // in the engine's error output.
 func (a *adapterIdentity) check(input event.Envelope) error {
-	if input.Source == a.adapter || input.Source == sourceMarketData {
+	if source, ok := a.sourceByType[input.Type]; ok && input.Source == source {
 		return nil
 	}
-	return fmt.Errorf("engine: input %q of type %q names source %q, and this run's configuration names the adapter %q: a live engine takes inputs only from that adapter, or %q, which it forwards (ADR 0025, point 3); it is not recorded, and the run stops",
-		input.ID, input.Type, input.Source, a.adapter, sourceMarketData)
+	return fmt.Errorf("engine: input %q of type %q names source %q, and this run's configuration names the adapter %q: this type is not allowed from that source on the socket (ADR 0025, point 3); it is not recorded, and the run stops",
+		input.ID, input.Type, input.Source, a.adapter)
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // foreignSource names no adapter a configuration can name (ADR 0025, point
@@ -86,6 +88,9 @@ func refuseForeign(t *testing.T, opts options, feed *boostFeed, ended <-chan err
 	t.Helper()
 	before := readFile(t, opts.logPath)
 	_, refusal := feed.client.Decide(context.Background(), foreign)
+	if refusal == nil || !strings.Contains(refusal.Error(), "names source") {
+		t.Fatalf("socket reply for %q from %q = %v, want identity refusal", foreign.Type, foreign.Source, refusal)
+	}
 	stopped := awaitRunEnd(t, ended)
 	for what, err := range map[string]error{"the reply": refusal, "the run's end": stopped} {
 		if err == nil {
@@ -195,23 +200,139 @@ func TestAMarketDataEnvelopeFirstAfterAReconnectIsAccepted(t *testing.T) {
 	}
 }
 
-// TestTheIdentityCheckIsComposedInEveryServingMode: dry-run, paper and live
-// compose the check. Live is checked here because the engine does not start
-// in it yet (checkSendingGate).
+// The Python producers share event constants with Go through
+// adapter/ibkr/tests/test_wire_versions.py. Only KINDS in
+// adapter/marketdata/kinds.py comes from the data job. The adapter's outbox
+// also carries reports, retirements, reconciliations and margin readings
+// outside ADAPTER_KINDS. Flex writes its own files (ADR 0019).
+var socketInputs = map[string][]string{
+	event.AdapterIBKR: {
+		event.AccountSnapshotEventType, event.BrokerSnapshotEventType, event.MarkRecordedEventType,
+		event.MarkUnavailableEventType, event.ReconciliationEventType, event.MarginReadingEventType,
+		event.FillEventType, event.OrderLifecycleEventType, event.OrderRetiredEventType,
+	},
+	sourceMarketData: {
+		event.SessionCalendarEventType, event.UniverseSnapshotEventType, event.CompletedBarEventType,
+		event.SessionClosedEventType, event.CloseHistoryEventType, event.SessionRetractedEventType,
+	},
+}
+
+// feedSource labels synthetic inputs as the two Python producers do.
+func feedSource(t *testing.T, kind string) string {
+	t.Helper()
+	for source, kinds := range socketInputs {
+		if slices.Contains(kinds, kind) {
+			return source
+		}
+	}
+	t.Fatalf("no socket producer for %q", kind)
+	return ""
+}
+
+// TestTheIdentityCheckIsComposedInEveryServingMode checks the source and
+// type together, including live, which cannot start yet (checkSendingGate).
 func TestTheIdentityCheckIsComposedInEveryServingMode(t *testing.T) {
+	internal := []string{
+		event.KillSwitchEventType, event.RebalanceClearedEventType, event.AlertAcknowledgedEventType,
+		event.OperatorRunApprovedEventType, event.TargetWeightConfigurationEventType,
+		event.EngineStateEventType, event.TargetsDecidedEventType, event.CashMovementEventType,
+		event.CostEventType, event.FlexStatusEventType, event.MarketCorporateActionEventType,
+		event.RunCompletedEventType, event.AdapterRunStoppedEventType, event.InputRefusedEventType,
+		event.OrderReleasedEventType, event.OrderRefusedEventType, event.OrderPlannedEventType,
+		event.OrderSkippedEventType, event.MarginAlarmEventType, event.SaleWithheldEventType,
+		event.RunApprovalAcceptedEventType, event.ReconciliationResultEventType,
+		event.ConfigurationEventType, event.CampaignExitedEventType, event.CampaignCashInLieuEventType,
+		event.InstrumentSymbolChangedEventType, "unknown\nkind", "",
+	}
 	for _, mode := range []string{modeDryRun, modePaper, modeLive} {
 		identity := servingIdentity(composition{mode: mode, adapter: event.AdapterIBKR})
 		if identity == nil {
 			t.Fatalf("%s composes no identity check", mode)
 		}
-		for source, accepted := range map[string]bool{
-			event.AdapterIBKR: true, sourceMarketData: true,
-			foreignSource: false, sourceEngine: false, operator.Source: false, event.FlexSource: false, "IBKR": false, "": false,
-		} {
-			if err := identity.check(event.Envelope{ID: "in", Source: source}); (err == nil) != accepted {
-				t.Errorf("%s: an envelope from %q gave %v, want accepted %v", mode, source, err, accepted)
+		for _, source := range []string{event.AdapterIBKR, sourceMarketData, foreignSource, sourceEngine, operator.Source, event.FlexSource, "IBKR", ""} {
+			check := func(kind string, accepted bool) {
+				err := identity.check(event.Envelope{ID: "in", Source: source, Type: kind})
+				if (err == nil) != accepted {
+					t.Errorf("%s: %q from %q gave %v, want accepted %v", mode, kind, source, err, accepted)
+				}
+			}
+			for producer, kinds := range socketInputs {
+				for _, kind := range kinds {
+					check(kind, source == producer)
+				}
+			}
+			for _, kind := range internal {
+				check(kind, false)
 			}
 		}
+	}
+}
+
+// TestSocketCannotChangeTheGate checks the state a restart would inherit
+// (ADR 0027). Only the inbox's kill switch has taken effect, even when a
+// socket message claims to release it under the configured adapter's name.
+func TestSocketCannotChangeTheGate(t *testing.T) {
+	at := boostSession(1)
+	for _, tc := range []struct {
+		kind, source string
+		version      uint32
+		payload      any
+	}{
+		{event.KillSwitchEventType, event.AdapterIBKR, event.KillSwitchSchemaVersion,
+			event.KillSwitchPayload{AccountID: "joint", AsOf: at, Engaged: false, Operator: "owner", Detail: "release"}},
+		{event.RebalanceClearedEventType, event.AdapterIBKR, event.RebalanceClearedSchemaVersion,
+			event.RebalanceClearedPayload{AccountID: "joint", AsOf: at, DecisionID: "targets:test", ClientOrderIDs: []string{"order-1"}, Operator: "owner", Detail: "clear"}},
+		{event.AlertAcknowledgedEventType, event.AdapterIBKR, event.AlertAcknowledgedSchemaVersion,
+			event.AlertAcknowledgedPayload{AccountID: "joint", AcknowledgedAt: at, AlertKey: "alert", AcknowledgedBy: "owner", Detail: "seen"}},
+		{event.OperatorRunApprovedEventType, event.AdapterIBKR, event.OperatorRunApprovedSchemaVersion,
+			json.RawMessage(readFile(t, writeFirstRunApproval(t, "joint")))},
+		{event.EngineStateEventType, event.AdapterIBKR, event.EngineStateScopedVersion,
+			event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "halt"}},
+		{event.TargetsDecidedEventType, event.AdapterIBKR, event.TargetsDecidedSchemaVersion, nil},
+		{event.AccountSnapshotEventType, sourceMarketData, event.AccountSnapshotPositionsVersion,
+			event.AccountPositionsSnapshotPayload{AccountID: "joint", AsOf: at, Currency: "USD", NetLiquidation: 4000}},
+		{event.CompletedBarEventType, event.AdapterIBKR, event.CompletedBarAdjustedVersion, nil},
+		{"unknown\nkind", event.AdapterIBKR, 1, struct{}{}},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			opts := inboxOptions(t, t.TempDir())
+			ended := startRun(t, opts)
+			writeKillSwitch(t, opts.operatorDir, "joint", boostSession(0).Add(-time.Hour), true)
+			feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, opts.configPath), "test-build", 2)
+			feed.sessions(0, 1)
+			in := identityBar(t, feed, 1, tc.source, feed.sequence)
+			in.ID = "socket\ninput"
+			in.Type, in.SchemaVersion = tc.kind, tc.version
+			switch tc.kind {
+			case event.CompletedBarEventType:
+				// Keep the bar's payload.
+			case event.TargetsDecidedEventType:
+				in.Payload = nil
+				for _, entry := range recoverFile(t, opts.logPath).Entries {
+					if entry.Envelope.Type == tc.kind {
+						in.Payload = entry.Envelope.Payload
+					}
+				}
+				if in.Payload == nil {
+					t.Fatal("no decision to send back")
+				}
+			default:
+				raw, err := json.Marshal(tc.payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				in.Payload = raw
+			}
+			in.PayloadHash = event.HashPayload(in.Payload)
+			refuseForeign(t, opts, feed, ended, in)
+			end, err := restart.ReadEndState(recoverFile(t, opts.logPath).Entries, feed.account, "run.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !end.KillSwitchEngaged || end.State != "" || end.Rebalance != nil {
+				t.Fatalf("want the switch still engaged, normal and no rebalance, got %+v", end)
+			}
+		})
 	}
 }
 

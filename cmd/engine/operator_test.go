@@ -995,8 +995,8 @@ func TestARefusedInputAfterOperatorInputsStatesItsSequence(t *testing.T) {
 	feed.sessions(0, 1)
 	writeKillSwitch(t, opts.operatorDir, "joint", boostSession(1).Add(-2*time.Hour), true)
 	at := boostSession(1).Add(-time.Hour)
-	err := feed.trySend(event.KillSwitchEventType, event.KillSwitchSchemaVersion, "adapter:other-account", at,
-		event.KillSwitchPayload{AccountID: "ira", AsOf: at, Engaged: true, Operator: "owner", Detail: "another account"})
+	err := feed.trySend(event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, "adapter:other-account", at,
+		event.AccountPositionsSnapshotPayload{AccountID: "ira", AsOf: at, Currency: "USD", NetLiquidation: 4000})
 	var protocolErr *transport.ProtocolError
 	if !errors.As(err, &protocolErr) || protocolErr.Sequence != feed.sequence+1 {
 		t.Fatalf("err = %#v, want a refusal stating sequence %d", err, feed.sequence+1)

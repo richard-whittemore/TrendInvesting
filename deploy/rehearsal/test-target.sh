@@ -330,7 +330,14 @@ scenario() {
       inside_work "$@" || refuse "$cmd" "$@"
       command "$cmd" "$@"
     }
-    rm() { guarded rm "$@"; }
+    rm() {
+      local lib=/usr/local/libexec/trend-investing
+      if test "$#" = 3 && test "$1" = -f && test "$2" = "$lib/ira-replay.sh" && test "$3" = "$lib/ira-replay.py"; then
+        record rm "$@"
+      else
+        guarded rm "$@"
+      fi
+    }
     rmdir() { guarded rmdir "$@"; }
     cp() { guarded cp "$@"; }
     mv() { guarded mv "$@"; }
@@ -547,6 +554,9 @@ called "nftables" || fail "Lightsail base does not install the Gateway guard's n
 if called "journald.conf.d"; then fail "Lightsail base changed the journal's settings"; fi
 
 scenario "" x86_64 services || fail "Lightsail services failed: $(cat "$work/out")"
+lib=/usr/local/libexec/trend-investing
+called "rm -f $lib/ira-replay.sh $lib/ira-replay.py" || fail "services left the retired IRA replay installed"
+if called "$work/deploy/ira-replay"; then fail "services still installs the socket replay"; fi
 called "runuser -u ti-trader -- python3 -I -c" || fail "adapter locks are not created as ti-trader, in isolated mode"
 for instance in trad-ira roth-ira; do
   called "install -d -m 0755 $work/units/ti-reporter@$instance.service.d" || fail "$instance reporter drop-in directory is not installed"

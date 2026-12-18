@@ -181,7 +181,7 @@ deploy-test:
 	./deploy/rehearsal/test-provision-programs.sh
 	./deploy/rehearsal/test-engine-configs.sh
 	./deploy/mac-mini/test-programs-lib.sh
-	cd deploy/rehearsal && python3 -m unittest test_twsapi_archive test_github_standin test_feed_month test_roth test_memory test_network_watchdog test_ira_replay test_ira_drills test_paper_diagnostic test_gateway_login test_unit_secrets test_auto_install
+	cd deploy/rehearsal && python3 -m unittest test_twsapi_archive test_github_standin test_feed_month test_roth test_memory test_network_watchdog test_ira_drills test_paper_diagnostic test_gate test_gateway_login test_unit_secrets test_auto_install
 	cd deploy/tailscale && python3 -m unittest test_policy
 	./deploy/rehearsal/test-clock.sh
 	./deploy/rehearsal/test-target.sh
