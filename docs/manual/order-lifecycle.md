@@ -215,8 +215,11 @@ you ([re-delivery](redelivery.md), "What can go wrong", has the way out) (your d
 2026-12-05; ADR 0026, amended 2026-12-05, release-dating note of 2026-12-11). A morning release for a
 weekend or a holiday, as Boost's next-morning decision can be, has no
 regular hours to have ended and goes out as before (your decision of
-2026-12-05; ADR 0026, amended 2026-12-05). The adapter now
-**retires it by itself**. It checks IBKR first, as for every order: if IBKR
+2026-12-05; ADR 0026, amended 2026-12-05).
+
+**For ordinary expiry the adapter retires the order by itself.** Follow
+[expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal)
+if the adapter stops instead. It checks IBKR first, as for every order: if IBKR
 shows anything under the order's client order ID, the order was sent and is
 not retired. Otherwise the adapter records an `execution.order.retired`
 input for the engine, reason `session over`, retired by `adapter`, with the

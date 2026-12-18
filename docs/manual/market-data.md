@@ -1882,10 +1882,10 @@ Choose between them only with help.
   stands for the close only with the executions proof and only before the
   next open. Started from 09:30 until that day's close the session is
   withheld; started after that close the file is held for the next one
-  ("When", above). And an order released for
-  a day already past is never sent (the adapter stops on it:
-  [paper trading](paper-trading.md), "What can go wrong"). Keep the adapter
-  running on a paper day.
+  ("When", above). If an unsent order simply missed its session, the
+  relay retires it automatically and goes on. See
+  [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
+  Keep the adapter running on a paper day.
 - **A fresh run with the old run's file still in the outbox** (you started a
   new `TI_RUN` before the old file was all sent): its snapshot and lines are
   dropped unsent together, in one write, with one log line, so a stop
