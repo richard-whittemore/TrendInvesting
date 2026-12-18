@@ -67,7 +67,11 @@ UNIT
     sleep 0.1
   done
   test "$(pushover_pages)" = "$((pages + 1))" || fail "the restarted network did not page once"
-  decoded_bodies | grep -q 'net7 had failed.*the network is back' || fail "no channel was told that the network is back: $(decoded_bodies | tail -n 5)"
+  # The phone is told which unit failed; its journal line stays on the host
+  # (ADR 0028; manual server, "The network watchdog").
+  decoded_bodies | grep -q "$unit failed" || fail "no channel named $unit as failed"
+  if decoded_bodies | grep -q 'net7 had failed'; then fail "a phone page includes the watchdog's journal line"; fi
+  check_failure_evidence "$unit" "$(systemctl show -p InvocationID --value "$unit")" "the network is back"
 
   # The repeats of the same news page nobody twice, then the unit is well.
   for run in 1 2; do systemctl start "$unit" 2>/dev/null || true; done
