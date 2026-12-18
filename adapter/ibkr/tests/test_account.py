@@ -176,11 +176,14 @@ class SnapshotTests(unittest.TestCase):
             read_snapshot(h.conn)
 
     def test_duplicate_position_row_is_invalid(self):
-        h = connected()
-        h.fake.summary = full_summary()
-        h.fake.positions = [(ACCOUNT, contract(), Decimal("1"), 1.0)] * 2
-        with self.assertRaises(SnapshotInvalid):
-            read_snapshot(h.conn)
+        for symbol, quantity in [("AAA", "1"), ("BBB", "1"), ("AAA", "0")]:
+            with self.subTest(symbol=symbol, quantity=quantity):
+                h = connected()
+                h.fake.summary = full_summary()
+                h.fake.positions = [(ACCOUNT, contract(con_id=7, symbol="AAA"), Decimal("1"), 1.0),
+                                    (ACCOUNT, contract(con_id=7, symbol=symbol), Decimal(quantity), 1.0)]
+                with self.assertRaisesRegex(SnapshotInvalid, "two position rows for contract 7"):
+                    read_snapshot(h.conn)
 
     def test_a_position_row_naming_no_account_is_invalid_whatever_its_numbers(self):
         # ADR 0019: nobody can tell whose the holding is, so the positions are never taken as read in full.
