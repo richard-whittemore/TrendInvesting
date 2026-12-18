@@ -1256,28 +1256,39 @@ class RelayTests(unittest.TestCase):
         sent = [(r.client_order_id, r.limit_price) for r in self.sent]
         self.assertEqual(sent, [("tw-1", Decimal("401.5"))] * 2, "resent once, at the original limit")
 
+    def test_broker_confirmation_marks_an_unmarked_order_sent_before_the_next_order(self):
+        decisions = {"session:0": [released("tw-1"), released("tw-2")]}
+        self.assertEqual(self.pending.handovers(), {})
+        self.assert_broker_confirmation_survives_restart(Restarts({}, decisions), envelope(0), ["tw-2"])
+
+    def test_broker_confirmation_marks_a_handing_over_order_sent_before_the_next_order(self):
+        decisions = {"session:0": [released("tw-1"), released("tw-2")]}
+        log = self.stopped_mid_send(envelope(0), decisions)
+        self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.HANDING_OVER})
+        self.assert_broker_confirmation_survives_restart(Restarts(log, decisions), envelope(0), ["tw-1", "tw-2"])
+
     def test_broker_confirmation_prevents_a_resend_after_a_later_order_stops_the_relay(self):
         inp = dict(envelope(0), event_time="2026-10-16T14:00:00Z", recorded_at="2026-10-16T14:00:00Z")
         decisions = {"session:0": [released("tw-1"), released("tw-2")]}
         log = self.stopped_mid_send(inp, decisions)
         resolve(self.pending, "tw-1", "resend", "no trace in IBKR today", today=date(2026, 10, 16))
         self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2026-10-16"})
+        self.assert_broker_confirmation_survives_restart(Restarts(log, decisions), inp, ["tw-1", "tw-2"])
 
-        connect = Restarts(log, decisions)
+    def assert_broker_confirmation_survives_restart(self, connect, inp, expected_sent):
         relay = self.relay(connect, broker=holding(open_orders=["tw-1"]),
                            send=CrashingSender(self.sent, crash_on=["tw-2"]))
         with self.assertRaisesRegex(ConnectionError, "tw-2"):
             relay.exchange(inp)
         relay.close()
-        marks = self.pending.handovers()
+        self.assertEqual(self.pending.handovers().get("tw-1"), relay_module.SENT)
 
         # Cancelled unfilled, tw-1 is in neither list on the same day's
         # restart (docs/manual/redelivery.md, "What it does").
         restarted = self.relay(connect, broker=holding())
         with self.assertRaisesRegex(HandoverUnconfirmed, "tw-2"):
             restarted.exchange(inp)
-        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1", "tw-2"])
-        self.assertEqual(marks["tw-1"], relay_module.SENT)
+        self.assertEqual([r.client_order_id for r in self.sent], expected_sent)
 
     def test_a_resend_permission_expires_with_its_day_and_stops_for_another_check(self):
         # Permission is given on the committed day; an adapter started on a

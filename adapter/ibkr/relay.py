@@ -18,17 +18,21 @@ Each released order marked send is handed to the sender once, under its
 client order ID (IBKR's orderRef). Write-ahead (plan.md section 5, "No order
 sent twice"): once an order's request is built and just before it is handed
 over, the relay records on disk that it is about to send that client order
-ID, and once the sender returns, that it sent it; a request that cannot be
-built is never marked, since it never left the process. A recorded order is never handed over again. One recorded as
-about to be sent when the adapter stopped may or may not have reached the
-broker, so it is matched against IBKR's open orders and executions (ADR 0025
-point 5): if either carries its tag the broker has it; if neither does, it
-may have been taken and cancelled, or never arrived, which the relay cannot
-tell apart, so it raises HandoverUnconfirmed, sends nothing more, and the
-adapter stops for a person to decide. An order the broker already shows,
-open or executed under any client ID, is never sent either: a second order
-with the same tag is unknown to reconciliation. A dry-run release (send
-false) is never sent (ADR 0026 point 3, "Mode").
+ID, and once the sender returns, marks it sent. A request that cannot be
+built leaves no hand-over mark, since it never left the process.
+
+The relay also checks IBKR's open orders and executions under any client ID
+(ADR 0025 point 5). If either carries the order's tag, the relay marks it
+sent on disk under the step lock before the next order, whether unmarked,
+handing over or allowed a resend. A match for an order settled as never
+sent stops the relay instead (docs/manual/redelivery.md, "What it does").
+An order marked sent is never handed over again. A second order with the
+same tag is unknown to reconciliation. If neither list shows an order
+marked about to be sent when the adapter stopped, it may have been taken
+and cancelled or never arrived. The relay cannot tell which, so it raises
+HandoverUnconfirmed, sends nothing more, and the adapter stops for a person
+to decide. A dry-run release (send false) is never sent (ADR 0026 point 3,
+"Mode").
 
 The relay asks the sender's own check (a sender is an object with check and
 send) before it marks an order, whatever to_request does, so an order the
@@ -1459,9 +1463,11 @@ class Relay:
                     raise NeverSentAtBroker(cid)
                 continue
             if cid in broker:
-                # A later order can stop this reply. Replace any resend
-                # permission before a cancellation can hide the match on
-                # restart (docs/manual/redelivery.md, "What it does").
+                # Except for orders settled as never sent, mark every order
+                # IBKR shows as sent (unmarked, handing over or holding a
+                # resend permission). A later order can stop this reply and
+                # a cancellation can hide the match on restart
+                # (docs/manual/redelivery.md, "What it does").
                 with self._step:
                     self._require_held()
                     self._pending.mark(cid, SENT)
