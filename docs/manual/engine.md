@@ -407,9 +407,9 @@ strategies do. The refusal still reaches the adapter, which still stops.
   reason. Match both the client order ID and the execution ID at IBKR.
   Count only `accepted` rows. If a refusal cannot be paired with its input,
   unmarked fills show `not recorded`. Every query refuses a version 2 failure.
-- Other journal-query views, the comparison after the close, the daily summary
-  and the state page at the reporter's start still show or count a refused
-  report like any other. The same applies to three of the
+- The reporter's startup page skips refused reports and stops on a damaged refusal mark.
+- Other journal-query views, the comparison after the close and the daily
+  summary still show or count a refused report like any other. The same applies to three of the
   adapter's own checks: which earlier runs' logs it still needs, whether an
   order is still open before planned maintenance, and whether the order named
   in `acknowledge-late-fill` had ended. The alerts on a sale back to 98% don't
@@ -650,12 +650,20 @@ names no order. And your own clearance of a Boost order as never sent
 (`operator rebalance-cleared`) is not stopped by a refused report; the cleared
 order stays counted, so it is not planned again in that run.
 
-An accepted broker snapshot that lists the order on the same instrument
+For Momentum, an accepted listing of a released buy or sell on the same
+instrument rules out retirement as never sent. Restart and reporting
+keep that evidence even if no status or execution arrived.
+
+For Boost, an accepted broker snapshot that lists the order on the same instrument
 blocks both clearance and retirement, even if IBKR reports the opposite
 side. When the listing provides no usable IBKR order ID, Boost records
 `listed` on the undecided order in decision version 12. That keeps the
 clearance check separate from `named_orders`, which also includes orders
-that a refused report may have named.
+that a refused report may have named. Boost also uses version 12 when
+only a refused report named an undecided order with no IBKR ID. In that
+case it leaves `listed` unset and allows clearance. An earlier decision
+cannot distinguish these cases. On recovery the engine and reporter
+treat that ambiguous name as a listing and refuse clearance.
 
 *A settlement after the run has ended* (`relay.py settle-ended-run`) is checked
 by the same rule. If the ended log holds a refused report that may be about the

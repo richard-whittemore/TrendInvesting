@@ -1,10 +1,12 @@
 package event
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 )
 
 // ErrNotReleased is OrderReports' refusal of a report naming an order the
@@ -280,4 +282,106 @@ func (r *OrderReports) open(clientOrderID string) (*ReportedOrder, error) {
 		return nil, fmt.Errorf("reports on order %s, which is already terminal", clientOrderID)
 	}
 	return o, nil
+}
+
+// Listed records accepted broker evidence against retirement. Even a
+// wrong-side listing may mean the venue received the order (ADR 0026, point 5).
+func (r *OrderReports) Listed(p BrokerSnapshotPayload) {
+	for _, l := range p.OpenOrders {
+		if o := r.orders[l.ClientOrderID]; o != nil && o.Released.AccountID == p.AccountID && o.Released.InstrumentID == l.InstrumentID {
+			o.Venue = true
+		}
+	}
+}
+
+// ListingHistory replays the gate's snapshot checks for readers of a log
+// without snapshot refusal marks (ADR 0026, points 2 and 5). A later
+// observation cannot erase an earlier claim on a venue order ID.
+type ListingHistory struct {
+	last   time.Time
+	owners map[string]string
+	venues map[string]string
+	echoes map[string][]string
+}
+
+// Remember keeps a released order's first venue ID after a lifecycle
+// report, a listing or a decision established it (ADR 0026, point 5).
+func (h *ListingHistory) Remember(client, venue string) {
+	if venue == "" || h.venues[client] != "" {
+		return
+	}
+	if h.owners == nil {
+		h.owners = map[string]string{}
+		h.venues = map[string]string{}
+	}
+	h.owners[venue], h.venues[client] = client, venue
+}
+
+// Accept checks a validated snapshot as a whole before learning any
+// identities. lookup returns the release and whether it was never sent
+// (ADR 0026, point 5).
+func (h *ListingHistory) Accept(p BrokerSnapshotPayload, lookup func(string) (OrderReleasedPayload, bool)) bool {
+	if !p.AsOf.After(h.last) {
+		return false
+	}
+	for _, l := range p.OpenOrders {
+		id, v := l.ClientOrderID, l.BrokerOrderID
+		o, never := lookup(id)
+		if never {
+			return false
+		}
+		if o.ClientOrderID == "" && h.venues[id] == "" {
+			continue
+		}
+		if other := h.owners[v]; other != "" && other != id {
+			return false
+		}
+		if h.venues[id] == "" && o.Side == l.Side && o.InstrumentID == l.InstrumentID {
+			for _, other := range h.echoes[v] {
+				if other != id {
+					return false
+				}
+			}
+		}
+	}
+	h.last = p.AsOf
+	if h.echoes == nil {
+		h.echoes = map[string][]string{}
+	}
+	for _, l := range p.OpenOrders {
+		id, v := l.ClientOrderID, l.BrokerOrderID
+		o, _ := lookup(id)
+		if o.ClientOrderID == "" && h.venues[id] == "" {
+			continue
+		}
+		if !slices.Contains(h.echoes[v], id) {
+			h.echoes[v] = append(h.echoes[v], id)
+		}
+		if o.Side == l.Side && o.InstrumentID == l.InstrumentID {
+			h.Remember(id, v)
+		}
+	}
+	return true
+}
+
+// ReadListings restores Momentum's retirement veto in all books of a
+// single account, even when sells and buys are read apart (ADR 0026, point 5).
+func (h *ListingHistory) ReadListings(e Envelope, account string, books ...*OrderReports) {
+	var p BrokerSnapshotPayload
+	if e.ID == "" || json.Unmarshal(e.Payload, &p) != nil || p.ValidateSchema(e.SchemaVersion) != nil || account != "" && p.AccountID != account {
+		return
+	}
+	lookup := func(id string) (OrderReleasedPayload, bool) {
+		for _, book := range books {
+			if o := book.orders[id]; o != nil && o.Released.AccountID == p.AccountID {
+				return o.Released, o.Retired
+			}
+		}
+		return OrderReleasedPayload{}, false
+	}
+	if h.Accept(p, lookup) {
+		for _, book := range books {
+			book.Listed(p)
+		}
+	}
 }

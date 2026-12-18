@@ -157,6 +157,8 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	var unread []UnreadReport
 	byID := map[string]*Order{}
 	reports := event.NewOrderReports()
+	var listings event.ListingHistory
+	var accountID string
 	fills := newBoostFills()
 	var group string           // the input whose group the current record belongs to
 	var boost *boostRejections // the Boost engine's count, to judge a clearance as it does
@@ -192,6 +194,9 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		}
 		if entry.Kind == journal.KindInput {
 			group = e.ID
+			if isMomentum(strategyID) && e.Type == event.BrokerSnapshotEventType && marked == nil {
+				listings.ReadListings(e, accountID, reports)
+			}
 			for _, o := range orders {
 				if o.State == LifecycleCommitted && o.committedIn != group {
 					o.State = LifecycleReleased
@@ -221,6 +226,12 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				continue
 			}
 			u, readReport := acknowledge(e, marked, strategyID, byID, reports, fills, boost)
+			if readReport && e.Type == event.OrderLifecycleEventType {
+				var p event.LimitOrderLifecyclePayload
+				if read(e, lifecycleVersions, &p) == nil {
+					listings.Remember(p.ClientOrderID, p.OrderID)
+				}
+			}
 			if readReport && accepted != nil {
 				accepted[i] = true
 			}
@@ -256,6 +267,7 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		orders = append(orders, o)
 		byID[p.ClientOrderID] = o
 		reports.Release(p)
+		accountID = p.AccountID
 		fills.release(p)
 		if boost != nil {
 			boost.release(p)

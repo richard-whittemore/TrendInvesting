@@ -32,7 +32,7 @@ func recorded() event.BoostFigures {
 // count stays there until a fresh run.
 func TestBoostVerdictsCountTheVenuesFirstWordAsTheEngineDoes(t *testing.T) {
 	var v targetweight.BoostVerdicts
-	v.Recover(recorded())
+	v.Recover(recorded(), event.TargetsDecidedSchemaVersion)
 	if v.Rejections() != 1 || v.Stopped() || !slices.Equal(v.InARow(), recorded().RejectedInARow) {
 		t.Fatalf("recovered %d %v, stopped %v; want the decision's count", v.Rejections(), v.InARow(), v.Stopped())
 	}
@@ -44,7 +44,7 @@ func TestBoostVerdictsCountTheVenuesFirstWordAsTheEngineDoes(t *testing.T) {
 	}
 
 	v = targetweight.BoostVerdicts{}
-	v.Recover(recorded())
+	v.Recover(recorded(), event.TargetsDecidedSchemaVersion)
 	if got := v.Observe("old", false); got != targetweight.VerdictAccepted || v.Rejections() != 1 {
 		t.Errorf("an acceptance of an order older than the rejection: %v, count %d; want accepted, still 1", got, v.Rejections())
 	}
@@ -177,7 +177,7 @@ func TestBoostVerdictsRefuseAClearanceNamingAnOrderTwice(t *testing.T) {
 // 2026-10-22; fail closed).
 func TestBoostVerdictsRetireAnOrderNeverSent(t *testing.T) {
 	var v targetweight.BoostVerdicts
-	v.Recover(recorded())
+	v.Recover(recorded(), event.TargetsDecidedSchemaVersion)
 	v.Release("unsent")
 	if err := v.Retire("retire:1", "unsent"); err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestRetirementVerdictIsTheEngineRule(t *testing.T) {
 		return event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: id, InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90}
 	}
 	var v targetweight.BoostVerdicts
-	v.Recover(recorded())
+	v.Recover(recorded(), event.TargetsDecidedSchemaVersion)
 	v.Release("unsent")
 	released := map[string]event.OrderReleasedPayload{}
 	for _, id := range []string{"sale", "unsent", "young", "dry"} {
@@ -274,7 +274,7 @@ func TestRetirementVerdictIsTheEngineRule(t *testing.T) {
 
 func TestBoostVerdictsCheckRecoveredVenue(t *testing.T) {
 	var v targetweight.BoostVerdicts
-	v.Recover(event.BoostFigures{UndecidedOrders: []event.BoostUndecidedOrder{{ClientOrderID: "A", VenueOrderID: "X"}, {ClientOrderID: "B"}}})
+	v.Recover(event.BoostFigures{UndecidedOrders: []event.BoostUndecidedOrder{{ClientOrderID: "A", VenueOrderID: "X"}, {ClientOrderID: "B"}}}, event.TargetsDecidedSchemaVersion)
 	for _, tc := range []struct {
 		client, venue string
 		want          bool

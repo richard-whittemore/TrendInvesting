@@ -668,3 +668,14 @@ func TestRecoveryReadsFractionalReportsAtTheirDeclaredVersions(t *testing.T) {
 		})
 	}
 }
+
+func TestListingPreventsRetirementAtRestart(t *testing.T) {
+	for _, side := range []string{event.OrderSideBuy, event.OrderSideSell} {
+		b := event.BrokerSnapshotPayload{AccountID: iraLogAccount, AsOf: afterMonth, NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{{BrokerOrderID: "v", ClientOrderID: "order", InstrumentID: "AAA", Side: side, Status: event.BrokerOrderWorking, RemainingQuantity: 10}}}
+		p := event.OrderRetiredPayload{AccountID: iraLogAccount, ClientOrderID: "order", InstrumentID: "AAA", Side: side, Quantity: 10, LimitPrice: 50, Reason: event.OrderRetiredSessionOver, Detail: "session ended", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: afterMonth}
+		entries := recordedLog(t, decidedRecord(t, janDecision), releasedRecord(t, "order", janDecision, side), recorded(t, journal.KindInput, "listed", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, b), recorded(t, journal.KindInput, "retired", event.OrderRetiredEventType, p.SchemaVersion(), p))
+		if got, err := restart.RebalanceAtEnd(entries, "log"); err != nil || got == nil {
+			t.Errorf("%s: lost rebalance: %v %v", side, got, err)
+		}
+	}
+}

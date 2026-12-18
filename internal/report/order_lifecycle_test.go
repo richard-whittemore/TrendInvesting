@@ -834,3 +834,21 @@ func TestFractionalRetirementStopsPagingAndDisplaysShares(t *testing.T) {
 		t.Fatalf("retirement alerts %+v", alerts)
 	}
 }
+
+func TestMomentumListedOrderStaysUnacknowledgedAfterRetirement(t *testing.T) {
+	for _, side := range []string{event.OrderSideBuy, event.OrderSideSell} {
+		o := releasedOrder("tw-1", event.TradingModePaper)
+		o.Side = side
+		r := &logRun{t: t}
+		r.session(0)
+		r.release(0, o)
+		b := event.BrokerSnapshotPayload{AccountID: o.AccountID, AsOf: day(1), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{{BrokerOrderID: "v", ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side, Status: event.BrokerOrderWorking, RemainingQuantity: o.Quantity}}}
+		r.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "listed", day(1), b)
+		p := event.OrderRetiredPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: side, Quantity: o.Quantity, LimitPrice: o.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(1)}
+		r.add(journal.KindInput, event.OrderRetiredEventType, p.SchemaVersion(), "retire", day(1), p)
+		orders, _, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyMomentum)
+		if err != nil || stateOf(t, orders, o.ClientOrderID).State == report.LifecycleRetired {
+			t.Errorf("%s: listed order retired: %v", side, err)
+		}
+	}
+}

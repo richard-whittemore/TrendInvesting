@@ -112,11 +112,24 @@ When those all agree, one order goes out like this:
      configuration), the adapter stops rather than leave a trade unrecorded.
 
    **If two IBKR orders carry one client order ID**, the adapter stops
-   before recording an ambiguous fill. It checks the execution's broker
-   ID when the trade arrives and again when the commission arrives. On
-   restart it also checks against saved status reports, held reports and
-   open orders in broker snapshots. Check the IBKR order numbers and
-   trades and reconcile the account before continuing.
+   before recording an ambiguous status or fill. It also checks that
+   the broker number belongs to this reference. It checks each trade
+   again when the commission arrives and each held status before release.
+
+   The adapter saves each trade's ID, order reference and broker number
+   in `PENDING_FILE.held.executions` before waiting for commission. At
+   restart it checks that file, saved and held statuses, and open orders
+   under its own API client ID. A manual order or another client's
+   listing cannot identify its trades. A pending trade keeps a cancellation
+   on hold until IBKR repeats the trade and sends its commission. The
+   adapter stops if the trade is still missing after `commission_wait`
+   seconds with the link up and reconciled.
+
+   An unreadable snapshot or conflicting identity stops the adapter.
+   For an older fill with no saved broker number, the adapter can learn
+   it from a repeat of the execution. If the number is still unknown,
+   a new execution for that order stops the adapter. Check the order
+   numbers and trades in IBKR and reconcile before continuing.
 
    Each report describes the order as IBKR holds it, not as the adapter
    meant it, so the engine can see if the two differ and refuse the report.
@@ -203,7 +216,7 @@ python3 -m adapter.ibkr run \
 | --- | --- |
 | `--config` | The adapter's configuration, `/etc/trend-investing/adapters/boost.json` on the server, created once from `deploy/etc/adapters/boost.json.example` and never overwritten. It ships in **dry-run with sending off** and with no contract numbers (`"con_ids": {}`). For the paper test set `"mode": "paper"`, `"paper_sending_enabled": true`, and `"con_ids": {"SPY": <SPY's contract number from IBKR's contract search>}`. It holds no account number |
 | `--secrets`, `--account-key` | Where the account number comes from: the `IBKR_ACCOUNT_BOOST=` line of the adapter's own account file. It is kept encrypted under `/etc/trend-investing` (edit it with `sudo ti-secrets edit accounts/boost.env`) and unlocked to `/run/trend-investing/secrets/accounts/boost.env` by `sudo ti-unlock` after every boot ([the server](server.md), "Unlocking the secrets after a boot"). The unit hands the adapter a private copy of that unlocked file and nothing else (so it never sees another account's number or the alert URLs). Write it `IBKR_ACCOUNT_BOOST=DU...` with no quotes and no spaces: a value with either is refused ("is not KEY=VALUE with a bare value"). The account is named in exactly one place: either here, or as `account_id` in the configuration (then leave both options out); both, or neither, is refused |
-| `--pending` | **The pending file**, `/var/lib/trend-investing/adapters/boost/pending.json` on the server. This is the `PENDING_FILE` every `relay.py` command in this manual and in [re-delivery](redelivery.md) takes. The adapter's other files sit beside it, named after it: `.handover` (the "about to send" and "sent" marks), `.handover.decisions` (your decisions), `.refused`, `.not-handed-over`, `.run` (which engine run the waiting input was sent to), `.run-ended` (inputs you settled as left by an earlier run), `.corrections`, `.late-fills`, `.lock`, `.delivered` (the data files handed over, [market data](market-data.md)), `.delivered.staged` (the parts of a market-data batch still to go into the outbox), `.never-sent` (the settlements `settle-ended-run` writes for a fresh run's approval, [re-delivery](redelivery.md)), `.urgent-snapshot` (the margin alarm whose one extra full snapshot was begun, [IBKR adapter](ibkr-adapter.md)), `.incomplete-read` (an account reading that stays incomplete, which the reporter pages from), `.basis` (the earlier runs' closing books, kept so each reading after the close need not walk their logs again; a file that does not read is only a warning in the adapter's log and is walked again and replaced), `.outbox` (inputs recorded for the engine and not yet sent; anything that adds to it, the adapter or another program, does so only under the lock on `.outbox.lock`, so neither loses the other's input), `.outbox.set-aside` (queued entries the adapter could not have written that you set aside with `resolve --run-ended --set-aside-malformed`, [re-delivery](redelivery.md); kept, never sent), `.held` (a cancellation waiting for a fill's commission) and `.order-id` (the highest order number used). Never edit them; the one exception is a corrupt `.order-id` ([IBKR adapter](ibkr-adapter.md), "The saved order number") |
+| `--pending` | **The pending file**, `/var/lib/trend-investing/adapters/boost/pending.json` on the server. This is the `PENDING_FILE` every `relay.py` command in this manual and in [re-delivery](redelivery.md) takes. The adapter's other files sit beside it, named after it: `.handover` (the "about to send" and "sent" marks), `.handover.decisions` (your decisions), `.refused`, `.not-handed-over`, `.run` (which engine run the waiting input was sent to), `.run-ended` (inputs you settled as left by an earlier run), `.corrections`, `.late-fills`, `.lock`, `.delivered` (the data files handed over, [market data](market-data.md)), `.delivered.staged` (the parts of a market-data batch still to go into the outbox), `.never-sent` (the settlements `settle-ended-run` writes for a fresh run's approval, [re-delivery](redelivery.md)), `.urgent-snapshot` (the margin alarm whose one extra full snapshot was begun, [IBKR adapter](ibkr-adapter.md)), `.incomplete-read` (an account reading that stays incomplete, which the reporter pages from), `.basis` (the earlier runs' closing books, kept so each reading after the close need not walk their logs again; a file that does not read is only a warning in the adapter's log and is walked again and replaced), `.outbox` (inputs recorded for the engine and not yet sent; anything that adds to it, the adapter or another program, does so only under the lock on `.outbox.lock`, so neither loses the other's input), `.outbox.set-aside` (queued entries the adapter could not have written that you set aside with `resolve --run-ended --set-aside-malformed`, [re-delivery](redelivery.md); kept, never sent), `.held` (a cancellation waiting for a fill's commission), `.held.executions` (the broker order for each execution) and `.order-id` (the highest order number used). Never edit them; the one exception is a corrupt `.order-id` ([IBKR adapter](ibkr-adapter.md), "The saved order number") |
 | `--engine-log` | **The engine's durable log**, `/var/lib/trend-investing/engines/boost/<TI_RUN>.log`, the `ENGINE_LOG` the acknowledgement commands take. The unit fills `<TI_RUN>` in from the same `run.env` the engine starts from |
 | `--engine-config` | **The engine's configuration**, `/etc/trend-investing/engines/boost.config`, the very file the engine runs with. The adapter checks every order against the hard limits in it before sending. Required: a file that is missing, cannot be read or is not the one the run's log records stops the start ([momentum](momentum.md), "The hard limits in plain words") |
 | `--socket` | The engine's socket, `/run/ti-engine-boost/engine.sock` |

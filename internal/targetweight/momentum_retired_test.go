@@ -176,3 +176,22 @@ func TestMomentumRefusesListingOfRetiredOrder(t *testing.T) {
 		return []event.Envelope{retiredAt(t, s, "retired", session, o), s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "listing", b.AsOf, b)}
 	}})
 }
+
+func TestMomentumRefusesRetirementAfterListing(t *testing.T) {
+	for _, held := range []map[string]int64{nil, {"FFF": 100}} {
+		opts := momentumOptions{silentVenue: true, held: held, stopAfter: "2025-01-31"}
+		o := released(t, simulateMomentum(t, opts).decisions)[0]
+		t.Run(o.Side, func(t *testing.T) {
+			opts.stopAfter = ""
+			opts.refusals = map[string]string{"retired": "venue"}
+			opts.beforeClose = func(s *stream, session string) []event.Envelope {
+				if session != "2025-02-28" {
+					return nil
+				}
+				b := event.BrokerSnapshotPayload{AccountID: o.AccountID, AsOf: closeOf(session), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{echoOf(o)}}
+				return []event.Envelope{s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "listing", b.AsOf, b), retiredAt(t, s, "retired", session, o)}
+			}
+			simulateMomentum(t, opts)
+		})
+	}
+}

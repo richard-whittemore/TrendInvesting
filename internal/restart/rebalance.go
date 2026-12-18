@@ -146,6 +146,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		return nil, "", err
 	}
 	reports := event.NewOrderReports()
+	var listings event.ListingHistory
 	decided := map[string]event.TargetsDecidedPayload{}
 	var carried *event.RebalanceInProgress
 	// refused names an approval input the run was given while it had
@@ -217,10 +218,13 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 			continue
 		}
 		switch env.Type {
+		case event.BrokerSnapshotEventType:
+			listings.ReadListings(env, accountID, reports)
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
 			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.LimitOrderLifecycleInputVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil && p.AccountID == accountID {
 				if _, err := reports.Lifecycle(p); err == nil {
+					listings.Remember(p.ClientOrderID, p.OrderID)
 					continue
 				}
 			}

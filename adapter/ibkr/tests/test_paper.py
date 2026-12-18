@@ -688,13 +688,12 @@ class OrderReportJournalTests(unittest.TestCase):
         self.assertEqual(more, [])
 
     def test_a_held_cancellation_that_cannot_be_kept_on_disk_stops_for_a_person(self):
-        self.held_path = str(Path(self.dir.name) / "missing" / "journal.held")
         j, inputs = self.journal()
         self.sent(j)
         j.on_record(self.status("submitted"))
         j.on_record(execution_report(contract(), execution(order_ref="tw-1", side="SLD", shares="1", cum_qty="1",
                                                            price=401.5)))
-        with self.assertRaises(UnreportableOrder) as raised:
+        with mock.patch("reports.os.replace", side_effect=OSError("disk full")), self.assertRaises(UnreportableOrder) as raised:
             j.on_record(self.status("canceled"))
         self.assertIn("tw-1", str(raised.exception))
         self.assertEqual([r.payload.get("status") for r in inputs], ["submitted"])
@@ -1086,6 +1085,111 @@ class OrderReportJournalTests(unittest.TestCase):
                                  client_order_id=client_order_id, ibkr_status=None, lifecycle=lifecycle,
                                  filled=Decimal("0"), remaining=Decimal("3"), avg_fill_price=None,
                                  last_fill_price=None, ibkr_code=None, reason=reason)
+
+    def test_identity_conflict_blocks_lifecycle_before_ack(self):
+        j, inputs = self.journal()
+        self.sent(j)
+        j.on_record(open_order_record(8, contract(), order(order_ref="tw-1", action="SELL",
+                               total_quantity=Decimal("3"), order_type="LMT", lmt_price=401.5, client_id=11), None))
+        for key in (7, 8):
+            with self.subTest(key=key), self.assertRaises(UnreportableOrder):
+                j.on_record(self.status("canceled", order_id=key))
+        self.assertEqual(inputs, [])
+
+    def test_identity_checked_before_releasing_held_status(self):
+        _, written, ex = self.held_cancellation()
+        fill = kinds.TARGET_WEIGHT_FILL
+        from snapshot import Record
+        records = written + [Record(*fill, {"account_id": ACCOUNT, "client_order_id": "tw-1",
+                                           "quantity": 1, "fill_id": ex.exec_id}),
+                             Record(*kinds.BROKER_SNAPSHOT, {"account_id": ACCOUNT, "open_orders": [
+                                 {"client_order_id": "tw-1", "broker_order_id": "order:11:8"}]})]
+        with self.assertRaises(UnreportableOrder):
+            self.journal(journalled=records)
+
+    def test_identity_of_partial_fill_survives_restart_without_status(self):
+        ex = execution_report(contract(), execution(order_ref="tw-1", shares="1", cum_qty="1"))
+        j, written = self.journal()
+        j.on_record(ex)
+        j.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        for replay in (False, True):
+            after, inputs = self.journal(journalled=written)
+            if replay:
+                after.on_record(ex)
+            for eid in (ex.exec_id, "next.01"):
+                with self.subTest(replay=replay, eid=eid), self.assertRaises(UnreportableOrder):
+                    after.on_record(ex._replace(exec_id=eid, broker_order_id=8))
+            self.assertEqual(inputs, [])
+
+    def test_identity_is_bound_before_commission_and_journal_write(self):
+        ex = execution_report(contract(), execution(order_ref="tw-1"))
+        j, _ = self.journal()
+        j.on_record(ex)
+        after, _ = self.journal()
+        with self.assertRaises(UnreportableOrder):
+            after.on_record(ex._replace(exec_id="next.01", broker_order_id=8))
+        with self.assertRaises(UnreportableOrder):
+            after.on_record(ex._replace(client_order_id="tw-2"))
+
+    def test_identity_pending_at_restart_keeps_cancellation_behind_trade(self):
+        ex = execution_report(contract(), execution(order_ref="tw-1", side="SLD", shares="1", cum_qty="1"))
+        j, _ = self.journal()
+        j.on_record(ex)
+        after, inputs = self.journal()
+        after.on_record(self.new_order_7(order_ref="tw-1", action="SELL"))
+        after.on_record(self.status("canceled"))
+        self.assertTrue(after.awaiting_commission())
+        self.assertEqual(inputs, [])
+        after.on_record(ex)
+        after.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        self.assertEqual([r.event_type for r in inputs], [FILL_TYPE, LIFECYCLE_TYPE])
+        self.assertFalse(after.awaiting_commission())
+
+    def test_identity_pending_at_restart_requires_replay(self):
+        j, _ = self.journal()
+        j.on_record(execution_report(contract(), execution(order_ref="tw-1")))
+        now = RECEIVED
+        after, _ = self.journal(now=lambda: now)
+        after.check_overdue()
+        now += timedelta(seconds=COMMISSION_WAIT)
+        with self.assertRaises(UnreportableOrder):
+            after.check_overdue()
+
+    def test_identity_of_legacy_fill_needs_replay_before_another_execution(self):
+        from snapshot import Record
+        ex = execution_report(contract(), execution(order_ref="tw-1"))
+        old = Record(*kinds.TARGET_WEIGHT_FILL, {"account_id": ACCOUNT, "client_order_id": "tw-1",
+                                                 "fill_id": ex.exec_id, "quantity": 1})
+        j, _ = self.journal(journalled=[old])
+        with self.assertRaises(UnreportableOrder):
+            j.on_record(ex._replace(exec_id="next.01", broker_order_id=8))
+        j.on_record(ex)
+        j.on_record(ex._replace(exec_id="next.01"))
+
+    def test_identity_evidence_read_strictly(self):
+        path = Path(self.held_path + ".executions")
+        for malformed in ("{", "{}", '{"account": "other", "client": 11, "executions": {}}'):
+            path.write_text(malformed, encoding="utf-8")
+            with self.assertRaises(UnreportableOrder):
+                self.journal()
+
+    def test_identity_of_broker_key_precedes_status(self):
+        j, inputs = self.journal()
+        self.sent(j)
+        with self.assertRaises(UnreportableOrder):
+            j.on_record(execution_report(contract(), execution(order_ref="tw-2")))
+        self.assertEqual(inputs, [])
+
+    def test_identity_ignores_other_clients_and_manual_orders_on_restart(self):
+        from snapshot import Record
+        listings = [{"client_order_id": "tw-1", "broker_order_id": label}
+                    for label in ("order:12:7", "perm:8")]
+        j, inputs = self.journal(journalled=[Record(*kinds.BROKER_SNAPSHOT, {
+            "account_id": ACCOUNT, "open_orders": listings})])
+        ex = execution_report(contract(), execution(order_ref="tw-1"))
+        j.on_record(ex)
+        j.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        self.assertEqual(len(inputs), 1)
 
     def test_execution_requires_one_broker_order_per_reference(self):
         other = execution_report(contract(), execution(order_id=8, order_ref="tw-1", side="SLD"))

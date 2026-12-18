@@ -326,3 +326,67 @@ func TestRecoveryRefusesWrongSideListingOfNeverSentOrder(t *testing.T) {
 	}
 	pendingIs(t, g, 0, "refusal adds no sell")
 }
+
+func TestLateVenueCannotTakeAnotherReleasesEcho(t *testing.T) {
+	for _, via := range []string{"listing", "report"} {
+		for _, early := range []bool{false, true} {
+			g := gate(t, limits(), event.TradingModePaper)
+			a, b := restoredSell(20), restoredSell(20)
+			b.ClientOrderID = "other"
+			rec := risklimit.Recovery{Released: []risklimit.RestoredOrder{{Order: a, VenueOrderID: "ib-a"}, {Order: b}}}
+			x := listed(a.ClientOrderID, event.BrokerOrderWorking, 20)
+			x.BrokerOrderID = "ib-z"
+			if early {
+				observe(t, g, "first", boosted(x))
+			}
+			if err := g.RestoreRecovery(rec); err != nil {
+				t.Fatal(err)
+			}
+			if !early {
+				observe(t, g, "first", boosted(x))
+			}
+			observe(t, g, "clean", later(boosted(), 1))
+			var err error
+			if via == "report" {
+				err = g.ObserveLifecycle(sellIdentityReport(b.ClientOrderID, event.OrderLifecycleStatusCanceled))
+			} else {
+				x.ClientOrderID = b.ClientOrderID
+				_, err = g.ObserveBroker("late", later(boosted(x), 2))
+			}
+			if err == nil || !strings.Contains(err.Error(), "ib-z") {
+				t.Errorf("%s early=%t: expected conflict, got %v", via, early, err)
+			}
+			if err := g.RestoreSaleAttempt("incident", false, 0); err != nil {
+				t.Errorf("unrelated approval: %v", err)
+			}
+		}
+	}
+}
+
+func TestRejectedOwnershipSurvivesWithoutPendingShares(t *testing.T) {
+	a := restoredSell(20)
+	g := gate(t, limits(), event.TradingModePaper)
+	rec := risklimit.Recovery{Rejected: []event.BoostRejectedOrder{{ClientOrderID: "rejected", VenueOrderID: "ib-z"}, {ClientOrderID: "no-venue"}}, Working: []risklimit.RestoredOrder{{Order: a, VenueOrderID: "ib-z"}}}
+	if err := g.RestoreRecovery(rec); err == nil {
+		t.Fatal("accepted shared working and rejected venue")
+	}
+	pendingIs(t, g, 0, "failed recovery")
+	rec.Working[0].VenueOrderID = ""
+	if err := g.RestoreRecovery(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ObserveLifecycle(sellIdentityReport(a.ClientOrderID, event.OrderLifecycleStatusCanceled)); err == nil {
+		t.Fatal("accepted rejected venue")
+	}
+	pendingIs(t, g, 20, "only working release")
+}
+
+func TestRecoveryChecksEarlyEchoOfRejectedOrder(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	x := listed("rejected", event.BrokerOrderWorking, 20)
+	observe(t, g, "early", boosted(x))
+	rec := risklimit.Recovery{Rejected: []event.BoostRejectedOrder{{ClientOrderID: "rejected", VenueOrderID: "ib-z"}}, Working: []risklimit.RestoredOrder{{Order: restoredSell(20), VenueOrderID: x.BrokerOrderID}}}
+	if err := g.RestoreRecovery(rec); err == nil {
+		t.Fatal("ignored conflicting echo of a rejected order")
+	}
+}

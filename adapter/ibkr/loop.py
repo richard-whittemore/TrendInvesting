@@ -187,6 +187,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -209,7 +210,8 @@ from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFF
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
-from quantities import quantity_scale, shares
+from quantities import INT64_MAX, SCALE, quantity_scale, shares, valid_scale
+from wire import kinds
 import report_versions
 from sender import NotReconciled, make_sender, release_to_request
 from engine_config import load_limits
@@ -218,7 +220,7 @@ from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH
 from book_basis import cash_change, fills_since, holdings_after, previous_close
 from book_basis import cents as _cents
 import flex
-from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SNAPSHOT_TYPE, CASH, NET, OPEN_ORDERS,
+from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SNAPSHOT_TYPE, CASH, EXCESS, NET, OPEN_ORDERS,
                       POSITIONS, RECONCILIATION_TYPE, Record,
                       account_snapshot_record, broker_snapshot_record, close_valuation, mark_record,
                       mark_unavailable_record, read_account, read_marks, reconciliation_record, resolve_contracts)
@@ -416,6 +418,36 @@ class AccountReadIncomplete(ReconcileIncomplete):
 
 class ReconcileMismatch(Exception):
     """IBKR shows an open order or execution the journal does not explain; the link is not reconciled."""
+
+
+def _snapshot_orders_readable(version, payload, account):
+    """Validate identity evidence at the recorded share scale (ADR 0015, ADR 0026 point 5)."""
+    if type(version) is not int or not isinstance(payload, dict) or payload.get("account_id") != account:
+        return False
+    scale = payload.get("quantity_scale", 0)
+    versions = ((kinds.BROKER_SNAPSHOT_FRACTIONAL[1],) if scale == SCALE
+                else (kinds.BROKER_SNAPSHOT_V1[1], kinds.BROKER_SNAPSHOT[1]))
+    rows, unread = payload.get("open_orders"), payload.get("unreadable")
+    if (not valid_scale(scale) or version not in versions or not isinstance(rows, list)
+            or not isinstance(unread, list) or not all(isinstance(x, str) for x in unread)
+            or unread != sorted(set(unread)) or set(unread) - {EXCESS, NET, OPEN_ORDERS, POSITIONS}
+            or (OPEN_ORDERS in unread and rows)):
+        return False
+    last = ""
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        label, qty = row.get("broker_order_id"), row.get("remaining_quantity")
+        if (not isinstance(label, str) or label <= last
+                or not re.fullmatch(r"(?:order:(?:0|[1-9][0-9]{0,18})|perm):[1-9][0-9]{0,18}", label)
+                or not isinstance(row.get("client_order_id"), str)
+                or not isinstance(row.get("instrument_id"), str) or not row["instrument_id"]
+                or row.get("side") not in ("buy", "sell")
+                or row.get("status") not in ("working", "pending", "cancel-pending")
+                or type(qty) is not int or not 0 < qty <= INT64_MAX):
+            return False
+        last = label
+    return True
 
 
 class ReportRecordInvalid(ValueError):
@@ -1727,8 +1759,12 @@ class AdapterLoop:
         records = []
         for where, input_id, event_type, schema_version, payload, marked in sources:
             # A listing can establish identity before the first status (ADR 0026, point 5).
-            if event_type == BROKER_SNAPSHOT_TYPE and payload.get("open_orders"):
-                records.append(Record(event_type, schema_version, payload))
+            if event_type == BROKER_SNAPSHOT_TYPE:
+                if not _snapshot_orders_readable(schema_version, payload, self.config.account_id):
+                    raise ReportRecordInvalid("unreadable broker snapshot {} version {} in {}".format(
+                        input_id, schema_version, where))
+                if payload["open_orders"]:
+                    records.append(Record(event_type, schema_version, payload))
                 continue
             if event_type not in EVENT_TIME_FIELD:
                 continue

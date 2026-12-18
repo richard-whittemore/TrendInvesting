@@ -1321,6 +1321,11 @@ func TestBoostListingEvidenceRequiresVersion12(t *testing.T) {
 	if p.SchemaVersion() != 12 || p.ValidateSchema(12) != nil || p.ValidateSchema(10) == nil {
 		t.Fatalf("listing evidence requires schema 12, got %d", p.SchemaVersion())
 	}
+	p.Boost.UndecidedOrders[0].Listed = false
+	if p.SchemaVersion() != event.TargetsDecidedListingVersion || p.ValidateSchema(10) != nil {
+		t.Fatal("separate legacy named orders from refused-only reports")
+	}
+	p.Boost.UndecidedOrders[0].Listed = true
 	p.Boost.NamedOrders = nil
 	if p.Validate() == nil {
 		t.Fatal("listed order missing from retirement veto")
@@ -1339,5 +1344,51 @@ func TestLifecycleAgreesWithVenue(t *testing.T) {
 	p.Synthetic, p.OrderID = true, ""
 	if !p.AgreesWithVenue("X") {
 		t.Fatal("synthetic cancellation has no venue")
+	}
+}
+
+func TestNeverSentWatchAgreesWithRelease(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		p := validTargetsDecided()
+		w := event.BoostWatchedOrder{ClientOrderID: "tw-x", Side: event.OrderSideSell, Released: 5, LimitPrice: 10}
+		if retired {
+			w.Status, w.EndedAt = event.OrderLifecycleStatusCanceled, twSession
+			p.Boost.RetiredOrders = []event.BoostRetiredOrder{{ClientOrderID: w.ClientOrderID, Side: w.Side, Released: w.Released, LimitPrice: w.LimitPrice, RetiredAt: twSession}}
+		} else {
+			p.Boost.ClearedOrders = []event.BoostUndecidedOrder{{ClientOrderID: w.ClientOrderID, Side: w.Side, Released: w.Released, LimitPrice: w.LimitPrice}}
+		}
+		p.Boost.Watched = w
+		if err := p.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		for _, change := range []func(*event.BoostWatchedOrder){
+			func(o *event.BoostWatchedOrder) { o.VenueOrderID = "venue" },
+			func(o *event.BoostWatchedOrder) { o.Released++ },
+			func(o *event.BoostWatchedOrder) {
+				o.Status = event.OrderLifecycleStatusCanceled
+				o.EndedAt = twSession.Add(-time.Hour)
+			},
+		} {
+			p.Boost.Watched = w
+			change(&p.Boost.Watched)
+			if err := p.Validate(); err == nil {
+				t.Errorf("retired %t: accepted inconsistent watch %+v", retired, p.Boost.Watched)
+			}
+		}
+	}
+}
+
+func TestRejectedOwnerCannotAlsoBeClearedOrUseAnotherVenue(t *testing.T) {
+	p := validTargetsDecided()
+	p.Boost.VenueRejections = 1
+	p.Boost.RejectedInARow = []event.BoostRejectedOrder{{ClientOrderID: "a", VenueOrderID: "v1"}}
+	p.Boost.ClearedOrders = []event.BoostUndecidedOrder{{ClientOrderID: "a", Side: event.OrderSideBuy, Released: 5, LimitPrice: 10}}
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "cleared and rejected") {
+		t.Fatalf("expected rejected clearance contradiction, got %v", err)
+	}
+	p.Boost.ClearedOrders = nil
+	p.Boost.Watched = event.BoostWatchedOrder{ClientOrderID: "a", Side: event.OrderSideBuy, Released: 5, LimitPrice: 10, VenueOrderID: "v2", Status: event.OrderLifecycleStatusInvalid, EndedAt: twSession}
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "disagree") {
+		t.Fatalf("expected conflicting watch, got %v", err)
 	}
 }

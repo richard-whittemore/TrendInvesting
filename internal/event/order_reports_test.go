@@ -431,3 +431,43 @@ func TestTheIBKRAdaptersRetirementIsReadByOrderReports(t *testing.T) {
 		t.Fatalf("the retirement: %+v %v, want the order terminal with nothing filled", o, err)
 	}
 }
+
+func TestReplayListingsChecksWholeSnapshotBeforeLearning(t *testing.T) {
+	var history event.ListingHistory
+	book := event.NewOrderReports()
+	for _, id := range []string{"a", "b", "retired"} {
+		book.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: id, InstrumentID: "AAA", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 10})
+	}
+	retired, _ := book.Order("retired")
+	retired.Retired = true
+	listed := func(client, venue string) event.BrokerOrder {
+		return event.BrokerOrder{ClientOrderID: client, BrokerOrderID: venue, InstrumentID: "AAA", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 5}
+	}
+	replay := func(n int, rows ...event.BrokerOrder) {
+		p := event.BrokerSnapshotPayload{AccountID: "ira", AsOf: twSession.Add(time.Duration(n) * time.Minute), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: rows}
+		data, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history.ReadListings(event.Envelope{ID: "broker", SchemaVersion: event.BrokerSnapshotSchemaVersion, Payload: data}, "ira", book)
+	}
+	history.ReadListings(event.Envelope{}, "ira", book)
+	history.Remember("a", "")
+	replay(1, listed("a", "v1"), listed("a", "v2"), listed("foreign", "v3"))
+	a, _ := book.Order("a")
+	b, _ := book.Order("b")
+	if !a.Venue || b.Venue {
+		t.Fatal("first listing must name only a")
+	}
+	replay(1, listed("b", "v3"))
+	replay(2, listed("b", "v1"))
+	replay(2, listed("b", "v2"))
+	replay(2, listed("b", "v3"), listed("retired", "v4"))
+	if b.Venue {
+		t.Fatal("a refused snapshot named b")
+	}
+	replay(2, listed("b", "v3"))
+	if !b.Venue {
+		t.Fatal("refusals consumed the timestamp or foreign echo claimed the venue")
+	}
+}

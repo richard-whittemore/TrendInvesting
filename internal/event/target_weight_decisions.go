@@ -1320,8 +1320,13 @@ func (b BoostFigures) validateRejections() []error {
 			errs = append(errs, fmt.Errorf("boost names cleared order %s twice", o.ClientOrderID))
 		case seen[o.ClientOrderID]:
 			errs = append(errs, fmt.Errorf("boost order %s is both cleared and undecided", o.ClientOrderID))
+		case rejected[o.ClientOrderID]:
+			errs = append(errs, fmt.Errorf("boost order %s is both cleared and rejected", o.ClientOrderID))
 		}
 		cleared[o.ClientOrderID] = true
+		if w := b.Watched; w.ClientOrderID == o.ClientOrderID && (!w.unsentRelease(o.Side, o.Released, o.LimitPrice) || w.Status != "" || !w.EndedAt.IsZero()) {
+			errs = append(errs, fmt.Errorf("cleared order %s must match the watched release with no venue, fills or end", o.ClientOrderID))
+		}
 		switch {
 		case o.Side != OrderSideBuy && o.Side != OrderSideSell, o.Released <= 0, !isFinite(o.LimitPrice), o.LimitPrice <= 0:
 			errs = append(errs, fmt.Errorf("cleared boost order %s records its side, released shares and positive limit; got %q %d at %v",
@@ -1408,6 +1413,9 @@ func (b BoostFigures) validateRejections() []error {
 			errs = append(errs, fmt.Errorf("boost order %s is both retired and rejected", o.ClientOrderID))
 		}
 		retired[o.ClientOrderID] = true
+		if w := b.Watched; w.ClientOrderID == o.ClientOrderID && (!w.unsentRelease(o.Side, o.Released, o.LimitPrice) || w.Status != OrderLifecycleStatusCanceled || !w.EndedAt.Equal(o.RetiredAt)) {
+			errs = append(errs, fmt.Errorf("retired order %s must match the watched release, canceled at retirement with no venue or fills", o.ClientOrderID))
+		}
 		switch {
 		case o.Side != OrderSideBuy && o.Side != OrderSideSell, o.Released <= 0, !isFinite(o.LimitPrice), o.LimitPrice <= 0:
 			errs = append(errs, fmt.Errorf("retired boost order %s records its side, released shares and positive limit; got %q %d at %v",
@@ -1425,9 +1433,6 @@ func (b BoostFigures) validateRejections() []error {
 		case o.SaleAttempt < 0:
 			errs = append(errs, fmt.Errorf("retired boost order %s records sale attempt %d; the first attempt is 1", o.ClientOrderID, o.SaleAttempt))
 		}
-	}
-	if w := b.Watched; retired[w.ClientOrderID] && (w.Filled > 0 || w.Status != OrderLifecycleStatusCanceled) {
-		errs = append(errs, fmt.Errorf("the watched order %s is retired, so it ended canceled with nothing filled; got %q with %d filled", w.ClientOrderID, w.Status, w.Filled))
 	}
 	// A working order is an accepted one that works besides the watched
 	// order: named, still working, named once, and in no other list. An
@@ -1482,6 +1487,12 @@ func (b BoostFigures) validateRejections() []error {
 		venueOf[venueID] = client
 	}
 	named(b.Watched.ClientOrderID, b.Watched.VenueOrderID)
+	for _, o := range b.RejectedInARow {
+		named(o.ClientOrderID, o.VenueOrderID)
+		if w := b.Watched; w.ClientOrderID == o.ClientOrderID && o.VenueOrderID != "" && w.VenueOrderID != o.VenueOrderID {
+			errs = append(errs, fmt.Errorf("rejected order %s and its watch disagree on the venue order ID", o.ClientOrderID))
+		}
+	}
 	for _, o := range b.UndecidedOrders {
 		named(o.ClientOrderID, o.VenueOrderID)
 	}
@@ -2195,6 +2206,11 @@ const (
 	TargetsDecidedFractionalVersion uint32 = 11
 )
 
+// unsentRelease checks the two copies of a never-sent release (ADR 0026, points 2 and 5).
+func (w BoostWatchedOrder) unsentRelease(side string, quantity int64, limit float64) bool {
+	return w.Side == side && w.Released == quantity && w.LimitPrice == limit && w.VenueOrderID == "" && w.Filled == 0 && len(w.Fills) == 0
+}
+
 func (b BoostFigures) hasListingEvidence() bool {
 	return slices.ContainsFunc(b.UndecidedOrders, func(o BoostUndecidedOrder) bool { return o.Listed })
 }
@@ -2204,8 +2220,17 @@ func (p TargetsDecidedPayload) SchemaVersion() uint32 {
 	if p.QuantityScale != 0 {
 		return TargetsDecidedFractionalVersion
 	}
-	if p.Boost.hasListingEvidence() {
-		return TargetsDecidedListingVersion
+	// A named order with no venue ID needs version 12 even for Listed=false:
+	// earlier decisions cannot distinguish a refused report from a listing (ADR 0026, point 5).
+	for _, o := range p.Boost.UndecidedOrders {
+		if o.Listed || p.Boost.NamedWithoutVenue(o) {
+			return TargetsDecidedListingVersion
+		}
 	}
 	return TargetsDecidedSchemaVersion
+}
+
+// NamedWithoutVenue identifies ambiguous evidence in decisions before version 12 (ADR 0026, point 5).
+func (b BoostFigures) NamedWithoutVenue(o BoostUndecidedOrder) bool {
+	return o.VenueOrderID == "" && (o.ClientOrderID != b.Watched.ClientOrderID || b.Watched.VenueOrderID == "") && slices.Contains(b.NamedOrders, o.ClientOrderID)
 }

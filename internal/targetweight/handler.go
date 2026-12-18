@@ -837,7 +837,7 @@ func (h *Handler) applyRecovery(in event.Envelope) error {
 	// The rejections in a row and the orders the venue has not yet ruled on
 	// are the decision's, so the restarted run counts as the full run does
 	// (ADR 0026, point 5: recovered, never recomputed).
-	h.verdicts.Recover(p.Boost)
+	h.verdicts.Recover(p.Boost, in.SchemaVersion)
 	// A withheld decision carries the pending re-plan's cause forward. A
 	// decided one left a re-plan pending only by its own order's refusal:
 	// refused, unless the order refused was a rejection's one re-plan, which
@@ -926,7 +926,7 @@ func clearedIDs(cleared []event.BoostUndecidedOrder) []string {
 // client order ID must be the attempt's it records (ADR 0026, point 2,
 // "Order identity"; fail closed, AGENTS.md).
 func (h *Handler) recovery(p event.TargetsDecidedPayload) (risklimit.Recovery, error) {
-	rec := risklimit.Recovery{NeverSent: make(map[string]bool)}
+	rec := risklimit.Recovery{Rejected: p.Boost.RejectedInARow, NeverSent: make(map[string]bool)}
 	order := func(id, tag, side string, released int64, limit float64) event.OrderReleasedPayload {
 		return event.OrderReleasedPayload{AccountID: h.cfg.AccountID, Tag: tag, ClientOrderID: id, InstrumentID: h.cfg.Boost.InstrumentID,
 			Side: side, Quantity: released, LimitPrice: limit}
@@ -1591,7 +1591,11 @@ func (h *Handler) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, erro
 	if err != nil {
 		return nil, fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
-	h.learnListings(p.OpenOrders)
+	if h.momentum != nil {
+		h.momentum.orders.Listed(p)
+	} else {
+		h.learnListings(p.OpenOrders)
+	}
 	return h.observed(in, p.AsOf, obs)
 }
 

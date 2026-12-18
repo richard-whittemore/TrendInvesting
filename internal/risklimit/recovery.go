@@ -3,6 +3,8 @@ package risklimit
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -63,6 +65,7 @@ type Recovery struct {
 	// NeverSent includes cleared and retired IDs even when also watched
 	// (ADR 0026, points 2 and 5).
 	NeverSent    map[string]bool
+	Rejected     []event.BoostRejectedOrder
 	Released     []RestoredOrder
 	SaleAttempt  *RestoredSaleAttempt
 	RetiredSales []RetiredSaleAttempt
@@ -94,12 +97,13 @@ type RestoredIdentity struct {
 // staged by client order ID for the next decision (ADR 0026, point 5).
 // A refusal returns no identities and leaves the entire gate unchanged.
 func (g *Gate) RestoreWithIdentities(r Recovery) (map[string]RestoredIdentity, error) {
-	st := &recoveryStage{orders: map[string]RestoredIdentity{}, venues: map[string]string{}, fills: map[string]bool{}, retiredSales: map[string]int{}}
+	st := &recoveryStage{rejected: map[string]string{}, orders: map[string]RestoredIdentity{}, venues: map[string]string{}, fills: map[string]bool{}, retiredSales: map[string]int{}}
 	if err := g.checkRecovery(r, st); err != nil {
 		return nil, err
 	}
 	// Every part was checked above against the gate and the parts before
 	// it, so each applies.
+	maps.Copy(g.ledger.rejected, st.rejected)
 	for _, o := range r.Released {
 		g.applyReleased(o, st)
 	}
@@ -128,6 +132,7 @@ func (g *Gate) RestoreWithIdentities(r Recovery) (map[string]RestoredIdentity, e
 // restored, the incident's sale attempt, and the retired sale attempts, by
 // saleKey.
 type recoveryStage struct {
+	rejected     map[string]string
 	orders       map[string]RestoredIdentity
 	venues       map[string]string
 	fills        map[string]bool
@@ -184,21 +189,50 @@ func (g *Gate) checkRecovery(r Recovery, st *recoveryStage) error {
 			return err
 		}
 	}
-	// Check even echoes that lost to the journal or an earlier listing.
-	// Only now are all venue owners known (ADR 0026, point 5).
-	for _, pair := range g.ledger.echoes {
-		if r.NeverSent[pair.client] {
-			return fmt.Errorf("risklimit: broker listed order %s under venue order %s, but the decision records it as never sent; reconcile the account with IBKR", pair.client, pair.venue)
-		}
-		if _, staged := st.orders[pair.client]; !staged && g.orders[pair.client] == nil {
+	// A rejection may outlive the watch. Reserve its venue without
+	// restoring a working quantity (ADR 0026, points 2 and 5).
+	for _, o := range r.Rejected {
+		id, venue := o.ClientOrderID, o.VenueOrderID
+		if venue == "" {
 			continue
 		}
-		owner := st.venues[pair.venue]
-		if owner == "" {
-			owner = g.venueHolder(pair.venue, "")
+		if other := st.venues[venue]; other != "" && other != id || g.venueHolder(venue, id) != "" {
+			return fmt.Errorf("risklimit: rejected order %s names venue order %s, which another order carries", id, venue)
 		}
-		if owner != "" && owner != pair.client {
-			return fmt.Errorf("risklimit: broker listed order %s under venue order %s, which order %s carries", pair.client, pair.venue, owner)
+		st.venues[venue] = id
+		st.rejected[id] = venue
+	}
+	if len(st.orders) == 0 && len(st.venues) == 0 && len(r.NeverSent) == 0 {
+		return nil
+	}
+	// Check even echoes that lost to the journal or an earlier listing.
+	// Only now are all venue owners known (ADR 0026, point 5).
+	for _, venue := range slices.Sorted(maps.Keys(g.ledger.echoes)) {
+		owner := st.venues[venue]
+		if owner == "" {
+			owner = g.venueHolder(venue, "")
+		}
+		if err := g.checkEchoes(venue, owner, st, r.NeverSent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkEchoes checks a proposed owner against every release previously
+// listed under this venue, including releases staged for recovery (ADR 0026, point 5).
+func (g *Gate) checkEchoes(venue, owner string, st *recoveryStage, neverSent map[string]bool) error {
+	for _, client := range g.ledger.echoes[venue] {
+		if neverSent[client] {
+			return fmt.Errorf("risklimit: broker listed order %s under venue order %s, but the decision records it as never sent; reconcile the account with IBKR", client, venue)
+		}
+		known := g.orders[client] != nil || g.ledger.rejected[client] != ""
+		if st != nil {
+			_, staged := st.orders[client]
+			known = known || staged || st.rejected[client] != ""
+		}
+		if owner != "" && owner != client && known {
+			return fmt.Errorf("risklimit: broker listed order %s under venue order %s, which order %s carries", client, venue, owner)
 		}
 	}
 	return nil

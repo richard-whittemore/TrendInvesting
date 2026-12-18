@@ -325,3 +325,25 @@ func TestWholeShareSummaryRejectsFractionalRecord(t *testing.T) {
 		t.Fatalf("fractional record in whole-share run must be refused: %v", err)
 	}
 }
+
+func TestIncompleteSellIgnoresListingUnderAnotherOrdersVenue(t *testing.T) {
+	for _, side := range []string{event.OrderSideSell, event.OrderSideBuy} {
+		r := &logRun{t: t}
+		r.session(0)
+		a, b := iraSell("a"), iraSell("b")
+		a.Side = side
+		r.release(0, a)
+		r.release(0, b)
+		at := day(1)
+		r.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ended", at,
+			event.LimitOrderLifecyclePayload{AccountID: a.AccountID, ClientOrderID: a.ClientOrderID, OrderID: "v", InstrumentID: a.InstrumentID, Side: a.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: a.Quantity, LimitPrice: a.LimitPrice, OccurredAt: at})
+		snap := event.BrokerSnapshotPayload{AccountID: b.AccountID, AsOf: at, NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{{BrokerOrderID: "v", ClientOrderID: b.ClientOrderID, InstrumentID: b.InstrumentID, Side: b.Side, Status: event.BrokerOrderWorking, RemainingQuantity: b.Quantity}}}
+		r.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "conflict", at, snap)
+		p := event.OrderRetiredPayload{AccountID: b.AccountID, ClientOrderID: b.ClientOrderID, InstrumentID: b.InstrumentID, Side: b.Side, Quantity: b.Quantity, LimitPrice: b.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}
+		r.add(journal.KindInput, event.OrderRetiredEventType, p.SchemaVersion(), "retired", at, p)
+		r.session(1)
+		if alerts := report.IncompleteSellAlerts(iraInstance, r.out, event.TargetWeightStrategyMomentum); len(alerts) != 0 {
+			t.Errorf("%s: refused snapshot prevented retirement", side)
+		}
+	}
+}

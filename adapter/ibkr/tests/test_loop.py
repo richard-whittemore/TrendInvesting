@@ -4043,10 +4043,25 @@ class LoopTests(unittest.TestCase):
         # Counted as well as refused, its copy reads as counted.
         self.assertEqual(seeded([waiting, report("tw-c", 3)])[-1], ("tw-c", False))
 
+    def test_snapshot_identity_requires_readable_evidence(self):
+        row = {"client_order_id": "tw-1", "broker_order_id": "order:11:7", "instrument_id": "XYZ",
+               "remaining_quantity": 1, "side": "sell", "status": "working"}
+        good = {"account_id": ACCOUNT, "open_orders": [row], "unreadable": []}
+        for version, payload in [(99, good), (3, good), (1, dict(good, unreadable=["open_order"])), (1, dict(good, quantity_scale=10000)),
+                                 (2, dict(good, account_id="other")), (2, dict(good, unreadable=["open-orders"])),
+                                 (1, {"account_id": ACCOUNT}), (1, dict(good, open_orders=[None])),
+                                 (1, dict(good, open_orders=[dict(row, broker_order_id="")])),
+                                 (1, dict(good, open_orders=[dict(row, client_order_id=None)]))]:
+            item = SimpleNamespace(id="broker:1", event_type="account.broker.snapshot", schema_version=version,
+                                   payload=payload, refused=None, damaged=None)
+            with self.subTest(version=version, payload=payload), self.assertRaisesRegex(ReportRecordInvalid, "broker:1"):
+                self.loop()._journalled([("run-1", SimpleNamespace(inputs=[item]))])
+
     def test_restart_seeds_broker_identity_from_snapshot(self):
         item = SimpleNamespace(id="broker:1", event_type="account.broker.snapshot", schema_version=1,
                                payload={"account_id": ACCOUNT, "open_orders": [
-                                   {"client_order_id": "tw-1", "broker_order_id": "order:11:7"}]},
+                                   {"client_order_id": "tw-1", "broker_order_id": "order:11:7", "instrument_id": "XYZ",
+                                    "side": "sell", "status": "working", "remaining_quantity": 1}], "unreadable": []},
                                refused=None, damaged=None)
         records = self.loop()._journalled([("run-1", SimpleNamespace(inputs=[item]))])
         self.assertEqual([r.payload for r in records], [item.payload])

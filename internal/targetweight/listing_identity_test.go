@@ -289,3 +289,50 @@ func TestBoostRefusedReportBlocksOnlyRetirement(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyNamedOrderStillBlocksClearance(t *testing.T) {
+	full := simulate(t, options{closes: syntheticCloses()[:1]})
+	o := releasedBy(t, full.decisions, 0)[0]
+	d := ofType(full.decisions, event.TargetsDecidedEventType)[0]
+	var p event.TargetsDecidedPayload
+	decode(t, d, &p)
+	p.Boost.NamedOrders = []string{o.ClientOrderID}
+	if p.SchemaVersion() != event.TargetsDecidedListingVersion {
+		t.Error("new decisions must distinguish a refused report from a listing")
+	}
+	h, s := configured(t)
+	mustApply(t, h, s.envelope(t, d.Type, event.TargetsDecidedSchemaVersion, d.ID, d.EventTime, p))
+	at := sessionEnd(1)
+	clearance := event.RebalanceClearedPayload{AccountID: o.AccountID, AsOf: at, DecisionID: o.Tag, ClientOrderIDs: []string{o.ClientOrderID}, Operator: "owner", Detail: "never sent"}
+	mustRefuse(t, h, s.envelope(t, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", at, clearance), "named")
+}
+
+func TestRecoveryReservesRejectedVenue(t *testing.T) {
+	full := simulate(t, options{closes: syntheticCloses()[:2], reject: map[int]bool{1: true}})
+	o := releasedBy(t, full.decisions, 1)[0]
+	d := ofType(full.decisions, event.TargetsDecidedEventType)[1]
+	venue := targets(t, full.decisions)[1].Boost.RejectedInARow[0].VenueOrderID
+	if venue == "" {
+		t.Fatal("missing rejected venue")
+	}
+	x := echoOf(o)
+	x.BrokerOrderID = venue
+	for _, via := range []string{"report", "listing", "before"} {
+		t.Run(via, func(t *testing.T) {
+			h, s := configured(t)
+			if via == "before" {
+				mustApply(t, h, beforeDecision(t, x))
+				mustRefuse(t, h, d, venue)
+				return
+			}
+			mustApply(t, h, d)
+			if via == "listing" {
+				mustRefuse(t, h, beforeDecision(t, x), venue)
+				return
+			}
+			at := sessionEnd(2)
+			p := event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: venue, InstrumentID: o.InstrumentID, Side: o.Side, Status: event.OrderLifecycleStatusInvalid, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at}
+			mustRefuse(t, h, s.envelope(t, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "conflict", at, p), venue)
+		})
+	}
+}

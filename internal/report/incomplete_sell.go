@@ -121,6 +121,8 @@ type sellEnd struct {
 func readSells(entries []journal.Entry) sellLog {
 	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, history: map[string]bool{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
 		buys: event.NewOrderReports(), buyReleased: map[string]bool{}, buysSent: map[string]bool{}, buysRetired: map[string]int{}, buysRetiredLate: map[string]int{}}
+	var listings event.ListingHistory
+	var account string
 	refusals := journal.Refusals(entries)
 	for i, entry := range entries {
 		e := entry.Envelope
@@ -133,6 +135,8 @@ func readSells(entries []journal.Entry) sellLog {
 			continue
 		}
 		switch e.Type {
+		case event.BrokerSnapshotEventType:
+			listings.ReadListings(e, account, log.reports, log.buys)
 		case event.SessionClosedEventType:
 			var p event.SessionClosedPayload
 			if read(e, sessionVersions, &p) != nil {
@@ -144,6 +148,9 @@ func readSells(entries []journal.Entry) sellLog {
 		case event.OrderReleasedEventType:
 			var p event.OrderReleasedPayload
 			ok := read(e, releasedVersions, &p) == nil
+			if ok {
+				account = p.AccountID
+			}
 			_, sellSeen := log.released[p.ClientOrderID]
 			switch {
 			case ok && p.Side == event.OrderSideBuy && !log.buyReleased[p.ClientOrderID]:
@@ -165,12 +172,16 @@ func readSells(entries []journal.Entry) sellLog {
 					if o, err := log.buys.Lifecycle(p); err != nil {
 						log.refused(e)
 					} else if venue {
+						listings.Remember(p.ClientOrderID, p.OrderID)
 						log.buysSent[o.Released.Tag] = true
 					}
 				} else if o, err := log.reports.Lifecycle(p); err != nil {
 					log.refused(e)
-				} else if o.Terminal && venue {
-					log.ended[p.ClientOrderID] = sellEnd{status: p.Status, at: e}
+				} else if venue {
+					listings.Remember(p.ClientOrderID, p.OrderID)
+					if o.Terminal {
+						log.ended[p.ClientOrderID] = sellEnd{status: p.Status, at: e}
+					}
 				}
 			}
 		case event.FillEventType:

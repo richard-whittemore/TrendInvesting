@@ -84,13 +84,13 @@ func BoostLifecycleWord(status string) (rejected, decides bool) {
 // decision goes on as the full run's does (ADR 0026, point 5: recovered,
 // never recomputed). The watched order's venue order ID is the one recorded
 // with it.
-func (v *BoostVerdicts) Recover(b event.BoostFigures) {
+func (v *BoostVerdicts) Recover(b event.BoostFigures, version uint32) {
 	*v = BoostVerdicts{
 		rejections: b.VenueRejections, inARow: slices.Clone(b.RejectedInARow),
 		olderThanRejection: b.UndecidedBeforeRejection, whileStopped: b.RejectionsWhileStopped,
 	}
 	for _, r := range b.UndecidedOrders {
-		o := undecidedOrder{id: r.ClientOrderID, venueID: r.VenueOrderID, listed: r.Listed}
+		o := undecidedOrder{id: r.ClientOrderID, venueID: r.VenueOrderID, listed: r.Listed || version < event.TargetsDecidedListingVersion && b.NamedWithoutVenue(r)}
 		if !b.Watched.IsZero() && r.ClientOrderID == b.Watched.ClientOrderID {
 			o.venueID = b.Watched.VenueOrderID
 		}

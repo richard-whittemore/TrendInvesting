@@ -327,7 +327,10 @@ Two released orders cannot share an IBKR order ID. Recovery checks every
 earlier listing against all the restored orders, even when the decision
 already gives the order a different ID. A later clean snapshot cannot
 erase a conflict. The engine refuses the conflicting report or snapshot,
-or the entire recovery if the snapshot came first.
+or the entire recovery if the snapshot came first. A rejected order
+keeps its IBKR ID while Boost records it in the rejection count, even
+after a replacement takes its place. The reporter ignores a stale
+snapshot or one that assigns another order's ID when reading the stop.
 
 Boost's next decision records which orders IBKR named before recovery
 and the IBKR order IDs it could establish.

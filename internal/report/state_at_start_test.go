@@ -829,3 +829,59 @@ func TestBoostStandingDiscardsSnapshotContradictingRetirement(t *testing.T) {
 		t.Fatalf("refused snapshot masked a rejection: %s", a.Body)
 	}
 }
+
+func TestRefusedBrokerSnapshotCannotHideSecondRejection(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		l := newBoostLog(t)
+		l.decide(0, "tw-6")
+		l.report(1, "tw-6", event.OrderLifecycleStatusInvalid)
+		l.inARow, l.undecided = []event.BoostRejectedOrder{{ClientOrderID: "tw-6", VenueOrderID: "ib-tw-6"}}, nil
+		l.decide(1, "tw-7")
+		p := event.BrokerSnapshotPayload{AccountID: "joint", AsOf: day(2), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
+		venue := "ib-tw-6"
+		if stale {
+			l.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "fresh", day(2), p)
+			venue = "wrong"
+			p.AsOf = day(1)
+		}
+		p.OpenOrders = []event.BrokerOrder{{BrokerOrderID: venue, ClientOrderID: "tw-7", InstrumentID: "SPY", Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: 10}}
+		l.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "bad", day(2), p)
+		l.report(3, "tw-7", event.OrderLifecycleStatusInvalid)
+		if a, ok := stateAtStart(t, l.stream); !ok || !strings.Contains(a.Body, "buys are stopped") {
+			t.Errorf("stale=%t: missing stop: %+v", stale, a)
+		}
+	}
+}
+
+func TestStandingRestoresAllDecisionOwnersBeforeLearning(t *testing.T) {
+	for _, owner := range []string{"working", "incident", "cleared", "retired"} {
+		l := newBoostLog(t)
+		b := event.BoostFigures{InstrumentID: "SPY", Close: 100, LatchedBefore: true, LatchedAfter: true, VenueRejections: 1, RejectedInARow: []event.BoostRejectedOrder{{ClientOrderID: "rejected", VenueOrderID: "v1"}},
+			UndecidedOrders: []event.BoostUndecidedOrder{{ClientOrderID: "order", Side: event.OrderSideBuy, Released: 10, LimitPrice: 101}},
+			WorkingOrders:   []event.BoostWatchedOrder{{ClientOrderID: "working", Side: event.OrderSideBuy, Released: 10, LimitPrice: 101, VenueOrderID: "v2"}},
+			RestoredSale:    &event.BoostRestoredSale{IncidentID: "alarm", Attempted: true, Order: &event.BoostRestoredSaleOrder{ClientOrderID: "incident", Side: event.OrderSideSell, Released: 5, LimitPrice: 10, Trigger: event.SaleTriggerExit, Attempt: 1, Named: true, VenueOrderID: "v3"}},
+			ClearedOrders:   []event.BoostUndecidedOrder{{ClientOrderID: "cleared", Side: event.OrderSideBuy, Released: 5, LimitPrice: 10}},
+			RetiredOrders:   []event.BoostRetiredOrder{{ClientOrderID: "retired", Side: event.OrderSideBuy, Released: 5, LimitPrice: 10, RetiredAt: day(0)}}}
+		p := event.TargetsDecidedPayload{AccountID: "joint", StrategyID: event.TargetWeightStrategyBoost, DecisionTime: day(1), SessionPeriodEnd: day(1), Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 0.98}}, Boost: b}
+		if err := p.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		l.add(event.TargetsDecidedEventType, p.SchemaVersion(), "targets:1", day(1), p)
+		l.send(1, "order")
+		x := event.BrokerOrder{ClientOrderID: "order", BrokerOrderID: "v2", InstrumentID: "SPY", Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: 10}
+		if owner == "incident" {
+			x.BrokerOrderID = "v3"
+		}
+		rows := []event.BrokerOrder{x}
+		if owner == "cleared" || owner == "retired" {
+			rows[0].BrokerOrderID = "v4"
+			x.BrokerOrderID, x.ClientOrderID = "v5", owner
+			rows = append(rows, x)
+		}
+		l.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "listed", day(2), event.BrokerSnapshotPayload{AccountID: "joint", AsOf: day(2), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: rows})
+		l.report(3, "order", event.OrderLifecycleStatusInvalid)
+		if a, ok := stateAtStart(t, l.stream); !ok || !strings.Contains(a.Body, "buys are stopped") {
+			t.Errorf("%s conflict hid buy stop", owner)
+		}
+	}
+}
