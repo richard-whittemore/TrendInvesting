@@ -239,9 +239,11 @@ waits in the adapter, and goes out once the Gateway is back the same day,
 more than 5 minutes before that session's close (from then on the adapter retires the order: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"). A
 fresh run's adapter never sends an earlier run's order: it stops naming it,
 and you settle it with `relay.py resolve --run-ended` ([paper
-trading](paper-trading.md), "What can go wrong"); one the adapter refuses
-for good is settled `--never-sent` ([server](server.md), "Reading the logs
-and the kill switch on the server").
+trading](paper-trading.md), "What can go wrong"). For a refusal in the
+current run, follow [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
+The relay retires an expired release itself. A hard-limit refusal, or an
+order IBKR cannot accept as written, needs the owner's `retire` command. If the order may have reached IBKR,
+[check IBKR first](../runbooks/first-paper-order.md#d2-the-program-stopped-while-sending).
 
 ## Your deposits and withdrawals
 
