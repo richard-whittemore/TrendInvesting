@@ -1,7 +1,6 @@
 package report
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"slices"
@@ -147,13 +146,6 @@ type Alert struct {
 	Ended bool
 }
 
-// OpaqueKey names the same alert on a notification that cannot carry its
-// account number (docs/manual/operator.md, "Acknowledging an alert"). Hash
-// the complete original key, independent of the display label and channel.
-func (a Alert) OpaqueKey() string {
-	return fmt.Sprintf("ack:%x", sha256.Sum256([]byte(a.Key)))
-}
-
 // Due reports whether a is to be sent to a channel now: never delivered to
 // it, or delivered last at last and, repeating and unacknowledged, at least
 // every since then.
@@ -262,7 +254,7 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 // Momentum callers must supply it; Boost retains its fixed unit names.
 // Invalid nonempty momentum names are unknown and omit unit commands.
 func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, true, journalReports{})
+	return alerts(envelopes, instance, true, journalReports{}, nil)
 }
 
 // AlertsForDashboard preserves incidents when the deployment instance is
@@ -270,10 +262,10 @@ func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
 // must come from a provisioned engine folder (docs/manual/server.md); invalid
 // names are treated as unknown.
 func AlertsForDashboard(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, false, journalReports{})
+	return alerts(envelopes, instance, false, journalReports{}, nil)
 }
 
-func alerts(envelopes []event.Envelope, instance string, requireInstance bool, reports journalReports) ([]Alert, error) {
+func alerts(envelopes []event.Envelope, instance string, requireInstance bool, reports journalReports, aliases map[string]string) ([]Alert, error) {
 	account, strategy, err := AccountOf(envelopes)
 	if err != nil {
 		return nil, err
@@ -656,7 +648,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		if write, ok := text[i]; ok {
 			out[i] = write()
 		}
-		out[i].Acknowledged = acknowledged[out[i].Key] || acknowledged[out[i].OpaqueKey()]
+		key := out[i].Key
+		alias := aliases[key]
+		out[i].Acknowledged = acknowledged[key] || alias != "" && acknowledged[alias]
 	}
 	if reports.accepted != nil {
 		out = append(out, reports.warnings(account, instance, envelopes[len(envelopes)-1].RecordedAt, pending, &incident)...)

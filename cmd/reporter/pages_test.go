@@ -185,7 +185,11 @@ func TestANewStateFileReplaysNoHistoryButPagesWhatIsInForce(t *testing.T) {
 		if n := count(got, "state at reporter start: Halted"); n != 1 {
 			t.Errorf("%s took the account's standing %d times, want once: %q", host, n, got)
 		}
-		if n := count(got, "state at reporter start: joint: engine halted"); n != 1 {
+		label := "joint"
+		if host == ntfyHost {
+			label = "[redacted]"
+		}
+		if n := count(got, "state at reporter start: "+label+": engine halted"); n != 1 {
 			t.Errorf("%s took the open halt %d times, want once, marked as the state at reporter start: %q", host, n, got)
 		}
 	}

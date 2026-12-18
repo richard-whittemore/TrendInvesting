@@ -71,7 +71,7 @@ func TestTheReportersJournalAlertsKeepTheirOrderKeysAndText(t *testing.T) {
 		"inside the allowed time": {t0.Add(within - time.Second), map[string]bool{}, []string{"order-retired:tw-ret@trad-ira"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, _, account, got, err := readJournal(path, "trad-ira", tc.now, within, tc.seen)
+			_, _, account, got, err := readJournal(path, "trad-ira", tc.now, within, tc.seen, nil)
 			if err != nil || account != "trad-ira" {
 				t.Fatalf("account %q, err %v", account, err)
 			}

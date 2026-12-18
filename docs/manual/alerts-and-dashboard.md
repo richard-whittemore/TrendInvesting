@@ -472,25 +472,23 @@ asks for "a fixed interval" and leaves its length to you; 30 minutes is the
 program's default and the server's setting, not a recorded decision of yours.
 Change it with `-repeat-interval` in the unit if you want another.
 
-The alert's text ends with its **alert key**. If the key contains an IBKR
-account number, ntfy and Pushover show the same opaque key, `ack:` followed
-by the 64 hexadecimal digits of the SHA-256 hash of the complete local key.
-Copy it whole. The reporter matches either form against the same incident for
-the installed account. Local keys in the dashboard and reporter state stay
-unchanged, so earlier acknowledgements, pending repeats and delivery records
-still count. No state migration is needed.
+The alert's text ends with its **alert key**. When the key contains the
+configured account ID or an IBKR account number, ntfy and Pushover show a
+random alias beginning with `ack:` followed by 32 hexadecimal digits. The
+reporter saves the alias on the server beside its delivery records before
+sending it. Both channels use the same alias, including after a restart.
+If the reporter cannot save the alias, it still sends the warning with
+`[redacted]` in place of the key. Use the original key on the local dashboard.
 
-You acknowledge the alert by recording
-an `operator.alert.acknowledged` input naming that key, which the engine
-writes to the log like any other input; the reporter reads it there and
-stops repeating that alert. Acknowledging changes no state: the account stays
+[`operator acknowledge`](operator.md#acknowledging-an-alert) accepts the
+whole alias or the original key. It looks up the alias on the server and
+puts the original key in the engine's inbox. The engine writes that key to
+the log in an `operator.alert.acknowledged` input. The reporter reads it and
+stops repeating that alert. The account stays
 Degraded or Halted until recovery (`docs/runbooks/halted-account.md`, and
 `docs/runbooks/reconciliation.md` for a reconciliation).
-Record it on the server with `operator acknowledge`, pasting the key from
-the alert ([operator](operator.md), "Acknowledging an alert"). The engine
-journals it only when it takes its next input from the adapter, so with the
-engine stopped the repeats continue until it runs; the reporter's first run
-after that sends the alert no more.
+The engine journals the acknowledgement when it takes its next input from
+the adapter. With the engine stopped, the repeats continue until it runs.
 
 Only an acknowledgement for the account counts. One recorded for another
 account has no effect, so the alert keeps coming until an acknowledgement for
@@ -675,10 +673,11 @@ The delivery rules:
 - Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
   that does not answer in time has failed and is retried next run, so one
   stalled channel cannot hold up the other alerts.
-- For both ntfy servers and Pushover, the reporter replaces the alert's IBKR
-  account number with the deployment instance from `-account` (such as
-  `boost` or `trad-ira`). It masks other recognised account numbers and
-  uses `[redacted]` when the instance is missing or invalid. This covers
+- For both ntfy servers and Pushover, the reporter replaces the configured
+  account ID wherever it appears, whatever its format, with the deployment
+  instance from `-account` (such as `boost` or `trad-ira`). It masks other
+  recognised account numbers and uses `[redacted]` when the instance is
+  missing or invalid. This covers
   titles, message text, the Pushover account label and keys embedded in
   the text, before any message is split or shortened. In an `operator approve`
   example, replace `<installed-account>` with the [installed account](operator.md#reading-the-account).
@@ -850,7 +849,7 @@ Follow docs/runbooks/reconciliation.md, "First, in every case".
 
 Full text: the reporter's other channels and the dashboard
 
-Alert: ack:fc3ac84509fef03d115f67fb11ba2937977089bf8f8cdcbd7cf5bb9150340365 (trad-ira)
+Alert: ack:b8311f6a36264df68436315d92a7cd90 (trad-ira)
 ```
 
 Your own ntfy server carries the full text with the masking above. The
@@ -872,7 +871,7 @@ message, so a long alert never opens a second emergency. A page carries priority
 (seconds between the phone's repeats; Pushover's minimum is 30) and `expire`
 1800 (when it stops; Pushover's maximum is 10800); anything else is priority 1.
 When the local key contains an IBKR account number, Pushover receives the
-opaque key shown above. The API credentials travel in separate form fields.
+random alias shown above. The API credentials travel in separate form fields.
 The reporter reads Pushover's answer back, in full and within a size limit: only a 2xx answer whose whole body is one JSON object
 with `"status":1` is a delivery. Any other answer, a cut-off or oversized one,
 or none, is a failure that is retried at the next firing, and the error is a

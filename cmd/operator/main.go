@@ -3,7 +3,7 @@
 //
 //	operator kill-switch -inbox <dir> -account <id> -state engaged|released -by <name> -detail <text> [-at <RFC3339>]
 //	operator rebalance-cleared -inbox <dir> -account <id> -decision <decision id> -orders <id,id,...> -by <name> -detail <text> [-at <RFC3339>]
-//	operator acknowledge -inbox <dir> -account <id> -alert <alert key> -by <name> [-detail <text>] [-at <RFC3339>]
+//	operator acknowledge -inbox <dir> -account <id> -alert <alert key> [-state <reporter state>] -by <name> [-detail <text>] [-at <RFC3339>]
 //	operator approve -log <previous durable log> -account <id> -by <name> -out <approval.json> [-clear-incident <incident id>] [-positions <SYM=N,...> -cash <amount> -currency <code>] [-at <RFC3339>]
 //	operator approve -first-run [-strategy boost|momentum] -account <id> -by <name> -positions <SYM=N,...> -cash <amount> -currency <code> -out <approval.json> [-at <RFC3339>]
 //
@@ -42,6 +42,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/alertalias"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
@@ -178,7 +179,8 @@ func rebalanceCleared(args []string, out io.Writer) error {
 // journalled it (ADR 0019, amended 2026-09-24, "Alerting").
 func acknowledge(args []string, out io.Writer) error {
 	flags, c := inboxFlags("acknowledge", out)
-	key := flags.String("alert", "", "the alert key the alert ends with")
+	key := flags.String("alert", "", "the alert key or phone alias")
+	state := flags.String("state", "", "the reporter's -state path for this instance, required for an ack: alias")
 	if err := parse(flags, args); err != nil {
 		return err
 	}
@@ -188,18 +190,45 @@ func acknowledge(args []string, out io.Writer) error {
 	if strings.ContainsAny(trimmed, "\r\n") {
 		return fmt.Errorf("operator: -alert must hold no newline: it is one line, the alert key exactly as the alert ends with it, not %q", *key)
 	}
-	key = &trimmed
+	local, err := localAlertKey(trimmed, *c.account, *state)
+	if err != nil {
+		return err
+	}
 	at, err := when(*c.at)
 	if err != nil {
 		return err
 	}
 	r, err := operator.AlertAcknowledged(event.AlertAcknowledgedPayload{
-		AccountID: *c.account, AlertKey: *key, AcknowledgedBy: *c.by, AcknowledgedAt: at, Detail: *c.detail,
+		AccountID: *c.account, AlertKey: local, AcknowledgedBy: *c.by, AcknowledgedAt: at, Detail: *c.detail,
 	})
 	if err != nil {
 		return err
 	}
-	return record(*c.inbox, r, "alert "+*key, out)
+	return record(*c.inbox, r, "alert "+local, out)
+}
+
+// localAlertKey resolves the phone alias before the inbox record is created
+// (manual "Acknowledging an alert"). Repeating keys end in @<account>.
+func localAlertKey(key, account, state string) (string, error) {
+	if !strings.HasPrefix(key, alertalias.Prefix) {
+		if state != "" && !strings.HasSuffix(key, "@"+account) {
+			return "", errors.New("operator: check the alert key and installed account")
+		}
+		return key, nil
+	}
+	if state == "" {
+		return "", errors.New("operator: unknown alert alias: supply the reporter's -state path")
+	}
+	aliases, err := alertalias.Load(state)
+	if err != nil {
+		return "", fmt.Errorf("operator: read alert aliases: %w", err)
+	}
+	for local, alias := range aliases {
+		if alias == key && strings.HasSuffix(local, "@"+account) && !strings.ContainsAny(local, "\r\n") {
+			return local, nil
+		}
+	}
+	return "", errors.New("operator: unknown alert alias for this account: check the key and reporter -state path")
 }
 
 // record installs r in inbox under its file name, whole and never over

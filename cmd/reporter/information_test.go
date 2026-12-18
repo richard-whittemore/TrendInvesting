@@ -210,7 +210,11 @@ func TestANewChannelIsSentAnOpenAlertForInformationOnce(t *testing.T) {
 		}
 	}
 	for _, host := range []string{ntfyHost, pdHost} {
-		if n := count(r.to(host), report.StateAtStartTitle+"joint: "+pendingTitle); n != 1 || count(r.to(host), pendingTitle) != 1 {
+		label := "joint"
+		if host == ntfyHost {
+			label = "[redacted]"
+		}
+		if n := count(r.to(host), report.StateAtStartTitle+label+": "+pendingTitle); n != 1 || count(r.to(host), pendingTitle) != 1 {
 			t.Errorf("%s took the open alert %d times, want once: %v", host, n, r.to(host))
 		}
 	}

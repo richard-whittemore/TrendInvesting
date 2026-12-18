@@ -1316,3 +1316,25 @@ func boostDecision(latched bool) event.TargetsDecidedPayload {
 		Boost: event.BoostFigures{InstrumentID: "SPY", Close: 100, LatchedAfter: latched},
 	}
 }
+
+// TestUnknownNotificationAliasIsRefused prevents an acknowledgement that
+// cannot stop any repeat (manual "Acknowledging an alert").
+func TestUnknownNotificationAliasIsRefused(t *testing.T) {
+	const (
+		unknown = "ack:00000000000000000000000000000000"
+		known   = "ack:00000000000000000000000000000001"
+	)
+	state := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(state+".aliases.json", []byte(`{"halt@joint":"`+known+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ state, alias, account string }{
+		{"", unknown, "joint"}, {state, unknown, "joint"}, {state, known, "other"},
+	} {
+		inbox := t.TempDir()
+		_, err := invoke(t, "acknowledge", "-inbox", inbox, "-state", tc.state, "-account", tc.account, "-alert", tc.alias, "-by", "owner", "-at", at)
+		if err == nil || !strings.Contains(err.Error(), "unknown alert alias") || len(inboxRecords(t, inbox)) != 0 {
+			t.Errorf("%+v: want unknown alert alias refused before writing, got %v", tc, err)
+		}
+	}
+}

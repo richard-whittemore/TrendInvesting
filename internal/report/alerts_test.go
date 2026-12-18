@@ -1,7 +1,6 @@
 package report_test
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -617,9 +616,22 @@ func TestNotificationKeyAcknowledgesOnlyItsIncident(t *testing.T) {
 	if err != nil || len(before) != 2 {
 		t.Fatalf("alerts = %v, %v", before, err)
 	}
-	alias := fmt.Sprintf("ack:%x", sha256.Sum256([]byte(before[0].Key)))
+	const alias = "ack:00000000000000000000000000000001"
 	s.ack("ack", event.AlertAcknowledgedSchemaVersion, event.AlertAcknowledgedPayload{
 		AccountID: account, AlertKey: alias, AcknowledgedBy: "owner", AcknowledgedAt: day(1),
+	})
+	unresolved, err := report.AlertsForDashboard(s.out, "")
+	if err != nil || len(unresolved) != 2 || unresolved[0].Acknowledged || unresolved[1].Acknowledged {
+		t.Fatalf("an unmapped alias matched a local incident: %v, %v", unresolved, err)
+	}
+	mapped, _, err := report.JournalAlertsWithAliases(s.out, entriesOf(s), "boost", map[string]string{
+		before[0].Key: alias, before[1].Key: "ack:00000000000000000000000000000002",
+	})
+	if err != nil || len(mapped) != 2 || !mapped[0].Acknowledged || mapped[1].Acknowledged || mapped[0].Key != before[0].Key {
+		t.Fatalf("stored alias must acknowledge only its local incident: %v, %v", mapped, err)
+	}
+	s.ack("resolved", event.AlertAcknowledgedSchemaVersion, event.AlertAcknowledgedPayload{
+		AccountID: account, AlertKey: before[0].Key, AcknowledgedBy: "owner", AcknowledgedAt: day(1),
 	})
 	after, err := report.AlertsForDashboard(s.out, "")
 	if err != nil || len(after) != 2 || !after[0].Acknowledged || after[1].Acknowledged || after[0].Key != before[0].Key {

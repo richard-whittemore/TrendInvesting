@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +39,8 @@ func TestReconciliationNotificationPrivacy(t *testing.T) {
 		{Kind: journal.KindDecision, Envelope: events[3]},
 	}
 	local := "reconciliation:reconciliation-result:" + account + ":r@" + account
-	alias := "ack:" + keyHash(local)
+	var previous string
+	withDurableSync(t)
 	for _, host := range []string{"ntfy.sh", ntfyHost} {
 		t.Run(host, func(t *testing.T) {
 			r := &relay{sent: map[string][]string{}}
@@ -58,8 +61,9 @@ func TestReconciliationNotificationPrivacy(t *testing.T) {
 			}
 			var out bytes.Buffer
 			now := func() time.Time { return t0.Add(25 * time.Hour) }
+			watch := &aliasWatch{relay: r, path: state + ".aliases.json", local: local}
 			for range 2 {
-				if err := run(args, settings, now, &out, &http.Client{Transport: r}); err != nil {
+				if err := run(args, settings, now, &out, &http.Client{Transport: watch}); err != nil {
 					t.Fatalf("%v: %s", err, out.String())
 				}
 			}
@@ -84,6 +88,17 @@ func TestReconciliationNotificationPrivacy(t *testing.T) {
 			if !strings.HasPrefix(title, "trad-ira: reconciliation unexplained") || form.Get("title") != title {
 				t.Errorf("want the instance on both titles, got %q and %q", title, form.Get("title"))
 			}
+			alias := keyIn(t, body)
+			if !regexp.MustCompile(`^ack:[0-9a-f]{32}$`).MatchString(alias) {
+				t.Errorf("want 16 random bytes after ack:, got %d characters", len(alias))
+			}
+			if previous == alias {
+				t.Error("fresh state directories produced the same alias for the same key")
+			}
+			previous = alias
+			if !watch.stored || watch.first != alias {
+				t.Error("alias was not stored and readable by the operator before the first request")
+			}
 			if !strings.HasSuffix(body, "acknowledge with alert key: "+alias) || !strings.HasSuffix(form.Get("message"), "Alert: "+alias+" (trad-ira)") {
 				t.Error("ntfy and Pushover must carry the same opaque acknowledgement key and Pushover must name the instance")
 			}
@@ -93,19 +108,63 @@ func TestReconciliationNotificationPrivacy(t *testing.T) {
 			if strings.Contains(body, "residual -12.30") != (host == ntfyHost) {
 				t.Error("only private ntfy should receive the full reconciliation detail")
 			}
+			now = func() time.Time { return t0.Add(26 * time.Hour) }
+			if err := run(args, settings, now, &out, &http.Client{Transport: r}); err != nil {
+				t.Fatal(err)
+			}
+			if repeats := r.to(host); len(repeats) != 2 || keyIn(t, repeats[1]) != alias {
+				t.Error("reporter restart changed the alias on a repeat")
+			}
 		})
 	}
-	for _, tc := range []struct {
-		account, key string
-		want         bool
-	}{
-		{account, local, true}, {account, alias, true}, {"U0000000", alias, false}, {account, alias + "x", false},
-	} {
-		at := t0.Add(26 * time.Hour)
-		ack := event.AlertAcknowledgedPayload{AccountID: tc.account, AlertKey: tc.key, AcknowledgedBy: "owner", AcknowledgedAt: at}
-		alerts, err := report.Alerts(append(events, envelope(t, 5, event.AlertAcknowledgedEventType, event.AlertAcknowledgedSchemaVersion, "ack", at, ack)), "trad-ira")
-		if err != nil || len(alerts) != 1 || alerts[0].Key != local || alerts[0].Acknowledged != tc.want {
-			t.Errorf("acknowledgement %q for %q: want original alert acknowledged=%t, got %d alerts, %v", tc.key, tc.account, tc.want, len(alerts), err)
+}
+
+type aliasWatch struct {
+	*relay
+	path, local, first string
+	checked, stored    bool
+}
+
+func (w *aliasWatch) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !w.checked {
+		w.checked = true
+		var aliases map[string]string
+		raw, err := os.ReadFile(w.path)
+		info, statErr := os.Stat(w.path)
+		w.stored = err == nil && statErr == nil && info.Mode().Perm() == 0o640 && json.Unmarshal(raw, &aliases) == nil
+		w.first = aliases[w.local]
+	}
+	return w.relay.RoundTrip(req)
+}
+
+// TestNotificationAliasStorageFailure keeps the warning on both channels
+// without publishing an unusable key (manual "Repeated until you acknowledge it").
+func TestNotificationAliasStorageFailure(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state.json")
+	r := &relay{sent: map[string][]string{}}
+	saved := syncFile
+	t.Cleanup(func() { syncFile = saved })
+	syncFile = func(f *os.File) error {
+		if f.Name() == dir {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	args := []string{"-journal", writeJournal(t, dir), "-state", state, "-channel", "ntfy,pushover"}
+	_ = run(args, withPushover, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r})
+	for _, host := range []string{ntfyHost, "api.pushover.net"} {
+		payload := strings.Join(r.to(host), "\n")
+		if host != ntfyHost {
+			var err error
+			payload, err = url.QueryUnescape(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !strings.Contains(payload, "engine halted") || strings.Contains(payload, "joint") ||
+			strings.Contains(payload, "ack:") || !strings.Contains(payload, report.Redacted) {
+			t.Errorf("%s must still warn without a local key or non-durable alias: %s", host, payload)
 		}
 	}
 }
@@ -120,7 +179,7 @@ func TestNotificationLabelsAreNotOperatorAccounts(t *testing.T) {
 		Body: "stop ti-engine@boost then use operator approve -log <previous run's log> -account " + account + " -by <you>",
 	}
 	for _, instance := range []string{"boost", "", "u0000000", account} {
-		got := notification(a, instance)
+		got := notificationSettings{instance: instance}.notification(a)
 		want := report.Redacted
 		if instance == "boost" {
 			want = instance
@@ -131,5 +190,60 @@ func TestNotificationLabelsAreNotOperatorAccounts(t *testing.T) {
 		if !strings.Contains(got.Body, "ti-engine@boost") || !strings.Contains(got.Body, "-account <installed-account> -by") {
 			t.Errorf("notification must preserve the unit and mark the account for local lookup: %s", got.Body)
 		}
+	}
+}
+
+// TestNotificationMasksUnrecognisedAccount covers the configured literal even
+// inside a longer identifier (ADR 0028, manual "Pushover details").
+func TestNotificationMasksUnrecognisedAccount(t *testing.T) {
+	const account = "ZZ12345678X"
+	const key = "incident:prefix" + account + "suffix@" + account
+	a := report.Alert{
+		AccountID: account, Title: account + ": halted", Key: key, Kind: report.KindHalted,
+		Body: "private " + account + " " + key, PublicBody: "public " + account + " " + key,
+	}
+	got := notificationSettings{instance: "boost"}.notification(a)
+	r := &relay{sent: map[string][]string{}}
+	p := &pushoverSender{notifications: notificationSettings{instance: "boost"}, url: defaultPushoverURL, client: &http.Client{Transport: r}}
+	if err := p.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	form, err := url.ParseQuery(strings.TrimSpace(r.to("api.pushover.net")[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, field := range map[string]string{
+		"account": got.AccountID, "title": got.Title, "body": got.Body, "public body": got.PublicBody,
+		"key": got.Key, "Pushover title": form.Get("title"), "Pushover message": form.Get("message"),
+	} {
+		if field == "" || strings.Contains(field, account) {
+			t.Errorf("%s missing or exposed the configured account", name)
+		}
+	}
+}
+
+// TestNotificationRefusesInvalidAliasState keeps damaged state off the phone
+// and intact for inspection (ADR 0028, manual "Repeated until you acknowledge it").
+func TestNotificationRefusesInvalidAliasState(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state.json")
+	const bad = `{"halt@DU0000001":"ack:DU0000001"}`
+	writeFileT(t, state+".aliases.json", bad)
+	a := report.Alert{Key: "halt@DU0000001", AccountID: "DU0000001", Body: "alert key: halt@DU0000001"}
+	got := notificationSettings{instance: "boost", state: state}.notification(a)
+	if got.Key != report.Redacted || got.Body != "alert key: "+report.Redacted {
+		t.Error("unsafe alias copied from damaged state")
+	}
+	if raw, err := os.ReadFile(state + ".aliases.json"); err != nil || string(raw) != bad {
+		t.Fatalf("unreadable alias state changed: %v", err)
+	}
+}
+
+func TestNotificationAliasNeedsAllRandomBytes(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state.json")
+	if _, err := storedAlias(state, "halt@joint", strings.NewReader("too short")); err == nil {
+		t.Fatal("short random read produced an alias")
+	}
+	if _, err := os.Stat(state + ".aliases.json"); !os.IsNotExist(err) {
+		t.Fatalf("unexpected mapping after short random read: %v", err)
 	}
 }

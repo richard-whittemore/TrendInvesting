@@ -45,9 +45,10 @@ stops ordering, not an order resting at the broker.
    bring the account back to Normal. Only a fresh run you approve does
    ([Recover](#recover)).
 3. **[Acknowledge the alert](../manual/operator.md#acknowledging-an-alert)** so
-   it stops repeating. Copy the entire `ack:` key from ntfy or Pushover,
-   or the original local key. The linked command checks the key against the
-   installed account for that instance.
+   it stops repeating. `operator acknowledge` accepts the whole random `ack:`
+   alias from ntfy or Pushover, or the original local key. The command looks
+   up the alias stored on the server and checks the installed account.
+   If the phone shows `[redacted]`, use the key on the local dashboard.
    Acknowledging changes nothing else.
 4. **Do not trade by hand while a sale of the program's is working.** If
    you must act at IBKR first, [stop the adapter, then the

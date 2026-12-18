@@ -154,8 +154,10 @@ runs one engine per account, each in its own mode. It runs eight Go programs
 adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Pushover pages give the title, what to do now and the alert key.
 The project's own ntfy carries the full alert and the daily summary. Both
-channels mask IBKR account numbers and use [opaque acknowledgement keys](docs/manual/operator.md#acknowledging-an-alert)
-when the local key contains an account number. The dashboard retains the
+channels mask IBKR account numbers. When the local key contains an account
+number, the reporter stores a random `ack:` alias on the server and sends it
+to both channels. [`operator acknowledge`](docs/manual/operator.md#acknowledging-an-alert)
+accepts the alias or the original key. The dashboard retains the
 full text for the alerts it lists. The reporter also sends a Healthchecks
 heartbeat and opens issues in a private alerts repository.
 Built, not yet installed there: a watchdog that restarts

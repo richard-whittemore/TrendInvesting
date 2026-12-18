@@ -253,7 +253,7 @@ func TestNtfyPostsToTheTopicWithPriorityAndNeverEchoesIt(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if gotPath != "/secret-topic-123" || gotPriority != "5" || !strings.Contains(gotTitle, "joint") || !strings.Contains(gotBody, "Engine halted") {
+	if gotPath != "/secret-topic-123" || gotPriority != "5" || !strings.HasPrefix(gotTitle, "[redacted]: ") || !strings.Contains(gotBody, "Engine halted") {
 		t.Fatalf("path %q priority %q title %q body %q", gotPath, gotPriority, gotTitle, gotBody)
 	}
 	if strings.Contains(out.String(), "secret-topic-123") {

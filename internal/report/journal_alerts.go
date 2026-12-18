@@ -20,7 +20,14 @@ import (
 // has delivered, none of which the journal holds. envelopes are the
 // envelopes of entries, the log's committed records in recording order.
 func JournalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, []Order, error) {
-	return journalAlerts(envelopes, entries, instance, true)
+	return JournalAlertsWithAliases(envelopes, entries, instance, nil)
+}
+
+// JournalAlertsWithAliases also accepts acknowledgements naming the stored
+// alias of a local key (manual "Acknowledging an alert"). The reporter must
+// supply a one-to-one mapping for this instance.
+func JournalAlertsWithAliases(envelopes []event.Envelope, entries []journal.Entry, instance string, aliases map[string]string) ([]Alert, []Order, error) {
+	return journalAlerts(envelopes, entries, instance, true, aliases)
 }
 
 // JournalAlertsForDashboard returns JournalAlerts' list for the read-only
@@ -31,7 +38,7 @@ func JournalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 // page keeps verified sale alerts and warns urgently about each unresolved
 // sale and the missing order notices (ADR 0019, "Alerting").
 func JournalAlertsForDashboard(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, error) {
-	out, orders, err := journalAlerts(envelopes, entries, instance, false)
+	out, orders, err := journalAlerts(envelopes, entries, instance, false, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +57,7 @@ type journalReports struct {
 // journalAlerts builds the shared list in delivery order (ADR 0019,
 // "Alerting"). The reporter refuses unreadable orders. The dashboard
 // warns about missing notices and sale outcomes it cannot verify.
-func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string, reporter bool) ([]Alert, []Order, error) {
+func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string, reporter bool, aliases map[string]string) ([]Alert, []Order, error) {
 	_, strategy, err := AccountOf(envelopes)
 	if err != nil {
 		return nil, nil, err
@@ -60,7 +67,7 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 	if reporter && unreadable != nil {
 		return nil, nil, unreadable
 	}
-	out, err := alerts(envelopes, instance, reporter, journalReports{accepted: accepted, unread: unread, unreadable: unreadable})
+	out, err := alerts(envelopes, instance, reporter, journalReports{accepted: accepted, unread: unread, unreadable: unreadable}, aliases)
 	if err != nil {
 		return nil, nil, err
 	}

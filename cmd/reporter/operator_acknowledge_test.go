@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
@@ -10,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // keyIn returns the alert key a repeating alert's text ends with, the key
@@ -28,8 +31,8 @@ func keyIn(t *testing.T, message string) string {
 
 // TestAnAcknowledgementTheOperatorToolRecordsStopsTheRepeats: a Halted
 // engine's alert repeats on both channels at the repeat interval until the
-// owner acknowledges it. The owner copies its key from the alert into
-// `operator acknowledge`, which records it in the engine's inbox; the journal
+// owner acknowledges it. The owner copies its alias from the alert into
+// `operator acknowledge`, which records the local key in the engine's inbox. The journal
 // gets that record as the engine's inbox delivers it, read back by
 // operator.Decode and enveloped by Record.Envelope, the functions
 // cmd/engine applies (that the engine delivers and journals it is
@@ -84,7 +87,7 @@ func TestAnAcknowledgementTheOperatorToolRecordsStopsTheRepeats(t *testing.T) {
 	key := keyIn(t, halt)
 
 	inbox := t.TempDir()
-	acknowledge := exec.Command(tool, "acknowledge", "-inbox", inbox, "-account", "joint", "-alert", key, "-by", "owner",
+	acknowledge := exec.Command(tool, "acknowledge", "-state", filepath.Join(dir, "s.json"), "-inbox", inbox, "-account", "joint", "-alert", key, "-by", "owner",
 		"-detail", "seen; reconciling at IBKR", "-at", t0.Add(time.Hour+40*time.Minute).Format(time.RFC3339))
 	if out, err := acknowledge.CombinedOutput(); err != nil || !strings.Contains(string(out), "recorded operator.alert.acknowledged:joint:") {
 		t.Fatalf("operator acknowledge: %v\n%s", err, out)
@@ -101,6 +104,10 @@ func TestAnAcknowledgementTheOperatorToolRecordsStopsTheRepeats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var ack event.AlertAcknowledgedPayload
+	if err := json.Unmarshal(record.Payload, &ack); err != nil || ack.AlertKey != alertKey(t, entries, report.KindHalted) || ack.AlertKey == key {
+		t.Fatalf("the journal must receive the original key for the phone alias: %+v, %v", ack, err)
+	}
 	entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: record.Envelope(6, "v", "h")})
 	write()
 
@@ -109,6 +116,35 @@ func TestAnAcknowledgementTheOperatorToolRecordsStopsTheRepeats(t *testing.T) {
 	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		if got := halts(host); got != 2 {
 			t.Errorf("%s: an acknowledged alert is never repeated, got %d halts:\n%s", host, got, strings.Join(r.to(host), "\n---\n"))
+		}
+	}
+}
+
+// TestJournalledAliasAcknowledgesOneAlert checks the reporter's stored
+// mapping for a directly journalled alias (ADR 0019, "Alerting").
+func TestJournalledAliasAcknowledgesOneAlert(t *testing.T) {
+	dir := t.TempDir()
+	entries := haltedEntries(t)
+	local := alertKey(t, entries, report.KindHalted)
+	state := filepath.Join(dir, "s.json")
+	const alias = "ack:00000000000000000000000000000001"
+	writeFileT(t, state+".aliases.json", `{"`+local+`":"`+alias+`"}`)
+	r := &relay{sent: map[string][]string{}}
+	fire := func(after time.Duration) {
+		t.Helper()
+		args := []string{"-journal", writeRun(t, dir, entries), "-state", state, "-channel", "ntfy"}
+		if err := run(args, twoChannels(), func() time.Time { return t0.Add(after) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fire(time.Hour)
+	for i, account := range []string{"other", "joint"} {
+		at := t0.Add(time.Duration(i+2) * time.Hour)
+		p := event.AlertAcknowledgedPayload{AccountID: account, AlertKey: alias, AcknowledgedBy: "owner", AcknowledgedAt: at}
+		entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, uint64(6+i), event.AlertAcknowledgedEventType, event.AlertAcknowledgedSchemaVersion, "ack-"+account, t0, p)})
+		fire(at.Sub(t0))
+		if n := count(r.to(ntfyHost), "engine halted"); n != 2 {
+			t.Errorf("after acknowledgement for %s got %d halt pages, want 2", account, n)
 		}
 	}
 }

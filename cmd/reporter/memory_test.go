@@ -148,7 +148,7 @@ func TestReadJournalMemoryIsBoundedByTheRecordsKept(t *testing.T) {
 		err       error
 	)
 	peak := peakHeap(t, func() {
-		_, envelopes, account, alerts, err = readJournal(path, "boost", t0.Add(time.Hour), time.Minute, map[string]bool{})
+		_, envelopes, account, alerts, err = readJournal(path, "boost", t0.Add(time.Hour), time.Minute, map[string]bool{}, nil)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestReadJournalReportsAReadFaultAsARead(t *testing.T) {
 	openJournal = func(string) (io.ReadCloser, error) {
 		return io.NopCloser(io.MultiReader(bytes.NewReader(data[:cut]), &failingRead{&fs.PathError{Op: "read", Path: hostPath, Err: cause}})), nil
 	}
-	_, _, _, _, err = readJournal(path, "boost", t0.Add(time.Hour), time.Minute, map[string]bool{})
+	_, _, _, _, err = readJournal(path, "boost", t0.Add(time.Hour), time.Minute, map[string]bool{}, nil)
 	if err == nil {
 		t.Fatal("a log that could not be read whole was accepted")
 	}

@@ -113,7 +113,7 @@ func TestPushoverCarriesTheTitleTheShortPageAndTheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	form := po.received()[0]
-	if form.Get("title") != "joint: halted" || !strings.HasPrefix(form.Get("message"), "joint: halted\n\n") || !strings.Contains(form.Get("message"), "Full text: ") || !strings.HasSuffix(form.Get("message"), "Alert: refusal:short (joint)") {
+	if form.Get("title") != "[redacted]: halted" || !strings.HasPrefix(form.Get("message"), "[redacted]: halted\n\n") || !strings.Contains(form.Get("message"), "Full text: ") || !strings.HasSuffix(form.Get("message"), "Alert: refusal:short ([redacted])") {
 		t.Errorf("form = %v, want the title, the short page and the alert key", form)
 	}
 	if strings.Contains(form.Get("message"), "the engine halted") {
@@ -250,7 +250,7 @@ func TestALongBodyIsLeftOutAndTheAlertKeyAndAccountAreAlwaysKept(t *testing.T) {
 	if n := utf8.RuneCountInString(msg); n > 1024 || !utf8.ValidString(msg) {
 		t.Errorf("message is %d characters", n)
 	}
-	if !strings.HasSuffix(msg, "\n\nAlert: refusal:short-position (joint)") {
+	if !strings.HasSuffix(msg, "\n\nAlert: refusal:short-position ([redacted])") {
 		t.Errorf("the message must end with the alert key and account, got ...%q", msg[len(msg)-60:])
 	}
 	if strings.Contains(msg, "é") {

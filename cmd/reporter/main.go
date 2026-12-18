@@ -11,7 +11,8 @@
 // whose secret is empty or malformed is set aside, named in the run's error,
 // in an urgent alert on the other channels and in the daily summary, and the
 // others still deliver. It only reads the journal. It writes its own state
-// file of delivered incident keys and when each channel last took each and,
+// file of delivered incident keys and when each channel last took each,
+// the phone aliases beside that file (manual "Acknowledging an alert") and,
 // with -clock-check, the host's clock state and its lock, shared by every
 // reporter on the host. Every rule lives in internal/report; this is
 // composition.
@@ -45,6 +46,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/cmd/internal/alertalias"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -205,7 +207,6 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		failures = append(failures, f.err)
 	}
 	withRedaction(senders, secretValues(getenv, *secretsFile))
-	withNotificationInstance(senders, *accountName)
 	// systemd is asked once for the trading units, at the start of the firing,
 	// before anything is delivered (the data job is asked again, under the
 	// unit-failure record's lock, by unitStep): a unit that fails while the firing runs is paged by its
@@ -293,7 +294,11 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		refused = lostRunEnv
 	default:
 		info, statErr = os.Stat(*journalPath)
-		history, envelopes, account, alerts, refused = journalReader(*journalPath, *accountName, now(), *ackWithin, seen)
+		aliases, err := alertalias.Load(*statePath)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("reporter: read alert aliases: %w", err))
+		}
+		history, envelopes, account, alerts, refused = journalReader(*journalPath, *accountName, now(), *ackWithin, seen, aliases)
 		if account != "" {
 			label = account
 		}
@@ -303,6 +308,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
+	withNotifications(senders, notificationSettings{instance: *accountName, account: account, state: *statePath, warn: out})
 	examined := false
 	var forgotten []string
 	withIssueEvidence(senders, *journalPath)
@@ -755,7 +761,7 @@ var openJournal = func(path string) (io.ReadCloser, error) { return os.Open(path
 // records kept and never holds the whole log beside them (manual, "The
 // reporter's memory"): on a 2 GB server a long run's log held whole, and
 // recovered twice, is what got the reporter killed.
-func readJournal(path, instance string, now time.Time, ackWithin time.Duration, seen map[string]bool) (history report.History, envelopes []event.Envelope, account string, alerts []report.Alert, err error) {
+func readJournal(path, instance string, now time.Time, ackWithin time.Duration, seen map[string]bool, aliases map[string]string) (history report.History, envelopes []event.Envelope, account string, alerts []report.Alert, err error) {
 	f, err := openJournal(path)
 	if err != nil {
 		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal: %w", err)
@@ -777,7 +783,7 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 	if err != nil {
 		return report.History{}, nil, "", nil, err
 	}
-	alerts, orders, err := report.JournalAlerts(envelopes, entries, instance)
+	alerts, orders, err := report.JournalAlertsWithAliases(envelopes, entries, instance, aliases)
 	if err != nil {
 		return report.History{}, nil, account, nil, err
 	}
@@ -1022,11 +1028,21 @@ func deliveredOf(seen map[string]bool, sent map[string]time.Time, repeats map[st
 
 // writeAtomic replaces the file at path with raw, atomically and durably.
 func writeAtomic(path string, raw []byte) error {
+	return writeAtomicMode(path, raw, 0o600)
+}
+
+func writeAtomicMode(path string, raw []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".reporter-state-*")
 	if err != nil {
 		return fmt.Errorf("reporter: write state: %w", err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
+	if mode != 0o600 {
+		if err := tmp.Chmod(mode); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("reporter: write state: %w", err)
+		}
+	}
 	if _, err := tmp.Write(raw); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("reporter: write state: %w", err)
@@ -1041,7 +1057,11 @@ func writeAtomic(path string, raw []byte) error {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("reporter: write state: %w", err)
 	}
-	dir, err := os.Open(filepath.Dir(path))
+	return syncDirectory(filepath.Dir(path))
+}
+
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("reporter: write state: %w", err)
 	}

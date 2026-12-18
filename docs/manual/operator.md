@@ -496,40 +496,33 @@ there). A repeating alert's text ends with `acknowledge with
 alert key: <key>`. On Pushover, copy the key after `Alert:` without the
 parenthesised label. Use the instance named on the alert. The command below
 checks the [installed account](#reading-the-account) before writing.
-For a local or older key it checks the account after the last `@`. For an
-opaque `ack:` key it checks for a matching delivery in the instance's local
-reporter state with that same account ending. Paste the whole key in either
-case. Define `engine_account` above first. For the IRA use `instance=trad-ira`.
+When a key would expose the account, the reporter creates a random `ack:`
+alias and saves it on the server before sending the notification.
+`operator acknowledge` accepts that alias
+or the original local key. Give `-state` the same path the reporter uses.
+The tool looks up the alias in the file beside it (`<state>.aliases.json`),
+checks the account after the last `@` in the local key and writes the local
+key to the inbox. The engine journals that original key.
+
+Define `engine_account` above first. For the IRA use `instance=trad-ira`.
 
 ```sh
 instance=boost
 key='<paste the whole alert key here>'
 account=$(engine_account "$instance") &&
-sudo -u ti-trader python3 -I -c '
-import hashlib, json, sys
-account, key, path = sys.argv[1:]
-if key.startswith("ack:"):
-    for item in json.load(open(path))["keys"]:
-        channel, _, local = item.partition("|")
-        if channel in ("ntfy", "pushover") and local.endswith("@" + account):
-            if "ack:" + hashlib.sha256(local.encode()).hexdigest() == key:
-                sys.exit(0)
-elif key.endswith("@" + account):
-    sys.exit(0)
-sys.exit("check the alert key and instance")
-' "$account" "$key" "/var/lib/trend-investing/reports/$instance.reporter.json" &&
 sudo -u ti-operator operator acknowledge -inbox "/var/lib/trend-investing/engines/$instance/operator" \
+  -state "/var/lib/trend-investing/reports/$instance.reporter.json" \
   -account "$account" -alert "$key" -by owner -detail "seen, reconciling at IBKR"
 ```
 
-If the check fails, the command writes nothing. Check the key and instance.
-If the reporter lost its state or has yet to save the delivery, use the
-original key on the local dashboard or wait for the next repeat. The engine
-records the key as entered. The reporter recognises both forms for that account.
+An unknown alias or an account mismatch stops this command before it writes
+anything. Check the key and instance. If the phone says `[redacted]`, the
+alias file is missing or the key came from an older phone message that the
+server cannot match, use the original key on the local dashboard.
 
-Put the key in single quotes: it can hold `|` and other characters your
-shell would otherwise read. `-detail` is optional here; `-at` works as for
-the other commands. It prints:
+Put the key in single quotes because it can hold `|` and other characters
+your shell would otherwise read. `-detail` is optional here. `-at` works as
+for the other commands. The confirmation shows the original key.
 
 ```
 recorded operator.alert.acknowledged:<account>:2026-10-17T14:30:05Z (alert engine-state:halted:…@<account>) in <inbox>/20261017T143005Z-operator.alert.acknowledged.json; the engine delivers it before the adapter's next input and journals it in its durable log
@@ -550,10 +543,10 @@ the kill switch where it was, until you recover it
 ([reconciliation runbook](../runbooks/reconciliation.md)). An
 acknowledgement is not refused for stating an earlier time than another
 instruction: it changes no state, so the order it counts in does not matter.
-A key that names no alert is recorded and
-does nothing; a misspelt key leaves the alert repeating, so check the next
-run stops it. The tool does not check the key against the alerts: it cannot
-see them, and the log is the only evidence of what you acknowledged.
+The tool cannot check whether a local key names an open alert. A mistyped
+local key with the right account ending can still be recorded and leave the
+alert repeating. Check the next run stops it. The log is the evidence of
+what you acknowledged.
 
 Two acknowledgements in the same second share a file name, so the second is
 refused; run it again a second later.

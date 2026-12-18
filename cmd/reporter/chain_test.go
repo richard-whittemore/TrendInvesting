@@ -78,7 +78,7 @@ func TestReadJournalFollowsTheChainOfRunsForTheSummary(t *testing.T) {
 	first := writeChainedLog(t, filepath.Join(dir, "run1.log"), approvalNaming("", ""))
 	current := filepath.Join(dir, "run2.log")
 	writeChainedLog(t, current, approvalNaming("run1.log", first))
-	history, envelopes, _, _, err := readJournal(current, "boost", t0, time.Minute, map[string]bool{})
+	history, envelopes, _, _, err := readJournal(current, "boost", t0, time.Minute, map[string]bool{}, nil)
 	if err != nil || history.Broken != nil || len(envelopes) == 0 || len(history.Earlier) == 0 {
 		t.Fatalf("earlier = %d, broken = %v, envelopes = %d, err = %v", len(history.Earlier), history.Broken, len(envelopes), err)
 	}
@@ -228,7 +228,7 @@ func TestARunStillStartingCostsNoHistoryAlert(t *testing.T) {
 	if err := os.WriteFile(current, bytes.Clone(buf.Bytes()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	history, _, _, alerts, err := readJournal(current, "boost", t0, time.Minute, map[string]bool{})
+	history, _, _, alerts, err := readJournal(current, "boost", t0, time.Minute, map[string]bool{}, nil)
 	if err != nil || history.Broken != nil || !history.Starting {
 		t.Fatalf("history = %+v, err = %v; want a start in progress", history, err)
 	}
@@ -370,7 +370,7 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 				changed.ApprovedBy = "another owner"
 				writeAccountChainedLog(t, previous, tc.account, changed)
 			}
-			history, _, _, alerts, err := readJournal(current, "boost", t0, time.Minute, map[string]bool{})
+			history, _, _, alerts, err := readJournal(current, "boost", t0, time.Minute, map[string]bool{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -435,7 +435,7 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 					t.Errorf("summary starting point or current incident alerts missing: %s", own)
 				}
 			}
-			if got := strings.Count(own, "joint: account changed"); got != wantChange {
+			if got := strings.Count(own, report.Redacted+": account changed"); got != wantChange {
 				t.Errorf("delivered account-change notes = %d, want %d: %s", got, wantChange, own)
 			}
 			paged := strings.Join(r.to("api.pushover.net"), "\n")
