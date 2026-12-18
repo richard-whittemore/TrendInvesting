@@ -61,6 +61,13 @@ func NewOrderReports() *OrderReports {
 	return &OrderReports{orders: map[string]*ReportedOrder{}, fills: map[string]TargetWeightFillPayload{}}
 }
 
+// StageReleases isolates releases and their synthetic lifecycle reports for
+// a new rebalance (ADR 0026, points 3 and 5). All earlier orders must be
+// terminal, so Lifecycle cannot change one. Apply no fills until commit.
+func (r *OrderReports) StageReleases() *OrderReports {
+	return &OrderReports{orders: maps.Clone(r.orders), fills: r.fills}
+}
+
 // Release starts reading reports on o. A client order ID names one order, so
 // a later release under it keeps the first.
 func (r *OrderReports) Release(o OrderReleasedPayload) {

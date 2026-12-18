@@ -99,3 +99,47 @@ func TestMomentumAtomicRefusal(t *testing.T) {
 		checkMomentumRefusal(t, old, inputs, "implies an age of 1321 months", 1)
 	})
 }
+
+// A failed buy phase must discard even the sell releases and synthetic
+// reports made earlier in the same decision (ADR 0017, ADR 0026 point 3).
+func TestMomentumRefusalAfterSellRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name, close, retract, trigger string
+	}{
+		{"decision session", "2025-01-31", "", event.SessionClosedEventType},
+		{"last pending history", "2025-01-30", "2025-01-31", event.CloseHistoryEventType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := dryRun(event.TradingModeDryRun)
+			opts.compact, opts.stopAfter, opts.lateRetract = true, tc.close, tc.retract
+			run := simulateMomentum(t, opts)
+			last := run.inputs[len(run.inputs)-1]
+			orders := released(t, run.decisions)
+			if last.Type != tc.trigger || len(orders) == 0 || orders[0].Side != event.OrderSideSell {
+				t.Fatalf("setup: expected %s to release a sell, got %s and %+v", tc.trigger, last.Type, orders)
+			}
+			var cfg event.TargetWeightConfigurationPayload
+			decode(t, run.inputs[0], &cfg)
+			prefix := func() *targetweight.Handler {
+				t.Helper()
+				h, err := targetweight.New(strategyVersion, cfg, targetweight.Options{DecideFrom: closeOf(momentumCalendar()[0])})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, in := range run.inputs[:len(run.inputs)-1] {
+					mustApply(t, h, in)
+				}
+				return h
+			}
+			before, live := prefix(), prefix()
+			targetweight.CheckMomentumBuyFailure(t, live, before, last)
+			if !reflect.DeepEqual(live, before) {
+				t.Fatal("refusal changed the handler from the accepted prefix")
+			}
+			requireSameDecisions(t, run.decisions, mustApply(t, live, last))
+			if !reflect.DeepEqual(live, run.handler) {
+				t.Error("retry left different books from a clean run")
+			}
+		})
+	}
+}

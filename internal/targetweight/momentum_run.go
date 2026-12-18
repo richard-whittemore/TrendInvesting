@@ -734,7 +734,6 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 		return b.result()
 	}
 	r.skipped(b, plan.Skipped)
-	h.gate.RecordDecision(id)
 	reb := &rebalance{
 		decisionID: id, decision: p, session: end, snapshot: *r.snapshot, prices: maps.Clone(r.raw),
 		buys: plan.Buys, sold: map[string]int64{}, working: working, sellsPlanned: len(plan.Sells),
@@ -744,13 +743,26 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 	for _, pick := range p.WithheldPicks {
 		reb.withheld[pick.InstrumentID] = true
 	}
-	r.rebalance = reb
-	for _, o := range r.check(b, reb, plan.Sells, 0) {
+	// A dry-run can reach the buy phase after releasing and ending sells
+	// in this same input (ADR 0026, point 3). Commit the gate and reports
+	// with their rebalance only after every check and stamp (ADR 0017).
+	next, staged := *r, *h
+	staged.gate = h.gate.StageIRADecision()
+	staged.released = maps.Clone(h.released)
+	next.h, staged.momentum = &staged, &next
+	next.orders, next.rebalance = r.orders.StageReleases(), reb
+	b.h = &staged
+	staged.gate.RecordDecision(id)
+	for _, o := range next.check(b, reb, plan.Sells, 0) {
 		reb.sells = append(reb.sells, o.ClientOrderID)
 	}
-	r.endUnsent(b, reb.sells)
-	if r.sellsTerminal(reb) {
-		r.planBuys(b)
+	next.endUnsent(b, reb.sells)
+	if next.sellsTerminal(reb) {
+		next.planBuys(b)
+	}
+	if b.err == nil {
+		h.gate, h.released = staged.gate, staged.released
+		r.orders, r.rebalance = next.orders, reb
 	}
 	return b.result()
 }

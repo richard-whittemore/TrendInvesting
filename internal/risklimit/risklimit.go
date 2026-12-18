@@ -364,6 +364,26 @@ func (g *Gate) checkQuantityScale(scale int64) error {
 	return nil
 }
 
+// StageIRADecision isolates the writes of RecordDecision, Check and synthetic
+// cancellations of the orders just released (ADR 0026, points 2 and 3).
+// Earlier orders, sells and snapshots are read-only during that decision.
+// Discard one gate before applying any other input (ADR 0017).
+func (g *Gate) StageIRADecision() *Gate {
+	next := *g
+	next.decided = maps.Clone(g.decided)
+	next.released = maps.Clone(g.released)
+	next.orders = maps.Clone(g.orders)
+	next.saleTags = maps.Clone(g.saleTags)         // entering a new incident
+	next.pendingCash = slices.Clone(g.pendingCash) // first refusal sets alerted
+	next.ledger.sells = maps.Clone(g.ledger.sells)
+	next.ledger.byInstrument = maps.Clone(g.ledger.byInstrument)
+	for id, sells := range next.ledger.byInstrument {
+		// A release appends to this index, even for a name sold before.
+		next.ledger.byInstrument[id] = slices.Clip(sells)
+	}
+	return &next
+}
+
 // RecordDecision records the ID of a journalled strategy.targets.decided
 // envelope, which an order's tag must name to be released.
 func (g *Gate) RecordDecision(id string) { g.decided[id] = true }

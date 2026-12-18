@@ -303,10 +303,12 @@ urgent and repeats until you acknowledge it ([alerts](alerts-and-dashboard.md),
 The engine **stops the run** on the errors below and makes no decision from
 the refused input. If several bars end at the wrong time, the engine reports
 the first mismatch in the session's sorted instrument list. A refused session
-close leaves prices and buffered histories unchanged. If the last history
-for a decision pending after a retraction conflicts with an earlier close,
-the decision and the histories already accepted stay pending. Replay reports
-the same error and leaves the same state.
+close leaves prices and buffered histories unchanged. If the engine refuses
+the last history for a decision pending after a retraction, the decision and
+the histories already accepted stay pending. In either case the risk gate
+and order book stay as they were, even if the engine had already checked
+sells before buy planning failed. Replay reports the same error and leaves
+the same state.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
