@@ -484,7 +484,8 @@ func TestDamagedMarkOutsideTheSaleAttempt(t *testing.T) {
 	t.Run("unreadable input ID without an incident sale or settlement", func(t *testing.T) {
 		mark := recorded(t, journal.KindDecision, "refused:unreadable", event.InputRefusedEventType, event.InputRefusedSchemaVersion,
 			map[string]any{"input_id": 7, "input_type": event.OrderRetiredEventType, "reason": "refused by the gate"})
-		entries := append(endedWithAnUnsentSale(t)[:2], sessionInput(t, "session:2"), mark)
+		entries := slices.Clone(endedWithAnUnsentSale(t)[:2])
+		entries = append(entries, sessionInput(t, "session:2"), mark)
 		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
 		if err != nil || end.IncidentID != incidentID || end.SaleAttempted || end.SaleRetiredAttempts != 0 {
 			t.Errorf("ReadEndState = %+v, %v, want the incident with no sale", end, err)
