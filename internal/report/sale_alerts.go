@@ -118,6 +118,14 @@ func (sl *sale) unknownOutcome(account, instance string, incident *incidentSale)
 		sl.released.ClientOrderID, sl.released.InstrumentID, handSaleSteps(account, instance, incident.adviceFor(sl.planned.Tag)))
 }
 
+// completeOutcome is what a refused report on a sale the log shows filled in
+// full can mean: more shares sold than planned, never an unfilled sale (ADR
+// 0019, amended 2026-10-15).
+func (sl *sale) completeOutcome() string {
+	return fmt.Sprintf(" For the automatic sale back to 98%% (orderRef %s, %s), the log shows the sale complete, so the risk of this report is more shares sold than planned, not an unfilled sale. The program sells no more. Check IBKR for this order and its executions, and compare IBKR's current holding with the planned sale before acting.",
+		sl.released.ClientOrderID, sl.released.InstrumentID)
+}
+
 // fill reports shares sold once per fill ID (execution.fill versions 5 and
 // 6, ADR 0026 D7-F). The journal path requires orderLifecycles' acceptance.
 // The envelope-only path uses boostRejections.readsFill without the journal's

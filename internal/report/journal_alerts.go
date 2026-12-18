@@ -71,7 +71,9 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 
 // warnings gives the owner the sale context of a refused report, or
 // names each unresolved release when the order reader stopped (ADR 0019,
-// amended 2026-10-15). Dry runs send no order (ADR 0026, point 3).
+// amended 2026-10-15). Dry runs send no order (ADR 0026, point 3). A sale
+// the log shows filled in full is not unresolved: a refused report on it can
+// only mean more shares sold than planned.
 func (r journalReports) warnings(account, instance string, at time.Time, pending sales, incident *incidentSale) []Alert {
 	if r.unreadable != nil {
 		a := ordersUnreadableAlert(account, at, r.unreadable)
@@ -85,7 +87,12 @@ func (r journalReports) warnings(account, instance string, at time.Time, pending
 	}
 	pages := UnreadReportAlerts(account, r.unread)
 	for i, u := range r.unread {
-		if sl := pending[u.ClientOrderID]; sl != nil && sl.released != nil && sl.released.Send {
+		sl := pending[u.ClientOrderID]
+		switch {
+		case sl == nil || sl.released == nil || !sl.released.Send:
+		case sl.filled >= sl.released.Quantity:
+			pages[i].Body += sl.completeOutcome()
+		default:
 			pages[i].Body += sl.unknownOutcome(account, instance, incident)
 		}
 	}

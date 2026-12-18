@@ -690,3 +690,117 @@ func TestASellEndedByACountedReportPagesThatTheEngineStopped(t *testing.T) {
 		})
 	}
 }
+
+// A dry run sends no order (ADR 0026, point 3, "Mode"), so a report its
+// engine refused, or its unreadable orders, never page about the sale back
+// to 98% or name the order as one whose outcome is unknown.
+func TestNoSaleAdviceForADryRunsRefusedReport(t *testing.T) {
+	for _, typ := range []string{event.OrderLifecycleEventType, event.FillEventType} {
+		t.Run(typ, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", false)
+			if typ == event.FillEventType {
+				s.twFill(1, "refused", "sale", 20)
+			} else {
+				s.lifecycle(1, "refused", "sale", event.OrderLifecycleStatusCanceled)
+			}
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:refused", day(1),
+				event.InputRefusedPayload{InputID: "refused", InputType: typ, Reason: markedReason})
+			got, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pages := ofKind(got, report.KindVenueReportUnread)
+			if len(pages) != 1 || strings.Contains(pages[0].Body, "automatic sale back to 98%") || strings.Contains(pages[0].Body, "orderRef sale") {
+				t.Errorf("want only the plain unread page, got %+v", pages)
+			}
+		})
+	}
+	s := newStream(t)
+	s.salePlanned(0, "sale-open")
+	s.saleReleased(0, "sale-open", false)
+	s.lifecycle(1, "stray", "unrelated", event.OrderLifecycleStatusSubmitted)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:another", day(1),
+		event.InputRefusedPayload{InputID: "another", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+	got, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := ofKind(got, report.KindJournalRefused)
+	if len(warnings) != 1 || strings.Contains(warnings[0].Body, "automatic sale back to 98%") || strings.Contains(warnings[0].Body, "sale-open") {
+		t.Errorf("dry run's unreadable warning = %+v, want no sale named", warnings)
+	}
+}
+
+// A refused report on a sale the log shows filled in full can only mean more
+// shares sold than planned, so its page says that and not that the sale may
+// have ended unfilled (ADR 0019, amended 2026-10-15).
+func TestARefusedReportOnACompleteSaleSaysSo(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "full", "sale", 20)
+	s.twFill(2, "extra", "sale", 5)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:extra", day(2),
+		event.InputRefusedPayload{InputID: "extra", InputType: event.FillEventType, Reason: markedReason})
+	got, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := ofKind(got, report.KindVenueReportUnread)
+	if len(pages) != 1 {
+		t.Fatalf("unread pages = %+v, want one", pages)
+	}
+	body := pages[0].Body
+	for _, want := range []string{"automatic sale back to 98%", "orderRef sale", "shows the sale complete", "more shares sold than planned", "Check IBKR", "executions"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "ended unfilled") {
+		t.Errorf("page says a complete sale may have ended unfilled: %s", body)
+	}
+}
+
+// One report marked twice, a refusal and a processing failure in either
+// order, leaves unknown whether the engine counted it, so neither reader
+// counts its fill, and the sale is named as one whose outcome is unknown
+// (fail closed, AGENTS.md; ADR 0027, note of 2026-12-17).
+func TestABoostSaleFillMarkedTwiceCountsNothing(t *testing.T) {
+	refused := func(s *stream) {
+		s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:last", day(1),
+			event.InputRefusedPayload{InputID: "last", InputType: event.FillEventType, Reason: markedReason})
+	}
+	failed := func(s *stream) {
+		s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-processing-failed:last", day(1),
+			event.InputProcessingFailedPayload{InputID: "last", InputType: event.FillEventType, Outcome: event.OutcomeProcessingFailed, Reason: "processing failed"})
+	}
+	for name, marks := range map[string][]func(*stream){"refused, then failed": {refused, failed}, "failed, then refused": {failed, refused}} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale-open")
+			s.saleReleased(0, "sale-open", true)
+			s.twFill(1, "last", "sale-open", 20)
+			for _, mark := range marks {
+				mark(s)
+			}
+			entries := entriesOf(s)
+			if _, _, err := report.JournalAlerts(s.out, entries, "boost"); !errors.Is(err, journal.ErrMoreThanOneMark) || errors.Is(err, journal.ErrProcessingFailed) {
+				t.Fatalf("reporter error = %v, want the log refused for a report marked twice", err)
+			}
+			got, err := report.JournalAlertsForDashboard(s.out, entries, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fills := ofKind(got, report.KindSaleFilled); len(fills) != 0 {
+				t.Errorf("counted the fill marked twice: %+v", fills)
+			}
+			warnings := ofKind(got, report.KindJournalRefused)
+			if len(warnings) != 1 {
+				t.Fatalf("order warnings = %+v", warnings)
+			}
+			checkUnknownSale(t, warnings[0], "sale-open")
+		})
+	}
+}

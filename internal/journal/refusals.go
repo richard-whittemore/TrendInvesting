@@ -13,6 +13,13 @@ import (
 // (event.InputProcessingFailedPayload).
 var ErrProcessingFailed = errors.New("state needs investigation")
 
+// ErrMoreThanOneMark is in the chain of a Refusal's Damaged when one input
+// carries more than one mark. A run records at most one per input, so which
+// mark holds, and whether the run counted the report, is unknown: never
+// under ErrProcessingFailed, which says the run counted it (fail closed,
+// AGENTS.md).
+var ErrMoreThanOneMark = errors.New("more than one mark")
+
 // Refusal is what a log's mark says of one venue report
 // (strategy.input.refused; docs/manual/engine.md, "A venue report the engine
 // refuses" and "A report counted before the engine failed").
@@ -20,9 +27,10 @@ type Refusal struct {
 	// Reason is the run's refusal of the report, as it recorded it.
 	Reason string
 	// Damaged is set, and Reason empty, when the mark cannot be read or does
-	// not name its own group's input, so whether the run counted the report is
-	// unknown, and when it says the run counted the report and then failed
-	// (ErrProcessingFailed). Either way the log's state is not known.
+	// not name its own group's input, or when the input carries more than one
+	// mark (ErrMoreThanOneMark), so whether the run counted the report is
+	// unknown, and when its one mark says the run counted the report and then
+	// failed (ErrProcessingFailed). Either way the log's state is not known.
 	Damaged error
 }
 
@@ -55,6 +63,10 @@ func Refusals(entries []Entry) map[int]Refusal {
 			out[i] = Refusal{Damaged: fmt.Errorf("%s %s follows no input", entry.Envelope.Type, entry.Envelope.ID)}
 			continue
 		}
+		if _, marked := out[input]; marked {
+			out[input] = Refusal{Damaged: fmt.Errorf("input %s %s carries %w (another is %s %s)", entries[input].Envelope.Type, entries[input].Envelope.ID, ErrMoreThanOneMark, entry.Envelope.Type, entry.Envelope.ID)}
+			continue
+		}
 		var reason string
 		var err error
 		if entry.Envelope.SchemaVersion == event.InputProcessingFailedVersion {
@@ -62,9 +74,7 @@ func Refusals(entries []Entry) map[int]Refusal {
 		} else {
 			reason, err = refusalOf(entries[input].Envelope, entry.Envelope)
 		}
-		if out[input].Damaged == nil {
-			out[input] = Refusal{Reason: reason, Damaged: err}
-		}
+		out[input] = Refusal{Reason: reason, Damaged: err}
 	}
 	return out
 }

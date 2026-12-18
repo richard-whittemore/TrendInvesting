@@ -511,6 +511,12 @@ it does not know and stops, where it would pass over a type it does not know
 - **The check of your holdings after the close still counts a trade so marked**,
   because the engine did count it. The daily summary lists it as any other.
 
+A run marks a report at most once. A report that carries two marks, such as a
+refusal and a processing failure, says nothing sure about whether the engine
+counted it: no reader counts it, `-resume` refuses the log (`marks one report
+more than once`), and the reporter and the dashboard treat the log as one whose
+orders cannot be read, naming any automatic sale back to 98% as unresolved.
+
 What to do: leave the log unchanged, check every open order and trade at IBKR,
 and open an issue. The report is real, and the engine counted it, so do not
 enter it again. Start no run from the log until the cause is found. If the

@@ -142,6 +142,9 @@ func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, conf
 		if errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
 			return fmt.Errorf("engine: -resume refuses this log, whose engine stopped for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", refusal.Damaged)
 		}
+		if errors.Is(refusal.Damaged, journal.ErrMoreThanOneMark) {
+			return fmt.Errorf("engine: -resume refuses this log, which marks one report more than once, so whether its engine counted the report is unknown (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", refusal.Damaged)
+		}
 	}
 	return nil
 }
