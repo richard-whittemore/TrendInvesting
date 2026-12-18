@@ -105,9 +105,13 @@ pending.
 
 A PASS can reproduce a withheld decision or an order refusal exactly.
 Also run `go run ./scripts/ira-month-check` on the Mac mini using the same
-frozen log, installed configuration and approval history. Require a clean
-month-end with no withheld picks or refusals for that decision and explicit
-`send=false` on every release in the run. Only Richard signs the gate.
+frozen log, installed configuration and approval history. If the approval
+names a predecessor, it must be the latest run before the selected log
+(ADR 0027). Keep the original modification times. A configuration-only
+start carries no new state, so the helper checks the approval against the
+last earlier run with state. Require a clean month-end with no withheld
+picks or refusals for that decision and explicit `send=false` on every
+release in the run. Only Richard signs the gate.
 
 ## In the release and nightly on main
 
@@ -465,7 +469,9 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
 
 - **Refusals.** The log records what an input decided, not whether the
   engine refused it, so a refusal is compared only through the records it
-  changed. The report counts the inputs the candidate refused.
+  changed. If the candidate refused any inputs, the report prints
+  `the candidate refused N input(s)` with the count. It omits that line
+  when the count is zero (`internal/shadow/report.go`).
 - **Who sent an input.** A serving engine refuses any adapter but its own
   and records nothing of it ([engine](engine.md), "What can go wrong"), so
   a copied log holds no such refusal to compare. The replay does not judge

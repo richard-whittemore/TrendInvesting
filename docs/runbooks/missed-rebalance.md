@@ -461,14 +461,18 @@ reproduce load-time defaults or establish the state an approval must carry.
 | No broker, adapter, serving engine or live socket involved | [Shadow replay](../manual/shadow-replay.md#what-it-does-and-why-it-exists) reads copies in process. There is no listener to wait for, live unit or stale socket to guard, child to shut down, or production restart. Both commands must finish cleanly. |
 | Intact records, payload hashes, commits and chain | `cmd/engine/shadow.go` (`readShadowLog`) and the helper use `journal.RecoverLog`. Save any torn tail but count nothing after the last commit. A damaged log fails. |
 | One opening configuration, same IRA, Momentum dry-run, same strategy, rules, build and configuration | The install checks above and `ira-month-check` compare the installed configuration after defaults, its ADR 0016 hash, full version and every input's account where present. `shadowLog` recomposes the recorded configuration without defaults at its original event time (the former `-as-of`) and checks the hash and envelope. |
-| Unchanged approval, if present, only as the second input | `shadowLog` arms the handler and replays the original approval. The helper validates its account and Momentum shape, checks a named predecessor beside the log and its final committed hash, rejects repeated starts and checks the rebalance, incident, sale attempt and pending cash against the last state even across configuration-only starts (ADR 0027). |
+| Unchanged approval, if present, only as the second input | `shadowLog` arms the handler and replays the original approval. The helper validates its account and Momentum shape, checks that a named predecessor is the latest earlier run and verifies its final committed hash, rejects repeated starts and checks the rebalance, incident, sale attempt and pending cash against the last state even across configuration-only starts (ADR 0027). |
 | All committed inputs in delivery order, including warm-up, universe, marks, broker and account snapshots, Flex and owner instructions | `internal/shadow/shadow.go` (`Replay`) checks canonical input bytes and rejects duplicate input IDs. No sender rewrite or time filter. An after-close reading may precede its close-stamped snapshot. This does not test socket admission. |
 | Exactly one clean decision for the requested month-end | The helper requires the exact close and the earliest following calendar session in a later New York month, one matching `strategy.targets.decided`, outcome `decided` and no withheld picks. |
 | No sendable order anywhere, no refusal for this rebalance | The helper requires explicit `send=false` on **every** release in the log and rejects `risk.order.refused` under the selected decision's tag in either phase. Other months' order refusals are separate. |
 | Order identities and comparisons | The helper checks nonempty client IDs, unique plan and outcome IDs, matching prefixes, earlier plan links and resolved order references in causation and correlation IDs. `compareGroup` and `FirstDifference` compare exact IDs, counts, order and fields of all decisions, including targets, plans, releases and refusals. Only sequence and strategy version are aligned for comparison. The full version is checked separately. |
 | Private evidence, including failures | Keep the unchanged copies, configuration, checksums, install status and reports together. Shadow replay masks broker IDs and writes no new journal. Keep raw evidence private and record only a dated result and private reference in the checklist (lessons L11 and L12). |
 
-On failure, read the first difference in the report. For order refusals,
+For a shadow replay failure, read the first difference in the report.
+For an `ira-month-check` failure, read `check.txt`. Predecessor log numbers
+count all earlier `.log` files from 1 by modification time, oldest first,
+with ties in filename order. A damaged record's number is its expected
+sequence in that file. For order refusals,
 inspect `go run ./cmd/journal-query refusals "$log"` privately. Record a
 failed attempt and leave the gate pending. Never edit a log or waive a
 difference to obtain a pass.

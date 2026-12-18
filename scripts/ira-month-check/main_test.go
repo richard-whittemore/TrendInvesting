@@ -14,6 +14,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
@@ -120,22 +121,59 @@ func TestRecordedEvidence(t *testing.T) {
 	}
 }
 
+// TestApprovalHistory checks the latest earlier run's identity and the last
+// state in force across starts cut short (ADR 0027, ADR 0026 point 5).
 func TestApprovalHistory(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		wrongHash, late bool
-		want            string
+		name                      string
+		midRebalance, carry       bool
+		cutShort, stale           bool
+		repeated, wrongHash, late bool
+		want                      string
 	}{
-		{"approved predecessor", false, false, ""},
-		{"different final hash", true, false, "approval predecessor or final hash differs"},
-		{"late approval", false, true, "approval must be second"},
+		{name: "approved predecessor"},
+		{name: "different final hash", wrongHash: true, want: "approval final hash differs"},
+		{name: "late approval", late: true, want: "approval must be second"},
+		{name: "missing rebalance", midRebalance: true, want: "approval differs from predecessor state (rebalance in progress, log 1)"},
+		{name: "missing rebalance across cut-short start", midRebalance: true, cutShort: true, want: "approval differs from predecessor state (rebalance in progress, log 1)"},
+		{name: "carried rebalance across cut-short start", midRebalance: true, cutShort: true, carry: true},
+		{name: "repeated start", repeated: true, want: "repeated start in predecessor log 1"},
+		{name: "approval skips a newer run", cutShort: true, stale: true, want: "approval predecessor is not the latest run"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			log := fixture(t)
 			first := log.Entries[0]
-			first.Envelope.EventTime = time.Date(2024, 12, 1, 21, 0, 0, 0, time.UTC)
-			hash := record(t, filepath.Join(dir, "earlier.log"), log.Header, []journal.Entry{first})
+			if !tc.repeated {
+				first.Envelope.EventTime = time.Date(2024, 12, 1, 21, 0, 0, 0, time.UTC)
+			}
+			entries := []journal.Entry{first}
+			state := &event.MomentumStateInForce{}
+			if tc.midRebalance {
+				// Leave the released buys working, before their synthetic
+				// terminal reports (ADR 0026, point 5).
+				i := slices.IndexFunc(log.Entries, func(r journal.Entry) bool { return r.Envelope.Type == event.OrderLifecycleEventType })
+				if i <= 1 {
+					t.Fatal("fixture lacks synthetic reports")
+				}
+				entries = append(entries, log.Entries[1:i]...)
+				working, err := restart.RebalanceAtEnd(entries, "earlier.log")
+				if err != nil || working == nil {
+					t.Fatalf("expected a working rebalance, got %v, %v", working, err)
+				}
+				if tc.carry {
+					state.RebalanceInProgress = working
+				}
+			}
+			previous := "earlier.log"
+			hash := record(t, filepath.Join(dir, previous), log.Header, entries)
+			if tc.cutShort {
+				first.Envelope.EventTime = first.Envelope.EventTime.AddDate(0, 0, 1)
+				latestHash := record(t, filepath.Join(dir, "latest.log"), log.Header, []journal.Entry{first})
+				if !tc.stale {
+					previous, hash = "latest.log", latestHash
+				}
+			}
 			if tc.wrongHash {
 				hash = "sha256:" + strings.Repeat("0", 64)
 			}
@@ -143,9 +181,9 @@ func TestApprovalHistory(t *testing.T) {
 			e := &approval.Envelope
 			e.ID, e.Type, e.SchemaVersion = "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion
 			e.Payload = encode(t, event.OperatorRunApprovedPayload{
-				AccountID: "trad-ira", PreviousLog: "earlier.log", PreviousLogFinalHash: hash,
+				AccountID: "trad-ira", PreviousLog: previous, PreviousLogFinalHash: hash,
 				ApprovedBy: "synthetic-owner", ApprovedAt: time.Date(2025, 1, 2, 13, 0, 0, 0, time.UTC),
-				Momentum:     &event.MomentumStateInForce{},
+				Momentum:     state,
 				StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"},
 			})
 			pos := 1
@@ -155,6 +193,96 @@ func TestApprovalHistory(t *testing.T) {
 			path := filepath.Join(dir, "month.log")
 			record(t, path, log.Header, slices.Insert(log.Entries, pos, approval))
 			checkMonth(t, path, contents(t, data+"momentum-dry-run.json"), "test-build", monthClose, tc.want)
+		})
+	}
+}
+
+// TestLogDiagnostics limits the IRA rehearsal report to safe locations
+// within the evidence (docs/runbooks/missed-rebalance.md, Freeze the evidence).
+func TestLogDiagnostics(t *testing.T) {
+	log := contents(t, monthLog)
+	header, _, _ := bytes.Cut(log, []byte("\n"))
+	edited := bytes.Replace(log, []byte(`"id":"calendar"`), []byte(`"id":"private-id"`), 1)
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want string
+	}{
+		{"private.log", nil, "missing durable log"},
+		{"private.txt", log, "expected a .log file"},
+		{"empty.log", []byte{}, "empty durable log"},
+		{"header.log", append(bytes.Clone(header), '\n'), "durable log has no committed records"},
+		{"bad-header.log", []byte(`{"private-account":1}` + "\n"), "invalid durable log header"},
+		{"bad-line.log", append(bytes.Clone(header), "\nprivate-data\n"...), "invalid durable log at line 2"},
+		{"bad-chain.log", edited, "invalid durable log at line 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, tc.name)
+			if tc.raw != nil {
+				write(t, path, tc.raw)
+			}
+			config := filepath.Join(dir, "trad-ira.config")
+			write(t, config, contents(t, data+"momentum-dry-run.json"))
+			if err := check(config, "test-build", path, monthClose); err == nil || err.Error() != tc.want {
+				t.Fatalf("check = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestPredecessorDiagnostics checks each state refusal separately without
+// exposing the private log name or the incident and order IDs (ADR 0019).
+func TestPredecessorDiagnostics(t *testing.T) {
+	log := fixture(t)
+	first := log.Entries[0]
+	first.Envelope.EventTime = first.Envelope.EventTime.AddDate(0, -1, 0)
+	decision := func(id, kind string, version uint32, payload any) journal.Entry {
+		d := first
+		d.Kind = journal.KindDecision
+		d.Envelope.ID, d.Envelope.Type, d.Envelope.SchemaVersion = id, kind, version
+		d.Envelope.Payload = encode(t, payload)
+		return d
+	}
+	const incident = "private-incident"
+	halted := decision(incident, event.EngineStateEventType, event.EngineStateScopedVersion, event.EngineStatePayload{
+		State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "synthetic",
+	})
+	sale := decision("sale", event.SaleWithheldEventType, event.SaleWithheldSchemaVersion, event.SaleWithheldPayload{
+		AccountID: "trad-ira", Tag: incident, ClientOrderID: "private-order", InstrumentID: "SPY",
+		Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, Reason: event.SaleWithheldUnreadable, Detail: "synthetic",
+	})
+	pending := decision("cash", event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, event.ReconciliationResultPayload{
+		AccountID: "trad-ira", ReconciliationID: "private-reading", InputID: "private-input",
+		Classification: event.ReconciliationPendingCashRead, Action: event.ReconciliationActionAlert, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 100000, Observed: 50000, Residual: -50000}},
+		Detail:     "synthetic",
+	})
+	for _, tc := range []struct {
+		name      string
+		decisions []journal.Entry
+		inForce   *event.IncidentInForce
+		want      string
+	}{
+		{"damaged", nil, nil, "predecessor log 1: invalid durable log header"},
+		{"incident", []journal.Entry{halted}, nil, "approval differs from predecessor state (incident in force, log 1)"},
+		{"sale", []journal.Entry{halted, sale}, &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: new(false)}, "approval differs from predecessor state (sale attempt, log 1)"},
+		{"cash", []journal.Entry{pending}, nil, "approval differs from predecessor state (pending cash, log 1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			a := event.OperatorRunApprovedPayload{AccountID: "trad-ira", PreviousLog: "private.log", Momentum: &event.MomentumStateInForce{}, IncidentInForce: tc.inForce}
+			prev := filepath.Join(dir, a.PreviousLog)
+			if tc.decisions == nil {
+				write(t, prev, []byte("private-data\n"))
+			} else {
+				a.PreviousLogFinalHash = record(t, prev, log.Header, append([]journal.Entry{first}, tc.decisions...))
+			}
+			path := filepath.Join(dir, "selected.log")
+			write(t, path, contents(t, monthLog))
+			if err := history(path, log, a); err == nil || err.Error() != tc.want {
+				t.Fatalf("history = %v, want %q", err, tc.want)
+			}
 		})
 	}
 }

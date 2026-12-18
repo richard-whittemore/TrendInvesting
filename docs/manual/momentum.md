@@ -431,7 +431,7 @@ the recorded start time. Require its PASS and the separate recorded month
 checks.
 For the Traditional IRA the owner replaced the real month-end with about one
 week of clean dry-run deliveries (2026-11-04), so its first real month-end,
-2026-11-30, is decided in paper.
+2026-11-30, was decided in paper.
 Follow [Rehearsing a month](../runbooks/missed-rebalance.md#rehearsing-a-month)
 and record both halves in the [IRA drill checklist](../runbooks/ira-drill-checklist.md).
 Each account paper-trades on its own paper login (2026-11-03, superseding the

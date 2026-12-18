@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,17 +34,37 @@ func main() {
 	fmt.Println(os.Args[4], "recorded month checks passed. Check the shadow report separately.")
 }
 
+// read reports only the location of damage. ADR 0027 recovery errors
+// can contain private paths, identifiers and record contents.
 func read(path string) (journal.Recovery, error) {
 	dir, name := filepath.Split(path)
 	if dir == "" {
 		dir = "."
 	}
 	f, err := os.OpenInRoot(dir, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return journal.Recovery{}, errors.New("missing durable log")
+	}
 	if err != nil {
-		return journal.Recovery{}, err
+		return journal.Recovery{}, errors.New("cannot open durable log")
 	}
 	defer func() { _ = f.Close() }()
-	return journal.RecoverLog(f)
+	log, err := journal.RecoverLog(f)
+	if err == nil {
+		return log, nil
+	}
+	var damage *journal.LogDamageError
+	var readErr *fs.PathError
+	switch {
+	case errors.As(err, &damage):
+		return journal.Recovery{}, fmt.Errorf("invalid durable log at line %d", damage.Line)
+	case errors.As(err, &readErr):
+		return journal.Recovery{}, errors.New("cannot read durable log")
+	}
+	if info, statErr := f.Stat(); statErr == nil && info.Size() == 0 {
+		return journal.Recovery{}, errors.New("empty durable log")
+	}
+	return journal.Recovery{}, errors.New("invalid durable log header")
 }
 
 func check(config, build, path, closeUTC string) error {
@@ -64,9 +85,15 @@ func check(config, build, path, closeUTC string) error {
 	if err != nil || cfg.Mode != event.TradingModeDryRun || cfg.StrategyID != event.TargetWeightStrategyMomentum {
 		return errors.New("expected a valid Momentum dry-run configuration")
 	}
+	if filepath.Ext(path) != ".log" {
+		return errors.New("expected a .log file")
+	}
 	log, err := read(path)
-	if err != nil || len(log.Entries) == 0 || filepath.Ext(path) != ".log" {
-		return errors.New("missing, empty or invalid durable log")
+	if err != nil {
+		return err
+	}
+	if len(log.Entries) == 0 {
+		return errors.New("durable log has no committed records")
 	}
 	if build == "" || build == "dev" || log.Header.StrategyVersion != event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, build) {
 		return errors.New("installed strategy version differs")
@@ -162,25 +189,31 @@ func history(path string, log journal.Recovery, a event.OperatorRunApprovedPaylo
 	var names []string
 	var logs []journal.Recovery
 	prior := map[string]journal.Recovery{}
-	for _, file := range files {
+	for i, file := range files {
 		if file.Name == filepath.Base(path) {
-			continue
+			break
 		}
 		r, err := read(filepath.Join(dir, file.Name))
-		if err != nil || restart.OpensWith(r, log.Header, log.Entries[0].Envelope) {
-			return errors.New("invalid predecessor history or repeated start")
+		if err != nil {
+			return fmt.Errorf("predecessor log %d: %w", i+1, err)
+		}
+		if restart.OpensWith(r, log.Header, log.Entries[0].Envelope) {
+			return fmt.Errorf("repeated start in predecessor log %d", i+1)
 		}
 		prior[file.Name] = r
 		names = append(names, file.Name)
 		logs = append(logs, r)
-		if file.Name == a.PreviousLog {
-			break
-		}
 	}
 	runs := restart.Classify(names, logs)
 	latest, ok := runs.Latest()
-	if !ok || latest != a.PreviousLog || !restart.PreviousLogApproved(prior[latest], a) {
-		return errors.New("approval predecessor or final hash differs")
+	if !ok {
+		return errors.New("no predecessor run found")
+	}
+	if latest != a.PreviousLog {
+		return errors.New("approval predecessor is not the latest run")
+	}
+	if !restart.PreviousLogApproved(prior[latest], a) {
+		return errors.New("approval final hash differs")
 	}
 	state := latest
 	if restart.CutShort(prior[latest]) {
@@ -192,9 +225,18 @@ func history(path string, log journal.Recovery, a event.OperatorRunApprovedPaylo
 		}
 	}
 	entries := prior[state].Entries
-	if restart.CheckRebalanceInProgress(entries, a, state) != nil || restart.CheckIncidentInForce(entries, a, state) != nil ||
-		restart.CheckSaleAttempt(entries, a, state) != nil || restart.CheckPendingCash(entries, a, state) != nil {
-		return errors.New("approval differs from predecessor state")
+	for _, checkState := range []struct {
+		name  string
+		check func([]journal.Entry, event.OperatorRunApprovedPayload, string) error
+	}{
+		{"rebalance in progress", restart.CheckRebalanceInProgress},
+		{"incident in force", restart.CheckIncidentInForce},
+		{"sale attempt", restart.CheckSaleAttempt},
+		{"pending cash", restart.CheckPendingCash},
+	} {
+		if checkState.check(entries, a, state) != nil {
+			return fmt.Errorf("approval differs from predecessor state (%s, log %d)", checkState.name, slices.Index(names, state)+1)
+		}
 	}
 	return nil
 }

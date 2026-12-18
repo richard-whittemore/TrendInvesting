@@ -63,41 +63,45 @@ class MonthGate(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in self.folder.iterdir()})
         if failure:
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn(failure, result.stderr)
+            self.assertEqual(result.stderr, f'IRA rehearsal pending: {failure}\n')
         else:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(CLOSE, result.stdout)
 
     def test_installed_identity_and_month_end(self):
         self.check()
-        self.check('version', stamp='other')
-        self.check('month-end', close='2025-01-30T21:00:00Z')
-        self.check('month-end', close='2025-01-31T20:00:00Z')
-        config = json.loads(self.config.read_text())
+        self.check('installed strategy version differs', stamp='other')
+        self.check('month-end close and following session not proved', close='2025-01-30T21:00:00Z')
+        self.check('month-end close and following session not proved', close='2025-01-31T20:00:00Z')
+        original = self.config.read_bytes()
+        config = json.loads(original)
         config['limits']['max_order_fraction'] = 0.5
         self.config.write_bytes(compact(config))
-        self.check('configuration')
+        self.check('installed configuration or hash differs')
+        config = json.loads(original)
         config['mode'] = 'paper'
         self.config.write_bytes(compact(config))
-        self.check('configuration')
+        self.check('expected a valid Momentum dry-run configuration')
 
     def test_committed_records_only(self):
         self.path.write_bytes(MONTH.read_bytes().split(b'{"stopped":')[0] + b'{"record":')
         self.check()
-        self.path.write_bytes(MONTH.read_bytes().replace(b'"send":false', b'"send":true'))
-        self.check('durable log')
+        raw = MONTH.read_bytes()
+        line = next(i for i, row in enumerate(raw.splitlines(), 1) if b'"send":false' in row)
+        self.path.write_bytes(raw.replace(b'"send":false', b'"send":true', 1))
+        self.check(f'invalid durable log at line {line}')
 
     def test_clean_decision_and_order_links(self):
         for kind, change, failure in [
-            ('market.session.calendar', {'sessions': ['2025-01-31']}, 'month-end'),
-            ('account.snapshot', {'account_id': 'different'}, 'account'),
-            ('account.snapshot', {'account_id': None}, 'account'),
-            ('strategy.targets.decided', {'outcome': 'withheld'}, 'withheld'),
-            ('strategy.targets.decided', {'withheld_picks': [{}]}, 'withheld'),
-            ('risk.order.released', {'send': True, 'tag': 'other'}, 'send'),
-            ('risk.order.released', {'send': None}, 'send'),
-            ('risk.order.released', {'plan_id': 'order-planned:missing'}, 'plan'),
-            ('strategy.order.planned', {'client_order_id': ''}, 'identity'),
+            ('market.session.calendar', {'sessions': ['2025-01-31']}, 'month-end close and following session not proved'),
+            ('account.snapshot', {'account_id': 'different'}, 'invalid input or different account'),
+            ('account.snapshot', {'account_id': None}, 'invalid input or different account'),
+            ('strategy.targets.decided', {'outcome': 'withheld'}, 'withheld decision or picks'),
+            ('strategy.targets.decided', {'withheld_picks': [{}]}, 'withheld decision or picks'),
+            ('risk.order.released', {'send': True, 'tag': 'other'}, 'release without send=false'),
+            ('risk.order.released', {'send': None}, 'release without send=false'),
+            ('risk.order.released', {'plan_id': 'order-planned:missing'}, 'release does not name its earlier plan'),
+            ('strategy.order.planned', {'client_order_id': ''}, 'missing, duplicate or inconsistent order identity'),
         ]:
             with self.subTest(change=change):
                 month = log.read(MONTH)
@@ -107,7 +111,13 @@ class MonthGate(unittest.TestCase):
                 self.check(failure)
 
     def test_duplicate_decision_collision_broken_reference_and_refusal_scope(self):
-        for problem in ('decision', 'identity', 'reference', 'refused', None):
+        for problem, failure in [
+            ('decision', 'duplicate decision'),
+            ('identity', 'missing, duplicate or inconsistent order identity'),
+            ('reference', 'unresolved order reference'),
+            ('refused', 'order refused for this decision'),
+            ('other month', None),
+        ]:
             with self.subTest(problem=problem):
                 month = log.read(MONTH)
                 group = next(g for g in month.groups if any(e['type'] == 'strategy.targets.decided' for _, _, e in g))
@@ -122,10 +132,10 @@ class MonthGate(unittest.TestCase):
                 else:
                     released[2]['type'] = 'risk.order.refused'
                     released[2]['id'] = released[2]['id'].replace('released', 'refused')
-                    if problem is None:
+                    if problem == 'other month':
                         released[2]['payload']['tag'] = 'other'
                 synthetic_log(self.path, month.header, month.groups)
-                self.check(problem)
+                self.check(failure)
 
     def test_approval_must_be_second_and_bind_the_predecessor(self):
         month = log.read(MONTH)
@@ -143,7 +153,8 @@ class MonthGate(unittest.TestCase):
         self.check()
         approval['previous_log_final_hash'] = 'sha256:' + '0' * 64
         synthetic_log(self.path, month.header, month.groups)
-        self.check('predecessor')
+        self.check('approval final hash differs')
+        approval['previous_log_final_hash'] = final
         month.groups.append(month.groups.pop(1))
         synthetic_log(self.path, month.header, month.groups)
-        self.check('approval')
+        self.check('approval must be second')
