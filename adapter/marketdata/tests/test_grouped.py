@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from marketdata import __main__ as cli
 from marketdata import encode, history, massive, record, steps, tidata
-from marketdata.tests.test_marketdata import NOW, agg, ticker
+from marketdata.tests.test_marketdata import NOW, agg, grouped, ticker
 
 DAY = dt.date(2026, 3, 10)
 
@@ -39,10 +39,10 @@ def bad_inputs():
 class GroupedTest(unittest.TestCase):
     def test_refuse_before_recording(self):
         for changes, reason in bad_inputs():
-            body = dict(adjusted=changes.get("adjusted", False), results=changes.get("bars", rows()))
+            body = dict(grouped(*changes.get("bars", rows())), adjusted=changes.get("adjusted", False))
             client = Mock()
             client.grouped.return_value = body
-            client.tickers.return_value = [{"results": [ticker("A")]}]
+            client.tickers.return_value = [{"status": "OK", "results": [ticker("A")]}]
             with tempfile.TemporaryDirectory() as d:
                 for fetch in (partial(history.backfill, client, d, DAY, 1),
                               partial(steps.run_universe, client, DAY, d),
@@ -59,7 +59,7 @@ class GroupedTest(unittest.TestCase):
     def test_missing_flag_cannot_establish_raw_status(self):
         with tempfile.TemporaryDirectory() as d:
             client = Mock()
-            client.grouped.return_value = {"results": rows()}
+            client.grouped.return_value = {"status": "OK", "resultsCount": 2, "results": rows()}
             with self.assertRaisesRegex(steps.MissingData, "adjusted"):
                 history.backfill(client, d, DAY, 1, now=lambda: NOW)
             rec = recording()
@@ -106,7 +106,7 @@ class GroupedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             record.write(d, dict(recording(), adjusted=True))
             client = Mock()
-            client.tickers.return_value = [{"results": [ticker("A")]}]
+            client.tickers.return_value = [{"status": "OK", "results": [ticker("A")]}]
             with self.assertRaisesRegex(massive.MarketDataError, "grouped_2026-03-10.json.*adjusted"):
                 tidata._record_universe(client, d, DAY, lambda: NOW, steps.SETTLE, None)
             self.assertEqual(os.listdir(d), ["grouped_2026-03-10.json"])
@@ -117,7 +117,7 @@ class GroupedTest(unittest.TestCase):
             with self.subTest(day=day), tempfile.TemporaryDirectory() as d:
                 client = Mock()
                 bar = dict(agg(day, 10), T="A", t=midnight - 1)
-                client.grouped.return_value = dict(adjusted=False, results=[bar])
+                client.grouped.return_value = grouped(bar)
                 with self.assertRaises(steps.MissingData):
                     history.backfill(client, d, day, 1, now=lambda: NOW)
                 with tempfile.TemporaryDirectory() as replay:

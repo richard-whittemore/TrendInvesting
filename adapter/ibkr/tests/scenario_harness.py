@@ -156,14 +156,14 @@ class SyntheticMassive:
     def grouped(self, day):
         close = official_close(day)
         ms = int(ny(day, 0).timestamp()) * 1000
-        return {"status": "OK", "adjusted": False,
+        return {"status": "OK", "adjusted": False, "resultsCount": 1,
                 "results": [{"T": "SPY", "o": close, "h": close + 1, "l": close - 1, "c": close, "v": 1000, "t": ms}]}
 
     def splits(self, first, last):
-        return [{"results": []}]
+        return [{"status": "OK", "results": []}]
 
     def all_dividends(self, first, last):
-        return [{"results": []}]
+        return [{"status": "OK", "results": []}]
 
 
 class AdapterCrashed(Exception):

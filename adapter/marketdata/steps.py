@@ -17,7 +17,7 @@ import os
 import time
 import zoneinfo
 
-from . import nyse_calendar, record as recording
+from . import massive, nyse_calendar, record as recording
 from .massive import MarketDataError
 
 NEW_YORK = zoneinfo.ZoneInfo("America/New_York")
@@ -48,10 +48,6 @@ def _stamp(now):
 
 def _now():
     return dt.datetime.now(dt.timezone.utc)
-
-
-def _rows(pages):
-    return [r for p in pages for r in (p.get("results") or ())]
 
 
 def new_york_date(now=_now):
@@ -89,7 +85,8 @@ def _check_raw_bars(bars, adjusted, session, label):
 def grouped_bars(body, session):
     """Require a raw Massive response for this session (manual, Market data, Recording)."""
     label = "Massive grouped response for {}".format(session)
-    bars = body.get("results") if isinstance(body, dict) else None
+    massive.check_page(massive.GROUPED + session.isoformat(), body)
+    bars = body.get("results", [])
     if not bars:
         raise MissingData("{}: no bars for trading day {}".format(label, session))
     _check_raw_bars(bars, body.get("adjusted"), session, label)
@@ -129,11 +126,16 @@ def fetch_universe(client, session, now=_now, grouped_body=None):
     No bars or no tickers fails closed (ADR 0026 point 5)."""
     body = grouped_body if grouped_body is not None else client.grouped(session)
     bars = grouped_bars(body, session)
-    tickers = _rows(client.tickers(session, "CS"))
+    return universe_with_bars(client, session, bars, body["adjusted"], now)
+
+
+def universe_with_bars(client, session, bars, adjusted, now):
+    """Pair a fresh listing with verified grouped bars, fetched or recorded (manual, Market data, Recording)."""
+    tickers = massive.page_rows(massive.TICKERS, client.tickers(session, "CS"))
     if not tickers:
         raise MissingData("no common-stock reference tickers for session {}".format(session))
     return {"kind": "universe", "source": SOURCE, "session": session.isoformat(),
-            "fetched_at": _stamp(now), "adjusted": body["adjusted"], "ticker_type": "CS",
+            "fetched_at": _stamp(now), "adjusted": adjusted, "ticker_type": "CS",
             "bars": bars, "tickers": tickers}
 
 
@@ -150,11 +152,20 @@ def fetch_bars(client, instruments, session, lookback_days=400, now=_now):
     first = session - dt.timedelta(days=lookback_days)
     out = {}
     for sym in instruments:
-        raw = _rows(client.daily_bars(sym, first, session, adjusted=False))
-        split = _rows(client.daily_bars(sym, first, session, adjusted=True))
-        divs = _rows(client.dividends(sym, first, session))
+        path = massive.daily_path(sym, first, session)
+        raw = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=False), adjusted=False)
+        split = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=True), adjusted=True)
+        divs = massive.page_rows(massive.DIVIDENDS, client.dividends(sym, first, session))
+        for row in divs:
+            invalid = massive.invalid_action_field("dividends", row)
+            if invalid:
+                raise massive.MarketDataError("{} dividend has invalid {}".format(sym, invalid))
         for view, rows in (("raw", raw), ("split-adjusted", split)):
-            if not any(_bar_day(r) == session for r in rows):
+            try:
+                days = {_bar_day(r) for r in rows}
+            except (OverflowError, OSError, ValueError):
+                raise MissingData("{} has an invalid {} bar timestamp".format(sym, view)) from None
+            if session not in days:
                 raise MissingData("{} has no {} bar for session {}".format(sym, view, session))
         out[sym] = {"raw": raw, "split_adjusted": split, "dividends": divs}
     return {"kind": "bars", "source": SOURCE, "session": session.isoformat(), "fetched_at": _stamp(now),

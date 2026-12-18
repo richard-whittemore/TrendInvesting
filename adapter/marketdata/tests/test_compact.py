@@ -51,6 +51,17 @@ class CompactShapeTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_an_undated_member_action_excludes_the_stock_but_refuses_a_holding(self):
+        d = self.tmp.name
+        record.write(d, {"kind": "dividends", "source": "massive", "session": "2026-11-25", "from": "2026-11-20",
+                         "fetched_at": stamp(FIRST), "rows": [dict(id="V3", ticker="DDD", cash_amount=1)]})
+        excluded = {}
+        compact(d, excluded=excluded)
+        self.assertEqual(excluded["DDD"][0].sessions, len(ALL_SESSIONS))
+        for ranker in (None, FakeRanker()):
+            with self.subTest(ranker=ranker), self.assertRaisesRegex(encode.Conflict, "ex_dividend_date.*DDD"):
+                run(d, optional=["DDD"], ranker=ranker)
+
     def test_each_session_carries_bars_for_the_named_instruments_only(self):
         stream = compact(self.tmp.name)
         for session in ALL_SESSIONS:

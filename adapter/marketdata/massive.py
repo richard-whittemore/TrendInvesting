@@ -8,9 +8,12 @@ followed only to Massive itself over HTTPS: urllib copies the Authorization
 header onto a redirected request, so a redirect anywhere else would hand
 the key to that host.
 """
+import datetime as dt
 import json
 import logging
+import math
 import os
+import re
 import subprocess
 import time
 import urllib.error
@@ -20,8 +23,14 @@ import urllib.request
 BASE = "https://api.massive.com"
 KEYCHAIN_SERVICE = "MASSIVE_API_KEY"
 OK_STATUSES = ("OK", "DELAYED")
+GROUPED = "/v2/aggs/grouped/locale/us/market/stocks/"
+DAILY = "/v2/aggs/ticker/"
+TICKERS = "/v3/reference/tickers"
+DIVIDENDS = "/v3/reference/dividends"
+SPLITS = "/v3/reference/splits"
 log = logging.getLogger("marketdata")
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+MAX_PAGES = 300
 DOWNLOAD_SECONDS = 300
 
 
@@ -133,6 +142,115 @@ def _strip_key(url):
     return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
 
 
+def daily_path(ticker, first, last):
+    return DAILY + "{}/range/1/day/{}/{}".format(ticker, first, last)
+
+
+def _unique_fields(pairs):
+    """Reject a duplicate JSON field before it can hide earlier results (manual, Market data, Recording)."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
+
+
+def _cursor(path, url):
+    """A continuation stays on this endpoint and names one cursor (manual, Market data, Recording)."""
+    invalid = MarketDataError("invalid next_url from {}".format(path))
+    if (not isinstance(url, str) or not url.isascii() or not url.isprintable()
+            or " " in url or "#" in url or re.search(r"%(?![0-9a-fA-F]{2})", url)):
+        raise invalid
+    try:
+        parts = urllib.parse.urlsplit(url)
+        query = urllib.parse.parse_qs(parts.query, keep_blank_values=True, strict_parsing=True, errors="strict")
+    except ValueError:
+        raise invalid from None
+    cursors = query.get("cursor", [])
+    if (not _is_massive(url) or parts.path != path or len(cursors) != 1
+            or not cursors[0].strip() or not cursors[0].isprintable()):
+        raise invalid
+    return cursors[0]
+
+
+def check_page(path, body):
+    """Validate one Massive page before following or recording it (manual, Market data, Recording)."""
+    if not isinstance(body, dict) or body.get("status") not in OK_STATUSES:
+        raise MarketDataError("unusable response from {}".format(path))
+    aggregate = path.startswith((GROUPED, DAILY))
+    rows = body.get("results", [] if aggregate else None)
+    if not isinstance(rows, list) or (not rows and body["status"] != "OK"):
+        raise MarketDataError("invalid results from {}".format(path))
+    if aggregate and "resultsCount" not in body:
+        raise MarketDataError("missing resultsCount from {}".format(path))
+    for field in ("count", "resultsCount"):
+        if field in body and (type(body[field]) is not int or body[field] != len(rows)):
+            raise MarketDataError("invalid {} from {}".format(field, path))
+    if "queryCount" in body:
+        count = body["queryCount"]
+        if type(count) is not int or count < len(rows) or (not rows and count):
+            raise MarketDataError("invalid queryCount from {}".format(path))
+
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or not _row_shape(path, row):
+            raise MarketDataError("invalid result {} from {}".format(index, path))
+    if "next_url" in body:
+        if path.startswith(GROUPED) or not rows:
+            raise MarketDataError("unexpected next_url from {}".format(path))
+        return _cursor(path, body["next_url"])
+    return None
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _number(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _row_shape(path, row):
+    """Require the fields that identify a result of this endpoint (manual, Market data, Recording)."""
+    if path.startswith(GROUPED):
+        return _text(row.get("T"))
+    if path.startswith(DAILY):
+        return type(row.get("t")) is int
+    if path == TICKERS:
+        return _text(row.get("ticker")) and _text(row.get("type"))
+    return path in (SPLITS, DIVIDENDS)
+
+
+def invalid_action_field(kind, row):
+    """Name the first invalid field of an action in the caller's scope (manual, Market data, Recording)."""
+    for field in ("id", "ticker"):
+        if not _text(row.get(field)):
+            return field
+    field = "execution_date" if kind == "splits" else "ex_dividend_date"
+    date = row.get(field)
+    try:
+        if dt.date.fromisoformat(date).isoformat() != date:
+            return field
+    except (TypeError, ValueError):
+        return field
+    amounts = ("split_from", "split_to") if kind == "splits" else ("cash_amount",)
+    return next((name for name in amounts if not _number(row.get(name))), None)
+
+
+def page_rows(path, pages, adjusted=None):
+    """Require a complete chain before using a client's rows (manual, Market data, Recording)."""
+    if not isinstance(pages, list) or not pages:
+        raise MarketDataError("missing pages from {}".format(path))
+    rows, seen = [], set()
+    for index, page in enumerate(pages):
+        cursor = check_page(path, page)
+        if (cursor is None) != (index == len(pages) - 1) or cursor in seen:
+            raise MarketDataError("invalid pagination from {}".format(path))
+        seen.add(cursor)
+        if adjusted is not None and page.get("adjusted") is not adjusted:
+            raise MarketDataError("unexpected adjustment from {}".format(path))
+        rows.extend(page.get("results", []))
+    return rows
+
+
 class Client:
     def __init__(self, key, min_interval=12.5, max_attempts=3, retry_wait=60.0,
                  opener=OPENER.open, sleep=time.sleep, clock=time.monotonic):
@@ -164,7 +282,8 @@ class Client:
             req.massive_pace = self._pace
             try:
                 with self._opener(req, timeout=60) as resp:
-                    body = json.loads(read_bounded(resp, "Massive", MAX_DOWNLOAD_BYTES, DOWNLOAD_SECONDS).decode())
+                    raw = read_bounded(resp, "Massive", MAX_DOWNLOAD_BYTES, DOWNLOAD_SECONDS)
+                    body = json.loads(raw.decode(), object_pairs_hook=_unique_fields)
                 break
             except urllib.error.HTTPError as e:
                 if e.code == 429 and attempt < self.max_attempts:
@@ -174,9 +293,7 @@ class Client:
                 raise MarketDataError("HTTP {} from {}".format(e.code, parts.path), status=e.code) from None
             except (urllib.error.URLError, OSError, ValueError) as e:
                 raise MarketDataError("request to {} failed: {}".format(parts.path, type(e).__name__)) from None
-        if not isinstance(body, dict) or body.get("status", "OK") not in OK_STATUSES:
-            raise MarketDataError("unusable response from {}".format(parts.path))
-        if isinstance(body.get("next_url"), str):
+        if check_page(parts.path, body) is not None:
             body["next_url"] = _strip_key(body["next_url"])   # never keep a key the API echoes
         return body
 
@@ -185,38 +302,40 @@ class Client:
 
     def pages(self, path, params):
         out, seen = [self.get(path, params)], set()
-        while out[-1].get("next_url"):
-            cursor = out[-1]["next_url"]
+        while "next_url" in out[-1]:
+            if len(out) >= MAX_PAGES:
+                raise MarketDataError("pagination of {} exceeded {} pages".format(path, MAX_PAGES))
+            url = out[-1]["next_url"]
+            cursor = _cursor(path, url)
             if cursor in seen:
                 raise MarketDataError("pagination of {} repeated a cursor".format(path))
             seen.add(cursor)
-            out.append(self.get_url(cursor))
+            out.append(self.get_url(url))
         return out
 
     def grouped(self, day):
         """Every US stock's unadjusted daily bar for ``day``; one request."""
-        return self.get("/v2/aggs/grouped/locale/us/market/stocks/" + day.isoformat(), {"adjusted": "false"})
+        return self.get(GROUPED + day.isoformat(), {"adjusted": "false"})
 
     def tickers(self, day, type_):
-        return self.pages("/v3/reference/tickers", {"date": day.isoformat(), "type": type_,
-                                                    "market": "stocks", "limit": 1000})
+        return self.pages(TICKERS, {"date": day.isoformat(), "type": type_, "market": "stocks", "limit": 1000})
 
     def daily_bars(self, ticker, first, last, adjusted):
         """Daily bars first..last; ``adjusted`` is Massive's split adjustment."""
-        return self.pages("/v2/aggs/ticker/{}/range/1/day/{}/{}".format(ticker, first.isoformat(), last.isoformat()),
+        return self.pages(daily_path(ticker, first, last),
                           {"adjusted": "true" if adjusted else "false", "sort": "asc", "limit": 50000})
 
     def dividends(self, ticker, first, last):
-        return self.pages("/v3/reference/dividends", {"ticker": ticker, "limit": 1000,
-                                                      "ex_dividend_date.gte": first.isoformat(),
-                                                      "ex_dividend_date.lte": last.isoformat()})
+        return self.pages(DIVIDENDS, {"ticker": ticker, "limit": 1000,
+                                      "ex_dividend_date.gte": first.isoformat(),
+                                      "ex_dividend_date.lte": last.isoformat()})
 
     def splits(self, first, last):
         """Every split with an execution date in first..last (all tickers)."""
-        return self.pages("/v3/reference/splits", {"limit": 1000, "execution_date.gte": first.isoformat(),
-                                                   "execution_date.lte": last.isoformat()})
+        return self.pages(SPLITS, {"limit": 1000, "execution_date.gte": first.isoformat(),
+                                   "execution_date.lte": last.isoformat()})
 
     def all_dividends(self, first, last):
         """Every cash dividend with an ex-dividend date in first..last (all tickers)."""
-        return self.pages("/v3/reference/dividends", {"limit": 1000, "ex_dividend_date.gte": first.isoformat(),
-                                                      "ex_dividend_date.lte": last.isoformat()})
+        return self.pages(DIVIDENDS, {"limit": 1000, "ex_dividend_date.gte": first.isoformat(),
+                                      "ex_dividend_date.lte": last.isoformat()})

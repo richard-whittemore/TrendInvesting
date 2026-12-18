@@ -107,7 +107,7 @@ the same file contract, with these differences:
   as Boost's does, _confirm_cancelled);
   then, for every such session with the labels of both sources within the
   week up to it, its universe: the common-stock listing dated that session
-  with that same recording's bars (steps.run_universe, so the two recordings
+  with that same recording's bars (steps.universe_with_bars, so the two recordings
   agree). A session without labels gets no universe, so the engine withholds
   a decision on it (missing-universe) rather than every later stream being
   refused for a universe that could never be labelled. So a month-start
@@ -855,18 +855,17 @@ def _confirm_cancelled(client, days, latest, now):
     for day in days:
         try:
             answer = client.grouped(day)
+            massive.check_page(massive.GROUPED + day.isoformat(), answer)
         except NotAvailableYet as e:
             raise _not_served(day, now, e) from None
-        answer = answer if isinstance(answer, dict) else {}
-        bars, count = answer.get("results", []), answer.get("resultsCount")
-        if bars and isinstance(bars, list):
+        except massive.MarketDataError as e:
+            raise Refused("Massive's answer for {}, which is retracted, does not confirm that the day had no trading "
+                          "({}); no file is written past it".format(day, e)) from None
+        bars = answer.get("results")
+        if bars:
             raise Refused("{} is retracted, but Massive has bars for it ({}): a retraction contradicts bars that exist; "
                           "this stops the job for a person (docs/manual/market-data.md, \"A session the exchange "
                           "cancels\")".format(day, len(bars)))
-        if answer.get("status") != "OK" or type(count) is not int or count != 0 or bars != []:
-            raise Refused("Massive's answer for {}, which is retracted, does not confirm that the day had no trading "
-                          "(status {!r}, count {!r}); no file is written past it".format(
-                              day, answer.get("status"), count))
         print("ti-data: {} is recorded as cancelled and Massive has no bars for it: stepped over".format(day),
               file=sys.stderr)
 
@@ -1107,9 +1106,9 @@ def _record_universe(client, data, day, now, settle, warn):
     if not os.path.exists(grouped):   # a universe recording alone holds the session's bars already
         return
     recorded = history.read_grouped(grouped, day)
-    body = {"adjusted": recorded["adjusted"], "results": recorded["bars"]}
+    steps.require_settled(day, now, settle)
     try:
-        steps.run_universe(client, day, data, now=now, grouped_body=body, settle=settle)
+        record.write(data, steps.universe_with_bars(client, day, recorded["bars"], recorded["adjusted"], now))
     except record.AlreadyRecorded:
         pass
 

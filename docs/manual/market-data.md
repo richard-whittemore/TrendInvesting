@@ -64,6 +64,43 @@ repeat request, and a backfill verifies an existing recording before
 skipping it. The job writes the entire file and flushes the folder to disk
 so a power cut cannot leave half a file under the final name (ADR 0018).
 
+Before recording a Massive answer, the job checks every page, including
+the last. Each must be a JSON object with no duplicate fields, an explicit
+`status` of `OK` or `DELAYED`, and a `results` list of objects except for
+empty bar responses. Bar pages require `resultsCount`. Reference pages
+(tickers, splits and dividends) can omit the count. Any `count` or
+`resultsCount` must be an integer equal to the number of rows on that page.
+If present, `queryCount` must be an integer at least as large as the row
+count and zero for an empty page.
+
+An empty page requires `OK`, zero for every supplied count and no
+continuation. Only grouped and daily bars may omit `results`, and only
+when `resultsCount` is zero. A trading session still needs bars and a
+universe still needs tickers. For splits and dividends,
+`{"status":"OK","results":[]}` covers the window. Omitting `results`
+leaves it uncovered even if the count is zero.
+
+Whole-market bars come in one page. For other requests a `next_url` must
+lead back to the same Massive endpoint over HTTPS with one nonblank cursor
+that has not appeared before. Only the last page omits `next_url`. If
+page 300 still points to another page, the job refuses the whole answer.
+It checks ticker symbols and types on listings and the requested adjustment
+on each instrument's daily bars.
+
+For whole-market splits and dividends, the job checks both responses
+before writing either new file. Each row must be a JSON object. A retry
+keeps any file already recorded for that window. When reading those files,
+`history.load_actions` checks IDs and tickers for every action in scope.
+It checks dates and numeric amounts or split ratios for required and
+optional instruments, including holdings. For stocks that appear only in
+the universe, the encoder excludes affected sessions as described under
+[Encoding](#encoding). Without a ticker filter, the reader checks every row.
+
+A bad row for a ticker outside that scope stays in the recording and is
+ignored unless it shares an ID with a requested action. A missing or
+unusable ticker stops the read because the job cannot tell whether the
+action affects the account.
+
 For whole-market bars, the job requires Massive's `adjusted` flag to be
 `false` and saves that value. Every bar's `t` (milliseconds since the Unix
 epoch) must fall on the requested date in New York, including bars the
@@ -353,7 +390,9 @@ IRA's, first asks Massive for that day's bars, one request a day. It asks only
 about the cancelled days after the run's last file; a warm-up has no file yet,
 so it asks about every one in its history.
 
-- Massive answers cleanly that it has none: the day is confirmed and skipped,
+- Massive returns `{"status":"OK","resultsCount":0}` or the same answer
+  with an empty `results` list. Any other counts must also be zero and
+  there must be no continuation. The day is confirmed and skipped,
   and the job prints `ti-data: <day> is recorded as cancelled and Massive has
   no bars for it: stepped over`. Nothing is recorded for the day, and it is
   not asked for again once a later session's file is written.
@@ -368,14 +407,12 @@ so it asks about every one in its history.
   decides nothing new.
   Leave the retraction in place if you know the exchange closed, and go by the
   job's message:
-  - "does not confirm that the day had no trading": Massive answered, but not
-    in the form the job accepts. Start the job again once. If it says the same,
-    no setting overrides the check: `ti-data` needs a code change. Keep the
-    message, but it gives only the status and count Massive sent, so the fix
-    also needs Massive's whole answer for that day.
-  - Any other error is usually the network, Massive, the plan or the key. Fix
-    that, then start the job again. An "unusable response" that keeps coming
-    back for that day is a form the job doesn't accept, as above.
+  - For "does not confirm that the day had no trading", read the reason
+    in parentheses. For a request or HTTP error, check the network, Massive,
+    the plan and the key, then start the job again.
+  - For an unusable response, invalid results or a count error, retry once.
+    If it repeats, keep the message and ask the orchestrator to check
+    Massive's answer for that day. No setting overrides the check.
 
 Check the date before you record a closure: a wrong one stops both jobs, and
 both accounts get no new file until it is moved away.
@@ -2094,6 +2131,8 @@ for the recording and encoding steps.
 | "invalid ECB recording <name>: ..." or "unreadable ECB recording" | A recorded ECB file fails the checks when it is loaded, so the run refuses; waiting does not clear it, because the file is already on disk | Restore the named recording from the backup if it was damaged. If it cannot be restored, quarantine the fx recordings as for other recordings and let the next firing bootstrap again. Any IRA run whose files used the old rates then needs a fresh run |
 | The ECB recording is missing or malformed, or converted dividend cash is outside 0 < cash < prior close | Missing or malformed ECB input refuses publication. Invalid converted cash refuses required or held instruments, naming ticker and ex-date. For universe members it removes that date's actions and excludes one session | Check the recorded input and the issuer's dividend notice; preserve the existing recordings |
 | `ti-data refused:` "expected adjusted=false, got ...", "bar N (TICKER) timestamp t=... is <date> in New York, expected <date>", "bar N has invalid timestamp t=...", "expected kind ...", "expected session ..." or "the grouped and universe recordings of <date> hold different bars" ("Recording") | No file is written. A message beginning "Massive grouped response for <date>" is Massive's answer, which is not recorded. One naming a `grouped_` or `universe_` file is a recording on disk: it is read again at every firing, a retraction for its day is refused while it is there, and neither job fetches again a session older than its run's last written file, so waiting, or moving the file aside, does not clear it (moving it leaves "no recording for trading day <date>") | For a Massive response, let the next firing retry it; if it repeats, Massive's feed has changed, so tell the orchestrator. For a named file, leave it in place and unchanged and stop for a person: the paper run waits. There is no documented way yet to fetch one old session again for a running job. `marketdata verify` names every failing file at once ("Checking recordings before an upgrade") |
+| `ti-data refused:` The job reports an unusable Massive response, invalid results, a missing or inconsistent count, bad pagination or "exceeded 300 pages" ("Recording") | The job discards the whole answer, including earlier pages. It writes no partial universe, no new action files for a failed window and no new stream. Earlier recordings remain in place. | Let the next firing retry. If the refusal repeats, give the orchestrator the endpoint and message. Preserve existing recordings. They do not retain the original status, counts or page links. |
+| `Conflict: dividends row with invalid <field> in the window <from> to <to> (ticker <ticker>)` or the same for splits | The job kept the whole-market recording but cannot use the named field for a requested action, or cannot tell which ticker the row belongs to. No new stream is written. | Check the named window and field. Preserve the original recording and follow "Two recordings give different figures for one dividend" to quarantine and fetch the window again once the feed is correct. |
 | `ti-data refused:` "no secrets file", "cannot read MASSIVE_API_KEY from the secrets file" or "MASSIVE_API_KEY is not set in the secrets file" | No file is written; the unit shows as failed. The key is never printed | Put the key on the `MASSIVE_API_KEY=` line of `secrets.env` (`sudo ti-secrets edit secrets.env`; the file is stored encrypted), then `sudo systemctl start ti-data` ("What can go wrong" under "The daily data job") |
 | `ti-data refused:` "run ... has no stream yet: run the warm-up once first" | No file is written | Run the one-time warm-up with the date it names ("The one-time warm-up") |
 | `ti-data refused:` the engine's durable log "cannot be read", "is not an engine durable log", "holds no committed configuration input: start the engine first", "holds no committed input, so it names no run", or the run's first input "is not its configuration" | No file is written | Start the engine once (so `run.env` and its log exist), check `TI_RUN`, and restore a log that cannot be read from the backup as the engine wrote it; never edit it |
@@ -2117,7 +2156,7 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - **Massive returns nothing on a trading day.** Treated as missing data, not a
   holiday; nothing is recorded and the next run tries again. Closed days come
   only from the NYSE calendar.
-- **Massive refuses for rate (HTTP 429) repeatedly, repeats a page, or
+- **Massive repeatedly returns HTTP 429, repeats a cursor, exceeds 300 pages or
   redirects somewhere other than Massive.** Refused. A redirect elsewhere
   would carry the key, so it is never followed.
 - **A Massive, ECB or sector-source response is too large or too slow.** All
@@ -2194,7 +2233,8 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   saving time and recording names at fetch and replay), `test_forward_adjust.py` (the forward form
   agrees with the backward one, including two dividends on one ex-date and a
   split dated on a non-trading day just before an ex-date),
-  `test_history.py`, `test_marketdata.py`, `test_nyse_calendar.py`,
+  `test_history.py`, `test_marketdata.py` (malformed pages, retries and empty
+  action windows), `test_nyse_calendar.py`,
   `test_sectors.py` and `test_tidata.py` (the daily job: warm-up, daily and
   catch-up streams the Go validators accept, files numbered from 1, every
   refusal above including a late dividend inside a delivered file, the
