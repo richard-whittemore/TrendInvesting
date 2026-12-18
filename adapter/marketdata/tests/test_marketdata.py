@@ -68,12 +68,16 @@ def make_client(*queue, retries=2):
     return client, opener, clock
 
 
-def bar(t, c=10.0, v=100):
-    return {"T": t, "c": c, "v": v, "o": c, "h": c, "l": c, "t": 0}
+def midnight_ms(day):
+    return int(dt.datetime.combine(day, dt.time(), NEW_YORK).timestamp()) * 1000
+
+
+def bar(t, c=10.0, v=100, day=DAY):
+    return {"T": t, "c": c, "v": v, "o": c, "h": c, "l": c, "t": midnight_ms(day)}
 
 
 def grouped(*rows):
-    return {"status": "OK", "resultsCount": len(rows), "results": list(rows)}
+    return {"status": "OK", "adjusted": False, "resultsCount": len(rows), "results": list(rows)}
 
 
 def ticker(sym, type_="CS"):
@@ -82,7 +86,7 @@ def ticker(sym, type_="CS"):
 
 def agg(day, c):
     # Massive stamps a daily bar with midnight New York time, in milliseconds.
-    ms = int(dt.datetime(day.year, day.month, day.day, tzinfo=NEW_YORK).timestamp() * 1000)
+    ms = midnight_ms(day)
     return {"o": c, "h": c, "l": c, "c": c, "v": 1, "t": ms}
 
 
@@ -271,7 +275,7 @@ class UniverseTest(unittest.TestCase):
 
     def test_last_session_skips_an_exchange_holiday_without_a_request(self):
         good_friday = dt.date(2026, 4, 3)
-        client, opener, _ = make_client(grouped(bar("A")))
+        client, opener, _ = make_client(grouped(bar("A", day=dt.date(2026, 4, 2))))
         day, body = steps.find_session(client, good_friday, now=lambda: LATER)
         self.assertEqual(day, dt.date(2026, 4, 2))
         self.assertEqual(body["results"][0]["T"], "A")

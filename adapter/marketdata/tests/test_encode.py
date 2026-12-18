@@ -14,6 +14,7 @@ from unittest import mock
 
 from marketdata import __main__ as cli
 from marketdata import encode, history, nyse_calendar, record
+from marketdata.tests.test_marketdata import midnight_ms
 from marketdata.tests.test_sectors import iwv_csv, screener
 from marketdata import sectors
 
@@ -26,7 +27,7 @@ REQUIRED, OPTIONAL = ["SPY", "IEF"], ["AAA", "BBB", "CCC", "DDD"]
 
 
 def row(t, c, v=1000, spread=1.0):
-    return {"T": t, "o": c, "h": c + spread, "l": c - spread / 2, "c": c, "v": v, "t": 0}
+    return {"T": t, "o": c, "h": c + spread, "l": c - spread / 2, "c": c, "v": v}
 
 
 def bars_for(day):
@@ -38,7 +39,12 @@ def bars_for(day):
             row("CCC", ccc), row("ETFX", 30.0)]
     if day != D(2026, 11, 24):
         rows.append(row("DDD", 7.5))
-    return rows
+    return dated(day, rows)
+
+
+def dated(day, bars):
+    ms = midnight_ms(day)
+    return [dict(bar, t=ms) for bar in bars]
 
 
 def stamp(day):
@@ -389,7 +395,7 @@ def record_span(d, days, aaa, splits=(), dividends=()):
         a = aaa(i)
         bars = [row("SPY", 600.0), row("IEF", 95.0), a if isinstance(a, dict) else row("AAA", a, spread=0.01)]
         rec = {"source": "massive", "session": day.isoformat(), "fetched_at": stamp(day),
-               "adjusted": False, "bars": bars}
+               "adjusted": False, "bars": dated(day, bars)}
         if day == last:
             rec.update(kind="universe", ticker_type="CS",
                        tickers=[{"ticker": "AAA", "type": "CS", "market": "stocks"}])
@@ -723,7 +729,7 @@ class FailClosedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             build(d)
             record.write(d, {"kind": "grouped", "source": "massive", "session": "2026-11-30",
-                             "fetched_at": stamp(LAST), "adjusted": False, "bars": bars_for(D(2026, 11, 27))})
+                             "fetched_at": stamp(LAST), "adjusted": False, "bars": bars_for(LAST)[:-1]})
             with self.assertRaises(encode.Conflict):
                 run(d)
 

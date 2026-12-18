@@ -58,10 +58,24 @@ only to `https://api.massive.com`. It is never printed, logged or written.
 Each answer becomes `DIR/<kind>_<session>.json` (splits and dividends also
 carry the start of their window in the name). The file holds the raw rows as
 Massive sent them, the source, the time they were fetched and a SHA-256
-fingerprint of the content. A file is never overwritten: asking for a
-session already on disk is refused, and the backfill skips it. A file is
-written in full or not at all, and the folder is flushed to disk after it,
+fingerprint of the content. The job never overwrites a file. It refuses a
+repeat request, and a backfill verifies an existing recording before
+skipping it. The job writes the entire file and flushes the folder to disk
 so a power cut cannot leave half a file under the final name (ADR 0018).
+
+For whole-market bars, the job requires Massive's `adjusted` flag to be
+`false` and saves that value. Every bar's `t` (milliseconds since the Unix
+epoch) must fall on the requested date in New York, including bars the
+strategy will never use. The job repeats both checks when it reads a
+`grouped` or `universe` recording and checks that the kind and session
+inside match the file name. If both files exist, each must pass and their
+bars must agree.
+
+A missing or invalid flag, timestamp or file identity stops the job. The
+message names the response or file and the mismatch. Retry a bad response
+when Massive has corrected it. Preserve a suspect recording for
+investigation and never edit it. Older recordings carry a locally set
+`adjusted` flag, so replay cannot prove what Massive originally reported.
 
 ## Adjusting
 
@@ -2073,8 +2087,10 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - **The split or dividend recordings do not cover the sessions**, or two
   recordings hold different copies of one action. Refused, naming the first
   uncovered day or the action.
-- **The whole-market and universe recordings of one session disagree.**
-  Refused.
+- **Whole-market bars have the wrong date or adjustment flag, the file name
+  disagrees with its contents, or two copies disagree.** The job refuses
+  the entire session, even if only one unranked stock has the wrong date.
+  See [Recording](#recording).
 - **A bar or row is malformed**: a missing or repeated ticker, a price that is
   not a positive number, a high below the close, a volume below zero. For a
   stock written only as a universe member, or listed only in a universe
@@ -2121,8 +2137,9 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   ADR 0015 (event and schema versions) and plan.md section 4 (sectors).
 - `adapter/marketdata/README.md` lists the commands and flags.
 - Tests in `adapter/marketdata/tests/`: `test_encode.py` (stream shape,
-  adjustment, universe rows, every refusal above, byte-identical replays
-  with the network disabled), `test_forward_adjust.py` (the forward form
+  adjustment, universe rows, byte-identical replays with the network
+  disabled), `test_grouped.py` (raw status, New York dates across daylight
+  saving time and recording names at fetch and replay), `test_forward_adjust.py` (the forward form
   agrees with the backward one, including two dividends on one ex-date and a
   split dated on a non-trading day just before an ex-date),
   `test_history.py`, `test_marketdata.py`, `test_nyse_calendar.py`,

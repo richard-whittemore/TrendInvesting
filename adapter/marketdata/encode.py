@@ -281,6 +281,14 @@ def _read_listed(directory, name, listing):
     return rec
 
 
+def _read_bar_recording(directory, name, listing, kind, day):
+    """Verify each file before using any of its bars (manual, Market data, Recording)."""
+    path = os.path.join(directory, name)
+    rec = record.read(path) if listing is None else _read_listed(directory, name, listing)
+    steps.check_bar_recording(rec, path, kind, day, Gap)
+    return rec
+
+
 def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=None):
     """The sessions of load_sessions, read, checked and yielded one at a
     time, so a caller that keeps only part of each holds one day's
@@ -302,15 +310,14 @@ def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=No
             name = "{}_{}.json".format(kind, day.isoformat())
             if exists(name):
                 path = os.path.join(directory, name)
-                found.append((kind, path, record.read(path) if listing is None else _read_listed(directory, name, listing)))
+                rec = _read_bar_recording(directory, name, listing, kind, day)
+                found.append((kind, path, rec))
         if not found:
             raise Gap("no recording for trading day {}".format(day))
         if len(found) == 2 and (sorted(map(record.canonical, found[0][2]["bars"]))
                                 != sorted(map(record.canonical, found[1][2]["bars"]))):
             raise Conflict("the grouped and universe recordings of {} hold different bars".format(day))
         _, path, rec = found[0]
-        if not rec.get("bars"):
-            raise Gap("the recording for {} has no bars".format(day))
         bars, seen = {}, set()
         for row in rec["bars"]:
             ticker = row.get("T")
@@ -878,7 +885,7 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
             name = "universe_{}.json".format(day.isoformat())
             if day in retractions or name not in listing:
                 continue
-            rec = _read_listed(directory, name, listing)
+            rec = _read_bar_recording(directory, name, listing, "universe", day)
             listed = {t.get("ticker") for t in rec.get("tickers") or ()}
             members |= listed & {r.get("T") for r in rec["bars"]}
             del rec

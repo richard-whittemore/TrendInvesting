@@ -136,8 +136,9 @@ class SyntheticMassive:
 
     def grouped(self, day):
         close = 400.0 + day.toordinal() % 7
-        return {"status": "OK", "results": [{"T": "SPY", "o": close, "h": close + 1, "l": close - 1, "c": close,
-                                             "v": 1000, "t": 0}]}
+        ms = int(datetime.combine(day, dt.time(), NEW_YORK).timestamp()) * 1000
+        return {"status": "OK", "adjusted": False,
+                "results": [{"T": "SPY", "o": close, "h": close + 1, "l": close - 1, "c": close, "v": 1000, "t": ms}]}
 
     def splits(self, first, last):
         return [{"results": []}]

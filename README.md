@@ -39,8 +39,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - **Go** owns strategy rules, portfolio risk, state transitions, deterministic
   replay and the durable log (`internal/`, pure; `cmd/` is composition only).
 - The **IBKR adapter** (`adapter/ibkr/`, Python) owns live market data and
-  brokerage through IB Gateway (ADR 0025); a data job fetches daily prices
-  from Massive. LEAN, which fed the Turtle backtests, is retired (ADR 0029).
+  brokerage through IB Gateway (ADR 0025). The [data job](docs/manual/market-data.md#recording)
+  fetches daily bars from Massive. At fetch and replay it checks the raw
+  adjustment flag and each bar's New York date. LEAN, which fed the Turtle
+  backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live
   strategies, today Boost and Momentum, and refuses any other; adding one

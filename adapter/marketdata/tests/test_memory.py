@@ -16,6 +16,7 @@ from pathlib import Path
 
 from marketdata import __main__ as cli
 from marketdata import encode, nyse_calendar, record, sectors
+from marketdata.tests.test_marketdata import midnight_ms
 from marketdata.tests.test_sectors import iwv_csv, screener
 from marketdata.tests.test_tidata import BASE, Job, after_settle, spy
 
@@ -32,8 +33,9 @@ PAIRED_BUDGET = 16 * 1024 * 1024
 
 def record_history(data, days, instruments=INSTRUMENTS, kinds=("grouped",)):
     for day in days:
+        ms = midnight_ms(day)
         bars = [spy(day)] + [{"T": "X{:05d}".format(n), "o": 10.0 + n, "h": 11.0 + n, "l": 9.0 + n,
-                              "c": 10.5 + n, "v": 1000 + n, "vw": 10.4 + n, "n": 50, "t": 0}
+                              "c": 10.5 + n, "v": 1000 + n, "vw": 10.4 + n, "n": 50, "t": ms}
                              for n in range(instruments)]
         for kind in kinds:
             record.write(str(data), {"kind": kind, "source": "synthetic", "session": day.isoformat(),
@@ -136,12 +138,12 @@ FIXTURE_PEAK_MB, REAL_PEAK_MB = 13.2, 43.2
 FIXTURE_BUDGET = int(MOMENTUM_BUDGET * FIXTURE_PEAK_MB / REAL_PEAK_MB) // (1024 * 1024) * 1024 * 1024
 
 
-def momentum_bar(ticker, n, i):
+def momentum_bar(ticker, n, i, ms):
     c = 20.0 + (n % 7) * 0.5 + (i % 30) * 0.01
     # Dollar volume falls with n, with a monthly wobble that churns the names
     # near the ranked set's edge, as real rankings do.
     v = 1000000 - 30 * n + (n * 7919 + (i // 21) * 104729) % 600
-    return {"T": ticker, "o": c, "h": c + 0.5, "l": c - 0.5, "c": c, "v": v, "vw": c, "n": 50, "t": 0}
+    return {"T": ticker, "o": c, "h": c + 0.5, "l": c - 0.5, "c": c, "v": v, "vw": c, "n": 50, "t": ms}
 
 
 def stamp(day):
@@ -153,9 +155,10 @@ def record_momentum_history(directory, days, instruments=MOMENTUM_INSTRUMENTS):
     tickers = [{"ticker": t, "type": "CS", "market": "stocks"} for t in names]
     last_sectors = None
     for i, day in enumerate(days):
+        ms = midnight_ms(day)
         bars = [{"T": t, "o": 100.0, "h": 103.0, "l": 99.0, "c": 100.0 + (i % 200) * 0.01, "v": 5000000, "vw": 100.0,
-                 "n": 50, "t": 0} for t in NAMED]
-        bars += [momentum_bar(t, n, i) for n, t in enumerate(names)]
+                 "n": 50, "t": ms} for t in NAMED]
+        bars += [momentum_bar(t, n, i, ms) for n, t in enumerate(names)]
         record.write(directory, {"kind": "universe", "source": "massive", "session": day.isoformat(),
                                  "fetched_at": stamp(day), "adjusted": False, "ticker_type": "CS",
                                  "bars": bars, "tickers": tickers})
@@ -330,9 +333,10 @@ def record_stress_history(directory, days, names, broken=()):
     tickers = [{"ticker": t, "type": "CS", "market": "stocks"} for t in names]
     last_sectors = None
     for i, day in enumerate(days):
+        ms = midnight_ms(day)
         bars = [{"T": t, "o": 100.0, "h": 103.0, "l": 99.0, "c": 100.0 + (i % 200) * 0.01, "v": 5000000,
-                 "vw": 100.0, "n": 50, "t": 0} for t in NAMED]
-        bars += [dict(momentum_bar(t, n, i), v=-1 if t in broken else 1000 + n) for n, t in enumerate(names)]
+                 "vw": 100.0, "n": 50, "t": ms} for t in NAMED]
+        bars += [dict(momentum_bar(t, n, i, ms), v=-1 if t in broken else 1000 + n) for n, t in enumerate(names)]
         record.write(directory, {"kind": "universe", "source": "massive", "session": day.isoformat(),
                                  "fetched_at": stamp(day), "adjusted": False, "ticker_type": "CS",
                                  "bars": bars, "tickers": tickers})

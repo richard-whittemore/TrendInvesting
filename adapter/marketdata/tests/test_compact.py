@@ -15,7 +15,7 @@ from unittest import mock
 
 from marketdata import __main__ as cli
 from marketdata import encode, nyse_calendar, record, sectors
-from marketdata.tests.test_encode import (ALL_SESSIONS, FIRST, IDENTITY, REPO, bar_of, bars_for, break_bar, build, of,
+from marketdata.tests.test_encode import (ALL_SESSIONS, FIRST, IDENTITY, REPO, bar_of, bars_for, break_bar, build, dated, of,
                                           rewrite, row, run, stamp, unadjustable_ddd)
 from marketdata.tests.test_sectors import iwv_csv, screener
 
@@ -356,6 +356,7 @@ def build_churn(d):
             bars.append(row(t, c, v=1000 * (n + 1)))
         big = 1e30 * (1 + (i % 7) * 0.001) / (2 if day >= split_big else 1)
         bars.append(row("BIG", big, v=1, spread=big * 0.01))
+        bars = dated(day, bars)
         if i == 280:
             next(b for b in bars if b["T"] == "C03")["h"] = 1.0   # a high below the close
         if i < 20:

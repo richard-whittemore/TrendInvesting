@@ -67,6 +67,47 @@ def require_settled(session, now=_now, settle=SETTLE):
         raise NotSettled("session {} is not recordable before {}".format(session, ready.isoformat()))
 
 
+def _check_raw_bars(bars, adjusted, session, label):
+    """Check every whole-market bar before filtering (manual, Market data, Recording)."""
+    if adjusted is not False:
+        raise MissingData("{}: expected adjusted=false, got {!r}".format(label, adjusted))
+    if not isinstance(bars, list):
+        raise MissingData("{}: expected a list of bars".format(label))
+    for index, row in enumerate(bars):
+        stamp = row.get("t") if isinstance(row, dict) else None
+        if type(stamp) is not int:
+            raise MissingData("{}: bar {} has invalid timestamp t={!r}".format(label, index, stamp))
+        try:
+            day = _bar_day(row)
+        except (OverflowError, OSError, ValueError):
+            raise MissingData("{}: bar {} has invalid timestamp t={!r}".format(label, index, stamp)) from None
+        if day != session:
+            raise MissingData("{}: bar {} ({}) timestamp t={} is {} in New York, expected {}".format(
+                label, index, row.get("T"), stamp, day, session))
+
+
+def grouped_bars(body, session):
+    """Require a raw Massive response for this session (manual, Market data, Recording)."""
+    label = "Massive grouped response for {}".format(session)
+    bars = body.get("results") if isinstance(body, dict) else None
+    if not bars:
+        raise MissingData("{}: no bars for trading day {}".format(label, session))
+    _check_raw_bars(bars, body.get("adjusted"), session, label)
+    return bars
+
+
+def check_bar_recording(rec, path, kind, session, gap):
+    """Bind the digest-checked record to its requested kind and date (manual, Market data, Recording)."""
+    if not isinstance(rec, dict):
+        raise MissingData("{}: expected a {} recording".format(path, kind))
+    for field, expected in (("kind", kind), ("session", session.isoformat())):
+        if rec.get(field) != expected:
+            raise MissingData("{}: expected {} {!r}, got {!r}".format(path, field, expected, rec.get(field)))
+    if not rec.get("bars"):
+        raise gap("{}: recording for {} has no bars".format(path, session))
+    _check_raw_bars(rec["bars"], rec.get("adjusted"), session, path)
+
+
 def find_session(client, asof, now=_now, settle=SETTLE):
     """(day, grouped body) of the latest NYSE trading day on or before
     ``asof``. Holidays come from the calendar; an empty response on a trading
@@ -75,8 +116,7 @@ def find_session(client, asof, now=_now, settle=SETTLE):
     day = nyse_calendar.on_or_before(asof)
     require_settled(day, now, settle)
     body = client.grouped(day)
-    if not body.get("results"):
-        raise MissingData("no bars for trading day {}".format(day))
+    grouped_bars(body, day)
     return day, body
 
 
@@ -88,14 +128,12 @@ def fetch_universe(client, session, now=_now, grouped_body=None):
     that session; ranking itself is a Go rule (ADR 0026 point 1, "Universe").
     No bars or no tickers fails closed (ADR 0026 point 5)."""
     body = grouped_body if grouped_body is not None else client.grouped(session)
-    bars = body.get("results") or []
-    if not bars:
-        raise MissingData("no grouped daily bars for session {}".format(session))
+    bars = grouped_bars(body, session)
     tickers = _rows(client.tickers(session, "CS"))
     if not tickers:
         raise MissingData("no common-stock reference tickers for session {}".format(session))
     return {"kind": "universe", "source": SOURCE, "session": session.isoformat(),
-            "fetched_at": _stamp(now), "adjusted": False, "ticker_type": "CS",
+            "fetched_at": _stamp(now), "adjusted": body["adjusted"], "ticker_type": "CS",
             "bars": bars, "tickers": tickers}
 
 
