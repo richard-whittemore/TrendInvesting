@@ -289,9 +289,15 @@ func refusalMark(t *testing.T, input journal.Entry) journal.Entry {
 		event.InputRefusedPayload{InputID: input.Envelope.ID, InputType: input.Envelope.Type, Reason: "refused by the gate"})
 }
 
+func failedRetirementMark(t *testing.T, retired journal.Entry) journal.Entry {
+	t.Helper()
+	return recorded(t, journal.KindDecision, "failed:"+retired.Envelope.ID, event.InputRefusedEventType, event.InputProcessingFailedVersion,
+		event.InputProcessingFailedPayload{InputID: retired.Envelope.ID, InputType: retired.Envelope.Type, Outcome: event.OutcomeProcessingFailed, Reason: "failed to count retirement"})
+}
+
 // A marked retirement leaves the incident's attempt spent even if the adapter
 // later settles the sale (ADR 0019, amended 2026-10-17, reading 4; ADR 0027,
-// note of 2026-12-17).
+// note of 2026-12-17, "a refused venue report is marked in the log").
 func TestRefusedRetirementLeavesSaleAttempted(t *testing.T) {
 	const sale = "joint-sale-1"
 	released := endedWithAnUnsentSale(t)
@@ -351,8 +357,6 @@ func saleApproval(attempted bool, retired int) event.OperatorRunApprovedPayload 
 func TestDamagedSaleMarkRefusesApprovalAndStart(t *testing.T) {
 	const sale = "joint-sale-1"
 	retired := retiredEntry(t, sale)
-	failed := recorded(t, journal.KindDecision, "failed:"+retired.Envelope.ID, event.InputRefusedEventType, event.InputProcessingFailedVersion,
-		event.InputProcessingFailedPayload{InputID: retired.Envelope.ID, InputType: retired.Envelope.Type, Outcome: event.OutcomeProcessingFailed, Reason: "failed to count retirement"})
 	wrong := refusalMark(t, saleReported(t, "other"))
 	for _, c := range []struct {
 		name             string
@@ -360,7 +364,7 @@ func TestDamagedSaleMarkRefusesApprovalAndStart(t *testing.T) {
 		processingFailed bool
 	}{
 		{"retirement", retired, wrong, false},
-		{"processing failed", retired, failed, true},
+		{"processing failed", retired, failedRetirementMark(t, retired), true},
 		{"fill", fillOf(t, sale, "joint"), wrong, false},
 		{"lifecycle", saleReported(t, sale), wrong, false},
 		{"unknown order may name the sale", saleReported(t, "unknown"), wrong, false},
@@ -383,22 +387,70 @@ func TestDamagedSaleMarkRefusesApprovalAndStart(t *testing.T) {
 	}
 }
 
+// A misplaced mark puts the evidence it names in doubt even when its own
+// group has nothing to do with the sale (ADR 0027, notes of 2026-12-17).
+func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
+	const sale = "joint-sale-1"
+	retired := retiredEntry(t, sale)
+	fill := fillOf(t, sale, "joint")
+	report := saleReported(t, sale)
+	released := endedWithAnUnsentSale(t)
+	unrelated := sessionInput(t, "session:2")
+	for _, c := range []struct {
+		name        string
+		tail        []journal.Entry
+		mark        journal.Entry
+		settlements []event.NeverSentSettlement
+	}{
+		{"retirement", []journal.Entry{retired, unrelated}, refusalMark(t, retired), nil},
+		{"processing failed", []journal.Entry{retired, unrelated}, failedRetirementMark(t, retired), nil},
+		{"fill", []journal.Entry{fill, unrelated}, refusalMark(t, fill), nil},
+		{"lifecycle", []journal.Entry{report, unrelated}, refusalMark(t, report), nil},
+		{"settlement release", []journal.Entry{unrelated}, refusalMark(t, released[0]), []event.NeverSentSettlement{neverSent(sale)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			entries := append(slices.Clone(released), c.tail...)
+			entries = append(entries, c.mark)
+			approval := saleApproval(false, 1)
+			approval.IncidentInForce.SaleSettlements = c.settlements
+			check := func(reader string, err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), "engine: the sale attempt in run-1.log cannot be read back:") || !strings.Contains(err.Error(), c.mark.Envelope.ID) {
+					t.Errorf("%s = %v, want unreadable sale attempt naming %s", reader, err, c.mark.Envelope.ID)
+				}
+			}
+			_, err := restart.ReadEndState(entries, "joint", "run-1.log", c.settlements...)
+			check("ReadEndState", err)
+			check("CheckSaleAttempt", restart.CheckSaleAttempt(entries, approval, "run-1.log"))
+		})
+	}
+}
+
 // Only marks on evidence for the incident's sales or a supplied settlement
 // affect this reading (ADR 0019, amended 2026-10-17, reading 4). An unknown
 // order may name every earlier release (ADR 0026, point 2, "Boost").
 func TestDamagedMarkOutsideTheSaleAttempt(t *testing.T) {
 	const sale = "joint-sale-1"
 	wrong := refusalMark(t, saleReported(t, "wrong"))
+	checkRetired := func(t *testing.T, entries []journal.Entry) {
+		t.Helper()
+		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+		if err != nil || end.SaleAttempted || end.SaleRetiredAttempts != 1 {
+			t.Errorf("ReadEndState: attempted=%v retired=%d err=%v, want only the sale retired", end.SaleAttempted, end.SaleRetiredAttempts, err)
+		}
+		if err := restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"); err != nil {
+			t.Errorf("CheckSaleAttempt = %v, want no error", err)
+		}
+	}
+	t.Run("misplaced mark names another released order's fill", func(t *testing.T) {
+		other := fillOf(t, "other", "joint")
+		entries := append(endedWithAnUnsentSale(t), saleReleased(t, "other"), other, sessionInput(t, "session:2"), refusalMark(t, other), retiredEntry(t, sale))
+		checkRetired(t, entries)
+	})
 	for _, input := range []journal.Entry{saleCleared(t, "other"), retiredEntry(t, "other"), fillOf(t, "other", "joint"), saleReported(t, "other")} {
 		t.Run(input.Envelope.Type, func(t *testing.T) {
 			entries := append(endedWithAnUnsentSale(t), saleReleased(t, "other"), input, wrong, retiredEntry(t, sale))
-			end, err := restart.ReadEndState(entries, "joint", "run-1.log")
-			if err != nil || end.SaleAttempted || end.SaleRetiredAttempts != 1 {
-				t.Errorf("ReadEndState: attempted=%v retired=%d err=%v, want only the sale retired", end.SaleAttempted, end.SaleRetiredAttempts, err)
-			}
-			if err := restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"); err != nil {
-				t.Errorf("CheckSaleAttempt = %v, want no error", err)
-			}
+			checkRetired(t, entries)
 		})
 	}
 	t.Run("Normal", func(t *testing.T) {
@@ -410,16 +462,27 @@ func TestDamagedMarkOutsideTheSaleAttempt(t *testing.T) {
 	})
 }
 
-// A settlement is checked even for a log ending Normal (ADR 0019, "A sale
-// an ended run never sent"). A damaged mark on its order refuses the reading.
+// A settlement is checked even for a log ending Normal (ADR 0019, refinement
+// of 2026-10-22, "A sale an ended run never sent"). A damaged mark on its
+// order refuses the reading and the start of a run carrying the settlement.
 func TestDamagedMarkOnASettledOrder(t *testing.T) {
 	const sale = "joint-sale-1"
 	wrong := refusalMark(t, saleReported(t, "wrong"))
+	checkStart := func(t *testing.T, tail ...journal.Entry) {
+		t.Helper()
+		entries := append(endedWithAnUnsentSale(t), tail...)
+		approval := saleApproval(false, 1)
+		approval.IncidentInForce.SaleSettlements = []event.NeverSentSettlement{neverSent(sale)}
+		if err := restart.CheckSaleAttempt(entries, approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
+			t.Errorf("CheckSaleAttempt = %v, want unreadable sale attempt in run-1.log", err)
+		}
+	}
 	t.Run("release input", func(t *testing.T) {
 		entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, sale), wrong}
 		if _, err := restart.ReadEndState(entries, "joint", "run-1.log", neverSent(sale)); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
 			t.Errorf("ReadEndState = %v, want unreadable sale attempt in run-1.log", err)
 		}
+		checkStart(t, wrong)
 	})
 	t.Run("unrelated mark before release", func(t *testing.T) {
 		entries := []journal.Entry{saleReported(t, "unknown"), wrong, sessionInput(t, "session:1"), saleReleased(t, sale)}
@@ -434,6 +497,7 @@ func TestDamagedMarkOnASettledOrder(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
 				t.Errorf("ReadEndState = %v, want unreadable sale attempt in run-1.log", err)
 			}
+			checkStart(t, input, wrong)
 		})
 	}
 }

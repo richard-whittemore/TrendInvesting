@@ -96,8 +96,9 @@ type PendingCashRead struct {
 // released and the adapter never sent (ReadSettlements): those of another
 // log are left out, and each of logName's is applied after the log's last
 // record, since its run had ended (saleAttemptAtEnd). A retirement marked
-// refused leaves the sale attempted (ADR 0027, note of 2026-12-17). A
-// damaged mark on evidence for the incident's sales or a settlement,
+// refused leaves the sale attempted (ADR 0027, note of 2026-12-17, "a
+// refused venue report is marked in the log"). A damaged mark beside or
+// naming evidence for the incident's sales or a settlement,
 // undecodable evidence or a settlement the log does not bear out refuses
 // the reading, naming logName, even if the owner will clear the incident.
 func ReadEndState(entries []journal.Entry, accountID, logName string, settlements ...event.NeverSentSettlement) (EndState, error) {
@@ -234,14 +235,17 @@ type saleAttempt struct {
 // a refusal leaves the attempt spent even if the log plans and retires a
 // later sale (countPassed).
 //
-// A retirement marked refused retired nothing (ADR 0027, note of 2026-12-17).
-// Rules 1.43.0 could also mark a report the engine counted. To fail closed,
+// A retirement marked refused retired nothing (ADR 0027, note of 2026-12-17,
+// "a refused venue report is marked in the log"). Rules 1.43.0 could also
+// mark a report the engine counted (ADR 0027, note of 2026-12-17, "a report
+// counted before the engine failed is not a refusal"). To fail closed,
 // neither a later retirement nor an adapter settlement of that order can
 // free the attempt. A marked fill or lifecycle report still names its order
 // (ADR 0026, point 2, "Boost"). A damaged mark, including a processing
-// failure (journal.Refusals), on a retirement or venue report that may name
-// an incident sale or an order being settled, or on the input a settlement
-// names, refuses the reading and names logName (AGENTS.md).
+// failure (journal.Refusals), refuses the reading and names logName if it
+// stands beside or names a retirement or venue report that may identify
+// an incident sale or an order being settled, or the input a settlement
+// names (AGENTS.md).
 //
 // Each settlement (event.NeverSentSettlement) is checked after the last
 // record by the same retirement rule and must name the input whose committed
@@ -279,13 +283,18 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	input := "" // the input whose decisions the entry is among
 	r := newRetirements(accountID)
 	refusals := journal.Refusals(entries)
+	misplaced := misplacedRefusalMarks(entries)
 	for i, entry := range entries {
 		env := entry.Envelope
 		refusal, marked := refusals[i]
+		damage := refusal.Damaged
 		if entry.Kind == journal.KindInput {
 			input = env.ID
-			if refusal.Damaged != nil && (settlementInputs[input] || r.reportNamesSale(env, sales, settling)) {
-				return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, refusal.Damaged)
+			if damage == nil {
+				damage = misplaced[input]
+			}
+			if damage != nil && (settlementInputs[input] || r.reportNamesSale(env, sales, settling)) {
+				return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, damage)
 			}
 		}
 		switch {
@@ -321,12 +330,13 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				return saleAttempt{}, err
 			}
 			id := p.ClientOrderID
-			if refusal.Damaged != nil && (sales[id] || settling[id]) {
-				return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, refusal.Damaged)
+			if damage != nil && (sales[id] || settling[id]) {
+				return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, damage)
 			}
 			// Keep the refusal even at a schema this build cannot apply.
 			// A later retirement or settlement cannot undo the mark
-			// (ADR 0027, note of 2026-12-17; journal.Refusals).
+			// (ADR 0027, note of 2026-12-17, "a refused venue report
+			// is marked in the log"; journal.Refusals).
 			if marked {
 				markedRetirements[id] = true
 			}
@@ -378,6 +388,33 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		}
 	}
 	return a, nil
+}
+
+// misplacedRefusalMarks indexes marks by the input ID they name outside
+// their own group (ADR 0027). journal.Refusals checks the input beside
+// each mark. Even a mark that fails validation can identify another input
+// whose evidence is in doubt, so read only the fields both versions share.
+func misplacedRefusalMarks(entries []journal.Entry) map[string]error {
+	misplaced := map[string]error{}
+	var input event.Envelope
+	for _, entry := range entries {
+		if entry.Kind == journal.KindInput {
+			input = entry.Envelope
+			continue
+		}
+		mark := entry.Envelope
+		if mark.Type != event.InputRefusedEventType {
+			continue
+		}
+		var named struct {
+			ID   string `json:"input_id"`
+			Type string `json:"input_type"`
+		}
+		if json.Unmarshal(mark.Payload, &named) == nil && named.ID != "" && (named.ID != input.ID || named.Type != input.Type) {
+			misplaced[named.ID] = fmt.Errorf("%s %s names input %s %s but is not recorded beside it", mark.Type, mark.ID, named.Type, named.ID)
+		}
+	}
+	return misplaced
 }
 
 // refuse records that the log or this build refuses a retirement of the
@@ -590,7 +627,8 @@ func (s SaleRetirements) Retire(inputID string, p event.OrderRetiredPayload) boo
 // refuses the approval (fail closed, AGENTS.md). The owner may state a hand
 // sale the log does not record. Even then, or when clearing the incident,
 // the attempt must be readable, including its refusal marks (ADR 0027,
-// note of 2026-12-17). logName names the approved log in a refusal.
+// note of 2026-12-17, "a refused venue report is marked in the log").
+// logName names the approved log in a refusal.
 func CheckSaleAttempt(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
 	in := approval.IncidentInForce
 	if in == nil {

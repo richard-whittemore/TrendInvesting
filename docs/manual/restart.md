@@ -157,10 +157,11 @@ fraction of a share, don't start the run, and open an issue.
 If a refusal mark is damaged or names the wrong input, `operator approve`
 can't tell whether the engine counted the report. It refuses the log with
 `cannot be read back` for the Traditional IRA. For Boost, it and the fresh
-run's start check refuse a damaged mark on a retirement, fill or order
-status that may name an incident sale or an order being settled, or on the
-input a settlement names. Both check the sales of the incident the log
-ended in, even when the approval clears it or states the attempt spent.
+run's start check refuse the log if a damaged mark stands beside or names
+a retirement, fill or order status that may identify an incident sale or
+an order being settled, or the input a settlement names. Both check the
+sales of the incident the log ended in, even when the approval clears it
+or states the attempt spent.
 Neither `-clear-incident` nor `-sale-attempted` bypasses a refusal. Leave
 the log unchanged, check every open order at IBKR and open an issue.
 
