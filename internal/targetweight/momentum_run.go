@@ -501,10 +501,14 @@ func (r *momentumRun) applySession(in event.Envelope) ([]event.Envelope, error) 
 	case !slices.Equal(p.InstrumentIDs, slices.Sorted(maps.Keys(r.bars))):
 		return nil, fmt.Errorf("targetweight: session %s names %v, but bars arrived for %v", date, p.InstrumentIDs, slices.Sorted(maps.Keys(r.bars)))
 	}
+	for _, id := range p.InstrumentIDs {
+		if bar := r.bars[id]; !bar.PeriodEnd.Equal(p.PeriodEnd) {
+			return nil, fmt.Errorf("targetweight: bar %s for %s is not the session %s being closed", bar.PeriodEnd, id, p.PeriodEnd)
+		}
+	}
 	b := &emissions{h: r.h, in: in, at: p.PeriodEnd}
 	if pd := r.pending; pd != nil {
 		// The session after the one awaiting its histories closed first.
-		r.pending = nil
 		prev, _ := slices.BinarySearch(r.calendar, pd.session) // the last session closed is on the calendar
 		detail := fmt.Sprintf("a retraction made %s the last session before the rebalance, but %d of the close histories of the %d members ranked from its universe snapshot had arrived when the session closing %s did",
 			pd.session, len(pd.histories), len(pd.ranked), p.PeriodEnd.Format(time.RFC3339))
@@ -512,12 +516,53 @@ func (r *momentumRun) applySession(in event.Envelope) ([]event.Envelope, error) 
 			return nil, err
 		}
 	}
+	decide, _ := momentum.IsDecisionSession(date, r.calendar[at+1]) // both on the validated calendar
+	if len(r.histories) > 0 && (!decide || r.universe == nil || r.universe.Session != date) {
+		return nil, fmt.Errorf("targetweight: close histories arrived for the session %s, which is not a decision session with its universe snapshot", date)
+	}
+	if err := r.missed(b, at); err != nil {
+		return nil, err
+	}
+	if !decide {
+		// All checks have passed on an ordinary day. Avoid copying the
+		// entire history window for each session between decisions.
+		if b.err == nil {
+			r.recordBars(p, date)
+			r.trim(at)
+		}
+		return b.result()
+	}
+
+	next := r.stageCloses()
+	next.recordBars(p, date)
+	out, err := next.closeDecisionSession(b, at)
+	if err == nil {
+		*r = next
+	}
+	return out, err
+}
+
+// stageCloses isolates the price books until the session or pending decision
+// passes validation (ADR 0017). Trimming can touch even a name with no bar.
+func (r *momentumRun) stageCloses() momentumRun {
+	next := *r
+	next.adjusted = make(map[string]map[string]float64, len(r.adjusted))
+	for id, closes := range r.adjusted {
+		next.adjusted[id] = maps.Clone(closes)
+	}
+	next.bases = maps.Clone(r.bases)
+	return next
+}
+
+// recordBars advances a validated session in instrument order. A decision
+// session must use staged books until its histories and decision agree.
+func (r *momentumRun) recordBars(p event.SessionClosedPayload, date string) {
+	r.pending = nil
+	r.last, r.lastEnd = date, p.PeriodEnd
 	r.raw = make(map[string]float64, len(r.bars))
 	r.barred = make(map[string]bool, len(r.bars))
-	for id, bar := range r.bars {
-		if !bar.PeriodEnd.Equal(p.PeriodEnd) {
-			return nil, fmt.Errorf("targetweight: bar %s for %s is not the session %s being closed", bar.PeriodEnd, id, p.PeriodEnd)
-		}
+	for _, id := range p.InstrumentIDs {
+		bar := r.bars[id]
 		if r.adjusted[id] == nil {
 			r.adjusted[id] = map[string]float64{}
 		}
@@ -528,27 +573,25 @@ func (r *momentumRun) applySession(in event.Envelope) ([]event.Envelope, error) 
 		r.barred[id] = true
 	}
 	r.bars = map[string]event.CompletedBarAdjustedPayload{}
-	reason, missing, err := r.mergeHistories(date, at)
+}
+
+func (r *momentumRun) closeDecisionSession(b *emissions, at int) ([]event.Envelope, error) {
+	reason, missing, err := r.mergeHistories(r.last)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.missed(b, at); err != nil {
-		return nil, err
-	}
-	r.last, r.lastEnd = date, p.PeriodEnd
+	r.histories = map[string]event.CloseHistoryPayload{}
 	r.trim(at)
-
-	decide, _ := momentum.IsDecisionSession(date, r.calendar[at+1]) // both on the validated calendar
 	switch {
-	case !decide || p.PeriodEnd.Before(r.h.decideFrom):
+	case r.lastEnd.Before(r.h.decideFrom):
 		return b.result()
 	case missing != "":
-		if err := r.withheldAt(b, decisionID(r.h.cfg.AccountID, p.PeriodEnd), date, p.PeriodEnd, at, reason, missing); err != nil {
+		if err := r.withheldAt(b, decisionID(r.h.cfg.AccountID, r.lastEnd), r.last, r.lastEnd, at, reason, missing); err != nil {
 			return nil, err
 		}
 		return b.result()
 	}
-	return r.decide(b, p.PeriodEnd, at, r.universe)
+	return r.decide(b, r.lastEnd, at, r.universe)
 }
 
 // withheldAt journals a withheld decision for calendar session at (session,
@@ -691,7 +734,6 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 		return b.result()
 	}
 	r.skipped(b, plan.Skipped)
-	h.gate.RecordDecision(id)
 	reb := &rebalance{
 		decisionID: id, decision: p, session: end, snapshot: *r.snapshot, prices: maps.Clone(r.raw),
 		buys: plan.Buys, sold: map[string]int64{}, working: working, sellsPlanned: len(plan.Sells),
@@ -701,13 +743,26 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 	for _, pick := range p.WithheldPicks {
 		reb.withheld[pick.InstrumentID] = true
 	}
-	r.rebalance = reb
-	for _, o := range r.check(b, reb, plan.Sells, 0) {
+	// A dry-run can reach the buy phase after releasing and ending sells
+	// in this same input (ADR 0026, point 3). Commit the gate and reports
+	// with their rebalance only after every check and stamp (ADR 0017).
+	next, staged := *r, *h
+	staged.gate = h.gate.StageIRADecision()
+	staged.released = maps.Clone(h.released)
+	next.h, staged.momentum = &staged, &next
+	next.orders, next.rebalance = r.orders.StageReleases(), reb
+	b.h = &staged
+	staged.gate.RecordDecision(id)
+	for _, o := range next.check(b, reb, plan.Sells, 0) {
 		reb.sells = append(reb.sells, o.ClientOrderID)
 	}
-	r.endUnsent(b, reb.sells)
-	if r.sellsTerminal(reb) {
-		r.planBuys(b)
+	next.endUnsent(b, reb.sells)
+	if next.sellsTerminal(reb) {
+		next.planBuys(b)
+	}
+	if b.err == nil {
+		h.gate, h.released = staged.gate, staged.released
+		r.orders, r.rebalance = next.orders, reb
 	}
 	return b.result()
 }

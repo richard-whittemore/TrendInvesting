@@ -87,20 +87,29 @@ func (r *momentumRun) applyPendingHistory(in event.Envelope, p event.CloseHistor
 	if err := r.onCalendar(in, p); err != nil {
 		return nil, err
 	}
-	pd.histories[p.InstrumentID] = p
-	if len(pd.histories) < len(pd.ranked) {
+	if len(pd.histories)+1 < len(pd.ranked) {
+		pd.histories[p.InstrumentID] = p
 		return nil, nil
 	}
-	r.pending = nil
-	if err := r.merge(pd.ranked, pd.closes, pd.histories); err != nil {
+	histories := maps.Clone(pd.histories)
+	histories[p.InstrumentID] = p
+	next := r.stageCloses()
+	next.raw = maps.Clone(r.raw)
+	if err := next.merge(pd.ranked, pd.closes, histories); err != nil {
 		return nil, err
 	}
 	at, _ := slices.BinarySearch(r.calendar, pd.session) // the last session closed is on the calendar
-	return r.decide(&emissions{h: r.h, in: in, at: pd.end}, pd.end, at, &pd.universe)
+	out, err := next.decide(&emissions{h: r.h, in: in, at: pd.end}, pd.end, at, &pd.universe)
+	if err == nil {
+		next.pending = nil
+		*r = next
+	}
+	return out, err
 }
 
 // mergeHistories adds the close histories held to the run's adjusted closes
-// at the close of calendar session at (date), after that session's bars.
+// after the decision session's bars. applySession has checked that any
+// histories belong to this session and have its snapshot.
 //
 // Histories arrive only for a decision session, and they must name exactly
 // the members this run ranks from that session's universe snapshot
@@ -113,15 +122,9 @@ func (r *momentumRun) applyPendingHistory(in event.Envelope, p event.CloseHistor
 // member ranked that has no bar is withheld as missing-bars (barsMissing).
 // Neither is decided from the bars of the names held alone (ADR 0026, point
 // 5, "fail closed").
-func (r *momentumRun) mergeHistories(date string, at int) (reason, missing string, err error) {
+func (r *momentumRun) mergeHistories(date string) (reason, missing string, err error) {
 	histories := r.histories
-	r.histories = map[string]event.CloseHistoryPayload{}
-	decide, _ := momentum.IsDecisionSession(date, r.calendar[at+1]) // both on the validated calendar
-	held := r.universe != nil && r.universe.Session == date
-	if len(histories) > 0 && (!decide || !held) {
-		return "", "", fmt.Errorf("targetweight: close histories arrived for the session %s, which is not a decision session with its universe snapshot", date)
-	}
-	if !decide || !held {
+	if r.universe == nil || r.universe.Session != date {
 		return "", "", nil
 	}
 	if !r.compact {
@@ -176,13 +179,18 @@ func (r *momentumRun) merge(ranked []string, closes map[string]float64, historie
 		if raw, ok := r.raw[id]; ok && raw != closes[id] {
 			return fmt.Errorf("targetweight: the universe row close %v for %s disagrees with its bar's raw close %v", closes[id], id, raw)
 		}
-		if r.adjusted[id] == nil {
-			r.adjusted[id] = map[string]float64{}
-		}
 		for _, c := range h.Closes {
 			if held, ok := r.adjusted[id][c.Session]; ok && held != c.Close {
 				return fmt.Errorf("targetweight: the close history for %s gives %v on %s, but the run holds %v", id, c.Close, c.Session, held)
 			}
+		}
+	}
+	for _, id := range ranked {
+		h := histories[id]
+		if r.adjusted[id] == nil {
+			r.adjusted[id] = map[string]float64{}
+		}
+		for _, c := range h.Closes {
 			r.adjusted[id][c.Session] = c.Close
 		}
 		r.bases[id] = h.AdjustedBase

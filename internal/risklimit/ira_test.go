@@ -1,6 +1,7 @@
 package risklimit_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,65 @@ func checkBook(t *testing.T, g *risklimit.Gate, book risklimit.Book, plan ...ris
 		}
 	}
 	return outcomes
+}
+
+func TestStageIRADecisionIsolatesAnotherSellOfTheSameInstrument(t *testing.T) {
+	withSell := func() *risklimit.Gate {
+		g := iraGate(t, 0)
+		released(t, check(t, g, order(event.OrderSideSell, 10, 100))[0])
+		return g
+	}
+	live, before := withSell(), withSell()
+	staged := live.StageIRADecision()
+	second := iraOrder("SPY", event.OrderSideSell, 5)
+	second.Planned.Tag, second.Planned.HeldQuantity = "targets-decided:joint:2025-03-05", 100
+	staged.RecordDecision(second.Planned.Tag)
+	book := holding("SPY", 100)
+	book.WorkingSells = map[string]int64{"SPY": staged.PendingSells("SPY")}
+	released(t, checkBook(t, staged, book, second)[0])
+	if got := staged.PendingSells("SPY"); got != 15 {
+		t.Fatalf("staged pending sells %d, want 15", got)
+	}
+	if !reflect.DeepEqual(live, before) {
+		t.Error("staged decision changed the live gate")
+	}
+}
+
+// Discarding a decision must preserve the live incident and alert state so
+// retrying the input gives the same refusals (ADR 0017, ADR 0026 point 3).
+func TestStageIRADecisionDiscardsRefusals(t *testing.T) {
+	t.Run("refusal after transition to Degraded", func(t *testing.T) {
+		live, before := iraGate(t, 0), iraGate(t, 0)
+		for range 2 {
+			staged := live.StageIRADecision()
+			out := checkBook(t, staged, risklimit.Book{CashAvailable: 50},
+				iraOrder("AAA", event.OrderSideBuy, 100), iraOrder("BBB", event.OrderSideBuy, 10))
+			refusedFor(t, out[0], event.RefusedInsufficientCash)
+			if staged.State() != risklimit.StateDegraded || staged.Incident() == "" {
+				t.Fatal("cash breach did not start a staged Degraded incident")
+			}
+			refusedFor(t, out[1], event.RefusedEngineDegraded)
+			if !reflect.DeepEqual(live, before) {
+				t.Fatal("discarded decision changed the live gate after a Degraded transition")
+			}
+		}
+	})
+	t.Run("kill switch", func(t *testing.T) {
+		live, before := iraGate(t, 0), iraGate(t, 0)
+		kill(t, live, "kill:1", true)
+		kill(t, before, "kill:1", true)
+		for range 2 {
+			staged := live.StageIRADecision()
+			out := check(t, staged, order(event.OrderSideSell, 1, 10))[0]
+			refusedFor(t, out, event.RefusedKillSwitch)
+			if !out.Refused.Alert {
+				t.Fatal("first staged kill-switch refusal must alert")
+			}
+			if !reflect.DeepEqual(live, before) {
+				t.Fatal("discarded kill-switch refusal changed the live gate")
+			}
+		}
+	})
 }
 
 // TestIRAExposureIsAccountWideAtBelowAndAbove holds 4,000 of IEF and buys

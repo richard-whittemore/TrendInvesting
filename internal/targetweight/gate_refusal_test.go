@@ -129,3 +129,26 @@ func TestAReportOnlyTheGateRefusesLeavesTheHandlerAsItWas(t *testing.T) {
 		}
 	}
 }
+
+// CheckMomentumBuyFailure simulates a defect in the buy phase after
+// dry-run sells have been released and ended (ADR 0026, points 2 and 3).
+// A validated configuration never supplies a negative fee.
+func CheckMomentumBuyFailure(t *testing.T, live, before *Handler, in event.Envelope) {
+	t.Helper()
+	fee := live.momentum.exec.MaxFeesPerOrder
+	live.momentum.exec.MaxFeesPerOrder = -1
+	out, err := live.Apply(t.Context(), in)
+	live.momentum.exec.MaxFeesPerOrder = fee
+	if len(out) != 0 || err == nil || !strings.Contains(err.Error(), "buy cost: quantity, price and fees must be finite and nonnegative") {
+		t.Fatalf("got %d emissions and %v, want only the buy reservation error", len(out), err)
+	}
+	if !reflect.DeepEqual(live.gate, before.gate) {
+		t.Error("refusal changed the gate")
+	}
+	if !reflect.DeepEqual(live.released, before.released) {
+		t.Error("refusal changed the handler's released orders")
+	}
+	if !reflect.DeepEqual(live.momentum.orders, before.momentum.orders) {
+		t.Error("refusal changed the order reports")
+	}
+}
