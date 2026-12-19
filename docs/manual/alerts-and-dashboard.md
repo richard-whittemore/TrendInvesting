@@ -478,8 +478,10 @@ writes to the log like any other input; the reporter reads it there and
 stops repeating that alert. Acknowledging changes no state: the account stays
 Degraded or Halted until recovery (`docs/runbooks/halted-account.md`, and
 `docs/runbooks/reconciliation.md` for a reconciliation).
-Record it on the server with `operator acknowledge`, pasting the key from
-the alert ([operator](operator.md), "Acknowledging an alert"). The engine
+Record it on the server with `operator acknowledge` and the full key
+([operator](operator.md), "Acknowledging an alert"). A key that carries an
+account number reads `[redacted]` on ntfy and Pushover, so read such a key on
+the server, never from the phone ("Account numbers on the phone", below). The engine
 journals it only when it takes its next input from the adapter, so with the
 engine stopped the repeats continue until it runs; the reporter's first run
 after that sends the alert no more.
@@ -525,9 +527,10 @@ refused journal) pages you then. If it is one that repeats (the section
 above; a reconciliation that needs action does, a lost heartbeat and a refused journal do not),
 **its repeats continue overnight, every 30 minutes, until you acknowledge
 it**. An operational one, such as a failed unit, reaches Pushover only when a
-session is near, with the default setting. To silence one, acknowledge it with
-`operator acknowledge` ([operator](operator.md), "Acknowledging an alert");
-acknowledging changes no state. If you want quiet hours, that is your
+session is near, with the default setting. To stop a repeating alert, run
+[`operator acknowledge`](operator.md#acknowledging-an-alert) with its full key.
+If the phone shows `[redacted]`, [find the full key on the server](#account-numbers-on-the-phone).
+Acknowledging changes no state. If you want quiet hours, that is your
 decision to make: narrow the timer's `OnCalendar=` and record the choice
 here. A run that takes more than 4 minutes is stopped, so the next firing is
 never skipped; each delivery is saved as it is made, so a run stopped
@@ -667,14 +670,13 @@ The delivery rules:
 - Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
   that does not answer in time has failed and is retried next run, so one
   stalled channel cannot hold up the other alerts.
-- On the public ntfy.sh relay, a reconciliation alert is sent in a shorter
-  form that names what is in doubt (the instruments and the cash) but no
-  figure; the figures go to your own ntfy server and the alerts repository
-  (Pushover carries only the short page, "Pushover details" below). When the
-  reconciliation could not be verified (Halted), the short form says only
-  that, and that you should look at the private channel: the reasons it could
-  not compare can carry amounts and share counts, so they go to your own ntfy
-  server and the alerts repository alone.
+- For reconciliation figures and the reasons a comparison failed, read the
+  full alert on your own ntfy server or the dashboard. The public ntfy.sh
+  relay gets a short form without figures. It names the instruments and cash
+  in doubt or, if the reconciliation could not be verified, directs you to
+  the private channel for the reasons. GitHub gets that public form with
+  further redactions ("Alerts as GitHub Issues", below). Pushover carries
+  only the short page ("Pushover details", below).
 - **A page always means an incident.** Pushover pages you for every
   alert it is sent, so it is sent incidents only. The daily summary is routine
   and carries your balances, so it goes to your own ntfy server and nowhere
@@ -821,26 +823,33 @@ page has four parts, each separated by a blank line:
    took its card off the dashboard. The dashboard does list an order not
    acknowledged and a report or clearance not read or refused ("Reading the
    page", below); their pages just do not mention it;
-4. `Alert: <key> (<account>)`, the key you acknowledge it with.
+4. `Alert: <key> (<account>)`, the key you acknowledge it with when it names
+   no account number; one that does reads `[redacted]`, and you read it on
+   the server ("Account numbers on the phone", below).
 
-For example, a reconciliation that found an unexplained difference pages:
+After you install the reporter update, a reconciliation that finds an
+unexplained difference looks like this on Pushover.
 
 ```text
-joint: reconciliation unexplained (morning:r)
+[redacted]: reconciliation unexplained (morning:r)
 
 Follow docs/runbooks/reconciliation.md, "First, in every case".
 
 Full text: the reporter's other channels and the dashboard
 
-Alert: reconciliation:reconciliation-result:joint:r@joint (joint)
+Alert: [redacted] ([redacted])
 ```
 
-Your own ntfy server and the alerts repository still carry the full text,
-unchanged (the public ntfy.sh relay carries the public short form, and a
-channel the reporter cannot deliver to carries nothing until it recovers). What to
-do and the full-text line are never cut. When the message would be too long,
-the title is cut first, with an ellipsis, down to 120 characters; then the
-key and account, which are otherwise kept whole up to their own limits (the
+Read the full key on the server before acknowledging this alert. For the
+full text, use your own ntfy server (account numbers masked) or the dashboard
+for alerts it lists. The public ntfy.sh relay gets the public version when
+there is one. The private GitHub alerts repository uses that same version
+when available and redacts it further. A channel the reporter cannot reach
+carries nothing until it recovers.
+
+The instruction and the full-text line are never cut. To fit a long message,
+the reporter first shortens the title with an ellipsis down to 120 characters
+and then shortens the key and account. Each also has its own limit (the
 key at 512 characters, the account at 128; a longer one is cut with an
 ellipsis). A title the program does not know gets, as what to do, a pointer
 to "Which chapter explains each alert". A pending cash read that is for
@@ -853,7 +862,7 @@ One alert is always one
 message, so a long alert never opens a second emergency. A page carries priority 2 with `retry` 60
 (seconds between the phone's repeats; Pushover's minimum is 30) and `expire`
 1800 (when it stops; Pushover's maximum is 10800); anything else is priority 1.
-It carries no account number and no secret. The reporter reads Pushover's answer back, in full
+It carries no account number ("Account numbers on the phone", below) and no secret. The reporter reads Pushover's answer back, in full
 and within a size limit: only a 2xx answer whose whole body is one JSON object
 with `"status":1` is a delivery. Any other answer, a cut-off or oversized one,
 or none, is a failure that is retried at the next firing, and the error is a
@@ -892,6 +901,75 @@ cancel a page: it stops the
 reporter's repeats, and the page already sent expires on its own or when you
 acknowledge it in the app.
 
+### Account numbers on the phone
+
+**This reporter update is built but not yet installed on the server.**
+Until it is installed, ntfy and Pushover may still show account numbers.
+
+The updated reporter masks IBKR account numbers when sending each copy to
+Pushover, your own ntfy server or the public relay (ADR 0028). It replaces
+each number in the title, body, public body and account field with
+`[redacted]`. It checks for account numbers by shape and also looks for
+the configured account number anywhere in the text, even inside a quoted
+broker message or an order ID.
+
+A key containing an account number becomes `[redacted]` wherever it appears.
+This includes a reconciliation key and a lost-heartbeat key when the journal
+names the paper account. For a repeating alert with a hidden key, ntfy tells
+you where to find the full key on the server. A failed unit's key names the
+unit and its failed run, so it stays readable when it contains no account number.
+
+The reporter's own record of what it sent, its repeats and its Pushover
+receipts keep the full key, so masking changes nothing about when an alert
+repeats or stops. The alert is acknowledged on the server, as before
+("Repeated until you acknowledge it", above), with `operator acknowledge`
+([operator](operator.md), "Acknowledging an alert") and the full key.
+
+The phone copy cannot tell you that key: every key that carries an account
+number reads `[redacted]` there, so two alerts of the same kind, or the same
+alert for Boost and for the IRA, look alike. Nothing on the server lists the
+alerts still waiting for an acknowledgement with their full keys either. The
+alerts repository also redacts account numbers. The reporter's state file,
+`/var/lib/trend-investing/reports/<instance>.reporter.json`, is a record of
+deliveries, not a list of live alerts: its `ntfy|<key>` and `pushover|<key>`
+entries keep keys of alerts already resolved or acknowledged, a key appears
+there only for a channel that took it, and a key's first word does not always
+appear in the alert's title. The phone copy cannot tell the accounts apart
+either: it does not say whether a `[redacted]` page is Boost's or the IRA's.
+So acknowledge only a key you have identified from the server's own records,
+never one picked by elimination or from the phone copy:
+
+1. Use the latest copy of the alert on the phone only as a prompt to look:
+   note its kind and the state it names. Its arrival time is only a rough
+   guide: the state file records the reporter run's time, not the moment a
+   copy arrived.
+2. On the server, read each instance's state on the dashboard or with
+   `journal-query`, and the state file with `sudo`, for each instance that
+   could have raised it. The state file's `sent` entry for a key on a channel
+   is the time of the last reporter run that delivered that key on that
+   channel; each repeat overwrites it, so an earlier copy matches no entry,
+   every key delivered in one run shares that run's time, and a copy whose
+   delivery answer was lost (see "Where alerts go", above) may reach the
+   phone with no entry at all.
+3. If live keys of that kind exist for more than one account (Boost and the
+   IRA both Halted, say), do not acknowledge from the phone copy at all: it
+   cannot say which one it was. Work per instance from the dashboard or
+   `journal-query`, and acknowledge a key there only once you are dealing
+   with that instance's incident.
+4. Acknowledge a key only when the server's records show that this key is
+   the live incident you mean: the dashboard or `journal-query` names that
+   incident (its instrument or month, for a withheld pick or a held-back
+   sell, where one account can have several live keys of one kind), and the
+   key's account, the part after the last `@`, is the installed account's
+   IBKR account number, the one `engine_account` prints for the instance you
+   mean ([operator](operator.md), "Acknowledging an alert"); it is never the
+   instance name (`boost`, `trad-ira`). The command there checks that match
+   before it writes anything. Several live keys for one account can each be
+   acknowledged this way, one at a time, each once identified.
+5. When you are unsure, do not acknowledge: acknowledging the wrong key stops
+   the repeats of a live incident. Let the alert repeat while you check, and
+   acknowledge once the key is clear.
+
 ## Alerts as GitHub Issues
 
 The server's reporter and failed-unit hook name `github-issues` in
@@ -911,9 +989,10 @@ reached or stops answering half-way, it is not asked again in that firing:
 the firing's other alerts fail on it at once and are all sent again at the
 next firing.
 
-**What an issue holds.** The title is the alert's title. The body is the
-alert's text, then "Last journal records (redacted)": the journal's last ten
-records, one line each, then the output of three `journal-query` reports over
+**What an issue holds.** The reporter redacts the title and body, using
+the public body whenever the alert has one. Under "Last journal records
+(redacted)" it adds the journal's last ten records, one line each, then
+the output of three `journal-query` reports over
 the journal (`reconcile`, which is the reconciliation detail, `refusals` and
 `orders`), each cut to its last ten rows. A line or a table cell longer than 4,096
 bytes is cut there and ends " [cut]". A journal over 64 MiB is not read for
@@ -2637,12 +2716,12 @@ the other cards are unaffected.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `<account>: rebalance withheld (<reason>)`, urgent, repeated until acknowledged. The reason is one of the withheld reasons in [momentum](momentum.md) (missing bars, a stale account snapshot, a missing universe, insufficient trend history, no eligible names, a rebalance in progress, all unaffordable, histories missing, labels missing) | Class: capital-safety. The month-end decision was withheld: nothing was ordered, held positions and orders are unchanged, and the account decides again only at the next month-end. One page per withheld month and reason; a decided rebalance sends none | Read the reason in the title and the row of that reason in the chapter that explains it. Fix the cause (data job, universe, labels, a rebalance left in progress) and, if the month must not be skipped, start a fresh run as that row says; acknowledge the page with the alert key it ends with once you have acted |
-| `<account>: <instrument> withheld this month (missing mark: <transient or final> — <detail>)`, urgent, repeated until acknowledged, one per month and instrument. | Class: capital-safety. The month-end decision could not value this pick: the adapter found no mark for it (a lookup that timed out twice is transient; an IBKR refusal or an unresolvable name is final; the detail is the adapter's own words). The gate refused that buy only; the pick's weight stays in cash for the month, the other buys proceed and the account is not degraded (ADR 0026, amendment of 2026-10-29). | Acknowledge the page. If the failure is final, check the name's spelling against IBKR before the next month-end; if transient, nothing: the next month-end asks again. |
+| `<account>: rebalance withheld (<reason>)`, urgent, repeated until acknowledged. The reason is one of the withheld reasons in [momentum](momentum.md) (missing bars, a stale account snapshot, a missing universe, insufficient trend history, no eligible names, a rebalance in progress, all unaffordable, histories missing, labels missing) | Class: capital-safety. The month-end decision was withheld: nothing was ordered, held positions and orders are unchanged, and the account decides again only at the next month-end. One page per withheld month and reason; a decided rebalance sends none | Read the reason in the title and the row of that reason in the chapter that explains it. Fix the cause (data job, universe, labels, a rebalance left in progress) and, if the month must not be skipped, start a fresh run as that row says. Once you have acted, acknowledge the page with the full key. If the phone shows `[redacted]`, [find the full key on the server](#account-numbers-on-the-phone). |
+| `<account>: <instrument> withheld this month (missing mark: <transient or final> — <detail>)`, urgent, repeated until acknowledged, one per month and instrument. | Class: capital-safety. The month-end decision could not value this pick: the adapter found no mark for it (a lookup that timed out twice is transient; an IBKR refusal or an unresolvable name is final; the detail is the adapter's own words). The gate refused that buy only; the pick's weight stays in cash for the month, the other buys proceed and the account is not degraded (ADR 0026, amendment of 2026-10-29). | Run `operator acknowledge` with the full key, looking it up on the server if the phone shows `[redacted]` (alerts and dashboard, ["Account numbers on the phone"](#account-numbers-on-the-phone)). If the failure is final, check the name's spelling against IBKR before the next month-end; if transient, nothing: the next month-end asks again. |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)`, urgent | Class: capital-safety. A sell the rebalance released has not filled in full or ended by the first session after its release. Sells finish first (by fill or another accepted terminal event); buys then fit settled cash. Once per session while incomplete, using the current outstanding quantity; none once filled, cancelled, retired or cleared (a sell that ends cancelled, rejected or retired with shares unsold then pages once as `sell of <instrument> ended`, the row below) | Stop the account's adapter (`sudo systemctl stop ti-adapter@<instance>`), then its engine (`sudo systemctl stop ti-engine@<instance>`). Use the deployment instance, such as `trad-ira`, from the reporter's `-account` flag or dashboard engine-directory name, never the journal's IBKR account number. In IBKR cancel the program's working order for the instrument and confirm no open order exists for the account from any client, including cancel-pending orders. Use the IRA checks in [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely), step 5. Check IBKR's executions and the actual position. Sell only what the rebalance still needs. Once the manual order has filled or been cancelled, record the hand sale with a fresh run approved with the post-sale book, then clear the carried unfinished rebalance with `operator rebalance-cleared` as `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance", says. A fresh run carries the unfinished rebalance and withholds every month until you clear it ([momentum](momentum.md)); it does not plan that rebalance again |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held`, urgent | Class: capital-safety. A sell the rebalance released ended without filling in full: `<how>` is `cancelled` or `rejected` (by IBKR, nothing filled), `part-filled` (some filled, then cancelled or rejected), or `retired` (never sent, as its day ended first or you retired it). Nothing more of it is sent. The page says what the buy phase did: once every sell has finished the buys are planned on the cash available, which lacks the unsold proceeds (a Degraded or Halted engine refuses its buys); it says they went ahead only once IBKR reported on one of them; when the last sell's report reached the engine within 5 minutes of the close or after it (IBKR's end-of-day cancel comes after it) the buys are retired as session over, never sent, and the page says nothing was bought and the cash waits for the next month-end, or, with no buy outcome in the log yet, that the buys are planned now and are retired so if the report came within 5 minutes of the close or after it; with a retired sell the rebalance's buys never start; and once your clearance has ended the rebalance's remaining sells, its buy phase is never planned. Once per order, sent at once; a still-working page for the same order stops when it ends. The dashboard shows the card, with the buy phase as the log now stands, until the account's next month-end rebalance is decided; then it is history and goes. A page not yet delivered by then is still sent once, in the wording of the row below; a reporter that lost its state does not send it again. None for a sell that filled in full, one your clearance ended, or a dry-run's own cancel. None either for a sell a fresh run carried from an earlier run: that run never released it, so the engine refuses IBKR's cancel of it and you get `venue report <id> not read` instead; the carried rebalance is dealt with by `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance", and step 5 of "A sell that ended without filling in full" | Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (`sudo systemctl stop ti-adapter@<instance>`, then `sudo systemctl stop ti-engine@<instance>`), and only then sell as `docs/runbooks/missed-rebalance.md`, "A sell that ended without filling in full", says. To sell: stop the account's adapter, then its engine (the page gives the units, from the deployment instance, never the IBKR account number); confirm at IBKR no open order exists for the account; work out the quantity with the IRA rule in [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely), step 5, from IBKR's executions and the actual position, never from the number in the title; once that order has filled or been cancelled, start a fresh run approved with the post-sale book, and if the approval states a rebalance still in progress, record the clearance it prints with `operator rebalance-cleared` |
 | `<instance>: sell of <instrument> ended <how>, <n> shares unsold at its end; a later rebalance has since been decided`, urgent | Class: capital-safety. The page of the row above, delivered for the first time only after the account's next month-end rebalance was decided (the reporter was down, or the channel refused it). The share count is as of the sell's end: the later rebalance was decided from IBKR's holdings and may already have sold the shares. It leaves out what the sell's own rebalance did about its buys. Same alert key as the row above, so still once per order and channel; the dashboard does not show it | Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (`sudo systemctl stop ti-adapter@<instance>`, then `sudo systemctl stop ti-engine@<instance>`), and only then sell as `docs/runbooks/missed-rebalance.md`, "A sell that ended without filling in full", says. Leaving any shares that remain is safe: each month-end decides afresh from IBKR's holdings |
-| `<instance>: sell of <instrument> held back, <n> of its <m> shares counted as already being sold`, urgent, repeated until acknowledged, one per month and instrument | Class: capital-safety. The month-end decided to sell or trim the holding, but those shares are counted as already being sold, so nothing more (or only the rest) was planned: no share is ever sold twice. This alone does not degrade the account; the month's other sells and its buys go ahead within the cash, so the account keeps one holding more than the strategy wants and never borrows. A Halted engine refuses every order, and one Degraded on this holding refuses its sells and every buy; the full text then says so, as of when it was sent, and puts clearing that incident first. The program does not try again before the next month-end. In fractional shares the count is rounded up to the order increment | If the engine is Halted, or Degraded on it, clear that incident first (`docs/runbooks/halted-account.md`), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as `docs/runbooks/missed-rebalance.md`, "A sell held back", says. The full text has the steps for selling the shares now. Acknowledge the page with the key it ends with; that does not release the count |
+| `<instance>: sell of <instrument> held back, <n> of its <m> shares counted as already being sold`, urgent, repeated until acknowledged, one per month and instrument | Class: capital-safety. The month-end decided to sell or trim the holding, but those shares are counted as already being sold, so nothing more (or only the rest) was planned: no share is ever sold twice. This alone does not degrade the account; the month's other sells and its buys go ahead within the cash, so the account keeps one holding more than the strategy wants and never borrows. A Halted engine refuses every order, and one Degraded on this holding refuses its sells and every buy; the full text then says so, as of when it was sent, and puts clearing that incident first. The program does not try again before the next month-end. In fractional shares the count is rounded up to the order increment | If the engine is Halted, or Degraded on it, clear that incident first (`docs/runbooks/halted-account.md`), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as `docs/runbooks/missed-rebalance.md`, "A sell held back", says. The full text has the steps for selling the shares now. Acknowledge the page with the full key. If the phone shows `[redacted]`, [find the full key on the server](#account-numbers-on-the-phone). Acknowledging stops repeats but leaves the count in place. |
 
 ### The reporter itself
 
@@ -2652,7 +2731,7 @@ the other cards are unaffected.
 | The journal says "reporter: waiting for the account's first run: .../run.env is missing or empty (start the engine once)", and the unit is not failed | No engine run has been started for the account, so there is no log to report on. The firing sends no alert of its own and, with nothing else wrong, succeeds and pings the outside heartbeat, so your Healthchecks check stays up: the reporter is alive, there is simply nothing to report yet ([server](server.md), "The reporter before the first run"). Nothing is paged | Nothing. Start the engine by `docs/runbooks/durable-log.md`, "Restarting an engine"; the next firing follows its log |
 | `<account>: the run's settings file is missing`, urgent, and the unit failed | Class: capital-safety. `run.env` is missing or empty, but the account has run: the reporter's marker `<account>.ran` is in `/var/lib/trend-investing/reports`, or a `.log` file is in the engine's folder, or that folder cannot be listed. It does not know which log to read, so nothing in the log is sent and no summary; it does not check the heartbeat (the alert says why it is unchecked), sends no ping, and the firing fails | Write `run.env` back as `docs/runbooks/durable-log.md`, "Restarting an engine", says; the next firing follows the log. Never delete the marker to silence this: it records that a run happened |
 | The unit failed: the journal says the log named by `run.env` cannot be read or is missing | `run.env` exists, so a run was started and its log is expected: the reporter sends an alert for the unreadable journal on the channels it can and the firing fails, with no heartbeat ping. The unit's failure is paged once by the hook (`<host>: ti-reporter@boost.service failed`, below), not at every firing, with a reminder at most once an hour while every firing fails | Find the log `TI_RUN` names in `run.env` and restore it or correct `run.env` (`docs/runbooks/durable-log.md`); the next firing follows it |
-| `<account>: state at reporter start: <state>`, urgent, then each open alert with its title beginning "state at reporter start:" | Class: capital-safety. This channel began with the reporter after the log's earlier events: the state file is new or was lost (moved aside, say), or you just named the channel in `-channel`. It is sent no routine history, only what is in force: the page names the engine state and scope, an engaged kill switch, a pending cash read, the margin-cushion alarm, every open alert and, while a session is near, any failed trading unit (named with its manual row; at other hours its own alert tells you), and those open alerts repeat until acknowledged, except one for information, which is sent once. Once per channel | Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with `operator acknowledge` and the key it gives ([operator](operator.md), "Acknowledging an alert"). Check the account on the dashboard or with `journal-query` |
+| `<account>: state at reporter start: <state>`, urgent, then each open alert with its title beginning "state at reporter start:" | Class: capital-safety. This channel began with the reporter after the log's earlier events: the state file is new or was lost (moved aside, say), or you just named the channel in `-channel`. It is sent no routine history, only what is in force: the page names the engine state and scope, an engaged kill switch, a pending cash read, the margin-cushion alarm, every open alert and, while a session is near, any failed trading unit (named with its manual row; at other hours its own alert tells you), and those open alerts repeat until acknowledged, except one for information, which is sent once. Once per channel | Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with `operator acknowledge` and its full key, read on the server ([operator](operator.md), "Acknowledging an alert"). Check the account on the dashboard or with `journal-query` |
 | `<host>: <unit> failed`, urgent, once per failure: the unit is `ti-engine@boost.service`, `ti-adapter-boost.service`, `ti-reporter@boost.service`, `ti-gateway.service` (the Gateway: it holds back the outside heartbeat while it stays down, and [server](server.md) "What can go wrong" has its row) or `ti-gateway-guard.service` (the Gateway port guard: its hook pages once, a reporter firing retries a missed page and resolves the incident when the guard is `active (exited)`; no reminders or heartbeat hold, [server](server.md), "A failed unit") or `ti-data.service` (the data job, which has no reminders and never holds back the heartbeat; its page ends when a later run ends well, [server](server.md), "A failed unit"). The text names the unit, the failed run's own last journal line as the reason (or, for a run that wrote nothing, systemd's line about that run) and the manual row to read | Class: operational (capital-safety for trading units near a session). A unit failed. For the engine, the adapter and the reporter, systemd does not restart it, though the reporter's timer runs it again within 5 minutes; systemd restarts the Gateway after most stops, but not after exit 64, 65, 77 or 78, nor after three failed starts within 10 minutes. For the data job, its timer runs it again at the next firing. For every unit, the Gateways included, the `ti-unit-failed@<unit>.service` unit started by the unit's `OnFailure=` sent this incident to your own ntfy server and the alerts repository within a minute; Pushover follows the paging invariant above; it carries no balance, account number or secret. The page is keyed by the run that began the failure (systemd's invocation ID). Every run that fails before the unit is seen well again (a unit restarted that fails again, a reporter failing at each firing) is the same failure: no second page and no resolve-and-trigger of its incident, only (engine, adapter, reporter and Gateway; never the data job) `<host>: <unit> still failing`, no more than once per hour, or per escalation period if longer for as long as the unit stays failed, saying since when and, once two or more runs are known to have failed, how many. The reporter's every firing asks systemd for the engine's, the adapter's and the Gateway's state and run at its start too (the data job's only to page it once if the hook could not, and to end its incident when it is inactive): it pages a failure the hook missed, and forgets the page of a unit no longer failed (closing its GitHub issue and cancelling its Pushover emergency first); a failure after that pages again. A reporter's own failure is resolved by its next clean firing. While an engine, an adapter or a Gateway is failed the reporter sends no outside heartbeat ping ([server](server.md), "A failed unit") | Read the unit's row in its chapter (the engine's or the adapter's; for the data job, [server](server.md), "The data job fails"), `journalctl -u <unit>` for the whole reason, then start the engine or the adapter as that row says. Nothing restarts them for you, with one exception: the Gateway healer starts an adapter again after restarting its Gateway, when IBKR's link had not come back by the end of a scheduled window ([server](server.md#the-gateway-is-logged-out), "Gateway healer"); the data job's timer runs it again |
 | `<host>: <unit> still failing`, urgent when escalated: "still failing since <time>", plus ", N failed runs" only when two or more runs are known | Class: operational (capital-safety for trading units near a session). The unit paged as `<host>: <unit> failed` is still failed and was never seen well between: a unit that failed once and stays failed (nothing restarts it) gets this reminder no more than once per hour (or per escalation period if longer) with no count, and one that has failed again, run after run, gets it with the count of its failed runs. This is a reminder of the same failure, not a new page. It carries no journal line. It stops when the unit is seen well (a firing finds the engine or the adapter not failed, or the reporter finishes a clean firing), which resolves the incident | Act on the first page's manual row; for the reporter, the row of its error (`journalctl -u ti-reporter@boost`), such as starting the engine once or fixing a channel |
 | A trading unit failed and no page about it came | The hook could not reach a channel (`systemctl status ti-unit-failed@<unit>` shows it failed), or the unit failed before the hook was installed. Outside session-near hours Pushover is held back on purpose, and ntfy and the alerts repository have it. Otherwise the next reporter firing pages it (within 5 minutes), and, while a session is near, the state-at-start page names every failed trading unit | Wait for the next firing; if nothing comes, `systemctl --failed` on the server shows the unit, and the reporter's own error (`journalctl -u ti-reporter@boost`) says why it could not page |
@@ -2665,7 +2744,7 @@ the other cards are unaffected.
 | "github-issues: GitHub's answer is larger than N bytes" | That one delivery failed and is sent again at the next firing; the firing's other alerts are still tried. The answer was larger than any page GitHub can send, so comments on the issue cannot be the cause on GitHub itself. Either something other than GitHub is answering (a wrong address, or a proxy in between), or GitHub has changed its limits. If the listing of alert issues is the answer that is too large, GitHub's deliveries are not tried for the rest of that firing | Check that `TI_GITHUB_API_URL` is unset or points at GitHub's API (the token is sent to that address), and that no proxy sits in front of it. Do not delete comments: that is not the cause |
 | "github-issues: not tried: GitHub failed earlier in this firing (...)" or "github-issues: not tried: this firing's time for GitHub (the send timeout) has run out" | GitHub could not list the alert issues, ran out of `-send-timeout`, limited the rate, answered 5xx or could not be reached, earlier in the same firing, so the firing's later alerts were not sent to it. Pushover and ntfy had them first. All are sent again at the next firing | The reason in the brackets is the first failure; act on it as in the row above |
 | "github-issues: more than 1000 issues carry the alert label, so the list of alert issues is incomplete and none is written ..." | The channel fails every firing and writes nothing, since an issue it could not see would be opened twice. ntfy still receives each alert, and Pushover follows the paging policy, but each such firing fails the reporter's unit (its failure page) and sends no outside heartbeat ping. The reporter takes the `alert` label off every issue it resolves (and adds `alert-resolved`), so what fills the list is issues you closed by hand, and single-event alerts you have read | Remove the `alert` label only from closed alert issues whose incident is over, such as a single-event alert you have read (filter `label:alert is:closed`, select, Label), until fewer than 1,000 carry it. Leave the label on an issue you closed by hand while its alert still repeats (not yet acknowledged): without it the reporter cannot see that issue |
-| "github-issues: issue has more than 1000 comments, so whether this delivery was made cannot be told and nothing is written" | That issue takes no more comments, so its repeats and reminders fail on GitHub every firing; Pushover and ntfy still get them, but each such firing fails the reporter's unit (its failure page) and sends no outside heartbeat ping | Acknowledge the alert (`operator acknowledge`) so it stops repeating; its issue then closes, with no closing comment and with its `alert` label taken off, and the alert's next incident opens a new issue that does not name it (find the closed one by the label `alert-resolved`) |
+| "github-issues: issue has more than 1000 comments, so whether this delivery was made cannot be told and nothing is written" | That issue takes no more comments, so its repeats and reminders fail on GitHub every firing; Pushover and ntfy still get them, but each such firing fails the reporter's unit (its failure page) and sends no outside heartbeat ping | If the phone shows `[redacted]`, [find the full key on the server](#account-numbers-on-the-phone). Run `operator acknowledge` with the full key to stop repeats. The issue then closes, with no closing comment and with its `alert` label taken off, and the alert's next incident opens a new issue that does not name it (find the closed one by the label `alert-resolved`) |
 | "github-issues: resolve: ... (given up after 3 firings: the next incident opens a fresh issue)" | GitHub refused, three firings running, to close the issue of a broken history made whole or a restored log cleared. The reporter stops trying, so the fault's next incident is not held back: it opens a new issue that names the old one | Close the issue it names by hand |
 | "github-issues: GitHub's listing named an issue without its number or its state" | GitHub's answer was not one the reporter can trust, so nothing is written to GitHub that firing | Usually clears at the next firing; if it persists, check `TI_GITHUB_API_URL` points at GitHub's API |
 | "github-issues: GitHub did not name the token's user", or "github-issues: GitHub named a comment without its author, so whether this delivery was made cannot be told and nothing is written" | The reporter cannot tell its own comments from others', so a delivery that must check them (a repeat, a reminder, a close, or a first delivery whose earlier issue is closed) writes nothing; the token's user is asked once a firing, so every such delivery that firing fails at once. A first delivery with no earlier issue still opens its issue | Usually clears at the next firing; if it persists, check `TI_GITHUB_API_URL` points at GitHub's API |
@@ -2676,7 +2755,7 @@ the other cards are unaffected.
 | "<account>: the daily summary has no channel: name your own ntfy server" on your channels, and "reporter: Incident alerts are unaffected, but the daily summary is not sent ..." in the unit's output | Every alert still goes. The summary does not: no ntfy server of your own takes it (ntfy is not in `-channel`, or `TI_NTFY_SERVER` is empty or the public ntfy.sh relay, or the ntfy channel was set aside). Said once. The run does not fail for this, but a channel set aside fails the run naming it, as in the rows above. Pushover never takes the summary | Set up your own ntfy server ([server](server.md), "Your own ntfy server"), put its URL in `TI_NTFY_SERVER` and keep `ntfy` in the unit's `-channel`. Until then read the summary on the dashboard |
 | The daily summary stops arriving on your phone while incident pages still do | The ntfy channel failed for the summary (your server stopped, the phone left the tailnet, or Tailscale is down on the server) and the run ended with an error naming `ntfy:`. The summary is tried again at every firing | `systemctl status ti-ntfy` on the server; the phone must be signed in to Tailscale. Incident pages are not affected: they go to Pushover as well |
 | "reporter: the daily summary was not sent: ..." | Every alert still goes and is remembered; the summary is tried again at the next firing | Read the record it names with `journal-query`; if the record fails its checks, the log is damaged (row above on reading the journal) |
-| The repeats keep coming after you ran `operator acknowledge` | The engine records an acknowledgement only from its operator inbox, at its next input from the adapter, so with the engine stopped the repeats continue until it runs. One the engine refused leaves a `.refused` note in its notes folder (`operator-notes`, beside the inbox); one for another account, or for a key with a typing slip, is recorded and does nothing | Check the engine is running and read any `.refused` note; record the acknowledgement again with the right account, the current time and the key copied from the alert ([operator](operator.md), "Acknowledging an alert") |
+| The repeats keep coming after you ran `operator acknowledge` | The engine records an acknowledgement only from its operator inbox, at its next input from the adapter, so with the engine stopped the repeats continue until it runs. One the engine refused leaves a `.refused` note in its notes folder (`operator-notes`, beside the inbox); one for another account, or for a key with a typing slip, is recorded and does nothing | Check the engine is running and read any `.refused` note; record the acknowledgement again with the right account, the current time and the full key ([operator](operator.md), "Acknowledging an alert"). If the phone shows `[redacted]`, [find the full key on the server](#account-numbers-on-the-phone). |
 
 ### The dashboard
 

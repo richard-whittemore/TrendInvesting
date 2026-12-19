@@ -295,6 +295,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		history, envelopes, account, alerts, refused = journalReader(*journalPath, *accountName, now(), *ackWithin, seen)
 		if account != "" {
 			label = account
+			withPhoneAccount(senders, account)
 		}
 		if refused == nil && *runEnv != "" {
 			if err := writeRanMarker(marker); err != nil {
