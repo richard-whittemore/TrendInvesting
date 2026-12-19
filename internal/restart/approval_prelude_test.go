@@ -39,10 +39,10 @@ func saleID(attempted bool) string {
 // of a log holding more than one approval refuses it, as the chain of runs
 // does (fail closed, AGENTS.md).
 func TestARefusedApprovalNeverChangesTheRecoveredState(t *testing.T) {
-	entries := []journal.Entry{
+	entries := started(
 		boostApproval(t, "operator-run-approved:first", true, true),
 		boostApproval(t, "operator-run-approved:refused", false, false),
-	}
+	)
 	const want = "more than one run approval"
 	refuses := func(what string, err error) {
 		t.Helper()
@@ -66,13 +66,14 @@ func TestARefusedApprovalNeverChangesTheRecoveredState(t *testing.T) {
 
 // TestAnApprovalAfterTheRunBeganRefusesEveryReading: a run's approval is its
 // second input, straight after the configuration (ADR 0027, amended
-// 2026-10-17). A first run starts with none, so an approval handed to it
-// mid-run is one the run refused, yet the log keeps it. Read as the run's
+// 2026-10-17). A first paper or live run has one stating its starting book,
+// and any other run may (ADR 0027, amended 2026-10-18), so an approval handed
+// to a run mid-run is one the run refused, yet the log keeps it. Read as the run's
 // own, it would replace the latch the run decided (ADR 0026, point 5) or the
 // sale it attempted (ADR 0019, amended 2026-10-15), so every reading refuses
 // such a log, naming the approval and its sequence (fail closed, AGENTS.md).
 func TestAnApprovalAfterTheRunBeganRefusesEveryReading(t *testing.T) {
-	configuration := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType}}
+	configuration := configurationEntry()
 	entries := []journal.Entry{
 		configuration,
 		decidedEntry(t, true),
@@ -108,12 +109,66 @@ func TestAnApprovalAfterTheRunBeganRefusesEveryReading(t *testing.T) {
 // incident in force and clears none, as every other reading does (ADR 0027,
 // amended 2026-10-17; fail closed, AGENTS.md).
 func TestTwoApprovalsRefuseTheSaleCheckWithNoIncident(t *testing.T) {
-	entries := []journal.Entry{
+	entries := started(
 		boostApproval(t, "operator-run-approved:first", true, true),
 		boostApproval(t, "operator-run-approved:refused", false, false),
-	}
+	)
 	stated := event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(true)}}
 	if err := restart.CheckSaleAttempt(entries, stated, "run-1.log"); err == nil || !strings.Contains(err.Error(), "more than one run approval") {
 		t.Errorf("CheckSaleAttempt = %v, want a refusal saying more than one run approval", err)
+	}
+}
+
+// started is a log that opens as a run does: its configuration, then
+// entries, the first of them its approval when it has one (ADR 0027, amended
+// 2026-10-17).
+func started(entries ...journal.Entry) []journal.Entry {
+	return append([]journal.Entry{configurationEntry()}, entries...)
+}
+
+// configurationEntry is the run's first input, its configuration, as the
+// engine records it.
+func configurationEntry() journal.Entry {
+	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, Source: "engine"}}
+}
+
+// TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading: the one approval a
+// log may hold is the input the engine records second, straight after the
+// configuration (ADR 0027, amended 2026-10-17). One first in the log, one
+// after another input, one recorded as a decision, or one the adapter
+// delivered as its first input to a run started without one (its source is
+// the adapter's, never the engine's: ADR 0025, point 3) is not the run's
+// own, so every reading refuses it (fail closed, AGENTS.md).
+func TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading(t *testing.T) {
+	approval := func(change func(*journal.Entry)) journal.Entry {
+		entry := boostApproval(t, "operator-run-approved:misplaced", false, false)
+		change(&entry)
+		return entry
+	}
+	snapshot := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "snapshot", Type: event.AccountSnapshotEventType, Source: "adapter"}}
+	for name, entries := range map[string][]journal.Entry{
+		"first in the log":         {approval(func(*journal.Entry) {})},
+		"after another input":      {snapshot, approval(func(*journal.Entry) {})},
+		"recorded as a decision":   {configurationEntry(), approval(func(e *journal.Entry) { e.Kind = journal.KindDecision })},
+		"delivered by the adapter": {configurationEntry(), approval(func(e *journal.Entry) { e.Envelope.Source = "adapter" })},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stated := event.OperatorRunApprovedPayload{
+				AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(false)},
+				IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false)},
+			}
+			for what, err := range map[string]error{
+				"CheckApprovedLatch":   restart.CheckApprovedLatch(entries, stated, "run-1.log"),
+				"CheckIncidentInForce": restart.CheckIncidentInForce(entries, stated, "run-1.log"),
+				"CheckSaleAttempt":     restart.CheckSaleAttempt(entries, stated, "run-1.log"),
+			} {
+				if err == nil || !strings.Contains(err.Error(), "operator-run-approved:misplaced") || !strings.Contains(err.Error(), "ADR 0027") {
+					t.Errorf("%s = %v, want a refusal naming the approval and citing ADR 0027", what, err)
+				}
+			}
+			if _, err := restart.ReadEndState(entries, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "operator-run-approved:misplaced") {
+				t.Errorf("ReadEndState = %v, want a refusal naming the approval", err)
+			}
+		})
 	}
 }

@@ -320,7 +320,7 @@ func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Enve
 	} {
 		raw := encoded(t, input.payload)
 		env := event.Envelope{ID: input.id, Type: input.kind, SchemaVersion: input.version, EnvelopeVersion: event.CurrentEnvelopeVersion,
-			EventTime: when, RecordedAt: when, Sequence: uint64(i + 1), Source: "test", StrategyVersion: version,
+			EventTime: when, RecordedAt: when, Sequence: uint64(i + 1), Source: testSource(input.kind), StrategyVersion: version,
 			ConfigurationHash: "sha256:cfg", PayloadHash: event.HashPayload(raw), Payload: raw}
 		group := []journal.Entry{{Kind: journal.KindInput, Envelope: env}}
 		if input.id == "approval" && strategy == event.TargetWeightStrategyMomentum {
@@ -1154,7 +1154,7 @@ func momentumLog(t *testing.T, path string) []string {
 	apply := func(id, eventType string, schema uint32, at time.Time, payload json.RawMessage) {
 		sequence++
 		if _, err := recorder.Apply(context.Background(), event.Envelope{ID: id, Type: eventType, SchemaVersion: schema, EnvelopeVersion: event.CurrentEnvelopeVersion,
-			EventTime: at, RecordedAt: at, Sequence: sequence, Source: "test", StrategyVersion: version, ConfigurationHash: h.ConfigurationHash(),
+			EventTime: at, RecordedAt: at, Sequence: sequence, Source: testSource(eventType), StrategyVersion: version, ConfigurationHash: h.ConfigurationHash(),
 			PayloadHash: event.HashPayload(payload), Payload: payload}); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
@@ -1315,4 +1315,14 @@ func boostDecision(latched bool) event.TargetsDecidedPayload {
 		Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 1}},
 		Boost: event.BoostFigures{InstrumentID: "SPY", Close: 100, LatchedAfter: latched},
 	}
+}
+
+// testSource is the source an envelope of eventType carries: the engine's
+// for the configuration and the approval, the inputs the engine records
+// itself (ADR 0027, amended 2026-10-17), and the adapter's otherwise.
+func testSource(eventType string) string {
+	if eventType == event.TargetWeightConfigurationEventType || eventType == event.OperatorRunApprovedEventType {
+		return "engine"
+	}
+	return "test"
 }

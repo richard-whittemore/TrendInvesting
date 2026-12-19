@@ -83,31 +83,43 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 	return *stated.Boost.LatchedAfter, nil
 }
 
-// soleApproval refuses a log holding more than one run approval, or one
-// anywhere but in the run's startup position: its second input, straight
-// after the configuration (ADR 0027, amended 2026-10-17), with nothing but
-// the configuration before it. A Boost run records nothing when it refuses
-// an approval, so the log cannot show which one took effect: a later one,
-// or one handed to a run that started without one, which the run refused,
-// could otherwise replace the latch (ADR 0026, point 5) or the incident's
-// sale attempt (ADR 0019, amended 2026-10-15) the run restored or decided.
-// The chain of runs refuses two approvals too (approvalOf); every reading of
-// the state a fresh run inherits does the same (fail closed, AGENTS.md).
-// logName names the approved log in a refusal.
+// soleApproval refuses a log holding more than one run approval record, of
+// any kind, or one anywhere but in the run's startup position: the input the
+// engine records second, straight after its configuration (ADR 0027, amended
+// 2026-10-17). The engine records the run's approval itself, with its own
+// source, and refuses any input over the socket that names that source (ADR
+// 0025, point 3), so an approval the adapter delivered, even as the first
+// input of a run that started without one, never reads as the run's own. A
+// Boost run records nothing when it refuses an approval, so the log cannot
+// show which one took effect: a refused one could otherwise replace the latch
+// (ADR 0026, point 5) or the incident's sale attempt (ADR 0019, amended
+// 2026-10-15) the run restored or decided. Every reader of the state a fresh
+// run inherits checks this first, so each reads the one record this accepts
+// (fail closed, AGENTS.md). logName names the approved log in a refusal.
 func soleApproval(entries []journal.Entry, logName string) error {
 	first := ""
 	for i, entry := range entries {
 		env := entry.Envelope
-		if entry.Kind != journal.KindInput || env.Type != event.OperatorRunApprovedEventType {
+		if env.Type != event.OperatorRunApprovedEventType {
 			continue
 		}
 		if first != "" {
 			return fmt.Errorf("engine: %s holds more than one run approval, %s and %s; a run holds at most one, and the log cannot show which took effect (ADR 0027, amended 2026-10-17)", logName, first, env.ID)
 		}
-		if i > 1 || (i == 1 && entries[0].Kind != journal.KindInput) {
-			return fmt.Errorf("engine: %s holds run approval %s at sequence %d; a run's approval is its second input, straight after the configuration, so one recorded later is one the run refused, and the log cannot show the state it left in force (ADR 0027, amended 2026-10-17)", logName, env.ID, i+1)
+		if i != 1 || !engineInput(entries[0]) || entries[0].Envelope.Type != event.TargetWeightConfigurationEventType || !engineInput(entry) {
+			return fmt.Errorf("engine: %s holds run approval %s at sequence %d; a run's approval is the input the engine records second, straight after the configuration, so any other is one the run refused, and the log cannot show the state it left in force (ADR 0027, amended 2026-10-17)", logName, env.ID, i+1)
 		}
 		first = env.ID
 	}
 	return nil
+}
+
+// engineSource is the source the engine records its own inputs with, the
+// configuration and the approval; no adapter input carries it (ADR 0025,
+// point 3).
+const engineSource = "engine"
+
+// engineInput reports whether entry is an input the engine recorded itself.
+func engineInput(entry journal.Entry) bool {
+	return entry.Kind == journal.KindInput && entry.Envelope.Source == engineSource
 }

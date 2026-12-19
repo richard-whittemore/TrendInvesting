@@ -83,7 +83,7 @@ func (r *handlerRun) apply(id, eventType string, version uint32, hash string, at
 	}
 	r.sequence++
 	_, r.errs[id] = r.recorder.Apply(context.Background(), event.Envelope{ID: id, Type: eventType, SchemaVersion: version, EnvelopeVersion: event.CurrentEnvelopeVersion,
-		EventTime: at, RecordedAt: at, Sequence: r.sequence, Source: "test", StrategyVersion: "momentum/test", ConfigurationHash: hash,
+		EventTime: at, RecordedAt: at, Sequence: r.sequence, Source: testSource(eventType), StrategyVersion: "momentum/test", ConfigurationHash: hash,
 		PayloadHash: event.HashPayload(raw), Payload: raw})
 }
 
@@ -188,4 +188,14 @@ func TestTheRestartCheckReadsTheEnginesApprovalAcceptedFixture(t *testing.T) {
 	if got, err := restart.RebalanceAtEnd(entries, "run-1.log"); err != nil || describeRebalance(got) != want {
 		t.Errorf("the check read %s, %v; want %s", describeRebalance(got), err, want)
 	}
+}
+
+// testSource is the source an envelope of eventType carries: the engine's
+// for the configuration and the approval, the inputs the engine records
+// itself (ADR 0027, amended 2026-10-17), and the adapter's otherwise.
+func testSource(eventType string) string {
+	if eventType == event.TargetWeightConfigurationEventType || eventType == event.OperatorRunApprovedEventType {
+		return "engine"
+	}
+	return "test"
 }

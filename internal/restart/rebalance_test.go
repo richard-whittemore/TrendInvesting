@@ -403,7 +403,8 @@ func TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch(t *testing.T
 	approval := recorded(t, journal.KindInput, "operator-run-approved:x", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion,
 		event.OperatorRunApprovedPayload{AccountID: iraLogAccount, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("b", 64),
 			ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 2, 14, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{}})
-	end, err := restart.ReadEndState([]journal.Entry{approval}, iraLogAccount, "run-1.log")
+	approval.Envelope.Source = "engine"
+	end, err := restart.ReadEndState(started(approval), iraLogAccount, "run-1.log")
 	if err != nil || end.Latched || end.Momentum {
 		t.Errorf("a log holding only an IRA approval: %+v, %v", end, err)
 	}

@@ -231,7 +231,7 @@ func TestReadEndStateFindsWhatAFreshRunMustBeToldOf(t *testing.T) {
 		{"an inherited incident whose sale was attempted", []journal.Entry{inherited},
 			restart.EndState{Latched: true, IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: true, SaleClientOrderID: "joint-sale-0"}},
 	} {
-		got, err := restart.ReadEndState(c.entries, "joint", "run-1.log")
+		got, err := restart.ReadEndState(started(c.entries...), "joint", "run-1.log")
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue
@@ -252,13 +252,13 @@ func TestReadEndStateRefusesAnUndecodableRecord(t *testing.T) {
 	for _, broken := range []journal.Entry{decidedEntry(t, true), killSwitchEntry(t, "k1", true), incidentSale(t, incidentID), saleWithheldEntry(t, incidentID, event.SaleWithheldUnreadable), retiredEntry(t, "joint-sale-1"),
 		saleReleased(t, "joint-sale-1"), saleReported(t, "joint-sale-1"), saleListed(t, "joint-sale-1"), fillOf(t, "joint-sale-1", "joint")} {
 		broken.Envelope.Payload = json.RawMessage(`not json`)
-		if _, err := restart.ReadEndState([]journal.Entry{halted, broken}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), broken.Envelope.ID) || !strings.Contains(err.Error(), "run-1.log") {
+		if _, err := restart.ReadEndState(started(halted, broken), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), broken.Envelope.ID) || !strings.Contains(err.Error(), "run-1.log") {
 			t.Errorf("%s: ReadEndState = %v, want a refusal naming it in run-1.log", broken.Envelope.ID, err)
 		}
 	}
 	state := halted
 	state.Envelope.Payload = json.RawMessage(`not json`)
-	if _, err := restart.ReadEndState([]journal.Entry{state}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), state.Envelope.ID) {
+	if _, err := restart.ReadEndState(started(state), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), state.Envelope.ID) {
 		t.Errorf("ReadEndState = %v, want the undecodable state refused", err)
 	}
 }
@@ -275,7 +275,7 @@ func TestReadEndStateReadsAnEngineOrderRecordOnlyAtItsSchema(t *testing.T) {
 		null.Envelope.Payload = json.RawMessage(`null`)
 		unknown.Envelope.SchemaVersion = 99
 		for name, broken := range map[string]journal.Entry{"null": null, "at version 99": unknown} {
-			end, err := restart.ReadEndState([]journal.Entry{halted, broken}, "joint", "run-1.log")
+			end, err := restart.ReadEndState(started(halted, broken), "joint", "run-1.log")
 			if err == nil || !strings.Contains(err.Error(), broken.Envelope.ID) || !strings.Contains(err.Error(), "run-1.log") {
 				t.Errorf("%s %s: ReadEndState = %+v, %v, want a refusal naming it in run-1.log", broken.Envelope.ID, name, end, err)
 			}
@@ -305,13 +305,13 @@ func TestRefusedRetirementLeavesSaleAttempted(t *testing.T) {
 	t.Run("settlement after marked retirement", func(t *testing.T) {
 		entries := append(slices.Clone(released), retired, refusalMark(t, retired))
 		settlement := neverSent(sale)
-		end, err := restart.ReadEndState(entries, "joint", "run-1.log", settlement)
+		end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", settlement)
 		if err == nil || !strings.Contains(err.Error(), "settlement of order "+sale) || !strings.Contains(err.Error(), "marks its retirement as refused") {
 			t.Errorf("ReadEndState: attempted=%v retired=%d err=%v, want settlement of %s refused", end.SaleAttempted, end.SaleRetiredAttempts, err, sale)
 		}
 		approval := saleApproval(false, 1)
 		approval.IncidentInForce.SaleSettlements = []event.NeverSentSettlement{settlement}
-		if err := restart.CheckSaleAttempt(entries, approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), "settlement of order "+sale) || !strings.Contains(err.Error(), "marks its retirement as refused") {
+		if err := restart.CheckSaleAttempt(started(entries...), approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), "settlement of order "+sale) || !strings.Contains(err.Error(), "marks its retirement as refused") {
 			t.Errorf("CheckSaleAttempt = %v, want settlement of %s refused", err, sale)
 		}
 	})
@@ -335,11 +335,11 @@ func TestRefusedRetirementLeavesSaleAttempted(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			entries := append(slices.Clone(released), c.tail...)
-			end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+			end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log")
 			if err != nil || !end.SaleAttempted || end.SaleClientOrderID != sale || end.SaleRetiredAttempts != c.count {
 				t.Errorf("attempted=%v order=%q retired=%d err=%v, want %s attempted and %d retired", end.SaleAttempted, end.SaleClientOrderID, end.SaleRetiredAttempts, err, sale, c.count)
 			}
-			if err := restart.CheckSaleAttempt(entries, saleApproval(false, 2), "run-1.log"); err == nil || !strings.Contains(err.Error(), sale) {
+			if err := restart.CheckSaleAttempt(started(entries...), saleApproval(false, 2), "run-1.log"); err == nil || !strings.Contains(err.Error(), sale) {
 				t.Errorf("CheckSaleAttempt = %v, want refusal naming %s", err, sale)
 			}
 		})
@@ -377,12 +377,12 @@ func TestDamagedSaleMarkRefusesApprovalAndStart(t *testing.T) {
 					t.Errorf("%s = %v, want unreadable sale attempt in run-1.log (processing failure %v)", reader, err, c.processingFailed)
 				}
 			}
-			_, err := restart.ReadEndState(entries, "joint", "run-1.log")
+			_, err := restart.ReadEndState(started(entries...), "joint", "run-1.log")
 			check("ReadEndState", err)
-			check("unspent", restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"))
-			check("spent", restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run-1.log"))
+			check("unspent", restart.CheckSaleAttempt(started(entries...), saleApproval(false, 1), "run-1.log"))
+			check("spent", restart.CheckSaleAttempt(started(entries...), saleApproval(true, 0), "run-1.log"))
 			cleared := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}
-			check("clear", restart.CheckSaleAttempt(entries, cleared, "run-1.log"))
+			check("clear", restart.CheckSaleAttempt(started(entries...), cleared, "run-1.log"))
 		})
 	}
 }
@@ -444,17 +444,17 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 					t.Errorf("%s = %v, want unreadable sale attempt naming %s", reader, err, c.mark.Envelope.ID)
 				}
 			}
-			_, err := restart.ReadEndState(entries, "joint", "run-1.log", c.settlements...)
+			_, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", c.settlements...)
 			check("ReadEndState", err)
 			if c.mark.Envelope.ID == missingType.Envelope.ID && (err == nil || !strings.Contains(err.Error(), "unreadable type "+retired.Envelope.ID)) {
 				t.Errorf("ReadEndState = %v, want unreadable type and the retirement ID", err)
 			}
-			check("unspent", restart.CheckSaleAttempt(entries, approval, "run-1.log"))
+			check("unspent", restart.CheckSaleAttempt(started(entries...), approval, "run-1.log"))
 			// The release input matters only to an approval carrying its settlement.
 			if c.settlements == nil {
-				check("spent", restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run-1.log"))
+				check("spent", restart.CheckSaleAttempt(started(entries...), saleApproval(true, 0), "run-1.log"))
 				cleared := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}
-				check("clear", restart.CheckSaleAttempt(entries, cleared, "run-1.log"))
+				check("clear", restart.CheckSaleAttempt(started(entries...), cleared, "run-1.log"))
 			}
 		})
 	}
@@ -468,11 +468,11 @@ func TestDamagedMarkOutsideTheSaleAttempt(t *testing.T) {
 	wrong := refusalMark(t, saleReported(t, "wrong"))
 	checkRetired := func(t *testing.T, entries []journal.Entry) {
 		t.Helper()
-		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log")
 		if err != nil || end.SaleAttempted || end.SaleRetiredAttempts != 1 {
 			t.Errorf("ReadEndState: attempted=%v retired=%d err=%v, want only the sale retired", end.SaleAttempted, end.SaleRetiredAttempts, err)
 		}
-		if err := restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"); err != nil {
+		if err := restart.CheckSaleAttempt(started(entries...), saleApproval(false, 1), "run-1.log"); err != nil {
 			t.Errorf("CheckSaleAttempt = %v, want no error", err)
 		}
 	}
@@ -486,7 +486,7 @@ func TestDamagedMarkOutsideTheSaleAttempt(t *testing.T) {
 			map[string]any{"input_id": 7, "input_type": event.OrderRetiredEventType, "reason": "refused by the gate"})
 		entries := slices.Clone(endedWithAnUnsentSale(t)[:2])
 		entries = append(entries, sessionInput(t, "session:2"), mark)
-		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log")
 		if err != nil || end.IncidentID != incidentID || end.SaleAttempted || end.SaleRetiredAttempts != 0 {
 			t.Errorf("ReadEndState = %+v, %v, want the incident with no sale", end, err)
 		}
@@ -499,7 +499,7 @@ func TestDamagedMarkOutsideTheSaleAttempt(t *testing.T) {
 	}
 	t.Run("Normal", func(t *testing.T) {
 		entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, sale), retiredEntry(t, sale), wrong}
-		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log")
 		if err != nil || end.IncidentID != "" || end.SaleAttempted {
 			t.Errorf("ReadEndState = %+v, %v, want Normal", end, err)
 		}
@@ -517,27 +517,27 @@ func TestDamagedMarkOnASettledOrder(t *testing.T) {
 		entries := append(endedWithAnUnsentSale(t), tail...)
 		approval := saleApproval(false, 1)
 		approval.IncidentInForce.SaleSettlements = []event.NeverSentSettlement{neverSent(sale)}
-		if err := restart.CheckSaleAttempt(entries, approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
+		if err := restart.CheckSaleAttempt(started(entries...), approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
 			t.Errorf("CheckSaleAttempt = %v, want unreadable sale attempt in run-1.log", err)
 		}
 	}
 	t.Run("release input", func(t *testing.T) {
 		entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, sale), wrong}
-		if _, err := restart.ReadEndState(entries, "joint", "run-1.log", neverSent(sale)); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
+		if _, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", neverSent(sale)); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
 			t.Errorf("ReadEndState = %v, want unreadable sale attempt in run-1.log", err)
 		}
 		checkStart(t, wrong)
 	})
 	t.Run("unrelated mark before release", func(t *testing.T) {
 		entries := []journal.Entry{saleReported(t, "unknown"), wrong, sessionInput(t, "session:1"), saleReleased(t, sale)}
-		if _, err := restart.ReadEndState(entries, "joint", "run-1.log", neverSent(sale)); err != nil {
+		if _, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", neverSent(sale)); err != nil {
 			t.Errorf("ReadEndState = %v, want the settlement accepted", err)
 		}
 	})
 	for _, input := range []journal.Entry{retiredEntry(t, sale), fillOf(t, sale, "joint"), saleReported(t, sale)} {
 		t.Run(input.Envelope.Type, func(t *testing.T) {
 			entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, sale), input, wrong}
-			_, err := restart.ReadEndState(entries, "joint", "run-1.log", neverSent(sale))
+			_, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", neverSent(sale))
 			if err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
 				t.Errorf("ReadEndState = %v, want unreadable sale attempt in run-1.log", err)
 			}
@@ -558,7 +558,7 @@ func TestARetirementTheEngineCannotReadLeavesTheSaleAttempted(t *testing.T) {
 		AccountID: "joint", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90,
 	})
 	for name, retired := range map[string]journal.Entry{"at version 99": unknown, "stating no reason": invalid} {
-		end, err := restart.ReadEndState([]journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), retired}, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), retired), "joint", "run-1.log")
 		if err != nil || !end.SaleAttempted || end.SaleClientOrderID != "joint-sale-1" || end.SaleRetiredAttempts != 0 {
 			t.Errorf("a retirement %s: ReadEndState = %+v, %v, want the sale still attempted", name, end, err)
 		}
@@ -582,7 +582,7 @@ func TestAVersion2RetirementLeavesABoostSaleAttempted(t *testing.T) {
 		})
 	}
 	for name, retired := range map[string]journal.Entry{"in whole shares": whole, "of the same shares": fractional(5 * event.FractionalQuantityScale), "of the same number": fractional(5)} {
-		end, err := restart.ReadEndState([]journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), retired}, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), retired), "joint", "run-1.log")
 		if err != nil || !end.SaleAttempted || end.SaleClientOrderID != "joint-sale-1" || end.SaleRetiredAttempts != 0 {
 			t.Errorf("a version 2 retirement %s: ReadEndState = %+v, %v, want the sale still attempted", name, end, err)
 		}
@@ -607,7 +607,7 @@ func TestAVenueRecordTheEngineCannotReadStillNamesTheSale(t *testing.T) {
 		"listing at version 99":                      listing,
 		"report with no venue order, status or time": recorded(t, journal.KindInput, "lifecycle:joint-sale-1", event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, report),
 	} {
-		end, err := restart.ReadEndState([]journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), named, retiredEntry(t, "joint-sale-1")}, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), named, retiredEntry(t, "joint-sale-1")), "joint", "run-1.log")
 		if err != nil || !end.SaleAttempted || end.SaleRetiredAttempts != 0 {
 			t.Errorf("a venue's %s: ReadEndState = %+v, %v, want the sale still attempted", name, end, err)
 		}
@@ -621,7 +621,7 @@ func TestAVenueRecordTheEngineCannotReadStillNamesTheSale(t *testing.T) {
 // closed, AGENTS.md).
 func TestCheckSaleAttemptRefusesAnUnreadableInheritedApproval(t *testing.T) {
 	broken := approvalEntry(t, event.OperatorRunApprovedPayload{})
-	err := restart.CheckSaleAttempt([]journal.Entry{broken}, event.OperatorRunApprovedPayload{
+	err := restart.CheckSaleAttempt(started(broken), event.OperatorRunApprovedPayload{
 		AccountID: "joint", IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false)},
 	}, "run-1.log")
 	if err == nil || !strings.Contains(err.Error(), broken.Envelope.ID) || !strings.Contains(err.Error(), "run-1.log") {
@@ -660,7 +660,7 @@ func TestAnApprovalNeverUnderstatesTheSaleAttempt(t *testing.T) {
 		{"a retired attempt, stated", []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), retiredEntry(t, "joint-sale-1")}, retiredCarried(1), ""},
 		{"a retired attempt, not stated", []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), retiredEntry(t, "joint-sale-1")}, retiredCarried(0), "retired"},
 	} {
-		err := restart.CheckSaleAttempt(c.entries, c.approval, "run-1.log")
+		err := restart.CheckSaleAttempt(started(c.entries...), c.approval, "run-1.log")
 		switch {
 		case c.refusal == "" && err != nil:
 			t.Errorf("%s: %v", c.name, err)
@@ -670,7 +670,7 @@ func TestAnApprovalNeverUnderstatesTheSaleAttempt(t *testing.T) {
 	}
 	broken := incidentSale(t, incidentID)
 	broken.Envelope.Payload = json.RawMessage(`not json`)
-	if err := restart.CheckSaleAttempt([]journal.Entry{halted, broken}, carried(false), "run-1.log"); err == nil || !strings.Contains(err.Error(), broken.Envelope.ID) {
+	if err := restart.CheckSaleAttempt(started(halted, broken), carried(false), "run-1.log"); err == nil || !strings.Contains(err.Error(), broken.Envelope.ID) {
 		t.Errorf("CheckSaleAttempt = %v, want the undecodable record refused", err)
 	}
 }
@@ -736,7 +736,7 @@ func TestAnIncidentDegradedOnCashIsCarriedInForceWithItsCashScope(t *testing.T) 
 	degraded := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x", ScopeCashComponents: cash})
 	entries := []journal.Entry{degraded}
 
-	end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -753,7 +753,7 @@ func TestAnIncidentDegradedOnCashIsCarriedInForceWithItsCashScope(t *testing.T) 
 	if in := p.IncidentInForce; in == nil || !slices.Equal(in.ScopeCashComponents, cash) {
 		t.Fatalf("incident in force %+v, want scope cash components %v", p.IncidentInForce, cash)
 	}
-	if err := restart.CheckIncidentInForce(entries, p, "run-1.log"); err != nil {
+	if err := restart.CheckIncidentInForce(started(entries...), p, "run-1.log"); err != nil {
 		t.Errorf("CheckIncidentInForce = %v, want the proposed approval accepted", err)
 	}
 }
@@ -824,7 +824,7 @@ func TestFractionalLifecyclePreventsRetirement(t *testing.T) {
 			p.Quantity, p.QuantityScale = r.Quantity, r.QuantityScale
 			retired = recorded(t, journal.KindInput, "retired", event.OrderRetiredEventType, p.SchemaVersion(), p)
 			halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "synthetic"})
-			got, err := restart.ReadEndState([]journal.Entry{halted, incidentSale(t, incidentID), release, life, retired}, r.AccountID, "synthetic.log")
+			got, err := restart.ReadEndState(started(halted, incidentSale(t, incidentID), release, life, retired), r.AccountID, "synthetic.log")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -856,7 +856,7 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 		{"decision is not a reading", []journal.Entry{snapshot("a:account.snapshot", "joint"), func() journal.Entry { e := reading; e.Kind = journal.KindDecision; return e }()}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			end, err := restart.ReadEndState(tc.entries, "joint", "run.log")
+			end, err := restart.ReadEndState(started(tc.entries...), "joint", "run.log")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -878,7 +878,7 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 		"reconciliation": {snapshot, brokenReading},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := restart.ReadEndState(entries, "joint", "run.log"); err == nil || !strings.Contains(err.Error(), "decode") {
+			if _, err := restart.ReadEndState(started(entries...), "joint", "run.log"); err == nil || !strings.Contains(err.Error(), "decode") {
 				t.Errorf("ReadEndState = %v, want the undecodable %s refused", err, name)
 			}
 		})
@@ -896,7 +896,7 @@ func TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope(t *testing
 	degraded := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x", ScopeOrderIDs: orders})
 	entries := []journal.Entry{degraded}
 
-	end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -913,7 +913,7 @@ func TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope(t *testing
 	if in := p.IncidentInForce; in == nil || !slices.Equal(in.ScopeOrderIDs, orders) {
 		t.Fatalf("incident in force %+v, want scope order ids %v", p.IncidentInForce, orders)
 	}
-	if err := restart.CheckIncidentInForce(entries, p, "run-1.log"); err != nil {
+	if err := restart.CheckIncidentInForce(started(entries...), p, "run-1.log"); err != nil {
 		t.Errorf("CheckIncidentInForce = %v, want the proposed approval accepted", err)
 	}
 	// A refusal for a narrowed instrument or cash scope names the log's whole
@@ -927,7 +927,7 @@ func TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope(t *testing
 		narrowed := p
 		in.IncidentID, in.State, in.SaleAttempted = p.IncidentInForce.IncidentID, event.EngineStateDegraded, p.IncidentInForce.SaleAttempted
 		narrowed.IncidentInForce = &in
-		if err := restart.CheckIncidentInForce(wide, narrowed, "run-1.log"); err == nil || !strings.Contains(err.Error(), "tw-1") {
+		if err := restart.CheckIncidentInForce(started(wide...), narrowed, "run-1.log"); err == nil || !strings.Contains(err.Error(), "tw-1") {
 			t.Errorf("%s narrowed: CheckIncidentInForce = %v, want a refusal naming the order tw-1", name, err)
 		}
 	}
@@ -942,7 +942,7 @@ func TestAKillSwitchAtAnUnknownVersionRefusesTheReading(t *testing.T) {
 		for _, entry := range []journal.Entry{killSwitchEntry(t, "k2", false), otherKillSwitchEntry(t, "k2", "ira", false)} {
 			entry.Envelope.SchemaVersion = version
 			want := fmt.Sprintf("k2 in run-1.log is at schema version %d", version)
-			if _, err := restart.ReadEndState([]journal.Entry{killSwitchEntry(t, "k1", true), entry}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), want) {
+			if _, err := restart.ReadEndState(started(killSwitchEntry(t, "k1", true), entry), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("version %d: ReadEndState = %v, want a refusal saying %q", version, err, want)
 			}
 		}
@@ -954,10 +954,10 @@ func TestAKillSwitchAtAnUnknownVersionRefusesTheReading(t *testing.T) {
 // this build reads (ADR 0015; ADR 0019), and both it reads are accepted.
 func TestACashReadingAtAnUnknownVersionRefusesTheReading(t *testing.T) {
 	read := func(version uint32) error {
-		_, err := restart.ReadEndState([]journal.Entry{
+		_, err := restart.ReadEndState(started(
 			recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, map[string]string{"account_id": "joint"}),
 			recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, version, event.ReconciliationPayload{Unreadable: []string{}}),
-		}, "joint", "run-1.log")
+		), "joint", "run-1.log")
 		return err
 	}
 	for _, version := range event.ReconciliationVersions() {
@@ -1010,7 +1010,7 @@ func TestTheReportersReadingOfARetirementIsTheApprovals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			retired := otherRetiredEntry(t, sale, tc.account, tc.shares)
 			log := append([]journal.Entry{halted, incidentSale(t, incidentID)}, tc.between...)
-			end, err := restart.ReadEndState(append(log, retired), "joint", "run-1.log")
+			end, err := restart.ReadEndState(started(append(log, retired)...), "joint", "run-1.log")
 			if err != nil || (end.SaleRetiredAttempts == 1) != tc.applied || end.SaleAttempted == tc.applied {
 				t.Fatalf("ReadEndState = %+v, %v, want the sale retired: %v", end, err, tc.applied)
 			}
@@ -1073,7 +1073,7 @@ func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
 		"a retirement refused, then applied, then a second retired": {append(slices.Clone(unnamed), otherShares, again,
 			incidentSaleAgain(t, incidentID), saleReleased(t, "joint-sale-2"), retiredEntry(t, "joint-sale-2")), 2, ""},
 	} {
-		end, err := restart.ReadEndState(c.entries, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(c.entries...), "joint", "run-1.log")
 		if err != nil || end.SaleRetiredAttempts != c.retired || end.SaleAttempted != (c.attempted != "") || end.SaleClientOrderID != c.attempted {
 			t.Errorf("%s: ReadEndState reads %d retired, attempted %v by %q, %v; want %d retired, attempted by %q",
 				name, end.SaleRetiredAttempts, end.SaleAttempted, end.SaleClientOrderID, err, c.retired, c.attempted)
@@ -1081,7 +1081,7 @@ func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
 	}
 	unspent := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted,
 		SaleAttempted: new(false), SaleRetiredAttempts: 2}}
-	if err := restart.CheckSaleAttempt(retiredToo, unspent, "run-1.log"); err == nil || !strings.Contains(err.Error(), "joint-sale-1") {
+	if err := restart.CheckSaleAttempt(started(retiredToo...), unspent, "run-1.log"); err == nil || !strings.Contains(err.Error(), "joint-sale-1") {
 		t.Errorf("CheckSaleAttempt = %v, want an approval stating the sale not attempted refused over joint-sale-1", err)
 	}
 }

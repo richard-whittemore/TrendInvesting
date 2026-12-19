@@ -54,7 +54,7 @@ func (s *stream) add(eventType string, version uint32, id string, at time.Time, 
 	s.seq++
 	s.out = append(s.out, event.Envelope{
 		ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version,
-		EventTime: at, RecordedAt: at, Sequence: s.seq, Source: "test", StrategyVersion: "v", ConfigurationHash: "h",
+		EventTime: at, RecordedAt: at, Sequence: s.seq, Source: testSource(eventType), StrategyVersion: "v", ConfigurationHash: "h",
 		PayloadHash: event.HashPayload(raw), Payload: raw,
 	})
 }
@@ -139,4 +139,14 @@ func (s *stream) engineState(n int, state, reason string, scope ...string) {
 		p.ScopeInstrumentIDs = scope
 	}
 	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, fmt.Sprintf("state:%d", n), day(n), p)
+}
+
+// testSource is the source an envelope of eventType carries: the engine's
+// for the configuration and the approval, the inputs the engine records
+// itself (ADR 0027, amended 2026-10-17), and the adapter's otherwise.
+func testSource(eventType string) string {
+	if eventType == event.TargetWeightConfigurationEventType || eventType == event.OperatorRunApprovedEventType {
+		return "engine"
+	}
+	return "test"
 }
