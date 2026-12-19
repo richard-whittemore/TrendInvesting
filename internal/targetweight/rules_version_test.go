@@ -624,3 +624,13 @@ func TestRulesVersionDeclaresContradictorySellListings(t *testing.T) {
 		t.Fatal("want 1.45.0 or later once a broker listing can override a sell's release or end")
 	}
 }
+
+// A listing with only one matching ID can change an incident sale into a
+// containment alert, changing the journal under ADR 0016.
+func TestRulesVersionDeclaresIncidentSaleRecognition(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.45.0" {
+		t.Fatal("want 1.46.0 or later once incident sales require both working sell IDs")
+	}
+}

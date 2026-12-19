@@ -282,7 +282,11 @@ func TestAWithheldSaleTheOwnerMustMakeByHandIsAlertedUrgently(t *testing.T) {
 			t.Errorf("%s: alerts = %+v", reason, got)
 		}
 	}
-	if !strings.Contains(byHandBody(t, event.SaleWithheldUnknownWorkingSell), "CONTAINMENT REQUIRED") {
+	body := byHandBody(t, event.SaleWithheldUnknownWorkingSell)
+	if !strings.Contains(body, "cannot match") {
+		t.Errorf("want an unconfirmed sell identity in the alert, got %s", body)
+	}
+	if !strings.Contains(body, "CONTAINMENT REQUIRED") {
 		t.Error("an unknown working sell's alert does not say CONTAINMENT REQUIRED")
 	}
 	for _, reason := range []string{event.SaleWithheldNothingToSell, event.SaleWithheldLapsed} {

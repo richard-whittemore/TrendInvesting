@@ -23,7 +23,7 @@ func saleInput(s *event.BrokerSnapshotPayload) orderplan.SaleInput {
 	return orderplan.SaleInput{
 		AccountID: "joint", Tag: "engine-state:joint:tw-1", InstrumentID: "SPY",
 		Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, Target: 0.98, PriceBand: 0.05,
-		SnapshotID: "broker-snapshot:1", Snapshot: s, Recognised: map[string]bool{"tw-ours": true},
+		SnapshotID: "broker-snapshot:1", Snapshot: s, SellVenueIDs: map[string]string{"tw-ours": "ib-1"},
 		At: session, MaxSnapshotAge: 30 * time.Minute,
 	}
 }
@@ -142,6 +142,41 @@ func TestASaleAttemptedAfterARetirementHasAnIDOfItsOwn(t *testing.T) {
 	in.Retired = -1
 	if _, err := orderplan.PlanSale(in); err == nil {
 		t.Error("a negative count of retired attempts accepted")
+	}
+}
+
+func TestIncidentSaleRequiresBothWorkingSellIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name, client, venue, detail string
+	}{
+		{"venue only", "", "ib-1", "no client ID"},
+		{"client only", "tw-restored", "ib-2", "no recorded venue ID"},
+		{"conflict", "tw-ours", "ib-2", "conflicts with recorded venue ID ib-1"},
+		{"unknown client", "tw-other", "ib-1", "no working sell"},
+		{"both IDs", "tw-ours", "ib-1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := saleInput(workedExample())
+			in.SellVenueIDs["tw-restored"] = ""
+			in.Snapshot.OpenOrders = []event.BrokerOrder{{
+				BrokerOrderID: tc.venue, ClientOrderID: tc.client, InstrumentID: "SPY",
+				Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 20,
+			}}
+			in.WorkingSells = 20
+			got := sale(t, in)
+			if tc.detail == "" {
+				if got.Order == nil || got.Order.Quantity != 34 {
+					t.Fatalf("want 54 less 20 working, got %+v", got)
+				}
+				return
+			}
+			w := got.Withheld
+			if w == nil || w.Reason != event.SaleWithheldUnknownWorkingSell ||
+				!strings.Contains(w.Detail, tc.detail) || !strings.Contains(w.Detail, tc.venue) ||
+				!strings.Contains(w.Detail, "CONTAINMENT REQUIRED; act by hand") {
+				t.Fatalf("want containment for %q, got order %+v, withheld %+v", tc.detail, got.Order, w)
+			}
+		})
 	}
 }
 

@@ -17,9 +17,8 @@ const salePhase = "sale-to-98"
 // its tag (the incident, kill-switch engagement or urgent alarm it serves),
 // kind and trigger, the unlevered weight it sells back to, the configured
 // price band, and the latest broker snapshot (nil when there is none) with
-// the client order IDs the journal has released and the shares already being
-// sold that the snapshot cannot show. Only the incident kind refuses to sell
-// beside an unknown working sell.
+// the sell ledger's order IDs and the shares already being sold. Only the
+// incident kind refuses to sell beside an unknown working sell (ADR 0019).
 type SaleInput struct {
 	AccountID    string
 	Tag          string
@@ -30,7 +29,10 @@ type SaleInput struct {
 	PriceBand    float64
 	SnapshotID   string
 	Snapshot     *event.BrokerSnapshotPayload
-	Recognised   map[string]bool
+	// SellVenueIDs maps the client ID of each working sell on InstrumentID
+	// to its recorded venue ID, empty if the ledger has none (ADR 0026,
+	// point 4, and the manual's "The one sale back to 98%").
+	SellVenueIDs map[string]string
 	// WorkingSells is every working and pending sell of the instrument that
 	// the snapshot cannot show, ours and unknown, cancel-pending included,
 	// by the risk gate's one pending rule (risklimit.Gate.PendingSells, here
@@ -93,8 +95,8 @@ func SaleAttemptClientOrderID(tag, instrumentID string, retired int) string {
 //   - no order when the snapshot is older at the trigger than MaxSnapshotAge,
 //     when the holding, net liquidation, open orders or mark cannot be read
 //     or net liquidation or the mark is not strictly positive, or, for the
-//     incident sale, when any working sell on the instrument is not one the
-//     journal released (CONTAINMENT REQUIRED).
+//     incident sale, when any working sell on the instrument fails to echo
+//     both IDs of a working sell in the ledger (CONTAINMENT REQUIRED).
 //
 // The sale is a limit at the band's lower edge around the snapshot's mark
 // (ADR 0026, point 2, "Order type and price"). An error is a defect in the
@@ -141,11 +143,26 @@ func PlanSale(in SaleInput) (Sale, error) {
 	}
 	if in.Kind == event.SaleKindIncident {
 		for _, o := range s.OpenOrders {
-			if o.InstrumentID == in.InstrumentID && o.Side == event.OrderSideSell && !in.Recognised[o.ClientOrderID] {
-				return withheld(event.SaleWithheldUnknownWorkingSell, fmt.Sprintf(
-					"working sell %s (client ID %q, %d shares, %s) on %s is not one the journal released: CONTAINMENT REQUIRED; act by hand",
-					o.BrokerOrderID, o.ClientOrderID, o.RemainingQuantity, o.Status, in.InstrumentID))
+			if o.InstrumentID != in.InstrumentID || o.Side != event.OrderSideSell {
+				continue
 			}
+			venue, working := in.SellVenueIDs[o.ClientOrderID]
+			var detail string
+			switch {
+			case o.ClientOrderID == "":
+				detail = "IBKR echoed no client ID"
+			case !working:
+				detail = "the ledger has no working sell with this client ID on this instrument"
+			case venue == "":
+				detail = "the ledger has no recorded venue ID for this sell"
+			case venue != o.BrokerOrderID:
+				detail = "the listed venue ID conflicts with recorded venue ID " + venue
+			default:
+				continue
+			}
+			return withheld(event.SaleWithheldUnknownWorkingSell, fmt.Sprintf(
+				"working sell %s (client ID %q, %d shares, %s) on %s: %s. CONTAINMENT REQUIRED; act by hand",
+				o.BrokerOrderID, o.ClientOrderID, o.RemainingQuantity, o.Status, in.InstrumentID, detail))
 		}
 	}
 

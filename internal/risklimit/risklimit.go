@@ -168,8 +168,8 @@ type Gate struct {
 	lastReadingSet bool
 	marginReadAt   time.Time
 
-	// released holds every client order ID the journal released, so a
-	// working broker order is recognised by it. saleTags holds the tags a
+	// released holds every client order ID the journal released. An incident
+	// sale also checks the sell ledger (ADR 0019). saleTags holds the tags a
 	// sale back to 98% may carry; attempts, per tag, the one record of which
 	// sales were attempted, never planned again; pending the sale client IDs
 	// planned and not yet checked.

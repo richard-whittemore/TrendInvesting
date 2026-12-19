@@ -380,6 +380,71 @@ func TestHaltedSendsOnlyTheSaleOncePerIncident(t *testing.T) {
 	}
 }
 
+func TestIncidentSaleRequiresAWorkingSellOnTheInstrument(t *testing.T) {
+	for _, tc := range []struct {
+		name, side, instrument, status string
+		filled                         int64
+	}{
+		{"released buy", event.OrderSideBuy, "SPY", "", 0},
+		{"another instrument", event.OrderSideSell, "IEF", "", 0},
+		{"ended", event.OrderSideSell, "SPY", event.OrderLifecycleStatusCanceled, 0},
+		{"filled", event.OrderSideSell, "SPY", event.OrderLifecycleStatusSubmitted, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			o := order(tc.side, 20, 147)
+			o.Planned.InstrumentID = tc.instrument
+			released(t, check(t, g, o)[0])
+			client := o.Planned.ClientOrderID
+			if tc.status != "" {
+				sellStatus(t, g, client, tc.status, 20, 1, 0)
+			}
+			if tc.filled > 0 {
+				sellFill(t, g, client, "fill", tc.filled, 0)
+			}
+			halt(t, g)
+			observe(t, g, "broker:1", later(boosted(listed(client, event.BrokerOrderWorking, 20)), 1))
+			s, ok := requestSale(t, g, event.SaleTriggerExit)
+			if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell ||
+				!strings.Contains(s.Withheld.Detail, "no working sell") {
+				t.Fatalf("want containment, got order %+v, withheld %+v", s.Order, s.Withheld)
+			}
+		})
+	}
+}
+
+func TestIncidentSaleChecksRestoredSellAgainstRecordedVenue(t *testing.T) {
+	for _, tc := range []struct {
+		venue, detail string
+	}{
+		{"", "no recorded venue ID"},
+		{"ib-other", "conflicts with recorded venue ID ib-other"},
+		{"ib-tw-old", ""},
+	} {
+		t.Run("recorded "+tc.venue, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			// The snapshot precedes recovery, so only the restored order can
+			// supply the ledger's venue ID (ADR 0026, point 5).
+			observe(t, g, "broker:1", boosted(listed("tw-old", event.BrokerOrderWorking, 20)))
+			if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, tc.venue); err != nil {
+				t.Fatal(err)
+			}
+			halt(t, g)
+			s, ok := requestSale(t, g, event.SaleTriggerExit)
+			if tc.detail == "" {
+				if !ok || s.Order == nil || s.Order.Quantity != 34 || s.Order.Sale.WorkingSells != 20 {
+					t.Fatalf("want 54 less 20 restored, got %+v", s)
+				}
+				return
+			}
+			if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell ||
+				!strings.Contains(s.Withheld.Detail, tc.detail) {
+				t.Fatalf("want containment for %q, got order %+v, withheld %+v", tc.detail, s.Order, s.Withheld)
+			}
+		})
+	}
+}
+
 func TestHaltedSaleChecks(t *testing.T) {
 	ours := event.BrokerOrder{BrokerOrderID: "ib-1", ClientOrderID: "tw-ours", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 20}
 	t.Run("net of a working sell", func(t *testing.T) {

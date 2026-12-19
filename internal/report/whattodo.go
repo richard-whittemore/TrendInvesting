@@ -140,7 +140,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale of %s withheld, sell by hand (%s)",
 		"Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard).", map[string]string{
 			"broker-values-unreadable":   "broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, sell back to 98% of net liquidation at IBKR, and start again as a fresh run whose approval states the book after your sale (docs/runbooks/margin-warning.md).",
-			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: a sell this program did not release is working at IBKR; cancel or settle it first, confirm none is open, and only then sell back to 98% by hand.",
+			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: the program cannot match a working sell at IBKR to both order IDs in its ledger; cancel or settle it first, confirm none is open, and only then sell back to 98% by hand.",
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
 		}, &byHand{}},
 	{"%s: sell of %s ended %s, %s shares still held",

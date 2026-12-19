@@ -446,6 +446,12 @@ program's as larger than expected, or still working after its end
 ([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
 A log in which that changed a decision fails until you have looked at it.
 
+1.46.0 has no declarations file. An incident or kill-switch sale can now
+be withheld when the client order ID alone used to let it proceed. Even
+when both builds withhold the sale, the recorded detail now explains which
+ID check failed ([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
+Review any such difference before approving a fresh run.
+
 ## At a fresh-run approval
 
 Run it before you approve a fresh run on a new build

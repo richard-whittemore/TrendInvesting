@@ -686,8 +686,8 @@ const (
 	// SaleWithheldUnreadable: no broker snapshot, or its holding, net
 	// liquidation, open orders or mark could not be read.
 	SaleWithheldUnreadable = "broker-values-unreadable"
-	// SaleWithheldUnknownWorkingSell: a working sell on the instrument is
-	// not one the journal released (CONTAINMENT REQUIRED).
+	// SaleWithheldUnknownWorkingSell: the ledger cannot match both IDs of
+	// a working sell on the instrument (ADR 0019, CONTAINMENT REQUIRED).
 	SaleWithheldUnknownWorkingSell = "unknown-working-sell"
 	// SaleWithheldNothingToSell: the holding is already at or below 98%,
 	// net of every working sell.

@@ -218,7 +218,7 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 	}
 	check := "IBKR's values could not be read"
 	if p.Reason == event.SaleWithheldUnknownWorkingSell {
-		check = "CONTAINMENT REQUIRED: a sell is working at IBKR that this program did not release; cancel or settle it first"
+		check = "CONTAINMENT REQUIRED: the program cannot match a working sell at IBKR to both order IDs in its ledger; cancel or settle it first"
 	}
 	return Alert{
 		Key: "sale-by-hand:" + e.ID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,

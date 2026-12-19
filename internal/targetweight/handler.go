@@ -408,7 +408,10 @@ import (
 //     still working than the release, fills, earlier listings or end allow
 //     (ADR 0026, points 2.5 and 4). Under 1.44.0 the earlier facts could
 //     leave more shares free, changing an exit or the sale back to 98%.
-const RulesVersion = "1.45.0"
+//   - 1.46.0 withholds an incident sale unless each listed sell on the
+//     instrument echoes both IDs of a working sell in the ledger (ADR 0019,
+//     ADR 0026 point 4). A released client ID alone sufficed in 1.45.0.
+const RulesVersion = "1.46.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
