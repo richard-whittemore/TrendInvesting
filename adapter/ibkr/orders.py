@@ -629,7 +629,7 @@ def collect_settled_broker_orders(conn, disagreements=OPEN_ORDER_DISAGREEMENTS):
 def agrees_with_account(broker, account_orders, *, quantity_scale=None):
     """Compare working order IDs at reconnect, and every snapshot field when given the account's quantity scale.
 
-    ADR 0019 and ADR 0026 point 5: the urgent sale counts working sells at
+    ADR 0019 and ADR 0026 point 4: the urgent sale counts working sells at
     one cutoff. As in snapshot._take_order, IBKR's total stands for the remainder.
     """
     working = _working(broker)
@@ -657,7 +657,7 @@ def _order_states(broker):
 
 
 def _working(broker):
-    """The orders broker shows still working, named as the account's records name them."""
+    """The orders broker shows still working, each by the label the account's records give it, mapped to its record."""
     return {order_label(order_key(r.client_id, r.broker_order_id, r.perm_id)): r
             for r in broker.open_orders if r.ibkr_status not in FINISHED}
 

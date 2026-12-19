@@ -717,8 +717,12 @@ decide the sale during the session. The engine still makes the decision.
 - **What it reads.** The adapter reads positions, balances and open orders
   before and after it asks for IBKR's last price. It then asks IBKR for open
   orders and executions. The final open-order list must agree with both account
-  reads on each order's identity, instrument, side, status and remaining quantity.
-  If the lists disagree, the account changes or anything is missing, the adapter
+  reads on each order's identity, instrument, side, status and quantity (IBKR's
+  open-order list gives each order's total, which the snapshot counts as what is
+  left: never less, so a sale sized net of it can only be smaller). The link is
+  then waited quiet, as at a reconnect, and a stray open-order message means the
+  list may have been cut short. If the lists disagree, a stray arrives, the
+  account changes or anything is missing, the adapter
   repeats the whole read (at most 4 tries, with waits of 5, 15 and 30 seconds).
   If the reads still disagree, it sends no extra snapshot. The reconciliation
   and broker snapshot both use the confirming account read, stamped at its read

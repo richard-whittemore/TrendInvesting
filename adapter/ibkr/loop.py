@@ -1529,7 +1529,7 @@ class AdapterLoop:
         balance is not zero): two account reads that agree around the marks,
         then IBKR's open orders and executions, with no report or execution
         arriving meanwhile. The final list must agree with the account reads
-        because the sale counts working sells (ADR 0026 point 5). The same
+        because the sale counts working sells (ADR 0026 point 4). The same
         waits and limit of BROKER_SNAPSHOT_ATTEMPTS apply. A held instrument
         needs its mark, IBKR's LAST price (read_marks), from which the engine
         sizes and prices its sale. A read cut off before answers that carry
@@ -1557,6 +1557,7 @@ class AdapterLoop:
                 why = "an execution awaits its commission"
                 continue
             before = self._activity()
+            strays = self.conn.open_order_strays
             reading = read_account(self.conn)
             if self._unended(reading):
                 return None, _unfinished(reading.unended)
@@ -1568,6 +1569,13 @@ class AdapterLoop:
             broker = self._broker_lists() if not confirm.unread else "unread"
             if broker is None:
                 return None, self._cut_off
+            # A list an end not its own cut short is no read: the link is
+            # pumped quiet after it, and a stray row or end read again, as at
+            # reconnect (Connection.resync_open_orders; ADR 0025 point 5).
+            try:
+                self.conn.resync_open_orders()
+            except NotConnected:
+                return None, "the link to IB Gateway went"
             if not self.ready():
                 return None, "the link to IB Gateway went"
             unread = sorted(reading.unread | confirm.unread)
@@ -1575,6 +1583,8 @@ class AdapterLoop:
                 why = "{} could not be read".format(", ".join(unread) or "IBKR's executions")
             elif instrument in confirm.positions and instrument not in prices:
                 why = "IBKR gave no last price for {}".format(instrument)
+            elif self.conn.open_order_strays != strays:
+                why = "a stray open-order message arrived during its reads"
             elif self._activity() != before or _holdings(reading) != _holdings(confirm):
                 why = "an order report, execution or account change came between its reads"
             elif not agrees_with_account(broker, confirm.open_orders, quantity_scale=confirm.quantity_scale):

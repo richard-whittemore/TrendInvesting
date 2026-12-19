@@ -241,6 +241,38 @@ class ExtraSnapshotTests(unittest.TestCase):
                 self.assertEqual(loop._session_reading("SPY"), (None, "IBKR's open orders changed between its reads"))
                 self.assertEqual(self.fake.open_order_answers, [])
 
+    def test_a_stray_open_order_message_after_the_final_list_reads_again(self):
+        # ADR 0025 point 5: a list an end not its own cut short is no read, so a
+        # stray row or end found by the quiet pump after it reads the whole
+        # snapshot again (Connection.resync_open_orders).
+        loop = self.started()
+        real = loop.conn.resync_open_orders
+        calls = []
+
+        def stray_once():
+            real()
+            calls.append(1)
+            if len(calls) == 1:
+                loop.conn.open_order_strays += 1
+
+        with mock.patch.object(loop.conn, "resync_open_orders", side_effect=stray_once):
+            reading, why = loop._session_reading("SPY")
+        self.assertEqual(why, "")
+        self.assertIsNotNone(reading)
+        self.assertEqual(len(calls), 2, "the first attempt's stray reads the snapshot again")
+
+    def test_a_stray_on_every_attempt_gives_no_urgent_reading(self):
+        loop = self.started()
+        real = loop.conn.resync_open_orders
+
+        def always_stray():
+            real()
+            loop.conn.open_order_strays += 1
+
+        with mock.patch.object(loop.conn, "resync_open_orders", side_effect=always_stray):
+            self.assertEqual(loop._session_reading("SPY"),
+                             (None, "a stray open-order message arrived during its reads"))
+
     def test_a_row_naming_no_account_stops_the_adapter_and_sends_no_snapshot(self):
         # ADR 0025 point 5: unlike a read that fails, it is an order or trade nobody can place in an account.
         working = (7, contract(), order(account=""), SimpleNamespace(status="Submitted"))
