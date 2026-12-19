@@ -13,8 +13,8 @@ if tests_dir not in sys.path:
 from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, order, execution
 from test_connection import Harness
 from connection import REQUEST_ID_BASE, NotConnected
-from orders import (AccountNotNamed, BrokerOrdersIncomplete, OrderTracker, OrderStatusReport, OpenOrderRecord, ExecutionReport,
-                    CommissionReport, OpenOrdersUnsettled, UnrecognisedOrderReport, collect_broker_orders,
+from orders import (AccountNotNamed, BrokerOrdersConflict, BrokerOrdersIncomplete, OrderTracker, OrderStatusReport,
+                    OpenOrderRecord, ExecutionReport, CommissionReport, OpenOrdersUnsettled, UnrecognisedOrderReport, collect_broker_orders,
                     collect_settled_broker_orders, execution_report, match_on_reconnect, open_order_record,
                     parse_execution_time)
 
@@ -953,9 +953,8 @@ class WholeOpenOrderListTests(OpenOrderLists, unittest.TestCase):
             for rows in ([sell, other], [other, sell]):
                 with self.subTest(status=status, first=rows[0][2].permId):
                     h.fake.open_orders = rows
-                    with self.assertRaises(BrokerOrdersIncomplete) as caught:
+                    with self.assertRaises(BrokerOrdersConflict):
                         collect_broker_orders(h.conn)
-                    self.assertIn("open-orders", caught.exception.missing)
         h.fake.open_orders = [sell, sell]
         self.assertEqual(collect_broker_orders(h.conn).open_orders, (open_order_record(*sell),))
 

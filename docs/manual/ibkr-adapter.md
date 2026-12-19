@@ -95,6 +95,13 @@ that one from the same read, at a run's first delivery and at every later
 start and reconnect. The
 [glossary](glossary.md) lists all three meanings.
 
+If IBKR lists the same order twice with different details, the adapter
+finishes the read within the usual time limit so it can record any status
+messages, including cancellations. It discards the conflicting list. At a
+start or reconnect it needs two clean lists in a row again. If an order is
+due, it holds the order and reconciles before trying again. A conflict by
+itself leaves the link up and does not count toward the three cut-offs.
+
 ### How the balances are read
 
 Each read of the account takes IBKR's positions, its open orders and three
@@ -724,8 +731,9 @@ decide the sale during the session. The engine still makes the decision.
   open-order list gives each order's total, which the snapshot counts as what is
   left, so a sale sized net of it can only be smaller). Identical repeats
   count once. Two conflicting entries for the same order invalidate the
-  whole list, even if one says the order was cancelled. A conflict in the
-  final list cuts the read short and the adapter drops the link.
+  whole list, even if one says the order was cancelled. The adapter finishes
+  the final list and executions read under the usual time limit, then
+  repeats the whole read if the list contained a conflict.
 - **When it reads again.** After the final list the adapter waits for a gap
   in open-order messages of 2 seconds or the configured request timeout,
   whichever is shorter. Each order or end-of-list mark restarts the wait,
@@ -733,9 +741,11 @@ decide the sale during the session. The engine still makes the decision.
   check within 10 seconds, it drops the link.
   An order or end mark arriving when no list is due makes the adapter
   repeat the whole read. Even an echo of an order it just placed can change
-  the quantity without a separate status message. The adapter also repeats
-  the read if the lists disagree, the account changes or a value is missing
-  (at most 4 tries, with waits of 5, 15 and 30 seconds).
+  the quantity without a separate status message. **Any order status
+  message during this final wait** also makes the adapter repeat the whole
+  read, even a repeat or a status for another client's order. The same
+  applies if the lists disagree, the account changes or a value is missing.
+  The adapter makes at most 4 tries, with waits of 5, 15 and 30 seconds.
   If the reads still disagree, it sends no extra snapshot. The reconciliation
   and broker snapshot both use the confirming account read, stamped at its read
   time. A difference from the engine's book can therefore degrade or halt the

@@ -1514,6 +1514,66 @@ class LoopTests(unittest.TestCase):
         return (0, contract(), order(order_ref="", client_id=0, perm_id=4242, order_type="LMT", lmt_price=1.0),
                 SimpleNamespace(status="Submitted"))
 
+    def conflicting_rows(self, working):
+        return [working, (*working[:3], SimpleNamespace(status="Cancelled"))]
+
+    def test_conflicting_rows_preserve_the_queued_cancellation_once_across_reconnect(self):
+        loop = self.loop()
+        self.fake.on_place = self.fake.accept
+        loop.start()
+        self.session_closed(loop)
+        self.settle(loop)
+        working, = self.fake.open_orders
+        self.fake.open_orders = []
+        self.fake.order_statuses.clear()
+        self.fake.open_order_answers = [self.conflicting_rows(working)]
+        request = self.fake.req_executions
+
+        def cancel_then_finish(*args):
+            self.fake.status(working[0], "Cancelled", filled="0", remaining="9")
+            request(*args)
+
+        with mock.patch.object(self.fake, "req_executions", cancel_then_finish):
+            result = loop._broker_lists()
+        self.assertTrue(loop.conn.connected)
+        loop.conn.drop("test-reconnect")
+        self.settle(loop)
+        self.assertEqual([e["payload"]["status"] for e in self.engine.inputs(LIFECYCLE_TYPE)],
+                         ["submitted", "canceled"])
+        self.assertEqual(result, "conflict")
+        self.assertTrue(loop.ready())
+
+    def test_conflicting_rows_after_close_repeat_the_read_without_a_cutoff(self):
+        loop = self.loop()
+        loop.start()
+        self.fake.open_order_answers = [[], [], self.conflicting_rows(self.manual_order())] * 4
+        close = datetime(2026, 10, 16, 20, tzinfo=timezone.utc)
+        self.assertIsNone(loop._post_close_reading(close, {}))
+        self.assertEqual(self.fake.open_order_answers, [])
+        self.assertEqual(loop._cut_off, "")
+        self.assertTrue(loop.ready())
+
+    def test_conflicting_rows_at_start_require_two_clean_lists_without_counting_a_cutoff(self):
+        self.fake.open_order_answers = [[], self.conflicting_rows(self.manual_order()), [], []]
+        loop = self.loop()
+        loop.start()
+        self.assertTrue(loop.ready())
+        self.assertEqual(len(self.fake.called("req_all_open_orders")), 5)
+        self.assertEqual(len(self.fake.called("connect")), 1)
+
+    def test_conflicting_rows_hold_an_order_due_without_counting_a_cutoff(self):
+        loop = self.loop()
+        loop.start()
+        self.fake.open_order_answers = [self.conflicting_rows(self.manual_order())]
+        self.session_closed(loop)
+        loop.step()
+        self.assertFalse(loop.ready())
+        self.assertEqual(self.fake.placed, [])
+        self.assertEqual((loop._order_due_cutoffs, loop._reconcile_cutoffs), (0, 0))
+        self.assertTrue(loop.conn.connected)
+        self.settle(loop)
+        self.assertEqual(len(self.fake.placed), 1)
+
     def test_an_order_only_ibkrs_whole_list_shows_stops_the_start_when_the_volunteered_end_follows_the_request(self):
         fake = self.gateway()
         fake.open_orders = [self.manual_order()]

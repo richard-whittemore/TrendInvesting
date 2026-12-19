@@ -196,8 +196,8 @@ from decimal import Decimal
 from connection import VOLUNTEER_MAX, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
 from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, market_open,
                       nyse_calendar, run_name)
-from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
-                    OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
+from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersConflict,
+                    BrokerOrdersIncomplete, OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
@@ -1576,7 +1576,7 @@ class AdapterLoop:
             # pumped quiet after it, and a stray row or end read again, as at
             # reconnect (Connection.resync_open_orders; ADR 0025 point 5).
             try:
-                self.conn.resync_open_orders()
+                saw_status = self.conn.resync_open_orders()
             except NotConnected:
                 return None, "the link to IB Gateway went"
             if not self.ready():
@@ -1584,10 +1584,14 @@ class AdapterLoop:
             unread = sorted(reading.unread | confirm.unread)
             if unread or broker == "unread":
                 why = "{} could not be read".format(", ".join(unread) or "IBKR's executions")
+            elif broker == "conflict":
+                why = "IBKR listed one open order twice with different details"
             elif instrument in confirm.positions and instrument not in prices:
                 why = "IBKR gave no last price for {}".format(instrument)
             elif self.conn.open_order_strays + self.conn.open_order_echoes != outside:
                 why = "a stray open-order message arrived during its reads"
+            elif saw_status:
+                why = "an order status arrived during the final quiet wait"
             elif self._activity() != before or _holdings(reading) != _holdings(confirm):
                 why = "an order report, execution or account change came between its reads"
             elif not agrees_with_account(broker, confirm.open_orders, quantity_scale=confirm.quantity_scale):
@@ -2060,6 +2064,11 @@ class AdapterLoop:
                 return None
             if confirm is not None and not reading.unread and not confirm.unread:
                 self._answered = True
+            if broker == "conflict":
+                log.info("ibkr broker snapshot read again (attempt %d of %d): IBKR listed one open order twice "
+                         "with different details", attempt, BROKER_SNAPSHOT_ATTEMPTS)
+                unread = None
+                continue
             if self._activity() != before:
                 log.info("ibkr broker snapshot read again (attempt %d of %d): an order report or execution "
                          "arrived between its reads", attempt, BROKER_SNAPSHOT_ATTEMPTS)
@@ -2150,11 +2159,12 @@ class AdapterLoop:
         return contracts, refused
 
     def _broker_lists(self):
-        """IBKR's open orders and executions for a broker snapshot: orders.BrokerOrders, "unread", or None to wait.
+        """IBKR's open orders and executions for a broker snapshot, or why the read failed.
 
         None when the link went or the open-order list was cut off (it carries
         no request ID, so the link is dropped first; see the module);
-        "unread" when only the executions could not be read in full.
+        "unread" when only the executions could not be read in full,
+        "conflict" when the list ended but contradicted itself.
         """
         self._cut_off = "the link to IB Gateway went"
         if not self.ready():
@@ -2163,6 +2173,8 @@ class AdapterLoop:
             broker = collect_broker_orders(self.conn)
         except NotConnected:
             return None
+        except BrokerOrdersConflict:
+            broker = "conflict"
         except BrokerOrdersIncomplete as err:
             if "open-orders" in err.missing and "connection" not in err.missing:
                 self._cut_off = _unfinished({OPEN_ORDERS})
@@ -2828,7 +2840,11 @@ class AdapterLoop:
 
     def _order_due_read(self):
         """The relay's read of IBKR's open orders and executions for an order due; a complete one ends any run of cut-offs."""
-        broker = collect_broker_orders(self.conn)
+        try:
+            broker = collect_broker_orders(self.conn)
+        except BrokerOrdersConflict as err:
+            self.conn.require_reconciliation()
+            raise NotReconciled(str(err)) from err
         self._order_due_cutoffs = 0
         self._reconcile_cutoffs = 0
         return broker

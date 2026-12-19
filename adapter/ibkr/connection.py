@@ -588,6 +588,10 @@ class Connection:
     def resync_open_orders(self):
         """Take callbacks until no open-order row or end has arrived for VOLUNTEER_QUIET seconds (or request_timeout).
 
+        Return whether any orderStatus arrived in the quiet wait. Even a
+        repeat or another client's status invalidates the urgent snapshot's
+        cutoff (docs/manual/ibkr-adapter.md, "The extra full snapshot for an urgent sale").
+
         Waits first for any list still outstanding to end (as
         ask_all_open_orders does). An end not a list's own that landed
         inside a list leaves the link one list behind, each list ending on
@@ -606,6 +610,7 @@ class Connection:
         quiet = min(VOLUNTEER_QUIET, self.config.request_timeout)
         now = self._monotonic()
         until, quiet_until = now + VOLUNTEER_MAX, now + quiet
+        saw_status = False
         while now < until:
             wait = min(until, quiet_until) - now
             event = self.pump(wait) if wait > 0 else None
@@ -621,11 +626,13 @@ class Connection:
                     if self._monotonic() >= until:
                         break
                     self._resync_due = False
-                    return
+                    return saw_status
             self.require_connected()
             now = self._monotonic()
             if event.name in LIST_MESSAGES:
                 quiet_until = now + quiet
+            elif event.name == "order_status":
+                saw_status = True
         self.drop("open-orders-never-quiet")
         raise NotConnected("IBKR's open orders never stopped arriving, so no list on this link can be read")
 

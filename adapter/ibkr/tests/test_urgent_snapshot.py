@@ -34,6 +34,7 @@ from delivery import nyse_calendar
 from orders import AccountNotNamed
 from test_delivery import RUN, SPY_CON_ID
 from test_loop import SUMMARY, Ids
+from test_orders import status
 from scenario_harness import close_id
 from test_scenarios import ScenarioTest
 from urgent_snapshot import CLAIM_SUFFIX, PLANNED, episode
@@ -242,6 +243,50 @@ class ExtraSnapshotTests(unittest.TestCase):
         self.assertEqual(why, "")
         self.assertEqual(reading.open_orders[0]["remaining_quantity"], 130)
         self.assertEqual(self.reads() - before, 4)
+
+    def test_another_clients_status_in_the_final_wait_repeats_both_reads(self):
+        loop = self.started()
+        before = self.reads()
+        working = SimpleNamespace(status="Submitted")
+        sell = (7, contract(), order(action="SELL", client_id=42), working)
+        self.fake.open_orders = [sell]
+
+        def change_once(event):
+            if event.name == "exec_details_end" and self.fake.open_orders == [sell]:
+                self.fake.open_orders = [(7, contract(), order(action="SELL", client_id=42, total_quantity="130"),
+                                          working)]
+                status(self.fake.callbacks, 7, "Submitted", 0, 130, client_id=42)
+
+        loop.conn.subscribe(change_once)
+        (reading, _), why = loop._session_reading("SPY")
+        self.assertEqual(why, "")
+        self.assertEqual(reading.open_orders[0]["remaining_quantity"], 130)
+        self.assertEqual(self.reads() - before, 4)
+
+    def test_even_an_unlisted_orders_repeated_status_in_each_final_wait_withholds_the_snapshot(self):
+        loop = self.started()
+        before = self.reads()
+
+        def repeat(event):
+            if event.name == "exec_details_end":
+                status(self.fake.callbacks, 8, "Submitted", 0, 10, client_id=42)
+
+        loop.conn.subscribe(repeat)
+        reading, why = loop._session_reading("SPY")
+        self.assertIsNone(reading)
+        self.assertIn("order status", why)
+        self.assertEqual(self.reads() - before, 8)
+
+    def test_conflicting_rows_in_the_final_list_repeat_the_urgent_read_on_the_same_link(self):
+        loop = self.started()
+        before = self.reads()
+        sell = (7, contract(), order(action="SELL"), SimpleNamespace(status="Submitted"))
+        self.fake.open_order_answers = [[], [], [sell, (*sell[:3], SimpleNamespace(status="Cancelled"))]]
+        reading, why = loop._session_reading("SPY")
+        self.assertEqual(why, "")
+        self.assertIsNotNone(reading)
+        self.assertEqual(self.reads() - before, 4)
+        self.assertTrue(loop.ready())
 
     def test_a_final_list_that_never_agrees_gives_no_urgent_reading(self):
         loop = self.started()

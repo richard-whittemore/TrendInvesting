@@ -120,6 +120,10 @@ class OpenOrdersUnsettled(Exception):
     """IBKR's open orders read differently each time, so no read of them can be taken as whole."""
 
 
+class BrokerOrdersConflict(Exception):
+    """IBKR finished the lists but gave different details for the same order."""
+
+
 class BrokerOrdersIncomplete(Exception):
     """IBKR's open orders or executions did not arrive in full; missing names which."""
 
@@ -559,6 +563,7 @@ def collect_broker_orders(conn):
     conn.api.req_executions(exec_req, account)
     open_orders = {}
     executions = {}
+    conflict = False
     orders_done = execs_done = False
     for event in conn.events(conn.config.request_timeout):
         if not conn.connected:
@@ -569,8 +574,9 @@ def collect_broker_orders(conn):
                 record = open_order_record(*args)
                 key = order_key(record.client_id, record.broker_order_id, record.perm_id)
                 # Conflicting rows cannot establish one cutoff (ADR 0019).
+                # Finish the bounded read so queued statuses still reach the journal.
                 if open_orders.setdefault(key, record) != record:
-                    raise BrokerOrdersIncomplete(["open-orders"])
+                    conflict = True
         elif name == "exec_details" and args[0] == exec_req:
             if names_this_account(account, args[2].acctNumber, args[2].orderId, args[2], exec_id=args[2].execId):
                 report = execution_report(args[1], args[2], unverified_receipt(conn, event.received_at))
@@ -589,6 +595,8 @@ def collect_broker_orders(conn):
         missing.append("executions")
     if missing:
         raise BrokerOrdersIncomplete(missing)
+    if conflict:
+        raise BrokerOrdersConflict("IBKR listed one open order twice with different details")
     return BrokerOrders(
         open_orders=tuple(open_orders[k] for k in sorted(open_orders)),
         executions=tuple(executions[k] for k in sorted(executions)))
@@ -616,9 +624,12 @@ def collect_settled_broker_orders(conn, disagreements=OPEN_ORDER_DISAGREEMENTS):
     previous = None
     for _ in range(disagreements + 1):
         strays = conn.open_order_strays
-        current = collect_broker_orders(conn)
+        try:
+            current = collect_broker_orders(conn)
+        except BrokerOrdersConflict:
+            current = None  # Neither neighbour can pair with a contradictory list (ADR 0019).
         conn.resync_open_orders()
-        if conn.open_order_strays != strays:
+        if current is None or conn.open_order_strays != strays:
             previous = None
             continue
         states = _order_states(current)
