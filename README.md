@@ -157,7 +157,9 @@ now and the alert key; the full text is on the reporter's other channels, and th
 the project's own ntfy (the daily summary) and issues in a private alerts
 repository. Every ntfy and Pushover copy has each IBKR account number replaced
 by `[redacted]`, and an alert key that carries one is replaced whole; such an
-alert is acknowledged on the server, where its full key is. Built, not yet installed there: a watchdog that restarts
+alert is acknowledged on the server, where its full key is.
+
+Built, not yet installed there: a watchdog that restarts
 networking when the server's network interface fails, and a page when CPU
 steal stays high. When something goes wrong, start with `docs/runbooks/halted-account.md`.
 

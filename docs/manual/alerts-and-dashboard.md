@@ -906,13 +906,31 @@ a heartbeat's, is sent as it is.
 
 The reporter's own record of what it sent, its repeats and its Pushover
 receipts keep the full key, so masking changes nothing about when an alert
-repeats or stops. To acknowledge an alert whose key reads `[redacted]` on your
-phone, read its full key on the server, where the alert is acknowledged as
-before ("Repeated until you acknowledge it", above): the reporter's state
-file, `/var/lib/trend-investing/reports/<instance>.reporter.json`, lists each
-key it has sent as `ntfy|<key>` (read it with `sudo`), and the key's kind, its
-first word, matches the alert's title. Record it with `operator acknowledge`
-([operator](operator.md), "Acknowledging an alert").
+repeats or stops. The alert is acknowledged on the server, as before
+("Repeated until you acknowledge it", above), with `operator acknowledge`
+([operator](operator.md), "Acknowledging an alert") and the full key.
+
+The phone copy cannot tell you that key: every key that carries an account
+number reads `[redacted]` there, so two alerts of the same kind, or the same
+alert for Boost and for the IRA, look alike. Nothing on the server lists the
+alerts still waiting for an acknowledgement with their full keys either. The
+alerts repository is masked by the same rule, and the reporter's state file,
+`/var/lib/trend-investing/reports/<instance>.reporter.json`, is a record of
+deliveries, not a list of live alerts: its `ntfy|<key>` and `pushover|<key>`
+entries keep keys of alerts already resolved or acknowledged, a key appears
+there only for a channel that took it, and a key's first word does not always
+appear in the alert's title. So acknowledge only a key you are sure of:
+
+1. Note the alert's time and what it says on the phone (the account's state,
+   the kind of alert).
+2. On the server, read the state file with `sudo`. Its `sent` entries give the
+   time each channel last took each key: take the keys whose time is the
+   alert's time, on the channel that showed it.
+3. If exactly one key fits, and its account (the part after the last `@`) is
+   the instance you mean, acknowledge it. If more than one fits, or none, do
+   not acknowledge a guess: acknowledging the wrong key stops the repeats of a
+   live incident. Let the alert repeat while you check the account on the
+   dashboard or with `journal-query`, and acknowledge once the key is clear.
 
 ## Alerts as GitHub Issues
 

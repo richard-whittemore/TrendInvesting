@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
@@ -73,5 +74,60 @@ func TestAPhoneKeyWithoutAnAccountIsKept(t *testing.T) {
 	}
 	if got := r.to("ntfy.example"); len(got) != 1 || !strings.HasSuffix(got[0], "alert key: heartbeat:boost") || strings.Contains(got[0], report.Redacted) {
 		t.Errorf("a key with no account was changed: %q", got)
+	}
+}
+
+// TestKeysThatDifferOnlyByAccountStayDistinctInTheDeliveryState sends two
+// repeating alerts whose keys differ only by their account number through the
+// reporter's delivery path (deliver): both phone copies carry the same
+// redaction marker, but the state that times repeats and stops them keeps
+// each full key, so one alert's delivery never stands in for the other's and
+// each repeats on its own (ADR 0028). The numbers are synthetic.
+func TestKeysThatDifferOnlyByAccountStayDistinctInTheDeliveryState(t *testing.T) {
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	senders := []sender{
+		ntfySender{server: "https://ntfy.example", topic: "t", client: client},
+		&pushoverSender{url: "https://api.pushover.net/1/messages.json", token: "t", user: "u", client: client},
+	}
+	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
+	record := func() error { return nil }
+	every := 30 * time.Minute
+	start := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+	var keys []string
+	for i, account := range []string{"DU0000001", "DU0000002"} {
+		key := "engine-state:halted:" + account + "@" + account
+		keys = append(keys, key)
+		a := report.Alert{Key: key, AccountID: account, Severity: report.Urgent, Repeat: true,
+			Title: account + ": Halted", Body: "acknowledge with alert key: " + key}
+		if err := deliver(senders, a, seen, sent, repeats, start.Add(time.Duration(i)*10*time.Minute), every, record, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if keys[0] == keys[1] {
+		t.Fatal("the fixture's keys must differ")
+	}
+	for _, channel := range []string{"ntfy", "pushover"} {
+		for _, key := range keys {
+			if !seen[channelKey(channel, key)] || sent[channelKey(channel, key)].IsZero() {
+				t.Errorf("the %s state lacks the full key %q", channel, key)
+			}
+		}
+		if sent[channelKey(channel, keys[0])].Equal(sent[channelKey(channel, keys[1])]) {
+			t.Errorf("the %s state times both alerts as one", channel)
+		}
+		if seen[channelKey(channel, report.Redacted)] {
+			t.Errorf("the %s state recorded the phone copy's marker as a key", channel)
+		}
+	}
+	if got := len(r.to("ntfy.example")); got != 2 {
+		t.Fatalf("want two ntfy copies, one per alert, got %d", got)
+	}
+	// The first alert is due again first: its repeat follows its own time,
+	// not the second alert's later delivery.
+	at := start.Add(every)
+	if !report.Due(report.Alert{Key: keys[0], Repeat: true}, seen[channelKey("ntfy", keys[0])], sent[channelKey("ntfy", keys[0])], at, every) ||
+		report.Due(report.Alert{Key: keys[1], Repeat: true}, seen[channelKey("ntfy", keys[1])], sent[channelKey("ntfy", keys[1])], at, every) {
+		t.Error("the two alerts do not repeat on their own times")
 	}
 }
