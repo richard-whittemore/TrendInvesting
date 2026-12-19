@@ -1528,9 +1528,11 @@ class AdapterLoop:
         (_post_close_reading; ADR 0019: one cutoff, and an unavailable
         balance is not zero): two account reads that agree around the marks,
         then IBKR's open orders and executions, with no report or execution
-        arriving meanwhile, in at most BROKER_SNAPSHOT_ATTEMPTS attempts with
-        its waits. instrument, when held, needs its mark, IBKR's LAST price
-        (read_marks): the engine sizes and prices its sale from it. A read cut off before answers that carry
+        arriving meanwhile. The final list must agree with the account reads
+        because the sale counts working sells (ADR 0026 point 5). The same
+        waits and limit of BROKER_SNAPSHOT_ATTEMPTS apply. A held instrument
+        needs its mark, IBKR's LAST price (read_marks), from which the engine
+        sizes and prices its sale. A read cut off before answers that carry
         no request ID ended drops the link, as there, and ends this one.
 
         Unlike there, giving up raises nothing and touches no episode record
@@ -1575,6 +1577,8 @@ class AdapterLoop:
                 why = "IBKR gave no last price for {}".format(instrument)
             elif self._activity() != before or _holdings(reading) != _holdings(confirm):
                 why = "an order report, execution or account change came between its reads"
+            elif not agrees_with_account(broker, confirm.open_orders, quantity_scale=confirm.quantity_scale):
+                why = "IBKR's open orders changed between its reads"
             else:
                 return (confirm, prices), ""
         return None, why
@@ -2181,7 +2185,7 @@ class AdapterLoop:
           nothing in it at or after the close, and no fill journalled from
           close_window(close) on (within 5 minutes before the close or after);
         - no open order for the account, of any client (working, pending or
-          cancel-pending, snapshot.OPEN_STATUS), in the account read and in
+          cancel-pending, orders.OPEN_STATUS), in the account read and in
           the last open-order list IBKR returned (broker);
         - no execution in the account stamped from close_window(close) on
           (within 5 minutes before the close, a Gateway clock's tolerance,

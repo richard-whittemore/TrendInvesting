@@ -211,6 +211,36 @@ class ExtraSnapshotTests(unittest.TestCase):
         snap, = self.full()
         self.assertEqual(snap["payload"]["positions"][0]["quantity"], 100)
 
+    def test_a_sell_first_seen_in_the_final_list_is_in_the_retried_snapshot(self):
+        loop = self.started()
+        self.withheld_only(loop)
+        before = self.reads()
+        self.fake.open_order_answers = [[], []]
+        self.fake.open_orders = [(7, contract(), order(action="SELL"), SimpleNamespace(status="Submitted"))]
+        loop.step()
+        snap, = self.full()
+        self.assertEqual(self.reads() - before, 4, "both account reads repeated")
+        sell, = snap["payload"]["open_orders"]
+        self.assertEqual((sell["client_order_id"], sell["side"], sell["remaining_quantity"]), ("tag-1", "sell", 10))
+
+    def test_a_final_list_that_never_agrees_gives_no_urgent_reading(self):
+        loop = self.started()
+        working = SimpleNamespace(status="Submitted")
+        sell = order(action="SELL")
+        listed = [(7, contract(), sell, working)]
+        for field, final in (
+                ("missing sell", []),
+                ("broker order ID", [(8, contract(), sell, working)]),
+                ("client order ID", [(7, contract(), order("tag-2", action="SELL"), working)]),
+                ("instrument", [(7, contract(symbol="XYZ"), sell, working)]),
+                ("side", [(7, contract(), order(action="BUY"), working)]),
+                ("status", [(7, contract(), sell, SimpleNamespace(status="PendingCancel"))]),
+                ("quantity", [(7, contract(), order(action="SELL", total_quantity="11"), working)])):
+            with self.subTest(field=field):
+                self.fake.open_order_answers = [listed, listed, final] * 4
+                self.assertEqual(loop._session_reading("SPY"), (None, "IBKR's open orders changed between its reads"))
+                self.assertEqual(self.fake.open_order_answers, [])
+
     def test_a_row_naming_no_account_stops_the_adapter_and_sends_no_snapshot(self):
         # ADR 0025 point 5: unlike a read that fails, it is an order or trade nobody can place in an account.
         working = (7, contract(), order(account=""), SimpleNamespace(status="Submitted"))

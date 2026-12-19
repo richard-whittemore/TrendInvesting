@@ -714,13 +714,16 @@ then holds the sale back to 98% (`risk.sale.withheld`, reason
 the engine's log and takes **one** full snapshot at once, so the engine can
 decide the sale during the session. The engine still makes the decision.
 
-- **What it reads.** Everything the reading after the close does: positions,
-  balances, open orders and executions, read twice around IBKR's last price,
-  and read again (at most 4 tries, with waits of 5, 15 and 30 seconds) if
-  something is missing or the account changed meanwhile. It is stamped at its
-  read time. It goes to the engine as a reconciliation and a broker snapshot of
-  the same reading. A difference from the engine's book can therefore degrade
-  or halt the account, as at a reconnect.
+- **What it reads.** The adapter reads positions, balances and open orders
+  before and after it asks for IBKR's last price. It then asks IBKR for open
+  orders and executions. The final open-order list must agree with both account
+  reads on each order's identity, instrument, side, status and remaining quantity.
+  If the lists disagree, the account changes or anything is missing, the adapter
+  repeats the whole read (at most 4 tries, with waits of 5, 15 and 30 seconds).
+  If the reads still disagree, it sends no extra snapshot. The reconciliation
+  and broker snapshot both use the confirming account read, stamped at its read
+  time. A difference from the engine's book can therefore degrade or halt the
+  account, as at a reconnect.
 - **It needs IBKR's last price.** During the session there is no official
   close, so the holding is valued at IBKR's last traded price, and the engine
   works out the shares to sell and the limit price from it. If IBKR gives none
