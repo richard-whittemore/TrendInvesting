@@ -379,6 +379,20 @@ func (s stdoutSender) send(a report.Alert, _ int) error {
 	return err
 }
 
+// withPhoneAccount gives both phone channels the journal configuration's
+// account even for alerts labelled by host or instance (ADR 0028).
+func withPhoneAccount(senders []sender, account string) {
+	for i, s := range senders {
+		switch phone := s.(type) {
+		case ntfySender:
+			phone.account = account
+			senders[i] = phone
+		case *pushoverSender:
+			phone.account = account
+		}
+	}
+}
+
 // phoneCopy is the copy of an alert that ntfy and Pushover send: every IBKR
 // account number in its title, body, public body and account is replaced by
 // the redaction marker, and a key that carries one is replaced whole, where
@@ -387,9 +401,19 @@ func (s stdoutSender) send(a report.Alert, _ int) error {
 // the copy changes: the caller's alert keeps its key, which identifies
 // deliveries, repeats and receipts on the server, where the alert is
 // acknowledged.
-func phoneCopy(a report.Alert) report.Alert {
+func phoneCopy(a report.Alert, configured ...string) report.Alert {
+	accounts := append([]string{a.AccountID}, configured...)
 	mask := func(text string) string {
-		return accountid.Replace(text, func(string) string { return report.Redacted })
+		text = accountid.Replace(text, func(string) string { return report.Redacted })
+		// A quoted newline can join an account number to the letter n.
+		// Match known IDs even inside words. Only labels without digits
+		// are certainly not IBKR numbers (internal/accountid, ADR 0028).
+		for _, id := range accounts {
+			if strings.ContainsAny(id, "0123456789") {
+				text = strings.ReplaceAll(text, id, report.Redacted)
+			}
+		}
+		return text
 	}
 	field := mask
 	if a.Key != "" && mask(a.Key) != a.Key {
@@ -414,6 +438,7 @@ func phoneCopy(a report.Alert) report.Alert {
 // topic is the credential: it never appears in an error or in output.
 type ntfySender struct {
 	server, topic string
+	account       string
 	client        *http.Client
 	public        bool
 }
@@ -442,7 +467,7 @@ const ntfyMessageLimit = 4096
 // alone and the other channels are reached without waiting (ADR 0019,
 // "Alerting": one channel's fault must not silence another).
 func (n ntfySender) send(a report.Alert, _ int) error {
-	a = phoneCopy(a)
+	a = phoneCopy(a, n.account)
 	body := a.Body
 	if n.public && a.PublicBody != "" {
 		body = a.PublicBody
@@ -585,6 +610,7 @@ func pushoverFullTextLine(a report.Alert) string {
 // of transport fault.
 type pushoverSender struct {
 	url, token, user string
+	account          string
 	client           *http.Client
 	// warn receives the reporter's fixed warnings; nil discards them.
 	warn io.Writer
@@ -639,9 +665,9 @@ func pushoverPage(a report.Alert, do string) string {
 func (p *pushoverSender) send(a report.Alert, repeat int) error {
 	// What to do and the priority come from the alert as raised; only the
 	// text the phone shows is masked (ADR 0028).
-	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a)}).Title
+	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a)}, p.account, a.AccountID).Title
 	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
-	a = phoneCopy(a)
+	a = phoneCopy(a, p.account)
 	form := url.Values{
 		"token":    {p.token},
 		"user":     {p.user},

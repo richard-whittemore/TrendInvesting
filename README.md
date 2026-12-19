@@ -152,16 +152,20 @@ runs one engine per account, each in its own mode. It runs eight Go programs
 (`ti-engine`, `ti-reporter`, `ti-dashboard`, `operator`, `journal-query`,
 `ti-gateway-start`, `ti-gateway-heal` and `universe-rank`), the Python IBKR
 adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
-ntfy server. Alerts go to Pushover (urgent pages: a short page with the title, what to do
-now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert it lists), a Healthchecks heartbeat,
-the project's own ntfy (the daily summary) and issues in a private alerts
-repository. Every ntfy and Pushover copy has each IBKR account number replaced
-by `[redacted]`, and an alert key that carries one is replaced whole; such an
-alert is acknowledged on the server, where its full key is.
+ntfy server. Pushover carries short pages with the title, what to do and the
+alert key. Read the full text on the project's own ntfy server or, for alerts
+it lists, the dashboard. The private GitHub alerts repository gets a redacted
+copy. The reporter also sends the daily summary to ntfy and pings Healthchecks.
 
-Built, not yet installed there: a watchdog that restarts
-networking when the server's network interface fails, and a page when CPU
-steal stays high. When something goes wrong, start with `docs/runbooks/halted-account.md`.
+**Phone masking is built but not yet installed on the server.** Once the new
+reporter is installed, it will replace IBKR account numbers and any alert key
+that contains one with `[redacted]` on ntfy and Pushover. For a repeating
+alert, [find the full key on the server](docs/manual/alerts-and-dashboard.md#account-numbers-on-the-phone)
+to acknowledge it.
+
+A watchdog that restarts networking when the server's network interface fails
+and a page when CPU steal stays high also await installation. When something
+goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
 `.github/workflows/release.yml`). A merge that changes one of them, or

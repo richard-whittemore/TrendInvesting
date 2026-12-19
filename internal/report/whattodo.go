@@ -41,7 +41,7 @@ type allowance struct {
 
 // acknowledgeAlert points to the server procedure for identifying a masked
 // key (alerts-and-dashboard.md, "Account numbers on the phone").
-const acknowledgeAlert = `Run operator acknowledge with the full key (if the phone shows [redacted], follow "Account numbers on the phone" to find it on the server)`
+const acknowledgeAlert = `Run operator acknowledge with the full key, looking it up on the server if the phone shows [redacted] (alerts and dashboard, "Account numbers on the phone")`
 
 // whatToDo pairs each alert title's format with what the owner does now: the
 // first sentence of the "What you do" cell of that title's row in the owner's
@@ -130,7 +130,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: broker snapshot record could not be read",
 		"Look at the account in IBKR's own app and read the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); if the adapter has stopped, settle it by the IBKR adapter chapter, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", then, after an approved fresh run of the engine, the row \"awaits its reply from an earlier engine run\".", nil, nil},
 	{"%s: sale back to 98%% released for sending (%s)",
-		"Check IBKR for the order whose order reference is the client order ID in the alert.", nil, nil},
+		"Find the client order ID in the full alert on your private ntfy server or the dashboard, then check IBKR for an order with that order reference.", nil, nil},
 	{"%s: sale back to 98%% released, not sent (%s)",
 		"If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR.", nil, &byHand{}},
 	{"%s: sale back to 98%% filled %s of %s (%s)",

@@ -667,7 +667,7 @@ func acknowledgeLine(key string) string {
 // Callers must mask the body first.
 func WithPhoneAcknowledgement(body string) string {
 	return strings.ReplaceAll(body, acknowledgeLine(Redacted),
-		` This alert repeats until you acknowledge it. Find the full key on the server as described in "Account numbers on the phone". Alert key: `+Redacted)
+		` This alert repeats until you acknowledge it. Find the full key on the server (alerts and dashboard, "Account numbers on the phone"). Alert key: `+Redacted)
 }
 
 // informationLine is the line an open alert for information ends with: how it

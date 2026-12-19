@@ -1,12 +1,15 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -76,7 +79,7 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 		if !public && !strings.Contains(ntfy[0], "differs from "+report.Redacted+" by $12,345.67") {
 			t.Errorf("public=false: the private relay was not sent the masked private body: %q", ntfy[0])
 		}
-		if !strings.HasSuffix(ntfy[0], `This alert repeats until you acknowledge it. Find the full key on the server as described in "Account numbers on the phone". Alert key: [redacted]`) {
+		if !strings.HasSuffix(ntfy[0], `This alert repeats until you acknowledge it. Find the full key on the server (alerts and dashboard, "Account numbers on the phone"). Alert key: [redacted]`) {
 			t.Errorf("public=%v: want a masked key and instructions to find it on the server, got %q", public, ntfy[0])
 		}
 		if !strings.HasSuffix(form.Get("message"), "Alert: "+report.Redacted+" ("+report.Redacted+")") {
@@ -88,17 +91,110 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 	}
 }
 
-// TestAPhoneKeyWithoutAnAccountIsKept keeps a key that names no account, so
-// the phone copy still says which alert it is (ADR 0028).
-func TestAPhoneKeyWithoutAnAccountIsKept(t *testing.T) {
+// Quoting a malformed order ID puts the n of the newline escape next to
+// the account number. Neither ntfy route may disclose it (ADR 0028).
+func TestUnreadVenueReportMasksEscapedAccount(t *testing.T) {
+	const account = "DU0000001"
+	a := report.UnreadReportAlerts(account, []report.UnreadReport{{
+		InputID: "report-1", Type: event.OrderLifecycleEventType,
+		ClientOrderID: "bad\n" + account, Reason: "invalid client order ID", At: t0,
+	}})[0]
+	if !strings.Contains(a.Body, `bad\n`+account) || a.PublicBody != "" {
+		t.Fatal("want a quoted account in the body shared by both relays")
+	}
+	for _, public := range []bool{false, true} {
+		r := &relay{sent: map[string][]string{}}
+		n := ntfySender{server: "https://ntfy.example", topic: "t", client: &http.Client{Transport: r}, public: public}
+		if err := deliver([]sender{n}, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, time.Time{}, 0, func() error { return nil }, nil); err != nil {
+			t.Fatal(err)
+		}
+		got := r.to("ntfy.example")
+		if len(got) != 1 || strings.Contains(got[0], account) || !strings.Contains(got[0], `bad\n[redacted]`) {
+			t.Errorf("public=%v: want the quoted account masked, got %q", public, got)
+		}
+	}
+}
+
+// A waiting delivery names the instance, but its order data can still
+// contain the journal's configured account (ADR 0025, ADR 0028).
+func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
+	dir := t.TempDir()
+	logPath, record := filepath.Join(dir, "paper.log"), filepath.Join(dir, "episode")
+	writeEntriesLog(t, logPath, paperEntries(t, false)[:1])
+	writeEpisode(t, record, t0, `"xDU1234567y"`)
 	r := &relay{sent: map[string][]string{}}
-	n := ntfySender{server: "https://ntfy.example", topic: "t", client: &http.Client{Transport: r}}
-	a := report.Alert{Key: "heartbeat:boost", AccountID: "boost", Severity: report.Urgent, Title: "boost: no engine heartbeat", Body: "acknowledge with alert key: heartbeat:boost"}
-	if err := n.send(a, 0); err != nil {
+	args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-account", "boost", "-incomplete-read", record, "-channel", "ntfy,pushover"}
+	getenv := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_PUSHOVER_APP_TOKEN": "t", "TI_PUSHOVER_USER_KEY": "u", "TI_HEARTBEAT": "off"})
+	if err := run(args, getenv, func() time.Time { return t0.Add(30 * time.Minute) }, io.Discard, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.to("ntfy.example"); len(got) != 1 || !strings.HasSuffix(got[0], "alert key: heartbeat:boost") || strings.Contains(got[0], report.Redacted) {
-		t.Errorf("a key with no account was changed: %q", got)
+	form := singlePushoverForm(t, r)
+	for _, got := range []string{strings.Join(r.to("ntfy.sh"), "\n"), form.Get("title"), form.Get("message")} {
+		if strings.Contains(got, "DU1234567") || !strings.Contains(got, "boost: delivery x[redacted]y") {
+			t.Errorf("want the journal account masked on the instance alert, got %q", got)
+		}
+	}
+}
+
+// A known number anywhere in a key hides the entire key, including
+// occurrences in the text (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksEmbeddedAccountAndWholeKey(t *testing.T) {
+	const account = "DU0000001"
+	const key = "incident:prefix" + account + "suffix"
+	const text = "x" + account + "y " + key + " U0000002"
+	got := phoneCopy(report.Alert{Key: key, AccountID: account, Title: text, Body: text, PublicBody: text})
+	const want = "x[redacted]y [redacted] [redacted]"
+	if got.Key != report.Redacted || got.Title != want || got.Body != want || got.PublicBody != want {
+		t.Errorf("embedded account or key not masked: %+v", got)
+	}
+}
+
+// A sale release's page loses the order reference with its key (ADR 0028).
+// The owner needs it to check the request at IBKR (ADR 0027, section 4).
+func TestMaskedSaleSentPageLocatesOrderReference(t *testing.T) {
+	const account = "DU0000001"
+	a := report.Alert{
+		Key: "sale-sent:sale-1@" + account, AccountID: account, Kind: report.KindSaleSent, Severity: report.Routine,
+		Title: account + ": sale back to 98% released for sending (SPY)",
+		Body:  "Check IBKR for an order whose orderRef is sale-1.",
+	}
+	r := &relay{sent: map[string][]string{}}
+	p := &pushoverSender{url: "https://api.pushover.net/1/messages.json", token: "t", user: "u", client: &http.Client{Transport: r}}
+	if err := p.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	form := singlePushoverForm(t, r)
+	message := form.Get("message")
+	if strings.Contains(form.Get("title")+message, account) || strings.Contains(message, "sale-1") || !strings.HasSuffix(message, "Alert: [redacted] ([redacted])") {
+		t.Errorf("expected a masked sale page, got %q", form)
+	}
+	const instruction = "Find the client order ID in the full alert on your private ntfy server or the dashboard, then check IBKR for an order with that order reference."
+	if !strings.Contains(message, "\n\n"+instruction+"\n\n") {
+		t.Errorf("missing directions to the order reference in %q", message)
+	}
+}
+
+// A failed unit names a run, while a paper heartbeat names the account
+// in its key (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneKeysForFailedUnitAndPaperHeartbeat(t *testing.T) {
+	at := time.Date(2026, 10, 12, 22, 0, 0, 0, time.UTC)
+	unit := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123456789abcdef0123456789abcdef", "stopped", at)
+	heartbeat, lost, err := report.HeartbeatAlert("DU0000001", at, at.Add(48*time.Hour), 2)
+	if err != nil || !lost || !strings.Contains(heartbeat.Key, heartbeat.AccountID) {
+		t.Fatalf("want a paper heartbeat with the account in its key: %+v, %v", heartbeat, err)
+	}
+	for _, tc := range []struct {
+		alert report.Alert
+		want  string
+	}{{unit, unit.Key}, {heartbeat, report.Redacted}} {
+		r := &relay{sent: map[string][]string{}}
+		p := &pushoverSender{url: "https://api.pushover.net/1/messages.json", token: "t", user: "u", client: &http.Client{Transport: r}}
+		if err := p.send(tc.alert, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := singlePushoverForm(t, r).Get("message"); !strings.Contains(got, "\n\nAlert: "+tc.want+" (") || strings.Contains(got, heartbeat.AccountID) {
+			t.Errorf("want key %q, got %q", tc.want, got)
+		}
 	}
 }
 
@@ -178,7 +274,7 @@ func TestPushoverSelectsTheInstructionBeforeMaskingAndPagesOnlyForAction(t *test
 			report.Alert{Key: "engine-state:halted:reconciliation-unverifiable:||:2026-12-18T15:00:00Z@" + account,
 				Kind: report.KindHalted, AccountID: account, Severity: report.Urgent, Repeat: true,
 				Title: account + ": engine halted (reconciliation-unverifiable)"},
-			`Run operator acknowledge with the full key (if the phone shows [redacted], follow "Account numbers on the phone" to find it on the server), then follow the halted-account runbook.`, "2",
+			`Run operator acknowledge with the full key, looking it up on the server if the phone shows [redacted] (alerts and dashboard, "Account numbers on the phone"), then follow the halted-account runbook.`, "2",
 		},
 		{
 			report.Alert{Key: "gateway-logged-out:host", Kind: report.KindGatewayLoggedOut, AccountID: "host", Severity: report.Urgent, Repeat: true,
@@ -217,9 +313,9 @@ func TestPushoverSelectsTheInstructionBeforeMaskingAndPagesOnlyForAction(t *test
 // public body and account masked on both channels (ADR 0028).
 func TestAccountNumbersAreMaskedWhenTheKeyCarriesNone(t *testing.T) {
 	const account = "U0000003"
-	a := report.Alert{Key: "heartbeat:boost", AccountID: account, Severity: report.Urgent,
-		Title: account + ": no engine heartbeat", Body: "The account " + account + " sent no heartbeat.",
-		PublicBody: "The account " + account + " sent none."}
+	a := report.Alert{Key: "status:daily", AccountID: account, Severity: report.Urgent,
+		Title: account + ": daily status", Body: "The account " + account + " reported no change.",
+		PublicBody: "The account " + account + " reported."}
 	for _, public := range []bool{false, true} {
 		r := &relay{sent: map[string][]string{}}
 		client := &http.Client{Transport: r}
@@ -235,13 +331,13 @@ func TestAccountNumbersAreMaskedWhenTheKeyCarriesNone(t *testing.T) {
 			t.Fatalf("public=%v: got %d ntfy copies, want one", public, len(ntfy))
 		}
 		form := singlePushoverForm(t, r)
-		if got := form.Get("message"); !strings.HasSuffix(got, "\n\nAlert: heartbeat:boost ([redacted])") {
+		if got := form.Get("message"); !strings.HasSuffix(got, "\n\nAlert: status:daily ([redacted])") {
 			t.Errorf("public=%v: want the full key and masked account at the end of %q", public, got)
 		}
-		const title = "[redacted]: no engine heartbeat"
-		body := "The account [redacted] sent no heartbeat."
+		const title = "[redacted]: daily status"
+		body := "The account [redacted] reported no change."
 		if public {
-			body = "The account [redacted] sent none."
+			body = "The account [redacted] reported."
 		}
 		if ntfy[0] != title+"\n"+body {
 			t.Errorf("public=%v: unexpected ntfy copy %q", public, ntfy[0])

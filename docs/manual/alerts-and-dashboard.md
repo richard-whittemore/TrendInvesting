@@ -670,14 +670,13 @@ The delivery rules:
 - Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
   that does not answer in time has failed and is retried next run, so one
   stalled channel cannot hold up the other alerts.
-- On the public ntfy.sh relay, a reconciliation alert is sent in a shorter
-  form that names what is in doubt (the instruments and the cash) but no
-  figure; the figures go to your own ntfy server and the alerts repository
-  (Pushover carries only the short page, "Pushover details" below). When the
-  reconciliation could not be verified (Halted), the short form says only
-  that, and that you should look at the private channel: the reasons it could
-  not compare can carry amounts and share counts, so they go to your own ntfy
-  server and the alerts repository alone.
+- For reconciliation figures and the reasons a comparison failed, read the
+  full alert on your own ntfy server or the dashboard. The public ntfy.sh
+  relay gets a short form without figures. It names the instruments and cash
+  in doubt or, if the reconciliation could not be verified, directs you to
+  the private channel for the reasons. GitHub gets that public form with
+  further redactions ("Alerts as GitHub Issues", below). Pushover carries
+  only the short page ("Pushover details", below).
 - **A page always means an incident.** Pushover pages you for every
   alert it is sent, so it is sent incidents only. The daily summary is routine
   and carries your balances, so it goes to your own ntfy server and nowhere
@@ -828,24 +827,29 @@ page has four parts, each separated by a blank line:
    no account number; one that does reads `[redacted]`, and you read it on
    the server ("Account numbers on the phone", below).
 
-For example, a reconciliation that found an unexplained difference pages:
+After you install the reporter update, a reconciliation that finds an
+unexplained difference looks like this on Pushover.
 
 ```text
-joint: reconciliation unexplained (morning:r)
+[redacted]: reconciliation unexplained (morning:r)
 
 Follow docs/runbooks/reconciliation.md, "First, in every case".
 
 Full text: the reporter's other channels and the dashboard
 
-Alert: reconciliation:reconciliation-result:joint:r@joint (joint)
+Alert: [redacted] ([redacted])
 ```
 
-Your own ntfy server and the alerts repository carry the full text with
-account numbers masked (the public ntfy.sh relay carries the public short form, and a
-channel the reporter cannot deliver to carries nothing until it recovers). What to
-do and the full-text line are never cut. When the message would be too long,
-the title is cut first, with an ellipsis, down to 120 characters; then the
-key and account, which are otherwise kept whole up to their own limits (the
+Read the full key on the server before acknowledging this alert. For the
+full text, use your own ntfy server (account numbers masked) or the dashboard
+for alerts it lists. The public ntfy.sh relay gets the public version when
+there is one. The private GitHub alerts repository uses that same version
+when available and redacts it further. A channel the reporter cannot reach
+carries nothing until it recovers.
+
+The instruction and the full-text line are never cut. To fit a long message,
+the reporter first shortens the title with an ellipsis down to 120 characters
+and then shortens the key and account. Each also has its own limit (the
 key at 512 characters, the account at 128; a longer one is cut with an
 ellipsis). A title the program does not know gets, as what to do, a pointer
 to "Which chapter explains each alert". A pending cash read that is for
@@ -899,16 +903,21 @@ acknowledge it in the app.
 
 ### Account numbers on the phone
 
-No IBKR account number leaves the server through ntfy or Pushover (ADR 0028).
-The reporter masks each copy as it sends it, on both channels and on your own
-ntfy server as well as the public relay: in the title, the text, the public
-text and the account it names, every account number becomes `[redacted]`,
-by the same rule that masks the alerts repository ("Alerts as GitHub Issues",
-below). An alert key that carries an account number, such as a
-reconciliation's, is replaced whole by `[redacted]`, wherever it appears,
-since part of such a key names nothing. If a repeating alert's key is hidden,
-ntfy directs you to the server to find the full key. A key with no account
-number, such as a heartbeat's, is sent as it is.
+**This reporter update is built but not yet installed on the server.**
+Until it is installed, ntfy and Pushover may still show account numbers.
+
+The updated reporter masks IBKR account numbers when sending each copy to
+Pushover, your own ntfy server or the public relay (ADR 0028). It replaces
+each number in the title, body, public body and account field with
+`[redacted]`. It checks for account numbers by shape and also looks for
+the configured account number anywhere in the text, even inside a quoted
+broker message or an order ID.
+
+A key containing an account number becomes `[redacted]` wherever it appears.
+This includes a reconciliation key and a lost-heartbeat key when the journal
+names the paper account. For a repeating alert with a hidden key, ntfy tells
+you where to find the full key on the server. A failed unit's key names the
+unit and its failed run, so it stays readable when it contains no account number.
 
 The reporter's own record of what it sent, its repeats and its Pushover
 receipts keep the full key, so masking changes nothing about when an alert
@@ -920,7 +929,7 @@ The phone copy cannot tell you that key: every key that carries an account
 number reads `[redacted]` there, so two alerts of the same kind, or the same
 alert for Boost and for the IRA, look alike. Nothing on the server lists the
 alerts still waiting for an acknowledgement with their full keys either. The
-alerts repository is masked by the same rule, and the reporter's state file,
+alerts repository also redacts account numbers. The reporter's state file,
 `/var/lib/trend-investing/reports/<instance>.reporter.json`, is a record of
 deliveries, not a list of live alerts: its `ntfy|<key>` and `pushover|<key>`
 entries keep keys of alerts already resolved or acknowledged, a key appears
@@ -980,9 +989,10 @@ reached or stops answering half-way, it is not asked again in that firing:
 the firing's other alerts fail on it at once and are all sent again at the
 next firing.
 
-**What an issue holds.** The title is the alert's title. The body is the
-alert's text, then "Last journal records (redacted)": the journal's last ten
-records, one line each, then the output of three `journal-query` reports over
+**What an issue holds.** The reporter redacts the title and body, using
+the public body whenever the alert has one. Under "Last journal records
+(redacted)" it adds the journal's last ten records, one line each, then
+the output of three `journal-query` reports over
 the journal (`reconcile`, which is the reconciliation detail, `refusals` and
 `orders`), each cut to its last ten rows. A line or a table cell longer than 4,096
 bytes is cut there and ends " [cut]". A journal over 64 MiB is not read for
@@ -2707,7 +2717,7 @@ the other cards are unaffected.
 | What you see | What the program does | What you do |
 | --- | --- | --- |
 | `<account>: rebalance withheld (<reason>)`, urgent, repeated until acknowledged. The reason is one of the withheld reasons in [momentum](momentum.md) (missing bars, a stale account snapshot, a missing universe, insufficient trend history, no eligible names, a rebalance in progress, all unaffordable, histories missing, labels missing) | Class: capital-safety. The month-end decision was withheld: nothing was ordered, held positions and orders are unchanged, and the account decides again only at the next month-end. One page per withheld month and reason; a decided rebalance sends none | Read the reason in the title and the row of that reason in the chapter that explains it. Fix the cause (data job, universe, labels, a rebalance left in progress) and, if the month must not be skipped, start a fresh run as that row says. Once you have acted, acknowledge the page with the full key. If the phone shows `[redacted]`, [find the full key on the server](#account-numbers-on-the-phone). |
-| `<account>: <instrument> withheld this month (missing mark: <transient or final> — <detail>)`, urgent, repeated until acknowledged, one per month and instrument. | Class: capital-safety. The month-end decision could not value this pick: the adapter found no mark for it (a lookup that timed out twice is transient; an IBKR refusal or an unresolvable name is final; the detail is the adapter's own words). The gate refused that buy only; the pick's weight stays in cash for the month, the other buys proceed and the account is not degraded (ADR 0026, amendment of 2026-10-29). | Run `operator acknowledge` with the full key (if the phone shows `[redacted]`, follow ["Account numbers on the phone"](#account-numbers-on-the-phone) to find it on the server). If the failure is final, check the name's spelling against IBKR before the next month-end; if transient, nothing: the next month-end asks again. |
+| `<account>: <instrument> withheld this month (missing mark: <transient or final> — <detail>)`, urgent, repeated until acknowledged, one per month and instrument. | Class: capital-safety. The month-end decision could not value this pick: the adapter found no mark for it (a lookup that timed out twice is transient; an IBKR refusal or an unresolvable name is final; the detail is the adapter's own words). The gate refused that buy only; the pick's weight stays in cash for the month, the other buys proceed and the account is not degraded (ADR 0026, amendment of 2026-10-29). | Run `operator acknowledge` with the full key, looking it up on the server if the phone shows `[redacted]` (alerts and dashboard, ["Account numbers on the phone"](#account-numbers-on-the-phone)). If the failure is final, check the name's spelling against IBKR before the next month-end; if transient, nothing: the next month-end asks again. |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)`, urgent | Class: capital-safety. A sell the rebalance released has not filled in full or ended by the first session after its release. Sells finish first (by fill or another accepted terminal event); buys then fit settled cash. Once per session while incomplete, using the current outstanding quantity; none once filled, cancelled, retired or cleared (a sell that ends cancelled, rejected or retired with shares unsold then pages once as `sell of <instrument> ended`, the row below) | Stop the account's adapter (`sudo systemctl stop ti-adapter@<instance>`), then its engine (`sudo systemctl stop ti-engine@<instance>`). Use the deployment instance, such as `trad-ira`, from the reporter's `-account` flag or dashboard engine-directory name, never the journal's IBKR account number. In IBKR cancel the program's working order for the instrument and confirm no open order exists for the account from any client, including cancel-pending orders. Use the IRA checks in [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely), step 5. Check IBKR's executions and the actual position. Sell only what the rebalance still needs. Once the manual order has filled or been cancelled, record the hand sale with a fresh run approved with the post-sale book, then clear the carried unfinished rebalance with `operator rebalance-cleared` as `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance", says. A fresh run carries the unfinished rebalance and withholds every month until you clear it ([momentum](momentum.md)); it does not plan that rebalance again |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held`, urgent | Class: capital-safety. A sell the rebalance released ended without filling in full: `<how>` is `cancelled` or `rejected` (by IBKR, nothing filled), `part-filled` (some filled, then cancelled or rejected), or `retired` (never sent, as its day ended first or you retired it). Nothing more of it is sent. The page says what the buy phase did: once every sell has finished the buys are planned on the cash available, which lacks the unsold proceeds (a Degraded or Halted engine refuses its buys); it says they went ahead only once IBKR reported on one of them; when the last sell's report reached the engine within 5 minutes of the close or after it (IBKR's end-of-day cancel comes after it) the buys are retired as session over, never sent, and the page says nothing was bought and the cash waits for the next month-end, or, with no buy outcome in the log yet, that the buys are planned now and are retired so if the report came within 5 minutes of the close or after it; with a retired sell the rebalance's buys never start; and once your clearance has ended the rebalance's remaining sells, its buy phase is never planned. Once per order, sent at once; a still-working page for the same order stops when it ends. The dashboard shows the card, with the buy phase as the log now stands, until the account's next month-end rebalance is decided; then it is history and goes. A page not yet delivered by then is still sent once, in the wording of the row below; a reporter that lost its state does not send it again. None for a sell that filled in full, one your clearance ended, or a dry-run's own cancel. None either for a sell a fresh run carried from an earlier run: that run never released it, so the engine refuses IBKR's cancel of it and you get `venue report <id> not read` instead; the carried rebalance is dealt with by `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance", and step 5 of "A sell that ended without filling in full" | Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (`sudo systemctl stop ti-adapter@<instance>`, then `sudo systemctl stop ti-engine@<instance>`), and only then sell as `docs/runbooks/missed-rebalance.md`, "A sell that ended without filling in full", says. To sell: stop the account's adapter, then its engine (the page gives the units, from the deployment instance, never the IBKR account number); confirm at IBKR no open order exists for the account; work out the quantity with the IRA rule in [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely), step 5, from IBKR's executions and the actual position, never from the number in the title; once that order has filled or been cancelled, start a fresh run approved with the post-sale book, and if the approval states a rebalance still in progress, record the clearance it prints with `operator rebalance-cleared` |
 | `<instance>: sell of <instrument> ended <how>, <n> shares unsold at its end; a later rebalance has since been decided`, urgent | Class: capital-safety. The page of the row above, delivered for the first time only after the account's next month-end rebalance was decided (the reporter was down, or the channel refused it). The share count is as of the sell's end: the later rebalance was decided from IBKR's holdings and may already have sold the shares. It leaves out what the sell's own rebalance did about its buys. Same alert key as the row above, so still once per order and channel; the dashboard does not show it | Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (`sudo systemctl stop ti-adapter@<instance>`, then `sudo systemctl stop ti-engine@<instance>`), and only then sell as `docs/runbooks/missed-rebalance.md`, "A sell that ended without filling in full", says. Leaving any shares that remain is safe: each month-end decides afresh from IBKR's holdings |
