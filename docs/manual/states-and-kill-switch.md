@@ -487,14 +487,17 @@ and fired by the next such reading once the decision has been read.
 before an incident or kill-switch sale, the program checks every sell IBKR
 lists on that instrument. Each must show both the program's client order ID
 and the IBKR order ID already recorded for the same working sell in the
-ledger. A sell that has ended or filled in full no longer qualifies, even
-if the sizing rule above still sets shares aside for it.
+ledger. The program must have received the IBKR order ID in a lifecycle
+report for that sell or restored it from the saved decision. A listing
+alone can set shares aside for sizing but cannot confirm the ID. A sell
+that has ended or filled in full no longer qualifies.
 
 If the check fails, the detail says why. IBKR may have left out the client
 ID, or that ID may belong to a buy, another instrument or no working sell.
 The ledger may have no IBKR order ID yet, as can happen after a restart.
 Or IBKR may show a different order ID for that client ID. In each case
-the program stops the sale and asks you to check the order by hand.
+the program withholds the sale and pages you to check the order by hand,
+even if IBKR shows no holding or a short position.
 
 **When it does not go.** It is *withheld*, and recorded as
 `risk.sale.withheld`, when:

@@ -415,19 +415,25 @@ func TestIncidentSaleRequiresAWorkingSellOnTheInstrument(t *testing.T) {
 
 func TestIncidentSaleChecksRestoredSellAgainstRecordedVenue(t *testing.T) {
 	for _, tc := range []struct {
-		venue, detail string
+		name, venue, detail string
+		observeAfter        bool
 	}{
-		{"", "no recorded venue ID"},
-		{"ib-other", "conflicts with recorded venue ID ib-other"},
-		{"ib-tw-old", ""},
+		{"listed before restore", "", "no recorded venue ID", false},
+		{"listed after restore", "", "no recorded venue ID", true},
+		{"conflict", "ib-other", "conflicts with recorded venue ID ib-other", true},
+		{"both IDs", "ib-tw-old", "", true},
 	} {
-		t.Run("recorded "+tc.venue, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			g := gate(t, limits(), event.TradingModeDryRun)
-			// The snapshot precedes recovery, so only the restored order can
-			// supply the ledger's venue ID (ADR 0026, point 5).
-			observe(t, g, "broker:1", boosted(listed("tw-old", event.BrokerOrderWorking, 20)))
+			snapshot := boosted(listed("tw-old", event.BrokerOrderWorking, 20))
+			if !tc.observeAfter {
+				observe(t, g, "broker:1", snapshot)
+			}
 			if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, tc.venue); err != nil {
 				t.Fatal(err)
+			}
+			if tc.observeAfter {
+				observe(t, g, "broker:1", snapshot)
 			}
 			halt(t, g)
 			s, ok := requestSale(t, g, event.SaleTriggerExit)
@@ -446,12 +452,45 @@ func TestIncidentSaleChecksRestoredSellAgainstRecordedVenue(t *testing.T) {
 }
 
 func TestHaltedSaleChecks(t *testing.T) {
-	ours := event.BrokerOrder{BrokerOrderID: "ib-1", ClientOrderID: "tw-ours", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 20}
-	t.Run("net of a working sell", func(t *testing.T) {
+	ours := listed("tw-ours", event.BrokerOrderWorking, 20)
+	withSell := func(t *testing.T) *risklimit.Gate {
+		t.Helper()
 		g := gate(t, limits(), event.TradingModeDryRun)
 		mine := order(event.OrderSideSell, 20, 147)
-		mine.Planned.ClientOrderID = "tw-ours"
+		mine.Planned.ClientOrderID = ours.ClientOrderID
 		released(t, check(t, g, mine)[0])
+		return g
+	}
+	t.Run("urgent listing alone cannot identify a released sell", func(t *testing.T) {
+		g := withSell(t)
+		halt(t, g)
+		snapshot := boosted(ours)
+		snapshot.ExcessLiquidity = 1500
+		if !observe(t, g, "broker:1", snapshot).Urgent {
+			t.Fatal("setup: not urgent")
+		}
+		s, ok := requestSale(t, g, event.SaleTriggerMarginUrgent)
+		if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell ||
+			!strings.Contains(s.Withheld.Detail, "no recorded venue ID") {
+			t.Fatalf("want containment, got order %+v, withheld %+v", s.Order, s.Withheld)
+		}
+	})
+	t.Run("a listing cannot override a later lifecycle report", func(t *testing.T) {
+		g := withSell(t)
+		listing := ours
+		listing.BrokerOrderID = "ib-other"
+		observe(t, g, "broker:1", boosted(listing))
+		sellStatus(t, g, ours.ClientOrderID, event.OrderLifecycleStatusSubmitted, 20, 1, 0)
+		halt(t, g)
+		s, ok := requestSale(t, g, event.SaleTriggerExit)
+		if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell ||
+			!strings.Contains(s.Withheld.Detail, "conflicts with recorded venue ID "+ours.BrokerOrderID) {
+			t.Fatalf("want containment, got order %+v, withheld %+v", s.Order, s.Withheld)
+		}
+	})
+	t.Run("net of a working sell", func(t *testing.T) {
+		g := withSell(t)
+		sellStatus(t, g, ours.ClientOrderID, event.OrderLifecycleStatusSubmitted, 20, 1, 0)
 		halt(t, g)
 		observe(t, g, "broker:1", boosted(ours))
 		s, _ := requestSale(t, g, event.SaleTriggerExit)
@@ -464,20 +503,36 @@ func TestHaltedSaleChecks(t *testing.T) {
 			t.Errorf("figures: %+v", got.Released.Figures)
 		}
 	})
-	t.Run("an unknown working sell", func(t *testing.T) {
-		g := gate(t, limits(), event.TradingModeDryRun)
-		halt(t, g)
-		observe(t, g, "broker:1", boosted(ours))
-		s, ok := requestSale(t, g, event.SaleTriggerExit)
-		if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell {
-			t.Fatalf("withheld: %+v", s)
-		}
-		// The alert has told the owner to act by hand: never attempted again.
-		observe(t, g, "broker:2", func() event.BrokerSnapshotPayload { b := boosted(); b.AsOf = at.Add(time.Minute); return b }())
-		if _, ok := requestSale(t, g, event.SaleTriggerExit); ok {
-			t.Error("a withheld sale that asked for a person is not retried")
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		held int64
+	}{
+		{"an unknown working sell", 147},
+		{"an unknown working sell without a holding", 0},
+		{"an unknown working sell against a short", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			halt(t, g)
+			snapshot := boosted(ours)
+			if tc.held == 0 {
+				snapshot.Positions = []event.BrokerPosition{}
+			} else {
+				snapshot.Positions[0].Quantity = tc.held
+			}
+			observe(t, g, "broker:1", snapshot)
+			s, ok := requestSale(t, g, event.SaleTriggerExit)
+			if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell ||
+				!strings.Contains(s.Withheld.Detail, "CONTAINMENT REQUIRED") {
+				t.Fatalf("want containment, got order %+v, withheld %+v", s.Order, s.Withheld)
+			}
+			// The alert has told the owner to act by hand: never attempted again.
+			observe(t, g, "broker:2", later(boosted(), 1))
+			if _, ok := requestSale(t, g, event.SaleTriggerExit); ok {
+				t.Error("a withheld sale that asked for a person is not retried")
+			}
+		})
+	}
 	t.Run("no readable broker values", func(t *testing.T) {
 		g := gate(t, limits(), event.TradingModeDryRun)
 		halt(t, g)

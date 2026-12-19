@@ -329,8 +329,19 @@ Per state, under ADR 0019 as amended:
   allows a margin account running a target-weight strategy: when the
   strategy's exit fires or the margin alarm is urgent, one sell-only order per
   instrument, sized and checked exactly as that amendment states, attempted
-  once per incident. This ADR follows that amendment and adds nothing to it.
+  once per incident. The note below clarifies how to recognise a working sell.
   It does not apply to the IRAs.
+
+**Stricter clarification, 2026-12-19 (rules version 1.46.0).** The supervisor
+ratified this clarification under the owner's standing permission of
+2026-12-16. For an incident or kill-switch sale, the engine recognises a
+working sell on the instrument as its own only when IBKR echoes both the
+ledger's client order ID and the venue order ID recorded for that sell
+from a lifecycle report or restored from the durable decision record.
+A listing alone can inform sizing but can never establish identity.
+If any listed sell on the instrument fails this check, the engine withholds
+the sale, spends the attempt and pages the owner (**CONTAINMENT REQUIRED**),
+even when the position is empty or short.
 
 **The urgent Excess Liquidity sale in Normal and Degraded** is defined here,
 not by ADR 0019, whose 2026-10-15 amendment covers only Halted and changes

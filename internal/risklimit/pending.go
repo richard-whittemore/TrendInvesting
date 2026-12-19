@@ -158,6 +158,10 @@ type ledgerSell struct {
 	// recorded it: a listing under it with no client order ID is the sell's
 	// own (learnVenue).
 	venueID string
+	// recordedVenueID identifies the sell for incident sales (ADR 0026,
+	// point 4, clarification of 2026-12-19). Only a lifecycle report or
+	// the restored decision supplies it, even if a listing came first.
+	recordedVenueID string
 }
 
 // reference is a snapshot that read the holding, and what it held.
@@ -227,7 +231,7 @@ func (l *sellLedger) release(client, instrumentID string, quantity int64) {
 // with none echoed is then the sell's own (learnVenue; ADR 0026, point 5,
 // amended 2026-10-18).
 func (l *sellLedger) restore(client, instrumentID string, quantity int64, venueID string) *ledgerSell {
-	s := &ledgerSell{instrumentID: instrumentID, released: quantity, venueID: venueID}
+	s := &ledgerSell{instrumentID: instrumentID, released: quantity, venueID: venueID, recordedVenueID: venueID}
 	byID := l.unknown[instrumentID]
 	for _, id := range slices.Sorted(maps.Keys(byID)) {
 		if u := byID[id]; u.client == client || venueID != "" && u.client == "" && id == venueID {
@@ -813,6 +817,9 @@ func (g *Gate) ObserveLifecycle(p event.LimitOrderLifecyclePayload) error {
 	}
 	if s != nil {
 		g.ledger.learnVenue(s, p.OrderID)
+		if s.recordedVenueID == "" {
+			s.recordedVenueID = p.OrderID
+		}
 	}
 	if s != nil && p.Terminal() {
 		if end := p.OccurredAt.Truncate(time.Second); !s.ended || end.Before(s.end) {

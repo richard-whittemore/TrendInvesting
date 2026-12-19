@@ -18,7 +18,8 @@ const salePhase = "sale-to-98"
 // kind and trigger, the unlevered weight it sells back to, the configured
 // price band, and the latest broker snapshot (nil when there is none) with
 // the sell ledger's order IDs and the shares already being sold. Only the
-// incident kind refuses to sell beside an unknown working sell (ADR 0019).
+// incident kind refuses to sell beside an unknown working sell (ADR 0026,
+// point 4, clarification of 2026-12-19).
 type SaleInput struct {
 	AccountID    string
 	Tag          string
@@ -30,8 +31,8 @@ type SaleInput struct {
 	SnapshotID   string
 	Snapshot     *event.BrokerSnapshotPayload
 	// SellVenueIDs maps the client ID of each working sell on InstrumentID
-	// to its recorded venue ID, empty if the ledger has none (ADR 0026,
-	// point 4, and the manual's "The one sale back to 98%").
+	// to its venue ID from a lifecycle report or restored decision, empty
+	// if neither supplied one (ADR 0026, point 4, clarification of 2026-12-19).
 	SellVenueIDs map[string]string
 	// WorkingSells is every working and pending sell of the instrument that
 	// the snapshot cannot show, ours and unknown, cancel-pending included,
@@ -96,7 +97,8 @@ func SaleAttemptClientOrderID(tag, instrumentID string, retired int) string {
 //     when the holding, net liquidation, open orders or mark cannot be read
 //     or net liquidation or the mark is not strictly positive, or, for the
 //     incident sale, when any working sell on the instrument fails to echo
-//     both IDs of a working sell in the ledger (CONTAINMENT REQUIRED).
+//     both IDs of a working sell in the ledger (CONTAINMENT REQUIRED,
+//     ADR 0026, point 4, clarification of 2026-12-19).
 //
 // The sale is a limit at the band's lower edge around the snapshot's mark
 // (ADR 0026, point 2, "Order type and price"). An error is a defect in the
@@ -134,12 +136,6 @@ func PlanSale(in SaleInput) (Sale, error) {
 		return withheld(event.SaleWithheldNotPositive, fmt.Sprintf("broker snapshot %s reports net liquidation %v, which no sale can be sized from; act by hand", in.SnapshotID, s.NetLiquidation))
 	case held && position.MarkSet && !(position.Mark > 0):
 		return withheld(event.SaleWithheldNotPositive, fmt.Sprintf("broker snapshot %s reports a mark of %v for %s, which no sale can be sized from; act by hand", in.SnapshotID, position.Mark, in.InstrumentID))
-	case !held:
-		return withheld(event.SaleWithheldNothingToSell, fmt.Sprintf("broker snapshot %s holds no %s", in.SnapshotID, in.InstrumentID))
-	case position.Quantity < 0:
-		return withheld(event.SaleWithheldNothingToSell, fmt.Sprintf("broker snapshot %s holds %d %s, a short, which is never sold further; act by hand", in.SnapshotID, position.Quantity, in.InstrumentID))
-	case !position.MarkSet:
-		return withheld(event.SaleWithheldUnreadable, fmt.Sprintf("broker snapshot %s has no mark for %s; act by hand", in.SnapshotID, in.InstrumentID))
 	}
 	if in.Kind == event.SaleKindIncident {
 		for _, o := range s.OpenOrders {
@@ -166,6 +162,14 @@ func PlanSale(in SaleInput) (Sale, error) {
 		}
 	}
 
+	switch {
+	case !held:
+		return withheld(event.SaleWithheldNothingToSell, fmt.Sprintf("broker snapshot %s holds no %s", in.SnapshotID, in.InstrumentID))
+	case position.Quantity < 0:
+		return withheld(event.SaleWithheldNothingToSell, fmt.Sprintf("broker snapshot %s holds %d %s, a short, which is never sold further; act by hand", in.SnapshotID, position.Quantity, in.InstrumentID))
+	case !position.MarkSet:
+		return withheld(event.SaleWithheldUnreadable, fmt.Sprintf("broker snapshot %s has no mark for %s; act by hand", in.SnapshotID, in.InstrumentID))
+	}
 	keep := event.KeepShares(in.Target, s.NetLiquidation, position.Mark)
 	if keep >= math.MaxInt64 {
 		return Sale{}, fmt.Errorf("orderplan: %v shares to keep cannot be represented", keep)

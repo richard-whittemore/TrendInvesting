@@ -594,15 +594,14 @@ func (g *Gate) Sale(trigger, instrumentID string, at time.Time, target, band flo
 	// snapshot, by the broker-holding check's own rule, so a released sell
 	// that snapshot does not list yet is never sold again.
 	_, working, _ := g.brokerHolding(instrumentID)
-	// Containment requires a working sell on this instrument even when
-	// the pending rule reserves shares for a contradictory listing
-	// (ADR 0019, ADR 0026 point 4, manual "The one sale back to 98%").
+	// A listing can reserve shares without establishing the sell's identity
+	// (ADR 0026, point 4, clarification of 2026-12-19).
 	var sellVenueIDs map[string]string
 	if kind == event.SaleKindIncident {
 		sellVenueIDs = make(map[string]string)
 		for client, s := range g.ledger.sells {
 			if g.released[client] && s.instrumentID == instrumentID && !s.ended && g.Filled(client) < s.released {
-				sellVenueIDs[client] = s.venueID
+				sellVenueIDs[client] = s.recordedVenueID
 			}
 		}
 	}

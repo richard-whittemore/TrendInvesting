@@ -204,7 +204,7 @@ func TestNoSaleWithAnUnknownWorkingSell(t *testing.T) {
 		t.Fatalf("sale: %+v", got)
 	}
 	// The urgent sale in Normal is sized net of every working sell but has no
-	// recognition check (ADR 0026, point 4).
+	// recognition check (ADR 0026, point 4, clarification of 2026-12-19).
 	s.OpenOrders[0].Side = event.OrderSideSell
 	in := saleInput(s)
 	in.Kind, in.Trigger, in.Tag = event.SaleKindUrgent, event.SaleTriggerMarginUrgent, "margin-alarm:joint:broker-snapshot:1"
