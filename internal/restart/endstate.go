@@ -261,11 +261,11 @@ type saleAttempt struct {
 // identity"). A Normal log has no incident or attempt. Its settlements are
 // still checked.
 func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName string, settlements []event.NeverSentSettlement) (saleAttempt, error) {
-	if incident == "" && len(settlements) == 0 {
-		return saleAttempt{}, nil
-	}
 	if err := soleApproval(entries, logName); err != nil {
 		return saleAttempt{}, err
+	}
+	if incident == "" && len(settlements) == 0 {
+		return saleAttempt{}, nil
 	}
 	// decode reads an input, which the log keeps even when the engine
 	// refused it: one that is no JSON of its type refuses the reading, and

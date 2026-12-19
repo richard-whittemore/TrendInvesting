@@ -63,3 +63,57 @@ func TestARefusedApprovalNeverChangesTheRecoveredState(t *testing.T) {
 	refuses("CheckIncidentInForce", restart.CheckIncidentInForce(entries, stated, "run-1.log"))
 	refuses("CheckSaleAttempt", restart.CheckSaleAttempt(entries, stated, "run-1.log"))
 }
+
+// TestAnApprovalAfterTheRunBeganRefusesEveryReading: a run's approval is its
+// second input, straight after the configuration (ADR 0027, amended
+// 2026-10-17). A first run starts with none, so an approval handed to it
+// mid-run is one the run refused, yet the log keeps it. Read as the run's
+// own, it would replace the latch the run decided (ADR 0026, point 5) or the
+// sale it attempted (ADR 0019, amended 2026-10-15), so every reading refuses
+// such a log, naming the approval and its sequence (fail closed, AGENTS.md).
+func TestAnApprovalAfterTheRunBeganRefusesEveryReading(t *testing.T) {
+	configuration := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType}}
+	entries := []journal.Entry{
+		configuration,
+		decidedEntry(t, true),
+		incidentSale(t, incidentID),
+		boostApproval(t, "operator-run-approved:late", false, false),
+	}
+	const want = "operator-run-approved:late at sequence 4"
+	refuses := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "ADR 0027") {
+			t.Errorf("%s: %v, want a refusal naming %q and citing ADR 0027", what, err, want)
+		}
+	}
+	_, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	refuses("ReadEndState", err)
+	stated := event.OperatorRunApprovedPayload{
+		AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(false)},
+		IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false)},
+	}
+	refuses("CheckApprovedLatch", restart.CheckApprovedLatch(entries, stated, "run-1.log"))
+	refuses("CheckIncidentInForce", restart.CheckIncidentInForce(entries, stated, "run-1.log"))
+	refuses("CheckSaleAttempt", restart.CheckSaleAttempt(entries, stated, "run-1.log"))
+
+	// The approval in its place stays readable.
+	started := []journal.Entry{configuration, boostApproval(t, "operator-run-approved:start", true, true)}
+	if err := restart.CheckApprovedLatch(started, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
+		t.Errorf("an approval straight after the configuration: %v", err)
+	}
+}
+
+// TestTwoApprovalsRefuseTheSaleCheckWithNoIncident: the sale check refuses a
+// log holding two approvals even when the proposed approval states no
+// incident in force and clears none, as every other reading does (ADR 0027,
+// amended 2026-10-17; fail closed, AGENTS.md).
+func TestTwoApprovalsRefuseTheSaleCheckWithNoIncident(t *testing.T) {
+	entries := []journal.Entry{
+		boostApproval(t, "operator-run-approved:first", true, true),
+		boostApproval(t, "operator-run-approved:refused", false, false),
+	}
+	stated := event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(true)}}
+	if err := restart.CheckSaleAttempt(entries, stated, "run-1.log"); err == nil || !strings.Contains(err.Error(), "more than one run approval") {
+		t.Errorf("CheckSaleAttempt = %v, want a refusal saying more than one run approval", err)
+	}
+}

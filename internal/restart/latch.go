@@ -83,24 +83,29 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 	return *stated.Boost.LatchedAfter, nil
 }
 
-// soleApproval refuses a log holding more than one run approval. An
-// approval comes once, straight after the configuration (ADR 0027, amended
-// 2026-10-17), and a Boost run records nothing when it refuses another, so
-// the log cannot show which one took effect: a later one, which the run
-// refused, could otherwise replace the latch (ADR 0026, point 5) or the
-// incident's sale attempt (ADR 0019, amended 2026-10-15) the first one
-// restored. The chain of runs refuses such a log too (approvalOf); every
-// reading of the state a fresh run inherits does the same (fail closed,
-// AGENTS.md). logName names the approved log in a refusal.
+// soleApproval refuses a log holding more than one run approval, or one
+// anywhere but in the run's startup position: its second input, straight
+// after the configuration (ADR 0027, amended 2026-10-17), with nothing but
+// the configuration before it. A Boost run records nothing when it refuses
+// an approval, so the log cannot show which one took effect: a later one,
+// or one handed to a run that started without one, which the run refused,
+// could otherwise replace the latch (ADR 0026, point 5) or the incident's
+// sale attempt (ADR 0019, amended 2026-10-15) the run restored or decided.
+// The chain of runs refuses two approvals too (approvalOf); every reading of
+// the state a fresh run inherits does the same (fail closed, AGENTS.md).
+// logName names the approved log in a refusal.
 func soleApproval(entries []journal.Entry, logName string) error {
 	first := ""
-	for _, entry := range entries {
+	for i, entry := range entries {
 		env := entry.Envelope
 		if entry.Kind != journal.KindInput || env.Type != event.OperatorRunApprovedEventType {
 			continue
 		}
 		if first != "" {
 			return fmt.Errorf("engine: %s holds more than one run approval, %s and %s; a run holds at most one, and the log cannot show which took effect (ADR 0027, amended 2026-10-17)", logName, first, env.ID)
+		}
+		if i > 1 || (i == 1 && entries[0].Kind != journal.KindInput) {
+			return fmt.Errorf("engine: %s holds run approval %s at sequence %d; a run's approval is its second input, straight after the configuration, so one recorded later is one the run refused, and the log cannot show the state it left in force (ADR 0027, amended 2026-10-17)", logName, env.ID, i+1)
 		}
 		first = env.ID
 	}

@@ -392,11 +392,13 @@ func TestThePageFollowsTheAttemptAsTheToolDoes(t *testing.T) {
 
 // TestAnApprovalWithNoIncidentLeavesOneAlreadyOpen: the tool folds the
 // incident over the whole log, an approval that carries none changing
-// nothing, and the page on that incident's sale agrees with it.
+// nothing, and the page on that incident's sale agrees with it. The approval
+// is the run's second input, straight after the configuration (ADR 0027,
+// amended 2026-10-17), so the incident opens after it.
 func TestAnApprovalWithNoIncidentLeavesOneAlreadyOpen(t *testing.T) {
 	s := newStream(t)
-	s.degraded(degradedIncident, "SPY")
 	s.carrying(nil)
+	s.degraded(degradedIncident, "SPY")
 	s.saleWithheld(1, "sale-1", event.SaleWithheldNotPositive)
 	s.tagged(degradedIncident)
 	if err := proposeSaleAttempted(t, s); err != nil {
