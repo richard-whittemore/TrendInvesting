@@ -154,7 +154,7 @@ var whatToDo = []whatToDoEntry{
 			"": {"it clears an incident and starts a fresh run to release the held sell, and orders no sale by hand", []string{"leaves the sell refused", "an open sell of it", "the sell ended", "\"A sell held back\""}},
 		}}},
 	{"%s: state at reporter start: %s",
-		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and the key it gives (operator, \"Acknowledging an alert\").", nil, nil},
+		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and its full key, read on the server (operator, \"Acknowledging an alert\").", nil, nil},
 	{"%s: %s failed",
 		"Read the unit's row in its chapter (the engine's or the adapter's; for the data job, server, \"The data job fails\"), journalctl -u <unit> for the whole reason, then start the engine or the adapter as that row says.", nil, nil},
 	{"%s: %s still failing",

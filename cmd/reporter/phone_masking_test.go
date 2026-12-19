@@ -140,3 +140,63 @@ func TestKeysThatDifferOnlyByAccountStayDistinctInTheDeliveryState(t *testing.T)
 		t.Error("the two alerts do not repeat on their own times")
 	}
 }
+
+// TestThePushoverInstructionAndPriorityComeFromTheUnmaskedAlert checks that
+// masking changes only the text the phone shows: what to do, matched from the
+// alert's title, and the emergency priority come from the alert as raised,
+// then the result is masked (ADR 0028). The numbers are synthetic.
+func TestThePushoverInstructionAndPriorityComeFromTheUnmaskedAlert(t *testing.T) {
+	const account = "DU0000001"
+	for _, title := range []string{account + ": Halted", "IB Gateway " + account + " login failed", account + ": reconciliation unexplained"} {
+		a := report.Alert{Key: "k:" + title, Kind: report.KindReconciliation, Severity: report.Urgent, Repeat: true, Title: title, Body: "b"}
+		r := &relay{sent: map[string][]string{}}
+		p := &pushoverSender{url: "https://api.pushover.net/1/messages.json", token: "t", user: "u", client: &http.Client{Transport: r}}
+		if err := p.send(a, 0); err != nil {
+			t.Fatal(err)
+		}
+		push := r.to("api.pushover.net")
+		form, err := url.ParseQuery(strings.TrimSpace(strings.SplitN(push[0], "\n", 2)[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a)}).Title
+		if !strings.Contains(form.Get("message"), want) {
+			t.Errorf("%q: the page's instruction is not the unmasked alert's: want %q in %q", title, want, form.Get("message"))
+		}
+		if form.Get("priority") != "2" {
+			t.Errorf("%q: priority %q, want the emergency the unmasked alert gets", title, form.Get("priority"))
+		}
+	}
+}
+
+// TestAccountNumbersAreMaskedWhenTheKeyCarriesNone checks that an alert whose
+// key names no account still has every account number in its title, body,
+// public body and account masked on both channels (ADR 0028).
+func TestAccountNumbersAreMaskedWhenTheKeyCarriesNone(t *testing.T) {
+	const account = "U0000003"
+	a := report.Alert{Key: "heartbeat:boost", AccountID: account, Severity: report.Urgent,
+		Title: account + ": no engine heartbeat", Body: "The account " + account + " sent no heartbeat.",
+		PublicBody: "The account " + account + " sent none."}
+	for _, public := range []bool{false, true} {
+		r := &relay{sent: map[string][]string{}}
+		client := &http.Client{Transport: r}
+		if err := (ntfySender{server: "https://ntfy.example", topic: "t", client: client, public: public}).send(a, 0); err != nil {
+			t.Fatal(err)
+		}
+		p := &pushoverSender{url: "https://api.pushover.net/1/messages.json", token: "t", user: "u", client: client}
+		if err := p.send(a, 0); err != nil {
+			t.Fatal(err)
+		}
+		for _, payload := range append(r.to("ntfy.example"), r.to("api.pushover.net")...) {
+			if decoded, err := url.QueryUnescape(payload); err == nil {
+				payload = decoded
+			}
+			if strings.Contains(payload, account) {
+				t.Errorf("public=%v: a copy carries the account number: %q", public, payload)
+			}
+			if !strings.Contains(payload, report.Redacted) || !strings.Contains(payload, "heartbeat") {
+				t.Errorf("public=%v: a copy lacks the marker or the kept key: %q", public, payload)
+			}
+		}
+	}
+}

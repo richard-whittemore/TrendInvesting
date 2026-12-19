@@ -618,8 +618,14 @@ func cutRunes(text string, limit int) string {
 // and the full-text line are never cut; the title gives way first, down to
 // pushoverTitleRoom characters, then the key and account.
 func pushoverMessage(a report.Alert) string {
+	return pushoverPage(a, report.WhatToDoAbout(a))
+}
+
+// pushoverPage is pushoverMessage with what to do given: send works it out
+// from the alert as raised, before masking, and masks only the result.
+func pushoverPage(a report.Alert, do string) string {
 	const sep = "\n\n"
-	middle := sep + report.WhatToDoAbout(a) + sep + pushoverFullTextLine(a) + sep
+	middle := sep + do + sep + pushoverFullTextLine(a) + sep
 	key := "Alert: " + cutRunes(a.Key, pushoverKeyLimit)
 	if a.AccountID != "" {
 		key += " (" + cutRunes(a.AccountID, pushoverAccountLimit) + ")"
@@ -630,18 +636,21 @@ func pushoverMessage(a report.Alert) string {
 }
 
 func (p *pushoverSender) send(a report.Alert, repeat int) error {
+	// What to do and the priority come from the alert as raised; only the
+	// text the phone shows is masked (ADR 0028).
+	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a)}).Title
+	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
 	a = phoneCopy(a)
 	form := url.Values{
 		"token":    {p.token},
 		"user":     {p.user},
 		"title":    {cutRunes(a.Title, pushoverTitleLimit)},
-		"message":  {pushoverMessage(a)},
+		"message":  {pushoverPage(a, do)},
 		"priority": {"1"},
 	}
 	// An emergency rings until it is acknowledged in the app, so an alert for
 	// information is one high-priority message (alerts-and-dashboard.md,
 	// "Action needed or for information").
-	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
 	if emergency {
 		form.Set("priority", "2")
 		form.Set("retry", fmt.Sprint(int(pushoverRetry.Seconds())))
