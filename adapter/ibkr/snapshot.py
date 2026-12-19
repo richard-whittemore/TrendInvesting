@@ -265,13 +265,14 @@ def read_account(conn):
             unended.add(OPEN_ORDERS)
         if summary is not None and not summary.ended:
             unended.add(ACCOUNT_VALUES)
+    working = [row for _, row in orders.values() if row is not None]
     return AccountReading(
         quantity_scale=scale,
         unended=frozenset(unended),
         account_id=account,
         positions={} if POSITIONS in unread else positions,
         balances={} if link_changed else balances,
-        open_orders=[] if OPEN_ORDERS in unread else sorted(orders.values(), key=lambda o: o["broker_order_id"]),
+        open_orders=[] if OPEN_ORDERS in unread else sorted(working, key=lambda o: o["broker_order_id"]),
         unread=frozenset(unread),
         as_of=as_of.replace(microsecond=0),
         summary=("the link to IB Gateway was lost or dropped during the read, so none of it stands"
@@ -363,18 +364,26 @@ def _take_position(position_rows, positions, account, unread, row_account, contr
 
 
 def _take_order(orders, account, unread, order_id, contract, order, order_state, scale=0, reasons=None):
-    """One open order as the payload lists it, keyed by its identity across the login; AccountNotNamed if IBKR names
-    no account on it (orders.names_this_account)."""
+    """Keep each order's full record and its payload row, absent for finished orders.
+
+    Even a finished order must agree with any repeat in this list (ADR 0019,
+    one cutoff). An unnamed account raises AccountNotNamed (orders.names_this_account).
+    """
     if not names_this_account(account, order.account, order_id, order):
-        return
-    status = getattr(order_state, "status", None)
-    if status in FINISHED:
         return
     try:
         record = open_order_record(order_id, contract, order, order_state)
         key = order_key(record.client_id, record.broker_order_id, record.perm_id)
     except (UnrecognisedOrderReport, ValueError):
         unread.add(OPEN_ORDERS)
+        return
+    if key in orders:
+        if orders[key][0] != record:
+            unread.add(OPEN_ORDERS)
+        return
+    status = record.ibkr_status
+    if status in FINISHED:
+        orders[key] = (record, None)
         return
     side = OPEN_SIDE.get(record.action)
     try:
@@ -385,7 +394,7 @@ def _take_order(orders, account, unread, order_id, contract, order, order_state,
     if status not in OPEN_STATUS or side is None or count <= 0:
         unread.add(OPEN_ORDERS)
         return
-    orders[key] = {
+    orders[key] = (record, {
         "broker_order_id": order_label(key),
         "client_order_id": record.client_order_id or "",
         "instrument_id": record.symbol,
@@ -395,7 +404,7 @@ def _take_order(orders, account, unread, order_id, contract, order, order_state,
         # total is never less than the remainder, so a sale sized net of it
         # can only be smaller, never sell a share not held.
         "remaining_quantity": count,
-    }
+    })
 
 
 def read_marks(conn, con_ids):

@@ -567,7 +567,10 @@ def collect_broker_orders(conn):
         if name == "open_order" and conn.open_order_list(ticket) == LIST_READING:
             if names_this_account(account, args[2].account, args[0], args[2]):
                 record = open_order_record(*args)
-                open_orders[order_key(record.client_id, record.broker_order_id, record.perm_id)] = record
+                key = order_key(record.client_id, record.broker_order_id, record.perm_id)
+                # Conflicting rows cannot establish one cutoff (ADR 0019).
+                if open_orders.setdefault(key, record) != record:
+                    raise BrokerOrdersIncomplete(["open-orders"])
         elif name == "exec_details" and args[0] == exec_req:
             if names_this_account(account, args[2].acctNumber, args[2].orderId, args[2], exec_id=args[2].execId):
                 report = execution_report(args[1], args[2], unverified_receipt(conn, event.received_at))

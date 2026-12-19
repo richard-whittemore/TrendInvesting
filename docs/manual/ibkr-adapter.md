@@ -714,19 +714,28 @@ then holds the sale back to 98% (`risk.sale.withheld`, reason
 the engine's log and takes **one** full snapshot at once, so the engine can
 decide the sale during the session. The engine still makes the decision.
 
+- **Before each try**, the adapter processes the messages waiting from IBKR.
+  If it cannot empty the queue within 10 seconds, it gives up on the extra
+  snapshot for this alarm.
 - **What it reads.** The adapter reads positions, balances and open orders
   before and after it asks for IBKR's last price. It then asks IBKR for open
   orders and executions. The final open-order list must agree with both account
   reads on each order's identity, instrument, side, status and quantity (IBKR's
   open-order list gives each order's total, which the snapshot counts as what is
-  left: never less, so a sale sized net of it can only be smaller). As at a
-  reconnect, the adapter then waits for 2 seconds without an open-order message
-  from IBKR. Each order or end-of-list mark restarts the wait, including any
-  already in the queue. If the adapter cannot finish this check within 10
-  seconds, it drops the link. A stray order or end mark arriving when no list
-  is due can mean the list was cut short. If the lists disagree, a stray
-  arrives, the account changes or anything is missing, the adapter repeats
-  the whole read (at most 4 tries, with waits of 5, 15 and 30 seconds).
+  left, so a sale sized net of it can only be smaller). Identical repeats
+  count once. Two conflicting entries for the same order invalidate the
+  whole list, even if one says the order was cancelled. A conflict in the
+  final list cuts the read short and the adapter drops the link.
+- **When it reads again.** After the final list the adapter waits for a gap
+  in open-order messages of 2 seconds or the configured request timeout,
+  whichever is shorter. Each order or end-of-list mark restarts the wait,
+  including any already in the queue. If the adapter cannot finish this
+  check within 10 seconds, it drops the link.
+  An order or end mark arriving when no list is due makes the adapter
+  repeat the whole read. Even an echo of an order it just placed can change
+  the quantity without a separate status message. The adapter also repeats
+  the read if the lists disagree, the account changes or a value is missing
+  (at most 4 tries, with waits of 5, 15 and 30 seconds).
   If the reads still disagree, it sends no extra snapshot. The reconciliation
   and broker snapshot both use the confirming account read, stamped at its read
   time. A difference from the engine's book can therefore degrade or halt the

@@ -223,6 +223,26 @@ class ExtraSnapshotTests(unittest.TestCase):
         sell, = snap["payload"]["open_orders"]
         self.assertEqual((sell["client_order_id"], sell["side"], sell["remaining_quantity"]), ("tag-1", "sell", 10))
 
+    def test_a_placement_echo_changing_the_sell_without_a_status_repeats_both_reads(self):
+        loop = self.started()
+        before = self.reads()
+        working = SimpleNamespace(status="Submitted")
+        sell = (7, contract(), order(action="SELL"), working)
+        changed = (7, contract(), order(action="SELL", total_quantity="130"), working)
+        loop.conn.placing(7)
+        self.fake.open_orders = [sell]
+
+        def echo(event):
+            if event.name == "exec_details_end" and self.fake.open_orders == [sell]:
+                self.fake.open_orders = [changed]
+                self.fake.callbacks.open_order(*changed)
+
+        loop.conn.subscribe(echo)
+        (reading, _), why = loop._session_reading("SPY")
+        self.assertEqual(why, "")
+        self.assertEqual(reading.open_orders[0]["remaining_quantity"], 130)
+        self.assertEqual(self.reads() - before, 4)
+
     def test_a_final_list_that_never_agrees_gives_no_urgent_reading(self):
         loop = self.started()
         working = SimpleNamespace(status="Submitted")
@@ -732,6 +752,28 @@ class ExtraSnapshotTests(unittest.TestCase):
                     self.at(loop, 10, 4, steps=3)
         self.assertEqual((len(self.full()), self.reads(), self.claim.exists()), (1, before, False),
                          "the scheduled one alone")
+
+    def test_a_queue_replenished_after_each_notice_abandons_the_read_within_ten_seconds(self):
+        loop = self.started()
+        before, start = self.reads(), self.clock.now
+        inbox = self.fake.callbacks
+
+        def replenish(event):
+            if event.name != "error":
+                return
+            self.clock.now += 1
+            if self.clock.now - start < 100:
+                inbox.error(-1, 2104, "Market data farm connection is OK")
+
+        loop.conn.subscribe(replenish)
+        inbox.error(-1, 2104, "Market data farm connection is OK")
+        with mock.patch.object(loop.reports, "check_overdue", wraps=loop.reports.check_overdue) as check:
+            reading, why = loop._session_reading("SPY")
+        self.assertLessEqual(self.clock.now - start, 10)
+        self.assertIsNone(reading)
+        self.assertIn("queue", why)
+        self.assertEqual(self.reads(), before)
+        check.assert_called_once()
 
     def test_the_waits_are_bounded_and_the_page_clock_is_judged_between_them(self):
         """ADR 0025, clarification 4: an open episode's clock is judged through each long wait."""

@@ -193,7 +193,7 @@ import uuid
 from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
-from connection import Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
+from connection import VOLUNTEER_MAX, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
 from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, market_open,
                       nyse_calendar, run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
@@ -1548,7 +1548,8 @@ class AdapterLoop:
             # an open episode's clock is judged here (ADR 0025, amended
             # 2026-12-14, clarification 4) and overdue commissions below.
             self._incomplete.judge_clock()
-            self._pump_all()
+            if not self._pump_all(deadline=self._monotonic() + VOLUNTEER_MAX):
+                return None, "IBKR's callback queue did not empty in time"
             if not self.ready():
                 return None, "the link to IB Gateway went"
             if not market_open(self._now()):
@@ -1557,7 +1558,9 @@ class AdapterLoop:
                 why = "an execution awaits its commission"
                 continue
             before = self._activity()
-            strays = self.conn.open_order_strays
+            # A placement echo can change a working sell without a status
+            # report, so it too invalidates the urgent cutoff (ADR 0026 point 4).
+            outside = self.conn.open_order_strays + self.conn.open_order_echoes
             reading = read_account(self.conn)
             if self._unended(reading):
                 return None, _unfinished(reading.unended)
@@ -1583,7 +1586,7 @@ class AdapterLoop:
                 why = "{} could not be read".format(", ".join(unread) or "IBKR's executions")
             elif instrument in confirm.positions and instrument not in prices:
                 why = "IBKR gave no last price for {}".format(instrument)
-            elif self.conn.open_order_strays != strays:
+            elif self.conn.open_order_strays + self.conn.open_order_echoes != outside:
                 why = "a stray open-order message arrived during its reads"
             elif self._activity() != before or _holdings(reading) != _holdings(confirm):
                 why = "an order report, execution or account change came between its reads"
@@ -1792,11 +1795,13 @@ class AdapterLoop:
                 return
             worker.join(ENGINE_WAIT_POLL)
 
-    def _pump_all(self):
-        """Apply every callback IB Gateway has already sent, then check for overdue commissions."""
-        while self.conn.pump(0) is not None:
-            pass
+    def _pump_all(self, deadline=None):
+        """Drain queued callbacks and check overdue commissions, returning False on timeout (ADR 0019)."""
+        while deadline is None or self._monotonic() < deadline:
+            if self.conn.pump(0) is None:
+                break
         self.reports.check_overdue()
+        return deadline is None or self._monotonic() < deadline
 
     def _count_execution(self, event):
         """Count an execution IBKR reports in the account, of any client's order or none (see _activity)."""

@@ -943,6 +943,22 @@ class OpenOrderLists:
 class WholeOpenOrderListTests(OpenOrderLists, unittest.TestCase):
     """IBKR's open-order list and its end carry no request ID; a read ends only on its own request's end."""
 
+    def test_one_order_key_requires_identical_records_in_either_order(self):
+        h = Harness()
+        h.conn.connect()
+        sell = (7, contract(), order(action="SELL", total_quantity="130"), STATE)
+        for status in ("Submitted", "Cancelled"):
+            other = (7, contract(), order(action="SELL", total_quantity="130", perm_id=9002),
+                     SimpleNamespace(status=status))
+            for rows in ([sell, other], [other, sell]):
+                with self.subTest(status=status, first=rows[0][2].permId):
+                    h.fake.open_orders = rows
+                    with self.assertRaises(BrokerOrdersIncomplete) as caught:
+                        collect_broker_orders(h.conn)
+                    self.assertIn("open-orders", caught.exception.missing)
+        h.fake.open_orders = [sell, sell]
+        self.assertEqual(collect_broker_orders(h.conn).open_orders, (open_order_record(*sell),))
+
     def test_the_end_gateway_volunteers_as_the_session_starts_does_not_end_the_read(self):
         h = Harness()
         h.fake.open_orders = self.working()
@@ -1072,6 +1088,21 @@ class WholeOpenOrderListTests(OpenOrderLists, unittest.TestCase):
         h.conn.resync_open_orders()
         self.assertEqual(h.conn.open_order_strays, 1)
         self.assertEqual(h.clock.now - start, 4)
+
+    def test_an_empty_wait_resuming_after_the_ten_second_cap_drops_the_link(self):
+        h = Harness()
+        h.conn.connect()
+
+        def delayed_empty(timeout):
+            if timeout > 0:
+                h.clock.now += 14
+            return None
+
+        h.conn.inbox.get = delayed_empty
+        with self.assertRaises(NotConnected):
+            h.conn.resync_open_orders()
+        self.assertFalse(h.conn.connected)
+        self.assertEqual(h.statuses[-1].reason, "open-orders-never-quiet")
 
     def test_draining_queued_notices_cannot_extend_the_ten_second_cap(self):
         h = Harness(request_timeout=5.0)

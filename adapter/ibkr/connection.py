@@ -305,6 +305,7 @@ class Connection:
         # link must be pumped quiet before the next list is asked.
         self._volunteered = 0
         self.open_order_strays = 0
+        self.open_order_echoes = 0
         self._resync_due = False
 
     # -- state reporting -------------------------------------------------
@@ -617,6 +618,8 @@ class Connection:
                 event = self.pump(0)
                 if event is None:
                     self.require_connected()
+                    if self._monotonic() >= until:
+                        break
                     self._resync_due = False
                     return
             self.require_connected()
@@ -1076,6 +1079,7 @@ class Connection:
         order_id, order = event.args[0], event.args[2]
         if order_id in self._placed and getattr(order, "clientId", None) == self.config.client_id:
             self._placed.discard(order_id)  # taken once: a later row for the ID is a stray
+            self.open_order_echoes += 1
             return True
         return False
 

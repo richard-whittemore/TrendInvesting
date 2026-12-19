@@ -252,6 +252,22 @@ class BrokerSnapshotTests(unittest.TestCase):
         reading = read_account(h.conn)
         self.assertEqual((reading.open_orders, reading.unread), ([], frozenset()))
 
+    def test_one_order_key_requires_identical_records_in_either_order(self):
+        h = scripted()
+        sell = (7, contract(), order(action="SELL", total_quantity="130"), state("Submitted"))
+        for status in ("Submitted", "Cancelled"):
+            other = (7, contract(), order(action="SELL", total_quantity="130", perm_id=9002), state(status))
+            for rows in ([sell, other], [other, sell]):
+                with self.subTest(status=status, first=rows[0][2].permId):
+                    h.fake.open_orders = rows
+                    reading = read_account(h.conn)
+                    self.assertIn("open-orders", reading.unread)
+                    self.assertEqual(reading.open_orders, [])
+        h.fake.open_orders = [sell, sell]
+        reading = read_account(h.conn)
+        self.assertFalse(reading.unread)
+        self.assertEqual(len(reading.open_orders), 1)
+
     def test_held_and_cancel_pending_orders_count_as_able_to_execute(self):
         h = connected()
         h.fake.summary = full_summary()
