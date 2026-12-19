@@ -43,9 +43,9 @@ the machinery rather than your money (a logged-out Gateway, a failed data job)
 reaches Pushover only when a session is near; ntfy has it at once.
 See [alerts and dashboard](alerts-and-dashboard.md).
 
-**Alert key.** The name at the end of each alert's text, which an
-**acknowledgement** must quote exactly. See
-[alerts and dashboard](alerts-and-dashboard.md).
+**Alert key.** The name of an alert, which an **acknowledgement** must
+quote exactly. If the phone shows `[redacted]`,
+[find the full key on the server](alerts-and-dashboard.md#account-numbers-on-the-phone).
 
 **Approval.** Your recorded permission for a **fresh run**, naming the
 previous log, the **latch** and the **incident** in force, or for an

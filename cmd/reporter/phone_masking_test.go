@@ -10,6 +10,25 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
+// singlePushoverForm reads the one request for a page (alerts-and-dashboard.md,
+// "Pushover details"). The relay records the Title header before the body.
+func singlePushoverForm(t *testing.T, r *relay) url.Values {
+	t.Helper()
+	push := r.to("api.pushover.net")
+	if len(push) != 1 {
+		t.Fatalf("got %d Pushover copies, want one", len(push))
+	}
+	_, body, ok := strings.Cut(push[0], "\n")
+	if !ok {
+		t.Fatalf("missing Pushover form in %q", push[0])
+	}
+	form, err := url.ParseQuery(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return form
+}
+
 // TestEveryPhoneCopyIsMaskedAtTheSendBoundary checks what leaves the reporter
 // through ntfy and Pushover: no IBKR account number in the title, the body,
 // the public body or the alert key, and a key that carries one is replaced
@@ -20,9 +39,9 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 	key := "reconciliation:reconciliation-result:" + account + ":r@" + account
 	a := report.Alert{
 		Key: key, AccountID: account, Severity: report.Urgent, Repeat: true,
-		Title:      account + ": reconciliation unexplained",
-		Body:       "The account " + account + " differs from " + other + " by $12,345.67. Acknowledge with alert key: " + key,
-		PublicBody: "The account " + account + " differs. Acknowledge with alert key: " + key,
+		Title:      account + ": reconciliation unexplained (morning:r)",
+		Body:       "The account " + account + " differs from " + other + " by $12,345.67. This alert repeats until you acknowledge it; acknowledge with alert key: " + key,
+		PublicBody: "The account " + account + " differs. This alert repeats until you acknowledge it; acknowledge with alert key: " + key,
 	}
 	for _, public := range []bool{false, true} {
 		r := &relay{sent: map[string][]string{}}
@@ -35,14 +54,11 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 		if err := p.send(a, 0); err != nil {
 			t.Fatal(err)
 		}
-		ntfy, push := r.to("ntfy.example"), r.to("api.pushover.net")
-		if len(ntfy) != 1 || len(push) != 1 {
-			t.Fatalf("public=%v: want one copy per channel, got %d and %d", public, len(ntfy), len(push))
+		ntfy := r.to("ntfy.example")
+		if len(ntfy) != 1 {
+			t.Fatalf("public=%v: got %d ntfy copies, want one", public, len(ntfy))
 		}
-		form, err := url.ParseQuery(strings.TrimSpace(strings.SplitN(push[0], "\n", 2)[1]))
-		if err != nil {
-			t.Fatal(err)
-		}
+		form := singlePushoverForm(t, r)
 		for channel, payload := range map[string]string{"ntfy": ntfy[0], "pushover": form.Get("title") + "\n" + form.Get("message")} {
 			if strings.Contains(payload, account) || strings.Contains(payload, other) {
 				t.Errorf("public=%v: the %s copy carries an IBKR account number", public, channel)
@@ -53,15 +69,15 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 		}
 		// Through a public relay the ntfy copy is the public body, masked,
 		// and never the private body's text with its balance figures.
-		publicCopy := "The account " + report.Redacted + " differs. Acknowledge with alert key: " + report.Redacted
+		publicCopy := "The account " + report.Redacted + " differs."
 		if public && (!strings.Contains(ntfy[0], publicCopy) || strings.Contains(ntfy[0], "$12,345.67") || strings.Contains(ntfy[0], "differs from")) {
 			t.Errorf("public=true: the public relay was not sent the masked public body alone: %q", ntfy[0])
 		}
 		if !public && !strings.Contains(ntfy[0], "differs from "+report.Redacted+" by $12,345.67") {
 			t.Errorf("public=false: the private relay was not sent the masked private body: %q", ntfy[0])
 		}
-		if !strings.HasSuffix(ntfy[0], "alert key: "+report.Redacted) {
-			t.Errorf("public=%v: the ntfy key was not replaced whole by the marker", public)
+		if !strings.HasSuffix(ntfy[0], `This alert repeats until you acknowledge it. Find the full key on the server as described in "Account numbers on the phone". Alert key: [redacted]`) {
+			t.Errorf("public=%v: want a masked key and instructions to find it on the server, got %q", public, ntfy[0])
 		}
 		if !strings.HasSuffix(form.Get("message"), "Alert: "+report.Redacted+" ("+report.Redacted+")") {
 			t.Errorf("public=%v: the Pushover key and account were not replaced by the marker", public)
@@ -141,30 +157,57 @@ func TestKeysThatDifferOnlyByAccountStayDistinctInTheDeliveryState(t *testing.T)
 	}
 }
 
-// TestThePushoverInstructionAndPriorityComeFromTheUnmaskedAlert checks that
-// masking changes only the text the phone shows: what to do, matched from the
-// alert's title, and the emergency priority come from the alert as raised,
-// then the result is masked (ADR 0028). The numbers are synthetic.
-func TestThePushoverInstructionAndPriorityComeFromTheUnmaskedAlert(t *testing.T) {
+// TestPushoverSelectsTheInstructionBeforeMaskingAndPagesOnlyForAction
+// checks ADR 0028 and alerts-and-dashboard.md, "Action needed or for information".
+// Masking does not change the instruction for the reporter's usual titles
+// and keys. The synthetic reconciliation key spans fixed title text too,
+// so masking it first loses the match. Severity and attention are unchanged.
+func TestPushoverSelectsTheInstructionBeforeMaskingAndPagesOnlyForAction(t *testing.T) {
 	const account = "DU0000001"
-	for _, title := range []string{account + ": Halted", "IB Gateway " + account + " login failed", account + ": reconciliation unexplained"} {
-		a := report.Alert{Key: "k:" + title, Kind: report.KindReconciliation, Severity: report.Urgent, Repeat: true, Title: title, Body: "b"}
+	const embeddedKey = account + ": reconciliation"
+	for _, tc := range []struct {
+		alert                 report.Alert
+		instruction, priority string
+	}{
+		{
+			report.Alert{Key: embeddedKey, Kind: report.KindReconciliation, AccountID: account, Severity: report.Urgent, Repeat: true,
+				Title: embeddedKey + " unexplained (morning:r)"},
+			`Follow docs/runbooks/reconciliation.md, "First, in every case".`, "2",
+		},
+		{
+			report.Alert{Key: "engine-state:halted:reconciliation-unverifiable:||:2026-12-18T15:00:00Z@" + account,
+				Kind: report.KindHalted, AccountID: account, Severity: report.Urgent, Repeat: true,
+				Title: account + ": engine halted (reconciliation-unverifiable)"},
+			`Run operator acknowledge with the full key (if the phone shows [redacted], follow "Account numbers on the phone" to find it on the server), then follow the halted-account runbook.`, "2",
+		},
+		{
+			report.Alert{Key: "gateway-logged-out:host", Kind: report.KindGatewayLoggedOut, AccountID: "host", Severity: report.Urgent, Repeat: true,
+				Title: "host: IB Gateway is logged out"},
+			`Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete /var/lib/ti-gateway/login-failures; then run sudo systemctl restart ti-gateway (server, "The Gateway is logged out").`, "2",
+		},
+		{
+			report.Alert{Key: "reconciliation:reconciliation-result:" + account + ":r@" + account,
+				Kind: report.KindReconciliation, AccountID: account, Severity: report.Urgent, NoAction: true, Standing: true,
+				Title: account + ": reconciliation pending-cash-read (close:r)"},
+			`Nothing now, if you moved money that day; otherwise check IBKR's activity for the transfer (docs/manual/reconciliation.md, "A deposit or withdrawal you make").`, "1",
+		},
+	} {
+		a := tc.alert
+		if a.Key == embeddedKey && report.WhatToDoAbout(phoneCopy(a)) == report.WhatToDoAbout(a) {
+			t.Fatal("masking the embedded key must change the title match")
+		}
 		r := &relay{sent: map[string][]string{}}
 		p := &pushoverSender{url: "https://api.pushover.net/1/messages.json", token: "t", user: "u", client: &http.Client{Transport: r}}
 		if err := p.send(a, 0); err != nil {
 			t.Fatal(err)
 		}
-		push := r.to("api.pushover.net")
-		form, err := url.ParseQuery(strings.TrimSpace(strings.SplitN(push[0], "\n", 2)[1]))
-		if err != nil {
-			t.Fatal(err)
+		form := singlePushoverForm(t, r)
+		parts := strings.Split(form.Get("message"), "\n\n")
+		if len(parts) != 4 || parts[1] != tc.instruction {
+			t.Errorf("%q: want instruction %q, got page %q", a.Title, tc.instruction, form.Get("message"))
 		}
-		want := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a)}).Title
-		if !strings.Contains(form.Get("message"), want) {
-			t.Errorf("%q: the page's instruction is not the unmasked alert's: want %q in %q", title, want, form.Get("message"))
-		}
-		if form.Get("priority") != "2" {
-			t.Errorf("%q: priority %q, want the emergency the unmasked alert gets", title, form.Get("priority"))
+		if got := form.Get("priority"); got != tc.priority {
+			t.Errorf("%q: priority %q, want %q", a.Title, got, tc.priority)
 		}
 	}
 }
@@ -187,16 +230,24 @@ func TestAccountNumbersAreMaskedWhenTheKeyCarriesNone(t *testing.T) {
 		if err := p.send(a, 0); err != nil {
 			t.Fatal(err)
 		}
-		for _, payload := range append(r.to("ntfy.example"), r.to("api.pushover.net")...) {
-			if decoded, err := url.QueryUnescape(payload); err == nil {
-				payload = decoded
-			}
-			if strings.Contains(payload, account) {
-				t.Errorf("public=%v: a copy carries the account number: %q", public, payload)
-			}
-			if !strings.Contains(payload, report.Redacted) || !strings.Contains(payload, "heartbeat") {
-				t.Errorf("public=%v: a copy lacks the marker or the kept key: %q", public, payload)
-			}
+		ntfy := r.to("ntfy.example")
+		if len(ntfy) != 1 {
+			t.Fatalf("public=%v: got %d ntfy copies, want one", public, len(ntfy))
+		}
+		form := singlePushoverForm(t, r)
+		if got := form.Get("message"); !strings.HasSuffix(got, "\n\nAlert: heartbeat:boost ([redacted])") {
+			t.Errorf("public=%v: want the full key and masked account at the end of %q", public, got)
+		}
+		const title = "[redacted]: no engine heartbeat"
+		body := "The account [redacted] sent no heartbeat."
+		if public {
+			body = "The account [redacted] sent none."
+		}
+		if ntfy[0] != title+"\n"+body {
+			t.Errorf("public=%v: unexpected ntfy copy %q", public, ntfy[0])
+		}
+		if form.Get("title") != title || !strings.HasPrefix(form.Get("message"), title+"\n\n") || strings.Contains(form.Get("message"), account) {
+			t.Errorf("public=%v: unexpected Pushover title %q or message %q", public, form.Get("title"), form.Get("message"))
 		}
 	}
 }

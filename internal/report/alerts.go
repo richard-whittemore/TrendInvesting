@@ -662,6 +662,14 @@ func acknowledgeLine(key string) string {
 	return " This alert repeats until you acknowledge it; acknowledge with alert key: " + key
 }
 
+// WithPhoneAcknowledgement directs the owner to the server when ntfy hides
+// the key (ADR 0028, alerts-and-dashboard.md, "Account numbers on the phone").
+// Callers must mask the body first.
+func WithPhoneAcknowledgement(body string) string {
+	return strings.ReplaceAll(body, acknowledgeLine(Redacted),
+		` This alert repeats until you acknowledge it. Find the full key on the server as described in "Account numbers on the phone". Alert key: `+Redacted)
+}
+
 // informationLine is the line an open alert for information ends with: how it
 // is sent, and its key.
 func informationLine(key string) string {

@@ -39,6 +39,10 @@ type allowance struct {
 	phrases []string
 }
 
+// acknowledgeAlert points to the server procedure for identifying a masked
+// key (alerts-and-dashboard.md, "Account numbers on the phone").
+const acknowledgeAlert = `Run operator acknowledge with the full key (if the phone shows [redacted], follow "Account numbers on the phone" to find it on the server)`
+
 // whatToDo pairs each alert title's format with what the owner does now: the
 // first sentence of the "What you do" cell of that title's row in the owner's
 // manual, as a phone shows it (a link's text without its target, no backticks
@@ -60,7 +64,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale of %s withheld (%s)",
 		"Check the Gateway and the adapter; if snapshots stay old and you must sell by hand, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), or the sale decided from the next good snapshot can go out beside yours.", nil, &byHand{}},
 	{"%s: engine %s (%s)",
-		"Acknowledge it with the key at the end of its text (operator acknowledge, operator), then work the halted-account runbook.", nil, nil},
+		acknowledgeAlert + ", then follow the halted-account runbook.", nil, nil},
 	{"%s: order %s rejected, two orders in a row; Boost buys stopped",
 		"Find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it.", nil, nil},
 	{"%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)",
@@ -88,7 +92,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: reading after the close could not stand for the close",
 		"Read this alert's full text on the reporter's other channels for the reason, and fix its cause before the month's last session.", nil, nil},
 	{"%s: %s withheld this month (missing mark: %s — %s)",
-		"Acknowledge the page.", nil, nil},
+		acknowledgeAlert + ".", nil, nil},
 	{"%s: the server's clock failed its check",
 		"Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time (server, \"The clock\").", nil, &byHand{exempt: map[string]allowance{"": {"the clock check run by hand, not an order", []string{"Run the check by hand"}}}}},
 	{"%s: IB Gateway is logged out",

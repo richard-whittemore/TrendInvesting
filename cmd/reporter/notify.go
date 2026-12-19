@@ -453,7 +453,7 @@ func (n ntfySender) send(a report.Alert, _ int) error {
 		ctx, cancel = context.WithTimeout(ctx, n.client.Timeout)
 		defer cancel()
 	}
-	parts := splitMessage(body, ntfyMessageLimit)
+	parts := splitMessage(report.WithPhoneAcknowledgement(body), ntfyMessageLimit)
 	for i, part := range parts {
 		title := a.Title
 		if len(parts) > 1 {
@@ -621,8 +621,9 @@ func pushoverMessage(a report.Alert) string {
 	return pushoverPage(a, report.WhatToDoAbout(a))
 }
 
-// pushoverPage is pushoverMessage with what to do given: send works it out
-// from the alert as raised, before masking, and masks only the result.
+// pushoverPage formats the short page with the supplied instruction (ADR 0028).
+// For phone delivery, callers must supply the masked alert and the masked
+// instruction selected from the original alert.
 func pushoverPage(a report.Alert, do string) string {
 	const sep = "\n\n"
 	middle := sep + do + sep + pushoverFullTextLine(a) + sep

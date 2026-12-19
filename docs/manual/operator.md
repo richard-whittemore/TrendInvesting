@@ -492,12 +492,11 @@ and at weekends included, until you acknowledge it
 ([alerts](alerts-and-dashboard.md), "Repeated until you acknowledge it" and
 "When the reporter runs"). A pending cash read that is for information is
 sent once and needs no acknowledgement ("Action needed or for information"
-there). A repeating alert's text ends with `acknowledge with
-alert key: <key>`. The account is the part **after the last `@`** in that
-key. It must match the [installed account](#reading-the-account). Paste the
-whole key, including that ending. On ntfy and Pushover a key that carries
-an account number reads `[redacted]`; read the full key on the server
-([alerts](alerts-and-dashboard.md), "Account numbers on the phone"). For Boost, after defining `engine_account`
+there). If ntfy or Pushover shows `[redacted]` for the alert key,
+[identify the live incident and its full key on the server](alerts-and-dashboard.md#account-numbers-on-the-phone)
+before acknowledging it. The account is the part **after the last `@`** in
+the full key. It must match the [installed account](#reading-the-account).
+Paste the whole key, including that ending. For Boost, after defining `engine_account`
 above (for the IRA use `instance=trad-ira`):
 
 ```sh
@@ -898,7 +897,7 @@ nothing when it refuses.
 | `.refused`: `... states <time>, later than now (...) by more than the 5m0s the clocks may differ ...` | Never recorded: any instruction more than five minutes ahead of the engine's clock | Record it again with the current time |
 | `.refused`: `operator: decode the operator record: ...` (or `... record (it claims <id>): ...`), `... duplicate field ...`, `... unknown field ... (field names are case-sensitive)`, `... payload: ...`, `... has more after the record ...`, `... is not the record its payload makes ... edited or damaged ...`, or an unknown type or schema version | Never recorded: the file was edited or damaged, or written by another build | Record the instruction again with the tool; never edit inbox files |
 | `.refused`: `acknowledgement ... is for account "..."; this run decides "<account>"` | Recorded with no effect; the alert keeps repeating | [Acknowledge again](#acknowledging-an-alert) with the whole key and the installed account matching the part after the last `@` |
-| The alert keeps repeating after a delivered acknowledgement with no `.refused` note | The account or key may be wrong | Check the engine output for a refusal and the key against the alert. [Acknowledge again](#acknowledging-an-alert) if wrong |
+| The alert keeps repeating after a delivered acknowledgement with no `.refused` note | The account or key may be wrong | Check the engine output for a refusal and verify the full key against the live incident. If the phone shows `[redacted]`, [find the full key on the server](alerts-and-dashboard.md#account-numbers-on-the-phone). [Acknowledge again](#acknowledging-an-alert) if wrong |
 | `.refused`: `... names orders [...], but the orders not terminal are [...]`, `names <id>, but the rebalance in progress is <id>`, or `no rebalance is in progress ...` | Recorded with no effect | Clear again naming exactly the decision and orders the note lists |
 | `.refused`: `targetweight: clearance <id> names order <id>, which is not an order this run released that the venue has not ruled on; Boost clears only an order the adapter never sent`, or `... which the venue has already named as order <n> ...`, or `... which decision <id> did not release`, or `... is for account "..."` | A clearance sent to the Boost engine that it will not read: the order is not one awaiting IBKR's word (already ruled on, in dry-run none is ever listed), IBKR has named it so it was sent, another decision released it, or the account is wrong. Recorded with no effect | Check with `journal-query orders` and IBKR's app which orders are open. Clear again naming exactly the decision that released the order and an order the adapter never sent; if IBKR has named it, do not clear it, wait for its verdict |
 | `engine: operator record <file> was not delivered, so it stays in the inbox and is delivered at the next start: ...` on the engine's output | No note; the run stops: the disk failed, or the log is full (the most records a run holds) | Resume the run, or after a full log start a fresh one ([restart](restart.md)); the instruction is recorded first |
