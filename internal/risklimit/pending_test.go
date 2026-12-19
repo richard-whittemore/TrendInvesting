@@ -1237,18 +1237,12 @@ func TestARestoredSellIsNettedAsAWorkingSell(t *testing.T) {
 	pendingIs(t, ended, 0, "an account snapshot after it ended")
 }
 
-// TestARestoredSellListedBeforeItsRestoreIsCountedOnce: a broker snapshot
-// read before the restore lists the earlier run's working sell, which the
-// gate does not yet know, so it is filed as an unknown sell. The restore
-// takes that listing onto the restored sell, matched by its client order ID
-// and instrument as a listing of a sell this run released is, so the sell
-// is counted once (the pending rule's invariant "Unknown sells are counted
-// once"; ADR 0019, amended 2026-10-15): 54 released, 20 executed, so 34
-// still to sell, not 68. A hand sell listed beside it stays unknown.
+// With the recorded venue ID and matching client ID, restore counts the
+// earlier listing once and leaves the hand sell unknown (ADR 0026, point 5).
 func TestARestoredSellListedBeforeItsRestoreIsCountedOnce(t *testing.T) {
 	g := gate(t, limits(), event.TradingModeDryRun)
 	observe(t, g, "broker:1", later(broker(127, listed("tw-old", event.BrokerOrderWorking, 34)), -5))
-	if err := g.RestoreReleased(restoredSell(54), []event.TargetWeightFillPayload{restoredFill("f1", 20, -10)}, time.Time{}, ""); err != nil {
+	if err := g.RestoreReleased(restoredSell(54), []event.TargetWeightFillPayload{restoredFill("f1", 20, -10)}, time.Time{}, "ib-tw-old"); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.ObserveAccount(account(127, -1)); err != nil {
@@ -1258,7 +1252,7 @@ func TestARestoredSellListedBeforeItsRestoreIsCountedOnce(t *testing.T) {
 
 	withHand := gate(t, limits(), event.TradingModeDryRun)
 	observe(t, withHand, "broker:1", later(broker(127, hand(5), listed("tw-old", event.BrokerOrderWorking, 34)), -5))
-	if err := withHand.RestoreReleased(restoredSell(54), []event.TargetWeightFillPayload{restoredFill("f1", 20, -10)}, time.Time{}, ""); err != nil {
+	if err := withHand.RestoreReleased(restoredSell(54), []event.TargetWeightFillPayload{restoredFill("f1", 20, -10)}, time.Time{}, "ib-tw-old"); err != nil {
 		t.Fatal(err)
 	}
 	if err := withHand.ObserveAccount(account(127, -1)); err != nil {
@@ -1351,12 +1345,12 @@ func TestARestoredSellWithNoVenueOrderIDIsCountedBesideAnUnechoedListing(t *test
 			t.Fatal(err)
 		}
 		pendingIs(t, g, 68, "the restored sell listed under ib-tw-old beside the listing under ib-a")
-		report(t, g, "ib-b", -1)
+		report(t, g, "ib-tw-old", -1)
 		observe(t, g, "broker:3", later(broker(127, unechoed("ib-a", 34)), 0))
 		if err := g.ObserveAccount(account(127, 1)); err != nil {
 			t.Fatal(err)
 		}
-		pendingIs(t, g, 68, "a report naming ib-b, and the listing under ib-a again")
+		pendingIs(t, g, 68, "a report confirming ib-tw-old, and the listing under ib-a again")
 	})
 	t.Run("a report naming the listing's venue order ID ends the double count", func(t *testing.T) {
 		g := restored(t)
@@ -1419,41 +1413,30 @@ func TestPendingSellsCountsConflictingVenueIDsSeparately(t *testing.T) {
 	}
 }
 
-// Without a recorded venue ID, only the first matching listing belongs to
-// the restored sell. The other order must block an incident sale (ADR 0026,
-// points 4 and 5).
-func TestRestoredSellLearnsOnlyOneVenueID(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		listedFirst bool
-	}{
-		{"restore before listing", false},
-		{"restore after listing", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := gate(t, limits(), event.TradingModePaper)
-			first := listed("tw-old", event.BrokerOrderWorking, 20)
-			second := first
-			second.BrokerOrderID = "ib-z"
-			snapshot := boosted(first, second)
-			if tc.listedFirst {
-				observe(t, g, "broker:1", snapshot)
-			}
-			if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, ""); err != nil {
-				t.Fatal(err)
-			}
-			if !tc.listedFirst {
-				observe(t, g, "broker:1", snapshot)
-			}
-			pendingIs(t, g, 40, "two venue orders under the restored client ID")
-			halt(t, g)
-			s, ok := requestSale(t, g, event.SaleTriggerExit)
-			if !ok || s.Order != nil || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell ||
-				!strings.Contains(s.Withheld.Detail, second.BrokerOrderID) {
-				t.Fatalf("order %+v, withheld %+v, want unknown-working-sell for %s", s.Order, s.Withheld, second.BrokerOrderID)
-			}
-		})
+// A decision without a venue ID cannot identify earlier listings, even
+// when both echo its client ID (ADR 0026, points 4 and 5, fail closed).
+func TestRestoredSellLearnsVenueOnlyAfterRestore(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	a := listed("tw-old", event.BrokerOrderWorking, 20)
+	a.BrokerOrderID = "ib-a"
+	z := a
+	z.BrokerOrderID = "ib-z"
+	observe(t, g, "broker:1", boosted(a, z))
+	if err := g.RestoreReleased(restoredSell(20), nil, time.Time{}, ""); err != nil {
+		t.Fatal(err)
 	}
+	pendingIs(t, g, 60, "the restored sell and both unknown listings")
+	halt(t, g)
+	s, ok := requestSale(t, g, event.SaleTriggerExit)
+	if !ok || s.Order != nil || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell ||
+		!strings.Contains(s.Withheld.Detail, "ib-a") {
+		t.Errorf("order %+v, withheld %+v, want unknown-working-sell for ib-a", s.Order, s.Withheld)
+	}
+
+	observe(t, g, "broker:2", later(boosted(z), 1))
+	pendingIs(t, g, 20, "the first echo after restore identifies ib-z")
+	observe(t, g, "broker:3", later(boosted(unechoed("ib-z", 20)), 2))
+	pendingIs(t, g, 20, "ib-z is now known without an echo")
 }
 
 // TestAReleasedSellListedWithoutItsClientOrderIDIsMatchedByItsVenueOrderID:
@@ -1806,4 +1789,50 @@ func TestARelistedSellDoesNotReviveAnOlderHigherHolding(t *testing.T) {
 	if got := oneMore(t, g); got != 28 {
 		t.Errorf("working sells %d, want the fall of 20 plus the 8 still listed", got)
 	}
+}
+
+// IBKR can reuse an ended order's number (adapter/ibkr/reports.py).
+// Its number alone cannot clear an incident sale (ADR 0026, point 5).
+func TestEndedSellDoesNotIdentifyReusedVenueID(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	released(t, check(t, g, order(event.OrderSideSell, 20, 147))[0])
+	if err := g.ObserveLifecycle(event.LimitOrderLifecyclePayload{
+		AccountID: "joint", ClientOrderID: "tw-sell", OrderID: "ib-5", InstrumentID: "SPY", Side: event.OrderSideSell,
+		Status: event.OrderLifecycleStatusCanceled, Quantity: 20, LimitPrice: 1, OccurredAt: at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	observe(t, g, "broker:1", later(boosted(unechoed("ib-5", 20)), 1))
+	pendingIs(t, g, 20, "the unknown sell under the reused number")
+	halt(t, g)
+	s, ok := requestSale(t, g, event.SaleTriggerExit)
+	if !ok || s.Order != nil || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell ||
+		!strings.Contains(s.Withheld.Detail, "ib-5") {
+		t.Fatalf("order %+v, withheld %+v, want unknown-working-sell for ib-5", s.Order, s.Withheld)
+	}
+}
+
+// A cancellation for a different venue order cannot free shares still
+// committed to the listed sell (ADR 0026, points 4 and 5).
+func TestConflictingVenueCancellationLeavesSellPending(t *testing.T) {
+	g := gate(t, limits(), event.TradingModePaper)
+	released(t, check(t, g, order(event.OrderSideSell, 20, 147))[0])
+	a := listed("tw-sell", event.BrokerOrderWorking, 20)
+	a.BrokerOrderID = "ib-a"
+	observe(t, g, "broker:1", boosted(a))
+	err := g.ObserveLifecycle(event.LimitOrderLifecyclePayload{
+		AccountID: "joint", ClientOrderID: "tw-sell", OrderID: "ib-b", InstrumentID: "SPY", Side: event.OrderSideSell,
+		Status: event.OrderLifecycleStatusCanceled, Quantity: 20, LimitPrice: 1, OccurredAt: at.Add(time.Minute),
+	})
+	for _, want := range []string{"lifecycle report", "tw-sell", "ib-a", "ib-b"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("conflicting cancellation: got %v, want a refusal naming the sell and both venue IDs", err)
+			break
+		}
+	}
+	observe(t, g, "broker:2", later(boosted(), 2))
+	if err := g.ObserveAccount(account(147, 3)); err != nil {
+		t.Fatal(err)
+	}
+	pendingIs(t, g, 20, "the refused cancellation cannot end ib-a")
 }

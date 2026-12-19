@@ -55,11 +55,12 @@ stops ordering, not an order resting at the broker.
    day). The kill switch does not cancel an order already at IBKR: cancel
    one in IBKR's own app.
 5. **If the alert or `journal-query refusals` says CONTAINMENT REQUIRED**
-   (`unknown-working-sell`): a sell order the program did not send is
-   working at IBKR, and the program will not sell over it. At IBKR, cancel
-   it, or confirm it is yours and leave it, and make sure the working sells
-   together are no more than the shares held; **wait for each cancellation
-   to be confirmed.** Write down what you did and why.
+   (`unknown-working-sell`), IBKR lists a working sell the program
+   cannot identify as its own. The program may have sent it and will
+   not sell over it. Check the order's origin and executions at IBKR before
+   cancelling it or confirming it is yours and leaving it in place. Make
+   sure the working sells together are no more than the shares held and
+   **wait for each cancellation to be confirmed.** Write down what you did and why.
 6. **Never "fix" the account by editing a number, a log or a file.** The
    engine never copies IBKR's figures to make a difference go away (ADR
    0019). Every repair is something done at IBKR and recorded, or a fresh

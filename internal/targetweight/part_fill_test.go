@@ -1877,3 +1877,26 @@ func TestNoInputCanGiveTwoOrdersOneVenueOrderIDWithinItself(t *testing.T) {
 		t.Errorf("a venue report naming no venue order ID: err %v, want it refused by validation", err)
 	}
 }
+
+// A buy listed under a released sell's client order ID still names the
+// sell (its clearance as never sent is refused), but cannot supply its
+// venue ID in the decision a restart reads (ADR 0026, point 5, amended
+// 2026-10-18).
+func TestBuyListingGivesNoVenueIDToReleasedSell(t *testing.T) {
+	opts := options{brokers: true, hold: heldFrom(21), unsent: []int{20}}
+	exit := releasedBy(t, simulate(t, opts).decisions, 20)
+	if len(exit) != 1 || exit[0].Side != event.OrderSideSell {
+		t.Fatalf("session 20 releases %+v, want the exit", exit)
+	}
+	o := exit[0]
+	opts.brokerMutate = map[int]func(*event.BrokerSnapshotPayload){
+		21: func(b *event.BrokerSnapshotPayload) {
+			b.OpenOrders = []event.BrokerOrder{{BrokerOrderID: "ib-buy", ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID,
+				Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: o.Quantity}}
+		},
+	}
+	next := targets(t, simulate(t, opts).decisions)[21].Boost
+	if next.Watched.ClientOrderID != o.ClientOrderID || next.Watched.VenueOrderID != "" || !slices.Contains(next.NamedOrders, o.ClientOrderID) {
+		t.Fatalf("session 21 watches %+v and names %v, want the named exit without a venue ID", next.Watched, next.NamedOrders)
+	}
+}

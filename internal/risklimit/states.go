@@ -597,8 +597,13 @@ func (g *Gate) Sale(trigger, instrumentID string, at time.Time, target, band flo
 	sale, err := orderplan.PlanSale(orderplan.SaleInput{
 		AccountID: g.accountID, Tag: tag, InstrumentID: instrumentID, Kind: kind, Trigger: trigger,
 		Target: target, PriceBand: band, SnapshotID: g.brokerID, Snapshot: g.broker,
-		RecognisesSell: func(o event.BrokerOrder) bool { return g.ledger.matchSell(o) != nil },
-		WorkingSells:   working, At: at, MaxSnapshotAge: g.maxSnapshotAge, Retired: retired,
+		// A snapshot read before restore cannot supply a missing venue ID
+		// when deciding an incident sale (ADR 0026, points 4 and 5).
+		RecognisesSell: func(o event.BrokerOrder) bool {
+			s := g.ledger.matchSell(o)
+			return s != nil && s.venueID == o.BrokerOrderID
+		},
+		WorkingSells: working, At: at, MaxSnapshotAge: g.maxSnapshotAge, Retired: retired,
 	})
 	if err != nil {
 		return orderplan.Sale{}, false, fmt.Errorf("risklimit: %w", err)

@@ -1659,11 +1659,13 @@ func (h *Handler) refuseUnstatedSale(in event.Envelope, fires func() (urgent, re
 	return nil
 }
 
-// learnListings reads the open orders IBKR lists: one listed under the
-// client order ID of an order this run released reached IBKR, as a
-// lifecycle report naming it would show, so its broker order ID is its
-// venue order ID (learnVenueID), and the owner's clearance of it as never
-// sent is refused (applyClearance).
+// learnListings reads the open orders IBKR lists. One listed under the
+// client order ID and instrument of an order this run released shows that
+// something reached IBKR under that ID, so the owner's clearance of it as
+// never sent is refused (applyClearance; fail closed, AGENTS.md). Only a
+// listing on the order's own side also gives its venue order ID, which
+// identifies it on restart (learnVenueID; ADR 0026, point 5, amended
+// 2026-10-18).
 func (h *Handler) learnListings(listed []event.BrokerOrder) {
 	for _, l := range listed {
 		o, ok := h.released[l.ClientOrderID]
@@ -1671,7 +1673,9 @@ func (h *Handler) learnListings(listed []event.BrokerOrder) {
 			continue
 		}
 		h.name(l.ClientOrderID)
-		h.learnVenueID(l.ClientOrderID, l.BrokerOrderID)
+		if o.Side == l.Side {
+			h.learnVenueID(l.ClientOrderID, l.BrokerOrderID)
+		}
 	}
 }
 

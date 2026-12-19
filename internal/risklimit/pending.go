@@ -2,7 +2,6 @@ package risklimit
 
 import (
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"time"
@@ -155,8 +154,8 @@ type ledgerSell struct {
 	endStatus string
 	// venueID is the sell's venue order ID, as a lifecycle report on it, a
 	// listing echoing its client order ID, or a restored sell's decision,
-	// recorded it: a listing under it with no client order ID is the sell's
-	// own (learnVenue).
+	// recorded it. It can identify an unechoed listing only until a
+	// recorded end (byVenue).
 	venueID string
 }
 
@@ -206,37 +205,21 @@ func (l *sellLedger) release(client, instrumentID string, quantity int64) {
 	l.byInstrument[instrumentID] = append(l.byInstrument[instrumentID], s)
 }
 
-// restore records a sell an earlier run released, before every snapshot
-// this run records, so no reference of this run is taken before it: first in
-// release order. A broker snapshot recorded before the restore may already
-// list it, as an unknown sell, and IBKR does not always echo its client
-// order ID, so the restored sell is counted once (the invariant "Unknown
-// sells are counted once" above; ADR 0026, point 5, amended 2026-10-18):
-//
-//   - a listing under its client order ID and instrument must agree with
-//     the decision's venue ID. If none was recorded, the first match in
-//     ascending venue ID order supplies it, as in listOpenOrders. Other
-//     venue IDs stay unknown for both sizing and incident sales (ADR 0026,
-//     points 4 and 5);
-//   - failing that, a listing with no client order ID under the venue order
-//     ID venueID its decision recorded is taken onto it, and so is every
-//     later one (listOpenOrders).
-//
-// Any other unechoed listing is counted beside it until its identity is
-// shown by client order ID or venue order ID: a brief over-count, which
-// sells less (fail closed), ending at the first listing that echoes the
-// client order ID under the listing's venue order ID, or the first
-// lifecycle report naming that venue order ID; every later listing under it
-// with none echoed is then the sell's own (learnVenue; ADR 0026, point 5,
-// amended 2026-10-18).
+// restore places an earlier run's sell first in release order, before
+// every snapshot this run records (ADR 0026, point 5, amended 2026-10-18).
+// Only the decision's recorded venue ID can match an earlier listing on
+// the same instrument, and its client ID must agree or be absent.
+// Without a recorded venue ID, earlier listings stay unknown and count
+// beside the sell, which sells less and blocks incident sales (fail closed,
+// AGENTS.md). Only a listing echoing the client ID or a lifecycle report
+// read after restore can supply the missing venue ID (learnVenue).
 func (l *sellLedger) restore(client, instrumentID string, quantity int64, venueID string) *ledgerSell {
 	s := &ledgerSell{instrumentID: instrumentID, released: quantity, venueID: venueID}
-	byID := l.unknown[instrumentID]
-	for _, id := range slices.Sorted(maps.Keys(byID)) {
-		if u := byID[id]; u.client == client && s.acceptsVenue(id) || venueID != "" && u.client == "" && id == venueID {
+	if venueID != "" {
+		byID := l.unknown[instrumentID]
+		if u := byID[venueID]; u != nil && (u.client == client || u.client == "") {
 			s.mergeListings(u.listings)
-			delete(byID, id)
-			l.learnVenue(s, id)
+			delete(byID, venueID)
 		}
 	}
 	l.sells[client] = s
@@ -265,8 +248,7 @@ func (l *sellLedger) snapshot(asOf time.Time, held map[string]int64, isReference
 }
 
 // acceptsVenue keeps a second venue order under the same client ID
-// separate, even on restore (ADR 0026, points 4 and 5). The first echo
-// can still supply a missing venue ID.
+// separate (ADR 0026, points 4 and 5). A missing ID cannot conflict.
 func (s *ledgerSell) acceptsVenue(id string) bool {
 	return s.venueID == "" || id == "" || s.venueID == id
 }
@@ -296,9 +278,6 @@ func (l *sellLedger) listOpenOrders(v view, orders []event.BrokerOrder) {
 		listing := stamped{at: v.at, by: v.by, quantity: o.RemainingQuantity}
 		if s := l.matchSell(o); s != nil {
 			s.listings = append(s.listings, listing)
-			// A listing echoing the client order ID shows the sell's venue
-			// order ID too, so a later listing under it with none echoed is
-			// the sell's own (learnVenue).
 			l.learnVenue(s, o.BrokerOrderID)
 			continue
 		}
@@ -337,12 +316,10 @@ func (l *sellLedger) refuseSharedVenue(id string, orders []event.BrokerOrder) er
 	return nil
 }
 
-// learnVenue records venueID, the venue order ID a lifecycle report or a
-// listing echoing s's client order ID names, as the released sell s's, when
-// none is recorded: IBKR does not always echo
-// a client order ID, so a listing under that ID with none, read before the
-// report or after it, is s's own and counted once (the invariant "Unknown
-// sells are counted once" above).
+// learnVenue records the first venue ID supplied by a lifecycle report
+// or a listing echoing the released sell's client ID. Earlier unechoed
+// listings under that ID then count once (ADR 0026, point 5, amended
+// 2026-10-18). Later unechoed listings must pass byVenue.
 func (l *sellLedger) learnVenue(s *ledgerSell, venueID string) {
 	if venueID == "" || s.venueID != "" {
 		return
@@ -361,17 +338,17 @@ func (s *ledgerSell) mergeListings(listings []stamped) {
 	slices.SortStableFunc(s.listings, func(a, b stamped) int { return a.by - b.by })
 }
 
-// byVenue returns the released sell whose venue order ID is o's, when IBKR
-// lists o with no client order ID (learnVenue, restore), and none when two
-// sells carry that venue order ID: the listing is then counted beside them,
-// an over-count, which sells less (fail closed, AGENTS.md).
+// byVenue matches a listing without a client ID to exactly one sell
+// with no recorded end on this instrument. IBKR reuses order numbers
+// after an end (adapter/ibkr/reports.py), so any other listing stays
+// unknown (fail closed, AGENTS.md).
 func (l *sellLedger) byVenue(o event.BrokerOrder) *ledgerSell {
 	if o.ClientOrderID != "" || o.BrokerOrderID == "" {
 		return nil
 	}
 	var match *ledgerSell
 	for _, s := range l.byInstrument[o.InstrumentID] {
-		if s.venueID != o.BrokerOrderID {
+		if s.ended || s.venueID != o.BrokerOrderID {
 			continue
 		}
 		if match != nil {
@@ -810,9 +787,9 @@ func (g *Gate) RestoreReleased(o event.OrderReleasedPayload, fills []event.Targe
 // ObserveLifecycle applies a recorded lifecycle report on a released order:
 // canceled or invalid records an end at the earliest such report's second,
 // subject to later listings (toGo). Submitted and cancel-pending leave it
-// pending. The venue order ID it names is the sell's, so IBKR's listing
-// with no client order ID echoed counts as the sell's own (learnVenue). The
-// report's limit is the order's when within event.LimitPriceTolerance of it
+// pending. A venue ID must agree with the sell's known ID before the
+// report can change the sell (ADR 0026, point 5, fail closed, AGENTS.md).
+// The report's limit is the order's when within event.LimitPriceTolerance of it
 // (event.SameLimitPrice), the rule the engine and the reporter read a report
 // by.
 func (g *Gate) ObserveLifecycle(p event.LimitOrderLifecyclePayload) error {
@@ -834,6 +811,9 @@ func (g *Gate) ObserveLifecycle(p event.LimitOrderLifecyclePayload) error {
 		return fmt.Errorf("risklimit: lifecycle report on order %s names venue order %s, which sell %s already carries; a venue order ID names one order", p.ClientOrderID, p.OrderID, other)
 	}
 	if s != nil {
+		if !s.acceptsVenue(p.OrderID) {
+			return fmt.Errorf("risklimit: lifecycle report on order %s names venue order %s, but the sell already carries %s; a venue order ID names one order", p.ClientOrderID, p.OrderID, s.venueID)
+		}
 		g.ledger.learnVenue(s, p.OrderID)
 	}
 	if s != nil && p.Terminal() {

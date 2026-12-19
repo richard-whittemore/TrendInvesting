@@ -298,18 +298,23 @@ from the journal (ADR 0026, points 4 and 5). If IBKR gives a client order
 ID, it must match that sell. A buy's ID or another instrument's ID leaves
 the sell unknown, even if IBKR's own order ID looks familiar.
 
-The first listing with the sell's client ID can tell the program IBKR's
-order ID. If the journal recorded no IBKR order ID, the program sorts
-earlier listings by IBKR order ID when restoring the sell and adopts the
-first match. Once known, that ID must agree too. If IBKR lists
-two orders with the same client ID but different IBKR order IDs, the
-program counts both when sizing a sale. The unmatched order is unknown,
-so the program withholds the incident sale and spends the attempt.
+If the journal recorded no IBKR order ID for a restored sell, earlier
+listings stay unknown. The program counts them alongside the restored
+sell, which can reduce the number of shares it sells. It can learn the
+missing ID only from a sell listing with the matching client ID or a
+lifecycle report it reads after the restore.
+
+Once known, the IBKR order ID must agree too. The program refuses a
+lifecycle report that names a different ID. If IBKR lists two orders
+with the same client ID but different IBKR order IDs, the program counts
+both when sizing a sale. An unknown working sell blocks the incident
+sale and spends the attempt.
 
 Only when IBKR omits the client order ID can its own order ID identify
 the sell. That ID must already be known from an order report, a listing
 with the client ID, or the restored decision, and must identify exactly
-one sell on that instrument. If that sell already covers the excess above
+one sell on that instrument with no recorded end. IBKR can reuse order
+numbers after an order ends. If the identified sell covers the excess above
 98%, the program records `nothing-to-sell` and the attempt stays available.
 
 **When IBKR shows more still working** (rules version 1.45.0 on). Say
