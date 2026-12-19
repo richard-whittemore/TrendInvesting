@@ -11,7 +11,7 @@ tests_dir = str(Path(__file__).resolve().parent)
 if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
-from fake_tws import FakeTWS, ACCOUNT
+from fake_tws import FakeTWS, ACCOUNT, contract, order
 from config import AdapterConfig
 from quantities import quantity_scale
 from tws import Event
@@ -122,6 +122,20 @@ class NightlyRestartTests(unittest.TestCase):
 
 
 class ConnectTests(unittest.TestCase):
+    def test_order_callbacks_outside_the_list_count_even_during_resync(self):
+        h = Harness()
+        h.conn.connect()
+        row = (7, contract(), order(), SimpleNamespace(status="Submitted"))
+        h.fake.open_orders = [row]
+        h.fake.status(7, "Submitted", "0", "10")  # queued before the request note
+        h.conn.ask_all_open_orders()
+        h.conn.placing(7)
+        h.fake.callbacks.open_order(*row)  # placement echo after the end
+        h.fake.status(7, "Submitted", "0", "10")
+        h.conn.resync_open_orders()
+        self.assertEqual(h.conn.outside_list_order_callbacks, 3)
+        self.assertEqual(h.conn.open_order_strays, 0)
+
     def test_connects_with_the_configured_host_port_and_client_id(self):
         h = Harness()
         h.conn.connect()

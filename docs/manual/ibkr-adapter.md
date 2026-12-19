@@ -718,9 +718,17 @@ decide the sale during the session. The engine still makes the decision.
   before and after it asks for IBKR's last price. It then asks IBKR for open
   orders and executions. The final open-order list must agree with both account
   reads on each order's identity, instrument, side, status and remaining quantity.
-  If the lists disagree, the account changes or anything is missing, the adapter
-  repeats the whole read (at most 4 tries, with waits of 5, 15 and 30 seconds).
-  If the reads still disagree, it sends no extra snapshot. The reconciliation
+  If one list gives two different statuses, sides or quantities for the same
+  order, the adapter stops for a person. The message says `conflicting open-order
+  rows` and names the order.
+
+  From the first request through the end of the read, any open order or order
+  status IBKR sends outside a requested open-order list makes the adapter start
+  the read again. Even a repeated status counts, including one that arrives
+  while the adapter waits for executions after the final list ends. The adapter
+  also repeats the read if the lists disagree, the account changes or anything
+  is missing. It tries at most 4 times, waiting 5, 15 and 30 seconds between
+  tries. If none succeeds, it sends no extra snapshot. The reconciliation
   and broker snapshot both use the confirming account read, stamped at its read
   time. A difference from the engine's book can therefore degrade or halt the
   account, as at a reconnect.

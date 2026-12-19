@@ -30,7 +30,7 @@ from relay import EngineUnavailable
 from account import EXCESS_LIQUIDITY, NET_LIQUIDATION, Money
 from snapshot import (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, AccountReading,
                       broker_snapshot_record)
-from delivery import nyse_calendar
+from delivery import SnapshotRefused, nyse_calendar
 from orders import AccountNotNamed
 from test_delivery import RUN, SPY_CON_ID
 from test_loop import SUMMARY, Ids
@@ -42,6 +42,13 @@ ny, WEDNESDAY = margin.ny, margin.WEDNESDAY
 ALARM, WITHHELD = "risk.margin.alarm", "risk.sale.withheld"
 URGENT, HEALTHY = "10000.00", "100000.00"
 SALE = "tw-synthetic-sale"
+
+
+def other_order(status="Submitted", side="SELL", quantity="10"):
+    return (7, contract(), order(client_id=42, action=side, total_quantity=quantity), SimpleNamespace(status=status))
+
+
+OTHER_STATUS = (7, "Submitted", "0", "10", 0.0, 9001, 0, 0.0, 42, "", 0.0)
 
 
 def summary(excess):
@@ -222,6 +229,73 @@ class ExtraSnapshotTests(unittest.TestCase):
         self.assertEqual(self.reads() - before, 4, "both account reads repeated")
         sell, = snap["payload"]["open_orders"]
         self.assertEqual((sell["client_order_id"], sell["side"], sell["remaining_quantity"]), ("tag-1", "sell", 10))
+
+    def test_status_while_waiting_for_executions_sends_only_the_retry(self):
+        loop = self.started()
+        self.withheld_only(loop)
+        before = self.reads()
+        self.fake.open_orders = [other_order()]
+        ask = self.fake.req_executions
+
+        def cancelled(req_id, account):
+            # The final open_order_end is queued, but exec_details_end is still to come.
+            if self.fake.open_orders:
+                self.fake.callbacks.order_status(7, "Cancelled", "0", "0", 0.0, 9001, 0, 0.0, 42, "", 0.0)
+                self.fake.open_orders = []
+            ask(req_id, account)
+
+        with mock.patch.object(self.fake, "req_executions", cancelled):
+            loop.step()
+        snap, = self.full()
+        self.assertEqual(snap["payload"]["open_orders"], [])
+        self.assertEqual(self.reads() - before, 4)
+
+    def test_order_callback_on_every_attempt_withholds_the_snapshot(self):
+        for when in ("between accounts", "waiting for executions", "queued at completion"):
+            with self.subTest(when=when):
+                self.setUp()
+                loop = self.started()
+                self.withheld_only(loop)
+                before = self.reads()
+                method = "req_mkt_data" if when == "between accounts" else "req_executions"
+                ask = getattr(self.fake, method)
+
+                def interrupted(*args):
+                    if when == "between accounts":
+                        self.fake.callbacks.order_status(*OTHER_STATUS)
+                    if when == "waiting for executions":
+                        self.fake.callbacks.open_order(*other_order())
+                    ask(*args)
+                    if when == "queued at completion":
+                        self.fake.callbacks.order_status(*OTHER_STATUS)
+
+                with mock.patch.object(self.fake, method, interrupted):
+                    loop.step()
+                self.assertEqual((self.full(), self.planned(), self.reads() - before), ([], [], 8))
+
+    def test_conflicting_rows_in_any_one_list_stop_for_a_person(self):
+        for index, conflict in enumerate((other_order(side="BUY"), other_order(quantity="11"),
+                                          other_order(status="Cancelled"))):
+            with self.subTest(index=index):
+                self.setUp()
+                loop = self.started()
+                self.withheld_only(loop)
+                self.fake.open_order_answers = [[other_order()] for _ in range(3)]
+                self.fake.open_order_answers[index].insert(0, conflict)
+                with self.assertRaisesRegex(SnapshotRefused, "conflicting open-order rows.*order:42:7"):
+                    loop.step()
+                self.assertEqual((self.full(), self.planned()), ([], []))
+
+    def test_clean_list_rows_and_their_status_take_one_attempt(self):
+        loop = self.started()
+        self.withheld_only(loop)
+        before = self.reads()
+        self.fake.open_orders = [other_order(), other_order()]
+        self.fake.order_statuses[7] = OTHER_STATUS
+        loop.step()
+        snap, = self.full()
+        sell, = snap["payload"]["open_orders"]
+        self.assertEqual((sell["remaining_quantity"], self.reads() - before), (10, 2))
 
     def test_a_final_list_that_never_agrees_gives_no_urgent_reading(self):
         loop = self.started()

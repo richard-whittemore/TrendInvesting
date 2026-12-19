@@ -9,6 +9,7 @@ ConnectionStatus records reported here are what that heartbeat is built from.
 import logging
 import time
 from collections import deque, namedtuple
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from tws import Inbox
@@ -248,6 +249,10 @@ class Connection:
         self._lists_requested = 0
         self._lists_noted = 0
         self._list_ends = 0
+        # Count even repeats and placement echoes outside the request note
+        # and its end. Inside, IBKR sends each row with its status (ADR 0019,
+        # one cutoff; manual, "The extra full snapshot for an urgent sale").
+        self.outside_list_order_callbacks = 0
         # Order IDs placed on this session, whose openOrder echo is expected
         # traffic, not a stray (see placing).
         self._placed = set()
@@ -321,6 +326,19 @@ class Connection:
     def subscribe(self, handler):
         """Register handler(event) to receive every callback pump() takes."""
         self._subscribers.append(handler)
+
+    @contextmanager
+    def watch_open_order_lists(self, on_row):
+        """Show on_row each list's ticket and raw rows before a reader folds repeats (ADR 0019, one cutoff)."""
+        def observe(event):
+            if event.name == "open_order" and self._list_ends < self._lists_noted:
+                on_row(self._lists_noted, *event.args)
+
+        self.subscribe(observe)
+        try:
+            yield
+        finally:
+            self._subscribers.remove(observe)
 
     def require_connected(self):
         if not self.connected:
@@ -1020,6 +1038,8 @@ class Connection:
             yield event
 
     def _apply(self, event):
+        if event.name in ("order_status", "open_order") and self._list_ends >= self._lists_noted:
+            self.outside_list_order_callbacks += 1
         if event.name == "managed_accounts":
             self.managed_accounts = _account_list(event.args[0])
         elif event.name == "connection_closed":

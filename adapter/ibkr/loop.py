@@ -199,7 +199,7 @@ from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReadin
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
-                    order_key, unverified_receipt)
+                    names_this_account, open_order_record, order_key, order_label, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
@@ -1528,7 +1528,8 @@ class AdapterLoop:
         (_post_close_reading; ADR 0019: one cutoff, and an unavailable
         balance is not zero): two account reads that agree around the marks,
         then IBKR's open orders and executions, with no report or execution
-        arriving meanwhile. The final list must agree with the account reads
+        arriving meanwhile, even an unrecorded order callback outside a
+        requested list. The final list must agree with the account reads
         because the sale counts working sells (ADR 0026 point 5). The same
         waits and limit of BROKER_SNAPSHOT_ATTEMPTS apply. A held instrument
         needs its mark, IBKR's LAST price (read_marks), from which the engine
@@ -1537,8 +1538,19 @@ class AdapterLoop:
 
         Unlike there, giving up raises nothing and touches no episode record
         (ADR 0025's are judged by their own reads); what the callbacks'
-        handlers and check_overdue raise still stops the adapter.
+        handlers and check_overdue raise still stops the adapter. Conflicting
+        rows within one list stop it with SnapshotRefused.
         """
+        def check_row(ticket, order_id, contract, order, state):
+            if not names_this_account(self.config.account_id, order.account, order_id, order):
+                return
+            record = open_order_record(order_id, contract, order, state)
+            key = order_key(record.client_id, order_id, record.perm_id)
+            fields = record.ibkr_status, record.action, record.quantity
+            if rows.setdefault((ticket, key), fields) != fields:
+                raise SnapshotRefused("IBKR returned conflicting open-order rows for {} in one list "
+                                      "(status, side or quantity)".format(order_label(key)))
+
         why = ""
         for wait in (0.0,) + SNAPSHOT_RETRY_WAITS:
             if why:
@@ -1557,17 +1569,22 @@ class AdapterLoop:
                 why = "an execution awaits its commission"
                 continue
             before = self._activity()
-            reading = read_account(self.conn)
-            if self._unended(reading):
-                return None, _unfinished(reading.unended)
-            prices = read_marks(self.conn, {s: self.config.con_ids[s] for s in reading.positions
-                                            if s in self.config.con_ids})
-            confirm = read_account(self.conn) if not reading.unread else reading
-            if self._unended(confirm):
-                return None, _unfinished(confirm.unended)
-            broker = self._broker_lists() if not confirm.unread else "unread"
+            callbacks = self.conn.outside_list_order_callbacks
+            rows = {}
+            with self.conn.watch_open_order_lists(check_row):
+                reading = read_account(self.conn)
+                if self._unended(reading):
+                    return None, _unfinished(reading.unended)
+                prices = read_marks(self.conn, {s: self.config.con_ids[s] for s in reading.positions
+                                                if s in self.config.con_ids})
+                confirm = read_account(self.conn) if not reading.unread else reading
+                if self._unended(confirm):
+                    return None, _unfinished(confirm.unended)
+                broker = self._broker_lists() if not confirm.unread else "unread"
             if broker is None:
                 return None, self._cut_off
+            # Include callbacks queued behind the last list end (ADR 0019, one cutoff).
+            self._pump_all()
             if not self.ready():
                 return None, "the link to IB Gateway went"
             unread = sorted(reading.unread | confirm.unread)
@@ -1575,6 +1592,8 @@ class AdapterLoop:
                 why = "{} could not be read".format(", ".join(unread) or "IBKR's executions")
             elif instrument in confirm.positions and instrument not in prices:
                 why = "IBKR gave no last price for {}".format(instrument)
+            elif self.conn.outside_list_order_callbacks != callbacks:
+                why = "IBKR sent an order or status outside its open-order lists"
             elif self._activity() != before or _holdings(reading) != _holdings(confirm):
                 why = "an order report, execution or account change came between its reads"
             elif not agrees_with_account(broker, confirm.open_orders, quantity_scale=confirm.quantity_scale):
