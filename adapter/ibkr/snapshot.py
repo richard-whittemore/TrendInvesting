@@ -60,7 +60,8 @@ from account import SnapshotIncomplete, SnapshotInvalid, _add_position, _server_
 from account import end_account_values
 from connection import LIST_ENDED, LIST_READING, NotConnected
 from masking import mask_accounts
-from orders import FINISHED, UnrecognisedOrderReport, names_this_account, open_order_record, order_key, order_label
+from orders import (FINISHED, OPEN_SIDE, OPEN_STATUS, UnrecognisedOrderReport, names_this_account,
+                    open_order_record, order_key, order_label)
 from sender import CURRENCY, EXCHANGE, SEC_TYPE
 from spelling import ibkr_symbol
 from values import to_decimal
@@ -122,20 +123,6 @@ MARKERS = {NET_LIQUIDATION: NET, EXCESS_LIQUIDITY: EXCESS, TOTAL_CASH: CASH, SET
 # accountDownloadEnd carries no request ID, so a late one would end a later
 # read's download early (AccountReading.unended).
 ACCOUNT_VALUES = "account-values"
-
-# IBKR's order statuses as an open order's status in the snapshot: one that
-# can still execute is working, pending or cancel-pending (a cancel-pending
-# order may still fill). Inactive is pending, since IBKR also uses it for an
-# order it holds back, which may yet execute: counting it can only shrink a
-# sale, never sell a share not held. Finished orders are not open.
-OPEN_STATUS = {
-    "PreSubmitted": "working",
-    "Submitted": "working",
-    "PendingSubmit": "pending",
-    "ApiPending": "pending",
-    "Inactive": "pending",
-    "PendingCancel": "cancel-pending",
-}
 
 Record = namedtuple("Record", "event_type schema_version payload")
 """One recorded input: its event type, schema version and JSON-ready payload."""
@@ -389,7 +376,7 @@ def _take_order(orders, account, unread, order_id, contract, order, order_state,
     except (UnrecognisedOrderReport, ValueError):
         unread.add(OPEN_ORDERS)
         return
-    side = {"BUY": "buy", "SELL": "sell"}.get(record.action)
+    side = OPEN_SIDE.get(record.action)
     try:
         count = units(record.quantity, scale, "open order " + record.symbol)
     except ValueError as err:

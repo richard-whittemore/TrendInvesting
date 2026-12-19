@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from connection import LIST_ENDED, LIST_READING
 from masking import mask_accounts
+from quantities import units
 from spelling import engine_symbol
 from values import to_decimal
 
@@ -59,6 +60,22 @@ ENDED_BY_REJECTION = frozenset({INACTIVE, "Cancelled", "ApiCancelled"})
 # IBKR's statuses of an order no longer working: an open-order list may
 # still show it, but the account's records list no such order.
 FINISHED = frozenset({"Cancelled", "ApiCancelled", "Filled"})
+
+# IBKR's order statuses as an open order's status in the snapshot: one that
+# can still execute is working, pending or cancel-pending (a cancel-pending
+# order may still fill). Inactive is pending, since IBKR also uses it for an
+# order it holds back, which may yet execute: counting it can only shrink a
+# sale, never sell a share not held. Finished orders are not open.
+OPEN_STATUS = {
+    "PreSubmitted": "working",
+    "Submitted": "working",
+    "PendingSubmit": "pending",
+    "ApiPending": "pending",
+    "Inactive": "pending",
+    "PendingCancel": "cancel-pending",
+}
+OPEN_SIDE = {"BUY": "buy", "SELL": "sell"}
+
 # IBKR message codes that reject an order whenever they name one: 201
 # "Order rejected - reason: ...", and 10243 "Fractional-sized order cannot
 # be placed via API", IBKR's refusal of a fractional stock quantity (ADR
@@ -609,9 +626,29 @@ def collect_settled_broker_orders(conn, disagreements=OPEN_ORDER_DISAGREEMENTS):
         "IBKR's open orders did not agree in two clean reads in a row in {} reads".format(disagreements + 1))
 
 
-def agrees_with_account(broker, account_orders):
-    """Whether broker's working orders are the ones an account read lists (the rows snapshot.read_account gives)."""
-    return _working(broker) == frozenset(row["broker_order_id"] for row in account_orders)
+def agrees_with_account(broker, account_orders, *, quantity_scale=None):
+    """Compare working order IDs at reconnect, and every snapshot field when given the account's quantity scale.
+
+    ADR 0019 and ADR 0026 point 5: the urgent sale counts working sells at
+    one cutoff. As in snapshot._take_order, IBKR's total stands for the remainder.
+    """
+    working = _working(broker)
+    if working.keys() != {row["broker_order_id"] for row in account_orders}:
+        return False
+    if quantity_scale is not None:
+        for row in account_orders:
+            record = working[row["broker_order_id"]]
+            try:
+                count = units(record.quantity, quantity_scale, "open order " + record.symbol)
+            except ValueError:
+                return False
+            if ((record.client_order_id or "") != row["client_order_id"]
+                    or record.symbol != row["instrument_id"]
+                    or OPEN_SIDE.get(record.action) != row["side"]
+                    or OPEN_STATUS.get(record.ibkr_status) != row["status"]
+                    or count != row["remaining_quantity"]):
+                return False
+    return True
 
 
 def _order_states(broker):
@@ -621,8 +658,8 @@ def _order_states(broker):
 
 def _working(broker):
     """The orders broker shows still working, named as the account's records name them."""
-    return frozenset(order_label(order_key(r.client_id, r.broker_order_id, r.perm_id))
-                     for r in broker.open_orders if r.ibkr_status not in FINISHED)
+    return {order_label(order_key(r.client_id, r.broker_order_id, r.perm_id)): r
+            for r in broker.open_orders if r.ibkr_status not in FINISHED}
 
 
 def match_on_reconnect(expected_client_order_ids, broker, client_id):
