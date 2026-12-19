@@ -495,7 +495,9 @@ sent once and needs no acknowledgement ("Action needed or for information"
 there). A repeating alert's text ends with `acknowledge with
 alert key: <key>`. The account is the part **after the last `@`** in that
 key. It must match the [installed account](#reading-the-account). Paste the
-whole key, including that ending. For Boost, after defining `engine_account`
+whole key, including that ending. On ntfy and Pushover a key that carries
+an account number reads `[redacted]`; read the full key on the server
+([alerts](alerts-and-dashboard.md), "Account numbers on the phone"). For Boost, after defining `engine_account`
 above (for the IRA use `instance=trad-ira`):
 
 ```sh

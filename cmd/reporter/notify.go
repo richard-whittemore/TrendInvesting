@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -378,6 +379,37 @@ func (s stdoutSender) send(a report.Alert, _ int) error {
 	return err
 }
 
+// phoneCopy is the copy of an alert that ntfy and Pushover send: every IBKR
+// account number in its title, body, public body and account is replaced by
+// the redaction marker, and a key that carries one is replaced whole, where
+// it stands in the text too, since part of a key names nothing (ADR 0028;
+// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone"). Only
+// the copy changes: the caller's alert keeps its key, which identifies
+// deliveries, repeats and receipts on the server, where the alert is
+// acknowledged.
+func phoneCopy(a report.Alert) report.Alert {
+	mask := func(text string) string {
+		return accountid.Replace(text, func(string) string { return report.Redacted })
+	}
+	field := mask
+	if a.Key != "" && mask(a.Key) != a.Key {
+		key := a.Key
+		field = func(text string) string {
+			parts := strings.Split(text, key)
+			for i := range parts {
+				parts[i] = mask(parts[i])
+			}
+			return strings.Join(parts, report.Redacted)
+		}
+		a.Key = report.Redacted
+	}
+	a.Title = field(a.Title)
+	a.Body = field(a.Body)
+	a.PublicBody = field(a.PublicBody)
+	a.AccountID = mask(a.AccountID)
+	return a
+}
+
 // ntfySender posts to an ntfy server (https://docs.ntfy.sh/publish/). The
 // topic is the credential: it never appears in an error or in output.
 type ntfySender struct {
@@ -410,6 +442,7 @@ const ntfyMessageLimit = 4096
 // alone and the other channels are reached without waiting (ADR 0019,
 // "Alerting": one channel's fault must not silence another).
 func (n ntfySender) send(a report.Alert, _ int) error {
+	a = phoneCopy(a)
 	body := a.Body
 	if n.public && a.PublicBody != "" {
 		body = a.PublicBody
@@ -597,6 +630,7 @@ func pushoverMessage(a report.Alert) string {
 }
 
 func (p *pushoverSender) send(a report.Alert, repeat int) error {
+	a = phoneCopy(a)
 	form := url.Values{
 		"token":    {p.token},
 		"user":     {p.user},

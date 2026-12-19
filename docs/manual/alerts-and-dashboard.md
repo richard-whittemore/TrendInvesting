@@ -853,7 +853,7 @@ One alert is always one
 message, so a long alert never opens a second emergency. A page carries priority 2 with `retry` 60
 (seconds between the phone's repeats; Pushover's minimum is 30) and `expire`
 1800 (when it stops; Pushover's maximum is 10800); anything else is priority 1.
-It carries no account number and no secret. The reporter reads Pushover's answer back, in full
+It carries no account number ("Account numbers on the phone", below) and no secret. The reporter reads Pushover's answer back, in full
 and within a size limit: only a 2xx answer whose whole body is one JSON object
 with `"status":1` is a delivery. Any other answer, a cut-off or oversized one,
 or none, is a failure that is retried at the next firing, and the error is a
@@ -891,6 +891,28 @@ acknowledge it or it expires. An answer with anything after its one JSON object
 cancel a page: it stops the
 reporter's repeats, and the page already sent expires on its own or when you
 acknowledge it in the app.
+
+### Account numbers on the phone
+
+No IBKR account number leaves the server through ntfy or Pushover (ADR 0028).
+The reporter masks each copy as it sends it, on both channels and on your own
+ntfy server as well as the public relay: in the title, the text, the public
+text and the account it names, every account number becomes `[redacted]`,
+by the same rule that masks the alerts repository ("Alerts as GitHub Issues",
+below). An alert key that carries an account number, such as a
+reconciliation's, is replaced whole by `[redacted]`, wherever it appears,
+since part of such a key names nothing. A key with no account number, such as
+a heartbeat's, is sent as it is.
+
+The reporter's own record of what it sent, its repeats and its Pushover
+receipts keep the full key, so masking changes nothing about when an alert
+repeats or stops. To acknowledge an alert whose key reads `[redacted]` on your
+phone, read its full key on the server, where the alert is acknowledged as
+before ("Repeated until you acknowledge it", above): the reporter's state
+file, `/var/lib/trend-investing/reports/<instance>.reporter.json`, lists each
+key it has sent as `ntfy|<key>` (read it with `sudo`), and the key's kind, its
+first word, matches the alert's title. Record it with `operator acknowledge`
+([operator](operator.md), "Acknowledging an alert").
 
 ## Alerts as GitHub Issues
 

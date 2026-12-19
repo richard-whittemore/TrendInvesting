@@ -155,7 +155,9 @@ adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Alerts go to Pushover (urgent pages: a short page with the title, what to do
 now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert it lists), a Healthchecks heartbeat,
 the project's own ntfy (the daily summary) and issues in a private alerts
-repository. Built, not yet installed there: a watchdog that restarts
+repository. Every ntfy and Pushover copy has each IBKR account number replaced
+by `[redacted]`, and an alert key that carries one is replaced whole; such an
+alert is acknowledged on the server, where its full key is. Built, not yet installed there: a watchdog that restarts
 networking when the server's network interface fails, and a page when CPU
 steal stays high. When something goes wrong, start with `docs/runbooks/halted-account.md`.
 
