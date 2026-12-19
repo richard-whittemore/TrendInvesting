@@ -593,11 +593,11 @@ class Connection:
         the one before's end; once the Inbox is quiet, every late row and
         end has been taken with no list outstanding, counted as strays
         (open_order_strays), and the next list is answered by its own end
-        (ADR 0025 point 5: matched in full before anything is sent). A link
-        never quiet within VOLUNTEER_MAX seconds is dropped (ADR 0019: a
-        list not read in full is unread), even when the cap cuts the last
-        quiet window short. NotConnected while the link is down or once
-        dropped.
+        (ADR 0025 point 5: matched in full before anything is sent). The
+        VOLUNTEER_MAX bound includes draining queued callbacks. If it cuts
+        the drain or the last quiet window short, drop the link (ADR 0019:
+        a list not read in full is unread). NotConnected while the link
+        is down or once dropped.
         """
         self.require_connected()
         if self._list_ends < self._lists_requested:
@@ -605,29 +605,26 @@ class Connection:
         quiet = min(VOLUNTEER_QUIET, self.config.request_timeout)
         now = self._monotonic()
         until, quiet_until = now + VOLUNTEER_MAX, now + quiet
-        while True:
-            now = self._monotonic()
-            if now >= quiet_until:
-                break
-            # A wait the VOLUNTEER_MAX cap cuts short is no quiet: a link
-            # silent for less than the quiet window at the cap is dropped.
-            capped = until < quiet_until
-            if now >= until:
-                capped = True
-                event = None
-            else:
-                event = self.pump(min(until, quiet_until) - now)
-            if not self.connected:
-                raise NotConnected("IB Gateway link is down")
+        while now < until:
+            wait = min(until, quiet_until) - now
+            event = self.pump(wait) if wait > 0 else None
             if event is None:
-                if capped:
-                    self.drop("open-orders-never-quiet")
-                    raise NotConnected("IBKR's open orders never stopped arriving, so no list on this link can be "
-                                       "read")
-                break
+                if quiet_until > until:
+                    break  # The cap cut the quiet window short.
+                # A callback can run past the quiet deadline with a row or
+                # end already queued. Drain before accepting the list, under
+                # the same hard deadline (ADR 0019, one coherent cutoff).
+                event = self.pump(0)
+                if event is None:
+                    self.require_connected()
+                    self._resync_due = False
+                    return
+            self.require_connected()
+            now = self._monotonic()
             if event.name in LIST_MESSAGES:
-                quiet_until = self._monotonic() + quiet
-        self._resync_due = False
+                quiet_until = now + quiet
+        self.drop("open-orders-never-quiet")
+        raise NotConnected("IBKR's open orders never stopped arriving, so no list on this link can be read")
 
     def open_order_list(self, ticket):
         """Where the list ask_all_open_orders gave ticket for stands: LIST_BEFORE, LIST_READING or LIST_ENDED.

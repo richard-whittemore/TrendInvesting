@@ -241,6 +241,57 @@ class ExtraSnapshotTests(unittest.TestCase):
                 self.assertEqual(loop._session_reading("SPY"), (None, "IBKR's open orders changed between its reads"))
                 self.assertEqual(self.fake.open_order_answers, [])
 
+    def test_a_sell_queued_behind_a_notice_at_the_quiet_deadline_forces_a_reread(self):
+        # ADR 0025 point 5: an early end makes the final list look empty.
+        # The sell and the real end are already queued when the notice takes
+        # the adapter past the quiet deadline.
+        loop = self.started()
+        self.withheld_only(loop)
+        before, strays = self.reads(), loop.conn.open_order_strays
+        sell = (7, contract(), order(action="SELL", total_quantity="130", client_id=42),
+                SimpleNamespace(status="Submitted"))
+        inbox = self.fake.callbacks
+
+        def late_answer():
+            self.clock.now += loop.config.request_timeout - 0.0001
+            inbox.error(-1, 2104, "Market data farm connection is OK")
+            self.fake.open_orders = [sell]
+            inbox.open_order(*sell)
+            inbox.open_order_end()
+
+        def on_event(event):
+            if event.name == "exec_details_end" and not self.fake.open_orders:
+                self.fake._later.append(late_answer)
+            if event.name == "error" and event.args[1] == 2104:
+                self.clock.now += 0.0002
+
+        loop.conn.subscribe(on_event)
+        loop.step()
+        snap, = self.full()
+        self.assertEqual(self.reads() - before, 4, "both account reads repeated")
+        self.assertEqual(loop.conn.open_order_strays - strays, 2, "the sell and the real end")
+        working, = snap["payload"]["open_orders"]
+        self.assertEqual((working["side"], working["remaining_quantity"]), ("sell", 130))
+
+    def test_a_stray_end_during_the_broker_list_read_repeats_both_account_reads(self):
+        # ADR 0025 point 5: the second end arrives before the executions
+        # finish, so the final quiet wait finds nothing more.
+        loop = self.started()
+        before, strays = self.reads(), loop.conn.open_order_strays
+        request = self.fake.req_executions
+
+        def extra_end_once(*args):
+            if loop.conn.open_order_strays == strays:
+                self.fake.callbacks.open_order_end()
+            request(*args)
+
+        with mock.patch.object(self.fake, "req_executions", extra_end_once):
+            reading, why = loop._session_reading("SPY")
+        self.assertEqual(why, "")
+        self.assertIsNotNone(reading)
+        self.assertEqual(loop.conn.open_order_strays - strays, 1)
+        self.assertEqual(self.reads() - before, 4, "both account reads repeated")
+
     def test_a_stray_open_order_message_after_the_final_list_reads_again(self):
         # ADR 0025 point 5: a list an end not its own cut short is no read, so a
         # stray row or end found by the quiet pump after it reads the whole

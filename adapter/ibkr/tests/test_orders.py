@@ -1047,6 +1047,51 @@ class WholeOpenOrderListTests(OpenOrderLists, unittest.TestCase):
         self.assertEqual(collect_broker_orders(h.conn).open_orders, ())
         self.assertEqual(len(h.fake.called("req_all_open_orders")), 2)
 
+    def test_a_queued_end_at_the_quiet_deadline_starts_another_full_wait(self):
+        h = Harness(request_timeout=5.0)
+        h.fake.volunteer_open_orders = True
+        h.conn.connect()
+        inbox = h.fake.callbacks
+        inbox.error(-1, 2104, "Market data farm connection is OK")
+        inbox.open_order_end()
+        waiting = inbox.get
+
+        def get(timeout):
+            event = waiting(0)
+            if event is None:
+                h.clock.now += timeout
+            return event
+
+        def notice(event):
+            if event.name == "error":
+                h.clock.now += 2
+
+        inbox.get = get
+        h.conn.subscribe(notice)
+        start = h.clock.now
+        h.conn.resync_open_orders()
+        self.assertEqual(h.conn.open_order_strays, 1)
+        self.assertEqual(h.clock.now - start, 4)
+
+    def test_draining_queued_notices_cannot_extend_the_ten_second_cap(self):
+        h = Harness(request_timeout=5.0)
+        h.fake.volunteer_open_orders = True
+        h.conn.connect()
+        for _ in range(11):
+            h.fake.callbacks.error(-1, 2104, "Market data farm connection is OK")
+
+        def slow_notice(event):
+            if event.name == "error":
+                h.clock.now += 1
+
+        h.conn.subscribe(slow_notice)
+        start = h.clock.now
+        with self.assertRaises(NotConnected):
+            h.conn.resync_open_orders()
+        self.assertFalse(h.conn.connected)
+        self.assertEqual(h.statuses[-1].reason, "open-orders-never-quiet")
+        self.assertEqual(h.clock.now - start, 10)
+
     def test_open_orders_still_arriving_at_ten_seconds_drop_the_link_however_short_the_last_gap(self):
         # A stray end every 1.5 seconds for 9 seconds: at 10 seconds the
         # link has been silent for 1 second, not the 2 a quiet link needs.
