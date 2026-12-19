@@ -37,6 +37,9 @@ func CheckApprovedLatch(entries []journal.Entry, approval event.OperatorRunAppro
 // CheckApprovedLatch describes, and the record that states it; found is
 // false for a log with neither a decision nor an approval.
 func latchAtEnd(entries []journal.Entry, logName string) (latched bool, from event.Envelope, found bool, err error) {
+	if err := soleApproval(entries, logName); err != nil {
+		return false, event.Envelope{}, false, err
+	}
 	for i := len(entries) - 1; i >= 0; i-- {
 		env := entries[i].Envelope
 		switch env.Type {
@@ -78,4 +81,28 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 		return false, fmt.Errorf("engine: %s in %s states no boost latched_after; the latch in force is restored, never assumed (ADR 0026, point 5)", env.ID, logName)
 	}
 	return *stated.Boost.LatchedAfter, nil
+}
+
+// soleApproval refuses a log holding more than one run approval. An
+// approval comes once, straight after the configuration (ADR 0027, amended
+// 2026-10-17), and a Boost run records nothing when it refuses another, so
+// the log cannot show which one took effect: a later one, which the run
+// refused, could otherwise replace the latch (ADR 0026, point 5) or the
+// incident's sale attempt (ADR 0019, amended 2026-10-15) the first one
+// restored. The chain of runs refuses such a log too (approvalOf); every
+// reading of the state a fresh run inherits does the same (fail closed,
+// AGENTS.md). logName names the approved log in a refusal.
+func soleApproval(entries []journal.Entry, logName string) error {
+	first := ""
+	for _, entry := range entries {
+		env := entry.Envelope
+		if entry.Kind != journal.KindInput || env.Type != event.OperatorRunApprovedEventType {
+			continue
+		}
+		if first != "" {
+			return fmt.Errorf("engine: %s holds more than one run approval, %s and %s; a run holds at most one, and the log cannot show which took effect (ADR 0027, amended 2026-10-17)", logName, first, env.ID)
+		}
+		first = env.ID
+	}
+	return nil
 }

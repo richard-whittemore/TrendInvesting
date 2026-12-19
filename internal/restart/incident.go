@@ -161,6 +161,9 @@ func (s *incidentScope) placeFromOrders(entries []journal.Entry, logName string)
 // record says so of (scope is never inferred from absence, ADR 0019, amended
 // 2026-09-24).
 func incidentAtEnd(entries []journal.Entry, logName string) (incident, state string, scope incidentScope, err error) {
+	if err := soleApproval(entries, logName); err != nil {
+		return "", "", incidentScope{}, err
+	}
 	widen := func(to, ids []string) []string {
 		for _, id := range ids {
 			if !slices.Contains(to, id) {

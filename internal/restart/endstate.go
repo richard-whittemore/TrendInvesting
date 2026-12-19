@@ -264,6 +264,9 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	if incident == "" && len(settlements) == 0 {
 		return saleAttempt{}, nil
 	}
+	if err := soleApproval(entries, logName); err != nil {
+		return saleAttempt{}, err
+	}
 	// decode reads an input, which the log keeps even when the engine
 	// refused it: one that is no JSON of its type refuses the reading, and
 	// whether one that does not validate counts is each case's own. The
