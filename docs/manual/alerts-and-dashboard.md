@@ -921,16 +921,27 @@ entries keep keys of alerts already resolved or acknowledged, a key appears
 there only for a channel that took it, and a key's first word does not always
 appear in the alert's title. So acknowledge only a key you are sure of:
 
-1. Note the alert's time and what it says on the phone (the account's state,
-   the kind of alert).
-2. On the server, read the state file with `sudo`. Its `sent` entries give the
-   time each channel last took each key: take the keys whose time is the
-   alert's time, on the channel that showed it.
-3. If exactly one key fits, and its account (the part after the last `@`) is
-   the instance you mean, acknowledge it. If more than one fits, or none, do
-   not acknowledge a guess: acknowledging the wrong key stops the repeats of a
-   live incident. Let the alert repeat while you check the account on the
-   dashboard or with `journal-query`, and acknowledge once the key is clear.
+1. Use the latest copy of the alert on the phone, and note its kind and the
+   account's state it names. Its arrival time is only a rough guide: the
+   state file records the reporter run's time, not the moment a copy arrived.
+2. On the server, read the state file with `sudo`. Its `sent` entry for a key
+   on a channel is the time of the last reporter run that delivered that key
+   on that channel; each repeat overwrites it, so an earlier copy matches no
+   entry, every key delivered in one run shares that run's time, and a copy
+   whose delivery answer was lost (see "Where alerts go", above) may reach
+   the phone with no entry at all.
+3. Acknowledge only when exactly one key of that kind for that account is
+   still live (check the account's state on the dashboard or with
+   `journal-query`; the state file also keeps resolved and acknowledged
+   keys) and its account, the part after the last `@`, is
+   the installed account's IBKR account number, the one `engine_account`
+   prints for the instance you mean ([operator](operator.md), "Acknowledging
+   an alert"); it is never the instance name (`boost`, `trad-ira`). The
+   command there checks that match before it writes anything.
+4. Otherwise, if two or more live keys fit, or none, do not acknowledge a
+   guess: acknowledging the wrong key stops the repeats of a live incident.
+   Let the alert repeat while you check the account on the dashboard or with
+   `journal-query`, and acknowledge once the key is clear.
 
 ## Alerts as GitHub Issues
 

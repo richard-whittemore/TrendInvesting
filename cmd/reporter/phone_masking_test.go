@@ -21,7 +21,7 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 	a := report.Alert{
 		Key: key, AccountID: account, Severity: report.Urgent, Repeat: true,
 		Title:      account + ": reconciliation unexplained",
-		Body:       "The account " + account + " differs from " + other + ". Acknowledge with alert key: " + key,
+		Body:       "The account " + account + " differs from " + other + " by $12,345.67. Acknowledge with alert key: " + key,
 		PublicBody: "The account " + account + " differs. Acknowledge with alert key: " + key,
 	}
 	for _, public := range []bool{false, true} {
@@ -50,6 +50,15 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 			if !strings.Contains(payload, report.Redacted) {
 				t.Errorf("public=%v: the %s copy lacks the redaction marker", public, channel)
 			}
+		}
+		// Through a public relay the ntfy copy is the public body, masked,
+		// and never the private body's text with its balance figures.
+		publicCopy := "The account " + report.Redacted + " differs. Acknowledge with alert key: " + report.Redacted
+		if public && (!strings.Contains(ntfy[0], publicCopy) || strings.Contains(ntfy[0], "$12,345.67") || strings.Contains(ntfy[0], "differs from")) {
+			t.Errorf("public=true: the public relay was not sent the masked public body alone: %q", ntfy[0])
+		}
+		if !public && !strings.Contains(ntfy[0], "differs from "+report.Redacted+" by $12,345.67") {
+			t.Errorf("public=false: the private relay was not sent the masked private body: %q", ntfy[0])
 		}
 		if !strings.HasSuffix(ntfy[0], "alert key: "+report.Redacted) {
 			t.Errorf("public=%v: the ntfy key was not replaced whole by the marker", public)
