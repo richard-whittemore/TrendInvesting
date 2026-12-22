@@ -94,24 +94,93 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 // Quoting a malformed order ID puts the n of the newline escape next to
 // the account number. Neither ntfy route may disclose it (ADR 0028).
 func TestUnreadVenueReportMasksEscapedAccount(t *testing.T) {
-	const account = "DU0000001"
-	a := report.UnreadReportAlerts(account, []report.UnreadReport{{
+	checkEscapedOrderAccount(t, "DU0000001", "")
+}
+
+// A quoted order ID can name a different account from the journal's (ADR 0028).
+func TestUnreadVenueReportMasksAnotherEscapedAccount(t *testing.T) {
+	checkEscapedOrderAccount(t, "DU0000002", "DU0000001")
+}
+
+// checkEscapedOrderAccount checks the body shared by both ntfy routes (ADR 0028).
+func checkEscapedOrderAccount(t *testing.T, orderAccount, configured string) {
+	t.Helper()
+	a := report.UnreadReportAlerts("DU0000001", []report.UnreadReport{{
 		InputID: "report-1", Type: event.OrderLifecycleEventType,
-		ClientOrderID: "bad\n" + account, Reason: "invalid client order ID", At: t0,
+		ClientOrderID: "bad\n" + orderAccount, Reason: "invalid client order ID", At: t0,
 	}})[0]
-	if !strings.Contains(a.Body, `bad\n`+account) || a.PublicBody != "" {
+	if !strings.Contains(a.Body, `bad\n`+orderAccount) || a.PublicBody != "" {
 		t.Fatal("want a quoted account in the body shared by both relays")
 	}
 	for _, public := range []bool{false, true} {
 		r := &relay{sent: map[string][]string{}}
-		n := ntfySender{server: "https://ntfy.example", topic: "t", client: &http.Client{Transport: r}, public: public}
+		n := ntfySender{server: "https://ntfy.example", topic: "t", client: &http.Client{Transport: r}, public: public, account: configured}
 		if err := deliver([]sender{n}, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, time.Time{}, 0, func() error { return nil }, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := r.to("ntfy.example")
-		if len(got) != 1 || strings.Contains(got[0], account) || !strings.Contains(got[0], `bad\n[redacted]`) {
+		if len(got) != 1 || strings.Contains(got[0], orderAccount) || !strings.Contains(got[0], `bad\n[redacted]`) {
 			t.Errorf("public=%v: want the quoted account masked, got %q", public, got)
 		}
+	}
+}
+
+// Without a journal account, escaped numbers still need masking on every
+// phone route, including the title that Pushover repeats (ADR 0028).
+func TestPhoneMasksEscapedAccountWithoutJournal(t *testing.T) {
+	const account = "U0000003"
+	a := report.Alert{
+		Key: "status:boost", AccountID: "boost", Severity: report.Urgent,
+		Title:      `boost: order bad\n` + account,
+		Body:       `private\x1f` + account,
+		PublicBody: `public\u2028` + account,
+	}
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	senders := []sender{
+		ntfySender{server: "https://private.example", topic: "t", client: client},
+		ntfySender{server: "https://public.example", topic: "t", client: client, public: true},
+		&pushoverSender{url: "https://api.pushover.net/1/messages.json", token: "t", user: "u", client: client},
+	}
+	if err := deliver(senders, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, t0, 0, func() error { return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	const title = `boost: order bad\n[redacted]`
+	for host, body := range map[string]string{"private.example": `private\x1f[redacted]`, "public.example": `public\u2028[redacted]`} {
+		if got := r.to(host); len(got) != 1 || got[0] != title+"\n"+body {
+			t.Errorf("%s: want masked title and body, got %q", host, got)
+		}
+	}
+	form := singlePushoverForm(t, r)
+	if form.Get("title") != title || !strings.HasPrefix(form.Get("message"), title+"\n\n") || strings.Contains(form.Get("message"), account) {
+		t.Errorf("want the account masked throughout the Pushover page, got %q", form)
+	}
+}
+
+// A Go escape ends before the next token. Other words keep their usual
+// boundaries (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneAccountBoundariesAfterEscapes(t *testing.T) {
+	for _, escape := range []string{`\a`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, `\x00`, `\u200b`, `\U000e0001`, `\033`} {
+		key := "order:" + escape + "DU0000002"
+		body := key + " " + escape + "U0000003 prefixDU0000002 " + escape + "prefixDU0000002"
+		got := phoneCopy(report.Alert{Key: key, Body: body})
+		want := "[redacted] " + escape + "[redacted] prefixDU0000002 " + escape + "prefixDU0000002"
+		if got.Key != report.Redacted || got.Body != want {
+			t.Errorf("%s: got key %q and body %q, want masked key and %q", escape, got.Key, got.Body, want)
+		}
+	}
+}
+
+// Host and instance labels can contain digits without naming an IBKR
+// account (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneKeepsDigitBearingHostAndInstance(t *testing.T) {
+	clock := report.ClockDriftAlert("node1", report.ClockCheck{At: t0}, 2)
+	if got := phoneCopy(clock); got.AccountID != "node1" || got.Key != "clock-drift:node1" || got.Title != clock.Title {
+		t.Errorf("want the host and clock key kept, got %q, %q, %q", got.AccountID, got.Key, got.Title)
+	}
+	instance := report.IncompleteReadUnreadableAlert("boost2", "unreadable", t0)
+	if got := phoneCopy(instance, "DU0000001"); got.AccountID != "boost2" || got.Key != instance.Key || got.Title != instance.Title {
+		t.Errorf("want the instance and its key kept, got %q, %q, %q", got.AccountID, got.Key, got.Title)
 	}
 }
 

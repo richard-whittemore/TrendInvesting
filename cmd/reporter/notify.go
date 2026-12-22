@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -393,21 +394,32 @@ func withPhoneAccount(senders []sender, account string) {
 	}
 }
 
-// phoneCopy is the copy of an alert that ntfy and Pushover send: every IBKR
-// account number in its title, body, public body and account is replaced by
-// the redaction marker, and a key that carries one is replaced whole, where
-// it stands in the text too, since part of a key names nothing (ADR 0028;
-// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone"). Only
-// the copy changes: the caller's alert keeps its key, which identifies
-// deliveries, repeats and receipts on the server, where the alert is
-// acknowledged.
+// escapedToken includes the backslash so a Go escape can be separated
+// from the account number immediately after it (ADR 0028).
+var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
+
+// phoneCopy masks account numbers in the title, body, public body and account
+// sent to ntfy and Pushover, including whole tokens after Go escapes (ADR 0028,
+// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+// A key carrying a detected number is replaced whole, even in the text, since
+// part of a key names nothing. The caller keeps the original key for deliveries,
+// repeats, receipts and acknowledgement on the server.
 func phoneCopy(a report.Alert, configured ...string) report.Alert {
-	accounts := append([]string{a.AccountID}, configured...)
+	// Only known account numbers match inside words. AccountID can also
+	// name a host or an instance, even one with digits (ADR 0028).
+	accounts := configured
+	if accountid.Is(a.AccountID) {
+		accounts = append([]string{a.AccountID}, configured...)
+	}
 	mask := func(text string) string {
 		text = accountid.Replace(text, func(string) string { return report.Redacted })
-		// A quoted newline can join an account number to the letter n.
-		// Match known IDs even inside words. Only labels without digits
-		// are certainly not IBKR numbers (internal/accountid, ADR 0028).
+		text = escapedToken.ReplaceAllStringFunc(text, func(token string) string {
+			_, _, tail, err := strconv.UnquoteChar(token, 0)
+			if err == nil && accountid.Is(tail) {
+				return strings.TrimSuffix(token, tail) + report.Redacted
+			}
+			return token
+		})
 		for _, id := range accounts {
 			if strings.ContainsAny(id, "0123456789") {
 				text = strings.ReplaceAll(text, id, report.Redacted)
@@ -665,7 +677,7 @@ func pushoverPage(a report.Alert, do string) string {
 func (p *pushoverSender) send(a report.Alert, repeat int) error {
 	// What to do and the priority come from the alert as raised; only the
 	// text the phone shows is masked (ADR 0028).
-	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a)}, p.account, a.AccountID).Title
+	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a), AccountID: a.AccountID}, p.account).Title
 	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
 	a = phoneCopy(a, p.account)
 	form := url.Values{

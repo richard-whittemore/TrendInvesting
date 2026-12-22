@@ -862,7 +862,8 @@ One alert is always one
 message, so a long alert never opens a second emergency. A page carries priority 2 with `retry` 60
 (seconds between the phone's repeats; Pushover's minimum is 30) and `expire`
 1800 (when it stops; Pushover's maximum is 10800); anything else is priority 1.
-It carries no account number ("Account numbers on the phone", below) and no secret. The reporter reads Pushover's answer back, in full
+The reporter masks account numbers as described in "Account numbers on the
+phone" below and sends no secrets in the page. It reads Pushover's answer back, in full
 and within a size limit: only a 2xx answer whose whole body is one JSON object
 with `"status":1` is a delivery. Any other answer, a cut-off or oversized one,
 or none, is a failure that is retried at the next firing, and the error is a
@@ -906,14 +907,23 @@ acknowledge it in the app.
 **This reporter update is built but not yet installed on the server.**
 Until it is installed, ntfy and Pushover may still show account numbers.
 
-The updated reporter masks IBKR account numbers when sending each copy to
-Pushover, your own ntfy server or the public relay (ADR 0028). It replaces
-each number in the title, body, public body and account field with
-`[redacted]`. It checks for account numbers by shape and also looks for
-the configured account number anywhere in the text, even inside a quoted
-broker message or an order ID.
+The updated reporter checks each copy it sends to Pushover, your own ntfy
+server or the public relay (ADR 0028). In the title, body, public body and
+account field it replaces each word shaped like an IBKR account number
+with `[redacted]`. A word here is a run of letters A–Z, a–z and digits.
+In a quoted broker message or order ID, the reporter treats a Go escape
+such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
+`bad\nDU0000002` as `bad\n[redacted]`. This check works even without a
+journal read and covers other accounts too.
 
-A key containing an account number becomes `[redacted]` wherever it appears.
+Inside a longer word the reporter looks only for an account number it
+knows. It uses the alert's account field if it has the shape of an IBKR
+number, and the configured account number if the reporter learned it from
+the journal on this run. Host and instance names such as `node1` stay
+readable unless they match one of these checks.
+
+If the reporter finds an account number in a key, it replaces the whole
+key with `[redacted]` wherever it appears.
 This includes a reconciliation key and a lost-heartbeat key when the journal
 names the paper account. For a repeating alert with a hidden key, ntfy tells
 you where to find the full key on the server. A failed unit's key names the
