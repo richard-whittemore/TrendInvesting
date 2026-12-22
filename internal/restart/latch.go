@@ -37,16 +37,17 @@ func CheckApprovedLatch(entries []journal.Entry, approval event.OperatorRunAppro
 // CheckApprovedLatch describes, and the record that states it; found is
 // false for a log with neither a decision nor an approval.
 func latchAtEnd(entries []journal.Entry, logName string) (latched bool, from event.Envelope, found bool, err error) {
-	if err := soleApproval(entries, logName); err != nil {
+	approval, err := approvalIndex(entries, logName)
+	if err != nil {
 		return false, event.Envelope{}, false, err
 	}
 	for i := len(entries) - 1; i >= 0; i-- {
 		env := entries[i].Envelope
-		switch env.Type {
-		case event.TargetsDecidedEventType:
+		switch {
+		case env.Type == event.TargetsDecidedEventType:
 			latched, err := decidedLatch(env, logName)
 			return latched, env, err == nil, err
-		case event.OperatorRunApprovedEventType:
+		case i == approval:
 			previous, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
 			if err != nil {
 				return false, env, false, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
@@ -83,35 +84,42 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 	return *stated.Boost.LatchedAfter, nil
 }
 
-// soleApproval refuses a log holding more than one run approval record, of
-// any kind, or one anywhere but in the run's startup position: the input the
-// engine records second, straight after its configuration (ADR 0027, amended
-// 2026-10-17). The engine records the run's approval itself, with its own
-// source, and refuses any input over the socket that names that source (ADR
-// 0025, point 3), so an approval the adapter delivered, even as the first
-// input of a run that started without one, never reads as the run's own. A
-// Boost run records nothing when it refuses an approval, so the log cannot
-// show which one took effect: a refused one could otherwise replace the latch
-// (ADR 0026, point 5) or the incident's sale attempt (ADR 0019, amended
-// 2026-10-15) the run restored or decided. Every reader of the state a fresh
-// run inherits checks this first, so each reads the one record this accepts
-// (fail closed, AGENTS.md). logName names the approved log in a refusal.
-func soleApproval(entries []journal.Entry, logName string) error {
-	first := ""
+// approvalIndex identifies the input that supplied the run's inherited state,
+// or returns -1 for none. Momentum records its acceptance (ADR 0027, note
+// of 2026-10-28). Boost leaves no mark on a refused approval, so an ambiguous
+// log cannot establish the latch (ADR 0026, point 5), incident or sale
+// attempt (ADR 0019, amended 2026-10-15).
+func approvalIndex(entries []journal.Entry, logName string) (int, error) {
+	if IsMomentumLog(entries) {
+		return acceptedApprovalIndex(entries, logName)
+	}
+	return soleApproval(entries, logName)
+}
+
+// soleApproval checks that Boost's only approval, if present, is the engine's
+// second input, following its configuration (ADR 0027, amended 2026-10-17).
+// An adapter cannot supply the engine's source (ADR 0025, point 3).
+func soleApproval(entries []journal.Entry, logName string) (int, error) {
+	first, inputs := -1, 0
 	for i, entry := range entries {
 		env := entry.Envelope
+		if entry.Kind == journal.KindInput {
+			inputs++
+		}
 		if env.Type != event.OperatorRunApprovedEventType {
 			continue
 		}
-		if first != "" {
-			return fmt.Errorf("engine: %s holds more than one run approval, %s and %s; a run holds at most one, and the log cannot show which took effect (ADR 0027, amended 2026-10-17)", logName, first, env.ID)
+		if first >= 0 {
+			return -1, fmt.Errorf("engine: %s holds more than one run approval, %s and %s; a run holds at most one, and the log cannot show which took effect (ADR 0027, amended 2026-10-17)", logName, entries[first].Envelope.ID, env.ID)
 		}
-		if i != 1 || !engineInput(entries[0]) || entries[0].Envelope.Type != event.TargetWeightConfigurationEventType || !engineInput(entry) {
-			return fmt.Errorf("engine: %s holds run approval %s at sequence %d; a run's approval is the input the engine records second, straight after the configuration, so any other is one the run refused, and the log cannot show the state it left in force (ADR 0027, amended 2026-10-17)", logName, env.ID, i+1)
+		config := entries[0]
+		if inputs != 2 || !engineInput(entry) || env.Sequence != 2 ||
+			!engineInput(config) || config.Envelope.Type != event.TargetWeightConfigurationEventType || config.Envelope.Sequence != 1 {
+			return -1, fmt.Errorf("engine: %s holds run approval %s at input sequence %d; expected Boost's configuration and approval as the first two inputs from the engine, at sequences 1 and 2 (ADR 0027, amended 2026-10-17)", logName, env.ID, env.Sequence)
 		}
-		first = env.ID
+		first = i
 	}
-	return nil
+	return first, nil
 }
 
 // engineSource is the source the engine records its own inputs with, the

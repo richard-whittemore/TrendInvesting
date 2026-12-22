@@ -64,26 +64,30 @@ func TestARefusedApprovalNeverChangesTheRecoveredState(t *testing.T) {
 	refuses("CheckSaleAttempt", restart.CheckSaleAttempt(entries, stated, "run-1.log"))
 }
 
-// TestAnApprovalAfterTheRunBeganRefusesEveryReading: a run's approval is its
-// second input, straight after the configuration (ADR 0027, amended
-// 2026-10-17). A first paper or live run has one stating its starting book,
-// and any other run may (ADR 0027, amended 2026-10-18), so an approval handed
-// to a run mid-run is one the run refused, yet the log keeps it. Read as the run's
-// own, it would replace the latch the run decided (ADR 0026, point 5) or the
-// sale it attempted (ADR 0019, amended 2026-10-15), so every reading refuses
-// such a log, naming the approval and its sequence (fail closed, AGENTS.md).
+// A configuration's decisions do not consume input sequence numbers
+// (ADR 0027, amended 2026-10-17).
+func TestConfigurationDecisionsDoNotMoveTheApproval(t *testing.T) {
+	entries := started(decidedEntry(t, false), boostApproval(t, "operator-run-approved:start", true, true))
+	end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	if err != nil || !end.Latched || !end.SaleAttempted {
+		t.Errorf("ReadEndState = %+v, %v, want the second input's latch and sale attempt", end, err)
+	}
+}
+
+// An approval after another input cannot establish Boost's inherited state
+// (ADR 0027, amended 2026-10-17; ADR 0026, point 5; ADR 0019, amended
+// 2026-10-15). Every reader names the recorded input sequence.
 func TestAnApprovalAfterTheRunBeganRefusesEveryReading(t *testing.T) {
 	configuration := configurationEntry()
-	entries := []journal.Entry{
-		configuration,
-		decidedEntry(t, true),
-		incidentSale(t, incidentID),
-		boostApproval(t, "operator-run-approved:late", false, false),
-	}
-	const want = "operator-run-approved:late at sequence 4"
+	session := sessionInput(t, "session:1")
+	session.Envelope.Sequence = 2
+	late := boostApproval(t, "operator-run-approved:late", false, false)
+	late.Envelope.Sequence = 3
+	entries := []journal.Entry{configuration, session, decidedEntry(t, true), incidentSale(t, incidentID), late}
+	const want = "operator-run-approved:late at input sequence 3"
 	refuses := func(what string, err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "ADR 0027") {
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "ADR 0027") || strings.Contains(err.Error(), "refused") {
 			t.Errorf("%s: %v, want a refusal naming %q and citing ADR 0027", what, err, want)
 		}
 	}
@@ -129,7 +133,7 @@ func started(entries ...journal.Entry) []journal.Entry {
 // configurationEntry is the run's first input, its configuration, as the
 // engine records it.
 func configurationEntry() journal.Entry {
-	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, Source: "engine"}}
+	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, Source: "engine", Sequence: 1}}
 }
 
 // TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading: the one approval a
@@ -146,11 +150,16 @@ func TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading(t *testing.T) {
 		return entry
 	}
 	snapshot := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "snapshot", Type: event.AccountSnapshotEventType, Source: "adapter"}}
+	wrongConfig := configurationEntry()
+	wrongConfig.Envelope.Sequence = 2
 	for name, entries := range map[string][]journal.Entry{
-		"first in the log":         {approval(func(*journal.Entry) {})},
-		"after another input":      {snapshot, approval(func(*journal.Entry) {})},
-		"recorded as a decision":   {configurationEntry(), approval(func(e *journal.Entry) { e.Kind = journal.KindDecision })},
-		"delivered by the adapter": {configurationEntry(), approval(func(e *journal.Entry) { e.Envelope.Source = "adapter" })},
+		"wrong configuration sequence": {wrongConfig, approval(func(*journal.Entry) {})},
+		"wrong approval sequence":      {configurationEntry(), approval(func(e *journal.Entry) { e.Envelope.Sequence = 3 })},
+		"intervening input":            {configurationEntry(), snapshot, approval(func(*journal.Entry) {})},
+		"first in the log":             {approval(func(*journal.Entry) {})},
+		"after another input":          {snapshot, approval(func(*journal.Entry) {})},
+		"recorded as a decision":       {configurationEntry(), approval(func(e *journal.Entry) { e.Kind = journal.KindDecision })},
+		"delivered by the adapter":     {configurationEntry(), approval(func(e *journal.Entry) { e.Envelope.Source = "adapter" })},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stated := event.OperatorRunApprovedPayload{

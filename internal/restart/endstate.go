@@ -261,7 +261,8 @@ type saleAttempt struct {
 // identity"). A Normal log has no incident or attempt. Its settlements are
 // still checked.
 func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName string, settlements []event.NeverSentSettlement) (saleAttempt, error) {
-	if err := soleApproval(entries, logName); err != nil {
+	approval, err := approvalIndex(entries, logName)
+	if err != nil {
 		return saleAttempt{}, err
 	}
 	if incident == "" && len(settlements) == 0 {
@@ -303,7 +304,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			}
 		}
 		switch {
-		case entry.Kind == journal.KindInput && env.Type == event.OperatorRunApprovedEventType:
+		case i == approval:
 			inherited, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
 			if err != nil {
 				return saleAttempt{}, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)

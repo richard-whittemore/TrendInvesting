@@ -106,6 +106,7 @@ func TestRecoveryReadsTheApprovalTheRunAccepted(t *testing.T) {
 	if err != nil || describeRebalance(got) != describeRebalance(carried) {
 		t.Fatalf("recovery read %s, %v; want the accepted approval's %s", describeRebalance(got), err, describeRebalance(carried))
 	}
+	checkAcceptedApproval(t, run.recorder.Entries(), carried)
 }
 
 // TestRecoveryReadsRecordsNotTheRunningBuildsRules: recovery reads what the
@@ -141,6 +142,63 @@ func TestAnAcceptedApprovalAfterARefusedInputIsRead(t *testing.T) {
 	if err != nil || describeRebalance(got) != describeRebalance(december()) {
 		t.Fatalf("recovery read %s, %v; want %s", describeRebalance(got), err, describeRebalance(december()))
 	}
+	checkAcceptedApproval(t, run.recorder.Entries(), december())
+}
+
+func checkAcceptedApproval(t *testing.T, entries []journal.Entry, want *event.RebalanceInProgress) {
+	t.Helper()
+	end, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
+	if err != nil || !end.Momentum || describeRebalance(end.Rebalance) != describeRebalance(want) || end.IncidentID != "" {
+		t.Errorf("ReadEndState = %+v, %v, want the accepted approval's %s and no incident", end, err, describeRebalance(want))
+	}
+	if err := restart.CheckIncidentInForce(entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log"); err != nil {
+		t.Errorf("CheckIncidentInForce = %v, want no incident", err)
+	}
+}
+
+// Only the approval named by the IRA's acceptance carries an incident
+// into the run (ADR 0027, note of 2026-10-28; ADR 0019).
+func TestReadEndStateUsesTheLaterAcceptedIRAApproval(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	at := time.Date(2025, time.January, 2, 9, 0, 0, 0, time.UTC)
+	approve := func(id, hash, incident string, attempted bool) {
+		run.apply(id, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, hash, at, event.OperatorRunApprovedPayload{
+			AccountID: iraLogAccount, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("b", 64),
+			ApprovedBy: "owner", ApprovedAt: at, Momentum: &event.MomentumStateInForce{},
+			IncidentInForce: &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: new(attempted)},
+		})
+	}
+	approve("approval:wrong", "sha256:other", "other-incident", false)
+	approve("approval:accepted", run.hash, incidentID, false)
+	approve("approval:again", run.hash, incidentID, true)
+	if run.errs["approval:wrong"] == nil || run.errs["approval:accepted"] != nil || run.errs["approval:again"] == nil {
+		t.Fatalf("unexpected handler verdicts: %v", run.errs)
+	}
+	entries := run.recorder.Entries()
+	end, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
+	if err != nil || !end.Momentum || end.IncidentID != incidentID || end.State != event.EngineStateHalted || end.SaleAttempted {
+		t.Errorf("ReadEndState = %+v, %v, want the accepted incident without a sale", end, err)
+	}
+	if err := restart.CheckIncidentInForce(entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount, IncidentID: incidentID}, "run-1.log"); err != nil {
+		t.Errorf("clearing the accepted incident: %v", err)
+	}
+}
+
+// The acceptance must identify the input that supplied the incident by
+// both ID and sequence (ADR 0027, note of 2026-10-28).
+func TestAnIRAAcceptanceMustNameItsApprovalInput(t *testing.T) {
+	for name, damage := range map[string]func(*event.Envelope){
+		"ID":       func(env *event.Envelope) { env.ID = "another" },
+		"sequence": func(env *event.Envelope) { env.Sequence++ },
+	} {
+		run, _ := newHandlerRun(t)
+		run.approve("approval", run.hash, nil)
+		entries := run.recorder.Entries()
+		damage(&entries[1].Envelope)
+		if _, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log"); err == nil {
+			t.Errorf("read an approval whose %s disagrees with its acceptance", name)
+		}
+	}
 }
 
 // TestAnAcceptanceThatCannotBeReadBackIsRefused: a recorded acceptance that
@@ -151,7 +209,7 @@ func TestAnAcceptanceThatCannotBeReadBackIsRefused(t *testing.T) {
 		"undecodable":     func(e *event.Envelope) { e.Payload = json.RawMessage(`{"account_id":"DUIRA"}`) },
 		"unknown version": func(e *event.Envelope) { e.SchemaVersion = 2 },
 		"another account": func(e *event.Envelope) {
-			e.Payload = json.RawMessage(`{"account_id":"DUOTHER","approval_id":"a","approval_sequence":2,"rebalance_in_progress":null}`)
+			e.Payload = json.RawMessage(`{"account_id":"DUOTHER","approval_id":"approval","approval_sequence":2,"rebalance_in_progress":null}`)
 		},
 	} {
 		run, _ := newHandlerRun(t)
@@ -164,6 +222,9 @@ func TestAnAcceptanceThatCannotBeReadBackIsRefused(t *testing.T) {
 		}
 		if _, err := restart.RebalanceAtEnd(entries, "run-1.log"); err == nil || !strings.Contains(err.Error(), "cannot be read back") {
 			t.Errorf("%s: %v, want a refusal saying it cannot be read back", name, err)
+		}
+		if err := restart.CheckIncidentInForce(entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "cannot be read back") {
+			t.Errorf("%s: CheckIncidentInForce = %v, want a refusal saying it cannot be read back", name, err)
 		}
 	}
 }

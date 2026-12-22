@@ -88,7 +88,7 @@ func approvalEntry(t *testing.T, p event.OperatorRunApprovedPayload) journal.Ent
 		t.Fatal(err)
 	}
 	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{
-		ID: "operator-run-approved:x", Type: event.OperatorRunApprovedEventType, SchemaVersion: event.OperatorRunApprovedSchemaVersion, Source: "engine", Payload: raw,
+		ID: "operator-run-approved:x", Type: event.OperatorRunApprovedEventType, SchemaVersion: event.OperatorRunApprovedSchemaVersion, Source: "engine", Sequence: 2, Payload: raw,
 	}}
 }
 

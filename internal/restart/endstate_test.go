@@ -436,6 +436,9 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			entries := slices.Concat(c.before, []journal.Entry{c.mark}, c.after)
+			if len(c.before) == 0 && entries[0].Envelope.ID != c.mark.Envelope.ID {
+				t.Fatal("the refusal mark must precede every input")
+			}
 			approval := saleApproval(false, 1)
 			approval.IncidentInForce.SaleSettlements = c.settlements
 			check := func(reader string, err error) {
@@ -444,17 +447,17 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 					t.Errorf("%s = %v, want unreadable sale attempt naming %s", reader, err, c.mark.Envelope.ID)
 				}
 			}
-			_, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", c.settlements...)
+			_, err := restart.ReadEndState(entries, "joint", "run-1.log", c.settlements...)
 			check("ReadEndState", err)
 			if c.mark.Envelope.ID == missingType.Envelope.ID && (err == nil || !strings.Contains(err.Error(), "unreadable type "+retired.Envelope.ID)) {
 				t.Errorf("ReadEndState = %v, want unreadable type and the retirement ID", err)
 			}
-			check("unspent", restart.CheckSaleAttempt(started(entries...), approval, "run-1.log"))
+			check("unspent", restart.CheckSaleAttempt(entries, approval, "run-1.log"))
 			// The release input matters only to an approval carrying its settlement.
 			if c.settlements == nil {
-				check("spent", restart.CheckSaleAttempt(started(entries...), saleApproval(true, 0), "run-1.log"))
+				check("spent", restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run-1.log"))
 				cleared := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}
-				check("clear", restart.CheckSaleAttempt(started(entries...), cleared, "run-1.log"))
+				check("clear", restart.CheckSaleAttempt(entries, cleared, "run-1.log"))
 			}
 		})
 	}

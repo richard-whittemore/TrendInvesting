@@ -99,6 +99,57 @@ func logStrategy(entries []journal.Entry, logName string) (string, error) {
 	return kind.StrategyID, nil
 }
 
+// readAcceptance checks the IRA's recorded acceptance against the account
+// in the log's configuration (ADR 0027, note of 2026-10-28; ADR 0015).
+func readAcceptance(env event.Envelope, accountID, logName string) (event.RunApprovalAcceptedPayload, error) {
+	p, err := event.DecodeRunApprovalAccepted(env.Payload, env.SchemaVersion)
+	if err != nil {
+		return p, cannotReadBack(logName, fmt.Errorf("%s: %w", env.ID, err))
+	}
+	if p.AccountID != accountID {
+		return p, cannotReadBack(logName, fmt.Errorf("%s accepts an approval for account %q, but the log is %q's", env.ID, p.AccountID, accountID))
+	}
+	return p, nil
+}
+
+// acceptedApprovalIndex finds the input named by the IRA's acceptance in
+// its own input group. A refused input is committed too, so its contents
+// cannot establish the inherited incident (ADR 0027, note of 2026-10-28).
+func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, error) {
+	account, err := logAccount(entries, logName)
+	if err != nil {
+		return -1, err
+	}
+	input, accepted := -1, -1
+	var offered string
+	for i, entry := range entries {
+		if entry.Kind == journal.KindInput {
+			input = i
+			if entry.Envelope.Type == event.OperatorRunApprovedEventType {
+				offered = entry.Envelope.ID
+			}
+			continue
+		}
+		env := entry.Envelope
+		if entry.Kind != journal.KindDecision || env.Type != event.RunApprovalAcceptedEventType {
+			continue
+		}
+		p, err := readAcceptance(env, account, logName)
+		if err != nil {
+			return -1, err
+		}
+		if input < 0 || entries[input].Envelope.Type != event.OperatorRunApprovedEventType ||
+			entries[input].Envelope.ID != p.ApprovalID || entries[input].Envelope.Sequence != p.ApprovalSequence {
+			return -1, cannotReadBack(logName, fmt.Errorf("%s accepts %s at input sequence %d outside that approval's group", env.ID, p.ApprovalID, p.ApprovalSequence))
+		}
+		accepted = input
+	}
+	if accepted < 0 && offered != "" {
+		return -1, cannotReadBack(logName, fmt.Errorf("its run refused its approval %s and accepted none", offered))
+	}
+	return accepted, nil
+}
+
 // cannotReadBack is RebalanceAtEnd's refusal of a log it cannot read: fail
 // closed, never no rebalance in progress (AGENTS.md).
 func cannotReadBack(logName string, err error) error {
@@ -164,12 +215,9 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		if entry.Kind == journal.KindDecision {
 			switch env.Type {
 			case event.RunApprovalAcceptedEventType:
-				p, err := event.DecodeRunApprovalAccepted(env.Payload, env.SchemaVersion)
+				p, err := readAcceptance(env, accountID, logName)
 				if err != nil {
-					return nil, "", cannotReadBack(logName, fmt.Errorf("%s: %w", env.ID, err))
-				}
-				if p.AccountID != accountID {
-					return nil, "", cannotReadBack(logName, fmt.Errorf("%s accepts an approval for account %q, but the log is %q's", env.ID, p.AccountID, accountID))
+					return nil, "", err
 				}
 				carried, accepted, refused = p.RebalanceInProgress, true, ""
 			case event.TargetsDecidedEventType:
