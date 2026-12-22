@@ -133,7 +133,30 @@ func started(entries ...journal.Entry) []journal.Entry {
 // configurationEntry is the run's first input, its configuration, as the
 // engine records it.
 func configurationEntry() journal.Entry {
-	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, Source: "engine", Sequence: 1}}
+	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, Source: "engine", Sequence: 1, Payload: []byte(`{"strategy_id":"boost"}`)}}
+}
+
+// TestAnApprovalInALogOfNoKnownStrategyRefuses: the startup-position rule is
+// Boost's and the acceptance reading Momentum's (ADR 0027, amended
+// 2026-10-17, and note of 2026-10-28). A log holding an approval whose
+// configuration names neither, names none, or does not decode cannot say
+// which rule applies, so every reading refuses it (fail closed, AGENTS.md).
+func TestAnApprovalInALogOfNoKnownStrategyRefuses(t *testing.T) {
+	approval := boostApproval(t, "operator-run-approved:unplaced", false, false)
+	approval.Envelope.Source, approval.Envelope.Sequence = "engine", 2
+	for name, payload := range map[string]string{
+		"unknown strategy": `{"strategy_id":"other"}`,
+		"no strategy":      `{}`,
+		"undecodable":      `{`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := configurationEntry()
+			config.Envelope.Payload = []byte(payload)
+			if _, err := restart.ReadEndState([]journal.Entry{config, approval}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "operator-run-approved:unplaced") {
+				t.Fatalf("ReadEndState = %v for a log whose configuration is %s, want a refusal naming the approval", err, payload)
+			}
+		})
+	}
 }
 
 // TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading: the one approval a

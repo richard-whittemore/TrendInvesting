@@ -88,12 +88,35 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 // or returns -1 for none. Momentum records its acceptance (ADR 0027, note
 // of 2026-10-28). Boost leaves no mark on a refused approval, so an ambiguous
 // log cannot establish the latch (ADR 0026, point 5), incident or sale
-// attempt (ADR 0019, amended 2026-10-15).
+// attempt (ADR 0019, amended 2026-10-15). A log holding an approval whose
+// configuration names neither strategy, or cannot be read, refuses: neither
+// rule can be applied to it (fail closed, AGENTS.md).
 func approvalIndex(entries []journal.Entry, logName string) (int, error) {
-	if IsMomentumLog(entries) {
-		return acceptedApprovalIndex(entries, logName)
+	approval, ok := firstApproval(entries)
+	if !ok {
+		return -1, nil
 	}
-	return soleApproval(entries, logName)
+	strategy, err := logStrategy(entries, logName)
+	switch {
+	case err != nil:
+		return -1, fmt.Errorf("engine: %s holds run approval %s but its strategy cannot be read, so neither Boost's nor Momentum's approval rule applies (ADR 0027, amended 2026-10-17): %w", logName, approval.ID, err)
+	case strategy == event.TargetWeightStrategyMomentum:
+		return acceptedApprovalIndex(entries, logName)
+	case strategy == event.TargetWeightStrategyBoost:
+		return soleApproval(entries, logName)
+	default:
+		return -1, fmt.Errorf("engine: %s holds run approval %s in a log of strategy %q, which is neither Boost nor Momentum, so no approval rule applies (ADR 0027, amended 2026-10-17)", logName, approval.ID, strategy)
+	}
+}
+
+// firstApproval returns the log's first run approval, if it holds one.
+func firstApproval(entries []journal.Entry) (event.Envelope, bool) {
+	for _, entry := range entries {
+		if entry.Envelope.Type == event.OperatorRunApprovedEventType {
+			return entry.Envelope, true
+		}
+	}
+	return event.Envelope{}, false
 }
 
 // soleApproval checks that Boost's only approval, if present, is the engine's
