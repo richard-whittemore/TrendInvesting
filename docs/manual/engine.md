@@ -681,8 +681,11 @@ affected.
 
 ## Try it
 
-`make demo-boost-dry-run` builds a stamped engine, plays the adapter with an
-invented SPY series (never market data), prints one line per session (the
+`make demo-boost-dry-run` builds a stamped engine and plays the adapter with an
+invented SPY series (never market data). The demo starts on January 2, 2025
+and uses NYSE trading dates and closing times, including early closes. It
+refuses a series beyond the calendar's coverage before sending any inputs.
+It prints one line per session (the
 target, any order, "released (send false)" and the engine's "canceled
 (synthetic, never sent)" after it), then restarts a second engine from a
 copy of the first one's log without its "stopped" mark, as a crash would have
