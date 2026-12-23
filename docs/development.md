@@ -307,13 +307,18 @@ does not fail a run. The versions and checksums are unchanged by this.
   regardless of layout, indentation or comment position. It refuses
   `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
   of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
-  a quoted mapping key (`'key':`, `"key":`), or a carriage return or Unicode
-  line break (U+0085, U+2028, U+2029). These patterns apply inside comments
-  and quoted values too. The Go-module prefetch check also refuses a workflow
-  with a line at two spaces that is not a job heading (a lowercase name and a
-  colon), or
-  with any top-level key after `jobs:`. Workflow files are read with their
-  line endings untranslated.
+  certain quoted keys, a carriage return or Unicode line break
+  (U+0085, U+2028, U+2029), or any whitespace other than space, tab and
+  newline (such as a no-break space, U+00A0). The guard reads workflow files with line endings
+  untranslated and scans comments and quoted values too.
+
+  The quoted-key pattern looks for `'key':` or `"key":` at the start of a
+  line (after indentation and an optional list dash followed by whitespace)
+  or after `{` or `,`. Spaces and tabs may precede the quote and the colon.
+  Only double quotes allow a backslash followed by a newline. The pattern
+  stops at the next matching quote, even if doubled or escaped. It misses
+  `'it''s': ready` and `# "BASH_ENV": example` (the quote follows `#`).
+
   To recognise a download, the guard still requires the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
@@ -322,15 +327,89 @@ does not fail a run. The versions and checksums are unchanged by this.
   the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
-  `./scripts/go-mod-download.sh` in an unconditional step. These jobs and
-  their workflows set no `defaults` (the whole-file refusal above applies).
-  Through that step, use block mappings and align each step's keys with its first key after
-  the dash. Only the step's own `run` is a command. Before the fetch, the
-  guard accepts action steps, the pinned shellcheck setup and simple
-  `true`, `echo` or `printf` commands. It reads those `run` blocks as
-  written, so a line starting with `#` inside one is a command, and it
-  refuses a line that leaves a quote open or ends in a backslash. Run all Go commands, all make targets
-  (including `deps`) and repository scripts after the fetch.
+  `./scripts/go-mod-download.sh` in an unconditional step with only `run`
+  and an optional `name`. Run all Go commands, make targets (including
+  `deps`) and other repository scripts after the fetch.
+
+  The Go prefetch check applies the whole-file refusals above. It also
+  refuses the word `BASH_ENV` or `ENV` followed by optional whitespace and a colon
+  anywhere in either workflow, even in comments or values. This covers
+  block and inline `env` mappings at workflow, job and step level.
+
+  Keep `jobs:` last. Within it, every non-comment line indented exactly
+  two spaces must be a job heading (lowercase letters, digits or hyphens
+  followed by a colon). Write top-level keys at column one and the checked
+  job's keys at four spaces, using lowercase letters and hyphens and
+  starting with a letter. Write `steps:` alone as a direct key of that job.
+  The Go prefetch guard accepts step dashes aligned with `steps:` or
+  indented deeper. The separate gating-job check requires six spaces
+  before each step dash in `go-amd64`.
+
+  Throughout `jobs:` the two workflows it reads must use the plain
+  form: outside block scalars (such as `run: |`), whole-line and trailing
+  `#` comments and `${{ }}` expressions, any `'`, `"`, `{` or `[` on a
+  line refuses the whole file, with a message naming the line. No
+  quoted or flow value is read, so none can supply or hide a job or
+  step boundary. A key may not contain `#`. Write a list as a block
+  sequence (`- item` lines) and a command that needs quotes as a block
+  scalar. Put the `|` or `>` and any modifiers on the same line as its
+  key. A header on its own, or after a bare list dash (`- |`), could
+  continue a plain value, so it refuses the file.
+
+  Write a condition that needs quotes inside `${{ }}`. The guard strips
+  comments first, then reads each expression as one plain word. An expression
+  may not contain `{` or `}` between its delimiters, even in a string,
+  so `${{ format('{0}', github.run_id) }}` refuses the file. An expression
+  that holds `: `, ` #` or an unbalanced quote, or is followed directly
+  by `#`, also refuses the file.
+
+  The file must have exactly one `jobs` line, written `jobs:` with
+  nothing after it, and no line starting with `{`, `[`, `---` or `...`.
+  Other workflows are not read by this guard.
+
+  The guard refuses `container` on the checked job because a container
+  can change `PATH` before the fetch.
+  At workflow level and on the checked job, `env` allows only
+  `COVERAGE_MIN`, `GOTOOLCHAIN`, `SHELLCHECK_VERSION` and `SHELLCHECK_SHA256`.
+  For these settings and the action inputs below, use a nonempty block
+  mapping; at workflow level a single-line mapping in braces also works
+  (inside `jobs:` the plain form rules it out). Write each key once,
+  unquoted, followed by a colon and whitespace. Use one-line literal values
+  made of ASCII letters, digits, dots, underscores or hyphens, quoted only
+  at workflow level. Keep comments on separate lines. When reading `env`
+  and `with` mappings, the guard ignores whole-line comments. Expressions
+  cannot supply a mapping, key or value.
+
+  From the first step through the expected `make check-main` or
+  `make mutation` step **inclusive**, use block mappings. Align each
+  step's keys with its first key after the dash and give it exactly one
+  of `run` and `uses`. A nested `run` does not count. The guard rejects
+  a flow-style step even between the fetch and that make step. It stops
+  reading step layout once it finds that command.
+
+  Before the fetch, the guard accepts only these steps.
+
+  - A setup action with a literal `uses: owner/repo@<40 hex digits>`
+    on one line, optionally followed by a comment. The only other step
+    keys allowed are `name`, `id`, `if` and `with`. A step-level `env` fails.
+    The only allowed actions and their optional `with` keys are
+    `actions/checkout` (`persist-credentials`), `actions/setup-go`
+    (`go-version-file`, `cache`) and `actions/setup-python` (`python-version`).
+    `python-version` must be a one-line plain literal; neither a `>-`
+    block nor an expression works here. The guard does not check how
+    YAML reads it: `3.12` (as in `mutation.yml`) reads as the number
+    3.12 and works, but `3.10` reads as 3.1. Write a version that ends
+    in zero with its patch number, such as `3.10.16`.
+  - A `run` step with optional `name`, `id` and `if` and no other keys.
+    Use simple `true`, `echo` or `printf` commands. The guard refuses a first
+    `printf` argument starting with `-v` after shell quote removal, a line
+    that leaves a quote open or ends in an unescaped trailing backslash,
+    and a comment inside the command block.
+  - The pinned shellcheck install, with the same step keys and all eight
+    commands in one `run: |` block in the order in `ci.yml`. Missing,
+    reordered, extra or split commands fail. In particular, the line
+    adding `$RUNNER_TEMP/bin` to `GITHUB_PATH` cannot run on its own.
+
   The script tries `go mod download` up to three times, waiting 5 s and then 10 s.
   It stops immediately on `checksum mismatch`, `checksum error`,
   `SECURITY ERROR`, `missing go.sum entry` or `malformed go.sum`. Go also says
