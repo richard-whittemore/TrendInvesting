@@ -460,16 +460,18 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// record is kept untouched and nothing is resolved on its word, while the
 	// units with a usable sample are still paged and resolved; unitsErr has
 	// already failed the firing, so the heartbeat is withheld (ADR 0019,
-	// "Alerting": fail closed).
+	// "Alerting": fail closed). With no trading unit sampled the step does not
+	// run, so a systemctl that hangs is never asked again for each
+	// resolve-only unit under the record's lock, which the hook also waits on.
 	sampledUnits := []string{}
 	for _, unit := range tradingUnits {
 		if _, ok := unitSamples[unit]; ok {
 			sampledUnits = append(sampledUnits, unit)
 		}
 	}
-	if len(sampledUnits)+len(resolveOnly) > 0 {
+	if len(sampledUnits) > 0 || (unitsErr == nil && len(resolveOnly) > 0) {
 		soft, hard := unitStep(unitStatePath, sampledUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), *repeat, windowNow, func(unit string) (unitSample, error) {
-			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only the data job's resolve and backup page are skipped at this firing")
+			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "this resolve-only unit was not checked, so its resolve and backup page are skipped at this firing and retried at the next; the trading units' samples do not depend on it")
 			return samples[unit], err
 		}, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, policy)
 		if soft != nil {

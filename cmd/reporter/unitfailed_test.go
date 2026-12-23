@@ -614,37 +614,71 @@ func TestAMalformedDataJobStateIsSoftAndKeepsItsIncident(t *testing.T) {
 	}
 }
 
-// A hook run without systemd's MONITOR_ variables names the failed run by the
-// InvocationID systemctl answers, even when the ActiveState beside it is
-// unusable: the state is not recovery evidence, but the run's identity is
-// still systemd's, so a later failed sample of the same run is the same run,
-// counted once (ADR 0019, "Alerting": each incident once).
-func TestTheHookKeepsAValidInvocationWhenTheStateIsUnusable(t *testing.T) {
-	const unit = "ti-adapter-boost.service"
+// A systemctl that answers nothing for any trading unit checked nothing, so
+// the unit step does not run at all: no resolve-only unit is asked again under
+// the unit-failure record's lock, where a hung systemctl would hold the lock
+// past the hook's timeout and the firing past its own (ADR 0019, "Alerting").
+func TestNoTradingUnitSampledSkipsTheResolveOnlyUnits(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	systemd := newStandInSystemd(t)
-	systemd.state(unit, "")
+	_ = os.WriteFile(filepath.Join(systemd.dir, "broken"), []byte("ti-adapter-boost.service\n"+dataJob+"\n"), 0o600)
+	systemd.fail(dataJob)
+	pings, err := unitsStateFiring(t, r, t.TempDir(), systemd, t0.Add(time.Hour), "ti-adapter-boost.service", "-resolve-units", dataJob)
+	if err == nil || !strings.Contains(err.Error(), "ti-adapter-boost.service") {
+		t.Errorf("err = %v, want the failed check naming the adapter", err)
+	}
+	if pings != 0 {
+		t.Errorf("the heartbeat was pinged %d times, want 0", pings)
+	}
+	if n := count(strings.Split(systemd.systemctlCalls(), "\n"), dataJob); n != 0 {
+		t.Errorf("the data job was asked of systemctl %d times with no trading unit sampled, want 0:\n%s", n, systemd.systemctlCalls())
+	}
+	if n := pagesFor(r, ntfyHost, dataJob); n != 0 {
+		t.Errorf("the data job was paged %d times with no trading unit sampled, want 0", n)
+	}
+}
+
+// An unusable trading-unit sample beside a usable one leaves the resolve-only
+// units to the step: a failed data job the hook missed is still paged, the
+// unusable unit's incident is kept and the firing fails without a heartbeat
+// ping. With the unusable unit the only trading unit, nothing was sampled and
+// the step does not run (ADR 0019, "Alerting").
+func TestAnUnusableTradingSampleWithResolveOnlyUnits(t *testing.T) {
+	const engine, adapter = "ti-engine@boost.service", "ti-adapter-boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	systemd.fail(adapter)
 	dir := t.TempDir()
-	at := t0.Add(time.Hour)
-	if err := notifyAt(t, r, dir, systemd, twoChannels(), at, unit); err != nil {
+	at := func(i int) time.Time { return t0.Add(time.Hour + time.Duration(i)*5*time.Minute) }
+	if _, err := unitsStateFiring(t, r, dir, systemd, at(0), engine+","+adapter, "-resolve-units", dataJob); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(r.to(pdHost), `"dedup_key":"`+report.UnitFailedKey(unit, firstRun)+`"`); n != 1 {
-		t.Errorf("the hook's page is not keyed by the run systemd named (%d pages under it): %v", n, r.to(pdHost))
+	systemd.fail(dataJob)
+	systemd.state(adapter, "")
+	pings, err := unitsStateFiring(t, r, dir, systemd, at(1), engine+","+adapter, "-resolve-units", dataJob)
+	if err == nil || !strings.Contains(err.Error(), adapter) {
+		t.Errorf("err = %v, want the failed check naming the adapter", err)
 	}
-	systemd.fail(unit)
-	if err := firing(t, r, dir, systemd, at.Add(5*time.Minute), unit); err != nil {
-		t.Fatal(err)
+	if pings != 0 {
+		t.Errorf("the heartbeat was pinged %d times, want 0", pings)
 	}
-	if n := pagesFor(r, ntfyHost, unit); n != 1 {
-		t.Errorf("ntfy took %d pages for one failed run, want 1", n)
+	if n := pagesFor(r, ntfyHost, dataJob); n != 1 {
+		t.Errorf("the failed data job took %d backup pages, want 1", n)
 	}
-	_, _, repeats, _, err := loadState(filepath.Join(dir, "unit-failures.json"))
-	if err != nil {
-		t.Fatal(err)
+	if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 0 {
+		t.Errorf("%d resolves, want the adapter's incident kept: %v", n, r.to(pdHost))
 	}
-	if got := repeats[runsKey(report.UnitFailedKey(unit, firstRun))]; got != 0 {
-		t.Errorf("the one failed run was counted %d more times, want 0", got)
+
+	// The unusable unit alone: the step does not run, so the data job is not paged.
+	r2 := &relay{sent: map[string][]string{}}
+	alone := newStandInSystemd(t)
+	alone.fail(dataJob)
+	alone.state(adapter, "")
+	if _, err := unitsStateFiring(t, r2, t.TempDir(), alone, at(0), adapter, "-resolve-units", dataJob); err == nil {
+		t.Error("an unusable sample of the only trading unit did not fail the firing")
+	}
+	if n := pagesFor(r2, ntfyHost, dataJob); n != 0 {
+		t.Errorf("the data job was paged %d times with no trading unit sampled, want 0", n)
 	}
 }
 
@@ -1443,7 +1477,7 @@ func TestADataJobSampleThatCannotBeTakenNeitherFailsTheFiringNorSkipsTheEnginesS
 	if n := pagesFor(r, ntfyHost, "ti-adapter-boost.service"); n != 1 {
 		t.Errorf("the adapter's backup page went %d times, want 1", n)
 	}
-	for _, want := range []string{dataJob, "trading units were checked", "data job's resolve and backup page are skipped"} {
+	for _, want := range []string{dataJob, "resolve-only unit was not checked", "resolve and backup page are skipped"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the log line lacks %q: %q", want, out.String())
 		}

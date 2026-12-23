@@ -2350,7 +2350,8 @@ window is open the failure is recorded and nothing is sent.
   state systemd does not define) fails that unit's check instead: its open
   page is kept untouched, the firing fails and no outside heartbeat ping is
   sent, while the other units with a usable answer are still paged and
-  resolved. For a unit that is only resolved (the data job, the Flex reader,
+  resolved. When no trading unit gave a usable answer, no unit, the data job
+  included, is paged or resolved at that firing. For a unit that is only resolved (the data job, the Flex reader,
   the port guard), such an answer is logged and retried at the next firing,
   keeps its page, and holds back nothing. The page of a unit that was not
   failed at the firing's start is resolved; a page sent, or a failed run of
