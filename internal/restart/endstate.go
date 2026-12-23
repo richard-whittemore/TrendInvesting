@@ -289,7 +289,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	input := "" // the input whose decisions the entry is among
 	r := newRetirements(accountID)
 	refusals := journal.Refusals(entries)
-	misplaced, unreadableID := misplacedRefusalMarks(entries)
+	misplaced, unreadableID := MisplacedRefusalMarks(entries)
 	for i, entry := range entries {
 		env := entry.Envelope
 		refusal, marked := refusals[i]
@@ -431,7 +431,7 @@ func runIdentity(entries []journal.Entry) (string, bool) {
 	return first.ID + "@" + first.RecordedAt.Format(time.RFC3339Nano), true
 }
 
-// misplacedRefusalMarks maps each input ID named by a misplaced mark to
+// MisplacedRefusalMarks maps each input ID named by a misplaced mark to
 // the error that refuses the reading (ADR 0027, note of 2026-12-17,
 // "a refused venue report is marked in the log"). A mark is misplaced
 // before any input or in another input's group, where the ID or type it
@@ -439,7 +439,7 @@ func runIdentity(entries []journal.Entry) (string, bool) {
 // type counts as a mismatch. A later misplaced mark for the same ID
 // replaces the earlier one. The second result names the last mark whose
 // input ID cannot be read, if any.
-func misplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
+func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 	misplaced := map[string]error{}
 	var unreadableID error
 	var input event.Envelope

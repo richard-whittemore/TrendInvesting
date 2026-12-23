@@ -138,7 +138,8 @@ retired and recorded again afterwards can page a second time, if an earlier
 reporter paged the later record. Only a log written before rules version 1.42.0
 can hold that: since then the engine refuses to retire an order a refused fill
 names. The reporter's other alerts keep coming: one bad report in the log does
-not stop the reporter reading the rest of it.
+not stop the reporter reading the rest of it. They cannot show what the unread
+report would have changed, so check IBKR for the order it names before acting.
 
 Dry-run orders are recorded with `send` false and are never sent, so they are
 never acknowledged and never raise the "not acknowledged" alert.
