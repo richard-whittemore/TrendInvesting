@@ -403,6 +403,8 @@ Each entry identifies one block by file, enclosing function, statement text and 
 
 The audit reads statement text as Go tokens. It drops comments, leading and trailing whitespace, one leading `{` and one trailing `}`. Between tokens, a run of whitespace or comments becomes one space. Adjacent tokens stay together, and literals keep their exact source text, including spaces and line breaks. An execution count above one in a `mode: set` profile refuses the profile.
 
+The audit checks each span against the whole file. A block starts at a token and ends just after a token. Go also ends headers before `{` and marks empty bodies with a zero-width span. Go can cut a block at the start of the line after its last line of code, even inside a trailing comment. The audit accepts that cut only where Go makes it, keeps raw strings whole, and reports the file and span if a boundary is wrong.
+
 The audit fails in both directions: an unlisted statement that becomes uncovered, and a listed one that becomes covered or no longer exists. It generates its own coverage profile, so `go test ./...` enforces it. Prefer this default whenever inputs have changed.
 
 `COVERAGE_AUDIT_PROFILE` accepts an existing profile only under a caller-maintained freshness contract: use it immediately after a successful, complete test run against the same checkout, test options, toolchain, environment and external inputs. The audit rejects profiles older than any repository Go source (including tests), `go.mod`, `go.sum`, or file under `testdata/`. This catches a new test even when the production source spans did not move.

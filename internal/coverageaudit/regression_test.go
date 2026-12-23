@@ -83,18 +83,83 @@ func TestASetModeProfileCountsOnlyZeroOrOne(t *testing.T) {
 	}
 }
 
+// profileSpan runs the audit on one synthetic block under a supplied
+// profile line (docs/development.md, "The uncovered-branch audit").
+func profileSpan(t *testing.T, body, span, counts string) []block {
+	t.Helper()
+	root := t.TempDir()
+	writeAuditFixture(t, root, "internal/sample/sample.go", "package sample\n\nfunc F(x bool) bool {\n\tif x {\n\t\t"+body+"\n\t}\n\treturn false\n}\n")
+	path := writeAuditFixture(t, root, "coverage.out", "mode: count\n"+modulePath+"internal/sample/sample.go:"+span+" "+counts+"\n")
+	return uncoveredBlocks(t, root, path)
+}
+
+// TestSuppliedProfileRejectsPartialTokens: a supplied span that starts or
+// ends off a Go token boundary, other than Go's own line cut, fails the
+// audit naming the file and span (docs/development.md, "The uncovered-branch
+// audit").
+func TestSuppliedProfileRejectsPartialTokens(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, body, span string
+	}{
+		{"inside comment", "return false /* why */ || true", "5.3,5.19"},
+		{"start in comment", "/* return false */ return true", "5.6,5.33"},
+		{"start in literal", `println("return false"); return true`, "5.12,5.39"},
+		{"end in literal", `println("return false"); return true`, "5.3,5.22"},
+		{"start in identifier", "return true", "5.4,5.14"},
+		{"end in identifier", "return true", "5.3,5.13"},
+		{"start in whitespace", "return true", "5.2,5.14"},
+		{"end in whitespace", "return   true", "5.3,5.10"},
+		{"later comment newline", "return true /* first\nsecond\nthird */", "5.3,7.1"},
+		{"omitted return", "println(x) /* first\n second */ return true", "5.3,6.1"},
+		{"unfinished expression", "return false || /* first\n second\n */ true", "5.3,6.1"},
+		{"raw string newline", "println(`first\nsecond`); return true", "5.3,6.1"},
+		{"unfinished call after CRs", "println(`a\r\nb\r\nc\r\nd\r\n\n`)", "5.3,9.1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			requireAuditFailure(t, "invalid-span:"+tt.span+":"+tt.body, "internal/sample/sample.go:"+tt.span)
+		})
+	}
+}
+
 // TestABlockGoEndsInsideATrailingCommentIsRead: Go's cover tool ends a block
 // at the start of the line after its last statement, so a block whose last
 // statement carries a comment running onto later lines ends inside that
 // comment. The block is read, without the comment.
 func TestABlockGoEndsInsideATrailingCommentIsRead(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	writeAuditFixture(t, root, "internal/sample/sample.go", "package sample\n\nfunc F(x bool) bool {\n\tif x {\n\t\treturn true /* first\n\t\tsecond */\n\t}\n\treturn false\n}\n")
-	path := writeAuditFixture(t, root, "coverage.out", "mode: count\n"+modulePath+"internal/sample/sample.go:5.3,6.1 1 0\n")
-	got := uncoveredBlocks(t, root, path)
+	got := profileSpan(t, "return true /* first\n\t\tsecond */", "5.3,6.1", "1 0")
 	if len(got) != 1 || got[0].Statement != "return true" {
 		t.Fatalf("uncovered blocks = %+v, want return true", got)
+	}
+}
+
+// TestSuppliedProfileAcceptsGoBlockEnds: every boundary Go's cover tool
+// itself writes (headers, empty bodies, line cuts, raw literals) is read
+// (docs/development.md, "The uncovered-branch audit").
+func TestSuppliedProfileAcceptsGoBlockEnds(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, body, span, counts, want string
+	}{
+		{"if header", "return true", "4.2,4.7", "1 0", "if x"},
+		{"empty body", "// nothing", "4.8,4.8", "0 0", ""},
+		{"empty case", "switch x {\ncase true:\n}", "6.11,6.11", "0 0", ""},
+		{"code after comment", "println(x) /* first\n second */ return true", "5.3,7.1", "2 0", "println(x) return true"},
+		{"comment gap", "println(x) /* first\n second\n third */ return true", "5.3,6.1", "1 0", "println(x)"},
+		{"closing brace on its own line", "var _ = []bool{\ntrue,\n}", "5.3,7.1", "1 0", "var _ = []bool{ true,"},
+		{"range header", "for range []bool{\ntrue,\n} { return true }", "5.3,7.1", "1 0", "for range []bool{ true,"},
+		{"multiline literal", "var _ = `a\r\nb`", "5.3,7.1", "1 0", "var _ = `a\r\nb`"},
+		// cmd/cover's codeRanges counts the scanned literal without CRs.
+		// Two missing bytes put its last code line before the closing quote.
+		{"shortened raw literal", "var _ = `a\r\nb\r\n`", "5.3,7.1", "1 0", "var _ = `a\r\nb\r\n`"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := profileSpan(t, tt.body, tt.span, tt.counts)
+			if len(got) != 1 || got[0].Statement != tt.want {
+				t.Fatalf("uncovered blocks = %+v, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -114,7 +179,8 @@ func TestNormaliseStatementText(t *testing.T) {
 		{"explicit semicolon", "{ x++; /* why\n */ return x }", "x++; return x"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := normalise(tt.text); got != tt.want {
+			text := []byte(tt.text)
+			if got := normalise(text, scanTokens(text)); got != tt.want {
 				t.Errorf("normalise(%q) = %q, want %q", tt.text, got, tt.want)
 			}
 		})
@@ -336,6 +402,11 @@ func TestCoverageAuditFailure(t *testing.T) {
 	}
 	if scenario == "set-mode-count" {
 		sampleProfile(t, "mode: set", "1 2")
+		return
+	}
+	if input, ok := strings.CutPrefix(scenario, "invalid-span:"); ok {
+		span, body, _ := strings.Cut(input, ":")
+		profileSpan(t, body, span, "1 0")
 		return
 	}
 	if counts, ok := strings.CutPrefix(scenario, "invalid-counts:"); ok {
