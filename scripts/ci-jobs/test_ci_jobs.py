@@ -316,7 +316,10 @@ class CIJobsTest(unittest.TestCase):
             whole[1]["total_count"] += 1
             self.check_summary("success", whole, False)
         for malformed in ({}, [], [{"jobs": shards}], [{"total_count": "8", "jobs": shards}],
-                          [{"total_count": 7, "jobs": "x"}], [{"total_count": 7, "jobs": [*shards[:-1], "x"]}]):
+                          [{"total_count": 7, "jobs": "x"}], [{"total_count": 7, "jobs": [*shards[:-1], "x"]}],
+                          [{"total_count": 7.0, "jobs": shards}], [{"total_count": True, "jobs": shards[:1]}],
+                          [{"total_count": 8, "jobs": [*shards, "x"]}],
+                          [{"total_count": 8, "jobs": [*shards, {"conclusion": "success"}]}]):
             with self.subTest(malformed=malformed):
                 self.check_summary("success", malformed, False)
 
