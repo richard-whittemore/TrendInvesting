@@ -45,9 +45,10 @@ when the adapter stops for a person (its exit pages through the unit-failure
 alert).
 
 The same record bounds the reading after the close (ADR 0019's snapshot
-rule; AdapterLoop._post_close_reading) when it is cut off: IBKR did not
-finish an answer, or the link went. The link is then made again and
-reconciled and the reading taken again at once, with no back-off and no
+rule; AdapterLoop._post_close_reading) when it is cut off. A lost link or
+an unfinished untagged answer requires reconnection and reconciliation.
+A completed final list showing an order both open and finished keeps the
+link. In either case the reading is taken again with no back-off and no
 limit, so without a record the session would stay undelivered with no one
 told (fail closed and tell a person, AGENTS.md). Its reason begins with
 AFTER_CLOSE, which is how a restart knows the episode too. Invariant: such
@@ -269,10 +270,10 @@ class IncompleteReadWait:
                  record["started"], reason, wait)
 
     def cut_off(self, what):
-        """Record one reading after the close that was cut off: what says how, naming what IBKR did not finish.
+        """Record why a reading after the close could not establish one cutoff (ADR 0019).
 
         It starts an episode or goes on with the one open, and postpones
-        nothing: the caller's next reading follows the next reconcile. An
+        nothing. A dropped link must be reconciled before the next read. An
         OSError means it is not recorded: the caller must stop, so the exit
         pages.
         """

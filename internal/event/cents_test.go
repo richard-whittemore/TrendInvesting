@@ -28,6 +28,9 @@ func TestFormatCents(t *testing.T) {
 		{-123456789, "-1234567.89"},
 		{math.MaxInt64, "92233720368547758.07"},
 		{-math.MaxInt64, "-92233720368547758.07"},
+		// The lowest int64 has no positive counterpart; it still prints as
+		// an amount, never as a doubled sign.
+		{math.MinInt64, "-92233720368547758.08"},
 	} {
 		if got := event.FormatCents(tt.cents); got != tt.want {
 			t.Errorf("FormatCents(%d) = %q, want %q", tt.cents, got, tt.want)

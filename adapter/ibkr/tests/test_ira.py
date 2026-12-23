@@ -555,8 +555,8 @@ class IraDeliveryTests(IraBatchHarness):
         self.fake.contract_detail_errors = {"BBB": (200, "No security definition")}
         retries = []
 
-        def incomplete_twice(conn):
-            reading = read_account(conn)
+        def incomplete_twice(conn, **kwargs):
+            reading = read_account(conn, **kwargs)
             asks = [c for c in self.fake.called("req_contract_details") if c[2].symbol == "BBB"]
             if asks and len(retries) < 2:
                 retries.append(len(asks))
@@ -584,8 +584,8 @@ class IraDeliveryTests(IraBatchHarness):
             request(req_id, contract)
             self.fake.end_contract_details = True
 
-        def incomplete_once(conn):
-            reading = read_account(conn)
+        def incomplete_once(conn, **kwargs):
+            reading = read_account(conn, **kwargs)
             if asks and not retries:
                 retries.append(True)
                 return reading._replace(unread=frozenset({"settled-cash"}))

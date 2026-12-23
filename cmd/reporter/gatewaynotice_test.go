@@ -13,12 +13,41 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
+
+// The unreachable remedy must not refer the owner to a restart procedure
+// (docs/manual/alerts-and-dashboard.md, "Pushover details").
+var restartProcedure = regexp.MustCompile(`(?i)server\.md|the Gateway is logged out|follow[^.]*(Gateway healer|server manual)`)
+
+// affirmativeRestart finds a Gateway restart or adapter start the message
+// gives once its own refusal is taken out, so a later sentence cannot undo
+// the refusal (server.md, "The Gateway is logged out").
+func affirmativeRestart(message string) string {
+	message = strings.NewReplacer(
+		"Do not restart the Gateway or start the adapters yourself.", "",
+		"Do not restart the Gateway or start the affected adapters yourself.", "",
+	).Replace(message)
+	return regexp.MustCompile(`(?i)\b(re)?start (the |its |that |this )?(affected )?(Boost's |the Traditional IRA's |IRA's )?(IB )?(Gateway|adapters?|ti-adapter\S*|ti-gateway\S*)\b|\bsystemctl\b[^.;]*\b(re)?start\b`).FindString(message)
+}
+
+func TestAffirmativeRestartAfterRefusal(t *testing.T) {
+	refusal := "Do not restart the Gateway or start the adapters yourself. Read the healer journal."
+	if m := affirmativeRestart(refusal); m != "" {
+		t.Fatalf("the refusal alone reads as restart advice: %q", m)
+	}
+	for _, advice := range []string{"Restart the Gateway by hand.", "Then start the adapter.", "Then restart its Gateway.", "Start its adapter.", "Restart this Gateway.", "Start Boost's adapter.", "Restart ti-gateway@trad-ira.", "sudo systemctl --job-mode=fail restart ti-gateway.service"} {
+		if affirmativeRestart(refusal+" "+advice) == "" {
+			t.Errorf("accepted %q after the refusal", advice)
+		}
+	}
+}
 
 func gatewayNoticeStep(t *testing.T, g standInGateway, path string, at time.Time, recorder *policyRecorder, adapters ...string) {
 	t.Helper()
@@ -108,9 +137,58 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 			if !reflect.DeepEqual(metadata, want) {
 				t.Fatalf("wording changed alert identity or routing: %+v", a)
 			}
-			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "Inside a scheduled IBKR window the adapter waits", "outside a window, check IBKR's system status", "over three hours", "IBKR's system status", "sudo systemctl restart ti-gateway", "1100/2110", "If the healer's journal (journalctl -u ti-gateway-heal@*) shows it stood down for login-problem, order-busy, guard-unreadable or owner-stopped, do not restart by hand; follow server.md, \"Gateway healer\"."} {
+			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "inside a scheduled IBKR window, wait", "over three hours", "1100/2110", "give them the healer's row"} {
 				if !strings.Contains(a.Body, text) {
 					t.Errorf("missing %q in remedy: %s", text, a.Body)
+				}
+			}
+			// The notice fails closed unconditionally: no check the owner can
+			// run by hand yet shows that the healer is not on its way to its
+			// own adapter start or that no adapter is handing an order over,
+			// so every message and page refuses a hand restart before
+			// anything else, reads the healer's journal for diagnosis only,
+			// waits for the healer inside a window and otherwise stops for
+			// the developer; a healer stand-down row is never a pointer to
+			// a procedure with restart steps (server.md, "The Gateway is
+			// logged out").
+			instance := gatewayTarget{instance: "trad-ira"}.present(a)
+			if !strings.Contains(a.Body, "(`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`)") {
+				t.Errorf("joint message lacks the quoted healer journal command: %s", a.Body)
+			}
+			if !strings.Contains(instance.Body, "(`journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`)") || strings.Contains(instance.Body, "heal@*") {
+				t.Errorf("instance message lacks its own healer journal command: %s", instance.Body)
+			}
+			for _, c := range []struct{ name, message, journal string }{
+				{"joint full message", a.Body, "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service"},
+				{"joint Pushover page", pushoverMessage(a), "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service"},
+				{"instance full message", instance.Body, "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
+				{"instance Pushover page", pushoverMessage(instance), "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
+			} {
+				refuse := strings.Index(c.message, "Do not restart the Gateway or start the")
+				if refuse < 0 || !strings.Contains(c.message[refuse:], "tell the developer") || !strings.Contains(c.message[refuse:], "give them the healer's row") {
+					t.Fatalf("%s does not refuse a hand restart and stop for the developer: %s", c.name, c.message)
+				}
+				for _, later := range []string{c.journal, "inside a", "wait for the healer", "therwise", "tell the developer"} {
+					if i := strings.Index(c.message, later); i < refuse {
+						t.Errorf("%s gives %q before the refusal: %s", c.name, later, c.message)
+					}
+				}
+				if m := affirmativeRestart(c.message); m != "" {
+					t.Errorf("%s gives restart advice after the refusal (%q): %s", c.name, m, c.message)
+				}
+				if restartProcedure.MatchString(c.message) {
+					t.Errorf("%s still points to the healer's procedure: %s", c.name, c.message)
+				}
+				if strings.Contains(c.message, "heal@*") || strings.Contains(c.message, "ti-gateway-heal@ti-adapter-boost.service.service") != (c.name[:5] == "joint") {
+					t.Errorf("%s reads another Gateway's healer: %s", c.name, c.message)
+				}
+				for _, restart := range []string{"systemctl restart", "systemctl start", "restart by hand only after", "restart only after", "hand-over check showing", "reset-failed", "vetoed", "approve"} {
+					if strings.Contains(c.message, restart) {
+						t.Errorf("%s still gives a hand restart (%q): %s", c.name, restart, c.message)
+					}
+				}
+				if n := utf8.RuneCountInString(c.message); strings.Contains(c.name, "Pushover") && n > pushoverMessageLimit {
+					t.Errorf("%s is %d characters, over Pushover's %d", c.name, n, pushoverMessageLimit)
 				}
 			}
 			for _, text := range []string{"check the paper login", "login-failures", "let the scheduled window finish", "restarts the Gateway automatically", "has been logged out"} {

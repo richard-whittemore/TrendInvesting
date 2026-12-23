@@ -137,6 +137,9 @@ func run(args []string, stdout, stderr io.Writer) (bool, error) {
 	if err := flags.Parse(args); err != nil {
 		return false, err
 	}
+	if flags.NArg() != 0 {
+		return false, fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
 	if calendarFile != "" {
 		list, err := readCalendar(calendarFile)
 		if err != nil {

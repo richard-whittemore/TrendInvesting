@@ -56,6 +56,27 @@ class GroupedTest(unittest.TestCase):
                         self.assertEqual(os.listdir(d), [])
                         client.tickers.assert_not_called()
 
+    def test_a_fresh_grouped_ticker_the_jobs_refuse_is_never_recorded(self):
+        # A recording is immutable, so a repeated ticker, which iter_sessions
+        # refuses, is refused in Massive's answer before any file is written
+        # (manual, Market data, "Recording"); the page check already refuses a
+        # missing or blank one.
+        bars = rows()
+        bars[1]["T"] = "A"
+        client = Mock()
+        client.grouped.return_value = dict(grouped(*bars), adjusted=False)
+        client.tickers.return_value = [{"status": "OK", "results": [ticker("A")]}]
+        with tempfile.TemporaryDirectory() as d:
+            for fetch in (partial(history.backfill, client, d, DAY, 1),
+                          partial(steps.run_universe, client, DAY, d),
+                          partial(steps.find_session, client, DAY)):
+                with self.subTest(fetch=fetch.func.__name__):
+                    with self.assertRaisesRegex(steps.MissingData,
+                                                "Massive grouped response for 2026-03-10.*missing or repeated ticker"):
+                        fetch(now=lambda: NOW)
+                    self.assertEqual(os.listdir(d), [])
+                    client.tickers.assert_not_called()
+
     def test_missing_flag_cannot_establish_raw_status(self):
         with tempfile.TemporaryDirectory() as d:
             client = Mock()
@@ -88,6 +109,19 @@ class GroupedTest(unittest.TestCase):
                             self.assertIn(name, str(caught.exception))
                             self.assertIn(reason, str(caught.exception))
 
+    def test_the_jobs_refuse_a_blank_ticker_and_a_fetch_time_the_stream_reader_refuses(self):
+        # The pre-upgrade check and the jobs apply one rule (manual, Market
+        # data, "Checking recordings before an upgrade").
+        bars = rows()
+        bars[1]["T"] = "  "
+        for changes, reason in (({"bars": bars}, "missing or repeated ticker"),
+                                ({"fetched_at": "2026-3-27T21:05:00Z"}, "fetch time"),
+                                ({"fetched_at": "2026-03-27T21:05:00z"}, "fetch time")):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as d:
+                record.write(d, dict(recording(), **changes))
+                with self.assertRaisesRegex(encode.Malformed, reason):
+                    encode.load_sessions(d, DAY, DAY)
+
     def test_check_both_files_even_when_bars_agree(self):
         with tempfile.TemporaryDirectory() as d:
             record.write(d, recording())
@@ -110,6 +144,35 @@ class GroupedTest(unittest.TestCase):
             with self.assertRaisesRegex(massive.MarketDataError, "grouped_2026-03-10.json.*adjusted"):
                 tidata._record_universe(client, d, DAY, lambda: NOW, steps.SETTLE, None)
             self.assertEqual(os.listdir(d), ["grouped_2026-03-10.json"])
+
+    def test_a_grouped_ticker_the_jobs_refuse_is_never_copied_into_a_universe(self):
+        # A universe is never replaced, so a bar row iter_sessions refuses must
+        # not reach one; the grouped file alone stays to be re-fetched (manual,
+        # Market data, "Re-fetching one grouped file").
+        for bad in ("", "  ", None, "A"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                bars = rows()
+                bars[1]["T"] = bad
+                record.write(d, dict(recording(), bars=bars))
+                client = Mock()
+                client.tickers.return_value = [{"status": "OK", "results": [ticker("A")]}]
+                with self.assertRaisesRegex(encode.Malformed, "grouped_2026-03-10.json.*missing or repeated ticker"):
+                    tidata._record_universe(client, d, DAY, lambda: NOW, steps.SETTLE, None)
+                self.assertEqual(os.listdir(d), ["grouped_2026-03-10.json"])
+                client.tickers.assert_not_called()
+
+    def test_a_grouped_fetch_time_the_jobs_refuse_is_never_copied_into_a_universe(self):
+        # The encoder refuses the grouped file's fetch time (_fetched_at), and a
+        # universe is never replaced, so none is written beside it.
+        for stamp in ("2026-3-27T21:05:00Z", "2026-03-27T21:05:00z", None):
+            with self.subTest(stamp=stamp), tempfile.TemporaryDirectory() as d:
+                record.write(d, dict(recording(), fetched_at=stamp))
+                client = Mock()
+                client.tickers.return_value = [{"status": "OK", "results": [ticker("A")]}]
+                with self.assertRaisesRegex(encode.Malformed, "grouped_2026-03-10.json.*fetch time"):
+                    tidata._record_universe(client, d, DAY, lambda: NOW, steps.SETTLE, None)
+                self.assertEqual(os.listdir(d), ["grouped_2026-03-10.json"])
+                client.tickers.assert_not_called()
 
     def test_new_york_midnight_on_either_side_of_spring_forward(self):
         for day, hour in ((dt.date(2026, 3, 6), 5), (dt.date(2026, 3, 9), 4)):
@@ -200,6 +263,76 @@ class VerifyTest(unittest.TestCase):
             self.assertEqual(len(failed), 2)
             self.assertIn("conflicting reference types for A", failed[0])
             self.assertIn("different bars", failed[1])
+
+    def test_a_missing_or_repeated_bar_ticker_is_reported_as_the_jobs_refuse_it(self):
+        # iter_sessions refuses a bar row whose ticker is missing, blank or
+        # repeated, so the pre-upgrade check must name it too (manual,
+        # Market data, "Checking recordings before an upgrade").
+        first = rows()[0]
+        for bad in (dict(first), dict(first, T=""), dict(first, T="  "), dict(first, T="\t"),
+                    {k: v for k, v in first.items() if k != "T"}):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                bars = rows() + [bad]
+                self.write(d, dict(recording(), bars=bars))
+                self.write(d, dict(recording("universe"), bars=bars))
+                checked, failed = encode.verify_recordings(d, DAY, DAY)
+                self.assertEqual(checked, 2)
+                self.assertEqual(len(failed), 2, failed)
+                self.assertTrue(all("missing or repeated ticker" in f for f in failed), failed)
+
+    def test_a_recording_whose_fetch_time_the_jobs_refuse_is_reported(self):
+        # The stream reader takes only the canonical shape, so a time strptime
+        # alone would accept (unpadded fields, a lower-case zone) is refused.
+        for bad in (None, "", "2026-03-10 21:00:00", "yesterday", "2026-3-10T21:00:00Z",
+                    "2026-03-10T21:00:00z", "2026-03-10T21:0:00Z"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                self.write(d, dict(recording(), fetched_at=bad))
+                checked, failed = encode.verify_recordings(d, DAY, DAY)
+                self.assertEqual(checked, 1)
+                self.assertEqual(len(failed), 1, failed)
+                self.assertIn("fetch time", failed[0])
+
+    def test_a_repeated_ticker_does_not_hide_a_reference_conflict_in_the_same_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            bars = rows() + [dict(rows()[0])]
+            self.write(d, dict(recording("universe"), bars=bars, tickers=[
+                {"ticker": "A", "type": "CS"}, {"ticker": "A", "type": "ETF"}]))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(failed), 2, failed)
+            self.assertIn("missing or repeated ticker", failed[0])
+            self.assertIn("conflicting reference types for A", failed[1])
+
+    def test_a_failed_bar_check_does_not_hide_other_problems_in_the_same_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, dict(recording("universe"), adjusted=True, fetched_at="yesterday", tickers=[
+                {"ticker": "A", "type": "CS"}, {"ticker": "A", "type": "ETF"}]))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(failed), 3, failed)
+            self.assertIn("adjusted", failed[0])
+            self.assertIn("fetch time", failed[1])
+            self.assertIn("conflicting reference types for A", failed[2])
+
+    def test_a_failed_bar_check_does_not_hide_a_bar_disagreement(self):
+        # iter_sessions refuses both files of such a day, so the check names
+        # both problems (manual, Market data, "Checking recordings before an
+        # upgrade").
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, dict(recording(), adjusted=True))
+            self.write(d, dict(recording("universe"), bars=rows()[:1]))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual(checked, 2)
+            self.assertEqual(len(failed), 2, failed)
+            self.assertIn("adjusted", failed[0])
+            self.assertIn("different bars", failed[1])
+
+    def test_a_recording_that_is_not_a_bar_recording_is_named_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, dict(recording(), bars="none"))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual((checked, len(failed)), (1, 1), failed)
+            self.assertIn("list of bars", failed[0])
 
     def test_files_outside_the_span_are_not_read(self):
         before, after = DAY - dt.timedelta(days=1), DAY + dt.timedelta(days=1)

@@ -126,6 +126,20 @@ PY_DO_NOT_MUTATE = [r"^\s*raise\s", r"^\s*(print|log|logger\.\w+|_log\w*)\("]
 PYTEST_ARGS = ["-p", "no:logging"]
 
 GO_SURVIVING = {"LIVED": "lived", "NOT COVERED": "not covered"}
+# gremlins statuses that say nothing about the tests: each such mutant is
+# named in the report so a person can look at it. NOT VIABLE is a mutant
+# that did not build. SKIPPED is one gremlins was told not to test (a
+# suppression directive in the source, or --diff); an interrupted run writes
+# no report.
+GO_NO_VERDICT = ("TIMED OUT", "RUN TIMED OUT", "ERRORED", "FLAKY", "SKIPPED", "NOT VIABLE")
+# The other statuses a finished run reports. Any status in none of these
+# three, RUNNABLE among them, makes the report no evidence.
+GO_VERDICT = tuple(GO_SURVIVING) + ("KILLED",)
+GO_SCHEMA_VERSION = 1
+# gremlins kinds that are on by default and turned off here, because the
+# baseline was not recorded with them (docs/manual/mutation-testing.md,
+# "Reading the report").
+GO_DISABLED = ["--invert-assignments=false", "--invert-bwassign=false", "--remove-self-assignments=false"]
 PY_SURVIVING = {"survived": "lived", "no tests": "not covered"}
 # mutmut statuses that are neither killed nor survived: counted, and each
 # mutant named in the report so a person can look at it.
@@ -199,8 +213,17 @@ def read_baseline(text):
     return entries
 
 
-def compare(survivors, baseline):
+def unnumbered(key):
+    """A key without dedupe's " #N" suffix."""
+    return re.sub(r" #\d+$", "", key)
+
+
+def compare(survivors, baseline, unsettled=()):
     """The survivors the baseline does not list, and the baseline keys that no longer survive.
+
+    unsettled holds the mutants with no verdict, as (name, status, key): no
+    test was shown to kill them, so no baseline line with their key, however
+    numbered, is reported as no longer surviving.
 
     A not-run verdict covers only a mutant the tester reported without
     running it: once that mutant runs and lives, it is new.
@@ -208,14 +231,24 @@ def compare(survivors, baseline):
     current = {s["key"] for s in survivors}
     new = [s for s in survivors if s["key"] not in baseline
            or (baseline[s["key"]].startswith("not-run") and s.get("status") == "lived")]
-    gone = sorted(k for k in baseline if k not in current)
+    kept = {key for _, _, key in unsettled}
+    gone = sorted(k for k in baseline if k not in current and unnumbered(k) not in kept)
     return new, gone
 
 
 # ---- Go: gremlins -------------------------------------------------------------
 
+def line_text(lines, line):
+    """The 1-based line of a mutant's file, which check_go_positions has already shown the file has."""
+    return lines[line - 1]
+
 def go_survivors(report, package, source_lines):
-    """Survivors from one gremlins JSON report: source_lines(file) gives a file's lines."""
+    """Survivors from one gremlins JSON report: source_lines(file) gives a file's lines.
+
+    The caller must have run check_go_positions on the report with the same
+    source_lines, and source_lines must return the very lines that check saw
+    (run_go reads each file once), so every mutant's line is in its file.
+    """
     out = []
     for f in report.get("files", []):
         path = "{}/{}".format(package, f["file_name"])
@@ -224,10 +257,109 @@ def go_survivors(report, package, source_lines):
             status = GO_SURVIVING.get(m["status"])
             if not status:
                 continue
-            text = lines[m["line"] - 1] if 0 < m["line"] <= len(lines) else ""
+            text = line_text(lines, m["line"])
             out.append({"path": path, "line": m["line"], "status": status, "func": go_func_at(lines, m["line"]),
                         "what": "{}@{}".format(m["type"], m["column"]), "text": text})
     return out
+
+
+def go_no_verdict(report, package, source_lines):
+    """The mutants of one gremlins JSON report with a status in GO_NO_VERDICT, as (name, status, key).
+
+    The caller must have run check_go_positions on the report with the same
+    source_lines, and source_lines must return the very lines that check saw
+    (run_go reads each file once), so every mutant's line is in its file.
+    """
+    out = []
+    for f in report.get("files", []):
+        path = "{}/{}".format(package, f["file_name"])
+        lines = source_lines(path)
+        for m in f["mutations"]:
+            if m["status"] not in GO_NO_VERDICT:
+                continue
+            what = "{}@{}".format(m["type"], m["column"])
+            text = line_text(lines, m["line"])
+            out.append(("{}:{} {}".format(path, m["line"], what), m["status"],
+                        make_key(path, go_func_at(lines, m["line"]), what, text)))
+    return out
+
+
+def check_go_report(report, name):
+    """Stop the run (SystemExit) when a gremlins JSON report is no evidence about the tests.
+
+    That is a schema this driver does not read, a run that never showed the
+    unmutated tests passing, a report with no list of files, a file or
+    mutation record missing a field or holding the wrong type, or a mutant
+    whose status is neither a verdict nor a known absence of one.
+    """
+    def refuse(why):
+        raise SystemExit("gremlins report {} refused: {}".format(name, why))
+
+    def require(record, what, fields):
+        if not isinstance(record, dict):
+            refuse("it has {} that is no object".format(what))
+        for field, kind in fields:
+            value = record.get(field)
+            # An exact type: bool passes for int otherwise. Lines and columns count from 1.
+            if type(value) is not kind or (kind is int and value < 1) or (kind is str and not value):
+                refuse("{} has a missing or invalid {}: {!r}".format(what, field, value))
+
+    if type(report.get("schema_version")) is not int or report["schema_version"] != GO_SCHEMA_VERSION:
+        refuse("schema_version is {!r}, not {}".format(report.get("schema_version"), GO_SCHEMA_VERSION))
+    if report.get("baseline_verified") is not True:
+        refuse("baseline_verified is not true: the unmutated tests were not shown to pass")
+    if not isinstance(report.get("files"), list):
+        refuse("it has no list of files")
+    for f in report["files"]:
+        require(f, "a file", [("file_name", str), ("mutations", list)])
+        for m in f["mutations"]:
+            require(m, "a mutation", [("type", str), ("status", str), ("line", int), ("column", int)])
+            if m["status"] not in GO_VERDICT + GO_NO_VERDICT:
+                refuse("a mutant in {} has status {}".format(f["file_name"], m["status"]))
+
+
+def go_source_lines(root, name, path):
+    """The lines of a Go file a gremlins report names, split as Go counts them.
+
+    Go starts a line only at LF, so a U+2028 in a comment is no break here
+    either (str.splitlines would make it one) and a CR before the LF is
+    dropped. Every part of path must be spelled as on disk: on a
+    case-insensitive disk A.go opens a.go under another baseline key, so a
+    report naming it is refused (SystemExit) like a file that is not there.
+    """
+    here = root
+    for part in path.split("/"):
+        if not here.is_dir() or part not in os.listdir(here):
+            raise SystemExit("gremlins report {} refused: {} is not a file of the checkout as spelled".format(name, path))
+        here = here / part
+    return [line[:-1] if line.endswith("\r") else line for line in here.read_bytes().decode("utf-8").split("\n")]
+
+
+def check_go_positions(report, name, package, source_lines):
+    """Stop the run (SystemExit) when a mutant of a checked report is not on a real source position.
+
+    Every record counts, whatever its status: a KILLED record on a line its
+    file lacks is no evidence either. file_name must be a plain path inside
+    the package (no "." or ".." part, no empty part, not absolute), since
+    ./a.go reads the same file under another baseline key. The line must be
+    one the file has and the column, a 1-based byte offset as Go counts
+    token positions, must fall inside that line.
+    """
+    def refuse(why):
+        raise SystemExit("gremlins report {} refused: {}".format(name, why))
+
+    for f in report["files"]:
+        file_name = f["file_name"]
+        parts = file_name.split("/")
+        if "\\" in file_name or any(part in ("", ".", "..") for part in parts):
+            refuse("file_name {!r} is not a plain path inside {}".format(file_name, package))
+        path = "{}/{}".format(package, file_name)
+        lines = source_lines(path)
+        for m in f["mutations"]:
+            if m["line"] > len(lines):
+                refuse("{} has no line {}".format(path, m["line"]))
+            if m["column"] > len(lines[m["line"] - 1].encode()):
+                refuse("{} line {} has no column {}".format(path, m["line"], m["column"]))
 
 
 def message_only(survivor):
@@ -266,25 +398,50 @@ def message_only(survivor):
     return False
 
 
-def run_go(out, workers, log):
-    survivors, counts = [], {}
+def go_command(package, excluded, workers, target):
+    """The gremlins command that mutates one package and writes its JSON report to target."""
+    cmd = ["go", "tool", "gremlins", "unleash", "--silent", "--invert-logical"] + GO_DISABLED
+    cmd += ["--workers", str(workers), "--timeout-coefficient", "50", "--output", str(target)]
+    for name in excluded:
+        cmd += ["--exclude-files", re.escape(name) + "$"]
+    return cmd + ["./" + package]
+
+
+def run_go(out, workers, log, baseline):
+    survivors, counts, others = [], {}, []
     (out / "gremlins.log").write_text("")
     for package, excluded in GO_TARGETS:
         target = out / ("go-" + package.replace("/", "-") + ".json")
-        cmd = ["go", "tool", "gremlins", "unleash", "--silent", "--invert-logical", "--workers", str(workers),
-               "--timeout-coefficient", "50", "--output", str(target)]
-        for name in excluded:
-            cmd += ["--exclude-files", re.escape(name) + "$"]
-        cmd.append("./" + package)
+        cmd = go_command(package, excluded, workers, target)
+        # A report left by an earlier run must not stand in for this one's.
+        target.unlink(missing_ok=True)
         log("gremlins: " + package)
         with open(out / "gremlins.log", "a") as output:
             subprocess.run(cmd, cwd=ROOT, check=True, stdout=output, stderr=subprocess.STDOUT)
         report = json.loads(target.read_text())
-        for f in report.get("files", []):
+        # One read per file: the position check and the verdicts must see the
+        # same lines, so a file changed mid-run cannot pass the check and then
+        # be read past its end.
+        read = {}
+        def source_lines(p, name=target.name, read=read):
+            if p not in read:
+                read[p] = go_source_lines(ROOT, name, p)
+            return read[p]
+
+        check_go_report(report, target.name)
+        check_go_positions(report, target.name, package, source_lines)
+        # gremlins succeeds with nothing in scope, which would read as every
+        # baseline entry of the package no longer surviving.
+        if not any(f["mutations"] for f in report["files"]) and any(
+                os.path.dirname(key.split(SEP)[0]) == package for key in baseline):
+            raise SystemExit("gremlins report {} refused: no mutant in {}, which the baseline has entries for".format(
+                target.name, package))
+        for f in report["files"]:
             for m in f["mutations"]:
                 counts[m["status"]] = counts.get(m["status"], 0) + 1
-        survivors += go_survivors(report, package, lambda p: (ROOT / p).read_text().splitlines())
-    return survivors, counts
+        survivors += go_survivors(report, package, source_lines)
+        others += go_no_verdict(report, package, source_lines)
+    return survivors, counts, others
 
 
 # ---- Python: mutmut -----------------------------------------------------------
@@ -456,14 +613,13 @@ def run_py(out, workers, python, log):
                              capture_output=True, text=True).stdout
     pairs = parse_results(results)
     require_complete(pairs)
-    others = [(m, status) for m, status in pairs if in_scope(m) and status in PY_UNSETTLED]
-    counts, survivors, cache = {}, [], {}
+    counts, survivors, others, cache = {}, [], [], {}
     for mutant, status in pairs:
         if not in_scope(mutant):
             continue
         counts[status] = counts.get(status, 0) + 1
         kind = PY_SURVIVING.get(status)
-        if not kind:
+        if not kind and status not in PY_UNSETTLED:
             continue
         module = mutant.split(".", 1)[0]
         if module not in cache:
@@ -473,8 +629,12 @@ def run_py(out, workers, python, log):
         mutated, spans, defs = cache[module]
         func = py_func_name(mutant)
         line, text = mutant_line(mutated, spans, mutant, defs.get(func, 0))
-        survivors.append({"path": "adapter/ibkr/{}.py".format(module), "line": line, "status": kind,
-                          "func": func, "what": "mutmut", "text": text})
+        path = "adapter/ibkr/{}.py".format(module)
+        if kind:
+            survivors.append({"path": path, "line": line, "status": kind, "func": func, "what": "mutmut",
+                              "text": text})
+        else:
+            others.append((mutant, status, make_key(path, func, "mutmut", text)))
     return survivors, counts, others
 
 
@@ -500,8 +660,13 @@ def render(survivors, new, gone, baseline, counts, elapsed, others=()):
     lines += ["- `{}:{}` {} — `{}`".format(s["path"], s["line"], s["status"], s["key"]) for s in new] or ["None."]
     lines += ["", "## Baseline entries that no longer survive (remove them from the baseline)", ""]
     lines += ["- `{}`".format(k) for k in gone] or ["None."]
-    lines += ["", "## Python mutants that timed out, were suspicious, were skipped or crashed", ""]
-    lines += ["- `{}`: {}".format(m, status) for m, status in others] or ["None."]
+    lines += ["", "## Mutants with no verdict, or suspicious, skipped or crashed", ""]
+    for m, status, key in others:
+        kept = ["`{}`".format(k) for k in baseline if unnumbered(k) == key]
+        keep = " (keep its baseline line: {})".format(", ".join(kept)) if kept else ""
+        lines.append("- `{}`: {}{}".format(m, status, keep))
+    if not others:
+        lines.append("None.")
     lines += ["", "## Every survivor, by file and line", ""]
     path = None
     for s in survivors:
@@ -532,19 +697,20 @@ def main(argv=None):
     baseline = read_baseline(BASELINE.read_text())
     survivors, counts, others = [], {}, []
     if args.only in (None, "go"):
-        s, c = run_go(out, args.workers, log)
+        s, c, others = run_go(out, args.workers, log, baseline)
         c["survived, message only (kept out of the baseline)"] = sum(1 for x in s if message_only(x))
         survivors += [x for x in s if not message_only(x)]
         counts["gremlins (Go)"] = c
     if args.only in (None, "python"):
-        s, c, others = run_py(out, args.workers, args.python, log)
+        s, c, unsettled = run_py(out, args.workers, args.python, log)
+        others += unsettled
         survivors += s
         counts["mutmut (Python)"] = c
     assign_keys(survivors)
     if args.only:
         prefix = "internal/" if args.only == "go" else "adapter/"
         baseline = {k: v for k, v in baseline.items() if k.startswith(prefix)}
-    new, gone = compare(survivors, baseline)
+    new, gone = compare(survivors, baseline, others)
     elapsed = time.monotonic() - started
     (out / "report.md").write_text(render(survivors, new, gone, baseline, counts, elapsed, others))
     (out / "survivors.txt").write_text("".join("{}\t{}:{}\t{}\n".format(s["key"], s["path"], s["line"], s["status"])

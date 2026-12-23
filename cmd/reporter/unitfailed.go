@@ -234,8 +234,8 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 	if id := getenv("MONITOR_INVOCATION_ID"); getenv("MONITOR_UNIT") == unit && invocationShape.MatchString(id) {
 		return id
 	}
-	if samples, err := sampleUnits(systemctl, []string{unit}); err == nil && invocationShape.MatchString(samples[unit].invocation) {
-		return samples[unit].invocation
+	if id := unitInvocation(systemctl, unit); invocationShape.MatchString(id) {
+		return id
 	}
 	return "unnamed-" + at.UTC().Format("20060102T150405.000000000Z")
 }
@@ -654,32 +654,69 @@ type unitSample struct {
 
 // sampleUnits asks systemd for the state and invocation of each unit
 // (`systemctl show -p ActiveState -p InvocationID`). A systemctl that cannot
-// be run, or does not answer, is an error, never "none failed": an unchecked
-// unit is not a healthy one.
+// be run, does not answer, or answers an ActiveState systemd does not define
+// (knownActiveStates) is an error, never "none failed": an unchecked unit is
+// not a healthy one. Each such unit is left out of the samples and named in
+// the error with what follows for it: these are trading units, so the caller
+// skips the whole unit step, keeping every record, and withholds the
+// heartbeat.
 func sampleUnits(systemctl string, units []string) (map[string]unitSample, error) {
-	return sampleUnitsFor(systemctl, units, "the trading units were not checked")
+	return sampleUnitsFor(systemctl, units, "the trading-unit check was incomplete, so there is no unit-failure backup page, reminder or resolution at this firing, the firing fails and no heartbeat ping is sent")
 }
 
-// sampleUnitsFor is sampleUnits with the consequence its error names.
+// sampleUnitsFor is sampleUnits with the consequence its error names for an
+// unchecked unit; what follows is the caller's (a resolve-only caller neither
+// fails the firing nor withholds the heartbeat).
 func sampleUnitsFor(systemctl string, units []string, consequence string) (map[string]unitSample, error) {
 	samples := map[string]unitSample{}
 	var failures []error
 	for _, unit := range units {
-		out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "InvocationID", unit)
-		props := map[string]string{}
-		for _, line := range strings.Split(out, "\n") {
-			if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-				props[k] = v
-			}
-		}
+		props, err := showUnit(systemctl, unit)
 		state, answered := props["ActiveState"]
 		if err != nil || !answered {
 			failures = append(failures, fmt.Errorf("reporter: systemctl show %s could not be run: %s", unit, consequence))
 			continue
 		}
+		// An empty or unrecognised ActiveState is unusable evidence, not "not
+		// failed": the unit is left out of the samples, so no incident of it is
+		// resolved on its word (ADR 0019, "Alerting": fail closed;
+		// docs/manual/alerts-and-dashboard.md, "The reporter itself", the row
+		// `<host>: <unit> failed`).
+		if !knownActiveStates[state] {
+			failures = append(failures, fmt.Errorf("reporter: systemctl show %s answered ActiveState=%q, which is not a state systemd defines: %s", unit, state, consequence))
+			continue
+		}
 		samples[unit] = unitSample{failed: state == "failed", state: state, invocation: props["InvocationID"]}
 	}
 	return samples, errors.Join(failures...)
+}
+
+// showUnit is `systemctl show -p ActiveState -p InvocationID <unit>`, read
+// into its properties, with no judgement of what they say.
+func showUnit(systemctl, unit string) (map[string]string, error) {
+	out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "InvocationID", unit)
+	props := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			props[k] = v
+		}
+	}
+	return props, err
+}
+
+// unitInvocation is the unit's current InvocationID as systemctl answers it,
+// or "" when systemctl could not be run or did not answer its ActiveState.
+// An ActiveState that is empty or not systemd's is not judged here: it is
+// unusable as recovery evidence (sampleUnitsFor), but it does not make the
+// invocation systemd named any less the run's identity, so the hook keys its
+// page by it as before (docs/manual/server.md, "A failed unit": one page per
+// failure, keyed by systemd's invocation ID).
+func unitInvocation(systemctl, unit string) string {
+	props, err := showUnit(systemctl, unit)
+	if _, answered := props["ActiveState"]; err != nil || !answered {
+		return ""
+	}
+	return props["InvocationID"]
 }
 
 // checkResolveUnits refuses, at startup, a -resolve-units name that is not a

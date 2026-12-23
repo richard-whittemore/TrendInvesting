@@ -456,12 +456,286 @@ func TestTheStateAtStartPageNamesAFailedTradingUnit(t *testing.T) {
 	}
 }
 
+// The startup alert is told from the usable samples whether or not another
+// trading unit's sample was usable; only the unit-failure step is skipped, so
+// that firing sends no unit-failure backup page, reminder or resolution, and
+// its error says only that (docs/manual/server.md, "A failed unit").
+func TestAnUnusableSampleSkipsTheUnitStepButNotTheStateAtStartPage(t *testing.T) {
+	withBaseline(t)
+	const engine, adapter = "ti-engine@boost.service", "ti-adapter-boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	// The adapter has an open unit-failure incident, paged before the firing's
+	// sample, so a resolution could end it if the skip regressed.
+	if err := notifyAt(t, r, dir, systemd, twoChannels(), t0.Add(55*time.Minute), adapter); err != nil {
+		t.Fatal(err)
+	}
+	systemd.fail(engine)
+	systemd.state(adapter, "confused")
+	backups := map[string]int{ntfyHost: pagesFor(r, ntfyHost, engine), pdHost: pagesFor(r, pdHost, engine)}
+	// A log with nothing in force: only the failed engine makes a standing.
+	path := writeRun(t, dir, haltedEntries(t)[:3])
+	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+		"-units", engine + "," + adapter, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r})
+	if err == nil || !strings.Contains(err.Error(), "no unit-failure backup page, reminder or resolution at this firing") {
+		t.Errorf("err = %v, want one scoping the skip to the unit-failure step", err)
+	}
+	for _, host := range []string{ntfyHost, pdHost} {
+		if n := count(r.to(host), "state at reporter start"); n != 1 {
+			t.Errorf("%s took %d state-at-start pages, want 1: %v", host, n, r.to(host))
+		}
+		for _, m := range r.to(host) {
+			if strings.Contains(m, "state at reporter start") && !strings.Contains(m, engine) {
+				t.Errorf("%s: the state-at-start page does not name the failed engine: %q", host, m)
+			}
+		}
+		if n := pagesFor(r, host, engine); n != backups[host] {
+			t.Errorf("%s took %d unit-failure backup pages for the engine, want none: %v", host, n-backups[host], r.to(host))
+		}
+	}
+	if n := count(r.to(pdHost), "unit-failed:"+engine); n != 0 {
+		t.Errorf("%d unit-failure incident messages for the engine, want 0: %v", n, r.to(pdHost))
+	}
+	if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 0 {
+		t.Errorf("%d resolutions at a skipped step, want 0: %v", n, r.to(pdHost))
+	}
+}
+
 func TestAUnitCheckThatCannotRunIsAFailureNotASilence(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	systemd := newStandInSystemd(t)
 	_ = os.Remove(systemd.systemctl())
 	if err := firing(t, r, t.TempDir(), systemd, t0.Add(time.Hour), "ti-adapter-boost.service"); err == nil || !strings.Contains(err.Error(), "systemctl") {
 		t.Fatalf("err = %v, want one naming systemctl", err)
+	}
+}
+
+// unitStateFiring runs one firing for the adapter with the outside heartbeat
+// named, and returns how many pings the heartbeat took and its error.
+func unitStateFiring(t *testing.T, r *relay, dir string, systemd standInSystemd, at time.Time) (int, error) {
+	t.Helper()
+	return unitsStateFiring(t, r, dir, systemd, at, "ti-adapter-boost.service")
+}
+
+// unitsStateFiring is unitStateFiring for the -units list units, with extra
+// flags after them.
+func unitsStateFiring(t *testing.T, r *relay, dir string, systemd standInSystemd, at time.Time, units string, extra ...string) (int, error) {
+	t.Helper()
+	const hb = "hc.private.test"
+	getenv := func(k string) string {
+		if k == "TI_HEARTBEAT_URL" {
+			return "https://" + hb + "/ping/uuid"
+		}
+		return twoChannels()(k)
+	}
+	before := len(r.to(hb))
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+		"-units", units, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	args = append(args, extra...)
+	err := run(args, getenv, func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r})
+	return len(r.to(hb)) - before, err
+}
+
+// A trading unit's ActiveState that is empty or not one systemd defines is
+// unusable evidence: the check failed, so the open unit-failed incident is
+// kept and the outside heartbeat is withheld (ADR 0019, "Alerting": fail
+// closed; docs/manual/alerts-and-dashboard.md). The incident is still there
+// for the first usable sample to resolve.
+func TestAMalformedUnitStateKeepsTheIncidentAndWithholdsTheHeartbeat(t *testing.T) {
+	for name, state := range map[string]string{"empty": "", "unknown": "confused"} {
+		t.Run(name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.fail("ti-adapter-boost.service")
+			dir := t.TempDir()
+			at := func(i int) time.Time { return t0.Add(time.Hour + time.Duration(i)*5*time.Minute) }
+			if _, err := unitStateFiring(t, r, dir, systemd, at(0)); err != nil {
+				t.Fatal(err)
+			}
+			systemd.fail()
+			systemd.state("ti-adapter-boost.service", state)
+			pings, err := unitStateFiring(t, r, dir, systemd, at(1))
+			if err == nil || !strings.Contains(err.Error(), "ActiveState") {
+				t.Errorf("ActiveState=%q: err = %v, want a failed unit check naming ActiveState", state, err)
+			}
+			if pings != 0 {
+				t.Errorf("ActiveState=%q pinged the heartbeat %d times, want 0", state, pings)
+			}
+			if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 0 {
+				t.Errorf("ActiveState=%q resolved the unit-failed incident (%d resolves), want it kept: %v", state, n, r.to(pdHost))
+			}
+			systemd.state("ti-adapter-boost.service", "active")
+			if pings, err := unitStateFiring(t, r, dir, systemd, at(2)); err != nil || pings != 1 {
+				t.Fatalf("recovered sample: err = %v, pings = %d, want nil and 1", err, pings)
+			}
+			if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 1 {
+				t.Errorf("the kept incident was resolved %d times by the recovered sample, want 1", n)
+			}
+		})
+	}
+}
+
+// A resolve-only unit (the data job) whose ActiveState is empty or unknown is
+// a soft fault: the firing neither fails nor withholds the heartbeat, and the
+// data job's open incident is kept for a usable sample to end (ADR 0019,
+// "Alerting"; docs/manual/server.md, "A failed unit").
+func TestAMalformedDataJobStateIsSoftAndKeepsItsIncident(t *testing.T) {
+	for name, state := range map[string]string{"empty": "", "unknown": "confused"} {
+		t.Run(name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.fail(dataJob)
+			dir := t.TempDir()
+			at := func(i int) time.Time { return t0.Add(time.Hour + time.Duration(i)*5*time.Minute) }
+			fire := func(i int) int {
+				t.Helper()
+				pings, err := unitsStateFiring(t, r, dir, systemd, at(i), "ti-adapter-boost.service", "-resolve-units", dataJob)
+				if err != nil {
+					t.Fatalf("firing %d: %v", i, err)
+				}
+				return pings
+			}
+			fire(0)
+			if n := pagesFor(r, pdHost, dataJob); n != 1 {
+				t.Fatalf("the data job was paged %d times, want 1", n)
+			}
+			systemd.fail()
+			systemd.state(dataJob, state)
+			if pings := fire(1); pings != 1 {
+				t.Errorf("ActiveState=%q for the data job: %d heartbeat pings, want 1", state, pings)
+			}
+			resolved := `"dedup_key":"unit-failed:` + dataJob + `/` + firstRun + `","event_action":"resolve"`
+			if n := count(r.to(pdHost), resolved); n != 0 {
+				t.Errorf("ActiveState=%q resolved the data job's incident, want it kept", state)
+			}
+			systemd.state(dataJob, "inactive")
+			fire(2)
+			if n := count(r.to(pdHost), resolved); n != 1 {
+				t.Errorf("the kept data-job incident was resolved %d times by a usable sample, want 1: %v", n, r.to(pdHost))
+			}
+		})
+	}
+}
+
+// A trading unit systemd gave no usable answer for (its systemctl could not be
+// run or timed out, or its ActiveState is empty or not one systemd defines)
+// checked nothing, so the whole unit step is skipped at that firing, as for
+// any unchecked trading unit: no unit is paged or resolved and no resolve-only
+// unit is asked again under the unit-failure record's lock, so a systemctl
+// that stalls part-way through the start sample is never asked again while
+// that lock, which the hook also waits on, is held (ADR 0019, "Alerting": fail
+// closed; docs/manual/alerts-and-dashboard.md, "The reporter itself", the row
+// `<host>: <unit> failed`). The first firing with usable answers decides.
+func TestAnUnusableTradingSampleSkipsTheWholeUnitStep(t *testing.T) {
+	const engine, adapter = "ti-engine@boost.service", "ti-adapter-boost.service"
+	units := engine + "," + adapter
+	for name, unusable := range map[string]func(standInSystemd){
+		"empty":   func(s standInSystemd) { s.state(adapter, "") },
+		"unknown": func(s standInSystemd) { s.state(adapter, "confused") },
+		"stalled": func(s standInSystemd) { s.breaks(adapter) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.fail(adapter)
+			dir := t.TempDir()
+			at := func(i int) time.Time { return t0.Add(time.Hour + time.Duration(i)*5*time.Minute) }
+			if _, err := unitsStateFiring(t, r, dir, systemd, at(0), units, "-resolve-units", dataJob); err != nil {
+				t.Fatal(err)
+			}
+			// The engine and the data job fail and their hooks miss it; the
+			// adapter's answer is unusable.
+			systemd.fail(engine, dataJob)
+			unusable(systemd)
+			before := count(strings.Split(systemd.systemctlCalls(), "\n"), dataJob)
+			pings, err := unitsStateFiring(t, r, dir, systemd, at(1), units, "-resolve-units", dataJob)
+			if err == nil || !strings.Contains(err.Error(), adapter) {
+				t.Errorf("err = %v, want a failed unit check naming the adapter", err)
+			}
+			if pings != 0 {
+				t.Errorf("the heartbeat was pinged %d times, want 0", pings)
+			}
+			if n := count(strings.Split(systemd.systemctlCalls(), "\n"), dataJob) - before; n != 0 {
+				t.Errorf("the data job was asked of systemctl %d times at a firing whose trading sample was unusable, want 0:\n%s", n, systemd.systemctlCalls())
+			}
+			for _, unit := range []string{engine, dataJob} {
+				if n := pagesFor(r, ntfyHost, unit); n != 0 {
+					t.Errorf("%s was paged %d times at a skipped step, want 0", unit, n)
+				}
+			}
+			if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 0 {
+				t.Errorf("%d resolves at a skipped step, want the adapter's incident kept: %v", n, r.to(pdHost))
+			}
+			_ = os.Remove(filepath.Join(systemd.dir, "broken"))
+			systemd.state(adapter, "active")
+			if _, err := unitsStateFiring(t, r, dir, systemd, at(2), units, "-resolve-units", dataJob); err != nil {
+				t.Fatal(err)
+			}
+			for _, unit := range []string{engine, dataJob} {
+				if n := pagesFor(r, ntfyHost, unit); n != 1 {
+					t.Errorf("%s took %d backup pages at the first usable firing, want 1", unit, n)
+				}
+			}
+			if n := count(r.to(pdHost), `"dedup_key":"unit-failed:`+adapter+`/`+firstRun+`","event_action":"resolve"`); n != 1 {
+				t.Errorf("the adapter's kept incident was resolved %d times by its usable sample, want 1: %v", n, r.to(pdHost))
+			}
+		})
+	}
+}
+
+// The hook that systemd handed no invocation (no MONITOR_ variables) names the
+// failed run by the InvocationID systemctl answers, even beside an empty or
+// unknown ActiveState: the state is recovery evidence only, and the run's
+// identity is what keys the page and its journal reason
+// (docs/manual/server.md, "A failed unit").
+func TestTheHookNamesTheRunBySystemdsInvocationBesideAnUnusableState(t *testing.T) {
+	const adapter = "ti-adapter-boost.service"
+	for name, state := range map[string]string{"empty": "", "unknown": "confused"} {
+		t.Run(name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.state(adapter, state)
+			dir := t.TempDir()
+			if err := notify(t, r, dir, systemd, twoChannels(), adapter); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(r.to(pdHost), "\n"); !strings.Contains(got, "unit-failed:"+adapter+"/"+firstRun) {
+				t.Errorf("the hook's page is not keyed by systemd's invocation %s:\n%s", firstRun, got)
+			}
+			if got := strings.Join(r.to(ntfyHost), "\n"); !strings.Contains(got, "ReconcileIncomplete") {
+				t.Errorf("the hook's page lacks the failed run's own journal line:\n%s", got)
+			}
+		})
+	}
+}
+
+// A transitional ActiveState is a state systemd defines, and a monitored
+// trading unit in one is not failed: its incident resolves and the heartbeat
+// is pinged. Of the usable samples only a failed one keeps a trading unit's
+// incident; a resolve-only unit in a transitional state is left as it is
+// (docs/manual/alerts-and-dashboard.md, "The reporter itself", the row
+// `<host>: <unit> failed`).
+func TestATransitionalOrRecoveredUnitStateResolvesTheIncident(t *testing.T) {
+	for _, state := range []string{"active", "activating", "deactivating", "reloading"} {
+		t.Run(state, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.fail("ti-adapter-boost.service")
+			dir := t.TempDir()
+			if pings, err := unitStateFiring(t, r, dir, systemd, t0.Add(time.Hour)); err != nil || pings != 0 {
+				t.Fatalf("failed sample: err = %v, pings = %d, want nil and 0", err, pings)
+			}
+			systemd.fail()
+			systemd.state("ti-adapter-boost.service", state)
+			if pings, err := unitStateFiring(t, r, dir, systemd, t0.Add(time.Hour+5*time.Minute)); err != nil || pings != 1 {
+				t.Errorf("ActiveState=%s: err = %v, pings = %d, want nil and 1", state, err, pings)
+			}
+			if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 1 {
+				t.Errorf("ActiveState=%s: %d resolves, want 1", state, n)
+			}
+		})
 	}
 }
 

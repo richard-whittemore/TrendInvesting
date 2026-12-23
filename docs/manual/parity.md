@@ -299,6 +299,9 @@ statistics) per run.
 
 ## How to run it
 
+In comparison mode, `parity` refuses stray positional arguments and names
+the first one before reading any files.
+
 ```sh
 go run ./cmd/parity \
   -momentum FU_PARITY=$HOME/Desktop/Trend_Investing/data/parity/FU_PARITY_orders.json \

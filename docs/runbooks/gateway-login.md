@@ -81,6 +81,21 @@ Live mode requires an explicit
 `TWS_READONLY_API=yes` or `no`; leave it `yes` until the trading gates permit
 orders. Selecting a login does not authorize orders or change adapter accounts.
 
+Use one `KEY=value` per line. Both staging and rendering skip empty lines and
+lines starting with `#`. They split at the first `=`, so a password can
+contain `=`. If a line lacks `=` or uses a key outside the five listed
+above, staging exits 64. The journal names the file, selector, line number
+and reason without quoting the line, for example
+`ibkr-login-joint.env selected by /etc/trend-investing/gateway-login (joint): line 3: unknown key`.
+Count from 1, including empty lines and comments. Correct that line with
+`sudo ti-secrets edit ibkr-login-joint.env` for `joint`, substituting the
+filename from the journal for any other selection. NUL bytes are forbidden
+anywhere in the file, comments included. Staging stops at the first malformed
+line, and names a NUL byte when that line holds one, for example
+`... (joint): line 3: NUL byte`; an earlier malformed line is reported first.
+The renderer, which checks the whole file again before parsing, reports only
+`NUL byte` (exit 64).
+
 Show or switch the selection without editing any secret:
 
 ```sh

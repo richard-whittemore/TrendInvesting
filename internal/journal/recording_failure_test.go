@@ -1,0 +1,231 @@
+package journal_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+)
+
+func invalidGroup(k int) []event.Envelope {
+	out := []event.Envelope{decisionFor(2, 0), decisionFor(2, 1), decisionFor(2, 2)}
+	out[k].Source = ""
+	return out
+}
+
+func TestRecordingFailureKeepsDurableEvidenceAndStops(t *testing.T) {
+	for k := range 3 {
+		for _, counted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("invalid=%d/counted=%t", k, counted), func(t *testing.T) {
+				d := &disk{}
+				calls := 0
+				var handlerErr error
+				if counted {
+					handlerErr = &event.ProcessingFailedError{InputID: "evt-2", InputType: "test.event", Err: errors.New("counted")}
+				}
+				r := durableRecorder(t, replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+					calls++
+					if in.Sequence == 2 {
+						return invalidGroup(k), handlerErr
+					}
+					return []event.Envelope{decisionFor(in.Sequence, 0)}, nil
+				}), d)
+				driveRecorder(t, r, testInputs(1))
+				want := r.Entries()
+				out, err := r.Apply(t.Context(), testEnvelope(2))
+				if !r.Failed() || out != nil || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("emission %d", k)) {
+					t.Fatalf("released %d decisions, error %v", len(out), err)
+				}
+				var failure *event.ProcessingFailedError
+				if counted && (!errors.As(err, &failure) || !errors.Is(failure, handlerErr)) {
+					t.Errorf("handler error lost: %v", err)
+				}
+				c, ok := r.Committed("evt-2")
+				if !ok || len(c.Decisions) != k || !strings.Contains(c.Refusal, "cannot be journalled") {
+					t.Fatalf("commit = %+v, %t", c, ok)
+				}
+				want = append(want, journal.Entry{Kind: journal.KindInput, Envelope: testEnvelope(2)})
+				for i := range k {
+					want = append(want, journal.Entry{Kind: journal.KindDecision, Envelope: replay.Stamp(testEnvelope(2), decisionFor(2, i), uint64(i+2))})
+				}
+				assertEntries(t, recoverLog(t, d.durable).Entries, want)
+				if out, err := r.Apply(t.Context(), testEnvelope(3)); err == nil || out != nil || calls != 2 {
+					t.Errorf("later input reached handler: calls=%d, released=%d, err=%v", calls, len(out), err)
+				}
+				assertEntries(t, recoverLog(t, d.durable).Entries, want)
+			})
+		}
+	}
+}
+
+func TestRecordingFailurePreservesAppendAndHandlerCauses(t *testing.T) {
+	for _, stamp := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stamp=%t", stamp), func(t *testing.T) {
+			d := &disk{}
+			handlerErr := errors.New("handler failed")
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				if stamp {
+					return invalidGroup(1), handlerErr
+				}
+				return []event.Envelope{decisionFor(2, 0)}, handlerErr
+			}), d)
+			d.failSync = true
+			out, err := r.Apply(t.Context(), testEnvelope(2))
+			var durability *journal.DurabilityError
+			if out != nil || !errors.As(err, &durability) || !errors.Is(err, handlerErr) || stamp && !strings.Contains(err.Error(), "emission 1") {
+				t.Errorf("released=%d, err=%v, want all causes", len(out), err)
+			}
+			assertCommitted(t, "failed sync", r, testEnvelope(2), false)
+			if _, err := r.Apply(t.Context(), testEnvelope(3)); !errors.As(err, &durability) {
+				t.Fatalf("later input: %v", err)
+			}
+		})
+	}
+}
+
+func TestRecordingFailureReleasesNoDecisionsThroughReplay(t *testing.T) {
+	burst, _ := burstHandler(journal.MaxEmissionsPerInput+1, nil).Apply(t.Context(), testEnvelope(2))
+	for _, name := range []string{"first", "middle", "last", "ceiling", "mixed ceiling"} {
+		for _, mode := range []string{"Apply", "Run", "durable"} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				out := burst
+				switch name {
+				case "first":
+					out = invalidGroup(0)
+				case "middle":
+					out = invalidGroup(1)
+				case "last":
+					out = invalidGroup(2)
+				case "mixed ceiling":
+					// Keep the all-valid fixture independent of subtest order.
+					out = append([]event.Envelope(nil), burst...)
+					out[1].Source = ""
+				}
+				handlerErr := errors.New("handler failed")
+				calls := 0
+				handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+					calls++
+					if in.Sequence == 2 {
+						return out, handlerErr
+					}
+					return []event.Envelope{decisionFor(in.Sequence, 0)}, nil
+				})
+				r := journal.NewRecorder(handler)
+				if mode == "durable" {
+					r = durableRecorder(t, handler, &disk{})
+				}
+				engine, err := replay.New(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []event.Envelope
+				if mode == "Run" {
+					got, err = engine.Run(t.Context(), testInputs(3))
+					if len(got) != 1 || got[0].Sequence != 1 || got[0].ID != decisionFor(1, 0).ID {
+						t.Errorf("Run released %d decisions, want only the first input's", len(got))
+					}
+					if _, ok := engine.Next(); ok {
+						t.Error("Run moved Apply's cursor")
+					}
+				} else {
+					if _, err := engine.Apply(t.Context(), testEnvelope(1)); err != nil {
+						t.Fatal(err)
+					}
+					got, err = engine.Apply(t.Context(), testEnvelope(2))
+					if got != nil {
+						t.Errorf("Apply released %d decisions", len(got))
+					}
+					if next, ok := engine.Next(); !ok || next != 3 {
+						t.Errorf("next=%d, %v", next, ok)
+					}
+				}
+				var ceiling *journal.EmissionLimitError
+				if !errors.Is(err, handlerErr) || errors.As(err, &ceiling) != (len(out) > journal.MaxEmissionsPerInput) {
+					t.Errorf("causes: %v", err)
+				}
+				if got, err := engine.Apply(t.Context(), testEnvelope(3)); got != nil || err == nil || calls != 2 {
+					t.Errorf("later Apply: released=%d, err=%v, calls=%d", len(got), err, calls)
+				}
+				if len(out) > journal.MaxEmissionsPerInput {
+					assertCommitted(t, "ceiling", r, testEnvelope(2), false)
+				}
+			})
+		}
+	}
+}
+
+func TestRecordingFailureOnResumeIsDivergence(t *testing.T) {
+	for _, name := range []string{"matching prefix", "complete input only", "ceiling", "different prefix"} {
+		t.Run(name, func(t *testing.T) {
+			old := &disk{}
+			log := createLog(t, old)
+			for _, in := range testInputs(3) {
+				group := []journal.Entry{{Kind: journal.KindInput, Envelope: in}}
+				if in.Sequence == 2 && name == "matching prefix" {
+					group = append(group, journal.Entry{Kind: journal.KindDecision, Envelope: replay.Stamp(in, decisionFor(2, 0), 1)})
+				}
+				if err := log.Append(group); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recovery := recoverLog(t, old.durable)
+			d := &disk{}
+			handlerErr := errors.New("handler failed")
+			calls := 0
+			r := durableRecorder(t, replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+				calls++
+				if in.Sequence != 2 {
+					return nil, nil
+				}
+				switch name {
+				case "ceiling":
+					return make([]event.Envelope, journal.MaxEmissionsPerInput+1), handlerErr
+				case "complete input only":
+					return invalidGroup(0), handlerErr
+				default:
+					return invalidGroup(1), handlerErr
+				}
+			}), d)
+			engine, err := replay.New(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = journal.Resume(t.Context(), replay.HandlerFunc(engine.Apply), r, recovery)
+			var divergence *journal.ResumeDivergenceError
+			var ceiling *journal.EmissionLimitError
+			if !errors.As(err, &divergence) || divergence.Input != "evt-2" || !errors.Is(err, handlerErr) || errors.As(err, &ceiling) != (name == "ceiling") {
+				t.Errorf("resume error = %v, want divergence at evt-2 with causes", err)
+			}
+			if _, err := r.Apply(t.Context(), testEnvelope(4)); err == nil || calls != 2 {
+				t.Errorf("continued after failure: calls=%d, err=%v", calls, err)
+			}
+			assertEntries(t, recoverLog(t, d.durable).Entries, recovery.Entries[:1])
+		})
+	}
+}
+
+func TestRecordingFailureAsFirstRunInputReturnsNil(t *testing.T) {
+	for _, ceiling := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ceiling=%t", ceiling), func(t *testing.T) {
+			r := journal.NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				if ceiling {
+					return make([]event.Envelope, journal.MaxEmissionsPerInput+1), nil
+				}
+				return invalidGroup(1), nil
+			}))
+			engine, err := replay.New(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := engine.Run(t.Context(), testInputs(1)); got != nil || err == nil {
+				t.Errorf("Run released %d decisions, err=%v", len(got), err)
+			}
+			assertCommitted(t, "candidate", r, testEnvelope(1), false)
+		})
+	}
+}
