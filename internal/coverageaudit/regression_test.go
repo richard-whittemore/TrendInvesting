@@ -632,6 +632,10 @@ func TestSuppliedProfileRejectsNewerCoverageInputs(t *testing.T) {
 			requireAuditFailure(t, "stale-profile:"+name, "coverage profile is older than "+name+"; regenerate it")
 		})
 	}
+	t.Run("symlinked-root", func(t *testing.T) {
+		const name = "internal/sample/sample_test.go"
+		requireAuditFailure(t, "stale-profile:symlink:"+name, "coverage profile is older than "+name+"; regenerate it")
+	})
 }
 
 func TestSuppliedProfileAcceptsFreshInputs(t *testing.T) {
@@ -900,7 +904,15 @@ func TestCoverageAuditFailure(t *testing.T) {
 		return
 	}
 	if name, ok := strings.CutPrefix(scenario, "stale-profile:"); ok {
+		name, symlink := strings.CutPrefix(name, "symlink:")
 		root, path := freshnessFixture(t, name, true)
+		if symlink {
+			link := filepath.Join(t.TempDir(), "checkout")
+			if err := os.Symlink(root, link); err != nil {
+				t.Fatal(err)
+			}
+			root = link
+		}
 		t.Setenv(profileEnv, path)
 		profile(t, root)
 		return

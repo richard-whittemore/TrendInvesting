@@ -294,22 +294,31 @@ func registerProfileInputs(t *testing.T, root string) {
 	for _, key := range optionalEnvInputs {
 		os.LookupEnv(key)
 	}
-	// The trailing separator makes WalkDir follow a checkout reached through a
-	// symbolic link; links inside the checkout are still registered as links.
-	if err := filepath.WalkDir(root+string(filepath.Separator), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.Name() == ".git" && entry.IsDir() {
-			return filepath.SkipDir
-		}
-		if !entry.IsDir() {
-			_, err = os.Lstat(path)
-		}
+	if err := walkProfileInputs(root, func(path string, _ fs.DirEntry) error {
+		_, err := os.Lstat(path)
 		return err
 	}); err != nil {
 		t.Fatalf("register coverage inputs: %v", err)
 	}
+}
+
+// walkProfileInputs visits repository files for both coverage profile checks
+// (docs/development.md, "The uncovered-branch audit"). The trailing separator
+// makes WalkDir follow a symlinked checkout root without descending through
+// symbolic links inside the checkout.
+func walkProfileInputs(root string, visit func(string, fs.DirEntry) error) error {
+	return filepath.WalkDir(root+string(filepath.Separator), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if entry.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		return visit(path, entry)
+	})
 }
 
 // checkProfileFreshness rejects repository inputs newer than a reused profile.
@@ -322,16 +331,7 @@ func checkProfileFreshness(t *testing.T, root, path string) {
 	if err != nil {
 		t.Fatalf("stat coverage profile %s: %v", path, err)
 	}
-	err = filepath.WalkDir(root, func(name string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			if entry.Name() == ".git" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
+	err = walkProfileInputs(root, func(name string, entry fs.DirEntry) error {
 		rel, err := filepath.Rel(root, name)
 		if err != nil {
 			return err
