@@ -331,7 +331,7 @@ func TestAnInstanceGatewaysTitleTakesItsInstancesInstruction(t *testing.T) {
 		{"host: IB Gateway (trad-ira) is logged out", "sudo systemctl restart ti-gateway@trad-ira"},
 		{"host: IB Gateway (trad-ira) is logged out", "/var/lib/ti-gateway-trad-ira/login-failures"},
 		{"host: IB Gateway (trad-ira) reset wait", "Let the bounded reset wait finish."},
-		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "sudo systemctl restart ti-gateway@trad-ira"},
+		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
 	} {
 		if got := WhatToDo(c.title); !strings.Contains(got, c.want) {
 			t.Errorf("%q: %q lacks %q", c.title, got, c.want)
@@ -339,72 +339,51 @@ func TestAnInstanceGatewaysTitleTakesItsInstancesInstruction(t *testing.T) {
 	}
 }
 
-// TestTheUnreachablePageChecksTheHealerBeforeAnyRestart: four of the
-// healer's stand-down rows forbid a restart by hand, so the page sends the
-// owner to the healer's journal and states all four before it gives the
-// restart command; since the healer may not have run for the outage, it also
-// puts the adapters' hand-over check before any restart by hand, for the
-// joint Gateway and an instance's alike (server.md, "Gateway healer";
-// ibkr-adapter.md, the RelayCloseTimeout row).
-func TestTheUnreachablePageChecksTheHealerBeforeAnyRestart(t *testing.T) {
-	for _, c := range []struct{ title, journal, unit string }{
-		{"host: IB Gateway is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service", "ti-gateway"},
-		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service", "ti-gateway@trad-ira"},
+// TestTheUnreachablePageChecksTheHealerFirst: four of the healer's
+// stand-down rows send the owner to the healer's own recovery, so the page
+// names the healer's journal and all four rows before anything else, and
+// inside a scheduled IBKR window it waits for the healer, for the joint
+// Gateway and an instance's alike (server.md, "Gateway healer").
+func TestTheUnreachablePageChecksTheHealerFirst(t *testing.T) {
+	for _, c := range []struct{ title, journal string }{
+		{"host: IB Gateway is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service"},
+		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
 	} {
 		got := WhatToDo(c.title)
-		restart := strings.Index(got, "sudo systemctl restart "+c.unit+",")
-		if restart < 0 {
-			t.Fatalf("%q: %q lacks the restart of %s", c.title, got, c.unit)
+		wait := strings.Index(got, "in a scheduled IBKR window, wait for the healer")
+		if wait < 0 {
+			t.Fatalf("%q: %q does not wait for the healer inside a window", c.title, got)
 		}
-		for _, first := range []string{c.journal, "newest row for this outage", "order-busy", "guard-unreadable", "login-problem", "owner-stopped", "do not restart", "whatever the hand-over check shows", "with any other row or no row for this outage", "no row for this outage", "kept stopped", "the healer inactive or failed", "hand-over check", "nothing outstanding", "RelayCloseTimeout", "if any cannot be established, do not restart", "check IBKR's system status"} {
-			if i := strings.Index(got, first); i < 0 || i > restart {
-				t.Errorf("%q: %q does not give %q before the restart command", c.title, got, first)
+		for _, first := range []string{c.journal, "newest row for this outage", "order-busy", "guard-unreadable", "login-problem", "owner-stopped", "“Gateway healer”"} {
+			if i := strings.Index(got, first); i < 0 || i > wait {
+				t.Errorf("%q: %q does not give %q before the wait", c.title, got, first)
 			}
 		}
-		// The absence of a stand-down row authorizes nothing: the healer may
-		// not have run, so outside a window the hand-over check comes first.
-		if strings.Contains(got, "with or without a healer row") || strings.Contains(got, "heal@*") {
-			t.Errorf("%q: %q lets a stand-down row reach the restart or reads every Gateway's healer", c.title, got)
-		}
-		stopped, healer, reread, check := strings.Index(got, "kept stopped"), strings.Index(got, "the healer inactive or failed"), strings.Index(got, "its newest row re-read"), strings.Index(got, "hand-over check showing")
-		if stopped < 0 || healer < stopped || reread < healer || check < reread {
-			t.Errorf("%q: %q does not order adapters stopped, healer finished, its row re-read, hand-over check", c.title, got)
-		}
-		if status := strings.Index(got, "check IBKR's system status"); status < check {
-			t.Errorf("%q: %q does not check IBKR's system status after the hand-over check and before the restart", c.title, got)
-		}
-		if outside, check := strings.Index(got, "Outside one"), strings.Index(got, "hand-over check showing"); outside < 0 || check < outside {
-			t.Errorf("%q: %q does not put the hand-over check on the restart path outside a window", c.title, got)
+		if strings.Contains(got, "heal@*") {
+			t.Errorf("%q: %q reads every Gateway's healer", c.title, got)
 		}
 	}
 }
 
-// TestTheUnreachablePageRefusesARestartAroundTheHealer: the page never has
-// the owner veto a running healer (a reset after its last check cannot cancel
-// its adapter start, and the reset itself makes it write owner-stopped), so it
-// fails closed instead: no restart while the healer runs, and none once it has
-// finished if its newest row, read again, is a stand-down row or its adapter
-// start, or if any adapter is no longer stopped (server.md, "Gateway healer").
-func TestTheUnreachablePageRefusesARestartAroundTheHealer(t *testing.T) {
+// TestTheUnreachablePageRefusesAHandRestart: no check the owner can run by
+// hand yet shows that the healer is not on its way to its own adapter start
+// or that no adapter is handing an order over (queued starts, earlier rows,
+// a lost hand-over record), so outside a window the page fails closed: no
+// restart of the Gateway and no adapter start by hand, stop for the
+// developer (server.md, "Gateway healer").
+func TestTheUnreachablePageRefusesAHandRestart(t *testing.T) {
 	for _, title := range []string{
 		"host: IB Gateway is logged in but IBKR's servers are unreachable",
 		"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable",
 	} {
 		got := WhatToDo(title)
-		restart := strings.Index(got, "Then check IBKR's system status")
-		for _, c := range []struct{ refused, says string }{
-			{"the healer still running", "not while it runs"},
-			{"the healer having started an adapter", "no adapter-start step"},
-			{"a stand-down row written after the first read", "no stand-down row"},
-			{"an adapter no longer stopped", "every adapter still stopped"},
-		} {
-			if i := strings.Index(got, c.says); i < 0 || restart < 0 || i > restart {
-				t.Errorf("%q: %q does not refuse a restart on %s (%q) before the restart", title, got, c.refused, c.says)
-			}
+		wait, refuse := strings.Index(got, "wait for the healer"), strings.Index(got, "do not restart the Gateway or start the adapters yourself")
+		if refuse < 0 || refuse < wait || !strings.Contains(got[refuse:], "tell the developer") {
+			t.Errorf("%q: %q does not refuse a hand restart after the wait and send the owner to the developer", title, got)
 		}
-		for _, veto := range []string{"vetoed", "reset-failed"} {
-			if strings.Contains(got, veto) {
-				t.Errorf("%q: %q still has the owner veto a running healer (%q)", title, got, veto)
+		for _, restart := range []string{"systemctl restart", "restart only after", "hand-over check showing", "reset-failed", "vetoed", "approve any phone prompt"} {
+			if strings.Contains(got, restart) {
+				t.Errorf("%q: %q still gives a hand restart (%q)", title, got, restart)
 			}
 		}
 	}

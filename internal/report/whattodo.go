@@ -49,8 +49,9 @@ const acknowledgeAlert = `Run operator acknowledge with the full key, looking it
 // or bold). Pushover, the size-capped channel, sends this sentence in place
 // of the full text (docs/manual/alerts-and-dashboard.md, "Pushover details").
 // The IBKR-unreachable entry is the exception: it carries the cell's whole
-// remedy, every sentence, since the stand-down rows, the order of checks and
-// the restart come after the first (the same "Pushover details" part).
+// remedy, every sentence, since the stand-down rows, the wait for the healer
+// and the refusal of a hand restart come after the first (the same "Pushover
+// details" part).
 // A row whose cell gives one clause per value of the title's last value (a
 // margin cushion's level, a withheld sale's reason) has them in by, keyed by
 // that value, after the cell's first sentence in do when the cell opens with
@@ -183,7 +184,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: %s session used by another login",
 		"Stop using that username elsewhere.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
-		"First read journalctl -u ti-gateway-heal@ti-adapter-boost.service.service: if its newest row for this outage is order-busy, guard-unreadable, login-problem or owner-stopped, do not restart, whatever the hand-over check shows. Otherwise, in a scheduled IBKR window, wait for the healer. Outside one, with any other row or no row for this outage, restart only after, in order: adapters kept stopped; the healer inactive or failed (not while it runs); its newest row re-read: no stand-down row, no adapter-start step, every adapter still stopped; the hand-over check showing nothing outstanding (server.md, “Gateway healer”; ibkr-adapter.md, RelayCloseTimeout); if any cannot be established, do not restart. Then check IBKR's system status, sudo systemctl restart ti-gateway, approve any phone prompt, start the adapters.", nil, nil},
+		"First read journalctl -u ti-gateway-heal@ti-adapter-boost.service.service: if its newest row for this outage is order-busy, guard-unreadable, login-problem or owner-stopped, follow server.md, “Gateway healer”. Otherwise, in a scheduled IBKR window, wait for the healer. Outside one, or if the healer has not recovered the Gateway, do not restart the Gateway or start the adapters yourself: stop and tell the developer (server.md, “Gateway healer”).", nil, nil},
 }
 
 // whatToDoFallback is what to do for a title the table does not know: find

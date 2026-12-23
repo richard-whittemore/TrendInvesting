@@ -117,17 +117,11 @@ First read the Boost Gateway's own healer journal
 (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`). If its
 newest row for this outage is `login-problem`, `order-busy`, `guard-unreadable`
 (it could not tell whether an order is being handed over) or `owner-stopped`,
-do not restart the Gateway by hand, whatever the hand-over check shows: follow
-the server manual. Otherwise, inside
-a scheduled IBKR window, wait for the Gateway healer. The healer acts only on
-an adapter's exit 3 with the restart remedy, so it may not have run for this
-outage: outside a window, with any other row or no row for this outage, restart by hand only after, in order: the adapters kept stopped; the healer inactive or failed (not while it runs); its newest row re-read: no stand-down row, no adapter-start step, every adapter still stopped; then the server manual's hand-over check showing nothing outstanding (each `pending.json.handover` read and every
-order it marks as being handed over settled, as
-[IBKR adapter](ibkr-adapter.md) says, including its `RelayCloseTimeout` row).
-If any of these cannot be established, do not restart: follow the server manual.
-Then check IBKR's system status, restart the Gateway
-(`sudo systemctl restart ti-gateway`), approve a phone prompt if one comes, and
-start the affected adapters per [Gateway login](../runbooks/gateway-login.md). See the server manual's
+follow the server manual. Otherwise, inside a scheduled IBKR window, wait for
+the Gateway healer. Outside a window, or if the healer has not recovered the
+Gateway, do not restart the Gateway or start the affected adapters by hand:
+the healer may still be on its way to its own adapter start, and an adapter
+may be handing an order over, so stop and tell the developer. See the server manual's
 [The Gateway is logged out](server.md#the-gateway-is-logged-out), its "Gateway healer" part, for the healer's gates and restart limit.
 Each Gateway has one owning reporter. Boost watches `ti-gateway.service` and
 only `ti-adapter-boost.service`; its titles, incident key and
@@ -216,7 +210,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<host>: the server's clock failed its check` | Class: capital-safety |
 | `<host>: IB Gateway session used by another login` (with the instance name for a separate Gateway) | Class: capital-safety. Urgent one-shot, once per new dialog, sent to every channel at once, at any hour, and resolved immediately after delivery. It cannot wait for session-near because it resolves at once. Another login used the Gateway's username. IBC documents keeping or recovering the session against another TWS or Gateway session; the same is expected for the IBKR app and website, but is not yet confirmed by a real event. Stop using that username elsewhere. If the Gateway's logged-out page follows, the setting did not hold, and that page's remedy applies. See [server](server.md#when-another-login-takes-the-gateways-session) |
 | `<host>: IB Gateway is logged out` | Class: operational |
-| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident. First read `journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`: if its newest row for this outage is `order-busy`, `guard-unreadable`, `login-problem` or `owner-stopped`, do not restart, whatever the hand-over check shows. Otherwise, in a scheduled IBKR window, wait for the healer. Outside one, with any other row or no row for this outage, restart only after, in order: adapters kept stopped; the healer inactive or failed (not while it runs); its newest row re-read: no stand-down row, no adapter-start step, every adapter still stopped; the hand-over check showing nothing outstanding (server.md, “Gateway healer”; ibkr-adapter.md, `RelayCloseTimeout`); if any cannot be established, do not restart. Then check IBKR's system status, `sudo systemctl restart ti-gateway`, approve any phone prompt, start the adapters |
+| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident. First read `journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`: if its newest row for this outage is `order-busy`, `guard-unreadable`, `login-problem` or `owner-stopped`, follow server.md, “Gateway healer”. Otherwise, in a scheduled IBKR window, wait for the healer. Outside one, or if the healer has not recovered the Gateway, do not restart the Gateway or start the adapters yourself: stop and tell the developer (server.md, “Gateway healer”). |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)` | Class: capital-safety |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held` | Class: capital-safety |
 | `<instance>: sell of <instrument> ended <how>, <n> shares unsold at its end; a later rebalance has since been decided` | Class: capital-safety |
@@ -819,8 +813,8 @@ page has four parts, each separated by a blank line:
    clause of the alert's own level or reason; an unknown one points to this
    chapter's index of alerts. The IBKR-unreachable notice is an exception:
    its page carries the cell's whole remedy, every sentence, since the
-   stand-down rows, the order of checks and the restart command come after
-   the first. A Gateway named with its instance, `IB Gateway
+   stand-down rows, the wait for the healer and the refusal of a hand restart
+   come after the first. A Gateway named with its instance, `IB Gateway
    (trad-ira)`, gets the joint Gateway's sentence with that instance's unit
    (`ti-gateway@trad-ira`), login-failures file and healer journal
    (`ti-gateway-heal@ti-adapter@trad-ira.service.service`). An open alert sent again
@@ -2530,7 +2524,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<host>: the server's clock failed its check` (the server's name, not an account's) | Class: capital-safety. urgent | this chapter, below, and [server](server.md), "The clock" |
 | `<host>: IB Gateway session used by another login` (with the instance name for a separate Gateway) | Class: capital-safety. Urgent one-shot, once per new dialog, sent to every channel at once, at any hour, and resolved immediately after delivery. It cannot wait for session-near because it resolves at once. Another login used the Gateway's username. IBC documents keeping or recovering the session against another TWS or Gateway session; the same is expected for the IBKR app and website, but is not yet confirmed by a real event. Stop using that username elsewhere. If the Gateway's logged-out page follows, the setting did not hold, and that page's remedy applies. | [server](server.md#when-another-login-takes-the-gateways-session) |
 | `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible | [server](server.md), "The Gateway is logged out" |
-| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible. Names the accounts whose adapters show unresolved loss | First read `journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`: if its newest row for this outage is `order-busy`, `guard-unreadable`, `login-problem` or `owner-stopped`, do not restart, whatever the hand-over check shows. Otherwise, in a scheduled IBKR window, wait for the healer. Outside one, with any other row or no row for this outage, restart only after, in order: adapters kept stopped; the healer inactive or failed (not while it runs); its newest row re-read: no stand-down row, no adapter-start step, every adapter still stopped; the hand-over check showing nothing outstanding (server.md, “Gateway healer”; ibkr-adapter.md, `RelayCloseTimeout`); if any cannot be established, do not restart. Then check IBKR's system status, `sudo systemctl restart ti-gateway`, approve any phone prompt, start the adapters |
+| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible. Names the accounts whose adapters show unresolved loss | First read `journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`: if its newest row for this outage is `order-busy`, `guard-unreadable`, `login-problem` or `owner-stopped`, follow server.md, “Gateway healer”. Otherwise, in a scheduled IBKR window, wait for the healer. Outside one, or if the healer has not recovered the Gateway, do not restart the Gateway or start the adapters yourself: stop and tell the developer (server.md, “Gateway healer”). |
 | `<host>: IB Gateway reset wait` | Class: operational. urgent; same Gateway incident | [server](server.md), "What can go wrong, and what happens then" |
 | `<host>: <unit> failed` (the server's name and the failed unit's, such as `ti-adapter-boost.service`) | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent | this chapter, below, and [server](server.md), "A failed unit"; the engine's and adapter's chapters have a row for their own unit |
 | `<host>: <unit> still failing` | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent, at most hourly | this chapter, "The reporter itself" |
