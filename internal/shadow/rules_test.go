@@ -20,11 +20,11 @@ func TestAnInputRecordedTwiceStopsTheLogNamingIt(t *testing.T) {
 	again.Sequence = 4
 	again.EventTime = inputs[2].EventTime.AddDate(0, 0, 1)
 	again.RecordedAt = again.EventTime
-	recovery := recorded(t, echo{version: "v"}, append(inputs, again))
+	recovery := recorded(t, echo{version: testVersion}, append(inputs, again))
 	if len(recovery.Entries) != 8 {
 		t.Fatalf("the fixture recorded %d records, want 8", len(recovery.Entries))
 	}
-	run, err := Replay(context.Background(), recovery, echo{version: "v"})
+	run, err := Replay(context.Background(), recovery, echo{version: testVersion}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}

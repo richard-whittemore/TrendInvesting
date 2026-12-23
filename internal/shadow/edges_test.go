@@ -14,10 +14,10 @@ import (
 )
 
 func TestACancelledReplayStops(t *testing.T) {
-	recovery := recorded(t, echo{version: "v"}, sessionInputs(t))
+	recovery := recorded(t, echo{version: testVersion}, sessionInputs(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Replay(ctx, recovery, echo{version: "v"}); !errors.Is(err, context.Canceled) {
+	if _, err := Replay(ctx, recovery, echo{version: testVersion}, testVersion); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Replay = %v, want the cancellation", err)
 	}
 }
@@ -174,11 +174,18 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 	unrecorded := current
 	unrecorded.Run.Stopped = "input not recorded"
 	unrecorded.Run.Differences = []Difference{{Kind: KindNotRecorded}}
+	identity := current
+	identity.Run.Differences = []Difference{{Kind: KindIdentity}}
 	rehashed := empty
 	rehashed.Undeclarable = true
 	rehashed.Run.Stopped = "configuration hash mismatch"
 	rehashed.Run.Differences = []Difference{{Kind: KindConfiguration}}
 	unnamed := LogReport{Name: "old.log", OlderRules: true, Failure: "cannot read account"}
+	olderIdentity := current
+	olderIdentity.Name = "older.log"
+	olderIdentity.OlderRules = true
+	olderIdentity.Run.Differences = []Difference{{Kind: KindIdentity}}
+	olderRefused := LogReport{Name: "older.log", Strategy: "boost", Account: "joint", OlderRules: true, IdentityRefused: true, Failure: "the candidate composed strategy_id"}
 
 	for _, tc := range []struct {
 		name   string
@@ -193,6 +200,9 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 		{"refused close with declared difference", []LogReport{refused}, repair},
 		{"older log missing account", []LogReport{current, unnamed}, repair},
 		{"input not recorded", []LogReport{unrecorded}, repair},
+		{"wrong strategy identity", []LogReport{identity}, repair},
+		{"older log with a strategy identity difference", []LogReport{current, olderIdentity}, repair},
+		{"older log whose candidate identity was refused", []LogReport{current, olderRefused}, repair},
 		{"configuration hash mismatch", []LogReport{rehashed}, repair + " " + copyLogs},
 		{"undeclared difference", []LogReport{changed}, review},
 		{"multiple causes", []LogReport{changed, unreadable, missing}, repair + " " + review + " " + copyLogs},
