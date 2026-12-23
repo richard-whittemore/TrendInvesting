@@ -480,6 +480,45 @@ func TestDashboardDamagedBoostSaleRefusal(t *testing.T) {
 	}
 }
 
+// A damaged mark leaves that fill and later fills undecided. It does
+// not undo a known refusal earlier in the log (journal.Refusals).
+func TestDashboardUndecidableLateFill(t *testing.T) {
+	s := newStream(t)
+	for _, id := range []string{"refused", "damaged", "later"} {
+		s.salePlanned(0, id)
+		s.saleReleased(0, id, true)
+		s.twFill(0, "first:"+id, id, 5)
+		s.lifecycle(0, "end:"+id, id, event.OrderLifecycleStatusCanceled)
+	}
+	s.twFill(1, "known", "refused", 15)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:known", day(1),
+		event.InputRefusedPayload{InputID: "known", InputType: event.FillEventType, Reason: markedReason})
+	s.twFill(2, "late", "damaged", 15)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:late", day(2),
+		event.InputRefusedPayload{InputID: "late", InputType: event.FillEventType, Reason: markedReason})
+	s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-processing-failed:late", day(2),
+		event.InputProcessingFailedPayload{InputID: "late", InputType: event.FillEventType, Outcome: event.OutcomeProcessingFailed, Reason: "processing failed"})
+	s.twFill(3, "last", "later", 15)
+	entries := entriesOf(s)
+	if _, _, err := report.JournalAlerts(s.out, entries, "boost"); !errors.Is(err, journal.ErrMoreThanOneMark) {
+		t.Fatalf("reporter error = %v, want journal refused for two marks", err)
+	}
+	got, err := report.JournalAlertsForDashboard(s.out, entries, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 3 || len(ofKind(got, report.KindSaleFilled)) != 3 || len(ofKind(got, report.KindJournalRefused)) != 1 {
+		t.Fatal("want three cancellations, only the original fills and the unreadable orders warning")
+	}
+	if !strings.Contains(failed[0].Body, "15 unfilled in the log") {
+		t.Error("lost the known refusal before the damaged mark")
+	}
+	for _, a := range failed[1:] {
+		checkUnreconciledSale(t, a, "5 of 20 filled", "15 unfilled")
+	}
+}
+
 // A processing failure proves the engine counted that input, but still
 // refuses the journal for orders (ADR 0027, note of 2026-12-17).
 func TestDashboardBoostSaleCountedBeforeFailure(t *testing.T) {

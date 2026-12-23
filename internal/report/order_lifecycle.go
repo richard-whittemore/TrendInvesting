@@ -134,10 +134,10 @@ type Order struct {
 // by the risk gate's fill rule (risklimit.CheckFill, which
 // risklimit.Gate.ObserveFill applies), not by event.OrderReports: the rule
 // accepts a fill its order's release describes whatever the lifecycle
-// reports before it said, a late fill after a cancellation included, so such
-// a fill acknowledges the order (ADR 0022). A fill that cannot be read is
-// unread whatever order it names, as above. A fill the rule refuses, or the
-// engine refuses before its rule reads it (neverSent), acknowledges
+// reports before it said. Even a late fill after a cancellation acknowledges
+// the order (docs/manual/order-lifecycle.md, "What it does"). A fill that
+// cannot be read is unread whatever order it names, as above. A fill the
+// rule refuses, or the engine refuses before its rule reads it (neverSent), acknowledges
 // nothing and is returned as unread when it names a released order, whatever
 // that order's state, as in a momentum run; the order itself still alerts as
 // unacknowledged when it is due. One refused execution is returned once
@@ -146,10 +146,10 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 	return orderLifecycles(entries, strategyID, nil)
 }
 
-// orderLifecycles also records the venue reports the engine read, by entry
-// position, when accepted is supplied for sale alerts (ADR 0019, "Alerting").
-// A repeated refusal may raise no new page, so only an explicit acceptance
-// counts. A processing failure permits that input alone to pass the usual
+// orderLifecycles also records verdicts on venue reports by entry position
+// when accepted is supplied for sale alerts (ADR 0019, "Alerting"). Record
+// even a repeated refusal that raises no new page. A missing verdict means
+// unknown. A processing failure permits that input alone to pass the usual
 // checks for paging (journal.Refusals, ADR 0027, note of 2026-12-17).
 // The orders still fail to read and later reports remain undecided.
 func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[int]bool) ([]Order, []UnreadReport, error) {
@@ -221,8 +221,8 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				continue
 			}
 			u, readReport := acknowledge(e, marked, strategyID, byID, reports, fills, boost)
-			if readReport && accepted != nil {
-				accepted[i] = true
+			if accepted != nil && (e.Type == event.FillEventType || e.Type == event.OrderLifecycleEventType) {
+				accepted[i] = readReport
 			}
 			if u != nil {
 				// Refused, it still names its order, whose retirement the

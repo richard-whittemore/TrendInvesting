@@ -105,7 +105,8 @@ func compareSaleAlerts(t *testing.T, envelopes, fromLog []report.Alert) {
 	}
 }
 
-// A late execution still counts after an accepted cancellation (ADR 0022).
+// A late Boost execution still counts after an accepted cancellation
+// (docs/manual/order-lifecycle.md, "What it does").
 func TestBoostSaleLateFillAfterCancellation(t *testing.T) {
 	s := newStream(t)
 	s.salePlanned(0, "sale")
@@ -119,7 +120,8 @@ func TestBoostSaleLateFillAfterCancellation(t *testing.T) {
 }
 
 // The cancellation stays in the journal, but the page must include late
-// executions the engine accepted (ADR 0022, manual "What triggers an alert").
+// executions the engine accepted (docs/manual/alerts-and-dashboard.md,
+// "What triggers an alert").
 func TestFailedSaleReflectsAcceptedLateFills(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -207,6 +209,175 @@ func TestFailedSaleWarnsOfUnreconciledLateFill(t *testing.T) {
 				t.Errorf("want an IBKR check without a remaining quantity, got %s", body)
 			}
 		})
+	}
+}
+
+// A readable fill for a planned order that is not a sale (an ordinary
+// buy) says nothing about any sale, so a failed sale keeps its definite
+// remainder (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+func TestFailedSaleIgnoresFillOfAnotherPlannedOrder(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 6)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.planned(3, "buy", 5)
+	s.released(3, "buy", 5)
+	s.add(event.FillEventType, event.FillTargetWeightVersion, "bought", day(3),
+		event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "buy", FillID: "bought", InstrumentID: "SPY",
+			Side: event.OrderSideBuy, Quantity: 5, Price: 100, Commission: 1, FilledAt: day(3)})
+	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
+	if len(failed) != 1 || !strings.Contains(failed[0].Body, "6 of 20 filled") ||
+		!strings.Contains(failed[0].Body, "14 unfilled in the log") || strings.Contains(failed[0].Body, "cannot be reconciled") {
+		t.Fatalf("a buy fill put the failed sale in doubt: %+v", failed)
+	}
+}
+
+// A readable fill naming no planned order may carry a damaged sale ID, so
+// every released sale is in doubt.
+func TestFailedSaleDoubtsFillOfUnknownOrder(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 6)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(3, "stray", "sa1e", 7)
+	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
+	if len(failed) != 1 {
+		t.Fatalf("want one failed sale, got %d", len(failed))
+	}
+	checkUnreconciledSale(t, failed[0], "6 of 20 filled", "14 unfilled")
+}
+
+// A late fill sent twice counts once. Only the same execution can use
+// that fill ID again (risklimit.CheckFill, event.TargetWeightFillPayload.SameExecution).
+func TestFailedSaleLateFillResend(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 6)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	late := event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "sale", FillID: "late", InstrumentID: "SPY",
+		Side: event.OrderSideSell, Quantity: 7, Price: 96, Commission: 1, FilledAt: day(3)}
+	s.add(event.FillEventType, event.FillTargetWeightVersion, "late", day(3), late)
+	s.add(event.FillEventType, event.FillTargetWeightVersion, "resent", day(4), late)
+	got := alertsOf(t, s)
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 1 || len(ofKind(got, report.KindSaleFilled)) != 2 ||
+		!strings.Contains(failed[0].Title, "failed") || !strings.Contains(failed[0].Body, "13 of 20 filled") ||
+		!strings.Contains(failed[0].Body, "7 unfilled in the log") {
+		t.Fatal("an identical late resend must leave 13 of 20 filled and the sale failed")
+	}
+	for _, tc := range []struct {
+		name            string
+		version         uint32
+		quantity, scale int64
+	}{
+		{"quantity", event.FillTargetWeightVersion, 5, 0},
+		{"scale", event.FillTargetWeightFractionalVersion, 7, event.FractionalQuantityScale},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conflict := late
+			conflict.Quantity, conflict.QuantityScale = tc.quantity, tc.scale
+			run := *s
+			run.t, run.out = t, slices.Clone(s.out)
+			run.add(event.FillEventType, tc.version, "conflict", day(5), conflict)
+			got := alertsOf(t, &run)
+			failed := ofKind(got, report.KindSaleFailed)
+			if len(failed) != 1 || len(ofKind(got, report.KindSaleFilled)) != 2 {
+				t.Fatal("conflicting resend changed the sale alerts")
+			}
+			checkUnreconciledSale(t, failed[0], "13 of 20 filled", "7 unfilled")
+		})
+	}
+}
+
+// A refused excess execution cannot reopen a sale completed by a late
+// fill (manual, "What triggers an alert").
+func TestCompleteLateSaleWarnsOfRefusedExcess(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(2, "late", "sale", 20)
+	s.twFill(3, "late", "sale", 1)
+	s.out[len(s.out)-1].ID = "extra"
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:extra", day(3),
+		event.InputRefusedPayload{InputID: "extra", InputType: event.FillEventType, Reason: markedReason})
+	got, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 1 || len(ofKind(got, report.KindSaleFilled)) != 1 || len(ofKind(got, report.KindVenueReportUnread)) != 1 {
+		t.Fatal("want one cancellation, one counted fill and one unread report")
+	}
+	a := failed[0]
+	checkUnreconciledSale(t, a, "20 of 20 filled", "unfilled")
+	if !strings.Contains(a.Title, "complete") || !strings.Contains(a.Body, "Do not place another order") || strings.Contains(a.Body, "by hand") {
+		t.Errorf("completed sale must rule out another sale: %s", a.Body)
+	}
+}
+
+// An unreadable fill or one without an exact sale match leaves every
+// sale already released in doubt (manual, "What triggers an alert").
+func TestUnmatchedFillWarnsEveryReleasedSale(t *testing.T) {
+	for _, tc := range []struct {
+		name, client string
+		unreadable   bool
+	}{
+		{"damaged ID", "sale-a ", true},
+		{"exact ID but unreadable", "sale-a", true},
+		{"truncated", "sale-", false},
+		{"whitespace", " ", false},
+		{"unknown", "another", false},
+		{"planned only", "future", false},
+		{"unknown version without ID", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStream(t)
+			for _, id := range []string{"sale-a", "sale-b"} {
+				s.salePlanned(0, id)
+				s.saleReleased(0, id, true)
+				s.twFill(0, "first:"+id, id, 5)
+				s.lifecycle(0, "end:"+id, id, event.OrderLifecycleStatusCanceled)
+			}
+			s.salePlanned(1, "future")
+			switch {
+			case tc.client == "":
+				s.add(event.FillEventType, 99, "late", day(1), map[string]int{"quantity": 15})
+			case tc.unreadable:
+				s.add(event.FillEventType, event.FillTargetWeightVersion, "late", day(1),
+					map[string]string{"client_order_id": tc.client, "quantity": "unknown"})
+			default:
+				s.twFill(1, "late", tc.client, 15)
+			}
+			s.saleReleased(2, "future", true)
+			s.lifecycle(2, "end:future", "future", event.OrderLifecycleStatusCanceled)
+			got := alertsOf(t, s)
+			failed := ofKind(got, report.KindSaleFailed)
+			if len(failed) != 3 || len(ofKind(got, report.KindSaleFilled)) != 2 {
+				t.Fatal("want three cancellations and only the two original fills")
+			}
+			for _, a := range failed[:2] {
+				checkUnreconciledSale(t, a, "5 of 20 filled", "15 unfilled")
+				if !strings.Contains(a.Body, "every sale released") {
+					t.Errorf("%s: missing warning about every sale released", a.Key)
+				}
+			}
+			if !strings.Contains(failed[2].Body, "20 unfilled in the log") {
+				t.Error("fill affected a sale released later")
+			}
+		})
+	}
+}
+
+func checkUnreconciledSale(t *testing.T, a report.Alert, counted, remainder string) {
+	t.Helper()
+	if !strings.Contains(a.Body, counted) || !strings.Contains(a.Body, "cannot be reconciled") ||
+		!strings.Contains(a.Body, "Check IBKR") || strings.Contains(a.Body, remainder) {
+		t.Errorf("%s: want %s and an IBKR warning, got unreconciled=%t, %q shown=%t", a.Key, counted,
+			strings.Contains(a.Body, "cannot be reconciled"), remainder, strings.Contains(a.Body, remainder))
 	}
 }
 

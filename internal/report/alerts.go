@@ -316,6 +316,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
 	pending := sales{}
+	// Every planned order's client order ID, sale or not: a fill naming
+	// none of them may carry a damaged sale ID (sales.fill).
+	plannedIDs := map[string]bool{}
 	// Only envelope-only callers lack the journal's verdict for each report
 	// (orderLifecycles) and must judge fills here by the gate's rule.
 	var engine *boostRejections
@@ -331,8 +334,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// evidence retain their refusal alerts.
 	withheldPicks := map[[2]string]bool{}
 	// A held-back page needs the final engine state and a failed sale
-	// needs late fills (ADR 0022). After the last record, text[i] writes
-	// out[i] without moving the original alert.
+	// needs late fills (docs/manual/order-lifecycle.md, "What it does").
+	// After the last record, text[i] writes out[i] without moving the
+	// original alert.
 	text := map[int]func() Alert{}
 	heldBack := func(e event.Envelope, sell heldBackSell) {
 		if key := sell.key(account); !paged[key] {
@@ -366,9 +370,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	for i, e := range envelopes {
 		out = readings.settle(out, &e)
 		incident.retirements.Observe(e)
-		engineReads := reports.accepted[i]
+		engineReads, decided := reports.accepted[i]
 		if engine != nil {
 			engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
+			decided = true
 		}
 		switch e.Type {
 		case event.AccountSnapshotEventType:
@@ -527,6 +532,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if err := read(e, plannedVersions, &p); err != nil {
 				return nil, err
 			}
+			plannedIDs[p.ClientOrderID] = true
 			pending.plan(p)
 			incident.planned(p)
 			if sell, ok := plannedHeldBack(p); ok && isMomentum(strategy) {
@@ -556,7 +562,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				out = append(out, a)
 			}
 		case event.FillEventType:
-			if a, ok := pending.fill(account, e, engineReads); ok {
+			// An unread fill raises no sale alert. UnreadReportAlerts
+			// pages it (ADR 0019, "Alerting").
+			if a, ok := pending.fill(account, e, engineReads, decided, plannedIDs); ok {
 				out = append(out, a)
 			}
 		case event.OrderLifecycleEventType:

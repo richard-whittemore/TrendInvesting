@@ -372,9 +372,18 @@ sale is incomplete.
 
 The page keeps the time of IBKR's report and counts each accepted fill
 once through the end of the journal the reporter read. A fill recorded
-after delivery can make that count stale. If a fill quantity is unreadable
-or would take the order past its released size, the page warns that the
-quantities cannot be reconciled and gives no remaining quantity.
+after delivery can make that count stale. A channel that already received
+the page does not get a revised copy.
+
+If a fill cannot be read, or its client order ID matches no order the
+log planned (a damaged ID may hide a sale's), check the executions at IBKR for **every
+such sale already released in that log**. Each affected cancellation or
+failure page warns that the quantities cannot be reconciled and gives no
+remaining quantity. The same warning applies to an individual sale if a
+fill uses different quantity units, exceeds the shares left or reuses a
+counted fill ID for a different execution. An identical resend counts
+only once. If the log shows the sale complete despite a warning, verify
+the executions at IBKR and do not place another order.
 
 A refused report still matters at IBKR. The sale may have ended with
 shares unsold, and the program never retries a failed sale. Check the
@@ -386,7 +395,9 @@ If the engine [counted a report before it failed](engine.md#a-report-counted-bef
 the dashboard counts that verified fill or cancellation in the sale alerts.
 The order history still needs investigation. A damaged mark proves nothing
 about its report or later reports, so the dashboard shows no fill or failure
-from those records.
+from those records. If it cannot tell whether the engine counted a fill
+after a cancellation, the dashboard keeps the cancellation, warns that
+the quantities cannot be reconciled and gives no remaining quantity.
 
 A trade the momentum engine skipped (one share costs more than its target,
 or it waits for a working sell: [momentum minimum lot](momentum-minimum-lot.md))

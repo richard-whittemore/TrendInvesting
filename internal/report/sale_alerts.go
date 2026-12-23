@@ -62,12 +62,13 @@ func marginAlarmAlert(account, instance string, e event.Envelope, p event.Margin
 // sale is one sale back to 98% the log records: its plan, its release once
 // the gate passed it, and the executions read for it.
 type sale struct {
-	planned      event.OrderPlannedPayload
-	released     *event.OrderReleasedPayload
-	filled       int64
-	fills        map[string]bool
-	failed       bool
-	unreconciled bool
+	planned       event.OrderPlannedPayload
+	released      *event.OrderReleasedPayload
+	filled        int64
+	fills         map[string]event.TargetWeightFillPayload
+	failed        bool
+	unreconciled  bool
+	unmatchedFill bool
 }
 
 // sales follows the log's sales back to 98% by client order ID, for the
@@ -81,7 +82,7 @@ func (s sales) plan(p event.OrderPlannedPayload) {
 		return
 	}
 	if _, ok := s[p.ClientOrderID]; !ok {
-		s[p.ClientOrderID] = &sale{planned: p, fills: map[string]bool{}}
+		s[p.ClientOrderID] = &sale{planned: p, fills: map[string]event.TargetWeightFillPayload{}}
 	}
 }
 
@@ -129,21 +130,41 @@ func (sl *sale) completeOutcome() string {
 
 // fill reports shares sold once per fill ID (execution.fill versions 5 and
 // 6, ADR 0026 D7-F). The journal path requires orderLifecycles' acceptance.
+// A missing verdict, conflicting resend or excess quantity makes the
+// remainder uncertain without adding shares (ADR 0019, "Alerting").
 // The envelope-only path uses boostRejections.readsFill without the journal's
-// marks. An unreadable or excess quantity makes the remaining quantity
-// uncertain but never adds shares (ADR 0019, "Alerting").
-func (s sales) fill(account string, e event.Envelope, accepted bool) (Alert, bool) {
+// marks. An unreadable fill or one with no exact match puts every sale
+// released so far in doubt (docs/manual/alerts-and-dashboard.md,
+// "What triggers an alert"). Never trust a partially decoded order ID. A
+// readable fill for a planned order that is not a sale (in planned) says
+// nothing about any sale.
+func (s sales) fill(account string, e event.Envelope, accepted, decided bool, planned map[string]bool) (Alert, bool) {
 	var p event.TargetWeightFillPayload
-	if read(e, targetWeightFillVersions, &p) != nil {
-		for id, sl := range s {
-			if sl.released != nil && (p.ClientOrderID == "" || p.ClientOrderID == id) {
-				sl.unreconciled = true
+	err := read(e, targetWeightFillVersions, &p)
+	sl := s[p.ClientOrderID]
+	if err == nil && sl == nil && planned[p.ClientOrderID] {
+		return Alert{}, false
+	}
+	if err != nil || sl == nil || sl.released == nil {
+		for _, candidate := range s {
+			if candidate.released != nil {
+				candidate.unreconciled = true
+				candidate.unmatchedFill = true
 			}
 		}
 		return Alert{}, false
 	}
-	sl, ok := s[p.ClientOrderID]
-	if !ok || sl.released == nil || sl.fills[p.FillID] || p.AccountID != account {
+	if !decided {
+		sl.unreconciled = true
+		return Alert{}, false
+	}
+	if p.AccountID != account {
+		return Alert{}, false
+	}
+	if counted, ok := sl.fills[p.FillID]; ok {
+		if !counted.SameExecution(p) {
+			sl.unreconciled = true
+		}
 		return Alert{}, false
 	}
 	if p.QuantityScale != sl.released.QuantityScale || p.Quantity > sl.released.Quantity-sl.filled {
@@ -153,7 +174,7 @@ func (s sales) fill(account string, e event.Envelope, accepted bool) (Alert, boo
 	if !accepted {
 		return Alert{}, false
 	}
-	sl.fills[p.FillID] = true
+	sl.fills[p.FillID] = p
 	sl.filled += p.Quantity
 	want := sl.released.Quantity
 	filled, wanted := event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale)
@@ -187,7 +208,8 @@ func (s sales) lifecycle(p event.LimitOrderLifecyclePayload) *sale {
 }
 
 // failureAlert keeps the original terminal report and attempt advice, but
-// counts all accepted executions through the end of the log (ADR 0022).
+// counts all accepted executions through the end of the log, including
+// Boost's late fills (docs/manual/order-lifecycle.md, "What it does").
 func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event.LimitOrderLifecyclePayload, attempt attemptAdvice) Alert {
 	want, scale := sl.released.Quantity, sl.released.QuantityScale
 	a := Alert{
@@ -196,7 +218,9 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). The engine counted %s of %s filled. The program will not try the sale again.",
 			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, scale), event.FormatQuantity(want, scale)),
 	}
-	if sl.unreconciled {
+	if sl.unmatchedFill {
+		a.Body += " A fill could not be read or matched to a released sale. The reported fill quantities cannot be reconciled. Check IBKR for the executions of every sale released before that fill was logged."
+	} else if sl.unreconciled {
 		a.Body += " The reported fill quantities cannot be reconciled. Check IBKR for this order and all its executions."
 	}
 	if sl.filled == want {
