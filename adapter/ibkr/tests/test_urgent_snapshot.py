@@ -211,8 +211,9 @@ class ExtraSnapshotTests(unittest.TestCase):
         snap, = self.full()
         self.assertEqual(snap["payload"]["positions"][0]["quantity"], 100)
 
-    def test_a_conflicting_last_list_withholds_the_urgent_snapshot(self):
-        # ADR 0019: even after two agreeing account reads, the last list is inside the cutoff.
+    def test_a_conflicting_last_list_is_read_again_within_the_waits(self):
+        # ADR 0019: even after two agreeing account reads, the last list is inside the cutoff; a list caught
+        # mid-change is read again like an activity change, never published.
         sell = order(client_id=12, action="SELL", order_ref="")
         rows = [(7, contract(), sell, SimpleNamespace(status=s)) for s in ("Submitted", "Cancelled")]
         for ended in (False, True):
@@ -222,11 +223,41 @@ class ExtraSnapshotTests(unittest.TestCase):
                 self.withheld_only(loop)
                 self.fake.open_order_answers = [[], [], rows]
                 self.fake.end_executions = ended
-                loop.step()
+                before = self.reads()
+                with self.assertLogs("ibkr", "WARNING") as logged:
+                    loop.step()
                 self.assertEqual(self.fake.open_order_answers, [])
-                self.assertEqual((self.full(), self.planned()), ([], []))
-                self.assertEqual(loop.outbox.load(), [])
+                self.assertIn("order:12:7", "\n".join(logged.output))
+                if ended:
+                    self.assertEqual(len(self.full()), 1)
+                    self.assertEqual(self.reads() - before, 4, "the conflicting attempt and one more")
+                else:
+                    self.assertEqual((self.full(), self.planned()), ([], []))
                 self.assertTrue(loop.ready())
+
+    def test_a_conflict_on_every_attempt_withholds_the_urgent_snapshot(self):
+        sell = order(client_id=12, action="SELL", order_ref="")
+        rows = [(7, contract(), sell, SimpleNamespace(status=s)) for s in ("Submitted", "Cancelled")]
+        loop = self.started()
+        self.withheld_only(loop)
+        self.fake.open_order_answers = [[], [], rows] * 4
+        loop.step()
+        self.assertEqual(self.fake.open_order_answers, [])
+        self.assertEqual((self.full(), self.planned()), ([], []))
+        self.assertEqual(loop.outbox.load(), [])
+        self.assertTrue(loop.ready())
+
+    def test_a_sell_only_in_the_last_list_is_never_omitted_from_an_urgent_snapshot(self):
+        # ADR 0019: every working sell is accounted for; one the account reads did not show withholds the read.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref="", total_quantity=Decimal(100)),
+                SimpleNamespace(status="Submitted"))
+        loop = self.started()
+        self.withheld_only(loop)
+        self.fake.open_order_answers = [[], [], [sell]] * 4
+        loop.step()
+        self.assertEqual(self.fake.open_order_answers, [])
+        self.assertEqual((self.full(), self.planned()), ([], []))
+        self.assertTrue(loop.ready())
 
     def test_a_row_naming_no_account_stops_the_adapter_and_sends_no_snapshot(self):
         # ADR 0025 point 5: unlike a read that fails, it is an order or trade nobody can place in an account.

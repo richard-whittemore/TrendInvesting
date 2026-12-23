@@ -199,7 +199,7 @@ from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReadin
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
-                    order_key, unverified_receipt)
+                    order_key, order_label, snapshot_agrees, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
@@ -710,6 +710,7 @@ class AdapterLoop:
         self._last_wait = ""
         # How the reading after the close now being taken was cut off, "" while it was not (_batch_reading).
         self._cut_off = ""
+        self._retry_same_link = False
         # The wait for which that reading was not taken, "" when it was (_batch_reading).
         self._no_reading = ""
         # Whether IBKR finished its positions, open orders and account values in an attempt of that reading.
@@ -1555,15 +1556,18 @@ class AdapterLoop:
                 why = "an execution awaits its commission"
                 continue
             before = self._activity()
-            reading = read_account(self.conn)
+            reading = read_account(self.conn, for_snapshot=True)
             if self._unended(reading):
                 return None, _unfinished(reading.unended)
             prices = read_marks(self.conn, {s: self.config.con_ids[s] for s in reading.positions
                                             if s in self.config.con_ids})
-            confirm = read_account(self.conn) if not reading.unread else reading
+            confirm = read_account(self.conn, for_snapshot=True) if not reading.unread else reading
             if self._unended(confirm):
                 return None, _unfinished(confirm.unended)
-            broker = self._broker_lists() if not confirm.unread else "unread"
+            broker = self._broker_lists(confirm) if not confirm.unread else "unread"
+            if broker is None and self._retry_same_link:
+                why = self._cut_off
+                continue
             if broker is None:
                 return None, self._cut_off
             if not self.ready():
@@ -2014,7 +2018,7 @@ class AdapterLoop:
                     found, refused = resolved
                     contracts = {**(contracts or {}), **found}
             before = self._activity()
-            reading = read_account(self.conn)
+            reading = read_account(self.conn, for_snapshot=True)
             if self._unended(reading):
                 self._cut_off = _unfinished(reading.unended)
                 return None
@@ -2027,14 +2031,14 @@ class AdapterLoop:
             # client only (an order placed in its own app) still changes
             # the holdings, open orders and cash, and only a second read
             # shows it.
-            confirm = read_account(self.conn) if not reading.unread else None
+            confirm = read_account(self.conn, for_snapshot=True) if not reading.unread else None
             if confirm is not None and self._unended(confirm):
                 self._cut_off = _unfinished(confirm.unended)
                 return None
             # IBKR's open orders and executions, read last and inside the
             # same cutoff: the open-order list checked is the last one IBKR
             # returned, and an execution arriving during it reads again.
-            broker = self._broker_lists() if confirm is not None else "unread"
+            broker = self._broker_lists(confirm) if confirm is not None else "unread"
             if broker is None:
                 return None  # _broker_lists says how it was cut off
             if not self.ready():
@@ -2132,33 +2136,52 @@ class AdapterLoop:
                         "it (missing-mark): %s", symbol, refused[symbol])
         return contracts, refused
 
-    def _broker_lists(self):
+    def _broker_lists(self, confirm):
         """IBKR's open orders and executions for a broker snapshot: orders.BrokerOrders, "unread", or None to wait.
 
-        None when the link went, the open-order list contradicted itself
-        (ADR 0019, one cutoff), or it never ended (no request ID, so drop
-        the link first). "unread" when only the executions were incomplete.
+        None when the link went, the open-order list contradicted itself or
+        its working orders are not confirm's (the account read the snapshot
+        is built from: side, instrument and quantity included), or it never
+        ended (no request ID, so drop the link first, during an upstream
+        outage too: Connection.drop waits for the restoration). Rule: ADR
+        0019 (one cutoff). _retry_same_link is true only for the
+        contradiction or disagreement on a link still up: a read a few
+        seconds later may agree. "unread" when only the executions were
+        incomplete and the list agreed.
         """
         self._cut_off = "the link to IB Gateway went"
+        self._retry_same_link = False
         if not self.ready():
             return None
         try:
             broker = collect_broker_orders(self.conn, for_snapshot=True)
+            listed = broker.open_orders
         except NotConnected:
             return None
         except OpenOrdersUnsettled as err:
-            self._cut_off = str(err)
-            log.warning("ibkr broker snapshot withheld: %s", err)
-            return None
+            return self._withheld(str(err))
         except BrokerOrdersIncomplete as err:
-            if "open-orders" in err.missing and "connection" not in err.missing:
+            if "open-orders" in err.missing and ("connection" not in err.missing or self.conn.upstream_lost):
                 self._cut_off = _unfinished({OPEN_ORDERS})
                 self.conn.drop("untagged-read-interrupted")
             if "connection" in err.missing or "open-orders" in err.missing:
                 return None
-            broker = "unread"
+            broker, listed = "unread", err.open_orders
+        if not snapshot_agrees(listed, confirm.open_orders, confirm.quantity_scale):
+            return self._withheld("IBKR's last open-order list does not show the account read's working orders "
+                                  "({})".format(", ".join(sorted(
+                                      {order_label(order_key(r.client_id, r.broker_order_id, r.perm_id))
+                                       for r in listed} | {row["broker_order_id"] for row in confirm.open_orders}))
+                                      or "none"))
         self._cut_off = ""
         return broker
+
+    def _withheld(self, why):
+        """_broker_lists' None for a list that is no reading of the account on a link still up (ADR 0019)."""
+        self._cut_off = why
+        self._retry_same_link = self.ready()
+        log.warning("ibkr broker snapshot withheld: %s", why)
+        return None
 
     def _not_as_of_close(self, reading, close, closes, broker):
         """Whether reading stands for the account as of close: (why, valuation, drift, unexplained, unverified), or None.

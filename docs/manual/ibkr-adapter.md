@@ -201,14 +201,31 @@ orders and cash. The adapter then asks for open orders and executions.
 If it records an order report or sees a new execution during any of these
 reads, it reads again to keep one cutoff (ADR 0019).
 
-If the final list shows the same order both open and finished (for example,
-`Submitted` and `Cancelled`), the adapter logs the order number and sends
-no snapshot, even if IBKR also fails to finish its executions. The adapter
-keeps the link because the open-order list ended. After the close it records
-the reason in the same incomplete-read record as a cut-off reading outside
-the nightly restart window. The file waits for a fresh reading on the next
-turn. For an urgent sale the next scheduled full snapshot decides the sale
-again.
+Each of the three open-order lists must be a reading of one moment
+(ADR 0019, one cutoff). A list is no reading when it shows the same order
+both open and finished (for example, `Submitted` and `Cancelled`), whether
+by two of its rows or by a row and an order status IBKR sends while the
+list is read. A status names no account, so it is checked only against an
+order this account's row names in that list. In the final list, a working
+status for an order no row of any account names is no reading either. An
+account read that is no reading leaves its open orders unread and is read
+again. The final list must also show the same working orders as the
+account reads, with the same side, symbol and quantity, because a sale is
+sized net of the working sells. If it shows a sell the account reads did
+not, or no longer shows one they did, or shows a different quantity, no
+snapshot is built from them.
+
+When the final list is no reading or disagrees, the adapter logs the order
+numbers and sends no snapshot, even if IBKR also fails to finish its
+executions. The adapter keeps the link because the open-order list ended.
+After the close it records the reason in the same incomplete-read record
+as a cut-off reading outside the nightly restart window. The file waits for
+a fresh reading on the next turn. An urgent snapshot reads again after the
+5, 15 and 30 second waits, as for an order report between its reads. If
+every attempt fails, the next scheduled full snapshot decides the sale
+again. An open-order list that never ends drops the link for a fresh one,
+also when IB Gateway has lost IBKR's servers meanwhile: the drop then
+waits for them to come back.
 
 ## The IRAs' adapter: one per account
 

@@ -1608,8 +1608,10 @@ adapter was stopped for some days), it takes them all, oldest first.
    second read, with its IBKR time.
 
    If the final list shows one order both open and finished (for example,
-   `Submitted` and `Cancelled`), neither snapshot goes to the engine, even
-   at the read time. The file waits for a fresh reading on the next turn.
+   `Submitted` and `Cancelled`, by its rows or by an order status during
+   it), or its working orders differ from the second read's (side, symbol
+   or quantity included), neither snapshot goes to the engine, even at the
+   read time. The file waits for a fresh reading on the next turn.
    This holds even when IBKR also fails to finish its executions. An
    executions timeout alone still allows a snapshot at the read time.
 

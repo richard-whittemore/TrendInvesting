@@ -919,6 +919,11 @@ class Connection:
         self._abandon()
         self.connect_with_backoff()
 
+    @property
+    def upstream_lost(self):
+        """Whether Gateway has lost IBKR's servers (1100/2110) and not yet had them restored."""
+        return self._lost_at is not None
+
     def drop(self, reason):
         """Drop the link on purpose; maintain() then connects again, and the new link needs reconciling.
 

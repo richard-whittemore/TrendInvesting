@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from connection import LIST_ENDED, LIST_READING
 from masking import mask_accounts
+from quantities import units
 from spelling import engine_symbol
 from values import to_decimal
 
@@ -100,15 +101,25 @@ OPEN_ORDER_DISAGREEMENTS = 3
 
 
 class OpenOrdersUnsettled(Exception):
-    """IBKR's open orders disagree within a snapshot list or across successive reconciliation reads."""
+    """IBKR's open orders disagree within a snapshot list or across successive reconciliation reads.
+
+    Rule: ADR 0019 (one cutoff; a list not read in full is unread) and ADR
+    0025 point 5 (matched in full before anything is sent). Callers must
+    withhold the snapshot being read, or leave the link unreconciled.
+    """
 
 
 class BrokerOrdersIncomplete(Exception):
-    """IBKR's open orders or executions did not arrive in full; missing names which."""
+    """IBKR's open orders or executions did not arrive in full; missing names which.
 
-    def __init__(self, missing):
+    open_orders is the open-order list when it alone was read in full (only
+    the executions missing), else None.
+    """
+
+    def __init__(self, missing, open_orders=None):
         super().__init__("broker orders incomplete: missing {}".format(", ".join(missing)))
         self.missing = tuple(missing)
+        self.open_orders = open_orders
 
 
 OpenOrderRecord = namedtuple("OpenOrderRecord", (
@@ -532,7 +543,11 @@ def collect_broker_orders(conn, *, for_snapshot=False):
 
     For a snapshot, one completed list showing the same order both open
     and finished raises OpenOrdersUnsettled even if executions never end
-    (ADR 0019, one cutoff). An unended list still needs its link dropped.
+    (ADR 0019, one cutoff), whether its openOrder rows disagree or an
+    orderStatus received while the list was read disagrees with them. A
+    status carries no account, so only a key this account's openOrder
+    names in the list is judged by one. An unended list still needs its
+    link dropped. Other reads keep each order's last row.
 
     A row's account is checked before its numbers and times are read
     (names_this_account): one of another account's that cannot be read must
@@ -547,20 +562,46 @@ def collect_broker_orders(conn, *, for_snapshot=False):
     open_orders = {}
     executions = {}
     conflict = None
+    # For a snapshot, each order's evidence inside this list, from its
+    # openOrder rows and its orderStatus callbacks: whether each said
+    # finished. A status carries no account, so it counts only for a key
+    # this account's openOrder names in this list; one arriving first waits
+    # in statuses for that row (ADR 0019, one cutoff).
+    finished_said = {}
+    statuses = {}
+    seen = set()
     orders_done = execs_done = False
     for event in conn.events(conn.config.request_timeout):
         if not conn.connected:
             break
         name, args = event.name, event.args
         if name == "open_order" and conn.open_order_list(ticket) == LIST_READING:
+            try:
+                seen.add(order_key(getattr(args[2], "clientId", None), args[0], getattr(args[2], "permId", None)))
+            except UnrecognisedOrderReport:
+                pass
             if names_this_account(account, args[2].account, args[0], args[2]):
                 record = open_order_record(*args)
                 key = order_key(record.client_id, record.broker_order_id, record.perm_id)
-                previous = open_orders.get(key)
-                if for_snapshot and previous is not None and (
-                        (previous.ibkr_status in FINISHED) != (record.ibkr_status in FINISHED)):
+                said = finished_said.setdefault(key, set())
+                said.add(record.ibkr_status in FINISHED)
+                said.update(statuses.pop(key, ()))
+                if for_snapshot and len(said) > 1 and conflict is None:
                     conflict = key
                 open_orders[key] = record
+        elif name == "order_status" and for_snapshot and conn.open_order_list(ticket) == LIST_READING:
+            try:
+                key = order_key(args[8], args[0], args[5])
+            except UnrecognisedOrderReport:
+                key = None
+            if key is not None:
+                said = finished_said.get(key)
+                if said is None:
+                    statuses.setdefault(key, set()).add(args[1] in FINISHED)
+                else:
+                    said.add(args[1] in FINISHED)
+                    if len(said) > 1 and conflict is None:
+                        conflict = key
         elif name == "exec_details" and args[0] == exec_req:
             if names_this_account(account, args[2].acctNumber, args[2].orderId, args[2], exec_id=args[2].execId):
                 report = execution_report(args[1], args[2], unverified_receipt(conn, event.received_at))
@@ -573,6 +614,14 @@ def collect_broker_orders(conn, *, for_snapshot=False):
     if conn.connected and orders_done and conflict is not None:
         raise OpenOrdersUnsettled(
             "IBKR's last open-order list shows {} both open and finished".format(order_label(conflict)))
+    # A working status for an order no row of the list named, of any
+    # account, belongs to no account anyone can tell: the list is no
+    # reading of the account's working orders.
+    unnamed = sorted(k for k, said in statuses.items() if False in said and k not in seen)
+    if conn.connected and orders_done and unnamed:
+        raise OpenOrdersUnsettled(
+            "IBKR reported {} working during its last open-order list, which never named it".format(
+                order_label(unnamed[0])))
     missing = []
     if not conn.connected:
         missing.append("connection")
@@ -580,10 +629,11 @@ def collect_broker_orders(conn, *, for_snapshot=False):
         missing.append("open-orders")
     if not execs_done:
         missing.append("executions")
+    listed = tuple(open_orders[k] for k in sorted(open_orders))
     if missing:
-        raise BrokerOrdersIncomplete(missing)
+        raise BrokerOrdersIncomplete(missing, listed if missing == ["executions"] else None)
     return BrokerOrders(
-        open_orders=tuple(open_orders[k] for k in sorted(open_orders)),
+        open_orders=listed,
         executions=tuple(executions[k] for k in sorted(executions)))
 
 
@@ -625,6 +675,21 @@ def collect_settled_broker_orders(conn, disagreements=OPEN_ORDER_DISAGREEMENTS):
 def agrees_with_account(broker, account_orders):
     """Whether broker's working orders are the ones an account read lists (the rows snapshot.read_account gives)."""
     return _working(broker) == frozenset(row["broker_order_id"] for row in account_orders)
+
+
+def snapshot_agrees(open_orders, account_orders, scale=0):
+    """Whether the working orders of open_orders (OpenOrderRecords) are the account read's rows, side, instrument
+    and quantity included (ADR 0019, one cutoff): a sale is sized net of them, so a sell the account read missed
+    or understated must withhold the snapshot. A quantity that cannot be read disagrees."""
+    try:
+        working = {order_label(order_key(r.client_id, r.broker_order_id, r.perm_id)):
+                   ({"BUY": "buy", "SELL": "sell"}.get(r.action), r.symbol, units(r.quantity, scale))
+                   for r in open_orders if r.ibkr_status not in FINISHED}
+    except (ValueError, UnrecognisedOrderReport):
+        return False
+    rows = {row["broker_order_id"]: (row["side"], row["instrument_id"], row["remaining_quantity"])
+            for row in account_orders}
+    return working == rows
 
 
 def _order_states(broker):
