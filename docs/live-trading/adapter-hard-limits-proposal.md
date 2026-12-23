@@ -216,19 +216,28 @@ the execution was reported. The proposal therefore uses one plain rule
 and stops for a person in every other case:
 
 - A filled buy's reservation is released, and a sale's proceeds count,
-  only when a complete IBKR read shows the change in cash and no other
-  execution of that account is unaccounted for between that read and
-  the previous complete read. The change must be wholly explained by
-  that single execution, its commission included. Each execution is
-  accounted for once and never counts again.
+  only when one complete IBKR read shows both that execution's change
+  in cash and its change in position, and no other execution of that
+  account is unaccounted for at all (not only since the previous
+  complete read). Both changes must be wholly explained by that single
+  execution, its commission included. Each execution is accounted for
+  once and never counts again.
+- The one waiting case: exactly one execution of the account is
+  unaccounted for, and a complete read shows no change in cash or
+  position, or shows only one of that execution's two effects (its
+  position but not yet its cash, or the reverse) and nothing else.
+  That read releases nothing and counts no proceeds; the reservation
+  stays and the adapter waits, without a page, for a later complete
+  read that shows both effects, however many reads pass. If the cash
+  and position effects post at different reads, nothing is released
+  until a single read shows both.
 - Any other case keeps every reservation, counts no proceeds, and
   **stops and pages** for a person: more than one unaccounted
-  execution, any cash or position change not wholly explained by a
-  single execution (a withdrawal, deposit, distribution, interest, fee
-  or partial update), an execution without its commission, a
-  disconnect, a restart mid-basket, or a correction or bust.
-- Until a read accounts for an execution, its proceeds stay uncounted
-  and its buy stays reserved, however many reads pass. Readings are
+  execution, any cash or position change not wholly explained by the
+  single unaccounted execution (a withdrawal, deposit, distribution,
+  interest, fee or partial update), an execution without its
+  commission, a disconnect, a restart mid-basket, or a correction or
+  bust. Only the waiting case above waits without a page. Readings are
   never compared across a disconnect (above).
 
 This may stop more often than a smarter rule would: a bond fund's
@@ -241,7 +250,10 @@ this proposal.
 The Boost holdings test below applies the same rule to held shares in
 each contract. A position change must be wholly explained by a single
 execution in that contract, with no other execution of the account
-unaccounted for; otherwise the next Boost buy stops and pages (a
+unaccounted for at all, and that execution's cash and position effects
+must both be shown by the same complete read. A read that shows only
+one of them keeps the reservation and waits as in the waiting case
+above; otherwise the next Boost buy stops and pages (a
 transfer or a corporate action is never credited). How IBKR's cash
 and positions move after a fill must be proved on paper with a
 sell-then-buy basket and a Boost entry before this is relied on
