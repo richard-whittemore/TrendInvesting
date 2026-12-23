@@ -651,15 +651,6 @@ run-2026-10-20.log ends with Boost latched false; the approval carries incident 
 wrote <file>: start the fresh run with -approval <file> (docs/runbooks/durable-log.md, "Restarting an engine")
 ```
 
-If the engine refused the reconciliation paired with the latest account
-snapshot, its cash cannot serve as the previous close. Check IBKR and
-state the [starting book](restart.md#what-the-approval-says) with
-`-positions`, `-cash` and `-currency USD`. A repeated reconciliation input ID, an
-undecodable paired reading, a damaged mark on it or a version 2 processing
-failure on it blocks approval even with a book. Follow the
-[quarantine instructions](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
-before starting a fresh run in a new log.
-
 For an IRA (the log is a momentum run's), the approval states no latch: it
 states the rebalance the log ends with in progress, read from the log's
 orders and the run's record of the approval it accepted, or that none is

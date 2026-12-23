@@ -93,17 +93,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   out, or sends it as `null`, the engine counts that figure as unreadable and
   uses the rest of the record. It refuses a snapshot that leaves net
   liquidation out but states IBKR's figure at the read. It also refuses a
-  record of either kind that repeats a top-level field. A repeated field
-  inside a nested row, such as a position, still passes that check. Under
-  rules 1.46.0 a refusal of either record stops the run for investigation.
-  The [durable log](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
-  keeps the refusal beside the input and blocks resume, even if the mark
-  is unreadable. If the reconciliation paired with the latest account
-  snapshot was refused (version 1), a fresh run needs a starting book
-  checked at IBKR. Quarantine the log first if the engine counted either
-  observation and then failed (version 2), a reconciliation input ID
-  repeats, or the paired reading cannot be decoded or has a damaged mark.
-  Start the fresh run in a new log from the checked book.
+  record of either kind that repeats a top-level field; a field repeated
+  inside a nested row, such as a position, is not yet refused
+  (`docs/manual/reconciliation.md`).
+  From rules 1.46.0, a refusal of either input stops the engine. The log
+  keeps the input and its refusal mark. Neither the engine nor the adapter
+  will start on that log. Follow the [manual recovery steps](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or

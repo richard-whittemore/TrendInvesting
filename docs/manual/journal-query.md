@@ -219,8 +219,8 @@ explanation, such as `line 2: invalid record payload (withheld)`.
 
 `refusals` lists each paired refusal as `report-refused`. Use its file line
 to read the original report privately ([Refused reports](#refused-reports)).
-For a broker snapshot or reconciliation the row comes from the paired
-mark even when the observation itself cannot be decoded.
+A refused broker snapshot or reconciliation [stops the engine](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+Neither the engine nor the adapter will start on that log.
 
 Why was an order not sent, and did the engine change state?
 

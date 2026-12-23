@@ -511,12 +511,11 @@ strategies do. The refusal still reaches the adapter, which still stops.
 - **The reason may name account numbers**, when the report was for another
   account. The log is private and keeps them; `acknowledge-late-fill` masks
   them in what it prints.
-- **From rules 1.46.0 two more inputs carry refusal marks.** A refused
-  broker snapshot or reconciliation gets the same version 1 record.
-  The engine [stops for investigation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
-  and refuses to resume. If it counted either observation and then failed,
-  the mark is version 2 and you must quarantine the log before restarting.
-  Other inputs, including approvals, still carry no refusal mark (ADR 0027).
+- **From rules 1.46.0 a refused broker snapshot or reconciliation stops
+  the engine.** The log keeps the input and its refusal mark. Neither
+  the engine nor the adapter will start on that log. Follow the
+  [manual recovery steps](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+  Other input types carry no refusal mark (ADR 0027).
 - **A log written under earlier rules holds no such record whatever it
   refused.** The log's first line names its rules version; below 1.43.0,
   "no record" never means "counted".

@@ -13,9 +13,9 @@ if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
 import relay as relay_module
-from engine_double import LoggedEngine, run_approval
+from engine_double import LoggedEngine, final_hash, run_approval
 from relay import FollowedEngineLog, ResolveRefused, journalled_reports, read_engine_log, run_identity
-from test_relay import LOG_CONFIGURATION, LOG_STRATEGY, fill_payload, log_group, log_header, refusal
+from test_relay import LOG_CONFIGURATION, LOG_STRATEGY, chained, fill_payload, log_group, log_header, refusal
 
 engine_log = relay_module.engine_log
 
@@ -86,14 +86,27 @@ class EngineLogTests(unittest.TestCase):
         self.assertEqual({(i.refused, i.damaged) for i in read_engine_log(str(TESTDATA / "engine_log.jsonl")).inputs},
                          {(None, None)})
 
-    def test_a_refused_observation_is_not_a_damaged_report(self):
+    def test_a_refused_observation_stops_the_log_readers(self):
         for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
-            with self.subTest(kind=kind):
-                self.write(log_group(1, [("input", kind, version, {}),
-                                         refusal("e:1", kind, "wrong account")]))
-                item, = read_engine_log(str(self.path)).inputs
-                self.assertEqual((item.refused, item.damaged), ("wrong account", None))
-                self.assertFalse(journalled_reports(str(self.path)).refused)
+            self.write(log_group(1, [("input", kind, version, {}), refusal("e:1", kind, "wrong account")]))
+            for read in (read_engine_log, journalled_reports):
+                with self.subTest(kind=kind, reader=read.__name__):
+                    with self.assertRaisesRegex(ResolveRefused, "engine refused .*stopped for a person.*quarantine"):
+                        read(str(self.path))
+
+    def test_start_refuses_a_marked_observation_in_the_previous_run(self):
+        previous = self.path.with_name("previous.log")
+        for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
+            failed = ("decision", "strategy.input.refused", 2, {"input_id": "e:1", "input_type": kind,
+                                                               "outcome": "processing_failed", "reason": "failed"})
+            for mark in (refusal("e:1", kind), failed, refusal("wrong-id", kind)):
+                with self.subTest(kind=kind, mark=mark):
+                    previous.write_text(chained([log_header()] + log_group(1, [("input", kind, version, {}), mark])))
+                    approval = run_approval("joint", previous.name, final_hash(previous), starting_book=({}, 1000))
+                    self.path.write_text(chained([log_header()] + log_group(1, [("input", "operator.run.approved", 3,
+                                                                               approval)])))
+                    with self.assertRaisesRegex(ResolveRefused, "previous.log"):
+                        relay_module.run_logs(str(self.path))
 
     def test_a_damaged_mark_is_kept_as_damage_never_as_a_refusal_or_a_count(self):
         close, fill = ("input", "market.session.closed", 1, {"period_end": "x"}), ("input", "execution.fill", 5,

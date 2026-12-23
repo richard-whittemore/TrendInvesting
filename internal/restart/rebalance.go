@@ -366,7 +366,7 @@ func CheckRebalanceInProgress(entries []journal.Entry, approval event.OperatorRu
 	want, account, err := rebalanceOfAccount(entries, logName)
 	switch {
 	case err != nil:
-		return withCashRefusal(entries, logName, err)
+		return err
 	case approval.AccountID != account:
 		return fmt.Errorf("engine: the approval is for account %q, but %s is the run of %q", approval.AccountID, logName, account)
 	}

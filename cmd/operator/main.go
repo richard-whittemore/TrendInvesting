@@ -432,7 +432,7 @@ func approve(args []string, out io.Writer) error {
 	}
 	var uncashed error
 	if end.LatestSnapshotMissingCash && book == nil {
-		uncashed = fmt.Errorf("operator: the adapter would refuse the latest account snapshot in %s as the previous close because its total cash is not recorded as usable. The matching reconciliation is missing, its cash was unreadable, or the engine refused the reconciliation (version 1). If refused, investigate the stop first (docs/manual/restart.md). The fresh run would hold no book and halt on its first reading. Read the account in IBKR and state it with -positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency USD (docs/manual/reconciliation.md)", name)
+		uncashed = fmt.Errorf("operator: the adapter would refuse the latest account snapshot in %s as the previous close because its total cash is not recorded (no reconciliation of the same reading, or its cash unread), so the fresh run would hold no book and halt on its first reading; read the account in IBKR and state it with -positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency USD (docs/manual/reconciliation.md)", name)
 	}
 	approval, err := restart.ProposeApproval(end, restart.ApprovalRequest{
 		AccountID: *account, PreviousLog: name, PreviousLogFinalHash: recovery.FinalRecordHash,

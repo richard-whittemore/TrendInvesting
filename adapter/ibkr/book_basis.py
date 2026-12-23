@@ -79,7 +79,7 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 import report_versions
-from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, ResolveRefused, _refusal_reason, is_fill, run_chain
+from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, ResolveRefused, is_fill, run_chain
 from reports import FILL_TYPE
 from quantities import shares, units, SCALE
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BASE_CURRENCY, RECONCILIATION_TYPE
@@ -235,15 +235,12 @@ def _groups(runs, own):
 
     Each is (name, mine, group, by_id, explained): the log's name, whether
     it is the run now running's (own says whether runs' first is), the
-    group, the log's reconciliations by ID and its explained reconciliations.
-    A refused reading supplies neither cash basis (docs/manual/restart.md).
+    group, the log's inputs by ID and its explained reconciliations.
     """
     for n, (path, groups, _) in enumerate(runs):
         name = os.path.basename(path)
-        by_id = {group[0][2]["id"]: group[0][2] for group in groups
-                 if group[0][1] == LOG_INPUT and group[0][2]["type"] == RECONCILIATION_TYPE
-                 and _refusal_reason(path, group) is None}
-        explained = _explained_cash(groups).intersection(by_id)
+        by_id = {group[0][2]["id"]: group[0][2] for group in groups if group[0][1] == LOG_INPUT}
+        explained = _explained_cash(groups)
         for group in reversed(groups):
             yield name, own and n == 0, group, by_id, explained
 

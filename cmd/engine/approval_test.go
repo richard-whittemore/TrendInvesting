@@ -56,41 +56,6 @@ func refuse(t *testing.T, name string, opts options, want string) {
 	}
 }
 
-func TestHandWrittenApprovalChecksPairedReconciliation(t *testing.T) {
-	for _, tc := range []struct {
-		name, payload, want string
-		book                bool
-	}{
-		{"duplicate cash even with a book", `{"total_cash":100,"total_cash":100}`, `key "total_cash" is stated more than once`, true},
-		{"refused reading without a book", `{"account_id":"other","total_cash":100,"unreadable":[]}`, "starting book", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			first := refusedObservationLog(t, event.ReconciliationEventType, json.RawMessage(tc.payload))
-			log := recoverFile(t, first.logPath)
-			dir := filepath.Dir(first.logPath)
-			fresh := boostOptions(t, dir)
-			fresh.logPath, fresh.outPath = filepath.Join(dir, "fresh.log"), filepath.Join(dir, "fresh.journal")
-			fresh.asOf = laterAsOf
-			fresh.approvalPath = writeApproval(t, dir, filepath.Base(first.logPath), log.FinalRecordHash, false)
-			if tc.book {
-				var approval event.OperatorRunApprovedPayload
-				if err := json.Unmarshal(readFile(t, fresh.approvalPath), &approval); err != nil {
-					t.Fatal(err)
-				}
-				approval.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 100, Currency: "USD"}
-				raw, err := json.Marshal(approval)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(fresh.approvalPath, raw, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			refuse(t, tc.name, fresh, tc.want)
-		})
-	}
-}
-
 // TestAFreshRunAfterAPriorRunNeedsTheOwnersApproval: a restart that is not a
 // crash is a fresh run, and it decides nothing until the owner's recorded
 // approval names the previous run's log and that log's final hash (owner

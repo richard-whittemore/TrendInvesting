@@ -413,54 +413,6 @@ func TestApprovalPreviousCloseCash(t *testing.T) {
 	}
 }
 
-func TestApprovalExplainsRefusedCashNeedsAStatedBook(t *testing.T) {
-	dir := t.TempDir()
-	path, out := filepath.Join(dir, "run.log"), filepath.Join(dir, "approval.json")
-	reading := approvalReading(t, "a", true)
-	mark := event.Envelope{ID: "input-refused:" + reading.ID, CausationID: reading.ID, Type: event.InputRefusedEventType, SchemaVersion: event.InputRefusedSchemaVersion,
-		Payload: encoded(t, event.InputRefusedPayload{InputID: reading.ID, InputType: reading.Type, Reason: "wrong account"})}
-	endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{reading.ID: mark}, approvalReading(t, "a", false), reading)
-	args := []string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}
-	if _, err := invoke(t, args...); err == nil || !strings.Contains(err.Error(), "refused the reconciliation") || !strings.Contains(err.Error(), "investigate") || !strings.Contains(err.Error(), "-cash") {
-		t.Fatalf("approval = %v, want the refusal and how to state the book", err)
-	}
-	if _, err := invoke(t, append(args, "-positions", "", "-cash", "1000", "-currency", "USD")...); err != nil {
-		t.Errorf("approval with a checked book: %v", err)
-	}
-}
-
-func TestApprovalChecksReconciliationMarkBeforeUsingBook(t *testing.T) {
-	reading := approvalReading(t, "a", true)
-	for _, tc := range []struct {
-		name, cause string
-		version     uint32
-		payload     any
-	}{
-		{"wrong cause", "other", event.InputRefusedSchemaVersion, event.InputRefusedPayload{
-			InputID: reading.ID, InputType: reading.Type, Reason: "wrong account"}},
-		{"duplicate input", reading.ID, event.InputRefusedSchemaVersion, json.RawMessage(
-			`{"input_id":"other","input_id":"` + reading.ID + `","input_type":"account.reconciliation","reason":"refused"}`)},
-		{"counted then failed", reading.ID, event.InputProcessingFailedVersion, event.InputProcessingFailedPayload{
-			InputID: reading.ID, InputType: reading.Type, Outcome: event.OutcomeProcessingFailed, Reason: "decision failed"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path, out := filepath.Join(dir, "run.log"), filepath.Join(dir, "approval.json")
-			mark := event.Envelope{ID: "mark", CausationID: tc.cause, Type: event.InputRefusedEventType, SchemaVersion: tc.version, Payload: encoded(t, tc.payload)}
-			endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{reading.ID: mark}, approvalReading(t, "a", false), reading)
-			args := []string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}
-			for _, extra := range [][]string{nil, {"-positions", "", "-cash", "500", "-currency", "USD"}} {
-				if _, err := invoke(t, append(args, extra...)...); err == nil || !strings.Contains(err.Error(), "quarantine") {
-					t.Errorf("approval with %v: %v, want quarantine instructions", extra, err)
-				}
-				if _, err := os.Stat(out); !os.IsNotExist(err) {
-					t.Errorf("unexpected approval file: %v", err)
-				}
-			}
-		})
-	}
-}
-
 func TestApprovalUnpairedSnapshotAcceptsStatedBook(t *testing.T) {
 	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
 		for _, positions := range []string{"SPY=7", ""} {
@@ -1402,24 +1354,4 @@ func testSource(eventType string) string {
 		return "engine"
 	}
 	return "test"
-}
-
-// A stated book cannot settle which of two listings IBKR sent, even when
-// there was no incident sale to recover (docs/manual/restart.md).
-func TestApprovalRefusesDuplicateBrokerListings(t *testing.T) {
-	dir := t.TempDir()
-	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
-	in := approvalReading(t, "a", false)
-	in.ID, in.Type, in.SchemaVersion = "broker", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion
-	in.Payload = json.RawMessage(`{"account_id":"joint","open_orders":[{"client_order_id":"sent","instrument_id":"SPY"}],"open_orders":[]}`)
-	in.PayloadHash = event.HashPayload(in.Payload)
-	approvalOnlyLog(t, path, event.TargetWeightStrategyBoost, in)
-	_, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out,
-		"-positions", "", "-cash", "250.5", "-currency", "USD", "-at", at)
-	if err == nil || !strings.Contains(err.Error(), `key "open_orders" is stated more than once`) || !strings.Contains(err.Error(), "run-1.log") {
-		t.Errorf("approval = %v, want the duplicate listing named", err)
-	}
-	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("approval file: %v, want none", err)
-	}
 }

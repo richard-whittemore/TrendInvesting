@@ -366,13 +366,9 @@ snapshot or reconciliation.
   records, then stops with `the candidate's engine failed processing input
   …`, and no later input or session close of that log is compared
   (ADR 0027, note of 2026-12-17).
-- **Broker snapshots** (`account.broker.snapshot`) **and reconciliations**
-  (`account.reconciliation`) use the same version 1 refusal mark from
-  rules 1.46.0. A refusal of either ends the candidate's run. Replay
-  compares that input's records, reports `stopped` and applies no later
-  input. No later close counts towards session coverage. Under current
-  rules the stop fails the log even when production recorded the same
-  refusal. The engine counted nothing from the refused input.
+- **Broker snapshots and reconciliations** stop replay if the candidate
+  refuses them. Replay compares that input's records and stops there.
+  Under current rules the stop fails the log even if the refusal matches.
 - **Every other input, including a session close**, requires a readable
   refusal in production's log for that input with the same non-empty reason.
   The six inputs above are the only ones the engine marks, so a candidate
@@ -579,12 +575,9 @@ liquidation or excess liquidity, or left net liquidation out beside IBKR's
 figure at the read; or where a record of either kind repeated a top-level
 field ([reconciliation](reconciliation.md), "What the adapter sends"). No
 writer in this project sends such a record. A refused broker snapshot or
-reconciliation now [stops the run](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
-and adds a version 1 `strategy.input.refused` record. Replay can therefore
-show a new record even where the earlier build also refused the input and
-made no decision. Replay stops at that group even if the earlier build
-went on. The stop itself fails a log under current rules and no declaration
-can cover it. A declaration broad enough to
+reconciliation now [stops the run](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+The engine records the refusal and neither the engine nor the adapter
+will start on that log. A declaration broad enough to
 cover these would also cover unrelated changes to the same records, so none
 is made: a log under the newest recorded rules for its strategy in which this
 change altered a decision fails until a person has looked at it. A change in
@@ -771,7 +764,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `N log(s) lack sufficient evidence for a candidate refusal` and `FAIL` | Counts each affected current log once, including refused closes | Do not approve the install. If production made the same refusal, [investigate and take the result to the owner](#at-a-fresh-run-approval). Otherwise repair the defect or obtain complete, valid evidence and replay again |
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
-| `the candidate's engine failed processing input …` and `stopped:` | The candidate refused a broker snapshot or reconciliation (version 1), or counted an input and then failed (version 2). The rest of the log is not compared. Under current rules either stop fails the replay | Investigate a [refused observation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Treat a [failure after counting](engine.md#a-report-counted-before-the-engine-failed) as an engine defect. |
+| `the candidate's engine failed processing input …` and `stopped:` | The candidate refused a broker snapshot or reconciliation, or counted an input and then failed. The rest of the log is not compared. Under current rules either stop fails the replay | Investigate a [refused observation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Treat a [failure after counting](engine.md#a-report-counted-before-the-engine-failed) as an engine defect. |
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
 | `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | For an account an engine still runs, copy its logs that hold a session; after an upgrade with no session closed yet, wait for one close. Never leave its logs out. For a name no engine runs any more, follow "Logs under a former account name", above |
 | `… log(s) recorded under older rules name no account` and `FAIL` | Fails the replay: those logs cannot be replayed and the account cannot be read from the configuration they open with, so an account with no session compared may be missed. Each such log's own line says `names no account that can be read` | Find which account's folder it came from and copy it again. If the server's copy is the same, copying cannot help: the log is in a format that records no `account_id` where this build reads it. Check in that engine's installed configuration which account it runs, and that the report compares a session for that account and strategy up to the most recent close; only then leave that one log out of the copy and run again, keeping the original. If you cannot tell whose log it is, do not approve the install, and report it as a defect |

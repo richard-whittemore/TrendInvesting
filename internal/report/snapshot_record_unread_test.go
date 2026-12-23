@@ -22,24 +22,6 @@ func unreadRecordPages(t *testing.T, s *stream) []report.Alert {
 	return ofKind(alertsOf(t, s), kindSnapshotRecordUnread)
 }
 
-func TestMarkedSnapshotPageSaysTheEngineStopped(t *testing.T) {
-	s := newStream(t)
-	s.fullSnapshot("joint", 1, unknownComponent)
-	in := s.out[len(s.out)-1]
-	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:"+in.ID, day(1),
-		event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: "private detail"})
-	got := unreadRecordPages(t, s)
-	if len(got) != 1 {
-		t.Fatalf("got %d pages, want one", len(got))
-	}
-	for _, text := range []string{got[0].Body, got[0].PublicBody} {
-		if !strings.Contains(text, "marked the snapshot refused and stopped") || !strings.Contains(text, "no sale back to 98%") ||
-			strings.Contains(text, "earlier snapshot") || strings.Contains(text, "log does not say") || strings.Contains(text, "private detail") {
-			t.Errorf("incorrect page for a marked refusal: %s", text)
-		}
-	}
-}
-
 // TestABrokerSnapshotRecordThatCannotBeReadPages: whatever keeps the record
 // from being read, it is one urgent capital-safety page that names the record
 // (ADR 0015; ADR 0019, "Alerting").

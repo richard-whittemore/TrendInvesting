@@ -173,6 +173,54 @@ func refusedObservationLog(t *testing.T, kind string, payload json.RawMessage) o
 	return opts
 }
 
+// A marked observation stops every later start, even with a checked book
+// or a cut-short start in between (docs/manual/restart.md).
+func TestMarkedObservationBlocksResumeAndFreshRun(t *testing.T) {
+	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
+		first := refusedObservationLog(t, kind, json.RawMessage(`{}`))
+		log := recoverFile(t, first.logPath)
+		for name, version := range map[string]uint32{
+			"refused": event.InputRefusedSchemaVersion,
+			"failed":  event.InputProcessingFailedVersion,
+			"damaged": 99,
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				path := rewriteLog(t, "first.log", log, log.Header, nil, func(g []journal.Entry) {
+					if g[0].Envelope.Type != kind {
+						return
+					}
+					mark := &g[1].Envelope
+					mark.SchemaVersion = version
+					if version == event.InputProcessingFailedVersion {
+						failed := failedRecord(t, g[0].Envelope.ID, kind)
+						mark.Payload, mark.PayloadHash = failed.Payload, failed.PayloadHash
+					}
+				})
+				dir := filepath.Dir(path)
+				next := boostOptions(t, dir)
+				next.resumePath = path
+				refuse(t, "resume", next, "quarantine")
+
+				next.resumePath, next.asOf = "", boostSession(4).Format(time.RFC3339)
+				next.approvalPath = writeApproval(t, dir, filepath.Base(path), recoverFile(t, path).FinalRecordHash, false)
+				refuse(t, "fresh run", next, "quarantine")
+				approval, err := readApproval(next.approvalPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				approval.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 1000, Currency: "USD"}
+				next.approvalPath = writeJSON(t, "approval.json", approval)
+				refuse(t, "stated book", next, "quarantine")
+
+				cut := configurationOnlyLog(t, dir, "cut.log", laterAsOf, time.Now().Add(time.Hour))
+				approval.PreviousLog, approval.PreviousLogFinalHash = filepath.Base(cut), recoverFile(t, cut).FinalRecordHash
+				next.approvalPath = writeJSON(t, "approval.json", approval)
+				refuse(t, "cut-short start", next, "quarantine")
+			})
+		}
+	}
+}
+
 func TestDamagedObservationMarkBlocksResumeBeforeCreatingALog(t *testing.T) {
 	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
 		opts := refusedObservationLog(t, kind, json.RawMessage(`{}`))

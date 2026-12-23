@@ -19,7 +19,7 @@ if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 from book_basis import cash_change, cents, commission_cents, fills_since, holdings_after, previous_close
-from relay import RELEASED, ResolveRefused, read_engine_log, run_logs
+from relay import RELEASED, ResolveRefused, read_engine_log
 from engine_double import LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT
 from test_delivery import commit
@@ -61,50 +61,6 @@ class BookBasisTests(unittest.TestCase):
         self.assertIn("state needs investigation", item.damaged)
         daily, unexplained = previous_close(str(self.root / "a.log"))
         self.assertEqual((daily.fills, unexplained.fills), ([FILL], [FILL]))
-
-    def test_a_refused_reconciliation_supplies_no_cash(self):
-        path = str(self.root / "a.log")
-        engine = LoggedEngine(path, approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
-        commit(engine, "b1:account.snapshot", kind="account.snapshot", version=3, payload={
-            "as_of": "2027-01-13T21:00:00Z", "positions": []})
-        ident = "b1:account.reconciliation"
-        engine.decisions[ident] = [{"type": "strategy.input.refused", "schema_version": 1, "payload": {
-            "input_id": ident, "input_type": "account.reconciliation", "reason": "wrong account"}}]
-        commit(engine, ident, kind="account.reconciliation", payload={
-            "as_of": "2027-01-13T21:00:00Z", "total_cash": 90.0, "unreadable": []})
-        daily, unexplained = previous_close(path)
-        self.assertIsNone(daily.cash)
-        self.assertEqual(unexplained.cash, Decimal("100.0"))
-
-    def test_repeated_reconciliation_id_stops_start_and_cash_selection(self):
-        ident = "b1:account.reconciliation"
-        explained = [{"type": "risk.reconciliation.result", "payload": {
-            "input_id": ident, "classification": "explained", "cash_compared": True}}]
-        refused = [{"type": "strategy.input.refused", "payload": {
-            "input_id": ident, "input_type": "account.reconciliation", "reason": "wrong account"}}]
-        damaged = [{"type": "strategy.input.refused", "payload": {}}]
-        for name, first, second in (("explained first", explained, refused), ("refused first", refused, explained),
-                                    ("damage first", damaged, []), ("unmarked", [], [])):
-            with self.subTest(name=name):
-                path = str(self.root / (name + ".log"))
-                engine = LoggedEngine(path, decisions={ident: first})
-                snapshot(engine, "b1", {}, 100)
-                # Reopen the log so the double writes a second committed group under the same ID.
-                commit(LoggedEngine(path, decisions={ident: second}), ident, kind="account.reconciliation",
-                       payload={"as_of": "2027-01-14T21:00:00Z", "total_cash": 999, "unreadable": []})
-                fresh = str(self.root / (name + "-fresh.log"))
-                LoggedEngine(fresh, approval=run_approval(ACCOUNT, Path(path).name, final_hash(path), ({}, 500)))
-                for read, log in ((run_logs, fresh), (previous_close, path)):
-                    with self.subTest(reader=read.__name__), self.assertRaisesRegex(
-                            ResolveRefused, "repeated reconciliation input ID " + ident):
-                        read(log)
-
-    def test_start_refuses_a_reconciliation_id_repeated_across_runs(self):
-        first, fresh = str(self.root / "a.log"), str(self.root / "b.log")
-        snapshot(LoggedEngine(first), "b1", {}, 100)
-        snapshot(LoggedEngine(fresh, approval=run_approval(ACCOUNT, "a.log", final_hash(first))), "b1", {}, 999)
-        with self.assertRaisesRegex(ResolveRefused, "repeated reconciliation input ID b1:account.reconciliation"):
-            run_logs(fresh)
 
     def test_a_fresh_run_reads_back_to_the_earlier_runs_last_snapshot(self):
         first = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))

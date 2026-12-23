@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -306,6 +307,14 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 		if stateLog == latest && reachesAccount(opts.mode) && approval.StartingBook == nil {
 			return nil, fmt.Errorf("engine: %s is this account's first start, cut short before its approval was recorded, and no earlier run holds more, so a -mode %s run after it would start from a book nobody checked: resume %s with -resume and the first run's approval (`operator approve -first-run`), or state the starting book in this approval (-positions, -cash, -currency) (ADR 0027, the restart model)",
 				latest, opts.mode, latest)
+		}
+	}
+	// A cut-short log holds at most its configuration, so only the log
+	// supplying the state can carry a mark (docs/manual/restart.md).
+	refusals := journal.Refusals(entries)
+	for _, i := range slices.Sorted(maps.Keys(refusals)) {
+		if err := observationRefusal(entries[i].Envelope, refusals[i]); err != nil {
+			return nil, fmt.Errorf("engine: -approval refuses %s: %w", stateLog, err)
 		}
 	}
 	// The state in force a fresh run cannot recompute: Boost's latch, or an

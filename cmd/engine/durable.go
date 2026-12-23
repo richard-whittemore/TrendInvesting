@@ -159,20 +159,30 @@ func resumeRefusal(entries []journal.Entry) error {
 	refusals := journal.Refusals(entries)
 	for _, i := range slices.Sorted(maps.Keys(refusals)) {
 		refusal := refusals[i]
+		if err := observationRefusal(entries[i].Envelope, refusal); err != nil {
+			return fmt.Errorf("engine: -resume refuses this log: %w", err)
+		}
 		if errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
 			return fmt.Errorf("engine: -resume refuses this log, whose engine stopped for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", refusal.Damaged)
 		}
 		if errors.Is(refusal.Damaged, journal.ErrMoreThanOneMark) {
 			return fmt.Errorf("engine: -resume refuses this log, which marks one report more than once, so whether its engine counted the report is unknown (docs/manual/engine.md, \"A report marked more than once\"): %w", refusal.Damaged)
 		}
-		if in := entries[i].Envelope; event.RefusalStopsRun(in.Type) {
-			if refusal.Damaged != nil {
-				return fmt.Errorf("engine: -resume refuses this log, whose mark on %s %s cannot be read (docs/manual/restart.md): %w", in.Type, in.ID, refusal.Damaged)
-			}
-			return fmt.Errorf("engine: -resume refuses this log, whose engine stopped at %s %s (docs/manual/restart.md): %s", in.Type, in.ID, refusal.Reason)
-		}
 	}
 	return nil
+}
+
+// observationRefusal blocks both kinds of restart on any mark beside a
+// broker snapshot or reconciliation, even an unreadable one (docs/manual/restart.md).
+func observationRefusal(in event.Envelope, mark journal.Refusal) error {
+	if !event.RefusalStopsRun(in.Type) {
+		return nil
+	}
+	cause := mark.Damaged
+	if cause == nil {
+		cause = errors.New(mark.Reason)
+	}
+	return fmt.Errorf("the run stopped for a person at %s %s: %w. Follow docs/manual/restart.md. Move the log unchanged into quarantine (docs/runbooks/durable-log.md, \"An unrecoverable log\"), then start a fresh run in a new log from a starting book checked at IBKR", in.Type, in.ID, cause)
 }
 
 // buildUpgradeRefusal reports the refusal for a log that differs from this

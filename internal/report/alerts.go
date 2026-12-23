@@ -411,11 +411,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
 			if err := read(e, brokerSnapshotVersions, &p); err != nil {
-				var mark event.InputRefusedPayload
-				refused := i+1 < len(envelopes) && envelopes[i+1].Type == event.InputRefusedEventType &&
-					read(envelopes[i+1], []uint32{event.InputRefusedSchemaVersion}, &mark) == nil &&
-					mark.InputID == e.ID && mark.InputType == e.Type
-				out = unread.unread(out, e, err, refused)
+				out = unread.unread(out, e, err)
 				continue
 			}
 			notAtClose = [2]string{}

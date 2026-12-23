@@ -1,7 +1,6 @@
 package restart
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +18,9 @@ import (
 // recompute from bars, read from the log's own records: what the owner's
 // approval states, and what the operator is told before approving.
 type EndState struct {
-	// LatestSnapshotMissingCash reports that the latest account snapshot
-	// has no paired reconciliation, its cash was unreadable, or the engine
-	// refused it (version 1). A processing failure blocks approval. No
-	// snapshot leaves the earlier approval chain in force (docs/manual/restart.md).
+	// LatestSnapshotMissingCash reports that the account's latest snapshot
+	// input has no paired reconciliation with total cash read. No snapshot
+	// leaves the earlier approval chain in force (docs/manual/restart.md).
 	LatestSnapshotMissingCash bool
 	// Latched is Boost's latch in force (CheckApprovedLatch; ADR 0026,
 	// point 5), false for a log that never decided and for a momentum log.
@@ -106,9 +104,6 @@ type PendingCashRead struct {
 func ReadEndState(entries []journal.Entry, accountID, logName string, settlements ...event.NeverSentSettlement) (EndState, error) {
 	var end EndState
 	var err error
-	if end.LatestSnapshotMissingCash, _, err = latestSnapshotMissingCash(entries, logName); err != nil {
-		return EndState{}, err
-	}
 	if end.Momentum = IsMomentumLog(entries); end.Momentum {
 		var account string
 		end.Rebalance, account, err = rebalanceOfAccount(entries, logName)
@@ -143,6 +138,9 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 	if end.PendingCash, err = pendingCashAtEnd(entries, logName); err != nil {
 		return EndState{}, err
 	}
+	if end.LatestSnapshotMissingCash, err = latestSnapshotMissingCash(entries, logName); err != nil {
+		return EndState{}, err
+	}
 	var lastKillAt time.Time
 	for _, entry := range entries {
 		env := entry.Envelope
@@ -167,120 +165,44 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 	return end, nil
 }
 
-// pairedReconciliation returns the index of the latest account snapshot's
-// paired reading (-1 if absent) and whether there was a snapshot at all.
-// Only the final :account.snapshot suffix changes. As in the adapter, the
-// latest snapshot counts whatever account it names (docs/manual/restart.md).
-// A repeated reconciliation ID makes cash evidence ambiguous even without
-// a snapshot because a later result can explain cash by input ID.
-func pairedReconciliation(entries []journal.Entry, logName string) (index int, hasSnapshot bool, err error) {
-	byID := make(map[string]int)
+// latestSnapshotMissingCash reads the previous close's paired cash evidence
+// (docs/manual/reconciliation.md; ADR 0019 and ADR 0027). Pairing replaces
+// only the final :account.snapshot suffix with :account.reconciliation;
+// inputs count even without decisions, and only total-cash unread blocks it.
+// The latest snapshot is taken whatever account it names, as the adapter's
+// book basis takes it: a log is one account's.
+func latestSnapshotMissingCash(entries []journal.Entry, logName string) (bool, error) {
+	byID := make(map[string]event.Envelope)
 	var latest *event.Envelope
-	for i, entry := range entries {
+	for _, entry := range entries {
 		if entry.Kind != journal.KindInput {
 			continue
 		}
 		env := entry.Envelope
-		if env.Type == event.ReconciliationEventType {
-			if _, exists := byID[env.ID]; exists {
-				return -1, false, quarantineReconciliation(logName, fmt.Errorf("repeated reconciliation input ID %s", env.ID))
-			}
-			byID[env.ID] = i
-		}
+		byID[env.ID] = env
 		if env.Type == event.AccountSnapshotEventType {
 			latest = &env
 		}
 	}
 	if latest == nil {
-		return -1, false, nil
+		return false, nil
 	}
-	if strings.HasSuffix(latest.ID, ":"+event.AccountSnapshotEventType) {
-		paired := strings.TrimSuffix(latest.ID, event.AccountSnapshotEventType) + event.ReconciliationEventType
-		if i, ok := byID[paired]; ok {
-			return i, true, nil
-		}
+	if !strings.HasSuffix(latest.ID, ":"+event.AccountSnapshotEventType) {
+		return true, nil
 	}
-	return -1, true, nil
-}
-
-// quarantineReconciliation gives the recovery procedure for ambiguous cash
-// evidence or a processing failure (docs/manual/restart.md).
-func quarantineReconciliation(logName string, err error) error {
-	return fmt.Errorf("engine: %w in %s; move the log unchanged into quarantine (docs/runbooks/durable-log.md, \"An unrecoverable log\") and approve a fresh run in a new log with the book checked at IBKR", err, logName)
-}
-
-// checkReconciliationMark accepts only a single version 1 refusal beside
-// the paired reading (docs/manual/restart.md). journal.Refusals checks the
-// version, values, input identity and number of marks. Also check the
-// stamped cause and exact fields, and marks in other groups.
-func checkReconciliationMark(entries []journal.Entry, i int, mark journal.Refusal, logName string) error {
-	id := entries[i].Envelope.ID
-	damaged := func(err error) error {
-		return quarantineReconciliation(logName, fmt.Errorf("damaged reconciliation mark for %s: %w", id, err))
+	paired := strings.TrimSuffix(latest.ID, event.AccountSnapshotEventType) + event.ReconciliationEventType
+	reading, ok := byID[paired]
+	if !ok {
+		return true, nil
 	}
-	if mark.Damaged != nil {
-		return damaged(mark.Damaged)
-	}
-	misplaced, unreadable := misplacedRefusalMarks(entries)
-	if err := errors.Join(misplaced[id], unreadable); err != nil {
-		return damaged(err)
-	}
-	for _, entry := range entries[i+1:] {
-		if entry.Kind == journal.KindInput {
-			break
-		}
-		env := entry.Envelope
-		if env.Type != event.InputRefusedEventType {
-			continue
-		}
-		if env.CausationID != id {
-			return damaged(errors.New("the mark does not name the reading as its cause"))
-		}
-		want := []string{"input_id", "input_type", "reason"}
-		var keys map[string]json.RawMessage
-		if json.Unmarshal(env.Payload, &keys) != nil || stated(keys, want, "") != nil ||
-			statedOnce(json.NewDecoder(bytes.NewReader(env.Payload)), 0, nil) != nil {
-			return damaged(errors.New("the mark must state exactly its version's fields, each once"))
-		}
-	}
-	return nil
-}
-
-// latestSnapshotMissingCash reports whether the previous close lacks cash
-// evidence and whether a mark requires a checked book (docs/manual/restart.md).
-// An input without decisions still counts. Decode it first so a mark cannot
-// hide ambiguous evidence.
-func latestSnapshotMissingCash(entries []journal.Entry, logName string) (missing, marked bool, err error) {
-	i, snapshot, err := pairedReconciliation(entries, logName)
-	if err != nil || i < 0 {
-		return snapshot, false, err
-	}
-	reading := entries[i].Envelope
 	if err := checkVersion(reading, event.ReconciliationVersions(), logName); err != nil {
-		return false, false, err
+		return false, err
 	}
 	var p event.ReconciliationPayload
 	if err := json.Unmarshal(reading.Payload, &p); err != nil {
-		return false, false, fmt.Errorf("engine: decode %s in %s: %w", reading.ID, logName, err)
+		return false, fmt.Errorf("engine: decode %s in %s: %w", reading.ID, logName, err)
 	}
-	mark, ok := journal.Refusals(entries)[i]
-	if err := checkReconciliationMark(entries, i, mark, logName); err != nil {
-		return false, false, err
-	}
-	if ok {
-		return true, true, nil
-	}
-	return !p.Readable(event.ReconciliationComponentCash), false, nil
-}
-
-// withCashRefusal preserves quarantine instructions when the engine's sale
-// or rebalance check fails before CheckPendingCash (docs/manual/restart.md).
-func withCashRefusal(entries []journal.Entry, logName string, err error) error {
-	if err == nil {
-		return nil
-	}
-	_, _, cashErr := latestSnapshotMissingCash(entries, logName)
-	return errors.Join(err, cashErr)
+	return !p.Readable(event.ReconciliationComponentCash), nil
 }
 
 // saleAttempt is what saleAttemptAtEnd reads of an incident's one sale back
@@ -344,14 +266,6 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		return saleAttempt{}, err
 	}
 	if incident == "" && len(settlements) == 0 {
-		// Approval still needs unambiguous listings (docs/manual/restart.md).
-		for _, entry := range entries {
-			if entry.Kind == journal.KindInput && entry.Envelope.Type == event.BrokerSnapshotEventType {
-				if err := checkListingKeys(entry.Envelope, logName); err != nil {
-					return saleAttempt{}, err
-				}
-			}
-		}
 		return saleAttempt{}, nil
 	}
 	// decode reads an input, which the log keeps even when the engine
@@ -647,15 +561,6 @@ func (r *retirements) reportNamesSale(env event.Envelope, sales, settling map[st
 	return false
 }
 
-// checkListingKeys keeps a later open_orders from hiding an earlier listing
-// of a released order (ADR 0019, docs/manual/restart.md).
-func checkListingKeys(env event.Envelope, logName string) error {
-	if err := event.CheckBrokerSnapshotKeys(env.Payload); err != nil {
-		return fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
-	}
-	return nil
-}
-
 // observe records what entry says of an order a retirement may name, as the
 // engine reads it: a venue's lifecycle report or execution, whether the
 // engine read it or refused it, names its order, or every order released
@@ -698,9 +603,6 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 		}
 		return decode(env, &event.LimitOrderLifecyclePayload{})
 	case env.Type == event.BrokerSnapshotEventType:
-		if err := checkListingKeys(env, logName); err != nil {
-			return err
-		}
 		var p struct {
 			AccountID  string `json:"account_id"`
 			OpenOrders []struct {
@@ -786,11 +688,11 @@ func CheckSaleAttempt(entries []journal.Entry, approval event.OperatorRunApprove
 	in := approval.IncidentInForce
 	if in == nil {
 		_, err := saleAttemptAtEnd(entries, approval.IncidentID, approval.AccountID, logName, nil)
-		return withCashRefusal(entries, logName, err)
+		return err
 	}
 	sale, err := saleAttemptAtEnd(entries, in.IncidentID, approval.AccountID, logName, in.SaleSettlements)
 	if err != nil {
-		return withCashRefusal(entries, logName, err)
+		return err
 	}
 	if len(sale.settled) != len(in.SaleSettlements) {
 		var named []string
@@ -935,19 +837,12 @@ func pendingRefusal(logName string, pending []PendingCashRead) error {
 		logName, strings.Join(named, "; "))
 }
 
-// CheckPendingCash requires a checked starting book for a refused paired
-// reconciliation or an undecided cash difference, which a fresh run would
-// forget (ADR 0019, amended 2026-10-21). Even a stated book cannot bypass
-// decoding the paired reading (docs/manual/restart.md).
+// CheckPendingCash refuses an approval that states no starting book when the
+// approved log leaves a pending cash difference undecided: a fresh run starts
+// with none pending, so the difference would be forgotten; the starting book
+// the owner checked in IBKR supersedes it (ADR 0019, amended 2026-10-21).
 // logName names the approved log in a refusal.
 func CheckPendingCash(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
-	_, marked, err := latestSnapshotMissingCash(entries, logName)
-	if err != nil {
-		return err
-	}
-	if marked && approval.StartingBook == nil {
-		return fmt.Errorf("restart: %s marks the reconciliation paired with the latest account snapshot as refused; investigate the stop and state the starting book you checked in IBKR (docs/manual/restart.md)", logName)
-	}
 	pending, err := pendingCashAtEnd(entries, logName)
 	if err != nil || len(pending) == 0 || approval.StartingBook != nil {
 		return err

@@ -972,14 +972,10 @@ adapter first (the commands refuse while it runs); never edit a log, a
 `.handover` file or any number, except as "When the file is corrupt", above,
 says; if unsure, stop, look at IBKR and ask.
 
-From rules 1.46.0 a refused broker snapshot or reconciliation
-[stops the engine](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
-Once you have settled the pending input and approved a fresh run, the
-adapter recognises the earlier run's version 1 refusal mark and can
-start over that log. A damaged mark or a version 2 processing failure
-still stops startup, even with a stated book. The adapter also stops if
-a reconciliation input ID repeats in the runs it reads, including a
-reading marked refused. Follow the [restart instructions](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+From rules 1.46.0, a refused broker snapshot or reconciliation stops the
+engine. The adapter checks for a mark beside either input in each log it
+reads at startup. Even a damaged mark blocks startup. Follow the
+[manual recovery steps](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
 
 In the commands, `PENDING_FILE` is the adapter's pending file (named in the
 stop message), `ENGINE_LOG` is the engine's durable log (its `-log` file)

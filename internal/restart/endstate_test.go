@@ -855,7 +855,6 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 		{"unpaired", []journal.Entry{snapshot("a:account.snapshot", "joint")}, true},
 		{"suffix required", []journal.Entry{snapshot("a", "joint"), reading}, true},
 		{"paired before snapshot", []journal.Entry{reading, snapshot("a:account.snapshot", "joint")}, false},
-		{"explained cash", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, resultEntry(t, "result", reading.Envelope.ID, event.ReconciliationExplained)}, false},
 		{"later other account", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, snapshot("b:account.snapshot", "other")}, true},
 		{"decision is not a reading", []journal.Entry{snapshot("a:account.snapshot", "joint"), func() journal.Entry { e := reading; e.Kind = journal.KindDecision; return e }()}, true},
 	} {
@@ -868,164 +867,6 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 				t.Errorf("missing cash = %v, want %v", end.LatestSnapshotMissingCash, tc.missing)
 			}
 		})
-	}
-}
-
-func TestRefusedReconciliationIsNeverCashEvidence(t *testing.T) {
-	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
-		map[string]string{"account_id": "joint"})
-	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{AccountID: "other", Unreadable: []string{}, TotalCash: 100})
-	mark := recorded(t, journal.KindDecision, "mark", event.InputRefusedEventType, event.InputRefusedSchemaVersion,
-		event.InputRefusedPayload{InputID: reading.Envelope.ID, InputType: reading.Envelope.Type, Reason: "wrong account"})
-	mark.Envelope.CausationID = reading.Envelope.ID
-	end, err := restart.ReadEndState(started(snapshot, reading, mark), "joint", "run.log")
-	if err != nil || !end.LatestSnapshotMissingCash {
-		t.Errorf("missing cash = %v, err = %v, want a stated book required", end.LatestSnapshotMissingCash, err)
-	}
-	if _, err := restart.ReadEndState(started(snapshot, reading, atVersion(mark, 99)), "joint", "run.log"); err == nil || !strings.Contains(err.Error(), "run.log") {
-		t.Errorf("damaged mark = %v, want refusal naming the log", err)
-	}
-	approval := event.OperatorRunApprovedPayload{AccountID: "joint"}
-	if err := restart.CheckPendingCash(started(snapshot, reading, mark), approval, "run.log"); err == nil || !strings.Contains(err.Error(), "starting book") {
-		t.Errorf("approval without book = %v, want a refusal", err)
-	}
-	approval.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
-	if err := restart.CheckPendingCash(started(snapshot, reading, mark), approval, "run.log"); err != nil {
-		t.Errorf("a stated book supersedes refused cash: %v", err)
-	}
-	if err := restart.CheckPendingCash(started(reading, mark, snapshot, refusalMark(t, snapshot)), approval, "run.log"); err != nil {
-		t.Errorf("the next input's mark is outside the paired reading's group: %v", err)
-	}
-	if err := restart.CheckPendingCash(started(snapshot, reading, atVersion(mark, 99)), approval, "run.log"); err == nil {
-		t.Error("a stated book bypassed a damaged mark")
-	}
-}
-
-func TestDamagedReconciliationMarkRequiresQuarantine(t *testing.T) {
-	const id = "a:account.reconciliation"
-	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
-		map[string]string{"account_id": "joint"})
-	reading := recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{AccountID: "joint", Unreadable: []string{}, TotalCash: 100})
-	const refused = `{"input_id":"a:account.reconciliation","input_type":"account.reconciliation","reason":"refused"}`
-	failed := `{"outcome":"processing_failed",` + refused[1:]
-	approval := event.OperatorRunApprovedPayload{AccountID: "joint", StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}}
-	for _, tc := range []struct {
-		name           string
-		version        uint32
-		cause, payload string
-	}{
-		{"duplicate input", 1, id, `{"input_id":"other",` + refused[1:]},
-		{"wrong case", 1, id, strings.Replace(refused, "reason", "Reason", 1)},
-		{"undeclared outcome", 1, id, failed},
-		{"wrong cause", 1, "other", refused},
-		{"missing cause", 1, "", refused},
-		{"malformed", 1, id, `{}`},
-		{"wrong input", 1, id, strings.Replace(refused, id, "other", 1)},
-		{"duplicate outcome", 2, id, `{"outcome":"refused",` + failed[1:]},
-		{"wrong failure cause", 2, "other", failed},
-		{"missing outcome", 2, id, refused},
-		{"unknown version", 99, id, refused},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			mark := recorded(t, journal.KindDecision, "mark", event.InputRefusedEventType, tc.version, json.RawMessage(tc.payload))
-			mark.Envelope.CausationID = tc.cause
-			entries := started(snapshot, reading, mark)
-			_, operator := restart.ReadEndState(entries, "joint", "run.log")
-			manual := restart.CheckPendingCash(entries, approval, "run.log")
-			ira := recordedLog(t, snapshot, reading, mark)
-			_, iraOperator := restart.ReadEndState(ira, iraLogAccount, "run.log")
-			for path, err := range map[string]error{"operator": operator, "hand-written": manual, "IRA operator": iraOperator} {
-				if err == nil || !strings.Contains(err.Error(), "run.log") || !strings.Contains(err.Error(), "quarantine") || !strings.Contains(err.Error(), "docs/runbooks/durable-log.md") {
-					t.Errorf("%s: %v, want quarantine instructions naming the log and runbook", path, err)
-				}
-			}
-		})
-	}
-}
-
-func TestAmbiguousOrFailedReconciliationRequiresQuarantine(t *testing.T) {
-	const id = "a:account.reconciliation"
-	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
-		map[string]string{"account_id": "joint"})
-	reading := recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{AccountID: "joint", Unreadable: []string{}, TotalCash: 100})
-	other := recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{AccountID: "joint", Unreadable: []string{}, TotalCash: 999})
-	result := resultEntry(t, "result", id, event.ReconciliationExplained)
-	refused := refusalMark(t, reading)
-	refused.Envelope.CausationID = id
-	failed := recorded(t, journal.KindDecision, "failed", event.InputRefusedEventType, event.InputProcessingFailedVersion,
-		event.InputProcessingFailedPayload{InputID: id, InputType: reading.Envelope.Type, Outcome: event.OutcomeProcessingFailed, Reason: "decision failed"})
-	failed.Envelope.CausationID = id
-	malformed := refused
-	malformed.Envelope.Payload = json.RawMessage(`{}`)
-	next := killSwitchEntry(t, "next", true)
-	for _, tc := range []struct {
-		name    string
-		entries []journal.Entry
-	}{
-		{"counted then failed", []journal.Entry{snapshot, reading, result, failed}},
-		{"two failures", []journal.Entry{snapshot, reading, failed, failed}},
-		{"refused then failed", []journal.Entry{snapshot, reading, refused, failed}},
-		{"another group", []journal.Entry{snapshot, reading, next, refused}},
-		{"unreadable ID elsewhere", []journal.Entry{snapshot, reading, next, malformed}},
-		{"damage then duplicate", []journal.Entry{snapshot, reading, malformed, other}},
-		{"refusal then duplicate", []journal.Entry{snapshot, reading, refused, other}},
-		{"explained then refused duplicate", []journal.Entry{snapshot, reading, result, other, refused}},
-		{"duplicate without snapshot", []journal.Entry{reading, other}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			boost := started(tc.entries...)
-			ira := recordedLog(t, tc.entries...)
-			_, operator := restart.ReadEndState(boost, "joint", "run.log")
-			_, iraOperator := restart.ReadEndState(ira, iraLogAccount, "run.log")
-			check := func(path string, err error) {
-				t.Helper()
-				if err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "run.log") ||
-					!strings.Contains(err.Error(), "quarantine") || !strings.Contains(err.Error(), "new log") {
-					t.Errorf("%s: %v, want the reading, log and quarantine instructions for a fresh run in a new log", path, err)
-				}
-			}
-			check("operator", operator)
-			check("IRA operator", iraOperator)
-			for _, book := range []*event.StartingBook{nil, {Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}} {
-				approval := event.OperatorRunApprovedPayload{AccountID: "joint", StartingBook: book}
-				check("hand-written", restart.CheckPendingCash(boost, approval, "run.log"))
-				approval.AccountID, approval.Momentum = iraLogAccount, &event.MomentumStateInForce{}
-				err := restart.CheckRebalanceInProgress(ira, approval, "run.log")
-				if err == nil {
-					err = restart.CheckPendingCash(ira, approval, "run.log")
-				}
-				check("IRA hand-written", err)
-			}
-		})
-	}
-	for _, entries := range [][]journal.Entry{recordedLog(t, reading, failed), recordedLog(t, snapshot, reading, failed)} {
-		if _, err := restart.RebalanceAtEnd(entries, "run.log"); !errors.Is(err, journal.ErrProcessingFailed) {
-			t.Errorf("rebalance = %v, want refusal whether paired or unpaired", err)
-		}
-	}
-}
-
-func TestMalformedReconciliationMarkWithIncidentSaleRequiresQuarantine(t *testing.T) {
-	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
-		map[string]string{"account_id": "joint"})
-	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{AccountID: "joint", Unreadable: []string{}, TotalCash: 100})
-	mark := refusalMark(t, reading)
-	mark.Envelope.Payload = json.RawMessage(`{}`)
-	entries := started(append(endedWithAnUnsentSale(t), snapshot, reading, mark)...)
-	_, operator := restart.ReadEndState(entries, "joint", "run.log")
-	for path, err := range map[string]error{
-		"operator": operator,
-		"carry":    restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run.log"),
-		"clear":    restart.CheckSaleAttempt(entries, event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}, "run.log"),
-	} {
-		if err == nil || !strings.Contains(err.Error(), "quarantine") || !strings.Contains(err.Error(), "run.log") {
-			t.Errorf("%s: %v, want quarantine instructions naming the log", path, err)
-		}
 	}
 }
 
@@ -1281,23 +1122,6 @@ func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 		r.Observe(broken(record))
 		if r.Retire("retired:3", p) {
 			t.Errorf("a retirement after a venue's %s that does not decode was applied", name)
-		}
-	}
-}
-
-// A second listing cannot erase evidence that a sale reached IBKR
-// (ADR 0019, one attempt per incident).
-func TestDuplicateListingsCannotRetireAnIncidentSale(t *testing.T) {
-	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
-	listing := saleListed(t, "joint-sale-1")
-	listing.Envelope.Payload = append(listing.Envelope.Payload[:len(listing.Envelope.Payload)-1], `,"open_orders":[]}`...)
-	for name, entries := range map[string][]journal.Entry{
-		"normal":   {listing},
-		"incident": {halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), listing, retiredEntry(t, "joint-sale-1")},
-	} {
-		end, err := restart.ReadEndState(entries, "joint", "run.log")
-		if err == nil || !strings.Contains(err.Error(), `key "open_orders" is stated more than once`) {
-			t.Errorf("%s: retired %d sales, error %v, want duplicate listing refused", name, end.SaleRetiredAttempts, err)
 		}
 	}
 }
