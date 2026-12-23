@@ -533,9 +533,11 @@ it does not know and stops, where it would pass over a type it does not know
   and `state needs investigation`. Neither `-clear-incident` nor
   `-sale-attempted` bypasses this check. Otherwise `operator approve` warns
   `CHECK IBKR FIRST`, gives the reason and requires the book.
-- **The reporter pages that the orders cannot be read**, with the reason, and
+- **The reporter pages urgently that it cannot read the journal**
+  (`<account>: the reporter cannot read the journal`), with the reason, and
   sends no other page from that log: no "sell incomplete" or "sell ended" page
-  comes. The dashboard still lists the sale alerts, counting the report. Its
+  comes. The dashboard shows `<account>: the orders in the journal cannot be
+  read` and still lists the sale alerts, counting the report. Its
   "sell incomplete" alert leaves out a sale that filled and gives the shares
   left of one that filled in part; the log has no session after the stop, so
   there may be no such alert at all. If the report ended a sale with shares
