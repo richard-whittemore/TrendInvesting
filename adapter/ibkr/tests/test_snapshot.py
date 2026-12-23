@@ -132,10 +132,12 @@ class BrokerSnapshotTests(unittest.TestCase):
         for tag, marker in (("NetLiquidation", "net-liquidation"), ("ExcessLiquidity", "excess-liquidity"),
                             ("TotalCashValue", "total-cash"), ("SettledCash", "settled-cash")):
             # The next two fall below the cutoff as decimals but round to it as
-            # the engine's float, so they are the marker too; the last two are
-            # non-zero but read as a zero float, so unverifiable (ADR 0019).
+            # the engine's float, so they are the marker too; the last four are
+            # non-zero but below the float's normal range (read as zero or a
+            # distorted subnormal), so unverifiable (ADR 0019).
             for value in (sys.float_info.max, -sys.float_info.max,
-                          "1.699999999999999999E308", "-1.699999999999999999E308", "1E-400", "-1E-400"):
+                          "1.699999999999999999E308", "-1.699999999999999999E308", "1E-400", "-1E-400",
+                          "1.4E-323", "-2.6E-324"):
                 with self.subTest(tag=tag, value=value):
                     h = connected(account_snapshot_version=6)
                     h.fake.ledger_rows = False
@@ -148,6 +150,20 @@ class BrokerSnapshotTests(unittest.TestCase):
                         payload = broker_snapshot_record(reading, market_open=True, why=WHY).payload
                         self.assertEqual(payload["unreadable"], [marker])
                         self.assertEqual(payload[marker.replace("-", "_")], 0)
+
+    def test_an_exact_zero_balance_written_with_an_exponent_or_sign_stays_readable(self):
+        # Only a non-zero figure that reads as a zero float is unverifiable
+        # (ADR 0019); a true zero is a balance.
+        for value in ("0E-400", "-0", "0.00"):
+            with self.subTest(value=value):
+                h = connected()
+                h.fake.summary = [row for row in full_summary() if row[1] != "ExcessLiquidity"] + \
+                    [(ACCOUNT, "ExcessLiquidity", value, "USD")]
+                reading = read_account(h.conn)
+                self.assertNotIn("excess-liquidity", reading.unread)
+                payload = broker_snapshot_record(reading, market_open=True, why=WHY).payload
+                self.assertEqual(payload["excess_liquidity"], 0)
+                self.assertNotIn("excess-liquidity", payload["unreadable"])
 
     def test_a_position_the_engine_cannot_name_makes_positions_unreadable(self):
         for name, row in {

@@ -218,8 +218,9 @@ class AccountValues:
         base-currency row, or no real currency at all is invalid. The total
         cash is also invalid when the cash ledger shows cash held in a
         currency other than the balances' (foreign_cash names them) or a
-        ledger row that is unset or nonnumeric (see CASH_LEDGER), and then so
-        is any settled cash reported (ADR 0019). A tag with no row
+        ledger row that is unset or nonnumeric (see CASH_LEDGER); a total
+        cash refused so takes any settled cash reported with it (ADR 0019).
+        A tag with no row
         is in neither: it is missing.
         """
         balances, invalid = {}, set()

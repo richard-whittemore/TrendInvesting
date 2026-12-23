@@ -1,4 +1,5 @@
 """Exact decimal reading of the numbers IBKR reports (ADR 0019: no binary-float money)."""
+import sys
 from decimal import Decimal, InvalidOperation, Overflow
 
 # ibapi's UNSET_DOUBLE is sys.float_info.max. Figures this large in either
@@ -14,14 +15,15 @@ def is_unset_figure(value):
     or a price; a magnitude too large to compare is unreadable too. So is
     one just below it that rounds to it as the float the engine is sent,
     since the engine could not tell it from the marker, and a non-zero
-    figure too small for that float, which the engine would read as zero:
-    both are unverifiable, never a balance.
+    figure below that float's normal range, which the engine would read as
+    zero or as a subnormal of lost precision: both are unverifiable, never
+    a balance. A true zero is a balance.
     """
     try:
         if abs(value) >= UNSET_FIGURE:
             return True
         as_float = float(value)
-        return abs(as_float) >= _UNSET_FLOAT or (as_float == 0 and value != 0)
+        return abs(as_float) >= _UNSET_FLOAT or (value != 0 and abs(as_float) < sys.float_info.min)
     except Overflow:
         return True
 
