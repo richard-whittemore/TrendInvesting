@@ -174,7 +174,7 @@ func TestRecoveryRequiresMatchingBoostStrategyVersions(t *testing.T) {
 			approval := boostApproval(t, "approval:current", true, true)
 			entries := started(approval)
 			entries[0].Envelope.StrategyVersion = stamp
-			checkApprovalRefusal(t, entries, boostApprovalPayload(true, true), approval.Envelope.ID, "configuration")
+			checkApprovalRefusal(t, entries, boostApprovalPayload(true, true), approval.Envelope.ID, "differs from the opening configuration's")
 		})
 	}
 }

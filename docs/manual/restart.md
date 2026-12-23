@@ -206,8 +206,10 @@ current Boost handler's checks at its recorded schema. An unknown key or
 extra data after the approval stops recovery.
 
 The approval's `strategy_version` must name Boost and the current rules
-version. A different build with the same rules passes this check. A log
-without an approval needs no such check.
+version, and must equal the opening configuration's `strategy_version`
+exactly, build included (ADR 0016). A different build with the same rules
+passes this check, provided both records carry that build, as every run
+the engine records does. A log without an approval needs no such check.
 
 **If the approval was recorded under another Boost rules version,
 recovery stops.** The refusal names the log and approval ID. Every Boost
@@ -223,21 +225,31 @@ the boost not latched and no incident.
 **Before installing a build that changes Boost's rules version** (its
 Boost strategy version names a different rules version from the
 `strategy_version` the latest log records), the supervisor checks the joint
-account's latest log while the old engine still runs:
+account. The durable log runbook, "Upgrading the build", has the steps:
 
-1. Read the log's last `latched_after` and its state records. Go on only if
-   the boost is **not latched** and **no incident is in force** (the account
-   is not Degraded or Halted).
-2. If either is not so, **hold the install** and leave the old engine
-   running. A first run cannot state a latch or an incident (ADR 0026,
-   point 5; ADR 0019, "The state survives a restart"), so installing would
-   leave Boost with no start that keeps its state. Install once the account
-   is unlatched with no incident in force.
-3. If both hold, upgrade as in the durable log runbook, "Upgrading the
-   build", using its steps for a rules change: Boost's old logs are set
-   aside, unchanged, and the new run starts as a first run, with `operator
-   approve -first-run` and the book you checked in IBKR. If a log the
-   adapter still needs would have to be set aside, hold the install too.
+1. With the adapter and the old engine stopped at the end of a session,
+   and the old build still installed, run the old build's `operator approve
+   -log <latest>.log` to a scratch file. It reads the log's end state the
+   way the engine does, including a latch or an incident the run carried in
+   from its own approval and never recorded again, which the log's own
+   `latched_after` and state records may not show. Go on only if the file
+   says `"boost": {"latched": false}` and `"incident_in_force": null`. The
+   file is only evidence of the check: the new build refuses it.
+2. If either is not so, **hold the install**. Start a fresh run on the old
+   build with an approval of that log, as usual. A first run cannot state a
+   latch or an incident (ADR 0026, point 5; ADR 0019, "The state survives a
+   restart"), so installing would leave Boost with no start that keeps its
+   state. Install once the account is unlatched with no incident in force.
+3. Hold it too while IBKR shows an open order, or a trade of today, from
+   the old run. The new run's adapter reads no log from before its first
+   run, so it cannot explain them and stops at start ([paper
+   trading](paper-trading.md), "no order the engine released explains").
+4. If the command says the kill switch was engaged when the log ended,
+   record it again with `operator kill-switch -state engaged` before the
+   new run starts: a first run starts with it released.
+5. Then install, set Boost's old logs aside, unchanged, and start Boost as
+   a first run, with `operator approve -first-run` and the book you checked
+   in IBKR.
 
 If you find the refusal after an install anyway, keep the engine stopped
 and follow [Investigating a Boost approval](#investigating-a-boost-approval).
@@ -316,6 +328,7 @@ runbook"); the section is named where there is one.
 | `<id> in ... states no boost latched_after; the latch in force is restored, never assumed` | Refuses: the last decision in the log read as Boost's leaves Boost's latch out, so it never reads as not latched. No build writes a Boost decision without it; a momentum run's decision states none. | If the log is another strategy's and does not belong in this folder, move it, unchanged, into the quarantine folder beside it and approve Boost's own latest run. Otherwise treat it as damaged. Both are in `docs/runbooks/durable-log.md`, "An unrecoverable log". |
 | `... holds more than one run approval, <id> and <id>`, `... holds run approval <id> at input sequence N`, or `... with a different configuration hash` | The adapter refuses multiple approval inputs for either strategy at restart. For Boost, `operator approve` and the engine also refuse multiple approvals, a misplaced approval or one with the wrong configuration hash. | Keep the log unchanged and open an issue. For Boost, follow [Investigating a Boost approval](#investigating-a-boost-approval) before restarting. |
 | `recorded strategy version ... does not establish the current Boost rules` | The recorded approval has older or newer rules, names another strategy or has an unreadable version. The operator writes no approval and the engine refuses the fresh start. | Keep the log unchanged. Follow [Investigating a Boost approval](#investigating-a-boost-approval) to establish the state for a fresh run. |
+| `approval strategy version ... differs from the opening configuration's` | The recorded approval and the configuration it follows carry different strategy versions, so the log cannot show which build's rules the approval was checked under (ADR 0016). The operator writes no approval and the engine refuses the fresh start. | Keep the log unchanged and open an issue. Follow [Investigating a Boost approval](#investigating-a-boost-approval). |
 | `<id> in <log>` with `another account`, `no readable account`, `momentum state`, an unsupported approval schema or a decoding error | Boost cannot establish what the recorded approval restored. | Keep the engine stopped and [investigate the recorded approval](#investigating-a-boost-approval). |
 | `... ended degraded (or halted), but the approval neither clears that incident (incident_id) nor carries it in force (incident_in_force)` | Refuses: leaving Degraded or Halted is never automatic (ADR 0019). An incident the previous run was itself approved to continue counts, even when that run recorded no new state. | Clear it with `operator approve -clear-incident <id>` after the recovery in `docs/runbooks/reconciliation.md`, or carry it in force (leave `-clear-incident` out). |
 | `... ended halted, but the approval carries its incident in force as degraded: a restart never loosens Halted`, or `... a restart never narrows a Degraded scope` (also `... does not name the order <id>`, when the approval leaves out an order the incident's scope names) | Refuses: a restart never loosens the state. | Carry it at least as tightly as the log ended: `operator approve` copies the orders into `scope_order_ids`. |
@@ -342,7 +355,7 @@ runbook"); the section is named where there is one.
 Look up the approval by its ID and recorded input sequence. The engine
 records the configuration at input sequence 1 and, when there is an approval,
 records it at input sequence 2. Both inputs must have source `engine`
-and the same `configuration_hash`.
+and the same `configuration_hash` and `strategy_version`.
 Decisions between them do not count as inputs. A second approval or an
 unexpected source or sequence leaves Boost's inherited state uncertain
 (ADR 0027, amendment of 2026-10-17). Rewriting the new approval cannot fix
@@ -380,8 +393,8 @@ An approval cannot carry a latch change recorded only in the set-aside log
 | `-resume refuses` a recorded approval (`belongs to another configuration`, `names source`, `was recorded at strategy version`, `is at schema version`, `is invalid`, `is not its second record`, wrong account or strategy, or `holds a second run approval`), or the log `holds inputs past its configuration but records no approval` | Refuses before creating a log or opening the socket. Resume checks that the engine recorded the approval and that its strategy version matches the log header and this build. A paper or live run needs an approval before it decides. If the checks pass but replay leaves the run awaiting approval, it refuses every input and decides nothing. | Keep the engine stopped, leave the log unchanged and open an issue. Do not approve this log. For Boost, follow [Investigating a Boost approval](#investigating-a-boost-approval). For an IRA, follow the next row. |
 | The same refusal for an IRA, whatever the log holds | The refused log may still hold the IRA's trading state: an accepted approval and the rebalance it carried in, or orders and incidents the run itself recorded, with or without an approval. An older log can omit an unfinished rebalance or a later incident (ADR 0027, note of 2026-10-28). The engine cannot tell you which, so it stays stopped. | **Keep the engine stopped. Do not set this log aside, and do not recover from an older log or a first run.** Open an issue and leave the log where it is, unchanged. The IRA stays stopped until the investigation has established, from the log's own records, every approval and acceptance (matched by input ID and sequence), every order released and every incident, and the issue records how to restart. This row comes before any other row or message that says to move the log into the quarantine folder (a fresh run's or `operator approve`'s `cannot be read back ... refused its approval ... and accepted none`): follow that step only as the investigation's recorded outcome. Reconciliation at IBKR alone cannot establish whether a rebalance still needs clearance. |
 | `the durable log opens with a different configuration input from the one this invocation composed; resume with the -config and -as-of the logged run started with` | Refuses. | Keep `TI_AS_OF` as the crashed run had it, and the configuration unchanged. |
-| `the durable log was recorded by run ... / ..., not this run ... / ...` | Refuses: the configuration changed, so this is not the same run. | Start a fresh run you approve instead. |
-| `the durable log was recorded by build "...", not this build "...", and a run does not resume across builds` | Refuses. | Durable log runbook, "Upgrading the build": stop at the end of a session, keep the old log, start a fresh run on the new build. When the build changes Boost's rules version, the joint account starts as a first run instead, and only if it was unlatched with no incident in force ("Before installing a build that changes Boost's rules version", above). |
+| `the durable log was recorded by run ... / ..., not this run ... / ...` | Refuses: the configuration changed, so this is not the same run. A resume on a build with another rules version is refused this way too, not with the build message below. | Start a fresh run you approve instead. After a build that changed Boost's rules version, the joint account starts as a first run instead, and only if it was unlatched with no incident in force ("Before installing a build that changes Boost's rules version", above). |
+| `the durable log was recorded by build "...", not this build "...", and a run does not resume across builds` | Refuses. | Durable log runbook, "Upgrading the build": stop at the end of a session, keep the old log, start a fresh run on the new build. |
 | `-resume refuses build "...-dirty"` | Refuses: a stamp ending only "-dirty" cannot tell two different uncommitted changes apart. | Build from a committed tree (`deploy/build-engine.sh` refuses a dirty one). |
 | `resuming from the durable log, event ... did not reproduce what the log records for it` | The engine stops if it decides differently, produces an invalid decision or exceeds the per-input decision limit. Even if every decision before an invalid one matches the log, the same build refuses to continue. The new log holds only the preceding groups, an abandoned resume the engine skips from then on. | Durable log runbook, "A resume that does not reproduce its log": keep both logs, do not retry, open an issue, and start a fresh run from a reconciled baseline. |
 
