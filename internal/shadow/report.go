@@ -129,13 +129,18 @@ func joinRules(v []int) string {
 // tally is what the logs that decide the result hold.
 type tally struct {
 	failed, undeclared, declared int
+	// refusedCloses counts logs holding a close the candidate refused that
+	// production's log does not record as refused the same way.
+	refusedCloses int
 }
 
 // WriteReport writes the replay's result, every line masked (Mask), and
 // reports whether it passes: every log under the current rules replayed,
 // every account named by a log under the current or older rules with at
 // least one session compared under the current rules of that log's strategy,
-// and every difference declared. A log that cannot be read or replayed
+// every difference declared, and no close the candidate refused that
+// production's log does not record as refused the same way: such a close was
+// never re-decided, so no declaration covers it. A log that cannot be read or replayed
 // fails the replay; it is never read as a log with no sessions
 // (docs/manual/shadow-replay.md, "Reading the result"). Logs recorded under
 // older rules (ClassifyRules) are reported in a section of their own and
@@ -236,7 +241,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	for _, d := range unused {
 		line("declared but not seen: %s %s (%s): %s", d.Strategy, d.RecordType, d.Reference, d.Reason)
 	}
-	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && len(empty) == 0 && unnamed == 0
+	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && t.refusedCloses == 0 && len(empty) == 0 && unnamed == 0
 	olderNote := ""
 	if older > 0 {
 		olderNote = fmt.Sprintf("; %d log(s) recorded under older rules are reported above", older)
@@ -256,6 +261,9 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		}
 		if t.undeclared > 0 {
 			why = append(why, fmt.Sprintf("%d undeclared difference(s)", t.undeclared))
+		}
+		if t.refusedCloses > 0 {
+			why = append(why, fmt.Sprintf("%d log(s) hold a close the candidate refused that production's log does not record as refused the same way, so the candidate never re-decided it", t.refusedCloses))
 		}
 		if len(empty) > 0 {
 			why = append(why, "no session was compared for account(s) "+strings.Join(empty, ", ")+", so nothing was proved for them")
@@ -306,6 +314,10 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 	}
 	if n := len(r.RefusedCloses); n > 0 {
 		line("  the candidate refused the close of %d session(s), not compared: %s; investigate each before approving, even on a PASS", n, strings.Join(r.RefusedCloses, ", "))
+	}
+	if n := len(r.UnmatchedRefusedCloses); n > 0 {
+		t.refusedCloses++
+		line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way, so this log fails: %s", n, strings.Join(r.UnmatchedRefusedCloses, ", "))
 	}
 	if r.Stopped != "" {
 		t.failed++

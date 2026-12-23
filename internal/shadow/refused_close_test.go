@@ -69,8 +69,8 @@ func TestACloseRefusedAfterDecidingIsNotASessionCompared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Refusals != 1 || len(run.Sessions) != 0 {
-		t.Fatalf("run = %+v, want one refusal and no session compared", run)
+	if run.Refusals != 1 || len(run.Sessions) != 0 || strings.Join(run.UnmatchedRefusedCloses, ",") != "2026-01-05" {
+		t.Fatalf("run = %+v, want one refusal, no session compared and 2026-01-05 failing its log", run)
 	}
 }
 
@@ -111,7 +111,8 @@ func TestALogWhoseOnlyCloseWasRefusedFailsTheReplay(t *testing.T) {
 	logs := []LogReport{{Name: "run.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: run}}
 	var out bytes.Buffer
 	pass, err := WriteReport(&out, "c", logs)
-	if err != nil || pass || !strings.Contains(out.String(), "account joint (boost): no session compared") {
+	if err != nil || pass || !strings.Contains(out.String(), "account joint (boost): no session compared") ||
+		!strings.Contains(out.String(), "1 log(s) hold a close the candidate refused") {
 		t.Fatalf("WriteReport = %v, %v, want a FAIL naming no session compared:\n%s", pass, err, out.String())
 	}
 }
@@ -125,8 +126,8 @@ func TestACloseRefusedWithAnEmptyReasonIsNotASessionCompared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Refusals != 1 || len(run.Sessions) != 0 {
-		t.Fatalf("run = %+v, want one refusal and no session compared", run)
+	if run.Refusals != 1 || len(run.Sessions) != 0 || strings.Join(run.UnmatchedRefusedCloses, ",") != "2026-01-05" {
+		t.Fatalf("run = %+v, want one refusal, no session compared and 2026-01-05 failing its log", run)
 	}
 }
 
@@ -208,4 +209,149 @@ func (c changedRefusal) Apply(ctx context.Context, in event.Envelope) ([]event.E
 	}}
 	decided, _ := out.Apply(ctx, in)
 	return decided, errors.New("refused by the candidate after a changed decision")
+}
+
+// TestARefusedCloseFailsTheLogBesideAnAcceptedOne: a close the candidate
+// refused was never re-decided, so the replay cannot vouch for it and its log
+// fails, even when every other close matched exactly
+// (docs/manual/shadow-replay.md, "Reading the result").
+func TestARefusedCloseFailsTheLogBesideAnAcceptedOne(t *testing.T) {
+	inputs := sessionInputs(t)[:2]
+	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: map[string]bool{inputs[1].ID: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(run.UnmatchedRefusedCloses, ",") != "2026-01-06" {
+		t.Fatalf("unmatched refused closes = %v, want 2026-01-06", run.UnmatchedRefusedCloses)
+	}
+	logs := []LogReport{{Name: "run.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: run}}
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", logs)
+	if err != nil || pass {
+		t.Fatalf("WriteReport = %v, %v, want a FAIL:\n%s", pass, err, out.String())
+	}
+	for _, want := range []string{
+		"the candidate refused the close of 1 session(s) production's log does not record as refused the same way, so this log fails: 2026-01-06",
+		"1 log(s) hold a close the candidate refused that production's log does not record as refused the same way",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("report does not say %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// TestARefusedCloseFailsEvenBesideAMarkWithTheSameReason: production's log
+// records a refusal only for the input types event.RecordsRefusal names, and
+// a session close is not one, so a refusal mark beside a close cannot be read
+// as production's refusal (journal.Refusals) and the close still fails its
+// log (docs/manual/shadow-replay.md, "Reading the result").
+func TestARefusedCloseFailsEvenBesideAMarkWithTheSameReason(t *testing.T) {
+	inputs := sessionInputs(t)[:1]
+	const reason = "refused by the candidate"
+	marked := markedClose{reason: reason}
+	recovery := recorded(t, marked, inputs)
+	run, err := Replay(context.Background(), recovery, markedClose{reason: reason, refuse: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Differences) != 0 || run.Refusals != 1 {
+		t.Fatalf("run = %+v, want one refusal and no difference", run)
+	}
+	if strings.Join(run.UnmatchedRefusedCloses, ",") != "2026-01-05" {
+		t.Fatalf("unmatched refused closes = %v, want 2026-01-05", run.UnmatchedRefusedCloses)
+	}
+}
+
+// markedClose records a strategy.input.refused mark naming each input with
+// reason, and refuses the input when refuse is set.
+type markedClose struct {
+	reason string
+	refuse bool
+}
+
+func (m markedClose) Apply(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+	raw, _ := json.Marshal(event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: m.reason})
+	out := []event.Envelope{{
+		ID: "refused:" + in.ID, Type: event.InputRefusedEventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: event.InputRefusedSchemaVersion,
+		EventTime: in.EventTime, RecordedAt: in.RecordedAt, Source: "test", StrategyVersion: "v",
+		ConfigurationHash: "sha256:test", PayloadHash: event.HashPayload(raw), Payload: raw,
+	}}
+	if m.refuse {
+		return out, errors.New(m.reason)
+	}
+	return out, nil
+}
+
+// TestOneLogWithARefusedCloseFailsAReplayOfSeveral: each log is judged on
+// its own closes, so one log's refused close fails the replay however many
+// other logs pass (docs/manual/shadow-replay.md, "Reading the result").
+func TestOneLogWithARefusedCloseFailsAReplayOfSeveral(t *testing.T) {
+	inputs := sessionInputs(t)
+	clean, err := Replay(context.Background(), recorded(t, quiet{}, inputs[:2]), quiet{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: map[string]bool{inputs[2].ID: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := []LogReport{
+		{Name: "a.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: clean},
+		{Name: "b.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: refused},
+	}
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", logs)
+	if err != nil || pass || !strings.Contains(out.String(), "FAIL") {
+		t.Fatalf("WriteReport = %v, %v, want a FAIL:\n%s", pass, err, out.String())
+	}
+}
+
+// TestARefusedCloseInALogUnderOlderRulesIsReportedOnly: a log under older
+// rules does not decide the result, so its refused close is named and does
+// not fail a replay whose current log passes (docs/manual/shadow-replay.md,
+// "Logs recorded under older rules").
+func TestARefusedCloseInALogUnderOlderRulesIsReportedOnly(t *testing.T) {
+	inputs := sessionInputs(t)
+	current, err := Replay(context.Background(), recorded(t, quiet{}, inputs[:1]), quiet{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := Replay(context.Background(), recorded(t, quiet{}, inputs[1:2]), quiet{refuse: map[string]bool{inputs[1].ID: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := []LogReport{
+		{Name: "new.log", Strategy: "boost", Account: "joint", Mode: "paper", RecordedStrategy: "boost", RecordedRules: "1.2.0", Run: current},
+		{Name: "old.log", Strategy: "boost", Account: "joint", Mode: "paper", RecordedStrategy: "boost", RecordedRules: "1.1.0", Run: old},
+	}
+	ClassifyRules(logs)
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", logs)
+	if err != nil || !pass || !strings.Contains(out.String(), "so this log fails: 2026-01-06") {
+		t.Fatalf("WriteReport = %v, %v, want a PASS naming old.log's refused close:\n%s", pass, err, out.String())
+	}
+}
+
+// TestARefusedCloseFailsTheLogWhatEverIsDeclared: a declaration explains a
+// difference in what the candidate decided; a refused close was not decided
+// at all, so no declaration lets its log pass (docs/manual/shadow-replay.md,
+// "Reading the result").
+func TestARefusedCloseFailsTheLogWhatEverIsDeclared(t *testing.T) {
+	run := Run{
+		Records: 4, Inputs: 2, Decisions: 2,
+		Sessions:               []string{"2026-01-05"},
+		RefusedCloses:          []string{"2026-01-06"},
+		UnmatchedRefusedCloses: []string{"2026-01-06"},
+		Refusals:               1,
+		Differences: []Difference{{
+			Kind: KindChanged, Session: "2026-01-06", Record: 4, Type: event.TargetsDecidedEventType, ID: "decided:x",
+			Declared: &Declaration{Strategy: "boost", RecordType: event.TargetsDecidedEventType, Reference: "ADR 0016", Reason: "declared"},
+		}},
+	}
+	logs := []LogReport{{Name: "run.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: run}}
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", logs)
+	if err != nil || pass {
+		t.Fatalf("WriteReport = %v, %v, want a FAIL:\n%s", pass, err, out.String())
+	}
 }

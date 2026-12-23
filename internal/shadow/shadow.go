@@ -80,6 +80,11 @@ type Run struct {
 	// closes the candidate refused, which are not sessions compared and
 	// which the report names (docs/manual/shadow-replay.md, "Reading the result").
 	RefusedCloses []string
+	// UnmatchedRefusedCloses lists, in log order, the refused closes that
+	// production's log does not record as refused with the same reason: the
+	// candidate never re-decided them, so each fails the log
+	// (docs/manual/shadow-replay.md, "Reading the result").
+	UnmatchedRefusedCloses []string
 	// Stopped says why the replay ended before the log's last input.
 	Stopped string
 }
@@ -117,6 +122,9 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 	// does cannot have its later group compared, and the replay stops there
 	// rather than compare it with the first.
 	firstRecord := map[string]int{}
+	// What production's log records as refused, by input position: the
+	// evidence a refused close is judged against (sameRecordedRefusal).
+	marks := journal.Refusals(recovery.Entries)
 	for i, g := range groups {
 		if err := ctx.Err(); err != nil {
 			return Run{}, err
@@ -148,6 +156,13 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 			run.Refusals++
 			if input.Type == event.SessionClosedEventType {
 				run.RefusedCloses = append(run.RefusedCloses, session)
+				reason := committed.Refusal
+				if reason == "" && applyErr != nil {
+					reason = applyErr.Error()
+				}
+				if !sameRecordedRefusal(marks, g.start, reason) {
+					run.UnmatchedRefusedCloses = append(run.UnmatchedRefusedCloses, session)
+				}
 			}
 		} else if input.Type == event.SessionClosedEventType {
 			run.Sessions = append(run.Sessions, session)
@@ -155,6 +170,18 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 		run.Differences = append(run.Differences, compareGroup(g, committed.Decisions, committed.Refusal, session)...)
 	}
 	return run, nil
+}
+
+// sameRecordedRefusal reports whether production's log records the input at
+// position as refused with reason, read as journal.Refusals reads a mark. A
+// mark it cannot read, or one with another reason, is not the same refusal
+// (fail closed, AGENTS.md). A run records a refusal only for the input types
+// event.RecordsRefusal names, and a session close is not one, so no close in
+// a log written today is recorded as refused, and every close the candidate
+// refuses fails its log (docs/manual/shadow-replay.md, "Reading the result").
+func sameRecordedRefusal(marks map[int]journal.Refusal, position int, reason string) bool {
+	m, ok := marks[position]
+	return ok && m.Damaged == nil && reason != "" && m.Reason == reason
 }
 
 // groupsOf splits a log's committed entries into its groups.

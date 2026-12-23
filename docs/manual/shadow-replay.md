@@ -311,13 +311,19 @@ of those logs: the account is read from the configuration each log opens
 with, before anything else in it is decoded. A session held by two logs is counted once: a resumed run's log
 begins with a copy of the log it resumed (ADR 0027 §6).
 A session counts only if the candidate recorded and accepted its close.
-A refused close never counts as a compared session, so a log whose only
-close was refused cannot pass on its own. A refused close's decisions are
-still compared with the log's, so one that changed a decision fails as any
-other difference does. One that decided nothing either side shows no
-difference, and the replay can still PASS on the closes the candidate
-accepted: a PASS whose report names refused closes must be investigated
-before you approve anything on it.
+A refused close never counts as a compared session, and it fails its log:
+the candidate never re-decided that session, so the replay cannot vouch for
+it, whatever else in the log matched and whatever is declared. The paragraph
+says `the candidate refused the close of N session(s) production's log does
+not record as refused the same way, so this log fails:` with each date. The
+one exception is a close production's log records as refused with the same
+reason, read from its `strategy.input.refused` mark; a mark that cannot be
+read, or names another reason, is not that. A run records that mark only for
+fills, order reports, retirements and clearances, never for a close, so
+today every close the candidate refuses fails its log. A refused close's
+decisions are still compared with the log's too. In a log under older rules
+a refused close is reported and, like that log's differences, does not decide
+the result.
 
 A log holding only its header is reported as `abandoned start, nothing to
 compare`: a start that crashed or was refused before its first record
@@ -332,7 +338,8 @@ The last line is the result:
   as production did for every close it accepted. The session count is of
   distinct account sessions whose close the candidate accepted.
 - **FAIL** means at least one undeclared difference, or a log that could
-  not be read or replayed to its end, or an account with no session
+  not be read or replayed to its end, or a close the candidate refused under
+  the current rules, or an account with no session
   compared under the current rules, or a log under older rules that names no
   account, or no log holding a run at all. A
   missing or damaged log is never read as "no sessions": it fails.
@@ -466,10 +473,11 @@ Run it before you approve a fresh run on a new build
 
 - **PASS, nothing declared:** every decision the new build re-made matches
   the one it replaces, and it decided every close it accepted exactly as
-  before. If any log's paragraph says `the candidate refused` an input or
-  names a refused close, investigate each refusal first: a refused close was
-  not re-decided, so the PASS says nothing about it. Approve only once each
-  refusal is explained; with none, approve as usual.
+  before. A refused close under the current rules fails the replay, so a
+  PASS holds none. If a log's paragraph says `the candidate refused` an
+  input, or a log under older rules names a refused close, investigate each
+  refusal first. Approve only once each is explained; with none, approve as
+  usual.
 - **PASS with declared differences:** read each one. Each should be what the
   cited ADR or manual section says the change does, and nothing else.
 - **FAIL:** do not approve the install. Each difference is either a defect
@@ -609,6 +617,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `its configuration's strategy_id "…" is not a live strategy` | Fails the replay: the log names a strategy this build's registry does not hold (ADR 0029, point 2), so there is nothing to re-decide it with; there is no fallback strategy | Check the log came from this system's engine; a strategy removed from the build cannot be shadow-replayed by it |
 | `difference: …` and `FAIL` | Fails the replay; lists every difference | Do not approve the install; fix the build, or declare an intended change in its PR and run again |
 | `input not recorded` and `stopped:` | Fails the replay: the candidate refused an input production read, so the rest of that log is not compared | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |
+| `the candidate refused the close of N session(s) production's log does not record as refused the same way, so this log fails` | Fails the replay, whatever is declared: the candidate never re-decided those sessions | Find why the candidate refuses that close (often a defect or an input version it no longer reads, ADR 0015), fix it, and replay again |
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
