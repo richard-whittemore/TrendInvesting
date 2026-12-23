@@ -107,6 +107,17 @@ func released(t *testing.T, o risklimit.Outcome) {
 	}
 }
 
+func TestCheckRejectsNegativeWorkingSellsBeforeRelease(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	sell := order(event.OrderSideSell, 2, 1)
+	book := bookOf(sell)
+	book.WorkingSells = map[string]int64{"SPY": -1}
+	out, err := g.Check(book, []risklimit.Order{sell})
+	if err == nil || len(out) != 0 || g.State() != risklimit.StateNormal || g.PendingSells("SPY") != 0 {
+		t.Fatalf("negative working sells: %d outcomes, %d pending, state %s, error %v", len(out), g.PendingSells("SPY"), g.State(), err)
+	}
+}
+
 func TestMarginExposureAtBelowAndAbove(t *testing.T) {
 	// From 140% held: a buy to 149.99%, to 150% exactly, and to 150.01%.
 	released(t, check(t, gate(t, limits(), event.TradingModeDryRun), order(event.OrderSideBuy, 999, 14000))[0])

@@ -79,7 +79,7 @@ func (r journalReports) warnings(account, instance string, at time.Time, pending
 		a := ordersUnreadableAlert(account, at, r.unreadable)
 		for _, id := range slices.Sorted(maps.Keys(pending)) {
 			sl := pending[id]
-			if sl.released != nil && sl.released.Send && !sl.failed && sl.filled < sl.released.Quantity {
+			if sl.released != nil && sl.released.Send && !sl.failed && !sl.complete() {
 				a.Body += sl.unknownOutcome(account, instance, incident)
 			}
 		}
@@ -90,7 +90,7 @@ func (r journalReports) warnings(account, instance string, at time.Time, pending
 		sl := pending[u.ClientOrderID]
 		switch {
 		case sl == nil || sl.released == nil || !sl.released.Send:
-		case sl.filled >= sl.released.Quantity:
+		case sl.complete():
 			pages[i].Body += sl.completeOutcome()
 		default:
 			pages[i].Body += sl.unknownOutcome(account, instance, incident)
