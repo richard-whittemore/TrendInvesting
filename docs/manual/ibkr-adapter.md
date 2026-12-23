@@ -129,15 +129,20 @@ summary is no longer used.
     sign. A figure so close to that marker that the engine could not tell
     them apart counts as the marker, and a non-zero figure too small to send
     exactly (it would arrive as zero or with lost precision) is unreadable
-    too. An unset `SettledCash` row fails the read even when the IRA can
-    accept an absent row. An unset cash ledger row makes both total and
-    settled cash unreadable.
+    too. So is a figure with so many digits that the engine, which receives
+    it as a binary number, would count different whole cents from it than
+    IBKR reported (for example `90071992547409.93`, which would arrive as
+    `90071992547409.94`). An unset `SettledCash` row fails the read even
+    when the IRA can accept an absent row. An unset cash ledger row, or one
+    that names no currency, makes both total and settled cash unreadable.
 - **Cash in another currency.** IBKR also sends a cash line per currency
   the account holds (`CashBalance` and `TotalCashBalance`). The engine
   keeps its books in US dollars only. So if one of those lines shows a
-  non-zero amount in any currency other than US dollars, total cash is
-  unreadable, and the log names the currency (`total-cash unreadable:
-  cash in EUR`). A line of zero, or a readable `BASE` total line, is fine. Net
+  non-zero amount in any currency other than the cash figure's own (US
+  dollars), total cash and settled cash are both unreadable, settled cash
+  even when total cash is missing or unreadable itself, and the log names
+  the currency (`total-cash unreadable: cash in EUR`). A line of zero, or
+  a readable `BASE` total line, is fine. Net
   liquidation and Excess Liquidity are still read, since IBKR states
   them in US dollars.
 - **Only this read's own download counts.** IBKR's account-update
@@ -671,9 +676,12 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   amounts or is not in US dollars, or IBKR does not answer in time, no record
   is made. A failed reading never stops the adapter, never counts as an
   incomplete account read and asks for no reconciliation. IBKR's "not set"
-  marker (a figure of about 1.8 followed by 308 digits) counts as no value,
-  and so does a figure close enough to round to it as the engine's number, or
-  a non-zero figure too small for the engine to hold exactly.
+  marker (a figure of about 1.8 followed by 308 digits) counts as no value.
+  The adapter's cut-off is lower than the marker itself: any figure of 1.7
+  followed by 308 digits or more, of either sign, counts as no value, and so
+  does a figure close enough below that cut-off to round to it as the
+  engine's number, a non-zero figure too small for the engine to hold
+  exactly, or one whose whole cents would change on the way to the engine.
 - **A download IBKR never finishes stops the readings**, often for the rest
   of the day. IBKR's late figures would carry no request number, so a new
   reading on that connection could pass off old figures as new ones (ADR 0025,

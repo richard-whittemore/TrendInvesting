@@ -841,6 +841,65 @@ class AccountValuesTests(unittest.TestCase):
         reading = read_account(h.conn)
         self.assertEqual(reading.unread, frozenset({"total-cash"}), reading.summary)
 
+    def test_settled_cash_is_unreadable_beside_ledger_cash_in_a_currency_other_than_its_own(self):
+        # Total cash in euros judges a euro ledger row as its own; settled
+        # cash in US dollars must still see it as cash it cannot represent.
+        net_excess = [row for row in full_summary() if row[1] != "TotalCashValue"]
+        for key in ("CashBalance", "TotalCashBalance"):
+            with self.subTest(key=key):
+                h = connected(account_snapshot_version=6)
+                h.fake.ledger_rows = False
+                h.fake.summary = net_excess + [(ACCOUNT, "TotalCashValue", "250.00", "EUR"),
+                                               (ACCOUNT, "SettledCash", "400", "USD"),
+                                               (ACCOUNT, key, "250.00", "EUR")]
+                reading = read_account(h.conn)
+                self.assertIn("settled-cash", reading.unread, reading.summary)
+                self.assertNotIn("SettledCash", reading.balances)
+                self.assertIn("cash in EUR", reading.summary)
+
+    def test_a_cash_ledger_row_with_a_malformed_currency_is_unreadable_and_raises_nothing(self):
+        net_excess = [row for row in full_summary() if row[1] != "TotalCashValue"]
+        for currency in (None, 7, ""):
+            for total in ([], [(ACCOUNT, "TotalCashValue", "400", "USD")]):
+                with self.subTest(currency=currency, total=total):
+                    h = connected(account_snapshot_version=6)
+                    h.fake.ledger_rows = False
+                    h.fake.summary = net_excess + total + [(ACCOUNT, "SettledCash", "400", "USD"),
+                                                           (ACCOUNT, "CashBalance", "250.00", "EUR"),
+                                                           (ACCOUNT, "CashBalance", "1.00", currency)]
+                    reading = read_account(h.conn)
+                    self.assertIn("settled-cash", reading.unread, reading.summary)
+                    self.assertNotIn("SettledCash", reading.balances)
+                    self.assertNotIn("TotalCashValue", reading.balances)
+
+    def test_a_balance_whose_cents_the_engines_float_cannot_hold_is_unreadable(self):
+        # The engine reads a balance as a float and counts its cents from the
+        # float's shortest decimal (reconcile.Cents): a figure whose cents
+        # change on that trip is not the balance IBKR reported (ADR 0019).
+        rows = full_summary() + [(ACCOUNT, "SettledCash", "400", "USD")]
+        for tag, marker in (("NetLiquidation", "net-liquidation"), ("ExcessLiquidity", "excess-liquidity"),
+                            ("TotalCashValue", "total-cash"), ("SettledCash", "settled-cash")):
+            for value in ("90071992547409.93", "-90071992547409.93", "1234567890123456.78"):
+                with self.subTest(tag=tag, value=value):
+                    h = connected(account_snapshot_version=6)
+                    h.fake.ledger_rows = False
+                    h.fake.summary = [row for row in rows if row[1] != tag] + [(ACCOUNT, tag, value, "USD")]
+                    reading = read_account(h.conn)
+                    self.assertEqual(reading.unread, {marker}, reading.summary)
+                    self.assertNotIn(tag, reading.balances)
+
+    def test_a_balance_whose_cents_survive_the_engines_float_stays_readable(self):
+        # Large but exact in cents as a float, a sub-cent figure, and a
+        # magnitude whose float holds it exactly with no cents at all.
+        for value in ("12345678901234.57", "512.3049", "1E+20"):
+            with self.subTest(value=value):
+                h = connected()
+                h.fake.summary = [row for row in full_summary() if row[1] != "ExcessLiquidity"] + \
+                    [(ACCOUNT, "ExcessLiquidity", value, "USD")]
+                reading = read_account(h.conn)
+                self.assertNotIn("excess-liquidity", reading.unread, reading.summary)
+                self.assertEqual(reading.balances["ExcessLiquidity"].amount, Decimal(value))
+
     def test_the_same_amount_written_differently_in_one_download_is_no_conflict(self):
         h = connected()
         h.fake.summary = full_summary() + [(ACCOUNT, "ExcessLiquidity", "15800.000", "USD"),

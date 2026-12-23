@@ -192,8 +192,13 @@ class AccountValues:
         one download leaves the key invalid: one download has one cutoff,
         and nothing tells which of two figures IBKR meant as of it (ADR
         0019: inconsistent evidence is unverifiable), so the balance is
-        unread, never the later or the earlier figure.
+        unread, never the later or the earlier figure. A row whose currency
+        is not a non-empty string leaves the key invalid too: nothing tells
+        what its amount is expressed in.
         """
+        if not isinstance(currency, str) or not currency:
+            self._invalid.add(key)
+            return
         try:
             amount = to_decimal(value, key)
         except ValueError:
@@ -216,13 +221,12 @@ class AccountValues:
         row, a row restated with another amount, rows in two real
         currencies (ambiguous), a BASE row that disagrees with the
         base-currency row, or no real currency at all is invalid. The total
-        cash is also invalid when the cash ledger shows cash held in a
-        currency other than the balances' (foreign_cash names them) or a
-        ledger row that is unset or nonnumeric (see CASH_LEDGER); a ledger
-        row that cannot be read takes any settled cash reported with it,
-        whether or not the total was read (ADR 0019).
-        A tag with no row
-        is in neither: it is missing.
+        cash and the settled cash are both invalid, whichever of them was
+        read, when the cash ledger shows non-zero cash in a currency other
+        than either one's own (foreign_cash names them) or has a row that
+        cannot be read (see CASH_LEDGER; ADR 0019): settled cash is never
+        left readable beside cash the engine cannot represent, even with no
+        total read. A tag with no row is in neither: it is missing.
         """
         balances, invalid = {}, set()
         extra = tuple(t for t in self.tags if t not in SUMMARY_TAGS)
@@ -242,15 +246,13 @@ class AccountValues:
                 invalid.add(tag)
                 continue
             balances[tag] = Money(amount, currency)
-        # The cash ledger is judged against the total's currency, or, with no
-        # total read, against the settled cash's, so settled cash is never
-        # left readable beside cash in another currency (ADR 0019).
-        cash = balances.get(TOTAL_CASH) or balances.get(SETTLED_CASH)
-        foreign = []
-        if cash is not None:
-            foreign = sorted({c for key in CASH_LEDGER for c, v in self._rows.get(key, {}).items()
-                              if c not in (cash.currency, BASE_LABEL) and v != 0})
-            self.foreign_cash = tuple(foreign)
+        # The cash ledger is judged against each cash balance read in its own
+        # currency, so neither is left readable beside cash in a currency
+        # other than its own (ADR 0019). _add keeps only string currencies.
+        foreign = sorted({c for tag in (TOTAL_CASH, SETTLED_CASH) if tag in balances
+                          for key in CASH_LEDGER for c, v in self._rows.get(key, {}).items()
+                          if c not in (balances[tag].currency, BASE_LABEL) and v != 0})
+        self.foreign_cash = tuple(foreign)
         if foreign or any(key in self._invalid for key in CASH_LEDGER):
             if TOTAL_CASH in balances:
                 del balances[TOTAL_CASH]
