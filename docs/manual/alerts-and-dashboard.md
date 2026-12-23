@@ -454,16 +454,17 @@ from the start. Recalculate in step 5 after confirming no order is working.
 If the engine [counted a report before it failed](engine.md#a-report-counted-before-the-engine-failed),
 the dashboard counts that verified fill or cancellation in the sale alerts.
 The order history still needs investigation. A damaged mark leaves its
-input and all later reports in doubt. If a mark names an input in another
-group, the dashboard stops counting reports at the earlier of the two
-inputs. If it cannot read the named input's ID, it treats every verdict
-as unknown. A mark it cannot place, or whose ID or type it cannot read
-(even one written with differently cased field names), also makes the
-orders unreadable: the reporter refuses the log, and the dashboard keeps
-the verdicts before that input and shows the urgent "orders in the
-journal cannot be read" warning, so no sale outcome is left out without
-a warning. A disputed late fill cannot turn a verified cancellation into
-a completed sale. The dashboard keeps the cancellation, warns that the
+input and all later reports in doubt. A mark the reader cannot place in its
+own input's group makes the orders unreadable, with no verdict kept: one
+that names an input in another group or one no record carries, one whose
+ID or type it cannot read (even one written with differently cased field
+names), and a refusal record filed as an input. The reporter then refuses
+the log, `operator approve` asks you to check IBKR and state the book first
+(see [operator](operator.md)), and the dashboard shows the urgent
+"orders in the journal cannot be read" warning naming each unresolved
+sale, so no sale outcome is left out without a warning. After a damaged
+mark, a disputed late fill cannot turn a verified cancellation into a
+completed sale. The dashboard keeps the cancellation, warns that the
 quantities cannot be reconciled and gives no remaining quantity.
 
 A trade the momentum engine skipped (one share costs more than its target,

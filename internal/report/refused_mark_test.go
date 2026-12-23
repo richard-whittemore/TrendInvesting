@@ -481,7 +481,9 @@ func TestDashboardDamagedBoostSaleRefusal(t *testing.T) {
 }
 
 // A misplaced refusal disputes the fill it names even when the next
-// input's group holds the mark (ADR 0027).
+// input's group holds the mark (ADR 0027). The orders then do not read:
+// the page keeps no verdict, so the disputed fill completes nothing, and
+// warns urgently with the sale's outcome unknown (fail closed, AGENTS.md).
 func TestDashboardMisplacedRefusalDisputesLateFullFill(t *testing.T) {
 	s := newStream(t)
 	s.salePlanned(0, "sale")
@@ -495,14 +497,11 @@ func TestDashboardMisplacedRefusalDisputesLateFullFill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed := ofKind(got, report.KindSaleFailed)
-	if len(failed) != 1 || len(ofKind(got, report.KindJournalRefused)) != 1 {
-		t.Fatal("want the earlier cancellation and the unreadable orders warning")
+	warnings := ofKind(got, report.KindJournalRefused)
+	if len(warnings) != 1 || len(ofKind(got, report.KindSaleFilled)) != 0 || len(ofKind(got, report.KindSaleFailed)) != 0 {
+		t.Fatalf("want only the unreadable orders warning, got %+v", got)
 	}
-	if len(ofKind(got, report.KindSaleFilled)) != 0 || strings.Contains(failed[0].Title, "complete") {
-		t.Errorf("dashboard counted the disputed fill: %s", failed[0].Title)
-	}
-	checkUnreconciledSale(t, failed[0], "0 of 20 filled", "20 unfilled")
+	checkUnknownSale(t, warnings[0], "sale")
 
 	// Without a readable ID the mark could name even the cancellation.
 	s.rewrite(len(s.out)-1, map[string]int{"input_id": 7})
@@ -957,6 +956,58 @@ func TestAMarkTheCheckCannotPlaceLeavesTheOrdersUnreadable(t *testing.T) {
 			}
 			if warnings := ofKind(got, report.KindJournalRefused); len(warnings) != 1 || warnings[0].Severity != report.Urgent {
 				t.Fatalf("order warnings = %+v", warnings)
+			}
+		})
+	}
+}
+
+// Every placement problem refuses the order read, through the exported
+// reader too: a mark naming an input no record carries, a refusal record
+// filed as an input, and the cased fields above (fail closed, AGENTS.md;
+// ADR 0027, note of 2026-12-17).
+func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
+	marked := func(raw string) func(*stream) {
+		return func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2), nil)
+			s.out[len(s.out)-1].Payload = json.RawMessage(raw)
+			s.out[len(s.out)-1].PayloadHash = event.HashPayload(json.RawMessage(raw))
+		}
+	}
+	cases := map[string]struct {
+		mark  func(*stream)
+		input bool // the mark is filed as an input
+	}{
+		"an absent input beside a cased ID": {mark: marked(`{"input_id":"ghost","INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a cased ID":                        {mark: marked(`{"INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a mark filed as an input": {mark: func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:first", day(2),
+				event.InputRefusedPayload{InputID: "first", InputType: event.FillEventType, Reason: markedReason})
+		}, input: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 20)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusSubmitted)
+			tc.mark(s)
+			entries := entriesOf(s)
+			if tc.input {
+				entries[len(entries)-1].Kind = journal.KindInput
+			}
+			if _, _, err := report.OrderLifecycles(entries, event.TargetWeightStrategyBoost); err == nil {
+				t.Error("the exported reader read the orders")
+			}
+			if _, _, err := report.JournalAlerts(s.out, entries, "boost"); err == nil {
+				t.Error("the reporter read the orders")
+			}
+			got, err := report.JournalAlertsForDashboard(s.out, entries, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ofKind(got, report.KindSaleFilled)) != 0 || len(ofKind(got, report.KindJournalRefused)) != 1 {
+				t.Errorf("want no sale verdict and one unreadable-orders warning, got %+v", got)
 			}
 		})
 	}
