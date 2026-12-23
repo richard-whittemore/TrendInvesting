@@ -57,6 +57,8 @@ const (
 	CheckBoostSMA    = "boost-sma"
 	CheckBoostState  = "boost-state"
 	CheckDifferences = "differences"
+	// CheckNoChecks stands, in a merge, for a report that had no checks.
+	CheckNoChecks = "no-checks"
 )
 
 // Kind classifies a difference between the backtest and the Go module.
@@ -200,7 +202,9 @@ type MonthCounts struct {
 }
 
 // Pass reports whether every check held. A report of no checks compared
-// nothing, so, like an empty check, it proves nothing and fails.
+// nothing, so, like an empty check, it proves nothing and fails (fail
+// closed, AGENTS.md; docs/manual/parity.md, "What can go wrong, and what
+// the program does then").
 func (r Report) Pass() bool {
 	if len(r.Checks) == 0 {
 		return false
@@ -213,10 +217,17 @@ func (r Report) Pass() bool {
 	return true
 }
 
-// Merge joins reports in order.
+// noChecks describes a report that has no checks, which fails.
+const noChecks = "the report has no checks: nothing was compared"
+
+// Merge joins reports in order. A report of no checks joins as one failing
+// check named CheckNoChecks, so the merge fails as that report does.
 func Merge(reports ...Report) Report {
 	var out Report
 	for _, r := range reports {
+		if len(r.Checks) == 0 {
+			out.Checks = append(out.Checks, Check{Name: CheckNoChecks, Threshold: "at least one check", First: noChecks})
+		}
 		out.Checks = append(out.Checks, r.Checks...)
 		out.Differences = append(out.Differences, r.Differences...)
 		out.Months = append(out.Months, r.Months...)
@@ -245,6 +256,9 @@ func (r Report) Markdown() string {
 		overall = "FAIL"
 	}
 	fmt.Fprintf(&b, "\n**Overall: %s**\n\n", overall)
+	if len(r.Checks) == 0 {
+		b.WriteString("Why: " + noChecks + ".\n\n")
+	}
 	var fired []string
 	for _, c := range r.Checks {
 		if c.CountsFired {

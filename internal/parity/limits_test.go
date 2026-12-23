@@ -560,7 +560,8 @@ func TestOrdersDecodeTheirPriceAtSubmission(t *testing.T) {
 // as placed must be listed as an order of that month. An ID the listing
 // shows as an export carrier, or as another month's order, does not stand
 // for it, and an ID two months' exports both claim is refused (fail closed,
-// AGENTS.md; docs/manual/parity.md, "When something goes wrong").
+// AGENTS.md; docs/manual/parity.md, "What can go wrong, and what the
+// program does then").
 func TestAPlacedOrderIsMatchedInItsOwnMonth(t *testing.T) {
 	carrierOf := func(orders []parity.Order) int {
 		for _, o := range orders {
@@ -615,9 +616,15 @@ func TestAPlacedOrderIsMatchedInItsOwnMonth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := false
+		found, entries := false, 0
 		for _, f := range r.Unevaluated {
 			found = found || f.OrderID == other.ID && f.Month == ms[0].Month && strings.Contains(f.Detail, "listed as an order of "+ms[1].Month)
+			if f.OrderID == other.ID {
+				entries++
+			}
+		}
+		if entries != 1 {
+			t.Errorf("order %d fails %d times; want once, in the month that placed it: %+v", other.ID, entries, r.Unevaluated)
 		}
 		if r.Pass() || !found {
 			t.Errorf("pass %v, unevaluated %+v; want order %d of %s failing as %s's", r.Pass(), r.Unevaluated, other.ID, ms[0].Month, ms[1].Month)

@@ -264,6 +264,11 @@ func CheckIRALimits(cfg event.TargetWeightConfigurationPayload, run string, mont
 	for _, o := range byID {
 		month, phase, why := iraOrderOf(o)
 		listedAs[o.ID] = month
+		if own, ok := owner[o.ID]; ok && month != "" && own != month {
+			// Placed by another month's export: it fails once, there,
+			// below, and is not judged again in the month of its tag.
+			continue
+		}
 		switch {
 		case why == "" && !exported[month]:
 			why = "no export for the month it was placed in"
