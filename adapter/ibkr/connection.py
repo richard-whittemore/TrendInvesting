@@ -1012,6 +1012,27 @@ class Connection:
             handler(event)
         return event
 
+    def pump_queued(self, seconds):
+        """Apply the callbacks queued at entry, beginning none after seconds have passed; True if every one was taken.
+
+        A drain capped at the count queued at entry cannot be extended by
+        incoming traffic (as maintain's, ADR 0025); the time bound is checked
+        before each callback, so one begun in time is finished. False means
+        the bound stopped it with callbacks queued at entry still unapplied:
+        no cut-off at entry is established. A stop is honoured at entry even
+        when nothing is queued (StopRequested).
+
+        Rule: ADR 0019 (one coherent cutoff; bounded waits).
+        """
+        self._check_stop()
+        deadline = self._monotonic() + seconds
+        for _ in range(len(self._pending) + self.inbox.queued_count()):
+            if self._monotonic() >= deadline:
+                return False
+            if self.pump(0) is None:
+                break
+        return True
+
     def events(self, timeout):
         """Yield callbacks until timeout seconds have passed with the stream not yet finished."""
         deadline = self._monotonic() + timeout

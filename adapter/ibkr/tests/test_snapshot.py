@@ -127,6 +127,92 @@ class BrokerSnapshotTests(unittest.TestCase):
         payload = broker_snapshot_record(read_account(h.conn), market_open=True, why=WHY).payload
         self.assertEqual(payload["unreadable"], ["excess-liquidity", "net-liquidation"])
 
+    def test_only_excess_is_unreadable_when_the_margin_ratio_overflows(self):
+        for excess in ("-100", "100"):
+            with self.subTest(excess=excess):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-307", "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                                  (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                reading = read_account(h.conn)
+                self.assertEqual(reading.unread, {"excess-liquidity"})
+                for record in (broker_snapshot_record(reading, True, why=WHY),
+                               broker_snapshot_record(reading, False, close=CLOSE, net_liquidation=1000)):
+                    self.assertEqual(record.payload["unreadable"], ["excess-liquidity"])
+                    self.assertEqual(record.payload["excess_liquidity"], 0)
+                    self.assertEqual(record.payload["read_net_liquidation"], 1e-307)
+
+    def test_only_excess_is_unreadable_when_it_or_its_ratio_underflows(self):
+        for excess in ("1E-320", "-1E-320", "1E-400", "-1E-400"):
+            with self.subTest(excess=excess):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", "100000", "USD"), (ACCOUNT, "TotalCashValue", "1", "USD"),
+                                  (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                reading = read_account(h.conn)
+                self.assertEqual(reading.unread, {"excess-liquidity"})
+                for record in (broker_snapshot_record(reading, True, why=WHY),
+                               broker_snapshot_record(reading, False, close=CLOSE, net_liquidation=1)):
+                    self.assertEqual(record.payload["unreadable"], ["excess-liquidity"])
+                    self.assertEqual(record.payload["excess_liquidity"], 0)
+                    self.assertEqual(record.payload["read_net_liquidation"], 100000)
+
+    def test_genuine_zero_excess_is_readable(self):
+        h = connected()
+        h.fake.summary = [(ACCOUNT, "NetLiquidation", "100000", "USD"), (ACCOUNT, "TotalCashValue", "1", "USD"),
+                          (ACCOUNT, "ExcessLiquidity", "0.00", "USD")]
+        payload = broker_snapshot_record(read_account(h.conn), True, why=WHY).payload
+        self.assertEqual(payload["unreadable"], [])
+        self.assertEqual(payload["excess_liquidity"], 0)
+
+    def test_the_log_names_a_non_finite_margin_ratio(self):
+        h = connected()
+        h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-307", "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                          (ACCOUNT, "ExcessLiquidity", "100", "USD")]
+        with self.assertLogs("ibkr", level="WARNING") as log:
+            read_account(h.conn)
+        self.assertIn("excess-liquidity unreadable: its ratio to net liquidation is not finite", " ".join(log.output))
+
+    def test_a_positive_net_too_small_for_the_engine_makes_net_liquidation_unreadable(self):
+        h = connected()
+        h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-400", "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                          (ACCOUNT, "ExcessLiquidity", "1", "USD")]
+        with self.assertLogs("ibkr", level="WARNING") as log:
+            reading = read_account(h.conn)
+        self.assertEqual(reading.unread, {"net-liquidation"})
+        self.assertIn("net-liquidation unreadable: positive but zero in the engine's numbers", " ".join(log.output))
+
+    def test_unusable_excess_does_not_hide_underflowed_net_liquidation(self):
+        for excess in ([], [(ACCOUNT, "ExcessLiquidity", "1", "EUR")], [(ACCOUNT, "ExcessLiquidity", "1E999", "USD")],
+                       [(ACCOUNT, "ExcessLiquidity", "1E-400", "USD")]):
+            with self.subTest(excess=excess):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-400", "USD"),
+                                  (ACCOUNT, "TotalCashValue", "1", "USD")] + excess
+                reading = read_account(h.conn)
+                payload = broker_snapshot_record(reading, True, why=WHY).payload
+                self.assertEqual(payload["unreadable"], ["excess-liquidity", "net-liquidation"])
+                with self.assertRaisesRegex(ValueError, "net-liquidation could not be read"):
+                    account_snapshot_record(reading, CLOSE)
+
+    def test_non_positive_net_and_finite_ratios_stay_readable(self):
+        for net in ("0", "-12.50", "-1E-307", "1E-305", "1000"):
+            with self.subTest(net=net):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", net, "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                                  (ACCOUNT, "ExcessLiquidity", "-100", "USD")]
+                payload = broker_snapshot_record(read_account(h.conn), True, why=WHY).payload
+                self.assertEqual(payload["unreadable"], [])
+                self.assertEqual((payload["net_liquidation"], payload["excess_liquidity"]), (float(net), -100.0))
+
+    def test_a_non_finite_balance_is_itself_unreadable(self):
+        for tag, marker in (("NetLiquidation", "net-liquidation"), ("ExcessLiquidity", "excess-liquidity")):
+            for value in ("NaN", "1E999"):
+                with self.subTest(tag=tag, value=value):
+                    h = connected()
+                    h.fake.summary = [(a, t, value if t == tag else v, c) for a, t, v, c in full_summary()]
+                    payload = broker_snapshot_record(read_account(h.conn), True, why=WHY).payload
+                    self.assertEqual(payload["unreadable"], [marker])
+                    json.dumps(payload, allow_nan=False)
+
     def test_a_position_the_engine_cannot_name_makes_positions_unreadable(self):
         for name, row in {
             "an option": (ACCOUNT, contract(sec_type="OPT"), Decimal("1"), 1.0),

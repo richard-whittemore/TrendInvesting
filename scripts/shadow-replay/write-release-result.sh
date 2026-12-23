@@ -2,14 +2,17 @@
 # Records a release's shadow replay (docs/manual/shadow-replay.md, "In the
 # release and nightly on main"): replays the committed logs with the named
 # engine program and writes, in the folder given:
-#   shadow-replay.txt     the report, then one last line, PASS or FAIL
+#   shadow-replay.txt     the replay's checks and messages, the engine's
+#                         report, then one last line, PASS or FAIL
 #   shadow-replay.sha256  its SHA-256, as sha256sum prints it
 #
 #   scripts/shadow-replay/write-release-result.sh <ti-engine> <folder>
 #
-# PASS only when the replay exited 0 and its report ends in the engine's own
-# "PASS:" line. Anything else, a replay that could not run or ended with no
-# verdict included, is FAIL (fail closed, AGENTS.md rule 5). A FAIL is a
+# PASS only when the replay exited 0 and the engine's own report, the text
+# the nightly run judges, holds one verdict, a complete final PASS line. The
+# checksum lines and messages the replay prints before or after it are kept
+# as evidence but not judged. Anything else, including a replay that could not
+# run, is FAIL (fail closed, AGENTS.md rule 5). A FAIL is a
 # result, so it exits 0: it keeps the engine, and no other program, from
 # being installed (ti-release --engine reads it). It exits non-zero only when
 # the result could not be written, which fails the release.
@@ -20,15 +23,16 @@ test $# -eq 2 || { echo "usage: scripts/shadow-replay/write-release-result.sh <t
 engine=$1
 out=$2
 
-# The replay's own exit status decides, so it is never run through a pipe.
-report=$(mktemp)
-trap 'rm -f "$report"' EXIT
+# Keep the replay's exit status. Its standard output is the engine's report
+# alone; its checks and messages go to standard error.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 status=0
-"$here/replay-committed-logs.sh" "$engine" >"$report" 2>&1 || status=$?
+"$here/replay-committed-logs.sh" "$engine" >"$tmp/report" 2>"$tmp/checks" || status=$?
 verdict=FAIL
-if test "$status" -eq 0 && [[ "$(tail -n 1 "$report")" == "PASS: "* ]]; then verdict=PASS; fi
+if test "$status" -eq 0 && python3 "$here/verdict.py" <"$tmp/report"; then verdict=PASS; fi
 
-{ cat "$report"; printf '\nreplay exit status %s\n%s\n' "$status" "$verdict"; } >"$out/shadow-replay.txt"
+{ printf '== replay checks and messages ==\n'; cat "$tmp/checks"; printf '== engine report ==\n'; cat "$tmp/report"; printf '\nreplay exit status %s\n%s\n' "$status" "$verdict"; } >"$out/shadow-replay.txt"
 if command -v sha256sum >/dev/null 2>&1; then sum=(sha256sum); else sum=(shasum -a 256); fi
 (cd "$out" && "${sum[@]}" shadow-replay.txt >shadow-replay.sha256)
 cat "$out/shadow-replay.txt"

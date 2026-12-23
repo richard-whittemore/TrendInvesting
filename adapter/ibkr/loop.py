@@ -193,7 +193,7 @@ import uuid
 from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
-from connection import Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
+from connection import PAUSE_SLICE, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
 from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, market_open,
                       nyse_calendar, run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
@@ -205,7 +205,7 @@ from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
-from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
+from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
@@ -523,6 +523,15 @@ def _new_id(event_type):
     return "{}:{}:{}".format(SOURCE, event_type, uuid.uuid4().hex)
 
 
+class CallbacksUnsettled(EngineUnavailable):
+    """The callbacks queued when the engine's reply came could not all be applied in time, so the reply is not acted on.
+
+    The relay asks the engine again on a fresh connection, as for any
+    EngineUnavailable; the input stays awaiting its reply (ADR 0019: one
+    coherent cutoff; ADR 0027 section 4).
+    """
+
+
 class _AskedOnItsOwnThread:
     """An engine client whose decide runs on a thread of its own while await_engine(worker) keeps this one busy."""
 
@@ -558,6 +567,16 @@ class _AskedOnItsOwnThread:
             if (worker.is_alive() or "reply" not in outcome
                     or any(released_orders(outcome["reply"]))):
                 raise
+        except CallbacksUnsettled:
+            # The worker's own error is never masked: the engine's refusals
+            # stay terminal (engine_client.EngineRejected and the others).
+            # Only a reply is withheld, and its connection is closed first,
+            # since the relay drops it unclosed on EngineUnavailable and the
+            # engine takes one connection at a time (cmd/engine).
+            if "error" in outcome:
+                raise outcome["error"] from None
+            self.close()
+            raise
         if "error" in outcome:
             raise outcome["error"]
         return outcome["reply"]
@@ -643,6 +662,9 @@ class AdapterLoop:
         # appended since its last input (relay.FollowedEngineLog).
         self._followed_log = FollowedEngineLog(engine_log_path)
         self._followed_once = False
+        # True from an exchange until a bounded batch of the callbacks queued
+        # since completes; while True no input is sent (_settle_callbacks).
+        self._callbacks_unsettled = False
         self._now = now
         # One clock drives the session's date too: from now at each use, so a run crossing New York's midnight
         # dates its next order by the new day.
@@ -1772,13 +1794,27 @@ class AdapterLoop:
         self.tracker.placed(record.broker_order_id)
 
     def _await_engine(self, worker):
-        """While worker asks the engine, read every callback IB Gateway has sent and check for overdue commissions."""
+        """While worker asks the engine, read IB Gateway's callbacks in bounded batches, checking for overdue
+        commissions after each; CallbacksUnsettled if the reply's cut-off cannot be reached in time.
+
+        Each batch takes at most the callbacks queued at its start, for at
+        most PAUSE_SLICE seconds (Connection.pump_queued), so traffic that
+        never lets up cannot hold the wait. The batch after the worker is
+        seen finished is the reply's cut-off: whatever arrived during the
+        exchange is applied before anything else. One the bound cuts short
+        fails closed: the reply is not acted on, and the journal says why
+        (ADR 0019: one coherent cutoff, bounded waits; docs/manual/ibkr-adapter.md).
+        """
         while True:
-            # Read after the worker is seen finished too, so whatever arrived
-            # during the exchange is applied before anything else.
             alive = worker.is_alive()
-            self._pump_all()
+            taken = self.conn.pump_queued(PAUSE_SLICE)
+            self.reports.check_overdue()
             if not alive:
+                if not taken:
+                    reason = ("the callbacks IB Gateway had queued when the engine's reply came could not all be "
+                              "applied within {}s".format(PAUSE_SLICE))
+                    log.warning("ibkr engine reply not acted on: %s; the engine is asked again", reason)
+                    raise CallbacksUnsettled(reason)
                 return
             worker.join(ENGINE_WAIT_POLL)
 
@@ -2712,6 +2748,10 @@ class AdapterLoop:
         self._exchange(waiting)
 
     def _exchange(self, envelope):
+        # Set before the exchange, the replay of a waiting input included, so
+        # one that raises still leaves its callbacks to be settled before the
+        # next input is sent (_settle_callbacks).
+        self._callbacks_unsettled = True
         # The relay strikes the entry off before it clears the input
         # awaiting its reply (its settled).
         reply = self.relay.exchange(envelope)
@@ -2731,6 +2771,11 @@ class AdapterLoop:
                 # Finish the current acknowledged input before honoring a
                 # stop; never start another exchange after it (ADR 0027
                 # section 4: the pending input is the one awaiting a reply).
+                self.conn._check_stop()
+                if self._callbacks_unsettled and not self._settle_callbacks():
+                    return
+                # A stop may come in during the batch; never start another
+                # exchange after it (ADR 0027 section 4).
                 self.conn._check_stop()
                 entries = self.outbox.load()
                 if not entries:
@@ -2805,6 +2850,27 @@ class AdapterLoop:
                 self._exchange(self._envelope(entry, engine_log))
         except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
             self._hold(err)
+
+    def _settle_callbacks(self):
+        """Apply the callbacks IB Gateway queued while the last reply was acted on, before the next input is built.
+
+        One bounded batch (Connection.pump_queued), then the overdue check,
+        so a report IBKR sent meanwhile is recorded, and goes ahead of a
+        stream entry, before the next input is chosen (ADR 0019: no decision
+        on a book behind a report received). False, with the reason logged,
+        when the bound cut it short: the loop stays unsettled
+        (_callbacks_unsettled), so every later drain, in this step or a
+        later one, takes another bounded batch first and sends nothing until
+        a batch completes.
+        """
+        taken = self.conn.pump_queued(PAUSE_SLICE)
+        self.reports.check_overdue()
+        if taken:
+            self._callbacks_unsettled = False
+        else:
+            log.warning("ibkr next input waits: the callbacks IB Gateway had queued could not all be applied "
+                        "within %ss", PAUSE_SLICE)
+        return taken
 
     def _read_followed_log(self):
         """The engine's log as the send loop reads it before each input (relay.FollowedEngineLog), saying why when a
