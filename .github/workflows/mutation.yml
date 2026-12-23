@@ -48,6 +48,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Download Go modules and pinned tools
+        run: ./scripts/go-mod-download.sh
+
       - name: Run the mutation testers
         env:
           MUTATION_PYTHON: ${{ steps.python.outputs.python-path }}
