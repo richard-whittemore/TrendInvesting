@@ -916,9 +916,12 @@ such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
 `bad\nDU0000002` as `bad\n[redacted]`. This check works even without a
 journal read and covers other accounts too.
 
-Inside a longer word, such as a delivery ID, the reporter masks any IBKR
-paper or live account number (`DU`, `DF` or `U` followed by seven or eight
-digits, as in `xDU0000002y`), with or without a journal read. It also masks
+Inside a longer word, such as a delivery ID, the reporter masks paper IDs
+(`DU` followed by four or more digits, or `DU` or `DF` followed by five or
+more characters from A–Z and 0–9 including at least one digit; the whole run of capitals and digits from the
+`DU` or `DF` is masked as one) and live IDs (`U` followed by seven or eight digits).
+For example, it sends `xDUX12345y` as `x[redacted]y` even when the journal
+names a different account or was never read. It also masks
 the alert's account field if that has the shape of an IBKR number, and the
 configured account number if it learned it from the journal on this run.
 Host and instance names such as `node1` stay readable unless they match one
