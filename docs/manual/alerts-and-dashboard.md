@@ -103,8 +103,9 @@ whatever its journal says: three or more restarts, by systemd's own count,
 since it was last quiet (active, with no new restart, at two firings in a
 row). A loss strictly older than that Gateway's newest completed login no
 longer counts; a stopped adapter then keeps only its own failed-unit page
-([The Gateway is logged out](server.md#the-gateway-is-logged-out)). When IBC's newest login event is a completed login with no later
-logout, the title is “IB Gateway is logged in but IBKR's servers are unreachable”.
+([The Gateway is logged out](server.md#the-gateway-is-logged-out)). When
+qualifying link loss alone establishes the outage and IBC's newest login
+event is a completed login, the title is “IB Gateway is logged in but IBKR's servers are unreachable”.
 Only the wording changes: the host Gateway incident key, detection grace,
 routing, reminders and resolution are unchanged. Inside a scheduled window or
 off-session with the default policy, it reaches the orchestrator's channels
@@ -112,10 +113,12 @@ off-session with the default policy, it reaches the orchestrator's channels
 unreachable from a logged-in Gateway for over three hours (elapsed time,
 scheduled IBKR windows included). It names the affected accounts while their
 adapters still show unresolved loss. Other accounts' trading status is unknown.
-An adapter start clears the previous process's loss evidence. Until recovery
-or an IBC logout, both the full reminder and the Pushover page keep the
-IBKR-unreachable title and the warning against a hand restart, even if the
-journals no longer show the cause. The Gateway healer acts only when an
+If the journals cannot establish the cause, the title is “IB Gateway:
+IBKR's servers treated as unreachable (login status unknown)”. This can
+happen on the first page when IBC has no login event, or on a reminder
+after a logout line rotates away or an adapter start clears earlier loss
+evidence. Both titles carry the same warning on the full message and the
+Pushover page. The Gateway healer acts only when an
 adapter stops at the end of a scheduled window.
 Do not restart the Gateway or start the adapters yourself. The healer may
 still be on its way to its own adapter start, and an adapter may be handing an
@@ -218,6 +221,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<host>: IB Gateway session used by another login` (with the instance name for a separate Gateway) | Class: capital-safety. Urgent one-shot, once per new dialog, sent to every channel at once, at any hour, and resolved immediately after delivery. It cannot wait for session-near because it resolves at once. Another login used the Gateway's username. IBC documents keeping or recovering the session against another TWS or Gateway session; the same is expected for the IBKR app and website, but is not yet confirmed by a real event. Stop using that username elsewhere. If the Gateway's logged-out page follows, the setting did not hold, and that page's remedy applies. See [server](server.md#when-another-login-takes-the-gateways-session) |
 | `<host>: IB Gateway is logged out` | Class: operational |
 | `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident. Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. A stand-down row (`order-busy`, `guard-unreadable`, `login-problem`, `owner-stopped`) is diagnosis only. |
+| `<host>: IB Gateway: IBKR's servers treated as unreachable (login status unknown)` | Class: operational; same Gateway incident. Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. A stand-down row (`order-busy`, `guard-unreadable`, `login-problem`, `owner-stopped`) is diagnosis only. |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)` | Class: capital-safety |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held` | Class: capital-safety |
 | `<instance>: sell of <instrument> ended <how>, <n> shares unsold at its end; a later rebalance has since been decided` | Class: capital-safety |
@@ -2604,6 +2608,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<host>: IB Gateway session used by another login` (with the instance name for a separate Gateway) | Class: capital-safety. Urgent one-shot, once per new dialog, sent to every channel at once, at any hour, and resolved immediately after delivery. It cannot wait for session-near because it resolves at once. Another login used the Gateway's username. IBC documents keeping or recovering the session against another TWS or Gateway session; the same is expected for the IBKR app and website, but is not yet confirmed by a real event. Stop using that username elsewhere. If the Gateway's logged-out page follows, the setting did not hold, and that page's remedy applies. | [server](server.md#when-another-login-takes-the-gateways-session) |
 | `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible | [server](server.md), "The Gateway is logged out" |
 | `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible. Names the accounts whose adapters show unresolved loss | Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. A stand-down row (`order-busy`, `guard-unreadable`, `login-problem`, `owner-stopped`) is diagnosis only. |
+| `<host>: IB Gateway: IBKR's servers treated as unreachable (login status unknown)` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible. The journals cannot establish the current cause or confirm the login | Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. A stand-down row (`order-busy`, `guard-unreadable`, `login-problem`, `owner-stopped`) is diagnosis only. |
 | `<host>: IB Gateway reset wait` | Class: operational. urgent; same Gateway incident | [server](server.md), "What can go wrong, and what happens then" |
 | `<host>: <unit> failed` (the server's name and the failed unit's, such as `ti-adapter-boost.service`) | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent | this chapter, below, and [server](server.md), "A failed unit"; the engine's and adapter's chapters have a row for their own unit |
 | `<host>: <unit> still failing` | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent, at most hourly | this chapter, "The reporter itself" |

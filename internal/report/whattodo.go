@@ -43,6 +43,10 @@ type allowance struct {
 // key (alerts-and-dashboard.md, "Account numbers on the phone").
 const acknowledgeAlert = `Run operator acknowledge with the full key, looking it up on the server if the phone shows [redacted] (alerts and dashboard, "Account numbers on the phone")`
 
+// Both IBKR-unreachable titles carry the same refusal, even when the login
+// status is unknown (alerts-and-dashboard.md, "Pushover details").
+const gatewayUnreachableRemedy = "Do not restart the Gateway or start the adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row)."
+
 // whatToDo pairs each alert title's format with what the owner does now: the
 // first sentence of the "What you do" cell of that title's row in the owner's
 // manual, as a phone shows it (a link's text without its target, no backticks
@@ -182,8 +186,8 @@ var whatToDo = []whatToDoEntry{
 		"Set up your own ntfy server (server, \"Your own ntfy server\"), put its URL in TI_NTFY_SERVER and keep ntfy in the unit's -channel.", nil, nil},
 	{"%s: %s session used by another login",
 		"Stop using that username elsewhere.", nil, nil},
-	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
-		"Do not restart the Gateway or start the adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row).", nil, nil},
+	{"%s: IB Gateway is logged in but IBKR's servers are unreachable", gatewayUnreachableRemedy, nil, nil},
+	{"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)", gatewayUnreachableRemedy, nil, nil},
 }
 
 // whatToDoFallback is what to do for a title the table does not know: find

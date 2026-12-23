@@ -1341,15 +1341,17 @@ Exit 3 is distinct from fault/refusal exit 1, but is deliberately nonzero:
 `Restart=no` leaves the unit failed. Two things then start. The unit-failure
 notifier sends its notice with the Gateway remedy. The Gateway healer
 (`ti-gateway-heal@`) checks whether it may act. If it may, it restarts the
-Gateway and starts this adapter, and you do nothing. An open
-`IB Gateway is logged in but IBKR's servers are unreachable` notice for this
-Gateway takes precedence. Stop for the developer. Do not restart the Gateway
+Gateway and starts this adapter, and you do nothing. Either IBKR-unreachable
+title for this Gateway takes precedence while open, including the one that
+says `login status unknown`. Stop for the developer. Do not restart the Gateway
 or start its adapters yourself. Only without that notice, if the healer stands
 down, follow its `gateway-heal:` row ([server](server.md), "Gateway healer").
 
 This does **not** promise one notice for the outage. After 3 hours 10 minutes
-of unrestored link loss, the reporter's next firing also says `IB Gateway is
-logged in but IBKR's servers are unreachable`. During a long Saturday window
+of unrestored link loss, the reporter can also page `IB Gateway is
+logged in but IBKR's servers are unreachable` if IBC shows a completed
+login as its newest event. With no login event it treats IBKR as
+unreachable and says the login status is unknown. During a long Saturday window
 that can come before the unit-failure notice; after a short nightly expiry it
 can be a second one if nobody restores the link. The reporter reads the same
 schedule file: inside a window, and not near a session, it marks the notice

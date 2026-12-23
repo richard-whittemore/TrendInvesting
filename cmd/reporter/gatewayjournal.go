@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// The Gateway's journals say whether it is logged in (ADR 0019, "Alerting").
+// The Gateway's journals supply login and link evidence (ADR 0019, "Alerting").
 // IBC's, ti-gateway, holds the login events; the adapter's holds the link
 // state. An unreadable adapter journal cannot suppress an IBC-established
 // outage; the firing returns its error after deciding and delivering the outage.
@@ -31,8 +31,8 @@ const (
 	gatewayJournalSince = "-14d"
 	// gatewayLinkLossAfter is how long an adapter's link to IBKR must have been
 	// lost in one invocation, without restoration, reconciliation or a later
-	// completed login, to count as the Gateway being logged
-	// out on its own evidence: IBKR's scheduled server resets and weekend
+	// completed login, to establish a Gateway outage on its own.
+	// IBKR's scheduled server resets and weekend
 	// maintenance drop the link for shorter spells while the Gateway is logged
 	// in, and a login failure shows in IBC's journal at once. A session dropped
 	// silently on IBKR's side with no IBC event therefore pages only after
@@ -52,20 +52,22 @@ const (
 // datedAhead reports whether a line's time is beyond the allowance ahead of now.
 func datedAhead(at, now time.Time) bool { return at.After(now.Add(gatewayLineAllowance)) }
 
-// gatewayEvidence is what the journals show: logged out (out), or that they
-// hold no login event at all (silent), or neither (logged in).
+// gatewayEvidence records what the journals establish at this firing
+// (ADR 0019, "Alerting"; server.md, "The Gateway is logged out"). An outage
+// (out) can be established by IBC or by sustained adapter loss alone. With
+// neither an outage nor an IBC login event the journals are silent.
 type gatewayEvidence struct {
 	out, silent bool
 	sessionErr  error
 	sessions    []time.Time
 	resetWait   bool
 	said        string
-	// Only IBC can establish a logout for a journal outage. Loss evidence
-	// can disappear without proving either logout or recovery (server.md,
-	// "The Gateway is logged out").
-	ibcOut bool
-	// ibkrUnreachable selects wording only, from this firing's evidence; it
-	// never changes detection or persists (docs/manual/server.md, "Gateway healer").
+	// ibcOut marks an IBC-established logout. ibkrUnreachable requires both
+	// qualifying link loss and a completed login as IBC's newest event.
+	// Both flags select wording only for this firing, never persist and
+	// never change detection. Lost evidence proves neither logout nor recovery
+	// (ADR 0019, "Alerting"; server.md, "The Gateway is logged out").
+	ibcOut          bool
 	ibkrUnreachable bool
 	// recoveredAt is the time of the newest positive event the journals show:
 	// IBC's completed login when it is IBC's newest login event, or the
@@ -354,7 +356,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			ev.silent = true
 			ev.said = "gateway: no login evidence: the " + strings.TrimSuffix(unit, ".service") + " journal holds no login event in the last 14 days"
 		default:
-			ev.said = "gateway: logged in (IBC's newest login event is a completed login)"
+			ev.said = "gateway: IBC's newest login event is a completed login."
 		}
 		if len(diagnostics) > 0 {
 			ev.said += "; " + strings.Join(diagnostics, "; ")

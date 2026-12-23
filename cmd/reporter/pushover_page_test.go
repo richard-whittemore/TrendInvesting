@@ -103,6 +103,7 @@ var pageTitleExtras = []string{
 	"%s: the daily summary has no channel: name your own ntfy server",
 	"%s: %s session used by another login",
 	"%s: IB Gateway is logged in but IBKR's servers are unreachable",
+	"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
 }
 
 // TestEveryAlertsPushoverPageKeepsItsWhatToDoWhole: for every alert title
@@ -214,6 +215,7 @@ func TestAnInstanceGatewaysPageKeepsItsInstruction(t *testing.T) {
 		"host: IB Gateway is logged out",
 		"host: IB Gateway reset wait",
 		"host: IB Gateway is logged in but IBKR's servers are unreachable",
+		"host: IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
 	} {
 		a := g.present(report.Alert{Key: "k", AccountID: "host", Title: title})
 		if !strings.Contains(a.Title, "IB Gateway (trad-ira)") {

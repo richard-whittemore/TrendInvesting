@@ -1403,8 +1403,8 @@ Run `sudo deploy/provision.sh firewall` to deny inbound 4003/4004 as well as
 4001/4002. The same IBC local-client restriction applies to both Gateways.
 Each reporter checks its own Gateway: Boost watches the joint Gateway, and
 `ti-reporter@trad-ira` watches the Traditional IRA's Gateway and only its adapter.
-The IRA's pages say “IB Gateway (trad-ira) is logged out” or “IB Gateway
-(trad-ira) is logged in but IBKR's servers are unreachable”. A failed IRA
+The IRA's pages name “IB Gateway (trad-ira)” for a logout and for both
+IBKR-unreachable titles, including “login status unknown”. A failed IRA
 Gateway also pages through its failure hook, with the next reporter firing as
 backup. The shared failure record prevents duplicate pages from those paths.
 On the Mac mini there is no `gateway-trad-ira.env`, so `ti-reporter@trad-ira` skips the
@@ -1783,29 +1783,26 @@ pages then. A duration such as `30m` retains delayed escalation outside
 session-near; `0` keeps immediate delivery after grace. Outside session-near,
 the shared IBKR schedule holds Pushover through its window; a duration setting
 counts its delay from the window's end, while `session` waits for session-near.
-When qualifying 1100/2110 lines establish the outage and IBC's newest login
-event is a completed login with no later logout, its title is
-**“IB Gateway is logged in but IBKR's servers are unreachable”**. This is wording
-on the same host Gateway incident and key, with the same detection grace,
-routing, reminders and resolution; it creates no per-adapter incident or
-additional saved state. An IBC logout or refused login keeps the logged-out
-wording and remedy regardless of what the adapters report.
+An IBC logout, refused login or failing start keeps the logged-out wording
+and remedy regardless of what the adapters report. Otherwise the reporter
+chooses between two titles each time it checks the same Gateway incident.
+The key, detection grace, routing, reminders and resolution stay the same.
 
-After an IBKR-unreachable page, an `ibkr adapter starting` line alone proves
-neither recovery nor logout. Until recovery or an IBC logout, the full
-reminder and the Pushover page keep the IBKR-unreachable title and the
-warning against a hand restart, even if the original journal lines rotate
-away. The reporter saves one incident for both causes. If the journals
-no longer establish the cause, the full message says so. In that case
-the title tells you to treat IBKR as unreachable. It cannot confirm the
-current login.
+- **“IB Gateway is logged in but IBKR's servers are unreachable”** means
+  IBC's newest login event is a completed login and an adapter shows at least
+  three continuous hours of unresolved 1100/2110 loss, including scheduled
+  IBKR windows. The check names the affected accounts. It cannot establish
+  other accounts' trading status.
+- **“IB Gateway: IBKR's servers treated as unreachable (login status unknown)”**
+  means the journals cannot establish the current cause. A first page can
+  say this when the adapter shows prolonged loss but IBC has no login event.
+  A reminder can also say it after a refused login rotates out of the journal,
+  even if no adapter ever reported a loss. An `ibkr adapter starting` line
+  clears earlier loss evidence but proves neither recovery nor logout.
 
-For the IBKR-unreachable notice, IBKR's servers have been unreachable from a
-logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
-included). Inside a scheduled IBKR window the adapter waits and the Gateway
-healer restarts the Gateway when the window ends.
-The notice names the affected accounts while their adapters still show
-unresolved loss. It cannot establish other accounts' trading status. The **Gateway
+For the IBKR-unreachable notice under either title, the full message and
+Pushover page give the same warning against a hand restart.
+Inside a scheduled IBKR window the adapter waits. The **Gateway
 healer** acts only when an adapter stops at the end of a scheduled window,
 subject to its safety gates and restart limit, and only after an exit 3 with
 the restart remedy: a scheduled expiry whose close timed out exits 1, and the
@@ -2444,6 +2441,7 @@ window is open the failure is recorded and nothing is sent.
 | `ti-gateway` failed and stays down (the page `<host>: ti-gateway.service failed`); `journalctl -u ti-gateway` names the login file, reports a line number or says "login retries stopped" | Staging in `ExecStartPre` exits 64 before rendering if the login file is missing, empty or for the wrong trading mode, or if a line lacks `=` or has an unknown key. systemd retries after 30 seconds, up to three starts in ten minutes. The renderer in `ExecStart` exits 78 for a missing username or password, 64 for an invalid value such as a bad `TWS_READONLY_API` setting, or 65 if IBC's template lacks a required key. Exit 77: the program stopped the retries (3 login attempts within 24 hours without an accepted login, or a counter it could not trust, or IBC output it could not watch), so IBKR cannot lock the login. IBKR's nightly session reset around 00:10 ET (longer on Friday nights) can also refuse a password that just worked. From 23:40 to 01:00 ET the unit waits it out internally: the journal says "gateway-start: reset wait: login refused at HH:MM ET inside IBKR's nightly reset hour; waiting Nm until HH:MM ET (consumed reset allowances M of 4 in 24h)". There are at most 4 uncounted reset refusals in any rolling 24 hours, then the three counted refusals (at most seven in any rolling 24 hours without an accepted login). Restarting resumes the remaining wait; journal failures cannot skip it. At the fifth reset refusal or 01:00 ET, whichever comes first, counted retries resume; if the bound is then reached, exit 77 stops the unit and the next reporter firing pages the failed unit (the separate logged-out page can arrive earlier, as explained above). The unit does not restart on exit 64, 65, 77 or 78 from its start program, because none fixes itself. Its `OnFailure=` hook pages it at once, as for any failed unit, and the reporter holds back the outside heartbeat while it stays down | For the login file: check `sudo ti-gateway-login`, then fill in or correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), then `sudo systemctl reset-failed ti-gateway` and `sudo systemctl start ti-gateway` (`docs/runbooks/gateway-login.md`). For exit 65, the installed IBC does not match the program: run `sudo deploy/provision.sh gateway` and tell the developer if it stays. After a nightly reset, recover by hand after 01:00 ET: `sudo systemctl start ti-gateway.service`, wait for "Login has completed" in the journal, then `sudo systemctl start ti-adapter-boost.service`. If the journal says "login retries stopped", check the selected login and clear the counter as below before starting. For "login retries stopped": check the selected login on IBKR's website, delete `/var/lib/ti-gateway/login-failures`, then `sudo systemctl start ti-gateway` ("The Gateway is logged out", above) |
 | `<host>: IB Gateway is logged out` (or `journalctl -u ti-gateway` says "Unrecognized Username or Password" or "login retries stopped") | IBKR refused the login, typically after the nightly restart, and IBC left the dialog open. During the nightly reset window (23:40 to 01:00 ET), there are at most 4 uncounted reset refusals in any rolling 24 hours, of up to 15 minutes each, capped at 01:00 ET; restarts resume a persisted wait. After those, or outside the window, the start program stops IBC and systemd starts it again, at most 3 login attempts of any kind within 24 hours (two retries; IBKR locks at 10); then the unit stops with exit 77 and stays down. Class: operational. After the ten-minute detection grace outside restart windows, paging follows the escalation and shared schedule rules above. A current, uninterrupted reset-wait line from this night before 01:00 ET produces a quiet notice instead. Adapter 1100/2110 without restoration for at least three continuous hours uses this same incident, with the IBKR-unreachable title below when IBC shows a completed login and no later logout | Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete `/var/lib/ti-gateway/login-failures`; then run `sudo systemctl restart ti-gateway` (server, "The Gateway is logged out") |
 | `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational. IBC's newest login event is a completed login; adapter 1100/2110 evidence meets the same three-hour rule. The host Gateway incident key, detection grace, routing, reminders and resolution are unchanged | Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. Inside a scheduled IBKR window the Gateway healer restarts the Gateway when the window ends if the adapter exits with the restart remedy, subject to its gates and restart limit. A stand-down row (`login-problem`, `order-busy`, `guard-unreadable`, `owner-stopped`) is diagnosis only. Check both journals for the affected account for recovery. Boost: `journalctl -u ti-gateway.service` and `journalctl -u ti-adapter-boost.service`. Traditional IRA: `journalctl -u ti-gateway@trad-ira.service` and `journalctl -u ti-adapter@trad-ira.service`. |
+| `<host>: IB Gateway: IBKR's servers treated as unreachable (login status unknown)` | Class: operational. The journals cannot establish the cause. IBC may be silent during sustained link loss, or evidence of a logout or link loss may have disappeared without proof of recovery. This title alone confirms neither a login nor three hours of link loss. The host Gateway incident key, detection grace, routing, reminders and resolution are unchanged | Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. Inside a scheduled IBKR window the Gateway healer restarts the Gateway when the window ends if the adapter exits with the restart remedy, subject to its gates and restart limit. A stand-down row (`login-problem`, `order-busy`, `guard-unreadable`, `owner-stopped`) is diagnosis only. Check both journals for the affected account for recovery. Boost: `journalctl -u ti-gateway.service` and `journalctl -u ti-adapter-boost.service`. Traditional IRA: `journalctl -u ti-gateway@trad-ira.service` and `journalctl -u ti-adapter@trad-ira.service`. |
 | `<host>: IB Gateway reset wait` | Class: operational. Among matching start/reset-state evidence, the newest state records a refused-login reset wait on this night between 23:40 and the first 01:00 ET, strictly newer than the newest completed-login timestamp. An interrupted wait does not count; unrelated gateway-start diagnostics do not change the state. ntfy and the alerts repository receive one scheduled IBKR interruption notice; Pushover receives none during the wait | Let the bounded reset wait finish. At 01:00 ET ordinary logout detection and paging resume |
 | The IBKR password is wrong | Outside the nightly reset window (23:40 to 01:00 ET), the refused login is retried at most twice (3 attempts in all; any start counts, so after a good login fewer), then the unit stops, so IBKR cannot lock the login; you are paged | Check `sudo ti-gateway-login` and correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), delete `/var/lib/ti-gateway/login-failures`, start it again (`docs/runbooks/gateway-login.md`) |
 | The journal of `ti-data` or `ti-reporter@boost` says "waiting for the account's first run" (the unit is not failed) | No engine run has been started, so there is nothing to record or report. The data job writes nothing; the reporter sends no alert and, if nothing else is wrong, pings the heartbeat. Nothing is paged ("The reporter before the first run", above) | Start the Boost engine once (`docs/runbooks/durable-log.md`, "Restarting an engine") |

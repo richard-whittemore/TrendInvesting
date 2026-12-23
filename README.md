@@ -146,8 +146,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   server's loopback only, behind a port guard (`ti-gateway-guard.service`).
   Each waits out IBKR's nightly reset and scheduled maintenance, and a
   **healer** can restart it once after a scheduled window if the connection
-  stays down and its safety checks pass. If IBKR's servers are unreachable
-  from a logged-in Gateway, do not restart it or start its adapter by hand.
+  stays down and its safety checks pass. If a notice says IBKR's servers
+  are unreachable or should be treated as unreachable, even with login
+  status unknown, do not restart the Gateway or start its adapter by hand.
   Read that Gateway's healer journal, wait for the healer during a scheduled
   window and otherwise stop and tell the developer.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety

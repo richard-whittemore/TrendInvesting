@@ -60,6 +60,7 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 	for _, want := range []string{
 		"**After `guard-unreadable`.** If an IBKR-unreachable notice is open",
 		"**What you do when paged for a logout.**",
+		"IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
 		"Inside a scheduled IBKR window",
 		"**Do not restart the Gateway by hand for this notice**, inside a window or out of one",
 		"do not start or restart the affected adapters either",
@@ -92,35 +93,42 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 	// remedy and no restart, and so does the page itself, for the joint
 	// Gateway and an instance's (docs/manual/alerts-and-dashboard.md,
 	// "Pushover details").
-	title := namesTitle("%s: IB Gateway is logged in but IBKR's servers are unreachable")
-	do := strings.TrimSuffix(report.WhatToDo("synthetic: IB Gateway is logged in but IBKR's servers are unreachable"), ".")
 	server := manualSection(t, "server.md", "What can go wrong, and what happens then")
-	if !title.MatchString(server) {
-		t.Fatal("server.md lacks the IBKR-unreachable troubleshooting row")
-	}
-	named := 0
-	for _, row := range manualRows(t, repoRoot(t)) {
-		if !title.MatchString(row) {
-			continue
+	rows := manualRows(t, repoRoot(t))
+	for _, format := range []string{
+		"%s: IB Gateway is logged in but IBKR's servers are unreachable",
+		"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
+	} {
+		title := namesTitle(format)
+		joint := placeholderTitle(format)
+		do := strings.TrimSuffix(report.WhatToDo(joint), ".")
+		if !title.MatchString(server) {
+			t.Fatalf("server.md lacks the troubleshooting row for %q", format)
 		}
-		named++
-		// A shared row serves both accounts, so it names both healers.
-		if !strings.Contains(row, "The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`.") {
-			t.Errorf("a row naming the IBKR-unreachable notice names only Boost's healer journal: %.90s", row)
+		named := 0
+		for _, row := range rows {
+			if !title.MatchString(row) {
+				continue
+			}
+			named++
+			// A shared row serves both accounts, so it names both healers.
+			if !strings.Contains(row, "The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`.") {
+				t.Errorf("a row naming the IBKR-unreachable notice names only Boost's healer journal: %.90s", row)
+			}
+			if strings.Contains(server, strings.Join(strings.Fields(row), " ")) {
+				requireRecoveryJournals(t, row)
+			}
+			if !strings.Contains(plainText(row), do) {
+				t.Errorf("a row naming the IBKR-unreachable notice lacks the page's remedy %q: %s", do, row)
+			}
+			refuseNoRestart(t, "a row naming the IBKR-unreachable notice", row)
 		}
-		if strings.Contains(server, strings.Join(strings.Fields(row), " ")) {
-			requireRecoveryJournals(t, row)
+		if named < 3 {
+			t.Errorf("found %d rows naming the IBKR-unreachable notice, want the two alerts tables' and the server table's", named)
 		}
-		if !strings.Contains(plainText(row), do) {
-			t.Errorf("a row naming the IBKR-unreachable notice lacks the page's remedy %q: %s", do, row)
+		for _, page := range []string{joint, strings.Replace(joint, "IB Gateway", "IB Gateway (trad-ira)", 1)} {
+			refuseNoRestart(t, "the page for "+page, report.WhatToDo(page))
 		}
-		refuseNoRestart(t, "a row naming the IBKR-unreachable notice", row)
-	}
-	if named < 3 {
-		t.Errorf("found %d rows naming the IBKR-unreachable notice, want the two alerts tables' and the server table's", named)
-	}
-	for _, page := range []string{"synthetic: IB Gateway is logged in but IBKR's servers are unreachable", "synthetic: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable"} {
-		refuseNoRestart(t, "the page for "+page, report.WhatToDo(page))
 	}
 	for _, file := range []string{"server.md", "alerts-and-dashboard.md"} {
 		for _, procedure := range []string{"veto it with", "healer finished or vetoed", "restart by hand only after", "restart only after, in order"} {

@@ -400,13 +400,14 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Past a window an outage not yet ten minutes old keeps its hold: if it
 	// logs in before it pages, the window's hold is handled and said then.
 	a := report.GatewayLoggedOutAlert(host, *h.Since, now, said)
-	// Journal outages share one key. Without affirmative IBC logout evidence,
-	// keep the unreachable remedy even when an adapter start or journal rotation
-	// has cleared the loss lines (server.md, "The Gateway is logged out").
-	if !h.RestartOnly && !ev.ibcOut {
-		a.Title = fmt.Sprintf("%s: IB Gateway is logged in but IBKR's servers are unreachable", host)
+	// A failing start or IBC logout keeps the logged-out remedy on the shared
+	// incident. Otherwise refuse a hand restart even if the journal evidence
+	// has rotated away (ADR 0019, "Alerting"; server.md, "The Gateway is logged out").
+	if !h.RestartOnly && !restartOut && !ev.ibcOut {
+		a.Title = fmt.Sprintf("%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)", host)
 		detail := "Treat IBKR's servers as unreachable. The journals do not establish the current cause of the outage."
 		if ev.ibkrUnreachable {
+			a.Title = fmt.Sprintf("%s: IB Gateway is logged in but IBKR's servers are unreachable", host)
 			detail = "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included). The affected accounts' adapters are named in the check evidence below. Other accounts' trading status is not established by this check."
 		}
 		a.Body = fmt.Sprintf("%s The Gateway outage has been observed since about %s (checked at %s). "+

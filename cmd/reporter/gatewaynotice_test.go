@@ -63,9 +63,8 @@ func gatewayNoticeStepError(t *testing.T, g standInGateway, path string, at time
 	if err != nil {
 		t.Fatal(err)
 	}
-	return gatewayStep(path, gatewayJournalChecker(g.path(), adapters), func() (gatewayUnitSample, error) {
-		return gatewayUnitSample{active: true}, nil
-	}, "synthetic", sched, nil, "", nil, []sender{recorder}, nil, func() time.Time { return at }, nil)
+	sample := gatewayUnitSampler(filepath.Join(g.dir, "systemctl"))
+	return gatewayStep(path, gatewayJournalChecker(g.path(), adapters), sample, "synthetic", sched, nil, "", nil, []sender{recorder}, nil, func() time.Time { return at }, nil)
 }
 
 func TestGatewayIBCLogoutAlwaysKeepsLoggedOutAlert(t *testing.T) {
@@ -215,6 +214,80 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 	}
 }
 
+func checkUnknownGatewayNotice(t *testing.T, a report.Alert) {
+	t.Helper()
+	const title = "synthetic: IB Gateway: IBKR's servers treated as unreachable (login status unknown)"
+	if !strings.Contains(a.Body, "The journals do not establish the current cause") ||
+		strings.Contains(a.Body, "from a logged-in Gateway") || strings.Contains(a.Body, "logged in") || strings.Contains(a.Body, "logged out") {
+		t.Errorf("unsupported diagnosis: %s", a.Body)
+	}
+	for name, message := range map[string]string{"full message": a.Title + "\n\n" + a.Body, "Pushover page": pushoverMessage(a)} {
+		if !strings.HasPrefix(message, title+"\n\n") {
+			t.Errorf("%s should leave login status unknown, got %q", name, strings.SplitN(message, "\n", 2)[0])
+		}
+		if !strings.Contains(message, "Do not restart the Gateway or start the") || !strings.Contains(message, "stop and tell the developer") {
+			t.Errorf("%s lost the refusal or developer instruction: %s", name, message)
+		}
+		if advice := affirmativeRestart(message); advice != "" || restartProcedure.MatchString(message) {
+			t.Errorf("%s gives restart advice (%q) or points to a restart procedure", name, advice)
+		}
+	}
+}
+
+func TestGatewayUnknownLoginNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refused bool
+	}{
+		{"silent IBC with link loss", false},
+		{"refused login rotated away", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			start := tuesday(12, 0)
+			p := &policyRecorder{channel: "ntfy"}
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			step := func(minutes int) {
+				t.Helper()
+				gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p, "ti-adapter-boost.service")
+			}
+			if tc.refused {
+				g.ibc(stamp(start.Add(-time.Hour), ibcRefused))
+				g.adapter()
+			} else {
+				g.ibc()
+				g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
+			}
+			step(0)
+			step(9)
+			if len(p.alerts) != 0 {
+				t.Fatal("paged before grace ended")
+			}
+			step(10)
+			if len(p.alerts) != 1 || p.alerts[0].Key != report.GatewayKey("synthetic") {
+				t.Fatalf("expected one Gateway incident, got %+v", p.alerts)
+			}
+			if tc.refused {
+				if p.alerts[0].Title != "synthetic: IB Gateway is logged out" {
+					t.Fatalf("expected a logged-out page, got %q", p.alerts[0].Title)
+				}
+				g.ibc()
+			} else {
+				checkUnknownGatewayNotice(t, p.alerts[0])
+			}
+			step(69)
+			if len(p.alerts) != 1 {
+				t.Fatal("reminded before the hourly deadline")
+			}
+			step(70)
+			if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key {
+				t.Fatalf("expected a reminder for the same incident, got %+v", p.alerts)
+			}
+			checkUnknownGatewayNotice(t, p.alerts[1])
+		})
+	}
+}
+
 func TestGatewayIBKRUnreachableReminderAfterAdapterStart(t *testing.T) {
 	g := newStandInGateway(t)
 	start := tuesday(12, 0)
@@ -247,24 +320,41 @@ func TestGatewayIBKRUnreachableReminderAfterAdapterStart(t *testing.T) {
 		if len(p.alerts) != i+2 || p.alerts[i+1].Key != p.alerts[0].Key {
 			t.Fatalf("expected a reminder for the same incident at minute %d, got %+v", minute, p.alerts)
 		}
-		reminder := p.alerts[i+1]
-		if reminder.Title != p.alerts[0].Title || strings.Contains(reminder.Body, "logged out") {
-			t.Errorf("reminder switched to logout without evidence: %+v", reminder)
-		}
-		for name, message := range map[string]string{"full message": reminder.Body, "Pushover page": pushoverMessage(reminder)} {
-			if !strings.Contains(message, "Do not restart the Gateway or start the") || !strings.Contains(message, "stop and tell the developer") {
-				t.Errorf("%s lost the refusal or developer instruction: %s", name, message)
-			}
-			if advice := affirmativeRestart(message); advice != "" || restartProcedure.MatchString(message) {
-				t.Errorf("%s gives restart advice (%q) or points to a restart procedure", name, advice)
-			}
-		}
+		checkUnknownGatewayNotice(t, p.alerts[i+1])
 	}
 
 	g.ibc(stamp(start.Add(131*time.Minute), ibcRefused))
 	step(190)
 	if len(p.alerts) != 4 || p.alerts[3].Key != p.alerts[0].Key || p.alerts[3].Title != "synthetic: IB Gateway is logged out" {
 		t.Fatalf("a refused login must supersede the unreachable wording on the same incident: %+v", p.alerts)
+	}
+}
+
+func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
+	g := newStandInGateway(t)
+	start := tuesday(12, 0)
+	g.login(start.Add(-5 * time.Hour))
+	g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	p := &policyRecorder{channel: "ntfy"}
+	for _, at := range []time.Time{start, start.Add(10 * time.Minute)} {
+		gatewayNoticeStep(t, g, path, at, p, "ti-adapter-boost.service")
+	}
+	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Title, "IBKR's servers are unreachable") {
+		t.Fatalf("expected a link outage, got %+v", p.alerts)
+	}
+
+	// A newer login outdates the loss, but systemd now shows a failing start
+	// (server.md, "The Gateway is logged out").
+	g.login(start.Add(69 * time.Minute))
+	g.unit(3, "activating", "start")
+	gatewayNoticeStep(t, g, path, start.Add(70*time.Minute), p, "ti-adapter-boost.service")
+	if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key {
+		t.Fatalf("expected a reminder for the same incident, got %+v", p.alerts)
+	}
+	a := p.alerts[1]
+	if a.Title != "synthetic: IB Gateway is logged out" || !strings.Contains(a.Body, "keeps failing to start") || strings.Contains(a.Body+pushoverMessage(a), "Do not restart") {
+		t.Errorf("wrong failing-start reminder: %+v", a)
 	}
 }
 

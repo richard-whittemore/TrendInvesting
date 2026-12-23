@@ -136,6 +136,7 @@ var reporterTitles = []string{
 	"%s: the daily summary has no channel: name your own ntfy server",
 	"%s: %s session used by another login",
 	"%s: IB Gateway is logged in but IBKR's servers are unreachable",
+	"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
 }
 
 // TestTheReportersOwnTitlesWhatToDoIsInTheirOwnRow: each of the reporter's

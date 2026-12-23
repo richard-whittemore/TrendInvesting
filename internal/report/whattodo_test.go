@@ -352,6 +352,8 @@ func TestTheUnreachablePageRefusesAHandRestartFirst(t *testing.T) {
 	const refusal = "Do not restart the Gateway or start the adapters yourself."
 	for _, c := range []struct{ title, journal string }{
 		{"host: IB Gateway is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service"},
+		{"host: IB Gateway: IBKR's servers treated as unreachable (login status unknown)", "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service"},
+		{"host: IB Gateway (trad-ira): IBKR's servers treated as unreachable (login status unknown)", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
 		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
 	} {
 		got := WhatToDo(c.title)

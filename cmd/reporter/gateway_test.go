@@ -148,7 +148,10 @@ func gatewayPages(r *relay) int {
 	n := 0
 	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		for _, m := range r.to(host) {
-			if (strings.Contains(m, "IB Gateway is logged out") || strings.Contains(m, "IB Gateway is logged in but IBKR")) && !strings.Contains(m, `"event_action":"resolve"`) {
+			outage := strings.Contains(m, "IB Gateway is logged out") ||
+				strings.Contains(m, "IB Gateway is logged in but IBKR") ||
+				strings.Contains(m, "IB Gateway: IBKR's servers treated as unreachable")
+			if outage && !strings.Contains(m, `"event_action":"resolve"`) {
 				n++
 			}
 		}
