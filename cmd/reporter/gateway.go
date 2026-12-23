@@ -294,6 +294,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		t := now
 		h.Since = &t
 	}
+	savedStart := h.Since != nil
 	record := func() error {
 		raw, err := json.Marshal(hostGateway{delivered: deliveredOf(seen, sent, repeats, nil), Since: h.Since, Resolving: h.Resolving, Restarts: h.Restarts, Baseline: h.Baseline, Quiet: h.Quiet, StartFailing: h.StartFailing, RestartOnly: h.RestartOnly, Held: h.Held, SessionNotifiedThrough: h.SessionNotifiedThrough, SessionNotices: h.SessionNotices})
 		if err != nil {
@@ -423,9 +424,11 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		// Pushover omits the body and selects its instructions from the
 		// title after the host's colon (the Gateway title patterns that
 		// report.WhatToDoAbout matches), so the warning must contain no colon.
-		const warning = "Gateway state could not be saved. A reminder may repeat or clocks may restart, and no all-clear may follow the login, so acknowledge this page by hand."
-		a.Title = warning + " " + a.Title
-		a.Body += " " + warning
+		// The title's warning stays short, so the issue tracker's title limit
+		// (maxIssueTitle) still keeps the incident's own words; the body says
+		// the rest.
+		a.Title = "State not saved. Acknowledge by hand. " + a.Title
+		a.Body += " Gateway state could not be saved. A reminder may repeat or clocks may restart, and no all-clear may follow the login, so acknowledge this page by hand."
 	}
 	// After a reset wait the grace counts from its night's end, the announced
 	// retry (docs/manual/server.md, "The retry is bounded").
@@ -433,7 +436,11 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if ev.resetEnd.After(grace) {
 		grace = ev.resetEnd
 	}
-	if !ev.resetWait && (sched.inWindow(now) || now.Sub(grace) < gatewayPagesAfter) {
+	// An outage start that was never saved restarts at every firing, so its
+	// ten minutes can never pass: it pages at once instead, fail closed
+	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+	uncounted := saveErr != nil && !savedStart
+	if !ev.resetWait && (sched.inWindow(now) || (!uncounted && now.Sub(grace) < gatewayPagesAfter)) {
 		if policy != nil {
 			_, _, _, policyErr := policy.routeAndCancel(senders, a, seen, sent, now, gatewayRemindEvery)
 			retErr = errors.Join(retErr, policyErr)

@@ -242,11 +242,14 @@ func TestGatewayPagesWhenStateSaveFails(t *testing.T) {
 				t.Fatalf("delivered %d Gateway pages despite failed save, want 1", len(p.alerts))
 			}
 			a := p.alerts[0]
-			for _, message := range []string{a.Body, pushoverMessage(a)} {
+			for message, warnings := range map[string][]string{
+				a.Body:             {"state could not be saved", "reminder may repeat", "clocks may restart", "acknowledge this page by hand"},
+				pushoverMessage(a): {"State not saved.", "Acknowledge by hand."},
+			} {
 				if !strings.Contains(message, "sudo systemctl restart ti-gateway") {
 					t.Errorf("instructions changed: %s", message)
 				}
-				for _, want := range []string{"state could not be saved", "reminder may repeat", "clocks may restart", "acknowledge this page by hand"} {
+				for _, want := range warnings {
 					if strings.Contains(message, want) != tc.warned {
 						t.Errorf("warning %q present=%t, want %t, in %s", want, !tc.warned, tc.warned, message)
 					}
@@ -266,6 +269,73 @@ func TestGatewayPagesWhenStateSaveFails(t *testing.T) {
 				t.Errorf("after writes recover, got %d total pages, want %d", len(p.alerts), want)
 			}
 		})
+	}
+}
+
+// failStateWrites makes every state write fail until the test ends.
+func failStateWrites(t *testing.T, writeErr error) {
+	t.Helper()
+	saved := syncFile
+	t.Cleanup(func() { syncFile = saved })
+	syncFile = func(*os.File) error { return writeErr }
+}
+
+// An outage whose start cannot be saved cannot count its ten minutes, so it
+// pages at once, and again at every firing while saves keep failing (ADR
+// 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+func TestGatewayPagesAtOnceWhenNoOutageStartCanBeSaved(t *testing.T) {
+	g := newStandInGateway(t)
+	g.logout()
+	p := &policyRecorder{channel: "pushover"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	writeErr := errors.New("disk full")
+	failStateWrites(t, writeErr)
+	start := tuesday(12, 0)
+	for firing := 0; firing <= 24; firing++ {
+		at := start.Add(time.Duration(firing) * 5 * time.Minute)
+		if err := gatewayNoticeStepError(t, g, path, at, p); !errors.Is(err, writeErr) {
+			t.Fatalf("firing %d lost the write error: %v", firing, err)
+		}
+		if len(p.alerts) != firing+1 {
+			t.Fatalf("after firing %d (%s) delivered %d Gateway pages, want %d", firing, at.Format(time.Kitchen), len(p.alerts), firing+1)
+		}
+		if a := p.alerts[firing]; !strings.HasPrefix(a.Title, "State not saved. Acknowledge by hand. ") || !strings.Contains(a.Body, "acknowledge this page by hand") {
+			t.Fatalf("page %d does not warn of the failed save: %+v", firing, a)
+		}
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a state file was written despite failing writes: %v", err)
+	}
+}
+
+// The save warning leaves the incident's own title whole within the issue
+// tracker's title limit (alerts-and-dashboard.md, "Paging invariant").
+func TestGatewaySaveWarningKeepsTheTitlesEnd(t *testing.T) {
+	g := newStandInGateway(t)
+	start := tuesday(12, 0)
+	g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted))
+	g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
+	p := &policyRecorder{channel: "pushover"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	raw, err := json.Marshal(hostGateway{Since: &start})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failStateWrites(t, errors.New("disk full"))
+	_ = gatewayNoticeStepError(t, g, path, start.Add(15*time.Minute), p, "ti-adapter-boost.service")
+	if len(p.alerts) != 1 {
+		t.Fatalf("delivered %d Gateway pages, want 1", len(p.alerts))
+	}
+	const original = "synthetic: IB Gateway is logged in but IBKR's servers are unreachable"
+	title := p.alerts[0].Title
+	if r := []rune(title); len(r) > maxIssueTitle {
+		title = string(r[:maxIssueTitle])
+	}
+	if !strings.HasSuffix(title, " "+original) || !strings.Contains(p.alerts[0].Title, "State not saved.") {
+		t.Fatalf("issue title %q (%d runes) lost the end of %q", title, len([]rune(p.alerts[0].Title)), original)
 	}
 }
 

@@ -135,8 +135,13 @@ reset-wait notices share that Gateway's incident; recovery of one Gateway
 cannot resolve the other's page or maintenance hold.
 
 If the reporter cannot save the Gateway state before a page is due, it
-still sends the page under the usual routing rules. The full notice and
-the Pushover page both warn that the save failed. The firing reports the
+still sends the page under the usual routing rules. If no outage start
+was saved yet, the ten minutes cannot be counted, so the page goes out at
+once rather than after them (a restart window still holds it). While saves keep failing, the page repeats
+at every firing, and each Pushover page must be acknowledged by hand.
+The full notice and the Pushover page both warn that the save failed:
+the title starts "State not saved. Acknowledge by hand.", and the full
+notice says what may repeat or be missed. The firing reports the
 write error and the incident stays open. On the next working firing, a
 reminder may repeat or the incident's clocks may restart. Only deliveries
 missing from the saved record can repeat early. A page whose delivery was

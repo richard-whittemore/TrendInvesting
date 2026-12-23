@@ -1849,9 +1849,13 @@ default), and five minutes before to 30 minutes after the Sunday cold restart
 is `host-gateway.json` in `/var/lib/trend-investing/reports/`.
 
 **If the Gateway state could not be saved.** The reporter still sends any
-page due at that check. Both the full notice and the Pushover page warn
-you about the failed save. The check reports the write error and leaves
-the outage open. At the next successful check, a reminder may repeat or
+page due at that check. An outage whose start could not be saved pages at
+once, without the ten-minute wait (a restart window still holds it).
+While saves keep failing, the page repeats at every check (each Pushover
+page needs acknowledging by hand). Both the full notice and the Pushover
+page warn you about the failed save; their title starts "State not saved.
+Acknowledge by hand." The check reports the write error and leaves the
+outage open. At the next successful check, a reminder may repeat or
 the outage clocks may restart if the reporter lost those updates. Deliveries
 it saved keep their usual reminder interval. If the page's delivery was
 never saved and the Gateway logs in again first, no all-clear may follow:
