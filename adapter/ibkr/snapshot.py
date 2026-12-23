@@ -49,6 +49,7 @@ one-off market-data snapshot: a quote, a previous close or a delayed price
 is never taken for it, and only a request that completed with no price that
 is not valid gives one.
 """
+import decimal
 import logging
 import math
 from collections import namedtuple
@@ -689,9 +690,15 @@ def close_valuation(reading, closes):
     if missing:
         raise ValueError("the account cannot be valued at the close: {} has no official close".format(
             ", ".join(missing)))
+    # Exact or none: a sum Decimal's default precision would round is not the
+    # account's valuation (ADR 0019).
+    exact = decimal.Context(prec=decimal.MAX_PREC, traps=[decimal.Inexact, decimal.InvalidOperation])
     total = reading.balances[TOTAL_CASH].amount
-    for symbol in sorted(reading.positions):
-        total += reading.positions[symbol] * to_decimal(closes[symbol], "close")
+    try:
+        for symbol in sorted(reading.positions):
+            total = exact.add(total, exact.multiply(reading.positions[symbol], to_decimal(closes[symbol], "close")))
+    except (decimal.Inexact, decimal.InvalidOperation):
+        raise ValueError("the account cannot be valued at the close: its valuation is not exact") from None
     _sendable_valuation(total)
     return total
 
@@ -709,7 +716,8 @@ def broker_snapshot_record(reading, market_open, marks=None, close=None, why="",
 
     With close, an aware datetime before the read, the snapshot is as of
     that close, its read time beside it, valued at the close: net_liquidation
-    (close_valuation, which must be given and pass values.is_unset_figure) is its net liquidation, IBKR's
+    (close_valuation, which must be given and which values.is_unset_figure
+    must not refuse) is its net liquidation, IBKR's
     own at the read stated beside it as read_net_liquidation, cash_drift
     the cash drift the adapter accepted and unexplained_cash that drift
     added up (book_basis; each zero when not given). Otherwise why, which

@@ -416,6 +416,19 @@ class PostCloseReadingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             account_snapshot_record(reading, CLOSE, net_liquidation=unsendable)
 
+    def test_a_valuation_at_the_close_that_decimal_arithmetic_would_round_is_refused(self):
+        # Cash -4700.005000000000000000000000000001 and 147 SPY at $90 are
+        # exactly 8529.994999...999, 8529.99 to the cent; at 28 digits the sum
+        # rounds to 8529.995, which would reach the engine as 8530.00. The
+        # valuation is exact or there is none (ADR 0019).
+        h = scripted()
+        cash = "-4700.005000000000000000000000000001"
+        h.fake.summary = [(a, t, cash if t == "TotalCashValue" else v, c) for a, t, v, c in h.fake.summary]
+        reading = read_account(h.conn)
+        self.assertNotIn("total-cash", reading.unread, reading.summary)
+        with self.assertRaises(ValueError):
+            close_valuation(reading, {"SPY": 90})
+
     def test_a_snapshot_at_its_read_time_is_ibkrs_own_valuation(self):
         h = scripted()
         h.fake.summary = [(a, t, "8397.70" if t == "NetLiquidation" else v, c) for a, t, v, c in h.fake.summary]
