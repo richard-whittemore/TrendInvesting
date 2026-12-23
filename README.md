@@ -47,8 +47,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   windows for the requested tickers. At fetch and replay it checks the raw
   adjustment flag and each bar's New York date. After quarantine,
   [`ti-data --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
-  can restore one past session's grouped bars. It leaves universe recordings
-  and published streams untouched. LEAN, which fed the Turtle
+  can restore one past session's grouped bars that no run has published
+  yet; a day any run already published is refused. It leaves universe
+  recordings and published streams untouched. LEAN, which fed the Turtle
   backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live

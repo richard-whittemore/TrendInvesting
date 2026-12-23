@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from marketdata import encode, massive, record, tidata
+from marketdata import encode, history, massive, record, steps, tidata
 from marketdata.tests.test_marketdata import FakeOpener, grouped
 from marketdata.tests.test_tidata import BASE, WARM, SYNTHETIC_VALUE, Job, after_settle
 from marketdata.tests.test_tidata_momentum import warmed
@@ -44,33 +44,38 @@ class RefetchTest(unittest.TestCase):
     def snapshot(self):
         return {p: p.read_bytes() if p.is_file() else None for p in self.job.root.rglob("*")}
 
-    def test_quarantined_grouped_file_restores_the_gap_in_a_published_warm_up(self):
+    def test_day_a_refused_firing_never_published_is_recorded_and_the_firing_then_proceeds(self):
         status, _, err = self.job.main(self.now, "--backfill-from", str(BASE))
         self.assertEqual(status, 0, err)
-        # A damaged copy on the server fails even with a valid digest (manual, Recording).
-        bad = dict(record.read(self.path), adjusted=True)
-        self.path.rename(self.job.root / "original")
-        record.write(self.data, bad)
-        self.assertIn("expected adjusted=false", self.job.main(self.now)[2])
+        # The next morning's firing refuses its session's bad grouped file, so no run publishes that day.
+        day = dt.date(2026, 3, 16)
+        self.now = after_settle(day) + dt.timedelta(hours=8)
+        path = self.data / "grouped_2026-03-16.json"
+        good = history.fetch_grouped(self.job.client, day, lambda: self.now, steps.SETTLE)
+        record.write(self.data, dict(good, adjusted=True))
+        status, _, err = self.job.main(self.now)
+        self.assertEqual(status, 1)
+        self.assertIn("expected adjusted=false", err)
+        self.assertFalse((self.job.stream_dir() / "boost-2026-03-16.jsonl").exists())
         quarantine = self.data / "quarantine"
         quarantine.mkdir()
-        self.path.rename(quarantine / self.path.name)
-        self.assertIn("Gap: no recording", self.job.main(self.now)[2])
+        path.rename(quarantine / path.name)
         before = self.snapshot()
 
-        # Same clock and bars reproduce the original stream byte for byte.
-        status, out, err = self.refetch()
+        self.body = self.job.client.grouped(day)
+        status, out, err = self.refetch(day)
         self.assertEqual(status, 0, err)
-        self.assertIn(str(self.path), out)
+        self.assertIn(str(path), out)
         self.assertEqual(len(self.opener.requests), 1)
         req = self.opener.requests[0]
-        self.assertEqual(req.full_url, massive.BASE + massive.GROUPED + str(DAY) + "?adjusted=false")
+        self.assertEqual(req.full_url, massive.BASE + massive.GROUPED + str(day) + "?adjusted=false")
         self.assertEqual(req.get_header("Authorization"), "Bearer " + SYNTHETIC_VALUE)
-        before[self.path] = (self.job.root / "original").read_bytes()
+        self.assertEqual(record.read(path), good)
+        before[path] = path.read_bytes()
         self.assertEqual(self.snapshot(), before)
-        status, _, err = self.job.main(after_settle(dt.date(2026, 3, 16)))
+        status, _, err = self.job.main(self.now)
         self.assertEqual(status, 0, err)
-        self.assertTrue(self.job.envelopes(dt.date(2026, 3, 16)))
+        self.assertTrue(self.job.envelopes(day))
 
     def refused(self, reason, day=DAY, *extra, requests=0):
         before = self.snapshot()
@@ -124,7 +129,7 @@ class RefetchTest(unittest.TestCase):
         for extra in (["--session", str(WARM)], ["--backfill-from", str(BASE)],
                       ["--run-env", str(self.job.root / "run.env")],
                       ["--config", str(self.job.root / "c.json")], ["--engine-log", str(self.job.root / "r.log")],
-                      ["--streams", str(self.job.root / "streams")], ["--settle-minutes", "5"]):
+                      ["--settle-minutes", "5"], ["--settle-minutes=5"]):
             with self.subTest(extra=extra):
                 before = self.snapshot()
                 status, _, err = self.refetch(DAY, *extra)
@@ -147,39 +152,120 @@ class RefetchTest(unittest.TestCase):
                                              bars=rows, fetched_at="2026-03-11T12:00:00Z"))
                 self.refused(reason, requests=1)
 
-    def test_later_fetch_time_requires_a_fresh_run_even_for_identical_bars(self):
+    def test_day_a_boost_run_published_is_refused_before_any_request(self):
         status, _, err = self.job.main(self.now, "--backfill-from", str(BASE))
         self.assertEqual(status, 0, err)
         self.path.rename(self.job.root / "quarantined")
-        before = self.snapshot()
         self.now += dt.timedelta(days=1)
-        status, out, err = self.refetch()
-        self.assertEqual(status, 0, err)
-        self.assertIn("fresh run", out + err)
-        self.assertIn("A file already written differs", out + err)
-        status, _, err = self.job.main(self.now)
-        self.assertEqual(status, 1)
-        self.assertIn("differs from the stream", err)
+        self.refused("already published", requests=0)
+        status, _, err = self.refetch()
+        self.assertIn(str(self.job.stream_dir() / "boost-2026-03-13.jsonl"), err)
         self.assertIn("fresh run", err)
-        self.assertIn("A file already written differs", err)
-        before[self.path] = self.path.read_bytes()
-        self.assertEqual(self.snapshot(), before)
+        self.assertIn("Re-fetching one grouped file", err)
+        self.assertFalse(self.path.exists())
 
-    def test_ira_rechecks_the_file_covering_the_refetched_session(self):
+    def test_day_a_momentum_run_published_is_refused_before_any_request(self):
         ira = warmed(self.job.root)
         day = dt.date(2026, 11, 24)
         self.now = after_settle(dt.date(2026, 12, 1))
         path = self.data / "grouped_2026-11-24.json"
         self.body = grouped(*record.read(path)["bars"])
         path.rename(self.job.root / "quarantined")
-        stream = ira.path(dt.date(2026, 11, 25))
-        published = stream.read_bytes()
-        status, _, err = self.refetch(day)
+        self.refused("already published", day, "--streams", str(ira.streams))
+        status, _, err = self.refetch(day, "--streams", str(ira.streams))
+        self.assertIn(str(ira.path(dt.date(2026, 11, 25))), err)
+        self.assertFalse(path.exists())
+
+    def test_a_manifest_alone_counts_as_published(self):
+        ira = warmed(self.job.root)
+        day = dt.date(2026, 11, 24)
+        self.now = after_settle(dt.date(2026, 12, 1))
+        path = self.data / "grouped_2026-11-24.json"
+        self.body = grouped(*record.read(path)["bars"])
+        path.rename(self.job.root / "quarantined")
+        for p in ira.stream_dir().glob("*.jsonl"):
+            p.rename(self.job.root / p.name)
+        self.refused("already published", day, "--streams", str(ira.streams))
+
+    def test_unreadable_published_state_is_refused(self):
+        status, _, err = self.job.main(self.now, "--backfill-from", str(BASE))
         self.assertEqual(status, 0, err)
-        status, _, err = ira.main(self.now, "--session", str(day))
-        self.assertEqual(status, 1, err)
-        self.assertIn(str(stream) + " differs", err)
-        self.assertIn("re-fetched", err)
-        self.assertIn("fresh run", err)
-        self.assertIn("A file already written differs", err)
-        self.assertEqual(stream.read_bytes(), published)
+        self.path.rename(self.job.root / "quarantined")
+        day = dt.date(2026, 3, 16)
+        self.now = after_settle(day) + dt.timedelta(hours=8)
+        self.body = self.job.client.grouped(day)
+        streams = str(self.job.streams)
+        real = os.scandir
+
+        def scandir(path="."):
+            if os.fspath(path).startswith(streams):
+                raise PermissionError(13, "Permission denied", os.fspath(path))
+            return real(path)
+        before = self.snapshot()
+        with mock.patch.object(os, "scandir", scandir):
+            status, out, err = self.refetch(day)
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertIn("cannot be read", err)
+        self.assertEqual(self.opener.requests, [])
+        self.assertEqual(self.snapshot(), before)
+        ira = warmed(self.job.root)
+        (ira.stream_dir() / "manifest.json").write_text("{not json")
+        self.refused("manifest", day, "--streams", str(ira.streams))
+
+    def test_unreadable_retraction_path_is_refused(self):
+        target = str(self.data / "retraction_2026-03-10.json")
+        real = os.lstat
+
+        def lstat(path, *a, **kw):
+            if os.fspath(path) == target:
+                raise PermissionError(13, "Permission denied", target)
+            return real(path, *a, **kw)
+        with mock.patch.object(os, "lstat", lstat):
+            self.refused("cannot be read")
+
+    def test_retraction_recorded_during_the_fetch_is_refused_and_nothing_is_installed(self):
+        data, now = self.data, lambda: self.now
+
+        class Retracting(massive.Client):
+            def grouped(inner, day):
+                body = super().grouped(day)
+                encode.record_retraction(data, day, "synthetic closure", now=now)
+                return body
+        self.opener = FakeOpener(self.body)
+        out, err = io.StringIO(), io.StringIO()
+        env = {"CREDENTIALS_DIRECTORY": str(self.job.root)}
+        with mock.patch.dict(os.environ, env), mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            status = tidata.main(["--data", str(data), "--refetch", str(DAY)], now=now,
+                                 client_factory=lambda key: Retracting(key, opener=self.opener))
+        self.assertEqual(status, 1, err.getvalue())
+        self.assertIn("retracted", err.getvalue())
+        self.assertEqual(len(self.opener.requests), 1)
+        self.assertFalse(self.path.exists())
+        self.assertTrue((data / "retraction_2026-03-10.json").exists())
+
+    def test_stream_published_during_the_fetch_is_refused_and_nothing_is_installed(self):
+        published = self.job.streams / "boost" / "run-synthetic" / "boost-2026-03-10.jsonl"
+
+        class Publishing(massive.Client):
+            def grouped(inner, day):
+                body = super().grouped(day)
+                published.parent.mkdir(parents=True)
+                published.write_text("")
+                return body
+        self.opener = FakeOpener(self.body)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": str(self.job.root)}), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            status = tidata.main(["--data", str(self.data), "--refetch", str(DAY)], now=lambda: self.now,
+                                 client_factory=lambda key: Publishing(key, opener=self.opener))
+        self.assertEqual(status, 1, err.getvalue())
+        self.assertIn("already published", err.getvalue())
+        self.assertEqual(len(self.opener.requests), 1)
+        self.assertFalse(self.path.exists())
+
+    def test_abbreviated_settle_option_is_refused_with_refetch(self):
+        for extra in (["--settle", "5"], ["--settle=5"], ["--sett", "5"]):
+            with self.subTest(extra=extra):
+                status, _, err = self.refetch(DAY, *extra)
+                self.assertNotEqual(status, 0)
+                self.assertEqual(self.opener.requests, [])

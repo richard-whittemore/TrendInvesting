@@ -963,8 +963,7 @@ carries on from them.
   configuration is never edited after the engine started (an edited
   configuration is a new run).
 - **A file already written differs** from what its recordings now give.
-  If you re-fetched grouped bars, their new fetch time alone can change
-  the file. Keep the published file and log unchanged. For each affected
+  Keep the published file and log unchanged. For each affected
   account, [start a fresh run after an earlier one](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one)
   with your approval, a new `TI_RUN` and its own warm-up.
   Boost checks every earlier file at each firing, so this stops its job
@@ -2132,7 +2131,10 @@ failures to the orchestrator.
 
 ## Re-fetching one grouped file
 
-Use this when a bar check identifies a bad `grouped_YYYY-MM-DD.json`.
+Use this when a bar check identifies a bad `grouped_YYYY-MM-DD.json`
+for a day no run has published yet: a morning firing, or a first warm-up,
+refused on it, so no stream file holds the day. A day any run has already
+published is refused (see "A day a run already published", below).
 If two files disagree and you cannot tell which is wrong, keep both in
 place and investigate first. Installing this command requires only a
 `ti-data` update. The adapter and engine can keep running for the install.
@@ -2164,12 +2166,27 @@ Recover the original listing from evidence.
    ```sh
    sudo systemd-run --wait --pipe --collect -p User=ti-trader -p Group=ti-trader \
      -p UMask=0027 -p LoadCredential=secrets:/run/trend-investing/secrets/units/data.env \
+     -p NoNewPrivileges=true -p PrivateTmp=true -p ProtectSystem=strict -p ProtectHome=true \
+     -p ReadWritePaths=/var/lib/trend-investing/data \
+     -p ReadOnlyPaths=/var/lib/trend-investing/engines/boost \
+     -p "InaccessiblePaths=-/var/lib/trend-investing/engines/boost/operator -/var/lib/trend-investing/engines/trad-ira/operator -/var/lib/trend-investing/engines/roth-ira/operator" \
+     -p ProtectKernelTunables=true -p ProtectControlGroups=true -p RestrictSUIDSGID=true \
      /opt/trend-investing/bin/ti-data --data "$data" --refetch "$D"
    ```
 
+   The properties after the credential are the ones `ti-data.service`
+   sets: the command can write only the recordings folder, and the
+   operator inboxes are hidden from it, as from the timer job.
+
    It requests only that day's unadjusted bars. The date must be an
    unretracted NYSE session before today in New York and the grouped file
-   must be absent. The [recording checks](#recording) apply to every bar,
+   must be absent. No run may have published the day: the command reads
+   every run's stream folder under `$data/streams` (the files' names and
+   any manifest) and refuses a day on or before the newest session any
+   run's files reach, because that run's engine may already have read the
+   day's bars. It refuses too when a stream folder or manifest cannot be
+   read. Both checks, the retraction and the published streams, are made
+   before the request and again just before the file is installed. The [recording checks](#recording) apply to every bar,
    including agreement with any surviving universe bars. A refusal exits
    non-zero and leaves the recordings unchanged. Keep the quarantined file.
    One failure is different: if the output says the file is recorded but its
@@ -2179,23 +2196,25 @@ Recover the original listing from evidence.
    which is expected. Go on to step 3.
    Success prints the new path. No stream is written by this command.
 
-3. Check each current run that already published the day. Use that account's
-   warm-up command under [The daily data job](#the-daily-data-job) or
-   [A job for the IRAs](#a-job-for-the-iras) with `--session "$D"` in place
-   of `--backfill-from ...`. Boost checks every published file. The IRA
-   checks the file containing that session, which a routine morning firing
-   can otherwise skip. Check each job's journal for the result.
-
-   The new `fetched_at` becomes `recorded_at` in the stream. Even if the
-   prices match, a different timestamp changes the bytes. If a file differs,
-   follow **A file already written differs** under [The daily data job](#the-daily-data-job)
-   for a fresh run. Never edit a timestamp or replace a published file.
-   Where the check passes or the day was never published, let the next
-   firing proceed. If that weekday's last timer firing has already run
+3. Let the next firing proceed. If that weekday's last timer firing has already run
    (08:05 New York for Boost, 08:15 for the IRA), start the job by hand
    (`sudo systemctl start ti-data.service` or `ti-data@trad-ira.service`),
    or the day's stream waits for the next weekday. If the first warm-up had
    failed, repeat that warm-up.
+
+**A day a run already published.** The command refuses with "is already
+published to a run", naming the stream file or manifest that reaches the
+day, and writes nothing. That run's engine may already have read the day's
+bars, and new bars, or only their new fetch time, would change its history
+under it (ADR 0027: an input the engine may have read is never rewritten).
+Keep the quarantined file and the run's files unchanged. Restore the
+original grouped file from the backup, unchanged ([server](server.md#backups)):
+the run then goes on as before. Without a backup copy the run cannot go on
+from that day: stop for a person, who replaces the run with a fresh run
+with its own warm-up ("A file already written differs", under
+[The daily data job](#the-daily-data-job)). The re-fetch stays refused
+while the earlier run's stream folder is under `$data/streams`, so bring
+that step to the orchestrator rather than moving any folder yourself.
 
 ## Upgrading to dividend currency conversion
 
@@ -2319,8 +2338,9 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - ADR 0026, section 8 (the market-data step), ADR 0018 (durable files),
   ADR 0015 (event and schema versions) and plan.md section 4 (sectors).
 - `adapter/marketdata/README.md` lists the commands and flags.
-- `test_refetch.py` covers quarantine, credential handling, refusals and
-  the byte checks on both engines' published streams.
+- `test_refetch.py` covers quarantine, credential handling, refusals,
+  the refusal of a day a Boost or IRA run already published (or whose
+  streams cannot be read), and a retraction recorded during the request.
 - Tests in `adapter/marketdata/tests/`: `test_encode.py` (stream shape,
   adjustment, universe rows, byte-identical replays with the network
   disabled), `test_grouped.py` (raw status, New York dates across daylight
