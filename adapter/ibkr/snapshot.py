@@ -677,7 +677,10 @@ def close_valuation(reading, closes):
     for the close is valued at the close, the price its marks are, never at
     IBKR's own valuation at the read, which moves with after-hours trading.
     A holding with no official close, or a total cash that could not be
-    read, gives no valuation (ValueError).
+    read, gives no valuation (ValueError), and so does a valuation that
+    values.is_unset_figure refuses, such as one whose whole cents change on
+    the way to the engine: it would not be the valuation the engine sizes
+    from (ADR 0019).
     """
     if CASH in reading.unread or POSITIONS in reading.unread:
         raise ValueError("the account cannot be valued at the close: its {} could not be read".format(
@@ -689,7 +692,15 @@ def close_valuation(reading, closes):
     total = reading.balances[TOTAL_CASH].amount
     for symbol in sorted(reading.positions):
         total += reading.positions[symbol] * to_decimal(closes[symbol], "close")
+    _sendable_valuation(total)
     return total
+
+
+def _sendable_valuation(net_liquidation):
+    """Raise ValueError unless net_liquidation reaches the engine as the same figure, to the cent (ADR 0019)."""
+    if is_unset_figure(net_liquidation):
+        raise ValueError("the account cannot be valued at the close: its valuation {} cannot be sent to the engine "
+                         "to the cent".format(net_liquidation))
 
 
 def broker_snapshot_record(reading, market_open, marks=None, close=None, why="", net_liquidation=None,
@@ -698,7 +709,7 @@ def broker_snapshot_record(reading, market_open, marks=None, close=None, why="",
 
     With close, an aware datetime before the read, the snapshot is as of
     that close, its read time beside it, valued at the close: net_liquidation
-    (close_valuation, which must be given) is its net liquidation, IBKR's
+    (close_valuation, which must be given and pass values.is_unset_figure) is its net liquidation, IBKR's
     own at the read stated beside it as read_net_liquidation, cash_drift
     the cash drift the adapter accepted and unexplained_cash that drift
     added up (book_basis; each zero when not given). Otherwise why, which
@@ -717,6 +728,8 @@ def broker_snapshot_record(reading, market_open, marks=None, close=None, why="",
     as_of, as_of_close = _as_of(reading, close, why)
     if as_of_close and net_liquidation is None:
         raise ValueError("a snapshot as of the close is valued at the close: its net liquidation is stated")
+    if as_of_close:
+        _sendable_valuation(net_liquidation)
     if not as_of_close and (net_liquidation is not None or cash_drift is not None or unexplained_cash is not None):
         raise ValueError("a snapshot at its read time is IBKR's own reading: no valuation at the close, cash "
                          "drift or unexplained cash is stated")
@@ -757,7 +770,8 @@ def account_snapshot_record(reading, as_of, net_liquidation=None, version=ACCOUN
     (ADR 0019), so a reading without them gives no snapshot (ValueError).
     net_liquidation, for a reading as of the close, is its valuation at the
     close (close_valuation; ADR 0019, amended 2026-10-18); without it the
-    snapshot states IBKR's own at the read. Version 4 (an IRA's momentum
+    snapshot states IBKR's own at the read; a net_liquidation
+    values.is_unset_figure refuses gives no snapshot (ValueError). Version 4 (an IRA's momentum
     engine, ADR 0026 point 2) adds IBKR's settled cash and total cash from
     the same reading, and needs both: a reading missing either gives no
     snapshot at all, never one with a zero or with only one of them. Version 6
@@ -781,6 +795,8 @@ def account_snapshot_record(reading, as_of, net_liquidation=None, version=ACCOUN
     if with_cash and not cash_balances <= set(reading.balances):
         raise ValueError("an account snapshot at version {} needs IBKR's {}, and the reading holds {}".format(
             version, ", ".join(sorted(cash_balances)), ", ".join(sorted(reading.balances)) or "no balance"))
+    if net_liquidation is not None:
+        _sendable_valuation(net_liquidation)
     balance = reading.balances[NET_LIQUIDATION]
     payload = {
         "account_id": reading.account_id,

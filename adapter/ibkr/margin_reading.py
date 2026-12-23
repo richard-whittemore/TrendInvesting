@@ -281,10 +281,8 @@ class MarginReadings:
     def _read(self, conn):
         """((net liquidation, Excess Liquidity, IBKR's time after the download), ""), or (None, why) when any was not read.
 
-        A figure values.is_unset_figure refuses is unavailable evidence: IBKR's
-        unset marker of either sign, one that rounds to it as the engine's
-        float, a non-zero figure below that float's normal range, and one
-        whose whole cents change on the trip through that float (ADR 0019).
+        A figure values.is_unset_figure refuses, by that function's full rule,
+        is unavailable evidence (ADR 0019).
 
         The account values alone: no positions and no open orders are asked
         for, and the link is neither waited level nor dropped

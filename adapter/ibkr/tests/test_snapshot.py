@@ -18,7 +18,7 @@ if str(tests_dir) not in sys.path:
 
 from fake_tws import ACCOUNT, OTHER_ACCOUNT, contract, order
 from test_account import connected, full_summary
-from account import Money
+from account import AccountValues, Money
 from datetime import datetime, timezone
 
 from orders import AccountNotNamed
@@ -397,6 +397,24 @@ class PostCloseReadingTests(unittest.TestCase):
                           payload["cash_drift"]), (8530.0, 8397.7, 5222.5, -0.25))
         account = account_snapshot_record(reading, CLOSE, net_liquidation=at_close).payload
         self.assertEqual(account["net_liquidation"], 8530.0)
+
+    def test_a_valuation_at_the_close_whose_cents_the_engines_float_cannot_hold_is_refused(self):
+        # Readable cash 512.3049999999998 and 147 SPY at their $90 close make
+        # 13742.3049999999998, which reaches the engine as 13742.305: the
+        # engine would count 13742.31, not the valuation's 13742.30 (ADR 0019).
+        h = scripted()
+        h.fake.summary = [(a, t, "512.3049999999998" if t == "TotalCashValue" else v, c)
+                          for a, t, v, c in h.fake.summary]
+        reading = read_account(h.conn)
+        self.assertNotIn("total-cash", reading.unread, reading.summary)
+        with self.assertRaises(ValueError):
+            close_valuation(reading, {"SPY": 90})
+        unsendable = Decimal("13742.3049999999998")
+        with self.assertRaises(ValueError):
+            broker_snapshot_record(reading, market_open=False, marks={"SPY": Decimal("90")}, close=CLOSE,
+                                   net_liquidation=unsendable)
+        with self.assertRaises(ValueError):
+            account_snapshot_record(reading, CLOSE, net_liquidation=unsendable)
 
     def test_a_snapshot_at_its_read_time_is_ibkrs_own_valuation(self):
         h = scripted()
@@ -874,15 +892,31 @@ class AccountValuesTests(unittest.TestCase):
 
     def test_a_lone_cash_ledger_row_with_a_malformed_currency_is_unreadable_not_dropped(self):
         # No other ledger row is foreign: only the malformed row itself can
-        # make settled and total cash unreadable.
-        for currency in (None, 7, ""):
-            with self.subTest(currency=currency):
-                h = connected(account_snapshot_version=6)
-                h.fake.ledger_rows = False
-                h.fake.summary = full_summary() + [(ACCOUNT, "SettledCash", "400", "USD"),
-                                                   (ACCOUNT, "CashBalance", "0", currency)]
-                reading = read_account(h.conn)
-                self.assertEqual(reading.unread, frozenset({"total-cash", "settled-cash"}), reading.summary)
+        # make settled and total cash unreadable. A currency of spaces names
+        # no currency either.
+        for key in ("CashBalance", "TotalCashBalance"):
+            for currency in (None, 7, "", "   "):
+                for amount in ("0", "1.00"):
+                    with self.subTest(key=key, currency=currency, amount=amount):
+                        h = connected(account_snapshot_version=6)
+                        h.fake.ledger_rows = False
+                        h.fake.summary = full_summary() + [(ACCOUNT, "SettledCash", "400", "USD"),
+                                                           (ACCOUNT, key, amount, currency)]
+                        reading = read_account(h.conn)
+                        self.assertEqual(reading.unread, frozenset({"total-cash", "settled-cash"}), reading.summary)
+
+    def test_a_lone_balance_row_with_a_malformed_currency_is_invalid_never_money(self):
+        # Decided by the download's own check, not by the snapshot's US-dollar
+        # check: the tag is invalid, never Money in a currency that is no
+        # currency.
+        for tag in ("NetLiquidation", "ExcessLiquidity", "TotalCashValue"):
+            for currency in (None, 7, "", "   "):
+                with self.subTest(tag=tag, currency=currency):
+                    values = AccountValues(ACCOUNT)
+                    values.take(SimpleNamespace(name="account_value", args=(tag, "250.00", currency, ACCOUNT)))
+                    balances, invalid = values.balances()
+                    self.assertNotIn(tag, balances)
+                    self.assertIn(tag, invalid)
 
     def test_a_balance_row_with_a_malformed_currency_is_unreadable_not_missing(self):
         for currency in (None, 7, ""):
@@ -926,7 +960,10 @@ class AccountValuesTests(unittest.TestCase):
         rows = full_summary() + [(ACCOUNT, "SettledCash", "400", "USD")]
         for tag, marker in (("NetLiquidation", "net-liquidation"), ("ExcessLiquidity", "excess-liquidity"),
                             ("TotalCashValue", "total-cash"), ("SettledCash", "settled-cash")):
-            for value in ("90071992547409.93", "-90071992547409.93", "1234567890123456.78"):
+            # 1.004999999999999999 arrives as 1.005: the engine counts 1.01
+            # (half away from zero), IBKR meant 1.00.
+            for value in ("90071992547409.93", "-90071992547409.93", "1234567890123456.78",
+                          "1.004999999999999999", "-1.004999999999999999"):
                 with self.subTest(tag=tag, value=value):
                     h = connected(account_snapshot_version=6)
                     h.fake.ledger_rows = False

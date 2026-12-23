@@ -198,10 +198,10 @@ class AccountValues:
         and nothing tells which of two figures IBKR meant as of it (ADR
         0019: inconsistent evidence is unverifiable), so the balance is
         unread, never the later or the earlier figure. A row whose currency
-        is not a non-empty string leaves the key invalid too: nothing tells
-        what its amount is expressed in.
+        is not a string with more than spaces leaves the key invalid too:
+        nothing tells what its amount is expressed in.
         """
-        if not isinstance(currency, str) or not currency:
+        if not isinstance(currency, str) or not currency.strip():
             self._invalid.add(key)
             return
         try:
