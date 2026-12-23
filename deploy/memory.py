@@ -76,8 +76,9 @@ def steal_state(text):
     never a crash or a zero):
     - an integer too large for a float (math.isfinite raises OverflowError),
       JSON nested too deep to decode (RecursionError), or a repeated key;
-    - no last reading (every written record holds one), a tick counter
-      beyond 64 bits, or more steal ticks than total ticks;
+    - no last reading (every written record holds one), a blank boot
+      identity, a tick count beyond the sum of eight 64-bit counters, or more
+      steal ticks than total ticks;
     - totals no run leaves: high and low both running, a run shorter than
       one STEAL_SHORTEST_SECONDS reading, an open episode whose low run
       already reached STEAL_SECONDS, or a closed one whose high run did.
@@ -97,9 +98,9 @@ def steal_state(text):
     if ((high > 0 and low > 0) or 0 < high < STEAL_SHORTEST_SECONDS or 0 < low < STEAL_SHORTEST_SECONDS
             or (episode and low >= STEAL_SECONDS) or (not episode and high >= STEAL_SECONDS)):
         raise ValueError("inconsistent totals")
-    if not (isinstance(last, dict) and isinstance(last.get("boot"), str)
+    if not (isinstance(last, dict) and isinstance(last.get("boot"), str) and last["boot"].strip()
                                  and number(last.get("uptime"))
-                                 and all(valid_bytes(last.get(key)) for key in ("total_ticks", "steal_ticks"))
+                                 and all(valid_ticks(last.get(key)) for key in ("total_ticks", "steal_ticks"))
                                  and last["steal_ticks"] <= last["total_ticks"]):
         raise ValueError("malformed last reading")
     return last, high, low, episode
@@ -219,21 +220,33 @@ def sample(record, week_start, *, now=None, systemctl=run_systemctl, meminfo=Pat
 
 
 def valid_bytes(value):
-    """A measured counter: an int in [0, 2**64 - 1).
+    """A measured memory counter: an int in [0, 2**64 - 1).
 
-    The kernel's and systemd's counters are unsigned 64-bit, and systemd
-    reports an unavailable one as UINT64_MAX, which counter() records as null
-    (lessons-2026-10.md L1: inactive or unavailable counters are null, never
-    invented values).
+    systemd's memory counters are unsigned 64-bit and it reports an
+    unavailable one as UINT64_MAX, which counter() records as null: an
+    unavailable counter is null, never a measurement (docs/manual/server.md,
+    "Memory").
     """
     return type(value) is int and 0 <= value < 2**64 - 1
+
+
+def valid_ticks(value):
+    """A saved CPU tick count: an int no larger than cpu_ticks() can sum.
+
+    The total adds eight unsigned 64-bit /proc/stat counters (proc(5)), so it
+    may pass one counter's range; anything beyond the eight is corrupt
+    (docs/manual/server.md, "CPU steal").
+    """
+    return type(value) is int and 0 <= value < 8 * 2**64
 
 
 def strict_json(text):
     """json.loads, refusing a repeated key or nesting too deep with ValueError.
 
     json.loads keeps a repeated key's last value and raises RecursionError on
-    deep nesting; both would let a corrupt record pass or escape its handler.
+    deep nesting; both would let a corrupt saved record or weekly row pass or
+    escape its handler, which must refuse it (docs/manual/server.md, "CPU
+    steal" and "Memory").
     """
     def unique(pairs):
         keys = [key for key, _ in pairs]
@@ -266,7 +279,7 @@ def report(record, week_start):
         for number, line in enumerate(stream, 1):
             try:
                 row = strict_json(line)
-                if row["schema_version"] != 1 or row["week_start"] != week_start:
+                if type(row["schema_version"]) is not int or row["schema_version"] != 1 or row["week_start"] != week_start:
                     raise ValueError("schema or week differs")
                 at = datetime.fromisoformat(row["at"])
                 if at.tzinfo is None or not start <= at < end:
@@ -282,6 +295,8 @@ def report(record, week_start):
                     raise ValueError("invalid server counters")
                 if not row["units"] or not isinstance(row["schedule"], dict) or not row["schedule"]:
                     raise ValueError("units or schedule missing")
+                if not all(isinstance(text, str) for text in row["schedule"].values()):
+                    raise ValueError("invalid timer schedule")
                 for unit in row["units"].values():
                     for key in ("current_bytes", "peak_bytes"):
                         if unit[key] is not None and not valid_bytes(unit[key]):

@@ -102,6 +102,19 @@ class MemoryRecordTests(unittest.TestCase):
         result = self.report()
         self.assertIn("invalid record line 1", result.stderr)
 
+    def test_a_wrong_typed_schema_version_or_schedule_refuses_the_report(self):
+        for change in (dict(schema_version=True), dict(schema_version=1.0),
+                       dict(schedule={"ti-memory.timer": None}), dict(schedule={"ti-memory.timer": ["x"]})):
+            with self.subTest(change=change):
+                self.samples()
+                rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+                rows[0].update(change)
+                self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                result = self.report()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid record line 1", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_a_line_nested_too_deep_refuses_the_report_with_its_number(self):
         self.samples()
         with self.record.open("a") as stream:
@@ -246,9 +259,13 @@ class CpuStealTests(unittest.TestCase):
         bad += [dict(good, last=dict(good["last"], **{key: value})) for key, value in
                 (("boot", 1), ("uptime", "x"), ("uptime", float("nan")), ("uptime", 10**400), ("total_ticks", None),
                  ("total_ticks", 1.5), ("steal_ticks", True), ("steal_ticks", -1),
-                 # Beyond a 64-bit /proc counter, and more steal than all CPU time.
-                 ("total_ticks", 2**64), ("steal_ticks", 2**64),
-                 ("steal_ticks", good["last"]["total_ticks"] + 1))]
+                 # More steal than all CPU time.
+                 ("steal_ticks", 2**64),
+                 ("steal_ticks", good["last"]["total_ticks"] + 1),
+                 # No boot identity cannot establish a reboot.
+                 ("boot", ""), ("boot", " "),
+                 # Beyond the sum of eight 64-bit /proc counters.
+                 ("total_ticks", 8 * 2**64))]
         # Totals the writer never produces: both running at once, an open
         # episode already low for long enough to end, a closed one already high
         # for long enough to open.
@@ -268,6 +285,15 @@ class CpuStealTests(unittest.TestCase):
                 self.assertIn("corrupt", self.said[-1])
                 self.assertEqual([self.read(5) for _ in range(3)], [True, True, False])
 
+    def test_a_tick_total_at_the_64_bit_maximum_is_still_a_reading(self):
+        # The total sums eight counters, so it may exceed one counter's range.
+        self.steal_ticks, self.total = 0, 2**64 - 1 - 30000
+        self.read(0)
+        self.assertEqual(json.loads(self.state.read_text())["last"]["total_ticks"], 2**64 - 1)
+        self.said.clear()
+        self.assertFalse(self.read(0))
+        self.assertNotIn("corrupt", self.said[-1])
+
     def test_a_record_nested_too_deep_to_decode_is_corrupt(self):
         depth = 10**6
         self.state.write_text("[" * depth + "]" * depth)
@@ -282,10 +308,11 @@ class CpuStealTests(unittest.TestCase):
         good = json.loads(self.state.read_text())
         last = json.dumps(good["last"])
         texts = [json.dumps(good)[:-1] + ', "episode": false}',
-                 json.dumps(dict(good, last=None))[:-1].replace('"last": null', '"last": ' + last[:-1]
-                                                                 + ', "boot": "boot-b"}')]
+                 json.dumps(dict(good, last=None)).replace('"last": null', '"last": ' + last[:-1]
+                                                            + ', "boot": "boot-b"}')]
         for text in texts:
             with self.subTest(text=text):
+                json.loads(text)  # well-formed JSON: only the repeated key is wrong
                 self.state.write_text(text)
                 self.assertTrue(self.read(5), "an episode may have been open, so it is taken as open")
                 self.assertIn("corrupt", self.said[-1])
