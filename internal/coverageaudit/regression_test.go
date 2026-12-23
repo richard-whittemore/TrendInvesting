@@ -66,10 +66,14 @@ func TestSuppliedProfileRejectsInvalidCounts(t *testing.T) {
 
 // TestASetModeProfileCountsOnlyZeroOrOne: a set-mode counter records only
 // whether a block ran, so a count above one is a damaged profile and is
-// refused; count and atomic modes accept any count.
+// refused, while one is accepted; count and atomic modes accept a count above
+// one.
 func TestASetModeProfileCountsOnlyZeroOrOne(t *testing.T) {
 	t.Parallel()
 	requireAuditFailure(t, "set-mode-count", "set mode")
+	if got := sampleProfile(t, "mode: set", "1 1"); len(got) != 0 {
+		t.Fatalf("uncovered blocks = %+v, want none: a set-mode count of 1 means the block ran", got)
+	}
 	for _, mode := range []string{"count", "atomic"} {
 		t.Run(mode, func(t *testing.T) {
 			if got := sampleProfile(t, "mode: "+mode, "1 2"); len(got) != 0 {
@@ -88,6 +92,21 @@ func TestASpanEndingInsideACommentIsRefused(t *testing.T) {
 		t.Fatal("normalise accepted text cut inside a block comment")
 	}
 	requireAuditFailure(t, "lexical-error-span", "does not scan as Go")
+}
+
+// TestABlockGoEndsInsideATrailingCommentIsRead: Go's cover tool ends a block
+// at the start of the line after its last statement, so a block whose last
+// statement carries a comment running onto later lines ends inside that
+// comment. The block is read, without the comment.
+func TestABlockGoEndsInsideATrailingCommentIsRead(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeAuditFixture(t, root, "internal/sample/sample.go", "package sample\n\nfunc F(x bool) bool {\n\tif x {\n\t\treturn true /* first\n\t\tsecond */\n\t}\n\treturn false\n}\n")
+	path := writeAuditFixture(t, root, "coverage.out", "mode: count\n"+modulePath+"internal/sample/sample.go:5.3,6.1 1 0\n")
+	got := uncoveredBlocks(t, root, path)
+	if len(got) != 1 || got[0].Statement != "return true" {
+		t.Fatalf("uncovered blocks = %+v, want return true", got)
+	}
 }
 
 func TestNormaliseStatementText(t *testing.T) {

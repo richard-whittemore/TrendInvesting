@@ -532,12 +532,13 @@ func (s *sourceFile) enclosing(at int) string {
 // preserves token spelling and adjacency, and reduces each gap of whitespace
 // or comments between tokens to one space. Occurrence distinguishes identical
 // statements within a function. It reports false when the text does not scan
-// as Go tokens (a span cut inside a comment or literal), which no block of
-// the source as it stands can produce.
+// as Go tokens (a span cut inside a comment or literal), except for a comment
+// cut at the start of a line, where Go's cover tool ends a block.
 func normalise(text string) (string, bool) {
 	file := token.NewFileSet().AddFile("", -1, len(text))
 	var s scanner.Scanner
-	s.Init(file, []byte(text), nil, 0)
+	var errs []string
+	s.Init(file, []byte(text), func(_ token.Position, msg string) { errs = append(errs, msg) }, 0)
 	var out strings.Builder
 	end := 0
 	for {
@@ -557,7 +558,12 @@ func normalise(text string) (string, bool) {
 		out.WriteString(text[start:end])
 	}
 	body := strings.TrimPrefix(out.String(), "{")
-	return strings.TrimSpace(strings.TrimSuffix(body, "}")), s.ErrorCount == 0
+	// Go's cover tool ends a block at the start of the line after its last
+	// statement, so a comment running past that line is cut there: the one
+	// lexical error a block it wrote can hold. A cut anywhere else is not one
+	// of its spans.
+	cutAtLineStart := len(errs) == 1 && errs[0] == "comment not terminated" && strings.HasSuffix(text, "\n")
+	return strings.TrimSpace(strings.TrimSuffix(body, "}")), len(errs) == 0 || cutAtLineStart
 }
 
 func parseSpan(t *testing.T, span string) (startLine, startCol, endLine, endCol int) {
