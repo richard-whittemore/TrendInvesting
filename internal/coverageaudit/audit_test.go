@@ -367,10 +367,10 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 			src = readSource(t, filepath.Join(root, filepath.FromSlash(rel)))
 			sources[rel] = src
 		}
-		startLine, startCol, endLine, endCol := parseSpan(t, span)
+		startLine, startCol, endLine, endCol := parseSpan(t, rel, span)
 		tokens, ok := src.blockTokens(startLine, startCol, endLine, endCol)
 		if !ok || (len(tokens) == 0 && statements != 0) {
-			t.Fatalf("%s reports a block at %s:%s outside the file or off Go token boundaries; regenerate the profile", path, rel, span)
+			t.Fatalf("%s reports a block at %s:%s outside the file or off Go coverage boundaries; regenerate the profile", path, rel, span)
 		}
 		start, _ := src.offset(startLine, startCol)
 		all = append(all, profileBlock{
@@ -403,25 +403,23 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 	return blocks
 }
 
-// sourceFile is one Go file, parsed once, with what the audit needs from it:
-// its lines, tokens and enclosing functions (docs/development.md, "The uncovered-branch audit").
+// sourceFile indexes a Go file's lines, tokens, counter spans and enclosing
+// functions once (docs/development.md, "The uncovered-branch audit").
 type sourceFile struct {
-	text        []byte
-	lineStarts  []int
-	funcs       []funcSpan
-	tokens      []sourceToken
-	blockStarts map[int]bool
-	emptyBlocks map[int]bool
-	stmtEnds    map[int]bool
+	text       []byte
+	lineStarts []int
+	funcs      []funcSpan
+	tokens     []sourceToken
+	spans      map[coverSpan]bool
 }
 
 // sourceToken is one scanned token: its byte span in the file and the line
 // cmd/cover counts it as ending on (docs/development.md, "The uncovered-branch
 // audit").
 type sourceToken struct {
-	start, end int
-	coverLine  int
-	kind       token.Token
+	start, end      int
+	line, coverLine int
+	kind            token.Token
 }
 
 // scanTokens records physical byte offsets across the entire file so text
@@ -442,13 +440,14 @@ func scanTokens(text []byte) []sourceToken {
 		}
 		// cmd/cover's codeRanges uses the length of the scanned string,
 		// which omits CRs. Keep the physical end for the exclusion key.
-		linePos := pos
+		line := file.PositionFor(pos, false).Line
+		coverLine := line
 		if tok == token.STRING {
-			linePos += token.Pos(len(lit))
+			coverLine = file.PositionFor(pos+token.Pos(len(lit)), false).Line
 		}
 		tokens = append(tokens, sourceToken{
 			start: file.Offset(pos), end: file.Offset(s.End()),
-			coverLine: file.PositionFor(linePos, false).Line, kind: tok,
+			line: line, coverLine: coverLine, kind: tok,
 		})
 	}
 }
@@ -472,37 +471,12 @@ func readSource(t *testing.T, path string) *sourceFile {
 	}
 
 	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, path, text, 0)
+	parsed, err := parser.ParseFile(fset, path, text, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("parse %s: %v", path, err)
 	}
-	// cmd/cover's statementBoundary stops before the opening brace.
-	// addCounters gives empty bodies a zero-width counter just after
-	// their opening brace or clause colon.
-	src.blockStarts = make(map[int]bool)
-	src.emptyBlocks = make(map[int]bool)
-	src.stmtEnds = make(map[int]bool)
-	file := fset.File(parsed.Pos())
-	for node := range ast.Preorder(parsed) {
-		if stmt, ok := node.(ast.Stmt); ok {
-			src.stmtEnds[file.Offset(stmt.End())] = true
-		}
-		switch n := node.(type) {
-		case *ast.BlockStmt:
-			src.blockStarts[file.Offset(n.Lbrace)] = true
-			if len(n.List) == 0 {
-				src.emptyBlocks[file.Offset(n.Lbrace)+1] = true
-			}
-		case *ast.CaseClause:
-			if len(n.Body) == 0 {
-				src.emptyBlocks[file.Offset(n.Colon)+1] = true
-			}
-		case *ast.CommClause:
-			if len(n.Body) == 0 {
-				src.emptyBlocks[file.Offset(n.Colon)+1] = true
-			}
-		}
-	}
+	builder := coverBuilder{sourceFile: src, file: fset.File(parsed.Pos())}
+	builder.index(parsed)
 	for _, decl := range parsed.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok {
@@ -559,61 +533,33 @@ func (s *sourceFile) offset(line, col int) (int, bool) {
 	if line < 1 || line > len(s.lineStarts) || col < 1 {
 		return 0, false
 	}
-	at := s.lineStarts[line-1] + col - 1
-	if at > s.lineEnd(line) {
+	start := s.lineStarts[line-1]
+	if col-1 > s.lineEnd(line)-start {
 		return 0, false
 	}
-	return at, true
+	return start + (col - 1), true
 }
 
-// blockTokens returns complete tokens from the file, including the full
-// spelling of a raw literal even when cover's line cut falls inside it
-// (docs/development.md, "The uncovered-branch audit").
-func (s *sourceFile) blockTokens(startLine, startCol, endLine, endCol int) ([]sourceToken, bool) {
+func (s *sourceFile) spanOffsets(startLine, startCol, endLine, endCol int) (coverSpan, bool) {
 	start, startOK := s.offset(startLine, startCol)
 	end, endOK := s.offset(endLine, endCol)
-	if !startOK || !endOK || start > end {
-		return nil, false
-	}
-	if start == end {
-		return nil, s.emptyBlocks[start]
-	}
-	first := sort.Search(len(s.tokens), func(i int) bool { return s.tokens[i].start >= start })
-	if first == len(s.tokens) || s.tokens[first].start != start {
-		return nil, false
-	}
-	after := sort.Search(len(s.tokens), func(i int) bool { return s.tokens[i].start >= end })
-	last := s.tokens[after-1]
-	if end != last.end && !s.blockStarts[end] {
-		if endCol != 1 || endLine != last.coverLine+1 || !s.endsRange(after, endLine) {
-			return nil, false
-		}
-	}
-	return s.tokens[first:after], true
+	return coverSpan{start, end}, startOK && endOK && start <= end
 }
 
-// endsRange checks the line cut in cmd/cover's codeRanges and
-// mergeRangesWithinStatements (docs/development.md, "The uncovered-branch audit").
-// An adjacent line of code or a continued statement keeps the range open.
-// Closing braces alone do not count as code, even in a composite literal.
-func (s *sourceFile) endsRange(after, endLine int) bool {
-	rest := s.tokens[after:]
-	if len(rest) > 0 && rest[0].start <= s.lineEnd(endLine) && rest[0].kind != token.RBRACE {
-		return false
+func (s *sourceFile) tokenIndex(offset int) int {
+	return sort.Search(len(s.tokens), func(i int) bool { return s.tokens[i].start >= offset })
+}
+
+// blockTokens requires a complete counter span before assigning an exclusion
+// key. Selecting tokens by start preserves the full spelling of a raw literal
+// even when cover's line cut falls inside it
+// (docs/development.md, "The uncovered-branch audit").
+func (s *sourceFile) blockTokens(startLine, startCol, endLine, endCol int) ([]sourceToken, bool) {
+	span, ok := s.spanOffsets(startLine, startCol, endLine, endCol)
+	if !ok || !s.spans[span] {
+		return nil, false
 	}
-	last := s.tokens[after-1]
-	if s.stmtEnds[last.end] || last.kind == token.SEMICOLON {
-		return true
-	}
-	for _, next := range rest {
-		if next.kind != token.RBRACE {
-			return s.blockStarts[next.start]
-		}
-		if s.stmtEnds[next.end] {
-			return true
-		}
-	}
-	return false
+	return s.tokens[s.tokenIndex(span.start):s.tokenIndex(span.end)], true
 }
 
 // enclosing names the top-level function a byte offset falls inside. A
@@ -647,39 +593,25 @@ func normalise(text []byte, tokens []sourceToken) string {
 	return strings.TrimSpace(strings.TrimSuffix(body, "}"))
 }
 
-func parseSpan(t *testing.T, span string) (startLine, startCol, endLine, endCol int) {
+func parseSpan(t *testing.T, file, span string) (startLine, startCol, endLine, endCol int) {
 	t.Helper()
 	start, end, ok := strings.Cut(span, ",")
 	if !ok {
-		t.Fatalf("coverage span %q has no end position", span)
+		t.Fatalf("coverage span %s:%s has no end position", file, span)
 	}
-	return position(t, start, span), column(t, start, span), position(t, end, span), column(t, end, span)
-}
-
-func position(t *testing.T, pos, span string) int {
-	t.Helper()
-	line, _, ok := strings.Cut(pos, ".")
-	if !ok {
-		t.Fatalf("coverage span %q has a malformed position %q", span, pos)
+	position := func(pos string) (int, int) {
+		t.Helper()
+		line, col, ok := strings.Cut(pos, ".")
+		l, lineErr := strconv.ParseUint(line, 10, strconv.IntSize-1)
+		c, colErr := strconv.ParseUint(col, 10, strconv.IntSize-1)
+		if !ok || lineErr != nil || colErr != nil {
+			t.Fatalf("coverage span %s:%s has a malformed position %q", file, span, pos)
+		}
+		return int(l), int(c)
 	}
-	n, err := strconv.Atoi(line)
-	if err != nil {
-		t.Fatalf("coverage span %q: %v", span, err)
-	}
-	return n
-}
-
-func column(t *testing.T, pos, span string) int {
-	t.Helper()
-	_, col, ok := strings.Cut(pos, ".")
-	if !ok {
-		t.Fatalf("coverage span %q has a malformed position %q", span, pos)
-	}
-	n, err := strconv.Atoi(col)
-	if err != nil {
-		t.Fatalf("coverage span %q: %v", span, err)
-	}
-	return n
+	startLine, startCol = position(start)
+	endLine, endCol = position(end)
+	return startLine, startCol, endLine, endCol
 }
 
 func readExclusions(t *testing.T) []block {
@@ -802,7 +734,6 @@ func TestAProfileTakenAgainstDifferentSourceIsRefusedRatherThanMisread(t *testin
 		text:       []byte("package p\nx\nfunc f() {}\n"),
 		lineStarts: []int{0, 10, 12, 24},
 	}
-	src.tokens = scanTokens(src.text)
 
 	tests := []struct {
 		name                                 string
@@ -857,16 +788,16 @@ func TestAProfileTakenAgainstDifferentSourceIsRefusedRatherThanMisread(t *testin
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			tokens, ok := src.blockTokens(tt.startLine, tt.startCol, tt.endLine, tt.endCol)
+			span, ok := src.spanOffsets(tt.startLine, tt.startCol, tt.endLine, tt.endCol)
 			var got string
-			if len(tokens) > 0 {
-				got = string(src.text[tokens[0].start:tokens[len(tokens)-1].end])
+			if ok {
+				got = string(src.text[span.start:span.end])
 			}
 			if ok != tt.wantOK {
-				t.Fatalf("blockTokens() ok = %v, want %v (got %q)", ok, tt.wantOK, got)
+				t.Fatalf("spanOffsets() ok = %v, want %v (got %q)", ok, tt.wantOK, got)
 			}
 			if got != tt.want {
-				t.Errorf("blockTokens() selected %q, want %q", got, tt.want)
+				t.Errorf("spanOffsets() selected %q, want %q", got, tt.want)
 			}
 		})
 	}
