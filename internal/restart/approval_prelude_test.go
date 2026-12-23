@@ -241,3 +241,12 @@ func TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading(t *testing.T) {
 		})
 	}
 }
+
+// startedNeverSent is neverSent for a log begun by started: that log holds
+// no approval, so its run is named by its configuration and the
+// configuration's recorded time (adapter/ibkr/relay.py run_identity).
+func startedNeverSent(client string) event.NeverSentSettlement {
+	s := neverSent(client)
+	s.Run = "configuration@0001-01-01T00:00:00Z"
+	return s
+}
