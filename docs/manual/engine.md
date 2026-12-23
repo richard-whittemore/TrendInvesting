@@ -300,8 +300,11 @@ the last recorded input and can be later than the original. If the logs
 themselves disagree at startup, the engine refuses to start and gives both
 log locations and sequence numbers. That happens in two ways:
 
-- Two logs in the engine's log folder hold different operator inputs under
-  one ID (checked on every start with `-operator`, fresh or resumed).
+- The logs in the engine's log folder hold different operator inputs under
+  one ID, whether in two logs or within one log (checked on every start with
+  `-operator`, fresh or resumed). This check runs first: a resumed log that
+  contradicts itself on an operator input gives this operator-history
+  message, not the `-resume` one below, and a fresh start is refused too.
 - The log being resumed holds two different inputs under one ID, whatever
   their sources, and whether or not `-operator` or `-cash-ledger` is set, or
   holds the same input twice: one log holds one entry per input ID, and a
@@ -375,8 +378,13 @@ engine prints `listening on <socket>` and waits for the adapter; stop it then.
      name the log. Moving a log loses that history: the engine checks the
      next approval against the latest log left in the folder, and the
      adapter refuses to start while a log its recent run names is missing.
-     Only where the investigation shows the remaining logs and IBKR's
-     records establish the account's state, move the log, unchanged, into
+     Before moving a log, also find every operator inbox file without a
+     `.delivered` marker whose input that log holds (its recording failed
+     part-way): once the log is gone nothing stops the engine applying it
+     again ([operator](operator.md), the inbox markers). Move each such
+     file aside unchanged, and confirm the switch state you intend before
+     the restart. Only where the investigation shows the remaining logs and
+     IBKR's records establish the account's state, move the log, unchanged, into
      the quarantine folder ([durable log runbook](../runbooks/durable-log.md),
      "An unrecoverable log", step 2), reconcile the account with IBKR, and
      start a fresh run from a starting book you have checked, as

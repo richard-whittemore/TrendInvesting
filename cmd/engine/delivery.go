@@ -60,10 +60,12 @@ func (d deliveredInputs) restore(log, source string, entries []journal.Entry) er
 	return nil
 }
 
-// lookup checks both the original and the current recorder. An operator
-// copy may match an earlier run while another source now holds its ID.
-// Check again before applying a queued input, since another record in
-// this exchange may have taken the ID (ADR 0027).
+// lookup returns the input held under in.ID, from an earlier log first
+// and else from this run's recorder, and whether one is held: found is
+// true only for an identical copy. A held input that differs from in, in
+// either place, is an error, since an operator copy may match an earlier
+// run while another source now holds its ID (ADR 0027, amendment
+// "re-delivery on request"). A nil recorder is not consulted.
 func (d deliveredInputs) lookup(in event.Envelope, recorder *journal.Recorder, log string) (loggedInput, bool, error) {
 	original, found := d[in.ID]
 	if found {

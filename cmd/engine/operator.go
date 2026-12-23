@@ -308,7 +308,9 @@ func (b *operatorInbox) skipCopy(name string, in event.Envelope) (bool, error) {
 // counted and then failed on (event.ProcessingFailedError) is delivered, and
 // returned as failed too, so the run stops (ADR 0027, note of 2026-12-17).
 // A copy spends no sequence. A conflict stays pending and stops the run
-// (ADR 0027, amendment "re-delivery on request").
+// (ADR 0027, amendment "re-delivery on request"). deliver has already
+// checked r at its turn; apply checks again so that it never applies an
+// ID the run holds whoever calls it, at the cost of a repeated lookup.
 func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inboxRecord, next uint64) (after uint64, failed error) {
 	name := r.name
 	in := r.Envelope(next, b.strategyVersion, b.configurationHash)
