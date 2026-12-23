@@ -55,7 +55,10 @@ const operatorClockSkew = 5 * time.Minute
 //
 // The durable log is the evidence (ADR 0027): a record is delivered once,
 // when its ID is in no earlier log of the directory of -log, this run's
-// resumed log included, and in no earlier exchange of this run, and it has
+// resumed log included, and in no earlier exchange of this run; a record
+// whose ID is there is skipped only when its content is identical, and a
+// different one is refused, left pending with no note, and stops the run
+// at its turn (amendment "re-delivery on request"); and it has
 // no delivered marker (deliveredSuffix) in the engine's notes folder, which
 // is written once its input is flushed to the log, so a log later moved out of the directory
 // (quarantined, or a run started with -log elsewhere) cannot cause a second
@@ -68,14 +71,18 @@ const operatorClockSkew = 5 * time.Minute
 // time later than the engine's clock, beyond operatorClockSkew, would order
 // every truthful instruction before it, so it is never delivered.
 //
-// A record the engine cannot decode, or that states a time more than
-// operatorClockSkew ahead of the engine's clock, is never delivered; one
-// the run refuses is journalled as delivered with no effect. Each is noted
-// under its file name in the engine's notes folder (operatorNotesDir,
-// refusedSuffix) and on the engine's output, and
-// never delivered again. An inbox the engine cannot list, or a record in it
-// the engine cannot open, may hide a kill switch, so the run stops (fail
-// closed, ADR 0019), as for a notes folder it cannot list. A record whose
+// A record that states a time more than operatorClockSkew ahead of the
+// engine's clock is never delivered; one the run refuses is journalled as
+// delivered with no effect. Each is noted under its file name in the
+// engine's notes folder (operatorNotesDir, refusedSuffix) and on the
+// engine's output, and never delivered again. A file the engine cannot
+// decode may repeat or contradict an input the run holds, which cannot be
+// established, so it gets no note and stops the run at its turn (ADR 0027,
+// amendment "re-delivery on request"; docs/manual/operator.md, "The
+// operator inbox"). An inbox the engine cannot list, or a record in it the
+// engine cannot open, may hide a kill switch, so the run stops (fail
+// closed, ADR 0019), as for a notes folder it cannot list; a record it
+// cannot open stops it at its turn. A record whose
 // input the recorder did not take (a
 // failed write or flush, which ends the log, ADR 0027 §3, or the recorder's
 // record bound or emission ceiling, ADR 0017) gets no note, and the run
@@ -92,8 +99,9 @@ type operatorInbox struct {
 	// notes is the engine's own folder beside the inbox, where it writes
 	// its delivered markers and refusal notes (operatorNotesDir).
 	notes string
-	// delivered holds the IDs journalled in a readable log or in this run.
-	delivered map[string]bool
+	// delivered includes every readable log in the directory of -log.
+	delivered deliveredInputs
+	logName   string
 	// settled holds the file names never to read again: noted, marked
 	// delivered, or delivered by this run.
 	settled map[string]bool
@@ -107,9 +115,11 @@ type operatorInbox struct {
 	configurationHash string
 }
 
-// openOperatorInbox checks -operator names a directory and gathers the IDs
-// of the operator inputs every log in the directory of -log records, so none
-// is delivered twice.
+// openOperatorInbox checks -operator names a directory and gathers the
+// first operator input under each ID from every log in the directory of
+// -log, so none is delivered twice. A directory whose logs hold two
+// different operator inputs under one ID refuses the start (ADR 0027,
+// amendment "re-delivery on request").
 func openOperatorInbox(opts options, comp composition, out io.Writer) (*operatorInbox, error) {
 	info, err := os.Stat(opts.operatorDir)
 	if err != nil {
@@ -125,20 +135,19 @@ func openOperatorInbox(opts options, comp composition, out io.Writer) (*operator
 	if err != nil {
 		return nil, err
 	}
-	_, recovered, err := readLogs(opts)
+	names, recovered, err := readLogs(opts)
 	if err != nil {
 		return nil, err
 	}
 	inbox := &operatorInbox{
-		dir: opts.operatorDir, notes: notes, delivered: map[string]bool{}, settled: map[string]bool{},
+		dir: opts.operatorDir, notes: notes, logName: filepath.Base(opts.logPath),
+		delivered: deliveredInputs{}, settled: map[string]bool{},
 		decoded: map[string]operator.Record{}, out: out,
 		strategyVersion: comp.strategyVersion, configurationHash: comp.configurationHash,
 	}
-	for _, recovery := range recovered {
-		for _, entry := range recovery.Entries {
-			if env := entry.Envelope; entry.Kind == journal.KindInput && env.Source == operator.Source {
-				inbox.delivered[env.ID] = true
-			}
+	for i, recovery := range recovered {
+		if err := inbox.delivered.restore(names[i], operator.Source, recovery.Entries); err != nil {
+			return nil, err
 		}
 	}
 	return inbox, nil
@@ -149,12 +158,19 @@ func openOperatorInbox(opts options, comp composition, out io.Writer) (*operator
 type inboxRecord struct {
 	name string
 	operator.Record
+	// undecodable is why the file is not a record; it stops the run at its
+	// turn.
+	undecodable error
+	// unreadable is why the file could not be read; it stops the run at
+	// its turn.
+	unreadable error
 }
 
-// pending returns the records not yet delivered, in file-name order,
-// noting each file that cannot be decoded as a record. A listing or a
-// record that cannot be read is an error, which stops the run. A record the logs
-// already hold is marked delivered, so it is never read again.
+// pending returns the files not yet settled, in file-name order, each
+// with its record or why it cannot be decoded; deliver settles each at its
+// turn, so a stop leaves every later file unsettled. A listing that
+// cannot be read is an error, which stops the run; a record that cannot be
+// read stops it at its turn.
 func (b *operatorInbox) pending() ([]inboxRecord, error) {
 	noted, err := os.ReadDir(b.notes)
 	if err != nil {
@@ -194,17 +210,15 @@ func (b *operatorInbox) pending() ([]inboxRecord, error) {
 				if errors.Is(err, fs.ErrNotExist) {
 					continue
 				}
-				return nil, fmt.Errorf("engine: read the operator record %s, which could be a kill switch, so the run cannot decide with it unread: %w", name, err)
+				records = append(records, inboxRecord{name: name, unreadable: fmt.Errorf("engine: read the operator record %s, which could be a kill switch, so the run cannot decide with it unread: %w", name, err)})
+				continue
 			}
-			if r, err = operator.Decode(raw); err != nil {
-				b.refuse(name, err)
+			var decodeErr error
+			if r, decodeErr = operator.Decode(raw); decodeErr != nil {
+				records = append(records, inboxRecord{name: name, undecodable: decodeErr})
 				continue
 			}
 			b.decoded[name] = r
-		}
-		if b.delivered[r.ID] {
-			b.markDelivered(name, "it is journalled in an earlier log of the -log directory")
-			continue
 		}
 		records = append(records, inboxRecord{name: name, Record: r})
 	}
@@ -243,6 +257,23 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 			return next, nil
 		default:
 		}
+		if r.unreadable != nil {
+			return next, r.unreadable
+		}
+		if r.undecodable != nil {
+			// What it names cannot be established, so it may repeat or
+			// contradict an input the run holds: it is neither noted nor
+			// passed (ADR 0027, amendment "re-delivery on request";
+			// AGENTS.md rule 5).
+			return next, fmt.Errorf("engine: operator record %s cannot be decoded (%w), so it is not settled and the run stops for a person to investigate", r.name, r.undecodable)
+		}
+		// An ID the run already holds is checked before the clock, so a
+		// conflicting record is never settled by a refusal note (ADR 0027).
+		if skip, err := b.skipCopy(r.name, r.Envelope(next, b.strategyVersion, b.configurationHash)); err != nil {
+			return next, err
+		} else if skip {
+			continue
+		}
 		if now := time.Now(); r.At.After(now.Add(operatorClockSkew)) {
 			b.refuse(r.name, fmt.Errorf("operator: %s %s states %s, later than now (%s) by more than the %s the clocks may differ; it would order every instruction stating the true time before it, so it is never delivered: record it again with the current time",
 				r.Type, r.ID, r.At.Format(time.RFC3339), now.UTC().Format(time.RFC3339), operatorClockSkew))
@@ -257,23 +288,38 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 	return next, nil
 }
 
+// skipCopy settles only an identical copy. Neither kind of note may
+// hide a conflicting instruction at the next start (ADR 0027).
+func (b *operatorInbox) skipCopy(name string, in event.Envelope) (bool, error) {
+	original, found, err := b.delivered.lookup(in, b.recorder, b.logName)
+	if err != nil {
+		return false, fmt.Errorf("engine: operator record %s: %w, so it is not applied and the run stops", name, err)
+	}
+	if found {
+		b.markDelivered(name, fmt.Sprintf("it is journalled in %s at sequence %d", original.log, original.input.Sequence))
+	}
+	return found, nil
+}
+
 // apply delivers r at sequence next, returning the sequence after it.
 // Delivery requires a commit and a complete recording (ADR 0027). A
 // committed prefix spends the sequence but earns no delivery or refusal
 // note. An ordinary handler refusal is noted beside r. One the handler
 // counted and then failed on (event.ProcessingFailedError) is delivered, and
 // returned as failed too, so the run stops (ADR 0027, note of 2026-12-17).
-// A record whose ID the log already holds, under an earlier input or an
-// earlier copy of the record, is not applied: it stays in the inbox and the
-// run stops, so the log holds one group per input ID (ADR 0027, amendment
-// "re-delivery on request").
+// A copy spends no sequence. A conflict stays pending and stops the run
+// (ADR 0027, amendment "re-delivery on request"). deliver has already
+// checked r at its turn; apply checks again so that it never applies an
+// ID the run holds whoever calls it, at the cost of a repeated lookup.
 func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inboxRecord, next uint64) (after uint64, failed error) {
 	name := r.name
-	if taken, ok := b.recorder.Committed(r.ID); ok {
-		return next, fmt.Errorf("engine: operator record %s has ID %s, which the log already holds at sequence %d, so it is not applied and the run stops", name, r.ID, taken.Input.Sequence)
+	in := r.Envelope(next, b.strategyVersion, b.configurationHash)
+	if skip, err := b.skipCopy(name, in); err != nil || skip {
+		return next, err
 	}
-	_, err := engine.Apply(ctx, r.Envelope(next, b.strategyVersion, b.configurationHash))
-	if committed, ok := b.recorder.Committed(r.ID); !ok || committed.Input.Sequence != next {
+	_, err := engine.Apply(ctx, in)
+	committed, ok := b.recorder.Committed(r.ID)
+	if !ok || committed.Input.Sequence != next {
 		if err == nil {
 			err = errors.New("the recorder did not take it")
 		}
@@ -288,7 +334,7 @@ func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inbo
 	if b.recorder.Failed() {
 		return after, fmt.Errorf("engine: operator record %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", name, next, err)
 	}
-	b.delivered[r.ID] = true
+	b.delivered[r.ID] = loggedInput{input: committed.Input, log: b.logName}
 	b.report("engine: recorded operator input %s at sequence %d", r.ID, after-1)
 	b.markDelivered(name, fmt.Sprintf("it is journalled at sequence %d", after-1))
 	if err != nil {
