@@ -917,8 +917,8 @@ such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
 journal read and covers other accounts too.
 
 Inside a longer word, such as a delivery ID, the reporter masks paper IDs
-(`DU` or `DF` followed by five or more characters from A–Z and 0–9,
-including at least one digit; the whole run of capitals and digits from the
+(`DU` followed by four or more digits, or `DU` or `DF` followed by five or
+more characters from A–Z and 0–9 including at least one digit; the whole run of capitals and digits from the
 `DU` or `DF` is masked as one) and live IDs (`U` followed by seven or eight digits).
 For example, it sends `xDUX12345y` as `x[redacted]y` even when the journal
 names a different account or was never read. It also masks
