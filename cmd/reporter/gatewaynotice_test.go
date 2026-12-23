@@ -34,7 +34,7 @@ func affirmativeRestart(message string) string {
 		"Do not restart the Gateway or start the adapters yourself.", "",
 		"Do not restart the Gateway or start the affected adapters yourself.", "",
 	).Replace(message)
-	return regexp.MustCompile(`(?i)\b(re)?start (the |its |that )?(affected )?(IB )?(Gateway|adapters?|ti-adapter\S*)\b`).FindString(message)
+	return regexp.MustCompile(`(?i)\b(re)?start (the |its |that |this )?(affected )?(Boost's |the Traditional IRA's |IRA's )?(IB )?(Gateway|adapters?|ti-adapter\S*|ti-gateway\S*)\b|\bsystemctl\b[^.;]*\b(re)?start\b`).FindString(message)
 }
 
 func TestAffirmativeRestartAfterRefusal(t *testing.T) {
@@ -42,7 +42,7 @@ func TestAffirmativeRestartAfterRefusal(t *testing.T) {
 	if m := affirmativeRestart(refusal); m != "" {
 		t.Fatalf("the refusal alone reads as restart advice: %q", m)
 	}
-	for _, advice := range []string{"Restart the Gateway by hand.", "Then start the adapter.", "Then restart its Gateway.", "Start its adapter."} {
+	for _, advice := range []string{"Restart the Gateway by hand.", "Then start the adapter.", "Then restart its Gateway.", "Start its adapter.", "Restart this Gateway.", "Start Boost's adapter.", "Restart ti-gateway@trad-ira.", "sudo systemctl --job-mode=fail restart ti-gateway.service"} {
 		if affirmativeRestart(refusal+" "+advice) == "" {
 			t.Errorf("accepted %q after the refusal", advice)
 		}

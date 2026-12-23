@@ -192,7 +192,7 @@ func unsafeAdvice(text string) string {
 		"Do not restart the Gateway by hand for this notice", "",
 		"do not start or restart the affected adapters either", "",
 	).Replace(plainText(text))
-	return regexp.MustCompile(`(?i)\b(re)?start (the |its |that )?(affected )?(IB )?(Gateway|adapters?|ti-adapter\S*)\b`).FindString(text)
+	return regexp.MustCompile(`(?i)\b(re)?start (the |its |that |this )?(affected )?(Boost's |the Traditional IRA's |IRA's )?(IB )?(Gateway|adapters?|ti-adapter\S*|ti-gateway\S*)\b|\bsystemctl\b[^.;]*\b(re)?start\b`).FindString(text)
 }
 
 func TestUnreachableRemedyRejectsRestartAdvice(t *testing.T) {
@@ -208,6 +208,10 @@ func TestUnreachableRemedyRejectsRestartAdvice(t *testing.T) {
 		"Restart IB Gateway.",
 		"Restart the IB Gateway.",
 		"Then start ti-adapter-boost.",
+		"Restart this Gateway.",
+		"Start Boost's adapter.",
+		"Restart ti-gateway@trad-ira.",
+		"sudo systemctl --job-mode=fail restart ti-gateway.service",
 	} {
 		if unsafeAdvice("Do not restart the Gateway or start the adapters yourself. "+advice) == "" {
 			t.Errorf("accepted %q after the refusal", advice)
@@ -268,6 +272,11 @@ func TestAdapterRecoveryDefersToUnreachableNotice(t *testing.T) {
 		}
 		if !recovery.MatchString(line) {
 			continue
+		}
+		// A row shared by both accounts must not send an IRA recovery to
+		// Boost's adapter: the precedence is per account's Gateway.
+		if strings.Contains(line, "start ti-adapter-boost") && !strings.Contains(line, "start ti-adapter@trad-ira") && !strings.Contains(line, "Boost's adapter") {
+			t.Errorf("shared adapter row starts only Boost's adapter: %.70q", line)
 		}
 		cs := cells(line)
 		if len(cs) < 3 {
