@@ -100,6 +100,12 @@ type group struct {
 	entries []journal.Entry
 }
 
+// ErrComposedIdentity marks a candidate whose composed strategy version
+// cannot be read, or whose rules version is not dot-separated numbers: a
+// defect of the candidate's identity (ADR 0016), never explained by a rules
+// change.
+var ErrComposedIdentity = errors.New("shadow: the candidate's composed strategy identity is refused")
+
 // Replay applies every input of recovery to candidate, composed exactly as
 // the engine composes its handler (a journal.Recorder behind a
 // replay.Engine, cmd/engine's run), and compares the group each input
@@ -115,10 +121,10 @@ type group struct {
 func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Handler, composedVersion string) (Run, error) {
 	strategy, rules, _, err := event.DecomposeStrategyVersion(composedVersion)
 	if err != nil {
-		return Run{}, fmt.Errorf("shadow: cannot read the candidate's composed strategy version: %w", err)
+		return Run{}, fmt.Errorf("%w: shadow: cannot read the candidate's composed strategy version: %w", ErrComposedIdentity, err)
 	}
 	if _, ok := rulesNumbers(rules); !ok {
-		return Run{}, fmt.Errorf("shadow: the candidate's composed rules version %q is not dot-separated numbers", rules)
+		return Run{}, fmt.Errorf("%w: shadow: the candidate's composed rules version %q is not dot-separated numbers", ErrComposedIdentity, rules)
 	}
 	groups, err := groupsOf(recovery.Entries)
 	if err != nil {

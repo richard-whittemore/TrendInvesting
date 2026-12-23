@@ -185,6 +185,7 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 	olderIdentity.Name = "older.log"
 	olderIdentity.OlderRules = true
 	olderIdentity.Run.Differences = []Difference{{Kind: KindIdentity}}
+	olderRefused := LogReport{Name: "older.log", Strategy: "boost", Account: "joint", OlderRules: true, IdentityRefused: true, Failure: "the candidate composed strategy_id"}
 
 	for _, tc := range []struct {
 		name   string
@@ -201,6 +202,7 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 		{"input not recorded", []LogReport{unrecorded}, repair},
 		{"wrong strategy identity", []LogReport{identity}, repair},
 		{"older log with a strategy identity difference", []LogReport{current, olderIdentity}, repair},
+		{"older log whose candidate identity was refused", []LogReport{current, olderRefused}, repair},
 		{"configuration hash mismatch", []LogReport{rehashed}, repair + " " + copyLogs},
 		{"undeclared difference", []LogReport{changed}, review},
 		{"multiple causes", []LogReport{changed, unreadable, missing}, repair + " " + review + " " + copyLogs},

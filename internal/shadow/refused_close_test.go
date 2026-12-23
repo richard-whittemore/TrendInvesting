@@ -386,7 +386,7 @@ func TestARefusedCloseInALogUnderOlderRulesIsReportedOnly(t *testing.T) {
 	ClassifyRules(logs)
 	var out bytes.Buffer
 	pass, err := WriteReport(&out, "c", logs)
-	want := "the candidate refused the close of 1 session(s) production's log does not record as refused the same way; reported for investigation, and this log does not decide the result: 2026-01-06"
+	want := "the candidate refused the close of 1 session(s) production's log does not record as refused the same way; reported for investigation, and the refused close itself does not decide the result: 2026-01-06"
 	if err != nil || !pass || !strings.Contains(out.String(), want) || strings.Contains(out.String(), "so this log fails") {
 		t.Fatalf("WriteReport = %v, %v, want a PASS naming old.log's refused close as reported only (%q):\n%s", pass, err, want, out.String())
 	}

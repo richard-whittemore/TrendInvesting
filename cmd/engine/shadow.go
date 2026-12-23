@@ -80,6 +80,12 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 	for _, path := range paths {
 		reports = append(reports, shadowLog(ctx, path, build))
 	}
+	// An interrupted replay proves nothing, whichever log it stopped in, so
+	// it never reaches a verdict (docs/manual/shadow-replay.md, "Reading the
+	// result").
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("engine shadow-replay: interrupted before every log was replayed, so nothing is proved: %w", err)
+	}
 	// Only logs recorded under the current rules decide the result, so only
 	// their differences are declared (docs/manual/shadow-replay.md, "Logs
 	// recorded under older rules").
@@ -243,9 +249,11 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// this build composes newer rules than the log records.
 	candidateID, candidateRules, _, err := event.DecomposeStrategyVersion(comp.strategyVersion)
 	if err != nil {
+		report.IdentityRefused = true
 		return fail("the candidate's composed strategy version cannot be read: %v", err)
 	}
 	if candidateID != id || comp.strategyID != id {
+		report.IdentityRefused = true
 		return fail("the candidate composed strategy_id %q and version %q for a configuration naming strategy_id %q", comp.strategyID, comp.strategyVersion, id)
 	}
 	report.Strategy, report.Account, report.Mode = comp.strategyID, comp.accountID, comp.mode
@@ -289,6 +297,7 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	}
 	run, err := shadow.Replay(ctx, recovery, shadowCandidate(comp), comp.strategyVersion)
 	if err != nil {
+		report.IdentityRefused = errors.Is(err, shadow.ErrComposedIdentity)
 		return fail("%v", err)
 	}
 	run.Differences = append(configuration, run.Differences...)

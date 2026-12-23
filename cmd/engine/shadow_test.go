@@ -1121,12 +1121,73 @@ func TestShadowIdentityAcrossRulesChanges(t *testing.T) {
 			// fails the replay even in a log under older rules
 			// (docs/manual/shadow-replay.md, "Logs recorded under older rules").
 			if tc.kind == shadow.KindIdentity {
-				if err == nil || strings.Contains(section, "PASS:") || !strings.Contains(section, "strategy identity difference") || !strings.Contains(section, "Repair the defect") {
+				if err == nil || strings.Contains(section, "PASS:") || !strings.Contains(section, "\nFAIL: a log recorded under older rules holds a strategy identity difference") || !strings.Contains(section, "Repair the defect") {
 					t.Fatalf("want an identity difference in an older log to fail the replay, got %v\n%s", err, report)
 				}
 			} else if err != nil || !strings.Contains(section, "PASS:") {
 				t.Fatalf("want a reported difference only, got %v\n%s", err, report)
 			}
 		})
+	}
+}
+
+// TestShadowRefusedIdentityInAnOlderLogFails checks that a candidate whose
+// composed strategy identity is refused fails the replay even when only a log
+// under older rules shows it: no rules change explains it (ADR 0016;
+// docs/manual/shadow-replay.md, "Logs recorded under older rules").
+func TestShadowRefusedIdentityInAnOlderLogFails(t *testing.T) {
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	older := rewriteLog(t, "older.log", recovery, underRules(t, recovery.Header, "1.20.0"), nil, nil)
+	for _, tc := range []struct{ name, version string }{
+		{"wrong composed strategy", "momentum/1.46.0+candidate-build"},
+		{"unreadable composed version", "garbage"},
+		{"composed rules not numbers", "boost/1.x+candidate-build"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := liveStrategies
+			t.Cleanup(func() { liveStrategies = original })
+			liveStrategies = append([]liveStrategy(nil), original...)
+			for i, strategy := range original {
+				liveStrategies[i].composeRecorded = func(path string, raw []byte, build string, asOf time.Time) (composition, error) {
+					c, err := strategy.composeRecorded(path, raw, build, asOf)
+					if err == nil && filepath.Base(path) == "older.log" {
+						c.strategyVersion = tc.version
+					}
+					return c, err
+				}
+			}
+			report, err := shadowReplayOf(t, current, older)
+			if err == nil || strings.Contains(report, "PASS:") || !strings.Contains(report, "the candidate's strategy identity was refused") || !strings.Contains(report, "Repair the defect") {
+				t.Fatalf("want a refused identity in an older log to fail the replay, got %v\n%s", err, report)
+			}
+		})
+	}
+}
+
+// TestShadowInterruptedReplayFails checks that a replay interrupted while
+// re-deciding a log under older rules never reports PASS: an unfinished
+// replay proves nothing (docs/manual/shadow-replay.md, "Reading the result").
+func TestShadowInterruptedReplayFails(t *testing.T) {
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	older := rewriteLog(t, "older.log", recovery, underRules(t, recovery.Header, "1.20.0"), nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	original := liveStrategies
+	t.Cleanup(func() { liveStrategies = original })
+	liveStrategies = append([]liveStrategy(nil), original...)
+	for i, strategy := range original {
+		liveStrategies[i].composeRecorded = func(path string, raw []byte, build string, asOf time.Time) (composition, error) {
+			if filepath.Base(path) == "older.log" {
+				cancel()
+			}
+			return strategy.composeRecorded(path, raw, build, asOf)
+		}
+	}
+	var out bytes.Buffer
+	err := parseAndRunWithBuild(ctx, []string{"shadow-replay", current, older}, &out, candidateBuild)
+	if err == nil || strings.Contains(out.String(), "PASS:") {
+		t.Fatalf("want an interrupted replay to fail, got %v\n%s", err, out.String())
 	}
 }

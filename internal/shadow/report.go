@@ -32,6 +32,12 @@ type LogReport struct {
 	// the result (docs/manual/shadow-replay.md, "Logs recorded under older
 	// rules").
 	OlderRules bool
+	// IdentityRefused is set when the candidate's composed strategy identity
+	// for the log was refused before replay (ErrComposedIdentity). No rules
+	// change explains that, so it fails the replay even in a log under older
+	// rules (ADR 0016; docs/manual/shadow-replay.md, "Logs recorded under
+	// older rules").
+	IdentityRefused bool
 	// Abandoned is set when the log holds its header and no committed
 	// record: the evidence an abandoned start leaves (ADR 0027, the restart
 	// model). There is nothing in it to compare.
@@ -160,7 +166,9 @@ type tally struct {
 // (docs/manual/shadow-replay.md, "Reading the result"). Logs recorded under
 // older rules (ClassifyRules) are reported in a section of their own and
 // their replay does not decide it, but one naming no account fails it, since
-// an account with nothing compared may be the one it holds. Only a valid
+// an account with nothing compared may be the one it holds, and so does a
+// strategy identity difference or a refused candidate identity in one, which
+// no rules change explains (ADR 0016). Only a valid
 // abandoned start has nothing to compare. Declarations that covered no
 // difference are listed, and do not fail it.
 func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declaration) (bool, error) {
@@ -251,7 +259,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	// docs/manual/shadow-replay.md, "Logs recorded under older rules").
 	olderIdentity := false
 	if older > 0 {
-		line("Logs recorded under older rules: reported, and they do not decide the result, but for a strategy identity difference (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
+		line("Logs recorded under older rules: reported, and they do not decide the result, except for an account with no session compared, a log naming no account, or a strategy identity difference (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
 		var ignored tally
 		for _, l := range logs {
 			if l.OlderRules && !l.Abandoned {
@@ -259,9 +267,13 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 				if l.Account == "" {
 					line("  names no account that can be read, so this log fails the replay")
 				}
+				if l.IdentityRefused {
+					line("  the candidate's strategy identity was refused, which no rules change explains, so this log fails the replay")
+					olderIdentity = true
+				}
 			}
 		}
-		olderIdentity = ignored.badIdentity
+		olderIdentity = olderIdentity || ignored.badIdentity
 	}
 	for _, d := range unused {
 		line("declared but not seen: %s %s (%s): %s", d.Strategy, d.RecordType, d.Reference, d.Reason)
@@ -297,7 +309,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			why = append(why, fmt.Sprintf("%d log(s) recorded under older rules name no account, so an account with no session compared may be missed", unnamed))
 		}
 		if olderIdentity {
-			why = append(why, "a log recorded under older rules holds a strategy identity difference, which no rules change explains")
+			why = append(why, "a log recorded under older rules holds a strategy identity difference, or the candidate's strategy identity was refused for one, which no rules change explains")
 		}
 		advice := "Do not approve installing this build."
 		if t.failed > t.missing || t.refusedCloses > 0 || unnamed > 0 || t.badIdentity || olderIdentity {
@@ -378,7 +390,7 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 	if n := len(unmatched); n > 0 {
 		t.refusedCloses++
 		if l.OlderRules {
-			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way; reported for investigation, and this log does not decide the result: %s", n, strings.Join(unmatched, ", "))
+			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way; reported for investigation, and the refused close itself does not decide the result: %s", n, strings.Join(unmatched, ", "))
 		} else {
 			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way, so this log fails: %s", n, strings.Join(unmatched, ", "))
 		}
