@@ -156,7 +156,7 @@ def _log_view(refusal, committed):
         return "could not be judged against the engine log"
     saved = committed.get(refusal.ident)
     if saved is None:
-        return "absent from the engine log"
+        return "absent from the engine log on the first read"
     if (saved.event_type, saved.schema_version, saved.payload) == refusal.content:
         return "committed, same content"
     return "committed, other content"
@@ -273,7 +273,15 @@ def _handover(pending, path, current, unread=None):
             earlier = relay.earlier_run(pending, path)
         except _MALFORMED_LOG + (OSError,) as err:
             return warning + f"{prefix}: the earlier run could not be identified: {err}; {_CHECK_ANY}"
-        if earlier is not None:
+        if earlier is None:
+            # earlier_run can see a new commit in this run (ADR 0027 section 4).
+            try:
+                latest = _trusted_log(path)
+            except (relay.ResolveRefused, OSError) as err:
+                return warning + f"{prefix}: commitment could not be rechecked: {err}; {_CHECK_ANY}"
+            if any(i.id == ident for i in latest.inputs):
+                return warning + f"{prefix}: commitment changed during the check; {_CHECK_ANY}"
+        else:
             prefix += f" from earlier run {earlier.log or earlier.run or 'unknown'}"
         if earlier is None or not earlier.committed:
             return warning + prefix + " was not found committed; " + _CHECK_ANY

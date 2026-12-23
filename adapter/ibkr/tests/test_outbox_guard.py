@@ -24,6 +24,7 @@ RATIOS = [(sign * excess, nl) for sign in (1, -1) for excess, nl in ((1e300, 1e-
 ZEROS = [(z, nl) for z in (0.0, -0.0) for nl in (100, -100)] + [(50, z) for z in (0.0, -0.0)]
 SNAPSHOTS = [(1, False), (2, False), (2, True), (3, False), (3, True)]
 STOP = "developer intervention required; do not edit the files"
+MALFORMED_LOG_ERRORS = (ValueError, RecursionError, LookupError, TypeError, AttributeError, OverflowError)
 
 
 def reading(ident="tick", excess=40, nl=100):
@@ -420,6 +421,7 @@ class StartTests(unittest.TestCase):
                 words = ("its releases are not read",) if source == "current" else ("could not be identified",)
                 message = self.refused("tick", "breaks its record hash chain", *words,
                                        "check IBKR for any order this input released")
+                self.assertNotIn("could not be read or compared", message)
                 self.assertNotIn("check IBKR for these orders first", message)
                 self.assertNotIn("released no orders", message)
 
@@ -483,6 +485,25 @@ class StartTests(unittest.TestCase):
                                            "check IBKR for any order this input released")
                 self.assertNotIn("was not found committed", message)
 
+    def test_pending_input_not_committed_in_this_run_requires_broker_check(self):
+        self.fresh()
+        self.waiting(reading(excess=0))
+        self.refused("pending input tick was not found committed; check IBKR for any order this input released.\n")
+
+    def test_pending_input_not_committed_in_an_earlier_run_requires_broker_check(self):
+        for name in ("engine.log", "", None):
+            with self.subTest(log=name):
+                loop = self.fresh()
+                run = relay.run_identity(self.site.engine_log)
+                if name is not None:
+                    loop.pending.record_run("tick", run, name)
+                loop.pending.save(loop._envelope(reading(excess=0), relay.read_engine_log(self.site.engine_log)))
+                log, self.engine = self.site.fresh_run()
+                self.loop = self.site.loop(engine=self.engine, engine_log=log)
+                source = (name or run) if name is not None else "unknown"
+                self.refused(f"pending input tick from earlier run {source} was not found committed; "
+                             "check IBKR for any order this input released.\n")
+
     def test_pending_input_committed_during_earlier_run_lookup_requires_broker_check(self):
         self.fresh()
         envelope = self.waiting(reading(excess=0))
@@ -495,8 +516,33 @@ class StartTests(unittest.TestCase):
             return real(path)
 
         with mock.patch.object(relay, "read_engine_log", side_effect=commit_before_second_read) as read:
-            self.refused("pending input tick was not found committed; check IBKR for any order this input released.\n")
+            message = self.refused("pending input tick: commitment changed during the check; "
+                                   "check IBKR for any order this input released.\n")
         self.assertIn("tick", writer.committed)
+        self.assertNotIn("was not found committed", message)
+        self.assertIn("absent from the engine log on the first read", message)
+
+    def test_failed_commitment_recheck_preserves_margin_refusal(self):
+        for error in (OSError, relay.ResolveRefused):
+            with self.subTest(error=error), mock.patch.object(relay, "earlier_run", return_value=None):
+                self.fresh()
+                self.waiting(reading(excess=0))
+                first = relay.read_engine_log(self.site.engine_log)
+                with mock.patch.object(relay, "read_engine_log", side_effect=[first, error("unavailable")]):
+                    message = self.refused("zero rule", "pending input tick: commitment could not be rechecked: "
+                                           "unavailable; check IBKR for any order this input released.\n")
+                self.assertNotIn("was not found committed", message)
+
+    def test_earlier_run_for_a_different_input_is_refused_even_if_the_log_commits_tick(self):
+        self.fresh()
+        self.waiting(reading(excess=0), committed=True)
+        log, self.engine = self.site.fresh_run()
+        self.loop = self.site.loop(engine=self.engine, engine_log=log)
+        earlier = relay.earlier_run(self.loop.pending, log)
+        self.assertTrue(earlier.committed)
+        with mock.patch.object(relay, "earlier_run", return_value=earlier._replace(input_id="other")):
+            self.refused("pending input tick from earlier run engine.log: its log no longer confirms the "
+                         "committed input; check IBKR for any order this input released.\n")
 
     def test_a_log_that_changes_between_its_two_reads_is_not_read_for_released_orders(self):
         real = relay.read_engine_log
@@ -589,10 +635,24 @@ class StartTests(unittest.TestCase):
                                       "its log could not be read for released orders", message)
 
     def test_malformed_group_during_comparison_preserves_margin_refusal(self):
-        self.released()
-        with mock.patch.object(relay, "_canonical", side_effect=TypeError("invalid payload")):
-            self.refused("Saved margin readings refused at start", "tick", "zero rule",
-                         "check IBKR for any order this input released.\n")
+        for error in MALFORMED_LOG_ERRORS:
+            with self.subTest(error=error):
+                self.fresh()
+                self.waiting(reading(excess=0), committed=True)
+                with mock.patch.object(relay, "_canonical", side_effect=error("invalid payload")):
+                    self.refused("Saved margin readings refused at start", "tick", "zero rule",
+                                 "could not be read or compared: invalid payload",
+                                 "check IBKR for any order this input released.\n")
+
+    def test_earlier_run_errors_preserve_margin_refusal(self):
+        for error in MALFORMED_LOG_ERRORS + (OSError,):
+            with self.subTest(error=error):
+                self.fresh()
+                self.waiting(reading(excess=0))
+                with mock.patch.object(relay, "earlier_run", side_effect=error("bad log")):
+                    self.refused("Saved margin readings refused at start", "tick", "zero rule",
+                                 "the earlier run could not be identified: bad log; "
+                                 "check IBKR for any order this input released.\n")
 
     def test_earlier_run_cannot_be_identified(self):
         loop = self.fresh()
