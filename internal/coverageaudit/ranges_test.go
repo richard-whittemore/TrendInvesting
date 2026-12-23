@@ -21,12 +21,32 @@ type coverBuilder struct {
 	file *token.File
 }
 
+// index records cmd/cover spans for nonblank function declarations and
+// outermost literals, walking only their bodies. Nested literals belong to
+// that walk in full (docs/development.md, "The uncovered-branch audit").
 func (c coverBuilder) index(parsed *ast.File) {
 	c.spans = make(map[coverSpan]bool)
-	ast.PreorderStack(parsed, nil, func(node ast.Node, stack []ast.Node) bool {
+	ast.Inspect(parsed, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.FuncDecl:
-			return n.Name.Name != "_"
+			if n.Name.Name != "_" && n.Body != nil {
+				c.indexBody(n, n.Body)
+			}
+			return false
+		case *ast.FuncLit:
+			c.indexBody(n, n.Body)
+			return false
+		}
+		return true
+	})
+}
+
+// indexBody records counters for blocks and individual switch and select
+// clauses, using the enclosing node to identify synthetic else blocks
+// (docs/development.md, "The uncovered-branch audit").
+func (c coverBuilder) indexBody(fn ast.Node, body *ast.BlockStmt) {
+	ast.PreorderStack(body, []ast.Node{fn}, func(node ast.Node, stack []ast.Node) bool {
+		switch n := node.(type) {
 		case *ast.BlockStmt:
 			start := n.Lbrace
 			switch parent := stack[len(stack)-1].(type) {
@@ -36,6 +56,12 @@ func (c coverBuilder) index(parsed *ast.File) {
 			case *ast.IfStmt:
 				if parent.Else == n {
 					start = c.elseStart(parent)
+					// An empty block starts scanning one byte past the
+					// synthetic brace. A slash immediately after else
+					// puts that scan inside a comment our tokens omit.
+					if len(n.List) == 0 && c.text[c.file.Offset(start)] == '/' {
+						return false
+					}
 				}
 			}
 			c.addCounters(start, n.Rbrace+1, n.List, true)
@@ -104,6 +130,8 @@ func (c coverBuilder) addCounters(start, end token.Pos, list []ast.Stmt, braced 
 	}
 }
 
+// controlStatement reports whether cmd/cover keeps a label attached to
+// its loop, switch or select (docs/development.md, "The uncovered-branch audit").
 func controlStatement(stmt ast.Stmt) bool {
 	switch stmt.(type) {
 	case *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
@@ -113,8 +141,10 @@ func controlStatement(stmt ast.Stmt) bool {
 }
 
 // statementBoundary combines cmd/cover's statementBoundary and
-// endsBasicSourceBlock. A function literal ends the range at its body,
-// even inside a header (docs/development.md, "The uncovered-branch audit").
+// endsBasicSourceBlock. The first function literal in the inspected parts
+// ends the range at its body. For range and type switch headers, cmd/cover
+// inspects only RangeStmt.X and TypeSwitchStmt.Init, respectively
+// (docs/development.md, "The uncovered-branch audit").
 func statementBoundary(stmt ast.Stmt) (token.Pos, bool) {
 	switch n := stmt.(type) {
 	case *ast.BlockStmt:
@@ -146,6 +176,8 @@ func statementBoundary(stmt ast.Stmt) (token.Pos, bool) {
 	return end, end != stmt.End()
 }
 
+// beforeLiteral returns the opening brace of the first function literal
+// in nodes, or end if absent (docs/development.md, "The uncovered-branch audit").
 func beforeLiteral(end token.Pos, nodes ...ast.Node) token.Pos {
 	for _, node := range nodes {
 		if node == nil {
@@ -187,6 +219,9 @@ func (c coverBuilder) codeRanges(start, end token.Pos, list []ast.Stmt) {
 	c.spans[coverSpan{first, hi}] = true
 }
 
+// insideStatement reports whether pos lies strictly inside a statement in
+// source order, so a line gap cannot split that statement's counter
+// (docs/development.md, "The uncovered-branch audit").
 func insideStatement(pos token.Pos, list []ast.Stmt) bool {
 	i := sort.Search(len(list), func(i int) bool { return list[i].Pos() >= pos })
 	return i > 0 && pos < list[i-1].End()

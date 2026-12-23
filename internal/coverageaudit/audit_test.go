@@ -540,12 +540,17 @@ func (s *sourceFile) offset(line, col int) (int, bool) {
 	return start + (col - 1), true
 }
 
+// spanOffsets converts profile coordinates to an ordered byte span,
+// rejecting endpoints outside their lines and allowing zero width
+// (docs/development.md, "The uncovered-branch audit").
 func (s *sourceFile) spanOffsets(startLine, startCol, endLine, endCol int) (coverSpan, bool) {
 	start, startOK := s.offset(startLine, startCol)
 	end, endOK := s.offset(endLine, endCol)
 	return coverSpan{start, end}, startOK && endOK && start <= end
 }
 
+// tokenIndex locates the first token starting at or after a byte offset,
+// or returns the token count (docs/development.md, "The uncovered-branch audit").
 func (s *sourceFile) tokenIndex(offset int) int {
 	return sort.Search(len(s.tokens), func(i int) bool { return s.tokens[i].start >= offset })
 }

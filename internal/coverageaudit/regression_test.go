@@ -90,11 +90,20 @@ func profileSpan(t *testing.T, body, span, counts string) []block {
 	return profileBlocks(t, body, span+" "+counts)
 }
 
+// profileBlocks audits supplied counters for a guard body followed by
+// a fallback return (docs/development.md, "The uncovered-branch audit").
 func profileBlocks(t *testing.T, body string, lines ...string) []block {
+	t.Helper()
+	return profileSource(t, "package sample\n\nfunc F(x bool) bool {\n\tif x {\n\t\t"+body+"\n\t}\n\treturn false\n}\n", lines...)
+}
+
+// profileSource audits supplied counter records against a complete Go file
+// (docs/development.md, "The uncovered-branch audit").
+func profileSource(t *testing.T, source string, lines ...string) []block {
 	t.Helper()
 	root := t.TempDir()
 	const file = "internal/sample/sample.go"
-	writeAuditFixture(t, root, file, "package sample\n\nfunc F(x bool) bool {\n\tif x {\n\t\t"+body+"\n\t}\n\treturn false\n}\n")
+	writeAuditFixture(t, root, file, source)
 	profile := "mode: count\n"
 	for _, line := range lines {
 		profile += modulePath + file + ":" + line + "\n"
@@ -133,13 +142,49 @@ func TestSuppliedProfileRejectsPartialTokens(t *testing.T) {
 	}
 }
 
-// Go skips empty switch and select bodies. A zero-width counter there
-// would invent a block (docs/development.md, "The uncovered-branch audit").
+const signatureSource = `package sample
+func F(x [len([1]func(){func(){ return }})]int) { return }
+var G = func(x [len([1]func(){func(){ return }})]int) { return }
+func H() {
+ _ = func(x [len([1]func(){func(){ return }})]int) { return }
+}
+`
+
+// TestSignatureCountersCannotShiftOccurrence checks that only nested
+// literals contribute signature counters to the enclosing function
+// (docs/development.md, "The uncovered-branch audit").
+func TestSignatureCountersCannotShiftOccurrence(t *testing.T) {
+	t.Parallel()
+	// Go 1.27.5 profile with only H called.
+	got := profileSource(t, signatureSource, "2.51,2.59 1 0", "3.57,3.65 1 0",
+		"5.2,5.52 1 1", "5.36,5.44 1 0", "5.54,5.62 1 0")
+	want := []struct {
+		function   string
+		occurrence int
+	}{{"F", 1}, {"(file scope)", 1}, {"H", 1}, {"H", 2}}
+	if len(got) != len(want) {
+		t.Fatalf("uncovered blocks = %+v, want %d returns", got, len(want))
+	}
+	for i, w := range want {
+		if got[i].Function != w.function || got[i].Statement != "return" || got[i].Occurrence != w.occurrence {
+			t.Errorf("block = %+v, want return in %s, occurrence %d", got[i], w.function, w.occurrence)
+		}
+	}
+	for _, span := range []string{"2.33,2.41", "3.39,3.47"} {
+		t.Run(span, func(t *testing.T) {
+			requireAuditFailure(t, "signature-span:"+span, "internal/sample/sample.go:"+span)
+		})
+	}
+}
+
+// Reject invented zero-width counters in empty switch and select bodies
+// and in a comment glued to else (docs/development.md, "The uncovered-branch audit").
 func TestSuppliedProfileRejectsSkippedBodies(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ body, span string }{
 		{"switch x {}", "5.13,5.13"},
 		{"select {}", "5.11,5.11"},
+		{"if x {} else/*note*/{}", "5.16,5.16"},
 	} {
 		t.Run(tt.body, func(t *testing.T) {
 			requireAuditFailure(t, "empty-span:"+tt.span+":"+tt.body, "internal/sample/sample.go:"+tt.span)
@@ -147,6 +192,8 @@ func TestSuppliedProfileRejectsSkippedBodies(t *testing.T) {
 	}
 }
 
+// TestMalformedCoordinatesNameFileAndSpan checks that coordinate errors
+// identify the file and span (docs/development.md, "The uncovered-branch audit").
 func TestMalformedCoordinatesNameFileAndSpan(t *testing.T) {
 	t.Parallel()
 	for _, span := range []string{"5.x,6.1", "5.3", "5.3,6", "x.3,6.1"} {
@@ -167,6 +214,8 @@ func TestTruncatedExpressionCannotShiftOccurrence(t *testing.T) {
 	requireAuditFailure(t, "truncated-expression", "internal/sample/sample.go:5.3,5.15")
 }
 
+// expressionAndGuard pairs a covered expression at span with an uncovered
+// return matching its prefix (docs/development.md, "The uncovered-branch audit").
 func expressionAndGuard(t *testing.T, span string) []block {
 	t.Helper()
 	return profileBlocks(t, "return false /* why */ || true", span+" 1 1", "7.2,7.14 1 0")
@@ -197,6 +246,7 @@ func TestSuppliedProfileAcceptsGoBlockEnds(t *testing.T) {
 		{"empty case", "switch x {\ncase true:\n}", "6.11,6.11", "0 0", ""},
 		{"empty select clause", "select { default: }", "5.20,5.20", "0 0", ""},
 		{"empty else", "if x {} else {}", "5.16,5.16", "0 0", ""},
+		{"empty else after comment", "if x {} else /*note*/{}", "5.16,5.16", "0 0", ""},
 		{"else if header", "if x {} else /* else */ if !x {}", "5.27,5.33", "1 0", "if !x"},
 		{"leading nested block", "{ println(1) }", "4.7,4.7", "0 0", ""},
 		{"before label", "println(x)\nagain:\n\tif x { goto again }", "5.3,6.1", "1 0", "println(x)"},
@@ -468,6 +518,10 @@ func TestCoverageAuditFailure(t *testing.T) {
 	}
 	if scenario == "truncated-expression" {
 		expressionAndGuard(t, "5.3,5.15")
+		return
+	}
+	if span, ok := strings.CutPrefix(scenario, "signature-span:"); ok {
+		profileSource(t, signatureSource, span+" 1 1", "2.51,2.59 1 0", "3.57,3.65 1 0")
 		return
 	}
 	if input, ok := strings.CutPrefix(scenario, "empty-span:"); ok {
