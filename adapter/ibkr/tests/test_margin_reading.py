@@ -186,7 +186,8 @@ class ReadingTests(unittest.TestCase):
         loop = self.started()
         for n, (net, excess) in enumerate((("1.7E308", "100"), ("-1.7E308", "100"),
                                            ("200", "1.7E308"), ("200", "-1.7E308"),
-                                           ("200", "1.699999999999999999999999999999E308"))):
+                                           ("200", "1.699999999999999999999999999999E308"),
+                                           ("200", "1.699999999999999999E308"), ("-1.699999999999999999E308", "100"))):
             with self.subTest(net=net, excess=excess):
                 self.fake.summary = [(ACCOUNT, "NetLiquidation", net, "USD"), (ACCOUNT, "ExcessLiquidity", excess, "USD")]
                 asked = self.asked()

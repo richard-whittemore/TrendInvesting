@@ -4,16 +4,19 @@ from decimal import Decimal, InvalidOperation, Overflow
 # ibapi's UNSET_DOUBLE is sys.float_info.max. Figures this large in either
 # direction are unavailable evidence (ADR 0019).
 UNSET_FIGURE = Decimal("1.7E308")
+_UNSET_FLOAT = float(UNSET_FIGURE)
 
 
 def is_unset_figure(value):
     """True when a Decimal from to_decimal is IBKR's unset marker, of either sign (ADR 0019).
 
     Any magnitude at or above UNSET_FIGURE is the marker, never a balance
-    or a price; a magnitude too large to compare is unreadable too.
+    or a price; a magnitude too large to compare is unreadable too. So is
+    one just below it that rounds to it as the float the engine is sent,
+    since the engine could not tell it from the marker.
     """
     try:
-        return abs(value) >= UNSET_FIGURE
+        return abs(value) >= UNSET_FIGURE or abs(float(value)) >= _UNSET_FLOAT
     except Overflow:
         return True
 
