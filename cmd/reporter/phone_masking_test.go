@@ -208,6 +208,9 @@ func TestPhoneMasksOtherAccountShapesAfterEscapes(t *testing.T) {
 			`\n`: `\n`, `\x1f`: `\x1f`, `\u2028`: `\u2028`,
 			`\e`: `\`, `\ud83d\ude00`: `\ud83d\`,
 		} {
+			if inWordAccount.MatchString(escape + account) {
+				t.Fatalf("%s%s: want text the in-word pattern does not find", escape, account)
+			}
 			got := phoneCopy(report.Alert{Body: "order " + escape + account + " refused"}).Body
 			if want := "order " + kept + "[redacted] refused"; got != want {
 				t.Errorf("%s%s: got %q, want %q", escape, account, got, want)
@@ -452,7 +455,8 @@ func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
 }
 
 // configurationFor is a live Boost run's configuration entry naming account,
-// which must be a live number (an IBKR paper number begins DU).
+// which must be a live number (an IBKR paper number begins DU: ADR 0025,
+// point 3).
 func configurationFor(t *testing.T, account string) journal.Entry {
 	t.Helper()
 	entry := boostEntries(t, event.TradingModeLive, false)[0]
