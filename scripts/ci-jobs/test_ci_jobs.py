@@ -278,22 +278,47 @@ class CIJobsTest(unittest.TestCase):
             self.assertEqual(run.returncode == 0, passes, run.stderr)
 
     def test_only_success_passes_the_deploy_summary(self):
-        shards = [{"name": f"deploy-amd64-shard ({n})", "conclusion": "success"} for n in SHARD_IDS]
-        first = {"jobs": [{"name": "go", "conclusion": None}, *shards[:3]]}
+        shards = [{"name": f"deploy-amd64-shard ({n})", "status": "completed", "conclusion": "success"}
+                  for n in SHARD_IDS]
+        go = {"name": "go", "status": "in_progress", "conclusion": None}
+
+        def pages(*lists):
+            total = sum(len(jobs) for jobs in lists)
+            return [{"total_count": total, "jobs": list(jobs)} for jobs in lists]
+
         for result in ("success", "failure", "cancelled", "skipped", ""):
             with self.subTest(result=result):
-                self.check_summary(result, [first, {"jobs": shards[3:]}], result == "success")
+                self.check_summary(result, pages([go, *shards[:3]], shards[3:]), result == "success")
         for conclusion in ("cancelled", "failure", "skipped", None):
             with self.subTest(conclusion=conclusion):
                 last = dict(shards[-1], conclusion=conclusion)
-                self.check_summary("success", [{"jobs": [*shards[:-1], last]}], False)
+                self.check_summary("success", pages([*shards[:-1], last]), False)
+        for status in ("in_progress", "queued", None, "missing"):
+            with self.subTest(status=status):
+                last = dict(shards[-1], status=status)
+                if status == "missing":
+                    del last["status"]
+                self.check_summary("success", pages([*shards[:-1], last]), False)
         with self.subTest(case="missing"):
-            self.check_summary("success", [{"jobs": shards[:-1]}], False)
+            self.check_summary("success", pages(shards[:-1]), False)
         with self.subTest(case="duplicate across pages"):
-            self.check_summary("success", [first, {"jobs": shards[2:]}], False)
+            self.check_summary("success", pages([go, *shards[:3]], shards[2:]), False)
         with self.subTest(case="unexpected shard"):
-            extra = {"name": "deploy-amd64-shard (8)", "conclusion": "success"}
-            self.check_summary("success", [{"jobs": [*shards, extra]}], False)
+            extra = {"name": "deploy-amd64-shard (8)", "status": "completed", "conclusion": "success"}
+            self.check_summary("success", pages([*shards, extra]), False)
+        with self.subTest(case="a page is missing"):
+            whole = pages([go, *shards[:3]], shards[3:])
+            whole[0]["total_count"] += 5
+            whole[1]["total_count"] += 5
+            self.check_summary("success", whole, False)
+        with self.subTest(case="pages disagree on the total"):
+            whole = pages([go, *shards[:3]], shards[3:])
+            whole[1]["total_count"] += 1
+            self.check_summary("success", whole, False)
+        for malformed in ({}, [], [{"jobs": shards}], [{"total_count": "8", "jobs": shards}],
+                          [{"total_count": 7, "jobs": "x"}], [{"total_count": 7, "jobs": [*shards[:-1], "x"]}]):
+            with self.subTest(malformed=malformed):
+                self.check_summary("success", malformed, False)
 
     def test_the_fourteen_month_run_is_not_taken_for_the_two_year_one(self):
         # go-arm64 runs the same suite on the shorter fixture.
