@@ -94,8 +94,8 @@ func TestLoadFromNamesThePathOnceOnReadFailure(t *testing.T) {
 }
 
 // TestLoadFromKeepsReadContextItCannotShorten shortens only a read error
-// whose message is a path error naming the file given: any other context, or
-// a different path, stays in the refusal whole.
+// whose message is a read path error naming the file given: any other
+// context, another operation or a different path stays in the refusal whole.
 func TestLoadFromKeepsReadContextItCannotShorten(t *testing.T) {
 	fault := errors.New("disk fault")
 	for _, tc := range []struct {
