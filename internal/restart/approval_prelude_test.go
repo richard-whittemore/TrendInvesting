@@ -10,19 +10,24 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // boostApproval is a recorded Boost approval stating latched and carrying
 // incidentID in force, Halted, with its one sale stated attempted or not.
 func boostApproval(t *testing.T, id string, latched, attempted bool) journal.Entry {
 	t.Helper()
-	entry := approvalEntry(t, event.OperatorRunApprovedPayload{
+	entry := approvalEntry(t, boostApprovalPayload(latched, attempted))
+	entry.Envelope.ID = id
+	return entry
+}
+
+func boostApprovalPayload(latched, attempted bool) event.OperatorRunApprovedPayload {
+	return event.OperatorRunApprovedPayload{
 		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
 		ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC), Boost: event.BoostStateInForce{Latched: new(latched)},
 		IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(attempted), SaleClientOrderID: saleID(attempted)},
-	})
-	entry.Envelope.ID = id
-	return entry
+	}
 }
 
 func saleID(attempted bool) string {
@@ -66,9 +71,12 @@ func TestARefusedApprovalNeverChangesTheRecoveredState(t *testing.T) {
 	refuses("CheckSaleAttempt", restart.CheckSaleAttempt(entries, stated, "run-1.log"))
 }
 
-// A Boost approval for another configuration cannot supply the latch,
-// incident or sale attempt (ADR 0027, amended 2026-10-17; ADR 0019).
-func TestRecoveryRefusesABoostApprovalForAnotherConfiguration(t *testing.T) {
+const boostVersion = "boost/" + targetweight.RulesVersion + "+test"
+
+// A refused Boost input is still committed (ADR 0027, amended 2026-10-17).
+// Compare recovery with the handler's verdict, using a separate valid Boost
+// proposal for the fresh run (ADR 0026, point 5).
+func TestRecoveryRefusesAnApprovalTheBoostHandlerRefused(t *testing.T) {
 	raw, err := os.ReadFile("../../cmd/engine/testdata/boost-dry-run.json")
 	if err != nil {
 		t.Fatal(err)
@@ -77,27 +85,112 @@ func TestRecoveryRefusesABoostApprovalForAnotherConfiguration(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	run := newConfiguredHandlerRun(t, cfg, true)
-	approval := boostApproval(t, "approval:other-configuration", true, true).Envelope
-	stated, err := event.DecodeRecordedOperatorRunApproved(approval.Payload, approval.SchemaVersion)
-	if err != nil {
-		t.Fatal(err)
+	other := boostApprovalPayload(true, true)
+	other.AccountID = "another"
+	ira := boostApprovalPayload(false, false)
+	ira.Boost.Latched, ira.Momentum = nil, &event.MomentumStateInForce{}
+	otherIRA := ira
+	otherIRA.AccountID = "another"
+	legacy := edited(t, boostApproval(t, "legacy", true, true), 1, func(keys map[string]any) {
+		delete(keys, "starting_book")
+		delete(keys["incident_in_force"].(map[string]any), "scope_cash_components")
+	})
+	if _, err := event.DecodeRecordedOperatorRunApproved(legacy.Envelope.Payload, 1); err != nil {
+		t.Fatalf("invalid schema 1 fixture: %v", err)
 	}
-	run.apply(approval.ID, approval.Type, approval.SchemaVersion, "sha256:"+strings.Repeat("a", 64), stated.ApprovedAt, stated)
-	if err := run.errs[approval.ID]; err == nil || !strings.Contains(err.Error(), "another configuration") {
-		t.Fatalf("handler = %v, want a refusal for another configuration", err)
+	for _, c := range []struct {
+		name                 string
+		candidate            any
+		wrongHash, attempted bool
+		version              uint32
+		handler, recovery    string
+	}{
+		{"configuration", boostApprovalPayload(true, true), true, true, event.OperatorRunApprovedSchemaVersion, "another configuration", "configuration hash"},
+		{"account", other, false, true, event.OperatorRunApprovedSchemaVersion, "another account", "another account"},
+		{"IRA", ira, false, false, event.OperatorRunApprovedSchemaVersion, "momentum state", "momentum state"},
+		{"IRA other account", otherIRA, false, false, event.OperatorRunApprovedSchemaVersion, "another account", "another account"},
+		{"schema 1", legacy.Envelope.Payload, false, true, 1, "schema version 1", "schema version 1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := newConfiguredHandlerRun(t, cfg, true)
+			hash := run.hash
+			if c.wrongHash {
+				hash = "sha256:" + strings.Repeat("a", 64)
+			}
+			const id = "approval:refused"
+			proposal := boostApprovalPayload(true, c.attempted)
+			run.apply(id, event.OperatorRunApprovedEventType, c.version, hash, proposal.ApprovedAt, c.candidate)
+			if err := run.errs[id]; err == nil || !strings.Contains(err.Error(), c.handler) {
+				t.Fatalf("handler = %v, want %q", err, c.handler)
+			}
+			checkApprovalRefusal(t, run.recorder.Entries(), proposal, id, c.recovery)
+		})
 	}
-	entries := run.recorder.Entries()
-	_, readErr := restart.ReadEndState(entries, cfg.AccountID, "run-1.log")
+}
+
+func checkApprovalRefusal(t *testing.T, entries []journal.Entry, proposal event.OperatorRunApprovedPayload, id, want string) {
+	t.Helper()
+	const log = "run-1.log"
+	_, readErr := restart.ReadEndState(entries, proposal.AccountID, log)
 	for reader, err := range map[string]error{
 		"ReadEndState":         readErr,
-		"CheckApprovedLatch":   restart.CheckApprovedLatch(entries, stated, "run-1.log"),
-		"CheckIncidentInForce": restart.CheckIncidentInForce(entries, stated, "run-1.log"),
-		"CheckSaleAttempt":     restart.CheckSaleAttempt(entries, stated, "run-1.log"),
+		"CheckApprovedLatch":   restart.CheckApprovedLatch(entries, proposal, log),
+		"CheckIncidentInForce": restart.CheckIncidentInForce(entries, proposal, log),
+		"CheckSaleAttempt":     restart.CheckSaleAttempt(entries, proposal, log),
 	} {
-		if err == nil || !strings.Contains(err.Error(), approval.ID) || !strings.Contains(err.Error(), "configuration hash") {
-			t.Errorf("%s = %v, want a refusal naming the approval and configuration hash mismatch", reader, err)
+		if err == nil || !strings.Contains(err.Error(), log) || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s = %v, want a refusal naming %s, %s and %q", reader, err, log, id, want)
 		}
+	}
+}
+
+// Only the current Boost rules can establish what the approval restored
+// (ADR 0016, docs/manual/restart.md, "What the approval says").
+func TestRecoveryRequiresCurrentBoostRules(t *testing.T) {
+	for name, stamp := range map[string]string{
+		"older":          "boost/1.45.0+test",
+		"newer":          "boost/999.0.0+test",
+		"missing build":  "boost/" + targetweight.RulesVersion + "+",
+		"missing stamp":  "",
+		"other strategy": "momentum/" + targetweight.RulesVersion + "+test",
+	} {
+		t.Run(name, func(t *testing.T) {
+			approval := boostApproval(t, "approval:stamp", true, true)
+			approval.Envelope.StrategyVersion = stamp
+			checkApprovalRefusal(t, started(approval), boostApprovalPayload(true, true), approval.Envelope.ID, "Boost rules")
+		})
+	}
+}
+
+func TestRecoveryRequiresTheBoostConfigurationsAccount(t *testing.T) {
+	for _, raw := range []string{`{"strategy_id":"boost"}`, `{"strategy_id":"boost","account_id":1}`} {
+		approval := boostApproval(t, "approval:missing", true, true)
+		entries := started(approval)
+		entries[0].Envelope.Payload = []byte(raw)
+		checkApprovalRefusal(t, entries, boostApprovalPayload(true, true), approval.Envelope.ID, "no readable account")
+	}
+}
+
+// Neither a later decision nor the absence of an incident can hide a
+// malformed approval (ADR 0015, ADR 0026, point 5).
+func TestRecoveryDecodesTheBoostApprovalBeforeReadingLaterState(t *testing.T) {
+	approval := startedFrom(t, true)
+	unknown := edited(t, approval, approval.Envelope.SchemaVersion, func(keys map[string]any) { keys["unknown"] = false })
+	trailing := approval
+	trailing.Envelope.Payload = append(trailing.Envelope.Payload, []byte(" {}")...)
+	proposal := boostApprovalPayload(true, false)
+	proposal.IncidentInForce = nil
+	for _, c := range []struct {
+		entry journal.Entry
+		want  string
+	}{
+		{unknown, "unknown field"},
+		{trailing, "one JSON value"},
+		{atVersion(approval, 99), "schema version 99"},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			checkApprovalRefusal(t, started(c.entry, decidedEntry(t, true)), proposal, approval.Envelope.ID, c.want)
+		})
 	}
 }
 
@@ -170,7 +263,7 @@ func started(entries ...journal.Entry) []journal.Entry {
 // configurationEntry is the run's first input, its configuration, as the
 // engine records it.
 func configurationEntry() journal.Entry {
-	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, Source: "engine", Sequence: 1, Payload: []byte(`{"strategy_id":"boost"}`)}}
+	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, Source: "engine", Sequence: 1, StrategyVersion: boostVersion, Payload: []byte(`{"strategy_id":"boost","account_id":"joint"}`)}}
 }
 
 // TestAnApprovalInALogOfNoKnownStrategyRefuses: the startup-position rule is

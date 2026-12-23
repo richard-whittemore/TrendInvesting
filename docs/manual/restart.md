@@ -67,7 +67,8 @@ runbook has the template; the file must also hold the key `starting_book`,
   instrument, and the new run freezes **every** instrument: buys stay
   refused and so does every sell except the one sale back to 98%, until you
   clear the incident. Once listed without an instrument it stays so through
-  every later fresh run, whatever later records say. Older approvals are still read: version 7 names orders
+  every later fresh run, whatever later records say. For approvals that
+  pass the recovery checks below, schema version 7 names orders
   without instruments, so each freezes every instrument, and versions 6 and
   earlier name none (see "An incident whose orders are unknown" below); and
   whether
@@ -195,11 +196,23 @@ row](#starting-a-fresh-run)). If the log holds an approval, recovery stops
 when it records no acceptance or a second acceptance, even in the same
 input group (ADR 0027, note of 2026-10-28).
 
-**Boost checks the configuration hash.** Recovery refuses the log if the
-approval and the opening configuration have different hashes, even when
-the engine recorded the approval as its second input. Boost leaves no mark
-when it refuses an approval, so its latch, incident and sale attempt
-cannot be trusted in that case.
+**Boost checks the recorded approval.** Boost leaves no mark when it
+refuses an approval. Before using the log's latch, incident or sale attempt,
+both `operator approve -log` and the engine check the approval the run
+started with, even if the run later recorded a decision. It must match the
+opening configuration's hash and account, state Boost's latch and pass the
+current Boost handler's checks at its recorded schema. An unknown key or
+extra data after the approval stops recovery.
+
+The approval's `strategy_version` must name Boost and the current rules
+version. A different build with the same rules passes this check. A log
+without an approval needs no such check.
+
+**If the approval was recorded under another Boost rules version,
+recovery stops.** The refusal names the log and approval ID. You need a
+fresh-run approval after verifying the state in force. Plan for this
+before installing a build that changes the rules. Keep the engine stopped
+and follow [Investigating a Boost approval](#investigating-a-boost-approval).
 
 **An account's first run** has no previous log, so its approval names none
 and states the starting book instead, the boost not latched and no
@@ -268,6 +281,8 @@ runbook"); the section is named where there is one.
 | `...'s last decision, ..., has latched_after X, but the approval states latched Y`, or `... decided nothing, and the approval it started from, ..., states latched X` | Refuses, naming the latch the log ended with: the latch is restored, never changed by a restart. | State that latch. |
 | `<id> in ... states no boost latched_after; the latch in force is restored, never assumed` | Refuses: the last decision in the log read as Boost's leaves Boost's latch out, so it never reads as not latched. No build writes a Boost decision without it; a momentum run's decision states none. | If the log is another strategy's and does not belong in this folder, move it, unchanged, into the quarantine folder beside it and approve Boost's own latest run. Otherwise treat it as damaged. Both are in `docs/runbooks/durable-log.md`, "An unrecoverable log". |
 | `... holds more than one run approval, <id> and <id>`, `... holds run approval <id> at input sequence N`, or `... with a different configuration hash` | The adapter refuses multiple approval inputs for either strategy at restart. For Boost, `operator approve` and the engine also refuse multiple approvals, a misplaced approval or one with the wrong configuration hash. | Keep the log unchanged and open an issue. For Boost, follow [Investigating a Boost approval](#investigating-a-boost-approval) before restarting. |
+| `recorded strategy version ... does not establish the current Boost rules` | The recorded approval has older or newer rules, names another strategy or has an unreadable version. The operator writes no approval and the engine refuses the fresh start. | Keep the log unchanged. Follow [Investigating a Boost approval](#investigating-a-boost-approval) to establish the state for a fresh run. |
+| `<id> in <log>` with `another account`, `no readable account`, `momentum state`, an unsupported approval schema or a decoding error | Boost cannot establish what the recorded approval restored. | Keep the engine stopped and [investigate the recorded approval](#investigating-a-boost-approval). |
 | `... ended degraded (or halted), but the approval neither clears that incident (incident_id) nor carries it in force (incident_in_force)` | Refuses: leaving Degraded or Halted is never automatic (ADR 0019). An incident the previous run was itself approved to continue counts, even when that run recorded no new state. | Clear it with `operator approve -clear-incident <id>` after the recovery in `docs/runbooks/reconciliation.md`, or carry it in force (leave `-clear-incident` out). |
 | `... ended halted, but the approval carries its incident in force as degraded: a restart never loosens Halted`, or `... a restart never narrows a Degraded scope` (also `... does not name the order <id>`, when the approval leaves out an order the incident's scope names) | Refuses: a restart never loosens the state. | Carry it at least as tightly as the log ended: `operator approve` copies the orders into `scope_order_ids`. |
 | `... ended degraded on orders an earlier approval could not state, but the approval's incident in force does not say so (orders_unknown)` | Refuses: the incident came from an approval at schema version 6 or earlier, so every instrument stays frozen until you clear it. | Write the approval again with `operator approve`, which sets `orders_unknown`, or clear the incident. |

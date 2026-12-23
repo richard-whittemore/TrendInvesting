@@ -208,7 +208,7 @@ func TestAnIncidentCarriedByTheApprovalTakesTheSameAdvice(t *testing.T) {
 		"another instrument": {"QQQ", false, false},
 	} {
 		s := newStream(t)
-		s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", day(0), event.OperatorRunApprovedPayload{
+		s.addBoostApproval("approval", event.OperatorRunApprovedPayload{
 			AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("a", 64), ApprovedBy: "owner", ApprovedAt: day(0),
 			Boost: event.BoostStateInForce{Latched: new(false)},
 			IncidentInForce: &event.IncidentInForce{IncidentID: "state:earlier", State: event.EngineStateDegraded,
@@ -297,7 +297,7 @@ func (s *stream) retiredUnsent(client, account string) {
 
 // carrying is the approval the run started from, with in in force.
 func (s *stream) carrying(in *event.IncidentInForce) {
-	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", day(0), event.OperatorRunApprovedPayload{
+	s.addBoostApproval("approval", event.OperatorRunApprovedPayload{
 		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("a", 64), ApprovedBy: "owner", ApprovedAt: day(0),
 		Boost: event.BoostStateInForce{Latched: new(false)}, IncidentInForce: in})
 }

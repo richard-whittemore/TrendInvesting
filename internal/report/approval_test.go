@@ -11,6 +11,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // approvalAt is p as an engine recorded it at schema version: versions 1 and 2
@@ -29,6 +30,14 @@ func approvalAt(t *testing.T, version uint32, p event.OperatorRunApprovedPayload
 		delete(keys, "starting_book")
 	}
 	return keys
+}
+
+func (s *stream) addBoostApproval(id string, payload any) {
+	s.t.Helper()
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, id, day(0), payload)
+	for i := range s.out {
+		s.out[i].StrategyVersion = "boost/" + targetweight.RulesVersion + "+test"
+	}
 }
 
 // TestEveryReaderRefusesAnApprovalTheEngineRefuses: an approval states every
@@ -64,7 +73,7 @@ func TestEveryReaderRefusesAnApprovalTheEngineRefuses(t *testing.T) {
 		{"an unknown key", unknown, "not_a_key"},
 	} {
 		s := newStream(t)
-		s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:x", day(0), c.payload)
+		s.addBoostApproval("operator-run-approved:x", c.payload)
 		entries, records := make([]journal.Entry, len(s.out)), make([]journal.Record, len(s.out))
 		for i, e := range s.out {
 			entries[i] = journal.Entry{Kind: journal.KindInput, Envelope: e}
