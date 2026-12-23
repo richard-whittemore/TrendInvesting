@@ -62,7 +62,8 @@ def account_tags(config):
 # book is in US dollars only (ADR 0019: values are exact decimals with
 # their currency), so cash held in any other currency is a balance it
 # cannot represent: a non-zero ledger row in another currency, or one that
-# is not a number, makes the total cash unreadable, never a guessed sum.
+# is unset or not a number, makes the total cash unreadable, and with it
+# any settled cash reported, never a guessed sum.
 CASH_LEDGER = ("CashBalance", "TotalCashBalance")
 # IBKR's pseudo-currency label for a ledger row's base-currency total.
 BASE_LABEL = "BASE"
@@ -217,7 +218,8 @@ class AccountValues:
         base-currency row, or no real currency at all is invalid. The total
         cash is also invalid when the cash ledger shows cash held in a
         currency other than the balances' (foreign_cash names them) or a
-        ledger row that is unset or nonnumeric (see CASH_LEDGER). A tag with no row
+        ledger row that is unset or nonnumeric (see CASH_LEDGER), and then so
+        is any settled cash reported (ADR 0019). A tag with no row
         is in neither: it is missing.
         """
         balances, invalid = {}, set()

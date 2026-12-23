@@ -131,10 +131,11 @@ class BrokerSnapshotTests(unittest.TestCase):
         rows = full_summary() + [(ACCOUNT, "SettledCash", "400", "USD")]
         for tag, marker in (("NetLiquidation", "net-liquidation"), ("ExcessLiquidity", "excess-liquidity"),
                             ("TotalCashValue", "total-cash"), ("SettledCash", "settled-cash")):
-            # The last two fall below the cutoff as decimals but round to it as
-            # the engine's float, so they are the marker too (ADR 0019).
+            # The next two fall below the cutoff as decimals but round to it as
+            # the engine's float, so they are the marker too; the last two are
+            # non-zero but read as a zero float, so unverifiable (ADR 0019).
             for value in (sys.float_info.max, -sys.float_info.max,
-                          "1.699999999999999999E308", "-1.699999999999999999E308"):
+                          "1.699999999999999999E308", "-1.699999999999999999E308", "1E-400", "-1E-400"):
                 with self.subTest(tag=tag, value=value):
                     h = connected(account_snapshot_version=6)
                     h.fake.ledger_rows = False

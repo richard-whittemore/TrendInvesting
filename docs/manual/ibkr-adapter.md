@@ -126,7 +126,9 @@ summary is no longer used.
   - two different amounts for it in one download. The same amount
     written two ways (`512.30` and `512.300`) is not a difference.
   - any row with a nonnumeric value or IBKR's **unset** marker of either
-    sign. An unset `SettledCash` row fails the read even when the IRA can
+    sign. A figure so close to that marker that the engine could not tell
+    them apart counts as the marker, and a non-zero figure too small to send
+    (it would arrive as zero) is unreadable too. An unset `SettledCash` row fails the read even when the IRA can
     accept an absent row. An unset cash ledger row makes both total and
     settled cash unreadable.
 - **Cash in another currency.** IBKR also sends a cash line per currency

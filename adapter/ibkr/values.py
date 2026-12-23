@@ -13,10 +13,15 @@ def is_unset_figure(value):
     Any magnitude at or above UNSET_FIGURE is the marker, never a balance
     or a price; a magnitude too large to compare is unreadable too. So is
     one just below it that rounds to it as the float the engine is sent,
-    since the engine could not tell it from the marker.
+    since the engine could not tell it from the marker, and a non-zero
+    figure too small for that float, which the engine would read as zero:
+    both are unverifiable, never a balance.
     """
     try:
-        return abs(value) >= UNSET_FIGURE or abs(float(value)) >= _UNSET_FLOAT
+        if abs(value) >= UNSET_FIGURE:
+            return True
+        as_float = float(value)
+        return abs(as_float) >= _UNSET_FLOAT or (as_float == 0 and value != 0)
     except Overflow:
         return True
 
