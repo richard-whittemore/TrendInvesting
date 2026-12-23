@@ -202,8 +202,12 @@ refuses an approval. Before using the log's latch, incident or sale attempt,
 both `operator approve -log` and the engine check the approval the run
 started with, even if the run later recorded a decision. It must match the
 opening configuration's hash and account, state Boost's latch and pass the
-current Boost handler's checks at its recorded schema. An unknown key or
-extra data after the approval stops recovery.
+current Boost handler's checks at its recorded schema. An unknown key,
+a key stated twice in one object, a key spelt in another case (`Latched`,
+`STARTING_BOOK`), or extra data after the approval stops recovery: at
+every depth, each key is written once and exactly as `operator approve`
+writes it, so no stated cash, holding or latch can hide behind a second
+spelling.
 
 The approval's `strategy_version` must name Boost and the current rules
 version, and must equal the opening configuration's `strategy_version`
@@ -326,6 +330,7 @@ runbook"); the section is named where there is one.
 | `the approval in ... is for account "..."; this configuration decides "..."` | Refuses. | Approve the right account's log. |
 | `the approval in ... names ..., but the latest earlier run in ... is ...; approve the latest run` | Refuses, naming the latest run. | Approve that log. |
 | `the approval in ... names ... with final record hash ..., but that log's final record hash is ...` | Refuses: the approval is not of the log as it stands. | Write the approval again from the log (`operator approve` reads the hash from it). |
+| `the approval states ... twice; every key is stated once` or `the approval states ..., not ... as its schema names it; every key is spelt exactly` | Refuses: a key stated twice, or in another case, could carry a book, cash figure or latch the approval's checks never read. | Write the approval again with `operator approve`, which writes each key once, in lower case. |
 | `the approval states no ...; every key is required, null where there is none`, or `the approval in ... is refused: ...` (for example `boost latched is required`, `incident in force: sale attempted is required`, `the approval states no momentum.rebalance_in_progress`, or a schema version this build does not read) | Refuses rather than guess: a forgotten latch can never quietly switch the boost off. | Write every key, `null` where there is none; `operator approve` writes them all. |
 | `the approval in ... is Boost-shaped: it states Boost's latch and no momentum state`, or `the approval in ... states an IRA's momentum state and no latch, but this configuration is a Boost run's` | Refuses before anything is created: an IRA is approved with the rebalance its last run left in progress (or none), Boost with its latch, so a Boost-shaped approval can never start an IRA as if nothing were working (ADR 0026, point 5). | Write the approval with `operator approve -log <the IRA's latest log>`, which reads the strategy from the log ([operator](operator.md), "An approval"). For an IRA's first run, which has no log, the message says so: use `operator approve -first-run -strategy momentum`. |
 | `... ends mid-rebalance (..., orders ... not terminal), but the approval states none in progress`, or `the approval names rebalance ... but ... ends with ...: the approval's is a rebalance it cannot find` | Refuses: the approval's rebalance in progress must be the one the IRA's previous log ends with, read from what that log records: the rebalance its run recorded carrying in when it accepted its own approval (a refused approval records nothing), and the orders it released and the venue's reports on them. A record it cannot read refuses (`cannot be read back`). | Write the approval again with `operator approve`; end each order at IBKR before the fresh run starts, and clear the rebalance once its engine is up, before starting the adapter (`docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance"). |
@@ -415,7 +420,7 @@ refuse a fresh run and a resume alike.
 | --- | --- | --- |
 | `...; every log in the directory is read to find the latest run, so move ..., unchanged, into .../quarantine and start again, never editing or deleting it` | Refuses every start: a log is damaged, or a stray file ends in `.log`. The engine reads only the folder itself, never `quarantine`. | Durable log runbook, "An unrecoverable log". |
 | `... could not be read, as the engine is not permitted to read it` | Refuses every start; the engine never skips it. | Fix the file's owner or mode (it belongs to `ti-trader`) and start again, leaving the log where it is. |
-| `... could not be read, a fault in reading it, such as the disk, ... so it is or may be the latest run, an intact crashed run` | Refuses every start. | Fix the disk and start again, leaving the log where it is, never in `quarantine`. If the disk is written off, follow the give-up steps in the durable log runbook, "A log that cannot be read" (below). |
+| `... could not be read, a fault in reading it, such as the disk, ... so it is or may be the latest run, an intact crashed run` | Refuses every start. This includes a stalled read (`multiple Read calls return no data or error`). | Fix the disk and start again, leaving the log where it is, never in `quarantine`. If the disk is written off, follow the give-up steps in the durable log runbook, "A log that cannot be read" (below). |
 | `... could not be read, a fault in reading it, ...; if it persists, ..., a log holding a record, was modified after it` | Refuses every start: an older log cannot be read, and a newer one holding a record exists. | Fix the disk if you can; if not, check the service journal as the runbook says ("A log that cannot be read") before moving the file, unchanged, into `quarantine`. |
 
 **Giving up an unreadable latest log.** Move it, unchanged, into

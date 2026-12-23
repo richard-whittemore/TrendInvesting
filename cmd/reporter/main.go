@@ -766,7 +766,7 @@ var openJournal = func(path string) (io.ReadCloser, error) { return os.Open(path
 func readJournal(path, instance string, now time.Time, ackWithin time.Duration, seen map[string]bool) (history report.History, envelopes []event.Envelope, account string, alerts []report.Alert, err error) {
 	f, err := openJournal(path)
 	if err != nil {
-		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal: %w", err)
+		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal %s: %w", filepath.Base(path), withoutPath(err))
 	}
 	defer func() { _ = f.Close() }()
 	read := &faultRecorder{r: pathlessReader{f}}
@@ -871,30 +871,57 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 	return journal.RecoverLog(pathlessReader{f})
 }
 
-// withoutPath is err reduced to its cause when it is a path error.
+// errNoStatedCause stands in for a path error that names no cause, so a
+// failed read is never reduced to nil or to a claim that the file ended early
+// (docs/manual/alerts-and-dashboard.md, "What they read").
+var errNoStatedCause = errors.New("read failed with no stated cause")
+
+// withoutPath strips host paths from an alert (docs/manual/alerts-and-dashboard.md,
+// "What they read"). It keeps the causes of a joined failure but not the text
+// of any error that wraps the path error or the join. A fault is never reduced
+// to nil, and only a bare io.EOF may signal the end of a read (io.Reader).
 func withoutPath(err error) error {
 	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
-		return pathErr.Err
+	if !errors.As(err, &pathErr) {
+		return err
 	}
-	return err
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		var causes []error
+		for _, cause := range joined.Unwrap() {
+			causes = append(causes, withoutPath(cause))
+		}
+		if joinedErr := errors.Join(causes...); joinedErr != nil {
+			return joinedErr
+		}
+		return errNoStatedCause
+	}
+	if pathErr.Err == nil {
+		return errNoStatedCause
+	}
+	if errors.Is(pathErr.Err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return withoutPath(pathErr.Err)
 }
 
 // pathlessReader reads a file, reducing a read's path error to its cause
-// (withoutPath).
+// (withoutPath), a path error joined beside io.EOF included: only a bare
+// io.EOF is the end of the file, as the io.Reader contract states.
 type pathlessReader struct{ r io.Reader }
 
 func (p pathlessReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
-	if err != nil && !errors.Is(err, io.EOF) {
-		err = withoutPath(err)
+	if err == nil || err == io.EOF {
+		return n, err
 	}
-	return n, err
+	return n, withoutPath(err)
 }
 
-// faultRecorder reads r and keeps its first read fault, so a log that could
-// not be read is refused as a read and never as a log that does not verify;
-// the refusal stands either way (fail closed).
+// faultRecorder reads r and keeps its first read fault, any error other than
+// a bare io.EOF, so a log that could not be read is refused as a read and
+// never as a log that does not verify; the refusal stands either way (fail
+// closed).
 type faultRecorder struct {
 	r     io.Reader
 	fault error
@@ -902,7 +929,7 @@ type faultRecorder struct {
 
 func (f *faultRecorder) Read(b []byte) (int, error) {
 	n, err := f.r.Read(b)
-	if err != nil && !errors.Is(err, io.EOF) && f.fault == nil {
+	if err != nil && err != io.EOF && f.fault == nil {
 		f.fault = err
 	}
 	return n, err

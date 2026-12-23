@@ -134,13 +134,32 @@ const headerPeek = 64 << 10
 // and the refusal of a file that does not verify, is exactly Load's of the
 // same bytes.
 func LoadFrom(name string, r io.Reader) (Journal, error) {
-	br := bufio.NewReaderSize(r, headerPeek)
+	// Only a bare io.EOF is the end of the file, as the io.Reader contract
+	// states: faultReader keeps any other read error, one that wraps io.EOF
+	// beside a fault included, and the file is refused
+	// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
+	reader := &faultReader{r: r}
+	br := bufio.NewReaderSize(reader, headerPeek)
+	// A fault that fills the peek can be deferred by Peek. A fault that
+	// wraps io.EOF passes the first check too. faultReader keeps both.
 	head, err := br.Peek(headerPeek)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, err))
 	}
+	if reader.fault != nil {
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, reader.fault))
+	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
-		return loadDurableLogFrom(name, br)
+		loaded, err := loadDurableLogFrom(name, br)
+		// bufio can deliver a complete invalid line before exposing the
+		// read fault that came with it (io.Reader); the read fault is reported
+		// (docs/manual/journal-query.md, "What can go wrong, and what the tool
+		// does").
+		if reader.fault != nil {
+			fault := &journal.LogReadError{Err: reader.fault}
+			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, readCause(name, fault))
+		}
+		return loaded, err
 	}
 	data, err := io.ReadAll(br)
 	if err != nil {

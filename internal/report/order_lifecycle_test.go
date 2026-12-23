@@ -31,7 +31,7 @@ func (r *logRun) add(kind, eventType string, version uint32, id string, at time.
 	r.out = append(r.out, journal.Entry{Kind: kind, Envelope: event.Envelope{
 		ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version,
 		EventTime: at, RecordedAt: at, Sequence: r.seq, Source: "test", StrategyVersion: "v", ConfigurationHash: "h",
-		PayloadHash: event.HashPayload(raw), Payload: raw,
+		PayloadHash: event.HashPayload(raw), Payload: raw, CausationID: markCause(eventType, raw),
 	}})
 }
 

@@ -555,3 +555,82 @@ func TestOrdersDecodeTheirPriceAtSubmission(t *testing.T) {
 		t.Errorf("%+v, %v", orders, err)
 	}
 }
+
+// TestAPlacedOrderIsMatchedInItsOwnMonth: an order a month's export records
+// as placed must be listed as an order of that month. An ID the listing
+// shows as an export carrier, or as another month's order, does not stand
+// for it, and an ID two months' exports both claim is refused (fail closed,
+// AGENTS.md; docs/manual/parity.md, "What can go wrong, and what the
+// program does then").
+func TestAPlacedOrderIsMatchedInItsOwnMonth(t *testing.T) {
+	carrierOf := func(orders []parity.Order) int {
+		for _, o := range orders {
+			if !strings.HasPrefix(o.Tag, "IRAORD1 ") {
+				return o.ID
+			}
+		}
+		t.Fatal("the run has no export carrier")
+		return 0
+	}
+	t.Run("a carrier's ID", func(t *testing.T) {
+		ms, orders := limitsRun()
+		gone := orders[0]
+		if !strings.HasPrefix(gone.Tag, "IRAORD1 "+ms[0].Month) {
+			t.Fatalf("the first order %+v is not the first month's", gone)
+		}
+		orders = orders[1:]
+		carrier := carrierOf(orders)
+		delete(ms[0].Placed, gone.ID)
+		ms[0].Placed[carrier] = gone.Ticker
+		r, err := parity.CheckIRALimits(shippedLimits(t, "trad-ira.config"), "I", ms, orders)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, f := range r.Unevaluated {
+			found = found || f.OrderID == carrier && f.Month == ms[0].Month && strings.Contains(f.Detail, "export carrier")
+		}
+		if r.Pass() || !found {
+			t.Errorf("pass %v, unevaluated %+v; want order %d of %s failing as a carrier", r.Pass(), r.Unevaluated, carrier, ms[0].Month)
+		}
+		if r.Carriers != 0 {
+			t.Errorf("order %d is counted as a carrier too (%d carriers): each order read is counted once", carrier, r.Carriers)
+		}
+	})
+	t.Run("another month's order", func(t *testing.T) {
+		ms, orders := limitsRun()
+		var other parity.Order
+		for _, o := range orders {
+			if strings.HasPrefix(o.Tag, "IRAORD1 "+ms[1].Month) {
+				other = o
+				break
+			}
+		}
+		if other.ID == 0 {
+			t.Fatal("the second month has no order")
+		}
+		ms[0].Placed[other.ID] = other.Ticker
+		_, err := parity.CheckIRALimits(shippedLimits(t, "trad-ira.config"), "I", ms, orders)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("order %d", other.ID)) {
+			t.Errorf("error %v; want order %d refused as placed by two months", err, other.ID)
+		}
+		delete(ms[1].Placed, other.ID)
+		r, err := parity.CheckIRALimits(shippedLimits(t, "trad-ira.config"), "I", ms, orders)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, entries := false, 0
+		for _, f := range r.Unevaluated {
+			found = found || f.OrderID == other.ID && f.Month == ms[0].Month && strings.Contains(f.Detail, "listed as an order of "+ms[1].Month)
+			if f.OrderID == other.ID {
+				entries++
+			}
+		}
+		if entries != 1 {
+			t.Errorf("order %d fails %d times; want once, in the month that placed it: %+v", other.ID, entries, r.Unevaluated)
+		}
+		if r.Pass() || !found {
+			t.Errorf("pass %v, unevaluated %+v; want order %d of %s failing as %s's", r.Pass(), r.Unevaluated, other.ID, ms[0].Month, ms[1].Month)
+		}
+	})
+}

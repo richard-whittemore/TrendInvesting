@@ -126,6 +126,16 @@ func TestIRAPlanWithNoSellsHasOnlyBuys(t *testing.T) {
 	sameLegs(t, "buys", plan.Buys, leg{"AAA", event.OrderSideBuy, 70}, leg{"IEF", event.OrderSideBuy, 5})
 }
 
+func TestWholeShareIRARejectsNegativeWorkingSells(t *testing.T) {
+	d := momentumDecision(event.TargetWeight{InstrumentID: "AAA", Weight: 0.1})
+	in := iraInput(d, 10000, map[string]float64{"AAA": 10}, event.AccountPosition{InstrumentID: "AAA", Quantity: 500})
+	in.WorkingSells = map[string]int64{"AAA": -1}
+	plan, err := orderplan.PlanIRA(in)
+	if err == nil || !strings.Contains(err.Error(), "working sells of AAA must not be negative") {
+		t.Fatalf("negative working sells: got sells %v, error %v", legs(plan.Sells), err)
+	}
+}
+
 func TestIRANeverSellsBeyondTheHoldingNetOfWorkingSells(t *testing.T) {
 	d := momentumDecision(event.TargetWeight{InstrumentID: "AAA", Weight: 0.1})
 	in := iraInput(d, 10000, map[string]float64{"AAA": 10, "BBB": 10},

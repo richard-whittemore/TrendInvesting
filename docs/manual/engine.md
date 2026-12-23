@@ -41,9 +41,10 @@ account) and the Traditional IRA each have a configuration and run in
 **paper** on the server: the engine decides and records everything, and the
 adapter sends each order to IBKR's paper account (since 2026-11-20 for Boost
 and 2026-11-30 for the IRA; [paper trading](paper-trading.md)). The Roth IRA
-is on hold: its configuration is only a template, with a placeholder for your
-birth month that the engine refuses, and no engine or adapter runs for it. In **dry-run**,
-which the demo uses, the engine marks every order "do not send".
+is on hold. Its template names D7-F with a one-share increment, as the
+Traditional IRA does, and has a placeholder for your birth month. Neither an engine nor an adapter runs
+for it. In **dry-run**, which the demo uses, the engine marks every order
+"do not send".
 
 ## What it does, step by step
 
@@ -70,6 +71,13 @@ which the demo uses, the engine marks every order "do not send".
    - the configuration's `strategy_id` names no live strategy: the engine
      runs only the strategies in its one list, today `boost` and
      `momentum`, and has no fallback (ADR 0029, point 2), whatever the mode;
+   - a Momentum file sets `execution.share_quantity` to `"minimum-lot"`.
+     Only D7-F (`"fractional"`) is accepted at start. The shadow replay
+     can still read recorded [D7-L](momentum-minimum-lot.md) logs, but a
+     crashed D7-L run cannot be resumed by this build: `-resume` loads the
+     file first, and a D7-F file does not match the D7-L log. Resume it
+     with the build and configuration it started under, or move to D7-F
+     with a reconciled, approved fresh run ([restart](restart.md)).
    - the durable log or the journal it is told to write already exists
      (a run name is never reused);
    - another engine of the instance is running: before it reads your
@@ -137,7 +145,9 @@ and would wait on an unsent sell for ever, withholding every later month as
 sold, and size every later sell smaller. So in dry-run, and only in dry-run,
 the engine, momentum or Boost, records its own **synthetic** terminal report
 for each order it releases:
-an `execution.order.lifecycle` record at version 3, marked
+an `execution.order.lifecycle` record at version 3 for a whole-share
+order (Boost), or version 5 for a fractional-scale one (a D7-F momentum
+IRA), marked
 `"synthetic": true`, status `canceled`, with no venue order id and a message
 saying it was never sent. The record comes straight after the release, in
 the same decision. A momentum rebalance then plans its buys at the same
@@ -414,6 +424,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `-resume refuses build "...-dirty"` | Refuses to resume on a build that names uncommitted changes without its tree fingerprint. | Rebuild from a committed tree; see [restart](restart.md). |
 | `-mode X does not match the configuration's mode "Y"` | Refuses: the mode is part of the hashed configuration. | Make `TI_MODE` in `/etc/trend-investing/engines/<instance>.env` match the `mode` in `<instance>.config` beside it. Both are the server's own files: edit them there, since `provision.sh` keeps them and only puts the shipped ones beside them as `.example`. A changed configuration is a new run. |
 | `strategy_id "..." is not a live strategy: the engine runs only boost or momentum` | Refuses to start; writes nothing. The configuration names a strategy the engine does not run, and there is no fallback strategy (ADR 0029, point 2). | Correct `strategy_id` in the server's `/etc/trend-investing/engines/<instance>.config` (`boost` for the joint account, `momentum` for an IRA). |
+| `the configuration in ...: D7-L (execution.share_quantity "minimum-lot") is retired. Only D7-F ("fractional") is accepted` | Refuses to start; writes nothing. D7-L is retired ([minimum lot](momentum-minimum-lot.md)), and this build does not resume a crashed D7-L run either. | Set `execution.share_quantity` to `"fractional"` with `fractional_increment` `"1"` in the server's `/etc/trend-investing/engines/<instance>.config`, as `trad-ira.config` has, and set the adapter's `account_snapshot_version` to 6 in the same change (the adapter only sends fractional quantities at version 6; [first dry-run day](../runbooks/first-dry-run-day.md), I-1). That is a new run: record a fresh-run approval after reconciling ([restart](restart.md)). To resume a crashed D7-L run, use the build and configuration it started under. |
 | `-mode live is refused until the limited-live gate` | Refuses: no live order goes out before that gate. | Nothing. Use dry-run or paper ([paper trading](paper-trading.md)). |
 | `the configuration in ... is invalid: ... mode paper names account "...", but an IBKR paper account ID begins "DU"` (or the reverse for live) | Refuses: a paper run is bound to a paper account and a live run to a live one. | Correct `account_id` or `mode` in the server's `/etc/trend-investing/engines/<instance>.config`. Never put your account number in the repository, which is public. |
 | `read the configuration`, `decode the target-weight configuration in ...`, or `the configuration in ... is invalid` | Refuses: the file is missing, is not JSON, has a key the engine does not know, or breaks a rule (each broken rule is listed). | Fix the server's `/etc/trend-investing/engines/<instance>.config`, comparing it with the shipped `<instance>.config.example` beside it. For an IRA, `glide birth value must be YYYY-MM ...` means your birth month is not filled in yet ([momentum](momentum.md), "Starting the Traditional IRA's engine in dry-run"). |
@@ -929,6 +940,7 @@ it sells again, sized from the 14 shares held.
   `TestTheMakefileStampsTheBuildTheEngineRecords`,
   `TestTheServiceFileStartsTheEngineWithExplicitSettings`, and for the
   IRAs `TestAMomentumConfigurationIsComposed`,
+  `TestMinimumLotIsRefusedAtStartButReplays`,
   `TestADryRunEngineDecidesASyntheticIRAMonthAndStopsCleanly`,
   `TestAMomentumRunInLiveModeIsRefused`,
   `TestTheTradIRAEngineStartsAsItsUnitStartsIt`; in

@@ -210,7 +210,7 @@ def drill(interactive=False):
     engine = os.environ.get('TI_DRILL_ENGINE', '/opt/trend-investing/bin/ti-engine')
     operator = os.environ.get('TI_DRILL_OPERATOR', '/opt/trend-investing/bin/operator')
     fixture = Path(os.environ.get('TI_DRILL_MONTH', str(ROOT / 'cmd/engine/testdata/momentum-month.jsonl')))
-    config_source = Path(os.environ.get('TI_DRILL_CONFIG', str(ROOT / 'cmd/engine/testdata/momentum-dry-run.json')))
+    config_source = Path(os.environ.get('TI_DRILL_CONFIG', str(ROOT / 'cmd/engine/testdata/momentum-d7f-dry-run.json')))
     base = Path(tempfile.mkdtemp(prefix='ira-drill-', dir=os.environ.get('TI_TEST_SOCKET_DIR') or '/tmp'))
     trader = pwd.getpwnam('ti-trader')
     # Root owns the parent of every privileged write; the engine may traverse it (ADR 0026).

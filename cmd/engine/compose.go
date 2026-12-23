@@ -117,6 +117,13 @@ func composeTargetWeight(path string, raw []byte, build string, asOf time.Time) 
 	if err != nil {
 		return composition{}, fmt.Errorf("engine: %w", err)
 	}
+	// D7-L is retired: refuse it only at file load. Replay must still
+	// compose recorded D7-L runs (ADR 0026, "Note (2026-12-23): D7-L is
+	// retired"; docs/manual/momentum-minimum-lot.md).
+	if cfg.Execution.ShareQuantity == event.ShareQuantityMinimumLot {
+		return composition{}, fmt.Errorf("engine: the configuration in %s: D7-L (execution.share_quantity %q) is retired. Only D7-F (%q) is accepted",
+			path, cfg.Execution.ShareQuantity, event.ShareQuantityFractional)
+	}
 	return composeTargetWeightConfiguration(path, cfg, build, asOf)
 }
 
