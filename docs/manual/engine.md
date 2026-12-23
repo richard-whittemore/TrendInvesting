@@ -533,13 +533,14 @@ it does not know and stops, where it would pass over a type it does not know
   and `state needs investigation`. Neither `-clear-incident` nor
   `-sale-attempted` bypasses this check. Otherwise `operator approve` warns
   `CHECK IBKR FIRST`, gives the reason and requires the book.
-- **The reporter pages that the orders cannot be read**, with the reason. Its other
-  pages about a sale count the report. If a "sell incomplete" page is due, it
-  leaves out a sale that filled and gives the shares left of one that filled in
-  part. The log has no session after the stop, so there may be no such page at
-  all. If the report ended a sale with shares unsold, the "sell ended" page says
-  the engine stopped and plans no more buys. **Check the sale at IBKR before you
-  sell anything.**
+- **The reporter pages that the orders cannot be read**, with the reason, and
+  sends no other page from that log: no "sell incomplete" or "sell ended" page
+  comes. The dashboard still lists the sale alerts, counting the report. Its
+  "sell incomplete" alert leaves out a sale that filled and gives the shares
+  left of one that filled in part; the log has no session after the stop, so
+  there may be no such alert at all. If the report ended a sale with shares
+  unsold, its "sell ended" alert says the engine stopped and plans no more
+  buys. **Check the sale at IBKR before you sell anything.**
 - **The adapter does not start on the log**, for either strategy, refuses the buys
   of a Momentum rebalance (`adapter-limit:sell-fills`), and
   `relay.py acknowledge-late-fill` refuses to read it.

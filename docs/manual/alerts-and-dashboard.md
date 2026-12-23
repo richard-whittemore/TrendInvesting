@@ -2371,8 +2371,8 @@ account or does not follow the last accepted snapshot replaces none of them.
   listed (one released on an earlier day gets no line): check IBKR for those
   orders. A failure on a fill or a cancellation alone, on a day with no
   retirement, gives only the general page that the orders cannot be read,
-  without that line. The summary says the same under its orders on such a
-  day whenever it cannot read a mark in a log the reporter does read.
+  without that line. The summary says the same under its orders on a day
+  with a retirement whenever it cannot read a mark in a log the reporter does read.
 - "Open for information", near the end, names each alert for information that
   is still open when the summary is sent, and since when ("Action needed or
   for information", above). It is left out when there is none.
