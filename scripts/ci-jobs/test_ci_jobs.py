@@ -461,6 +461,8 @@ REFUSED = {
         r'|\s(?:![^\s=]|&[^\s&]|\*[^\s")])'),
     "explicit key": re.compile(r"(?m)(?:^|[\s\[{,])\?(?:\s|$|[\[\]{},])"),
     "quoted key": re.compile(r"""(?m)(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)(?:'[^'\n]*'|"[^"\n]*")[ \t]*:"""),
+    # YAML also breaks lines at these, which the line patterns above never see.
+    "line break": re.compile("[\r\u0085\u2028\u2029]"),
 }
 
 
@@ -631,6 +633,16 @@ class DownloadRetryTest(unittest.TestCase):
         changed = workflow.replace(step, step + "        ! 'shell': bash -n {0}\n")
         self.assertEqual(self.downloads(changed), (3, ["node property"]))
 
+    def test_a_unicode_line_break_cannot_hide_the_linter_shell(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = "      - name: Install pinned linters\n"
+        self.assertEqual(workflow.count(step), 1)
+        for separator in ("\u0085", "\u2028", "\u2029", "\r"):
+            with self.subTest(separator=repr(separator)):
+                changed = workflow.replace(step, step + "        # install" + separator + "        'shell': bash -n {0}\n")
+                self.assertIn("line break", refused(changed))
+                self.assertTrue(self.downloads(changed)[1])
+
     def test_shell_negation_in_a_run_block_is_allowed(self):
         self.assertEqual(refused("      - run: |\n          if ! cmd; then exit 1; fi\n"), [])
 
@@ -767,6 +779,11 @@ class DownloadRetryTest(unittest.TestCase):
         lines = [line for line in jobs(workflow, comments=True)[job] if line.strip()]
         if lines.count("    steps:") != 1:
             return False
+        # Every job must be one the guard can split out, or a later job's steps could stand for this one's.
+        section = workflow.split("\njobs:\n", 1)[1].splitlines()
+        if any(re.match(r"  \S", line) and not re.fullmatch(r"  ([a-z0-9-]+):", line)
+               and not line.lstrip().startswith("#") for line in section):
+            return False
         if refused(workflow):
             return False
         body = "\n".join(lines[lines.index("    steps:") + 1:])
@@ -796,6 +813,19 @@ class DownloadRetryTest(unittest.TestCase):
             if not target and re.search(r"\bmake\b", command):
                 return False
         return False
+
+    def test_a_job_heading_the_guard_cannot_read_refuses_the_prefetch(self):
+        workflow = """name: Tools
+jobs:
+  tools:
+    steps: # tools
+      - run: go tool staticcheck ./...
+  other_job:
+    steps:
+      - run: ./scripts/go-mod-download.sh
+      - run: make mutation
+"""
+        self.assertFalse(self.has_go_prefetch(workflow, "tools", "make mutation"))
 
     def test_a_conditional_go_prefetch_does_not_count(self):
         workflow = """name: Tools

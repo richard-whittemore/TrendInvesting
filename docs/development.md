@@ -307,8 +307,10 @@ does not fail a run. The versions and checksums are unchanged by this.
   regardless of layout, indentation or comment position. It refuses
   `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
   of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `)
-  or a quoted mapping key (`'key':`, `"key":`). These patterns apply inside
-  comments and quoted values too.
+  a quoted mapping key (`'key':`, `"key":`), or a carriage return or Unicode
+  line break (U+0085, U+2028, U+2029). These patterns apply inside comments
+  and quoted values too. The Go-module prefetch check also refuses a workflow
+  with a job heading other than two spaces, a lowercase name and a colon.
   To recognise a download, the guard still requires the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
