@@ -27,12 +27,17 @@ import (
 // contributes), its header, and its records in sequence order. A durable log
 // (ADR 0027) has no journal header, so Header stays zero and LogHeader holds
 // the run identity its header names; for an end-of-run journal LogHeader is
-// zero.
+// zero. Use Load or LoadFrom and keep the verified records in order so
+// their file positions remain valid (docs/manual/journal-query.md, "Refused reports").
 type Journal struct {
 	Name      string
 	Header    journal.Header
 	LogHeader journal.LogHeader
 	Records   []journal.Record
+	// markedLines holds physical line numbers only for files with a refusal
+	// mark. Load and LoadFrom set it before any selection or validation of
+	// report payloads (docs/manual/journal-query.md, "Refused reports").
+	markedLines []int
 	// Recovery is a durable log's recovery, nil for an end-of-run journal,
 	// so a reader that needs the log's final record hash does not recover
 	// the log a second time.
@@ -42,6 +47,41 @@ type Journal struct {
 	// log, whose Recovery holds the equivalent.
 	Verification *journal.Verification
 }
+
+// hasMark includes misplaced and unreadable marks before any payload is
+// interpreted (docs/manual/journal-query.md, "Refused reports").
+func (j Journal) hasMark() bool {
+	for i := range j.Records {
+		if j.Records[i].Envelope.Type == event.InputRefusedEventType {
+			return true
+		}
+	}
+	return false
+}
+
+// journalLines skips the header and the blank lines journal.Read ignores
+// (ADR 0017). Sequence numbers alone cannot locate a record in the file.
+func journalLines(data []byte) []int {
+	var lines []int
+	n := 0
+	for line := range bytes.Lines(data) {
+		n++
+		if n > 1 && len(bytes.TrimSpace(line)) != 0 {
+			lines = append(lines, n)
+		}
+	}
+	return lines
+}
+
+// withheldError keeps the cause for errors.Is and errors.As without printing
+// unverified file contents (docs/manual/journal-query.md, "Refused reports").
+type withheldError struct {
+	message string
+	err     error
+}
+
+func (w withheldError) Error() string { return w.message }
+func (w withheldError) Unwrap() error { return w.err }
 
 // Load verifies data as a journal and returns it. The chain is checked before
 // anything else is trusted, so a tampered or truncated-in-the-middle file is
@@ -55,14 +95,18 @@ func Load(name string, data []byte) (Journal, error) {
 		var verification journal.Verification
 		verification, err = journal.VerifyRecords(header, records)
 		if err == nil {
-			return Journal{Name: name, Header: header, Records: records, Verification: &verification}, nil
+			j := Journal{Name: name, Header: header, Records: records, Verification: &verification}
+			if j.hasMark() {
+				j.markedLines = journalLines(data)
+			}
+			return j, nil
 		}
 	}
 	var broken *journal.ChainBrokenError
 	if errors.As(err, &broken) {
-		return Journal{}, fmt.Errorf("%s: refused, the hash chain does not verify: %w", name, err)
+		return Journal{}, withheldError{fmt.Sprintf("%s: refused, the hash chain does not verify: broken at record %d (line %d)", name, broken.Sequence, journalLines(data)[broken.Sequence-1]), err}
 	}
-	return Journal{}, fmt.Errorf("%s: refused, the journal does not verify: %w", name, err)
+	return Journal{}, withheldError{name + ": refused, the journal does not verify", err}
 }
 
 // headerPeek is how much of a file LoadFrom looks at to tell a durable log
@@ -183,6 +227,9 @@ func (j Journal) CheckFinalHash(want string) error {
 		return fmt.Errorf("%s: the registry anchors the end-of-run journal's final record hash; this file is a durable log", j.Name)
 	}
 	if got := j.FinalRecordHash(); got != want {
+		if j.markedLines != nil {
+			return fmt.Errorf("%s: final record hash mismatch at line %d, so this is not the registered run's complete end-of-run journal", j.Name, j.markedLines[len(j.markedLines)-1])
+		}
 		return fmt.Errorf("%s: the end-of-run journal's final record hash is %q but the registry recorded %q, so this is not the registered run's complete end-of-run journal", j.Name, got, want)
 	}
 	return nil
@@ -208,14 +255,14 @@ func (j Journal) Incomplete() string {
 
 // inputAfterStop names the first input recorded after the adapter stopped the
 // run, other than the one run-completed record the reducer allows (ADR 0012),
-// or returns "". An end-of-run journal's verification states it; a durable
-// log has no verification, so its records are read the same way.
+// or returns "". For marked files locate the input by line instead of
+// quoting the type (docs/manual/journal-query.md, "Refused reports").
 func (j Journal) inputAfterStop() string {
-	if j.Verification != nil {
+	if j.Verification != nil && j.markedLines == nil {
 		return j.Verification.InputAfterStop
 	}
 	stopped, completed := false, false
-	for _, r := range j.Records {
+	for i, r := range j.Records {
 		if r.Kind != journal.KindInput {
 			continue
 		}
@@ -223,6 +270,9 @@ func (j Journal) inputAfterStop() string {
 		case stopped && r.Envelope.Type == event.RunCompletedEventType && !completed:
 			completed = true
 		case stopped:
+			if j.markedLines != nil {
+				return fmt.Sprintf("line %d", j.markedLines[i])
+			}
 			return r.Envelope.Type
 		case r.Envelope.Type == event.AdapterRunStoppedEventType:
 			stopped = true

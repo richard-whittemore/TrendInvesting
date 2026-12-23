@@ -111,7 +111,7 @@ func addQuantity(a, b int64) (int64, bool) {
 // conversion the reconciliation makes. An account whose view the
 // journal does not state, or states both ways, cannot be split without a
 // guess, so the report is refused by record (ADR 0015).
-func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []step, err error) {
+func rebuild(items []item) (steps []step, checks []check, trailing []step, err error) {
 	accounts := namedAccounts(items)
 	views := shareViews(items)
 	scales := map[string]int64{}
@@ -123,7 +123,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 		switch {
 		case it.fill != nil:
 			if it.account == "" && len(accounts) > 1 {
-				return nil, nil, nil, fmt.Errorf("%s: record %d: the fill cannot be attributed to an account: the journal names %d accounts and a fill names none", j.Name, it.seq, len(accounts))
+				return nil, nil, nil, it.problem("cannot attribute fill", fmt.Errorf("the fill cannot be attributed to an account: the journal names %d accounts and a fill names none", len(accounts)))
 			}
 			book := books[it.account]
 			if book == nil {
@@ -135,7 +135,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 			change := signedQuantity(it.fill.Kind, it.fill.Quantity)
 			sum, ok := addQuantity(book[it.fill.InstrumentID], change)
 			if !ok {
-				return nil, nil, nil, fmt.Errorf("%s: record %d: the fill takes %s past the largest position that can be reported (int64 overflow)", j.Name, it.seq, it.fill.InstrumentID)
+				return nil, nil, nil, it.problem("position overflow", fmt.Errorf("the fill takes %s past the largest position that can be reported (int64 overflow)", it.fill.InstrumentID))
 			}
 			book[it.fill.InstrumentID] = sum
 			s := step{it, it.fill.InstrumentID, it.fill.Kind, it.fill.QuantityScale, change, book[it.fill.InstrumentID]}
@@ -148,7 +148,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 				if q, ok := book[it.renamed.InstrumentID]; ok {
 					sum, ok := addQuantity(book[it.renamed.NewInstrumentID], q)
 					if !ok {
-						return nil, nil, nil, fmt.Errorf("%s: record %d: renaming %s to %s overflows the position quantity (int64 overflow)", j.Name, it.seq, it.renamed.InstrumentID, it.renamed.NewInstrumentID)
+						return nil, nil, nil, it.problem("position overflow on rename", fmt.Errorf("renaming %s to %s overflows the position quantity (int64 overflow)", it.renamed.InstrumentID, it.renamed.NewInstrumentID))
 					}
 					book[it.renamed.NewInstrumentID] = sum
 					delete(book, it.renamed.InstrumentID)
@@ -157,14 +157,14 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 		case it.cashInLieu != nil:
 			c := it.cashInLieu
 			if it.account == "" && len(accounts) > 1 {
-				return nil, nil, nil, fmt.Errorf("%s: record %d: the cash in lieu cannot be attributed to an account: the journal names %d accounts and the decision names none", j.Name, it.seq, len(accounts))
+				return nil, nil, nil, it.problem("cannot attribute cash in lieu", fmt.Errorf("the cash in lieu cannot be attributed to an account: the journal names %d accounts and the decision names none", len(accounts)))
 			}
 			// As the engine's simulated account does, the holding must be
 			// the decision's quantity before, or settling it would leave the
 			// position off its quantity after (ADR 0023). A second delivery
 			// of one decision fails here rather than reducing twice.
 			if held := books[it.account][c.InstrumentID]; held != c.QuantityBefore {
-				return nil, nil, nil, fmt.Errorf("%s: record %d: the cash in lieu of campaign %q expects a position of %s in %s, but the rebuilt position is %s (ADR 0023)", j.Name, it.seq, c.CampaignID, event.FormatQuantity(c.QuantityBefore, scales[it.account]), c.InstrumentID, event.FormatQuantity(held, scales[it.account]))
+				return nil, nil, nil, it.problem("cash in lieu disagrees with position", fmt.Errorf("the cash in lieu of campaign %q expects a position of %s in %s, but the rebuilt position is %s (ADR 0023)", c.CampaignID, event.FormatQuantity(c.QuantityBefore, scales[it.account]), c.InstrumentID, event.FormatQuantity(held, scales[it.account])))
 			}
 			books[it.account][c.InstrumentID] = c.QuantityAfter
 			s := step{it, c.InstrumentID, "cash-in-lieu", scales[it.account], -c.EngineSharesLost, c.QuantityAfter}
@@ -173,7 +173,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 		case it.delisted != nil:
 			d := it.delisted
 			if it.account == "" && len(accounts) > 1 {
-				return nil, nil, nil, fmt.Errorf("%s: record %d: the delisting exit cannot be attributed to an account: the journal names %d accounts and the exit names none", j.Name, it.seq, len(accounts))
+				return nil, nil, nil, it.problem("cannot attribute delisting exit", fmt.Errorf("the delisting exit cannot be attributed to an account: the journal names %d accounts and the exit names none", len(accounts)))
 			}
 			held := books[it.account][d.InstrumentID]
 			if held == 0 || d.ExitedAt.Truncate(time.Second).Before(asOf[it.account]) {
@@ -198,7 +198,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 					continue
 				case viewBroker:
 				default:
-					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s cannot be applied to account %q: the journal does not show whether its position is counted in the engine's split-adjusted shares or the broker's own, so the position after it would be a guess (ADR 0015)", j.Name, it.seq, it.split.InstrumentID, dash(account))
+					return nil, nil, nil, it.problem("cannot determine share units for split", fmt.Errorf("the split of %s cannot be applied to account %q: the journal does not show whether its position is counted in the engine's split-adjusted shares or the broker's own, so the position after it would be a guess (ADR 0015)", it.split.InstrumentID, dash(account)))
 				}
 				// A split effective before the snapshot the book was last
 				// set from is already in it, as the engine's reconciliation
@@ -209,7 +209,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 				before := book[it.split.InstrumentID]
 				after, err := reconcile.SplitShares(before, it.split.NewShares, it.split.OldShares, scales[account])
 				if err != nil {
-					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s in account %q: %w", j.Name, it.seq, it.split.InstrumentID, dash(account), err)
+					return nil, nil, nil, it.problem("cannot apply split", fmt.Errorf("the split of %s in account %q: %w", it.split.InstrumentID, dash(account), err))
 				}
 				book[it.split.InstrumentID] = after
 				row := it
@@ -266,7 +266,8 @@ const noHoldings = "-"
 // Positions lists each fill, and each split, cash in lieu or delisting that
 // moved a position (rebuild), with the position it leaves in its instrument,
 // rebuilt from the account's baseline snapshot. The running position never
-// depends on f: a filter only chooses which rows to show.
+// depends on f: a filter only chooses which rows to show. A marked file
+// shows only positions in the file (docs/manual/journal-query.md, "Refused reports").
 func Positions(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
@@ -276,13 +277,17 @@ func Positions(journals []Journal, f Filter) (Table, error) {
 	if err != nil {
 		return Table{}, err
 	}
-	for i, j := range journals {
-		steps, _, _, err := rebuild(j, decoded[i])
+	for i := range journals {
+		steps, _, _, err := rebuild(decoded[i])
 		if err != nil {
 			return Table{}, err
 		}
 		for _, s := range steps {
 			if !f.keep(s.it, s.instrument) {
+				continue
+			}
+			if s.it.line != 0 {
+				t.addWithheld(s.it, "", "")
 				continue
 			}
 			t.Rows = append(t.Rows, []string{
@@ -383,7 +388,7 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 		return Table{}, err
 	}
 	for i, j := range journals {
-		_, checks, tail, err := rebuild(j, decoded[i])
+		_, checks, tail, err := rebuild(decoded[i])
 		if err != nil {
 			return Table{}, err
 		}
@@ -397,6 +402,10 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 			if c.fills != c.snapshot {
 				status = "DISAGREES"
 				disagreements++
+			}
+			if c.it.line != 0 {
+				t.addWithheld(c.it, "status", status)
+				continue
 			}
 			t.Rows = append(t.Rows, []string{
 				c.it.journal, strconv.FormatUint(c.it.seq, 10), c.it.at.UTC().Format("2006-01-02"), dash(c.it.account),

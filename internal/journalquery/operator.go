@@ -15,8 +15,8 @@ import (
 // run's approval with the state it starts from (ADR 0027, amended
 // 2026-10-17), and a rebalance clearance (ADR 0026, point 5), each with who
 // recorded it and why, to the second. A clearance the engine marked refused
-// cleared nothing, and says so with all it recorded withheld but its input ID
-// (docs/manual/engine.md, "A venue report the engine refuses").
+// cleared nothing. Marked files show only positions and fixed verdicts
+// (docs/manual/journal-query.md, "Refused reports").
 func Operator(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
@@ -28,6 +28,18 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 			return Table{}, err
 		}
 		for _, it := range items {
+			if !f.keepAccount(it) || !f.keepTime(it.at) {
+				continue
+			}
+			if it.line != 0 {
+				switch {
+				case it.rejected != nil && it.rejected.cleared != nil:
+					t.addWithheld(it, "action", "refused, not cleared")
+				case it.killed != nil, it.cleared != nil, it.approved != nil:
+					t.addWithheld(it, "", "")
+				}
+				continue
+			}
 			var row []string
 			switch {
 			case it.killed != nil:
@@ -39,8 +51,6 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 			case it.cleared != nil:
 				p := it.cleared
 				row = []string{"rebalance-cleared", fmt.Sprintf("cleared %s: %s", p.DecisionID, strings.Join(p.ClientOrderIDs, ";")), p.Operator, p.Detail}
-			case it.rejected != nil && it.rejected.cleared != nil:
-				row = []string{"rebalance-cleared", "refused, not cleared: " + withheldInput(it.rejected.inputID), withheld, withheld}
 			case it.approved != nil:
 				p := it.approved
 				// An IRA approval states its rebalance in progress, Boost's
@@ -77,11 +87,8 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 			default:
 				continue
 			}
-			if !f.keepAccount(it) || !f.keepTime(it.at) {
-				continue
-			}
 			t.Rows = append(t.Rows, append([]string{
-				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format(time.RFC3339), it.accountColumn(),
+				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format(time.RFC3339), dash(it.account),
 			}, row...))
 		}
 	}

@@ -23,10 +23,6 @@ func markOf(n, inputType string) rec {
 		event.InputRefusedPayload{InputID: n, InputType: inputType, Reason: "report for account DU1234567 refused"})
 }
 
-// withheldInput is what journal-query prints for anything input n recorded,
-// as the engine refused it (docs/manual/journal-query.md, "Refused reports").
-func withheldInput(n string) string { return "(withheld), input " + n }
-
 // inBothFormats loads recs as a durable log and as an end-of-run journal.
 func inBothFormats(t *testing.T, recs ...rec) map[string][]journalquery.Journal {
 	t.Helper()
@@ -67,16 +63,10 @@ func TestARefusedFillIsInNoFigure(t *testing.T) {
 	}
 	for name, js := range inBothFormats(t, recs...) {
 		t.Run(name, func(t *testing.T) {
-			totals, err := journalquery.Totals(js, journalquery.Filter{})
-			if err != nil {
-				t.Fatalf("totals: %v", err)
-			}
-			if last := len(totals.Rows) - 1; last < 0 || cell(totals, last, "fills") != "1" || cell(totals, last, "bought") != "3" || cell(totals, last, "commission") != "0.20" {
-				t.Errorf("totals = %v, want one fill of 3 shares, commission 0.20", totals.Rows)
-			}
+			requireWithheldTotals(t, js, journalquery.Filter{})
 			positions, err := journalquery.Positions(js, journalquery.Filter{})
-			if err != nil || len(positions.Rows) != 1 || cell(positions, 0, "position") != "13" {
-				t.Errorf("positions = %v %v, want one fill leaving 13", positions.Rows, err)
+			if err != nil || len(positions.Rows) != 1 || cell(positions, 0, "seq") != "4" || cell(positions, 0, "position") != "(withheld)" {
+				t.Errorf("positions = %v %v, want only the accepted fill at record 4", positions.Rows, err)
 			}
 			reconcile, err := journalquery.Reconcile(js, journalquery.Filter{})
 			var notReconciled *journalquery.RefusedFillsError
@@ -91,12 +81,12 @@ func TestARefusedFillIsInNoFigure(t *testing.T) {
 				t.Errorf("refusals seq = %s, want 2,6 (%v)", got, refusals.Rows)
 			}
 			for row := range refusals.Rows {
-				if cell(refusals, row, "event") != "report-refused" || cell(refusals, row, "reason") != "(withheld)" || cell(refusals, row, "detail") != event.FillEventType+": "+withheldInput("e"+cell(refusals, row, "seq")) {
+				if cell(refusals, row, "event") != "report-refused" || cell(refusals, row, "reason") != "(withheld)" || cell(refusals, row, "detail") != "(withheld)" {
 					t.Errorf("refusals row %d = %v", row, refusals.Rows[row])
 				}
 			}
 			fills, err := journalquery.Fills(js, journalquery.Filter{})
-			if err != nil || len(fills.Rows) != 3 || cell(fills, 0, "reason") != withheldInput("e2") {
+			if err != nil || len(fills.Rows) != 3 || cell(fills, 0, "reason") != "(withheld)" {
 				t.Errorf("fills = %v %v, want the reason withheld", fills.Rows, err)
 			}
 		})
@@ -121,12 +111,12 @@ func TestARefusedEndReportIsNoEnd(t *testing.T) {
 			if err != nil {
 				t.Fatalf("orders: %v", err)
 			}
-			want := []string{"released", "engine-refused-lifecycle-canceled", "engine-refused-retired"}
+			want := []string{"(withheld)", "engine-refused-lifecycle", "engine-refused-retired"}
 			if got := columnOf(orders, "event"); strings.Join(got, ",") != strings.Join(want, ",") {
 				t.Fatalf("orders events = %v, want %v", got, want)
 			}
 			for row := 1; row < 3; row++ {
-				if note := cell(orders, row, "note"); note != "refused by the engine: "+withheldInput("e"+cell(orders, row, "seq")) {
+				if note := cell(orders, row, "note"); note != "(withheld)" {
 					t.Errorf("row %d note = %q", row, note)
 				}
 			}
@@ -150,11 +140,11 @@ func TestARefusedClearanceIsNotPrintedAsCleared(t *testing.T) {
 			if err != nil || len(operator.Rows) != 1 {
 				t.Fatalf("operator: %v %v", operator.Rows, err)
 			}
-			if action := cell(operator, 0, "action"); action != "refused, not cleared: "+withheldInput("e1") {
+			if action := cell(operator, 0, "action"); action != "refused, not cleared" {
 				t.Errorf("action = %q", action)
 			}
 			refusals, err := journalquery.Refusals(js, journalquery.Filter{})
-			if err != nil || len(refusals.Rows) != 1 || cell(refusals, 0, "instrument") != "(withheld)" || cell(refusals, 0, "detail") != event.RebalanceClearedEventType+": "+withheldInput("e1") {
+			if err != nil || len(refusals.Rows) != 1 || cell(refusals, 0, "instrument") != "(withheld)" || cell(refusals, 0, "detail") != "(withheld)" {
 				t.Errorf("refusals = %v %v", refusals.Rows, err)
 			}
 			// A clearance has no instrument, so an instrument filter drops it.
@@ -253,7 +243,7 @@ func failureOf(n, inputType string) rec {
 // (journal.Refusals). One beside a refusal of the same report, or naming
 // another report, leaves whether the engine counted anything unknown, so
 // every report, fills too, refuses with the damage verdict, never claiming
-// a count; account numbers stay masked in either verdict (fail closed,
+// a count; account numbers stay withheld in either verdict (fail closed,
 // AGENTS.md; ADR 0028).
 func TestAGroupedDamageVerdictOutranksAProcessingFailure(t *testing.T) {
 	d := at(time.March, 2)
@@ -275,7 +265,7 @@ func TestAGroupedDamageVerdictOutranksAProcessingFailure(t *testing.T) {
 				} {
 					_, err := query(js, journalquery.Filter{})
 					if err == nil || errors.Is(err, journal.ErrProcessingFailed) != c.counted || strings.Contains(err.Error(), "DU1234567") {
-						t.Errorf("%s: %v, want counted %t, masked", report, err, c.counted)
+						t.Errorf("%s: %v, want counted %t, withheld", report, err, c.counted)
 					}
 					if !c.counted && !strings.Contains(err.Error(), "refusal mark") {
 						t.Errorf("%s: %v, want the damage verdict", report, err)
@@ -284,12 +274,12 @@ func TestAGroupedDamageVerdictOutranksAProcessingFailure(t *testing.T) {
 				fills, err := journalquery.Fills(js, journalquery.Filter{})
 				if c.counted {
 					if err == nil || !errors.Is(err, journal.ErrProcessingFailed) || strings.Contains(err.Error(), "DU1234567") {
-						t.Errorf("fills: %v, want the processing failure, masked", err)
+						t.Errorf("fills: %v, want the processing failure, withheld", err)
 					}
 					return
 				}
 				if err == nil || !strings.Contains(err.Error(), "refusal mark") || strings.Contains(err.Error(), "DU1234567") {
-					t.Errorf("fills = %v %v, want the damage verdict, masked", fills.Rows, err)
+					t.Errorf("fills = %v %v, want the damage verdict, withheld", fills.Rows, err)
 				}
 			})
 		}
@@ -312,16 +302,13 @@ func TestALaterRefusedDeliveryLeavesTheAcceptedExecution(t *testing.T) {
 	}
 	for name, js := range inBothFormats(t, recs...) {
 		t.Run(name, func(t *testing.T) {
-			totals, err := journalquery.Totals(js, journalquery.Filter{})
-			if last := len(totals.Rows) - 1; err != nil || last < 0 || cell(totals, last, "fills") != "1" || cell(totals, last, "bought") != "3" || cell(totals, last, "commission") != "0.20" {
-				t.Errorf("totals = %v %v, want one fill of 3 shares", totals.Rows, err)
-			}
+			requireWithheldTotals(t, js, journalquery.Filter{})
 			positions, err := journalquery.Positions(js, journalquery.Filter{})
-			if err != nil || len(positions.Rows) != 1 || cell(positions, 0, "position") != "13" {
-				t.Errorf("positions = %v %v, want 13", positions.Rows, err)
+			if err != nil || len(positions.Rows) != 1 || cell(positions, 0, "seq") != "2" || cell(positions, 0, "position") != "(withheld)" {
+				t.Errorf("positions = %v %v, want only the accepted fill at record 2", positions.Rows, err)
 			}
 			var notReconciled *journalquery.RefusedFillsError
-			if _, err := journalquery.Reconcile(js, journalquery.Filter{}); !errors.As(err, &notReconciled) || notReconciled.Count != 1 {
+			if tab, err := journalquery.Reconcile(js, journalquery.Filter{}); !errors.As(err, &notReconciled) || notReconciled.Count != 1 || len(tab.Rows) != 1 || cell(tab, 0, "status") != "ok" {
 				t.Errorf("reconcile: %v, want the refused delivery stated as not reconciled", err)
 			}
 			refusals, err := journalquery.Refusals(js, journalquery.Filter{})
@@ -405,11 +392,11 @@ func TestARefusedFillIsNotReconciled(t *testing.T) {
 	}
 }
 
-// TestARefusedReportsAccountIsMasked: a report the engine refused can name
+// TestARefusedReportsAccountIsWithheld: a report the engine refused can name
 // another account (docs/manual/engine.md, "A venue report the engine
-// refuses"), so its account column is masked as its reason is (ADR 0028),
+// refuses"), so its account column is withheld as its reason is (ADR 0028),
 // and the account and date filters apply to it.
-func TestARefusedReportsAccountIsMasked(t *testing.T) {
+func TestARefusedReportsAccountIsWithheld(t *testing.T) {
 	d := at(time.March, 2)
 	foreign := limitFill("one", "buy", 3, 0, d)
 	p := foreign.payload.(event.TargetWeightFillPayload)
@@ -438,12 +425,12 @@ func TestARefusedReportsAccountIsMasked(t *testing.T) {
 	}
 }
 
-// TestARefusedClearanceMasksEveryAccount: a clearance the engine refused can
+// TestARefusedClearanceWithholdsEveryAccount: a clearance the engine refused can
 // name another account, in its own account field and inside its decision ID
-// (targets-decided:<account>:<time>), so operator and refusals mask every
-// account number they print from it (ADR 0028; docs/manual/engine.md, "A
+// (targets-decided:<account>:<time>), so operator and refusals withhold every
+// account number it names (ADR 0028; docs/manual/engine.md, "A
 // venue report the engine refuses").
-func TestARefusedClearanceMasksEveryAccount(t *testing.T) {
+func TestARefusedClearanceWithholdsEveryAccount(t *testing.T) {
 	cleared := rec{journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, wireAt,
 		event.RebalanceClearedPayload{AccountID: "DU7654321", AsOf: wireAt, DecisionID: "targets-decided:DU7654321:2026-03-02T21:00:00Z", ClientOrderIDs: []string{"c1"}, Operator: "owner", Detail: "sold DU7654321 by hand"}}
 	for name, js := range inBothFormats(t, cleared, markOf("e1", event.RebalanceClearedEventType)) {
@@ -457,7 +444,7 @@ func TestARefusedClearanceMasksEveryAccount(t *testing.T) {
 				}
 				for i, v := range table.Rows[0] {
 					if strings.Contains(v, "DU7654321") {
-						t.Errorf("%s: column %s = %q, want the account masked", report, table.Columns[i], v)
+						t.Errorf("%s: column %s = %q, want the account withheld", report, table.Columns[i], v)
 					}
 				}
 				if account := cell(table, 0, "account"); account != "(withheld)" {
@@ -468,10 +455,10 @@ func TestARefusedClearanceMasksEveryAccount(t *testing.T) {
 	}
 }
 
-// TestARefusedOrderReportMasksItsNote: a status the engine refused can name
+// TestARefusedOrderReportWithholdsItsNote: a status the engine refused can name
 // another account in its order ID, which orders prints as its note, so it is
-// masked there too (ADR 0028).
-func TestARefusedOrderReportMasksItsNote(t *testing.T) {
+// withheld there too (ADR 0028).
+func TestARefusedOrderReportWithholdsItsNote(t *testing.T) {
 	status := lifecycleRec("canceled", at(time.March, 2))
 	p := status.payload.(event.LimitOrderLifecyclePayload)
 	p.ClientOrderID = "c-DU7654321"
@@ -480,7 +467,7 @@ func TestARefusedOrderReportMasksItsNote(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			orders, err := journalquery.Orders(js, journalquery.Filter{})
 			if err != nil || len(orders.Rows) != 1 || strings.Contains(strings.Join(orders.Rows[0], " "), "DU7654321") {
-				t.Errorf("orders = %v %v, want the note's account masked", orders.Rows, err)
+				t.Errorf("orders = %v %v, want the note's account withheld", orders.Rows, err)
 			}
 		})
 	}
@@ -560,8 +547,8 @@ func foreignFill(id string, quantity, scale int64, when time.Time) rec {
 }
 
 // TestFractionalTotalsShowNoAccountOfARefusedReport: a refused report
-// declares its scale but makes no TOTAL row, and the mixed-scale refusal
-// masks its account (ADR 0028; docs/manual/engine.md, "A venue report the
+// declares its scale but discloses no totals, and the mixed-scale refusal
+// withholds its account (ADR 0028; docs/manual/engine.md, "A venue report the
 // engine refuses").
 func TestFractionalTotalsShowNoAccountOfARefusedReport(t *testing.T) {
 	d := at(time.March, 2)
@@ -571,15 +558,7 @@ func TestFractionalTotalsShowNoAccountOfARefusedReport(t *testing.T) {
 		foreignFill("two", 10000, event.FractionalQuantityScale, d), markOf("e3", event.FillEventType),
 	) {
 		t.Run(name, func(t *testing.T) {
-			totals, err := journalquery.Totals(js, journalquery.Filter{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, account := range columnOf(totals, "account") {
-				if account != "I" {
-					t.Errorf("totals = %v, want only account I", totals.Rows)
-				}
-			}
+			requireWithheldTotals(t, js, journalquery.Filter{})
 		})
 	}
 	for name, js := range inBothFormats(t,
@@ -588,16 +567,16 @@ func TestFractionalTotalsShowNoAccountOfARefusedReport(t *testing.T) {
 	) {
 		t.Run("mixed/"+name, func(t *testing.T) {
 			if _, err := journalquery.Totals(js, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "mixed quantity scales") || strings.Contains(err.Error(), "DU7654321") {
-				t.Errorf("totals: %v, want the mixed scales refused, masked", err)
+				t.Errorf("totals: %v, want the mixed scales refused, withheld", err)
 			}
 		})
 	}
 }
 
-// TestARefusedReportMasksEveryIdentifier: a report the engine refused can
+// TestARefusedReportWithholdsEveryIdentifier: a report the engine refused can
 // name another account in any identifier, so fills, refusals and orders
-// print none of them in full (ADR 0028).
-func TestARefusedReportMasksEveryIdentifier(t *testing.T) {
+// withhold them all (ADR 0028).
+func TestARefusedReportWithholdsEveryIdentifier(t *testing.T) {
 	d := at(time.March, 2)
 	status := lifecycleRec("canceled", d)
 	p := status.payload.(event.LimitOrderLifecyclePayload)
@@ -614,7 +593,7 @@ func TestARefusedReportMasksEveryIdentifier(t *testing.T) {
 				}
 				for _, row := range table.Rows {
 					if strings.Contains(strings.Join(row, " "), "DU7654321") {
-						t.Errorf("%s: row %v, want every account number masked", report, row)
+						t.Errorf("%s: row %v, want every account number withheld", report, row)
 					}
 				}
 			}
@@ -652,14 +631,14 @@ func TestADamagedMarkQuotesNoAccount(t *testing.T) {
 	for format, js := range inBothFormats(t, limitFill("one", "buy", 3, 0, d), mark) {
 		_, err := journalquery.Totals(js, journalquery.Filter{})
 		if err == nil || !strings.Contains(err.Error(), "refusal mark") || strings.Contains(err.Error(), "7654321") {
-			t.Errorf("%s: %v, want the damaged mark refused with its account masked", format, err)
+			t.Errorf("%s: %v, want the damaged mark refused with its account withheld", format, err)
 		}
 	}
 }
 
 // TestOrdersSelectsARefusedReportByItsRecordedInstrument: orders, like
 // refusals, keeps a refused report whose recorded instrument is the one
-// selected, and masks it only where it is printed.
+// selected, and withholds the instrument in the output (ADR 0028).
 func TestOrdersSelectsARefusedReportByItsRecordedInstrument(t *testing.T) {
 	d := at(time.March, 2)
 	status := lifecycleRec("canceled", d)
@@ -676,7 +655,7 @@ func TestOrdersSelectsARefusedReportByItsRecordedInstrument(t *testing.T) {
 		} {
 			table, err := query(js, f)
 			if err != nil || len(table.Rows) != 1 || strings.Contains(strings.Join(table.Rows[0], " "), "DU7654321") {
-				t.Errorf("%s %s = %v %v, want the refused report, its instrument masked", name, report, table.Rows, err)
+				t.Errorf("%s %s = %v %v, want the refused report, its instrument withheld", name, report, table.Rows, err)
 			}
 		}
 	}
@@ -751,7 +730,7 @@ func TestALateRefusedFillIsInTheSelection(t *testing.T) {
 // TestARefusedReportPrintsNothingItRecorded: a report the engine refused can
 // name another account anywhere, inside a longer identifier or escaped in
 // the engine's reason, so no view prints its identifiers, account or reason:
-// each prints "(withheld)" and the input's ID (docs/manual/journal-query.md,
+// each prints "(withheld)" and the input line (docs/manual/journal-query.md,
 // "Refused reports"; ADR 0028; fail closed, AGENTS.md).
 func TestARefusedReportPrintsNothingItRecorded(t *testing.T) {
 	d := at(time.March, 2)
@@ -781,8 +760,8 @@ func TestARefusedReportPrintsNothingItRecorded(t *testing.T) {
 				}
 				for _, row := range table.Rows {
 					line := strings.Join(row, " ")
-					if strings.Contains(line, "7654321") || !strings.Contains(line, "(withheld)") || !strings.Contains(line, "input e") {
-						t.Errorf("%s: row %v, want only (withheld) and the input ID", report, row)
+					if strings.Contains(line, "7654321") || !strings.Contains(line, "(withheld)") || !strings.Contains(line, "line ") {
+						t.Errorf("%s: row %v, want (withheld) and the input line", report, row)
 					}
 				}
 			}
@@ -835,7 +814,7 @@ func TestAProcessingFailureNamingNoCauseIsDamage(t *testing.T) {
 			"positions": journalquery.Positions, "reconcile": journalquery.Reconcile, "operator": journalquery.Operator,
 		} {
 			_, err := query(js, journalquery.Filter{})
-			if err == nil || errors.Is(err, journal.ErrProcessingFailed) || !strings.Contains(err.Error(), "names no cause, not the input e2 it follows") {
+			if err == nil || errors.Is(err, journal.ErrProcessingFailed) || !strings.Contains(err.Error(), "names no cause") {
 				t.Errorf("%s/%s: %v, want damage naming no cause", format, report, err)
 			}
 		}

@@ -119,7 +119,8 @@ func money(v float64) string {
 
 // Fills lists fill reports in journal order, including refusals. Only
 // target-weight inputs under rules that record refusals can show acceptance
-// (docs/manual/engine.md, "A venue report the engine refuses").
+// (docs/manual/engine.md, "A venue report the engine refuses"). A marked file
+// shows only locations and outcomes (docs/manual/journal-query.md, "Refused reports").
 func Fills(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
@@ -134,20 +135,18 @@ func Fills(journals []Journal, f Filter) (Table, error) {
 			if !f.keepFill(it) {
 				continue
 			}
+			if it.line != 0 {
+				t.addWithheld(it, "engine", it.fill.outcome)
+				continue
+			}
 			orderID := "-"
 			if it.fill.limit != nil {
 				orderID = it.fill.limit.ClientOrderID
 			}
-			instrument, fillID, reason := it.fill.InstrumentID, it.fill.id(), "-"
-			if it.fill.marked {
-				// A report the engine may have refused can name another
-				// account in any identifier (withheld).
-				instrument, orderID, fillID, reason = withheld, withheld, withheld, withheldInput(it.fill.inputID)
-			}
 			t.Rows = append(t.Rows, []string{
-				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), instrument, it.fill.Kind,
+				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), it.fill.InstrumentID, it.fill.Kind,
 				event.FormatQuantity(signedQuantity(it.fill.Kind, it.fill.Quantity), it.fill.QuantityScale), money(it.fill.Price), money(it.fill.Commission),
-				orderID, fillID, it.fill.outcome, reason,
+				orderID, it.fill.id(), it.fill.outcome, "-",
 			})
 		}
 	}
@@ -254,11 +253,23 @@ func Totals(journals []Journal, f Filter) (Table, error) {
 				groups[k] = &tally{}
 			}
 			if err := groups[k].add(&execution); err != nil {
-				return Table{}, fmt.Errorf("%s: record %d: %w", it.journal, it.seq, err)
+				return Table{}, it.problem("quantity totals overflow", err)
 			}
 			if err := totals[account].add(&execution); err != nil {
-				return Table{}, fmt.Errorf("%s: record %d: %w", it.journal, it.seq, err)
+				return Table{}, it.problem("quantity totals overflow", err)
 			}
+		}
+	}
+	// The combined result has no single source line. Check every sum
+	// before withholding it (docs/manual/journal-query.md, "Refused reports").
+	t := Table{Columns: []string{"instrument", "year", "fills", "bought", "sold", "commission"}}
+	if perAccount {
+		t.Columns = append([]string{"account"}, t.Columns...)
+	}
+	for _, j := range journals {
+		if j.markedLines != nil {
+			t.addWithheld(item{}, "", "")
+			return t, nil
 		}
 	}
 	keys := make([]key, 0, len(groups))
@@ -274,10 +285,6 @@ func Totals(journals []Journal, f Filter) (Table, error) {
 		}
 		return keys[a].year < keys[b].year
 	})
-	t := Table{Columns: []string{"instrument", "year", "fills", "bought", "sold", "commission"}}
-	if perAccount {
-		t.Columns = append([]string{"account"}, t.Columns...)
-	}
 	for _, k := range keys {
 		row := groups[k].row(k.instrument, strconv.Itoa(k.year), scales[k.account])
 		if perAccount {

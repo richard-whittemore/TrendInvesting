@@ -47,17 +47,19 @@ On the Mac, from the repository root:
 go run ./cmd/journal-query <report> [flags] <journal> [<journal> ...]
 ```
 
-Reports:
+The table lists what each report covers. Files containing a refusal mark,
+even a damaged one, show [only locations and fixed labels](#refused-reports)
+in place of recorded values.
 
 | Report | Answers |
 | --- | --- |
 | `orders` | orders planned, released and refused, trades skipped (sized but not ordered), order lifecycle changes, and orders retired without being sent |
-| `fills` | fill reports with quantity (negative for a sell), price, commission, client order ID, execution ID and engine response; a report the engine may have refused prints its IDs `(withheld)` and its input ID |
+| `fills` | fill reports with quantity (negative for a sell), price, commission, client order ID, execution ID and engine response |
 | `refusals` | refused orders, withheld sales back to 98%, engine-state changes (degraded, halted), and each fill, order status, retirement or clearance the engine refused (`report-refused`) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
 | `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, a split and its cash in lieu move it as the engine does, and a Turtle delisting closes it (below) |
 | `reconcile` | whether the fills agree with the account snapshots recorded in the journal; it fails, rather than report a clean result, when the log is empty or has a torn (uncommitted) tail, any journal compared nothing, fills came after an account's last snapshot (`-allow-trailing-fills` accepts those), or the selection holds a fill the engine refused, which it never reconciles. This is not the engine's morning reconciliation; the [glossary](glossary.md) ("Reconciled, reconciliation") tells the three apart |
-| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. It shows requested actions, including refused instructions. A clearance the engine marked refused (from rules 1.43.0) reads `refused, not cleared: (withheld), input <ID>`, with its account, operator and detail `(withheld)` ([Refused reports](#refused-reports)); beyond that it gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
+| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. It shows requested actions, including refused instructions. A clearance the engine marked refused (from rules 1.43.0) reads `refused, not cleared` ([Refused reports](#refused-reports)). Beyond that it gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
 
 Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `-to 2026-12-31` (UTC dates, both ends inclusive of the whole day) and
@@ -65,18 +67,19 @@ Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `orders`, `fills`, `refusals`, `positions`, `reconcile` and `operator`
 reports show the source journal in the first column; `totals` combines all selected journals.
 
-Every view reads both whole-share and fractional journals and prints shares.
+Every view reads both whole-share and fractional journals.
 For `positions`, `totals` and `reconcile`, legacy whole-share records are
 upcast to ticks with overflow checked when that account later declares the
 fractional scale (ADR 0026 D7-F). These views refuse negative legacy holdings
 during upcast, a fractional record followed by a whole-share record within one
-run's journal, or two different nonzero scales, naming the account. Each run's
-journal is judged on its own: two runs of one account that each cut over, or a
+run's journal, or two different nonzero scales. Only files without marks can
+name the account in an error. Each run's journal is judged on its own.
+For example, two runs of one account that each cut over, or a
 whole-share run named beside a fractional one, aggregate at the account's
 declared scale. They validate the entire supplied history before applying
 filters; narrowing a filter cannot bypass a refusal.
 Unsupported numeric scales are refused even on records otherwise skipped.
-The `totals` schema follows the selected records: a whole-share selection keeps
+When all files are unmarked, a whole-share selection in `totals` keeps
 its combined TOTAL, and a fractional selection includes a zero TOTAL for each
 selected known account even when no fill matches. Account snapshots declare
 account-wide units, including for an instrument with no selected fills.
@@ -118,18 +121,18 @@ $ journal-query fills -instrument BBB -from 2025-06-01 -to 2026-12-31 trading.js
 
 **Which trades did the engine accept for this order?**
 
-Take `client_order_id` from the `released` note in `orders`. Match it to the
+For a file with a mark, read the IDs and quantities privately at the file
+lines shown by `orders` and `fills`. Otherwise, take `client_order_id` from
+the `released` note in `orders`. Match it to the
 order reference at IBKR. In `fills`, match that same `client_order_id` and
 each `fill_id` (IBKR's execution ID). Compare the shares for every execution
 and check IBKR's open orders. Read the `engine` column.
 
 - `accepted` means the engine accepted the report. Count each execution ID
   once for that order. A repeated accepted report appears once.
-- `refused` means the engine marked this report as refused. Its instrument,
-  client order ID and execution ID print `(withheld)`, and `reason` gives
-  only the input's ID (`(withheld), input e5`): find that record in the log
-  to read the IDs to match at IBKR ([Refused reports](#refused-reports)).
-  Keep the log private. A refused report has its own row even if the same execution
+- `refused` means the engine marked this report as refused. Use the line in
+  the `journal` column to find the report in the private file
+  ([Refused reports](#refused-reports)). A refused report has its own row even if the same execution
   arrived again. IBKR may have made the trade. Rules 1.43.0 also used this
   mark when the engine counted a report and then failed
   ([engine](engine.md#a-report-counted-before-the-engine-failed)).
@@ -171,26 +174,23 @@ another (the engine always records the input it follows),
 two marks on one input, a mark with no reason, a mark with any field its
 version does not declare (exactly `input_id`, `input_type` and `reason`, and
 `outcome` at version 2, in that letter case) or stating one twice, or one
-recorded as an input. The message names the mark's record and the input it
-follows, and quotes nothing the mark recorded
-([Refused reports](#refused-reports)).
-Whether the engine counted that report is not known.
-`fills` still lists the file, with every unmarked fill, and the fill beside
-such a mark, `not recorded`, never `refused`; if the file also holds a
-version 2 processing failure, `fills` refuses it too. Such a
-mark outranks a version 2 processing failure in the same file: only a single
-failure paired with its own report reads as one the engine counted.
+recorded as an input. The diagnostic locates the mark and, for a decision
+that follows an input, the preceding input. It cannot establish whether the
+engine counted the report.
 
-A report the engine refused because its own values do not read (a fill of
-zero shares, say) is still refused by every report, `fills` included, with the
-record named (`record N: ...`), as for any record whose values are not valid:
-journal-query checks a record before it reads its mark.
+If the records otherwise pass validation, `fills` still lists the file. Every fill's
+values are withheld. Unmarked fills and fills beside damaged marks show
+`not recorded`. A separate, correctly paired refusal still shows `refused`.
+If the file also holds a version 2 mark, `fills` refuses it too. Damage takes
+precedence over a processing failure. Only a single failure paired with its
+own report says the engine counted it.
 
-Each report the engine refused is listed by `refusals` as `report-refused`,
-with its account, instrument and reason `(withheld)` and, in `detail`, the
-report's type and input ID (`execution.fill: (withheld), input e5`), and
-`totals` makes no `TOTAL` row for an account only a refused report names
-([Refused reports](#refused-reports)).
+Every view still rejects an invalid payload it reads, even a refused fill
+of zero shares. In a marked file the error gives the line and a fixed
+explanation, such as `line 2: invalid record payload (withheld)`.
+
+`refusals` lists each paired refusal as `report-refused`. Use its file line
+to read the original report privately ([Refused reports](#refused-reports)).
 
 Why was an order not sent, and did the engine change state?
 
@@ -217,9 +217,8 @@ placed by hand. A released sell has ended in the log when it shows a
 `lifecycle-canceled`, `lifecycle-invalid` or `retired` row, or the
 `accepted` executions in `fills` for that ID cover the full quantity. A
 status or retirement the engine refused shows as
-`engine-refused-lifecycle-canceled`, `engine-refused-retired` and so on, with
-its account and instrument `(withheld)` and a note of
-`refused by the engine: (withheld), input <ID>`
+`engine-refused-lifecycle` or `engine-refused-retired`. To check the status
+or match the order, read the indicated file line privately
 ([Refused reports](#refused-reports)). From rules 1.44.0 it changed nothing, so
 the order keeps the state it had before. An order not yet ended stays
 unfinished; one already ended (a late cancellation after a complete fill,
@@ -385,7 +384,10 @@ adds nothing to `fills`, `totals` or `positions`.
 
 The tool prints its error on one line and exits with status 1. It prints no
 table when it refuses, except that `reconcile` prints its table before it
-reports disagreements or fills no snapshot covers yet.
+reports disagreements, refused fills or fills no snapshot covers yet.
+Examples that quote record values apply only to files without marks.
+Verification errors omit file contents even if the reader could not
+determine whether the file contains a mark.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
@@ -397,8 +399,8 @@ reports disagreements or fills no snapshot covers yet.
 | `from "..." is not a YYYY-MM-DD date` (or `to`), or `the range runs backwards: from ... is after to ...` | Refuses before reading any file. | Write dates as `2026-01-31`, the earlier one first. |
 | `open ...: no such file or directory` or `permission denied` | Stops with the operating system's error; prints nothing. | Check the path. On the server, run it as `sudo -u ti-trader`. |
 | `...: refused, the hash chain does not verify: ... broken at record N` | The journal was edited, damaged or had a line removed in the middle. The file is refused whole, and with several files the whole query is refused, so you never read a partial answer. Dropping lines from the very end is not detectable by the chain alone (ADR 0017). For an end-of-run journal, giving the run's final record hash, if you have it recorded outside the journal, with `-final-hash` covers end truncation; without it, only the record chain is verified. For a durable log, `-final-hash` is refused, and journal-query does not detect a durable log that lost whole committed groups from its end: the engine's own chain of runs is the protection against that. | Keep the file as evidence; never edit it. Use the run's other file (log or journal) and compare. |
-| `...: refused, the journal does not verify: ...` | The journal's header or a line cannot be read (not a chain break). | As above. |
-| `...: refused, the durable log does not verify: ...` | A durable log (the engine's crash-safe log, ADR 0027) is damaged, not merely torn, and is refused whole. Only committed groups are ever reported: the uncommitted tail a crash can leave is left out silently. | Keep it as evidence; see `docs/runbooks/durable-log.md`, "An unrecoverable log". |
+| `...: refused, the journal does not verify` | The journal's header or a line cannot be read (not a chain break). | As above. |
+| `...: refused, the durable log does not verify` | A durable log (the engine's crash-safe log, ADR 0027) is damaged, not merely torn, and is refused whole. Only committed groups are ever reported: the uncommitted tail a crash can leave is left out silently. | Keep it as evidence; see `docs/runbooks/durable-log.md`, "An unrecoverable log". |
 | `... and ... overlap: over the sequences both hold they record the same history ...` | Refuses: a resumed run's log begins with every record of the log it resumed, and a second copy of a journal holds all its records again, so naming both would count that history twice. | Name one file per run ("Running it"). |
 | `...: record N: ... at schema version V, which this build does not read (it reads [...])` | Refuses a record from a newer or older build rather than guess at a figure. | Your `journal-query` is older than the engine that wrote the file. That can happen with an old copy on the Mac, or on the server after a rollback of the other programs. On the server, `ti-release --status` shows both builds. Use a `journal-query` from the engine's commit or a later one. |
 | `...: record N: ...` naming a value (a fill with a negative quantity or an unknown kind, say) | The chain only proves the file was not altered, so each record's values are checked too; the file is refused before any figure is printed. | Keep the file; open an issue with the record named. |
@@ -419,21 +421,35 @@ reports disagreements or fills no snapshot covers yet.
 | `...: no anchor given: an absent registry entry is not agreement with a final record hash` | Exits 1: an empty `-final-hash` is not a pass. | Give the value of `artefacts.final_record_hash` from the run's registry entry, or leave the flag off. |
 | `...: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: ...` | Every report but `fills` refuses the file; `fills` lists it with every unmarked fill `not recorded`, or refuses it too when it also holds a version 2 processing failure ("Example questions", above). | Leave the log unchanged. Read `fills` and the log's own lines, check every open order and execution at IBKR, and open an issue with the record named. |
 | `N fills not yet covered by a snapshot` | Prints the table of what was compared, then exits with status 1: those fills came after the account's last snapshot, so nothing has checked them. | Run it again after the next snapshot, or give `-allow-trailing-fills` when you accept that those fills are unchecked. |
-| `N fill(s) the engine refused are not reconciled: IBKR may still have made them ...` (also after a disagreement) | Prints the table of what was compared, then exits with status 1, with or without `-allow-trailing-fills`: the engine's book leaves a refused fill out, but IBKR may still have made the trade, and the log cannot tell. | Find each refused fill with `fills` (engine `refused`), read its execution ID from the log record its input ID names, and check it against IBKR's own trade records; if IBKR made it, follow the engine's runbook for a refused report ([engine](engine.md#a-venue-report-the-engine-refuses)). |
+| `N fill(s) the engine refused are not reconciled: IBKR may still have made them ...` (also after a disagreement) | Prints the table of what was compared, then exits with status 1, with or without `-allow-trailing-fills`: the engine's book leaves a refused fill out, but IBKR may still have made the trade, and the log cannot tell. | Find each refused fill with `fills` (engine `refused`), read its execution ID at the line shown in the `journal` column, and check it against IBKR's own trade records; if IBKR made it, follow the engine's runbook for a refused report ([engine](engine.md#a-venue-report-the-engine-refuses)). |
 | The `reconcile` table with rows marked `DISAGREES`, then `N disagreement(s) between the fills and the account snapshots` | Prints the whole table, then exits with the error. It does not decide which side is right. | Investigate before trusting either the fills or the snapshot: compare with IBKR (`docs/runbooks/reconciliation.md`). |
 
 ### Refused reports
 
-A report the engine refused can name another account anywhere: in its account
-field, inside a longer identifier, or escaped in the engine's reason. So no
-report prints anything a refused report recorded, masked or not: its account,
-instrument, client order ID, execution ID, decision ID, operator, detail and
-the engine's reason each print `(withheld)`, with the input's envelope ID
-(`(withheld), input e5`) so you can find the record in the log. The same holds
-for a fill beside a mark that cannot be paired. A refusal mark that cannot be
-read is named by its record and the input it follows, with its text withheld;
-a version 2 processing failure says `state needs investigation` the same way.
-The log itself keeps every value: keep it private (ADR 0028).
+A refusal can name another account anywhere, even inside an envelope ID
+or an escaped reason. If a journal or the committed part of a durable log
+contains **any** `strategy.input.refused` mark, including a damaged or
+misplaced one, every view and error withholds recorded identifiers, text and
+values from **that entire file** (ADR 0028). This includes records before
+the mark and records outside the filter. Filters still use the original
+values. The rule is the same for text, CSV and JSON.
+
+Use the `journal` column to locate the original record privately. For example,
+`run.log:line 8` means the eighth line, counting the header and commit lines.
+The `seq` column counts records only. Other cells show `(withheld)` or fixed
+labels such as the fill outcome, `report-refused` or the reconciliation
+verdict. Even an accepted fill in that file has its IDs, quantities and
+prices withheld. Files without marks keep their normal rows. Because
+`totals` combines files, it checks the sums but shows one `(withheld)` row
+if **any** supplied file has a mark.
+
+When reporting a damaged mark or processing failure, the tool gives the
+mark's line and, for a grouped decision, the preceding input's line. A mark before the first input
+has no preceding input. A paired version 2 failure says
+`state needs investigation`. Errors never quote the recorded reason or
+validation text from a marked file. Reconciliation still reports counts of
+disagreements, refused fills and unchecked fills. Keep the original file
+private and unchanged.
 
 ## What it reads, and what it does not
 

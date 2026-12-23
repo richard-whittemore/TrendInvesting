@@ -49,7 +49,7 @@ type fillEvidence struct {
 // fillOutcomes pairs marks before filtering or collapsing redeliveries.
 // If a mark names the wrong input, even the unmarked report it names may
 // have been refused. No unmarked fill in that file can prove acceptance.
-// Neither verdict prints any text the mark recorded (withheldMark).
+// Only line positions identify the mark and input (docs/manual/journal-query.md, "Refused reports").
 func fillOutcomes(j Journal) fillEvidence {
 	var entries []journal.Entry
 	version := j.Header.StrategyVersion
@@ -63,32 +63,39 @@ func fillOutcomes(j Journal) fillEvidence {
 		}
 	}
 	evidence := fillEvidence{marks: journal.Refusals(entries)}
-	for _, entry := range entries {
-		if entry.Envelope.Type == event.InputRefusedEventType && entry.Envelope.SchemaVersion == event.InputProcessingFailedVersion {
-			evidence.failureMarked = true
-		}
-	}
-	// Refusals reads only decisions. A mark filed as an input cannot
-	// establish which report was refused (ADR 0027).
 	input := -1
 	for i, entry := range entries {
 		if entry.Kind == journal.KindInput {
 			input = i
 		}
-		seq := j.Records[i].Sequence
+		if entry.Envelope.Type != event.InputRefusedEventType {
+			continue
+		}
+		if entry.Envelope.SchemaVersion == event.InputProcessingFailedVersion {
+			evidence.failureMarked = true
+		}
+		// Refusals indexes verdicts by input. Diagnose the decision itself,
+		// including an orphan or a mark filed as an input (ADR 0027).
+		line := j.markedLines[i]
 		var damage error
-		if entry.Kind != journal.KindDecision && entry.Envelope.Type == event.InputRefusedEventType {
-			damage = fmt.Errorf("record %d: a refusal mark is recorded as an input, so which report it refuses is not known", seq)
-		} else if why := undeclared(entry.Envelope, entries, input); why != "" {
-			damage = fmt.Errorf("record %d: the refusal mark %s, so which report it refuses, and how, is not known", seq, why)
-			// journal.Refusals may have read this mark as a plain verdict on
-			// the input before it; no report may print that verdict (fail
-			// closed, AGENTS.md; ADR 0027).
-			if input >= 0 {
+		switch {
+		case entry.Kind != journal.KindDecision:
+			damage = fmt.Errorf("line %d: a refusal mark is recorded as an input", line)
+		case input < 0:
+			damage = fmt.Errorf("line %d: the refusal mark has no preceding input", line)
+		default:
+			cause := j.markedLines[input]
+			mark := evidence.marks[input]
+			if why := undeclared(entry.Envelope, entries[input].Envelope.ID); why != "" {
+				damage = fmt.Errorf("line %d: the refusal mark after input line %d %s", line, cause, why)
 				evidence.marks[input] = journal.Refusal{Damaged: damage}
+			} else if mark.Damaged != nil {
+				message := fmt.Sprintf("line %d: the refusal mark after input line %d is damaged", line, cause)
+				if errors.Is(mark.Damaged, journal.ErrProcessingFailed) {
+					message = fmt.Sprintf("line %d: %v: the engine counted input line %d and then failed", line, journal.ErrProcessingFailed, cause)
+				}
+				damage = withheldError{message, mark.Damaged}
 			}
-		} else if mark, marked := evidence.marks[i]; marked && mark.Damaged != nil {
-			damage = withheldMark{seq: seq, input: entry.Envelope.ID, err: mark.Damaged}
 		}
 		switch {
 		case damage == nil:
@@ -104,26 +111,6 @@ func fillOutcomes(j Journal) fillEvidence {
 	return evidence
 }
 
-// withheldMark is a mark journal.Refusals could not read, or read as a
-// processing failure, naming only its record and the input it follows: its
-// text quotes what the mark recorded, which can name another account in any
-// form, so it is never printed (docs/manual/journal-query.md, "Refused
-// reports"; ADR 0028). errors.Is and errors.As still see err.
-type withheldMark struct {
-	seq   uint64
-	input string
-	err   error
-}
-
-func (w withheldMark) Error() string {
-	if errors.Is(w.err, journal.ErrProcessingFailed) {
-		// The sentinel's own words, never the mark's.
-		return fmt.Sprintf("record %d: %v: the refusal mark on input %s says the engine counted it and then failed (its text withheld)", w.seq, journal.ErrProcessingFailed, w.input)
-	}
-	return fmt.Sprintf("record %d: the refusal mark on input %s is damaged (its text withheld), so which report it refuses, and how, is not known", w.seq, w.input)
-}
-func (w withheldMark) Unwrap() error { return w.err }
-
 // markFields is each mark version's declared fields, in the case they are
 // recorded in (event.InputRefusedPayload, event.InputProcessingFailedPayload).
 var markFields = map[uint32][]string{
@@ -135,14 +122,14 @@ var markFields = map[uint32][]string{
 // field its version does not declare (in any other case too), a field stated
 // twice, or an envelope naming no causing input or another than the one it
 // follows (the engine stamps the input's ID, replay.Stamp). It quotes none
-// of the mark's text (withheldMark). The JSON decoders match keys ignoring
+// of the mark's text (ADR 0028). The JSON decoders match keys ignoring
 // case and keep the last of two, so any such mark is damaged rather than read as a verdict (fail
 // closed, AGENTS.md; ADR 0027). A version this build does not read, or a
 // payload that is not an object, is left to journal.Refusals, which refuses
 // it.
-func undeclared(mark event.Envelope, entries []journal.Entry, input int) string {
+func undeclared(mark event.Envelope, inputID string) string {
 	declared, known := markFields[mark.SchemaVersion]
-	if mark.Type != event.InputRefusedEventType || !known {
+	if !known {
 		return ""
 	}
 	seen := map[string]bool{}
@@ -155,12 +142,12 @@ func undeclared(mark event.Envelope, entries []journal.Entry, input int) string 
 		}
 		seen[key] = true
 	}
-	if input >= 0 && mark.CausationID != entries[input].Envelope.ID {
+	if mark.CausationID != inputID {
 		if mark.CausationID == "" {
-			return fmt.Sprintf("names no cause, not the input %s it follows", entries[input].Envelope.ID)
+			return "names no cause"
 		}
 		// The cause it names is the mark's own text, so it is not quoted.
-		return fmt.Sprintf("names another cause than the input %s it follows", entries[input].Envelope.ID)
+		return "names another cause"
 	}
 	return ""
 }

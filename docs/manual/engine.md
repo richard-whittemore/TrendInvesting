@@ -403,18 +403,14 @@ strategies do. The refusal still reaches the adapter, which still stops.
   counted a report is not known`), and refuses the buys of a Momentum rebalance
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
   at IBKR, and open an issue.
-- [`journal-query fills`](journal-query.md) shows each refused fill with its
-  identifiers and the engine's reason withheld and its input ID: read the
-  client order ID and execution ID from that record in the log and match both
-  at IBKR. Count only `accepted` rows. If a refusal cannot be
-  paired with its input, unmarked fills show `not recorded`, and every other
-  journal-query report refuses the file (`fills` too, if the file also holds a
-  processing failure). No report prints a
-  refused report's account, identifiers or reason, or a damaged mark's text:
-  each reads `(withheld)` with the input ID
-  ([journal-query](journal-query.md#refused-reports)). Every query refuses a version 2
-  failure paired alone with its report; beside a mark that cannot be paired,
-  the unpaired mark is what is reported.
+- [`journal-query fills`](journal-query.md#refused-reports) gives the file
+  line and engine outcome for each fill in a file with a refusal mark.
+  Every view and error withholds recorded values from the entire file.
+  Read the client order ID and execution ID privately at that line and
+  match both at IBKR. Count only `accepted` rows. If a mark cannot be paired,
+  unmarked fills show `not recorded` and every other query refuses the file.
+  A version 2 mark also stops `fills`. An unpaired mark takes precedence
+  over a processing failure.
 - Journal-query's `totals`, `positions` and `reconcile` count no refused
   fill, and `reconcile` fails on any selection holding one, even one whose
   execution was later redelivered and accepted; `orders` lists a refused status or retirement as `engine-refused-...`,

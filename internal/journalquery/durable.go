@@ -2,6 +2,7 @@ package journalquery
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 
@@ -31,7 +32,12 @@ func loadDurableLog(name string, data []byte) (Journal, error) {
 func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 	recovery, err := journal.RecoverLog(r)
 	if err != nil {
-		return Journal{}, fmt.Errorf("%s: refused, the durable log does not verify: %w", name, err)
+		message := name + ": refused, the durable log does not verify"
+		var damage *journal.LogDamageError
+		if errors.As(err, &damage) {
+			message += fmt.Sprintf(" at line %d", damage.Line)
+		}
+		return Journal{}, withheldError{message, err}
 	}
 	// A log's header states no span (ADR 0027), so Header stays zero.
 	loaded := Journal{Name: name, LogHeader: recovery.Header, Recovery: &recovery}
@@ -41,6 +47,19 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 	// A log's sequence is contiguous from 1 and RecoverLog has checked it.
 	for i, entry := range recovery.Entries {
 		loaded.Records = append(loaded.Records, journal.Record{Sequence: uint64(i + 1), Kind: entry.Kind, Envelope: entry.Envelope})
+	}
+	if loaded.hasMark() {
+		// The header and each preceding group's commit occupy one line
+		// apiece (ADR 0027). Only committed inputs start groups.
+		line := 2
+		loaded.markedLines = make([]int, len(loaded.Records))
+		for i, r := range loaded.Records {
+			if i > 0 && r.Kind == journal.KindInput {
+				line++
+			}
+			loaded.markedLines[i] = line
+			line++
+		}
 	}
 	return loaded, nil
 }

@@ -15,7 +15,7 @@ func refusedFill(id string) rec {
 
 // A refused partial fill must not complete another order on the same stock
 // and side (ADR 0027, "A venue report the engine refuses" in docs/manual/engine.md).
-func TestFillsIdentifyEachOrderAndRefusedExecution(t *testing.T) {
+func TestFillsDistinguishOutcomesWithoutIdentifiers(t *testing.T) {
 	release := func(id string) rec {
 		p := event.OrderReleasedPayload{AccountID: "I", ClientOrderID: id, PlanID: "plan-" + id, Tag: "t", InstrumentID: "AAA",
 			Side: "buy", Quantity: 5, LimitPrice: 2.5, Mode: "paper", Send: true, Figures: cashFigures}
@@ -33,13 +33,13 @@ func TestFillsIdentifyEachOrderAndRefusedExecution(t *testing.T) {
 			if err != nil || len(fills.Rows) != 2 {
 				t.Fatalf("fills: %v %v", fills.Rows, err)
 			}
-			for row, want := range []map[string]string{
-				{"client_order_id": "c-one", "fill_id": "one", "quantity": "3", "engine": "accepted", "reason": "-"},
-				{"client_order_id": "(withheld)", "fill_id": "(withheld)", "quantity": "2", "engine": "refused", "reason": "(withheld), input e5"},
-			} {
-				for column, value := range want {
-					if got := cell(fills, row, column); got != value {
-						t.Errorf("row %d %s = %q, want %q", row, column, got, value)
+			for row, want := range []string{"accepted", "refused"} {
+				if got := cell(fills, row, "engine"); got != want {
+					t.Errorf("row %d engine = %q, want %q", row, got, want)
+				}
+				for _, column := range []string{"client_order_id", "fill_id", "quantity", "reason"} {
+					if got := cell(fills, row, column); got != "(withheld)" {
+						t.Errorf("row %d %s = %q, want it withheld", row, column, got)
 					}
 				}
 			}

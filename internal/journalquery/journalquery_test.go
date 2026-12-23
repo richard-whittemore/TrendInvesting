@@ -29,15 +29,18 @@ func build(t *testing.T, recs ...rec) []byte {
 	return buildVersion(t, "s", recs...)
 }
 
-func buildVersion(t *testing.T, version string, recs ...rec) []byte {
+func fixtureEntries(t *testing.T, version string, recs []rec) []journal.Entry {
 	t.Helper()
 	var entries []journal.Entry
-	var start, end time.Time
 	input := ""
 	for i, r := range recs {
+		id := fmt.Sprintf("e%d", i+1)
 		payload, causation, recorded := r.payload, markCause(r, input), r.at
 		if w, ok := payload.(stamped); ok {
 			payload = w.payload
+			if w.id != "" {
+				id = w.id
+			}
 			if w.causation != "" || w.uncaused {
 				causation = w.causation
 			}
@@ -46,17 +49,26 @@ func buildVersion(t *testing.T, version string, recs ...rec) []byte {
 			}
 		}
 		if r.kind == journal.KindInput {
-			input = fmt.Sprintf("e%d", i+1)
+			input = id
 		}
 		raw, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)
 		}
 		entries = append(entries, journal.Entry{Kind: r.kind, Envelope: event.Envelope{
-			ID: fmt.Sprintf("e%d", i+1), Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
+			ID: id, Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
 			EventTime: r.at, RecordedAt: recorded, CausationID: causation, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
 			PayloadHash: event.HashPayload(raw), Payload: raw,
 		}})
+	}
+	return entries
+}
+
+func buildVersion(t *testing.T, version string, recs ...rec) []byte {
+	t.Helper()
+	entries := fixtureEntries(t, version, recs)
+	var start, end time.Time
+	for _, r := range recs {
 		if r.kind == journal.KindInput {
 			if start.IsZero() || r.at.Before(start) {
 				start = r.at
@@ -107,9 +119,10 @@ func plannedPayload(instrument, side string) event.OrderPlannedPayload {
 	}
 }
 
-// stamped is a payload whose envelope states a causing input (or, when
+// stamped is a payload whose envelope has a custom ID, a causing input (or, when
 // uncaused, none) or a time recorded other than its rec's own.
 type stamped struct {
+	id        string
 	payload   any
 	causation string
 	uncaused  bool
@@ -465,31 +478,8 @@ func buildLog(t *testing.T, uncommitted bool, recs ...rec) []byte {
 func buildLogVersion(t *testing.T, version string, uncommitted bool, recs ...rec) []byte {
 	t.Helper()
 	var groups [][]journal.Entry
-	input := ""
-	for i, r := range recs {
-		payload, causation, recorded := r.payload, markCause(r, input), r.at
-		if w, ok := payload.(stamped); ok {
-			payload = w.payload
-			if w.causation != "" || w.uncaused {
-				causation = w.causation
-			}
-			if !w.recorded.IsZero() {
-				recorded = w.recorded
-			}
-		}
-		if r.kind == journal.KindInput {
-			input = fmt.Sprintf("e%d", i+1)
-		}
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e := journal.Entry{Kind: r.kind, Envelope: event.Envelope{
-			ID: fmt.Sprintf("e%d", i+1), Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
-			EventTime: r.at, RecordedAt: recorded, CausationID: causation, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
-			PayloadHash: event.HashPayload(raw), Payload: raw,
-		}}
-		if r.kind == journal.KindInput {
+	for _, e := range fixtureEntries(t, version, recs) {
+		if e.Kind == journal.KindInput {
 			groups = append(groups, nil)
 		}
 		groups[len(groups)-1] = append(groups[len(groups)-1], e)

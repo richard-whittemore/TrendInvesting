@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 )
@@ -15,6 +16,25 @@ import (
 type Table struct {
 	Columns []string
 	Rows    [][]string
+}
+
+// addWithheld builds a row from positions and a fixed verdict only. Never
+// pass recorded text as the verdict (docs/manual/journal-query.md, "Refused reports").
+func (t *Table) addWithheld(it item, column, verdict string) {
+	row := make([]string, len(t.Columns))
+	for i, name := range t.Columns {
+		switch name {
+		case "journal":
+			row[i] = fmt.Sprintf("%s:line %d", it.journal, it.line)
+		case "seq":
+			row[i] = strconv.FormatUint(it.seq, 10)
+		case column:
+			row[i] = verdict
+		default:
+			row[i] = withheld
+		}
+	}
+	t.Rows = append(t.Rows, row)
 }
 
 // WriteText prints the table aligned, with a header row.

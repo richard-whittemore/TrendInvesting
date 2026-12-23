@@ -15,9 +15,8 @@ import (
 // asked for), the order lifecycle changes it recorded, and the released
 // orders retired without being sent (ADR 0026, point 2, "Boost", amended
 // 2026-10-22), for the records that pass f. An order status or retirement
-// the engine marked refused is listed with "engine-refused-" before its event,
-// its instrument, account and note withheld: it did not end the order
-// (docs/manual/engine.md, "A venue report the engine refuses").
+// the engine marked refused did not end the order. Marked files show only
+// positions and fixed verdicts (docs/manual/journal-query.md, "Refused reports").
 func Orders(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
@@ -32,9 +31,15 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 			var instrument, event, side, note string
 			var quantity, scale int64
 			var price float64
-			refusal := ""
 			if r := it.rejected; r != nil {
-				it.lifecycle, it.retired, refusal = r.lifecycle, r.retired, r.inputID
+				if (r.lifecycle != nil || r.retired != nil) && f.keep(it, r.instrument()) {
+					event = "engine-refused-lifecycle"
+					if r.retired != nil {
+						event = "engine-refused-retired"
+					}
+					t.addWithheld(it, "event", event)
+				}
+				continue
 			}
 			switch {
 			case it.planned != nil:
@@ -73,12 +78,12 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 			if !f.keep(it, instrument) {
 				continue
 			}
-			if refusal != "" {
-				// Selected by what it recorded, printed withheld.
-				event, instrument, note = "engine-refused-"+event, withheld, "refused by the engine: "+withheldInput(refusal)
+			if it.line != 0 {
+				t.addWithheld(it, "", "")
+				continue
 			}
 			t.Rows = append(t.Rows, []string{
-				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), it.accountColumn(), instrument,
+				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), dash(it.account), instrument,
 				event, dash(side), eventpkg.FormatQuantity(quantity, scale), money(price), note,
 			})
 		}
@@ -89,11 +94,9 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 // Refusals lists the orders the risk gate refused, the sales back to 98% it
 // withheld (a lapse included), and the engine-state changes (degraded,
 // halted) for the records that pass f, and each fill, order status,
-// retirement or clearance the engine marked refused, with all it recorded
-// withheld but its input ID (docs/manual/engine.md, "A venue report the engine refuses"). A refused
-// clearance has no instrument, so an instrument filter drops it. An engine-state
-// change with no instrument scope covers the whole engine, so an instrument
-// filter keeps it.
+// retirement or clearance the engine marked refused (docs/manual/journal-query.md,
+// "Refused reports"). An instrument filter drops a clearance, which has
+// no instrument, and keeps a state change that covers the whole engine.
 func Refusals(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
@@ -105,38 +108,43 @@ func Refusals(journals []Journal, f Filter) (Table, error) {
 			return Table{}, err
 		}
 		for _, it := range items {
-			var row []string
+			var instrument, event, reason, detail string
 			switch {
 			case it.refused != nil:
 				p := it.refused
 				if !f.keep(it, p.InstrumentID) {
 					continue
 				}
-				row = []string{p.InstrumentID, "refused", p.Reason, p.Detail}
+				instrument, event, reason, detail = p.InstrumentID, "refused", p.Reason, p.Detail
 			case it.withheld != nil:
 				p := it.withheld
 				if !f.keep(it, p.InstrumentID) {
 					continue
 				}
-				row = []string{p.InstrumentID, "sale-withheld", p.Reason, p.Detail}
+				instrument, event, reason, detail = p.InstrumentID, "sale-withheld", p.Reason, p.Detail
 			case it.rejected != nil:
 				r := it.rejected
 				if !f.keep(it, r.instrument()) {
 					continue
 				}
-				row = []string{withheld, "report-refused", withheld, r.inputType + ": " + withheldInput(r.inputID)}
+				event = "report-refused"
 			case it.engine != nil:
 				p := it.engine
 				if !engineInScope(p.ScopeInstrumentIDs, f.Instrument) || !f.keepAccount(it) || !f.keepTime(it.at) {
 					continue
 				}
-				row = []string{dash(strings.Join(p.ScopeInstrumentIDs, ";")), "engine-state", p.State + ":" + p.Reason, p.Detail}
+				instrument, event, reason, detail = dash(strings.Join(p.ScopeInstrumentIDs, ";")), "engine-state", p.State+":"+p.Reason, p.Detail
 			default:
 				continue
 			}
-			t.Rows = append(t.Rows, append([]string{
-				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), it.accountColumn(),
-			}, row...))
+			if it.line != 0 {
+				t.addWithheld(it, "event", event)
+				continue
+			}
+			t.Rows = append(t.Rows, []string{
+				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), dash(it.account),
+				instrument, event, reason, detail,
+			})
 		}
 	}
 	return t, nil

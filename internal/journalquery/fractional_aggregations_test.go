@@ -108,11 +108,6 @@ func TestFractionalTotalsIncludeSelectedAccountsWithoutFills(t *testing.T) {
 		{"no-fill-in-date-range", "", "2026-03-01", "2026-03-31", []rec{
 			scaledSnapshot("synthetic", 72500, 10000, d), scaledFill("synthetic", "later", "buy", 1, 10000, at(time.April, 2)),
 		}},
-		// A refused report is in no figure but still declares its
-		// account's scale (ADR 0026, D7-F).
-		{"refused-fill-only-in-date-range", "", "2026-04-01", "2026-04-30", []rec{
-			scaledSnapshot("synthetic", 72500, 10000, d), scaledFill("synthetic", "later", "buy", 1, 10000, at(time.April, 2)), markOf("e2", event.FillEventType),
-		}},
 		{"no-fill-in-instrument", "BBB", "", "", []rec{
 			scaledSnapshot("synthetic", 72500, 10000, d), scaledFill("synthetic", "other", "buy", 1, 10000, d),
 		}},
@@ -127,6 +122,21 @@ func TestFractionalTotalsIncludeSelectedAccountsWithoutFills(t *testing.T) {
 				t.Fatalf("missing zero fractional TOTAL: %+v: %v", tab, err)
 			}
 		})
+	}
+}
+
+// Even a selection holding only a refusal declares fractional units
+// (ADR 0026 D7-F), while the file's totals stay withheld (ADR 0028).
+func TestRefusedFillAloneInRangeDeclaresFractionalScale(t *testing.T) {
+	f, err := journalquery.NewFilter("synthetic", "", "2026-04-01", "2026-04-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, js := range inBothFormats(t, scaledSnapshot("synthetic", 72500, 10000, at(time.March, 2)),
+		scaledFill("synthetic", "later", "buy", 1, 10000, at(time.April, 2)), markOf("e2", event.FillEventType)) {
+		if totals := requireWithheldTotals(t, js, f); totals.Columns[0] != "account" {
+			t.Errorf("missing fractional account column: %v", totals.Columns)
+		}
 	}
 }
 
