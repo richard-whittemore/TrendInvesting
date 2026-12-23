@@ -114,7 +114,7 @@ func TestALogWhoseOnlyCloseWasRefusedFailsTheReplay(t *testing.T) {
 	var out bytes.Buffer
 	pass, err := WriteReport(&out, "c", logs)
 	if err != nil || pass || !strings.Contains(out.String(), "account joint (boost): no session compared") ||
-		!strings.Contains(out.String(), "1 log(s) hold a close the candidate refused") {
+		!strings.Contains(out.String(), "1 log(s) lack sufficient evidence for a candidate refusal") {
 		t.Fatalf("WriteReport = %v, %v, want a FAIL naming no session compared:\n%s", pass, err, out.String())
 	}
 }
@@ -190,15 +190,15 @@ func TestRefusedClosesCountInputsButNameEachNewYorkDateOnce(t *testing.T) {
 	}
 }
 
-// TestRefusalCountPointsOnlyToListedCloses: only refused closes are
-// judged separately (docs/manual/shadow-replay.md, "What it does not check").
-func TestRefusalCountPointsOnlyToListedCloses(t *testing.T) {
-	const count = "  the candidate refused 1 input(s). The replay compares the records each refusal changed"
+// TestRefusalCountPointsToListedRefusals checks both displays
+// (docs/manual/shadow-replay.md, "Reading the result").
+func TestRefusalCountPointsToListedRefusals(t *testing.T) {
+	const count = "  the candidate refused 1 input(s). The replay compares the records each refusal changed, and each refusal listed below is judged separately"
 	for _, tc := range []struct {
-		name, inputType, want string
+		name, inputType string
 	}{
-		{"fill", event.FillEventType, count},
-		{"close", event.SessionClosedEventType, count + ", and a refused close is judged on its own below"},
+		{"fill", event.FillEventType},
+		{"close", event.SessionClosedEventType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inputs := sessionInputs(t)[:2]
@@ -213,8 +213,8 @@ func TestRefusalCountPointsOnlyToListedCloses(t *testing.T) {
 			if _, err := WriteReport(&out, "c", logs); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(out.String(), tc.want+"\n") {
-				t.Fatalf("want refusal line %q:\n%s", tc.want, out.String())
+			if !strings.Contains(out.String(), count+"\n") {
+				t.Fatalf("want refusal line %q:\n%s", count, out.String())
 			}
 		})
 	}
@@ -291,7 +291,7 @@ func TestARefusedCloseFailsTheLogBesideAnAcceptedOne(t *testing.T) {
 	}
 	for _, want := range []string{
 		"the candidate refused the close of 1 session(s) production's log does not record as refused the same way, so this log fails: 2026-01-06",
-		"1 log(s) hold a close the candidate refused that production's log does not record as refused the same way",
+		"1 log(s) lack sufficient evidence for a candidate refusal",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("report does not say %q:\n%s", want, out.String())
@@ -462,7 +462,8 @@ func TestSameRecordedRefusal(t *testing.T) {
 		{"a mark with an empty reason", map[int]journal.Refusal{1: {}}, 1, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := sameRecordedRefusal(tc.marks, tc.position, tc.reason); got != tc.want {
+			group := []journal.Entry{{Kind: journal.KindInput, Envelope: fill}, mark(fill.ID, fill.Type, reason)}
+			if got := sameRecordedRefusal(tc.marks, tc.position, tc.reason, group); got != tc.want {
 				t.Fatalf("sameRecordedRefusal = %v, want %v", got, tc.want)
 			}
 		})

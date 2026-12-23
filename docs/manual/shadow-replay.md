@@ -33,9 +33,9 @@ This replaces a second "UAT" server. IBKR allows one session per login, a
 second server would split the free market-data allowance and cost money
 each month, and weeks of live running on it would cover fewer sessions than
 the logs already hold, month-ends included. The replay re-decides every
-real session to date in minutes, but only the sessions recorded under the
-rules version production runs now decide whether it passes: those
-recorded under older rules are reported, not gated (see "Logs recorded
+real session to date in minutes. It checks decisions and candidate
+refusals in every log under the rules version production runs now.
+Logs under older rules have narrower checks (see "Logs recorded
 under older rules" below). Right after a rule change that can be a short
 span; the report names each account's first and last gated session. The
 pre-install comparison runs on the Mac mini or in CI. The [IRA month
@@ -299,10 +299,11 @@ fresh-run approval.
 The report has one paragraph per log: the strategy, the account (masked),
 the mode, the rules version its header records, the build that recorded it
 and the candidate re-deciding it, and how many records, inputs and
-decisions it holds. Its session count and span (`over N session(s), A to
+decisions it holds; when the replay stopped, the input and decision counts
+are those it reached before the stop, and say so. Its session count and span (`over N session(s), A to
 B`) cover only the closes the candidate recorded and accepted, not every
-close the log holds. When the candidate refused a close, the paragraph names
-each such date once (below). Then one line per difference:
+close the log holds. The paragraph lists refusals as described below,
+then gives each decision difference its own line.
 
 ```text
 difference: account <account …67>, session 2026-12-01, record 4182 (strategy.order.planned order-planned:…): changed, in the group of input session:… (market.session.closed): payload.quantity: recorded 12, candidate 11
@@ -334,21 +335,49 @@ of those logs: the account is read from the configuration each log opens
 with, before anything else in it is decoded. A session held by two logs is counted once: a resumed run's log
 begins with a copy of the log it resumed (ADR 0027 §6).
 A session counts only if the candidate recorded and accepted its close.
-A refused close never counts as a compared session, and it fails its log:
-the candidate never re-decided that session, so the replay cannot vouch for
-it, whatever else in the log matched and whatever is declared. The paragraph
-says `the candidate refused the close of N session(s) production's log does
-not record as refused the same way, so this log fails:` with each date. The
-one exception is a close production's log records as refused with the same
-reason, read from its `strategy.input.refused` mark; a mark that cannot be
-read, or names another reason, is not that. A run records that mark only for
-fills, order reports, retirements and clearances, never for a close, so
-today every close the candidate refuses fails its log. A refused close's
-decisions are still compared with the log's too. In a log under older rules
-a refused close is reported and, like that log's differences other than a
-strategy identity difference, does not decide the result: its line ends
-`reported for investigation, and the refused close itself does not decide the
-result`, and you investigate it before approving.
+A refused close never counts, even when neither side made a decision.
+
+**Every candidate refusal needs evidence.** The line `the candidate refused
+N input(s)` counts each refused input once, even if the error message was
+empty. It appears only when the count is positive. Under the current rules,
+a refusal without the evidence required for its input type fails the log.
+This holds even if every decision matches or every difference is declared.
+The replay still compares all decisions of the refused input and continues
+to the next input, except after a processing failure (below).
+
+- **Fills, order lifecycle reports, retirements and clearances** require
+  exactly one readable version 1 `strategy.input.refused` mark in the
+  **candidate's own committed group** for that input. The mark must name
+  its ID and type. A missing, unreadable, misplaced or duplicate mark fails
+  the check even if production recorded the same reason, and so does a
+  mark that states a field twice (two `input_id`s, say) or states any field
+  other than `input_id`, `input_type` and `reason` in that exact case
+  (`INPUT_TYPE`, say), which is read as unreadable. With a valid
+  mark, ordinary decision comparison judges any change to the record.
+  A version 2 processing failure means the engine counted the report
+  before it failed, which blocks restart
+  ([engine](engine.md#a-report-counted-before-the-engine-failed), ADR 0027).
+  Under current rules this fails the log even if production recorded the
+  same failure or a declaration covers the new mark. The candidate's books
+  then hold the report and not what follows from it, so, as the engine
+  does, the replay applies nothing further, whether the candidate's engine
+  returned its typed failure or only wrote the version 2 mark: it compares that input's
+  records, then stops with `the candidate's engine failed processing input
+  …`, and no later input or session close of that log is compared
+  (ADR 0027, note of 2026-12-17).
+- **Every other input, including a session close**, requires a readable
+  refusal in production's log for that input with the same non-empty reason.
+  Today the engine records refusal marks only for the four venue reports
+  above, so a candidate refusal of any other input fails the check.
+
+The report names each refused close once per New York date. It lists
+other refusals that failed the check individually by record, input type,
+ID and reason, for example `record 12 ("market.mark.recorded" "mark:a"): "stale"`.
+The label `[no single readable candidate mark]` identifies a venue report
+that failed the version 1 check. The final line counts each affected log once,
+even if it contains both kinds of refusal. A copied prefix counts in each
+log that holds it. Under older rules both lists are for investigation
+only and consume no declarations.
 
 A log holding only a valid header is reported as `abandoned start, nothing to
 compare`: a start that crashed or was refused before its first record
@@ -361,12 +390,12 @@ The last line is the result:
 
 - **PASS** means every decision of every session in every log under the
   current rules matched production's, except for differences declared in
-  advance, each shown with its declaration. The candidate decides the past
-  as production did for every close it accepted. The session count is of
+  advance, each shown with its declaration. Every candidate refusal under
+  the current rules passed the evidence check. The session count is of
   distinct account sessions whose close the candidate accepted.
 - **FAIL** means at least one undeclared difference, or a log that could
-  not be read or replayed to its end, or a close the candidate refused under
-  the current rules, or an account with no session
+  not be read or replayed to its end, or a candidate refusal without the
+  required evidence under current rules, or an account with no session
   compared under the current rules, or a log under older rules that names no
   account, or a refused candidate identity under any rules version, or
   no log holding a run at all. A
@@ -377,7 +406,8 @@ installing this build.` It includes each instruction that applies.
 
 | Cause | Instruction on the FAIL line |
 | --- | --- |
-| A log cannot be replayed to its end, a close failed the refusal check, an older log names no account, the replay found a `strategy identity` difference, or the candidate's strategy identity was refused | `Repair the defect or obtain complete, valid evidence.` |
+| A log cannot be replayed to its end, an older log names no account, the replay found a `strategy identity` difference, or the candidate's strategy identity was refused | `Repair the defect or obtain complete, valid evidence.` |
+| An input failed the refusal check under current rules | `Repair the defect or obtain complete, valid evidence.` If production refused the same input too, [take the result to the owner](#at-a-fresh-run-approval) before any install. |
 | An undeclared difference that a declaration can cover | `Fix unintended differences. Declare only reviewed, intentional changes.` |
 | A log is missing (when named or when opened), no log holds a run, or an account lacks a compared session | `Copy the complete running logs and re-run.` |
 
@@ -395,12 +425,12 @@ So, for each strategy, the replay takes the **newest rules version any of
 the copied logs records** as the rules production runs now:
 
 - Logs recorded under that version **must match**, or differ only as
-  declared. They decide PASS or FAIL.
+  declared. Every candidate refusal must also pass the evidence check.
 - Logs recorded under an **older** version are still replayed, and printed
   after the others under `Logs recorded under older rules`, each with its
   rules version (`rules 1.31.0, older than 1.34.0, …`). Differences appear
-  as `reported difference` lines. Declarations do not apply. A changed
-  decision, a stop or an inability to replay an older log does not by
+  as `reported difference` lines. Declarations do not apply. A candidate
+  refusal, changed decision, stop or inability to replay an older log does not by
   itself fail the replay.
 
 The following checks still apply to older logs, even if replay stops early.
@@ -500,9 +530,12 @@ that matched nothing is listed as "declared but not seen", which does not
 fail the replay but tells you the change did not do what it said it would;
 for the committed logs' declarations `make check` fails on it (above).
 A `strategy identity` difference can never be declared.
-An input the candidate refuses before deciding anything can never be
-declared, nor can a configuration this build hashes differently from the
-hash the run was recorded under: the `configuration` kind covers only a
+A declaration can cover a difference in a refusal mark. It cannot supply
+missing evidence for the refusal itself. For example, if the candidate
+refuses a fill for the same reason as production but omits the mark,
+declaring the `not re-decided` mark still leaves the log failing.
+Neither `input not recorded` nor a configuration this build hashes
+differently can be declared. The `configuration` kind covers only a
 configuration input read differently under the same hash.
 
 Declarations for the server's logs, which are never committed, are kept
@@ -550,17 +583,21 @@ Run it before you approve a fresh run on a new build
 ([durable-log runbook](../runbooks/durable-log.md), "Upgrading the build").
 
 Investigate every refusal the report lists before approving, even on a
-PASS. Under the current rules, a close the candidate refused can pass only
-if production's log records the same refusal with the same reason. The
-report names that date but does not count it as a compared session. Logs
-under older rules can show refused closes and changed decisions without
-failing the replay.
+PASS. A log under older rules can show refusals and changed decisions
+without failing the replay. Under current rules even a refusal that
+production made too can block installation. For example, given the same
+initial state and rules, the candidate may refuse a kill switch older
+than the one in force. Production recorded the input but has no mark to
+prove it refused it. If production made the same refusal, there is
+nothing to repair in the candidate. The log cannot vouch for it. Keep
+the log intact, investigate the refusal and take the result to the owner
+before any install.
 
 - **PASS, nothing declared:** the candidate's decision records match
   production's in every log under the current rules. The candidate accepted
-  every close counted as compared. If a close produced no decision and
-  carries no refusal mark, the replay cannot tell whether production
-  accepted it or refused it.
+  every close counted as compared. When the candidate accepts an input
+  and production left no mark, matching records alone cannot show whether
+  production accepted it or refused it.
 - **PASS with declared differences:** read each one. Each should be what the
   cited ADR or manual section says the change does, and nothing else.
 - **FAIL:** do not approve the install. Follow each instruction on the
@@ -574,20 +611,13 @@ Production logs name the broker accounts. The replay masks every IBKR
 account ID in everything it prints and in its error messages (`DU`, `DF` or
 `U` followed by the ID's digits, or any of the other shapes the alerts and
 the adapter mask, by the one shared pattern in `internal/accountid`, keeping
-the last two characters: `<account …67>`), and every `account_id` value in a record it quotes
+the last two characters: `<account …67>`), including one written right after
+an escape such as `\n` in a reason a handler quoted, and every `account_id` value in a record it quotes
 (`docs/live-trading/lessons-2026-10.md`, L12). The copied logs themselves
 still hold the IDs: keep them out of the repository, issues and iCloud.
 
 ## What it does not check
 
-- **Refusals, beyond closes.** A log records a refusal only of a fill, an
-  order report, a retirement or a clearance, as a `strategy.input.refused`
-  record ([engine](engine.md), "A venue report the engine refuses"), so a
-  refusal is compared through the records it changed. The one refusal the
-  replay judges on its own is a refused close, which fails its log ("Reading
-  the result"). If the candidate refused any inputs, the report prints
-  `the candidate refused N input(s)` with the count. It omits that line
-  when the count is zero (`internal/shadow/report.go`).
 - **Who sent an input.** A serving engine refuses any adapter but its own
   and records nothing of it ([engine](engine.md), "What can go wrong"), so
   a copied log holds no such refusal to compare. The replay does not judge
@@ -608,6 +638,12 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
   proved; the per-account line names the first of them.
 
 ## Where it is tested
+
+`internal/shadow/refused_input_test.go` checks both versions of venue
+marks, missing or damaged evidence, empty errors, declarations and the
+older-rules result. Together with `internal/shadow/refused_close_test.go`
+it checks that the report counts inputs, names each refused close date
+once and counts each affected log once.
 
 `cmd/engine/shadow_test.go` records synthetic Boost and Momentum runs with
 the real engine (invented prices, never market data) and replays them: the
@@ -717,8 +753,11 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `difference: …` and `FAIL` | Fails the replay; lists every difference | Do not approve the install; fix the build, or declare an intended change in its PR and run again |
 | `input not recorded` and `stopped:` | The candidate could not apply or finish recording an input production read, so the rest of that log is not compared. In a log under the current rules this fails the replay; in a log under older rules it is reported and does not decide the result, though that log's account still needs a session compared under the current rules ("Logs recorded under older rules" above) | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |
 | `the candidate refused the close of N session(s) production's log does not record as refused the same way, so this log fails` | In a log under the current rules, fails the replay, whatever is declared: the candidate never re-decided those sessions. In a log under older rules the line ends `reported for investigation, and the refused close itself does not decide the result` and does not decide the result | Find why the candidate refuses that close (often a defect or an input version it no longer reads, ADR 0015), fix it, and replay again |
+| `the candidate refused N input(s) without sufficient evidence` | Lists each affected input. Under current rules the log fails even when all decision differences are declared. Under older rules the line says `reported for investigation` | Check each record and input ID. For a venue report, inspect the candidate's mark. For other inputs, investigate why the candidate refused them. Preserve the original logs |
+| `N log(s) lack sufficient evidence for a candidate refusal` and `FAIL` | Counts each affected current log once, including refused closes | Do not approve the install. If production made the same refusal, [investigate and take the result to the owner](#at-a-fresh-run-approval). Otherwise repair the defect or obtain complete, valid evidence and replay again |
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
+| `the candidate's engine failed processing input …` and `stopped:` | The candidate counted a venue report and then failed (a version 2 processing failure), so its books are unfinished and the rest of that log is not compared. In a log under the current rules this fails the replay | Treat it as a defect in the candidate ([engine](engine.md#a-report-counted-before-the-engine-failed)) |
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
 | `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | For an account an engine still runs, copy its logs that hold a session; after an upgrade with no session closed yet, wait for one close. Never leave its logs out. For a name no engine runs any more, follow "Logs under a former account name", above |
 | `… log(s) recorded under older rules name no account` and `FAIL` | Fails the replay: those logs cannot be replayed and the account cannot be read from the configuration they open with, so an account with no session compared may be missed. Each such log's own line says `names no account that can be read` | Find which account's folder it came from and copy it again. If the server's copy is the same, copying cannot help: the log is in a format that records no `account_id` where this build reads it. Check in that engine's installed configuration which account it runs, and that the report compares a session for that account and strategy up to the most recent close; only then leave that one log out of the copy and run again, keeping the original. If you cannot tell whose log it is, do not approve the install, and report it as a defect |
