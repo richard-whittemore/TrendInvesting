@@ -535,6 +535,36 @@ def mapping_fields(lines, indent):
     return fields
 
 
+def quotes_close_on_each_line(lines):
+    """Keep quoted values from supplying job or step boundaries (docs/development.md, "Retried downloads").
+
+    Block scalar content is text. For a list item, measure its indentation from the key after the dash.
+    """
+    block_indent = None
+    for line in lines:
+        text = line.lstrip()
+        indent = len(line) - len(text)
+        if not text or (block_indent is not None and indent > block_indent):
+            continue
+        block_indent = None
+        if text.startswith("#"):
+            continue
+        item = re.match(r"-[ \t]+", text)
+        if item:
+            text = text[item.end():]
+            indent += item.end()
+        field = re.match(r"""(?!['"])[^#]+?:[ \t]+""", text)
+        if field:
+            text = text[field.end():]
+            if re.fullmatch(r"[|>](?:[+-]?[1-9]?|[1-9][+-])(?:[ \t]+#.*)?", text.rstrip()):
+                block_indent = indent
+        if text.startswith('"') and not re.match(r'"(?:[^"\\]|\\.)*"', text):
+            return False
+        if text.startswith("'") and not re.match(r"'(?:[^']|'')*'(?!')", text):
+            return False
+    return True
+
+
 def literal_settings(value, allowed):
     """Only named settings with simple one-line values (docs/development.md, "Retried downloads")."""
     value = "\n".join(line for line in value.split("\n") if not line.lstrip().startswith("#"))
@@ -847,9 +877,12 @@ class DownloadRetryTest(unittest.TestCase):
         """Require an unconditional download before first use (docs/development.md, "Retried downloads")."""
         if refused(workflow) or re.search(r"\b(?:BASH_ENV|ENV)\s*:", workflow):
             return False
+        header, section = workflow.split("\njobs:\n", 1)
+        section = section.splitlines()
+        if not quotes_close_on_each_line(section):
+            return False
         # Comment-looking lines stay: inside a run block they are commands (step_fields drops the real comments).
         lines = [line for line in jobs(workflow, comments=True)[job] if line.strip()]
-        header, section = workflow.split("\njobs:\n", 1)
         # At four spaces steps must be a direct job key, outside any scalar (docs/development.md, "Retried downloads").
         job_fields = mapping_fields(lines, "    ")
         if not job_fields or "steps" not in job_fields or lines.count("    steps:") != 1:
@@ -861,7 +894,6 @@ class DownloadRetryTest(unittest.TestCase):
         for scope in (workflow_fields, job_fields):
             if scope is None or ("env" in scope and not literal_settings(scope["env"], PREFETCH_ENV)):
                 return False
-        section = section.splitlines()
         # jobs must be the last top-level key, or a later key's text could stand for this job's steps.
         if any(line[:1] not in ("", " ", "#") for line in section):
             return False
@@ -1183,6 +1215,58 @@ jobs:
         self.assertFalse(self.has_go_prefetch("- run: true\n" + aligned, "mutation", "make mutation"))
         early = aligned.replace(steps, steps + "    - run: make mutation\n")
         self.assertFalse(self.has_go_prefetch(early, "mutation", "make mutation"))
+
+    def test_a_quoted_step_name_cannot_supply_the_go_prefetch(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        head, steps, body = workflow.partition("    steps:\n")
+        checkout = body.split("      - name: Set up Go\n", 1)[0]
+        fake = """      - name: "Download
+        run: ./scripts/go-mod-download.sh
+      - name: Actual"
+        run: make mutation
+"""
+        for layout in (checkout + fake, re.sub(r"(?m)^  ", "", checkout + fake)):
+            with self.subTest(layout=layout):
+                self.assertFalse(self.has_go_prefetch(head + steps + layout, "mutation", "make mutation"))
+
+    def test_a_quoted_step_name_cannot_hide_job_settings_after_first_use(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for quote in ('"', "'"):
+            for setting in ("container: {image: ubuntu, env: {PATH: ./bin}}", "env: {PATH: ./bin}"):
+                with self.subTest(quote=quote, setting=setting):
+                    changed = workflow + f"""      - name: {quote}Report
+  summary:
+      done{quote}
+        run: echo done
+    {setting}
+"""
+                    self.assertEqual(refused(changed), [])
+                    self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_go_prefetch_accepts_quotes_closed_on_the_same_line(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for name in ('"Download modules"', "'it''s'", r'"Download \"modules\""'):
+            with self.subTest(name=name):
+                changed = workflow.replace("Download Go modules and pinned tools", name)
+                self.assertTrue(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_go_prefetch_checks_quoted_values_across_all_jobs(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for value in (r'name: "Report\"', "- 'it''", '"name": "Report', "'Report"):
+            with self.subTest(value=value):
+                changed = workflow + f"  other:\n    {value}\n      done{value[-1]}\n"
+                self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_go_prefetch_ignores_quotes_inside_block_scalars_and_comments(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for header in ("- run: |", "- run: >+ # folded", "- name: Report\n        run: |-", "- run: |2"):
+            with self.subTest(header=header):
+                changed = workflow + f"""      # name: "Report
+      {header}
+          name: "Report
+          - 'text
+"""
+                self.assertTrue(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
     def test_go_prefetch_reads_commands_at_the_steps_key_column(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")

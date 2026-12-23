@@ -340,8 +340,14 @@ does not fail a run. The versions and checksums are unchanged by this.
   followed by a colon). Write top-level keys at column one and the checked
   job's keys at four spaces, using lowercase letters and hyphens and
   starting with a letter. Write `steps:` alone as a direct key of that job.
-  Align the step dashes with `steps:` or indent them deeper. Text inside
-  a multiline job name cannot supply its steps.
+  The Go prefetch guard accepts step dashes aligned with `steps:` or
+  indented deeper. The separate gating-job check requires six spaces
+  before each step dash in `go-amd64`.
+
+  Throughout `jobs:`, a single- or double-quoted value must close on
+  the line where it starts. This rule skips the contents of block
+  scalars such as `run: |`. Text inside a multiline job name cannot
+  supply its steps.
 
   The guard refuses `container` on the checked job because a container
   can change `PATH` before the fetch.
