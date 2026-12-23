@@ -18,20 +18,14 @@ import (
 )
 
 func TestRecordingFailureStopsTheGuard(t *testing.T) {
-	for _, kind := range []string{"invalid", "counted", "append", "ceiling", "collision"} {
+	for _, kind := range []string{"invalid", "counted", "append", "ceiling"} {
 		for _, cancelDuring := range []bool{false, true} {
 			for _, prior := range []bool{false, true} {
-				if kind == "collision" && !prior {
-					continue
-				}
 				t.Run(fmt.Sprintf("%s/cancel=%t/prior=%t", kind, cancelDuring, prior), func(t *testing.T) {
 					ctx, cancel := context.WithCancel(t.Context())
 					defer cancel()
 					at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
 					id := "adapter:2"
-					if kind == "collision" {
-						id = operatorRecord(t, at).ID
-					}
 					disk := &failingRecordingLog{}
 					handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 						if in.ID != id || in.Source != "test-adapter" {
@@ -40,7 +34,7 @@ func TestRecordingFailureStopsTheGuard(t *testing.T) {
 						if cancelDuring {
 							cancel()
 						}
-						if kind == "ceiling" || kind == "collision" {
+						if kind == "ceiling" {
 							return make([]event.Envelope, journal.MaxEmissionsPerInput+1), nil
 						}
 						var err error
@@ -88,7 +82,7 @@ func TestRecordingFailureStopsTheGuard(t *testing.T) {
 						if errors.Is(e, context.Canceled) != cancelDuring || errors.As(e, &counted) != (kind == "counted") {
 							t.Errorf("lost causes: %v", e)
 						}
-						if kind == "ceiling" || kind == "collision" {
+						if kind == "ceiling" {
 							if !errors.As(e, &ceiling) {
 								t.Errorf("lost ceiling: %v", e)
 							}
@@ -102,11 +96,6 @@ func TestRecordingFailureStopsTheGuard(t *testing.T) {
 					var seq *transport.SequencedError
 					if prior && (!errors.As(err, &seq) || seq.Sequence != last) {
 						t.Errorf("reply error = %v, want sequence %d", err, last)
-					}
-					if kind == "collision" {
-						if c, ok := r.Committed(id); !ok || c.Sent != 0 {
-							t.Errorf("operator group overwritten: %+v", c)
-						}
 					}
 					if _, err := decide(t.Context(), adapterInput(t, "later", last+1, flexHash)); !errors.Is(err, cause) {
 						t.Errorf("later input: %v", err)
@@ -213,4 +202,67 @@ func (l *failingRecordingLog) Sync() error {
 		return errors.New("flush failed")
 	}
 	return nil
+}
+
+// An operator record delivered in the same exchange that takes the adapter
+// input's ID stops the run before the adapter input is applied, so the log
+// never holds two groups with one ID.
+func TestDeliveredRecordTakingTheAdapterIDStopsBeforeApply(t *testing.T) {
+	for _, emission := range []string{"valid", "unstampable"} {
+		t.Run(emission, func(t *testing.T) {
+			at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
+			id := operatorRecord(t, at).ID
+			applied := false
+			handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.ID != id || in.Source != "test-adapter" {
+					return nil, nil
+				}
+				applied = true
+				if emission == "valid" {
+					return []event.Envelope{stubEnvelope("valid")}, nil
+				}
+				return []event.Envelope{stubEnvelope("valid"), {}}, nil
+			})
+			log, err := journal.CreateLog(&failingRecordingLog{}, journal.NewLogHeader(flexHash, "test"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := journal.NewDurableRecorder(handler, log, journal.DefaultMaxRecords)
+			engine, err := replay.New(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inbox := directInbox(t, r, flexHash)
+			guard := &wireGuard{}
+			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
+			if _, err := decide(t.Context(), adapterInput(t, "adapter:1", 1, flexHash)); err != nil {
+				t.Fatal(err)
+			}
+			writeOperatorRecord(t, inbox.dir, at)
+			reply, err := decide(t.Context(), adapterInput(t, id, 2, flexHash))
+			guard.awaitIdle()
+			if reply.ID != "" || err == nil || guard.failure() == nil {
+				t.Fatalf("reply=%q, err=%v, stop=%v", reply.ID, err, guard.failure())
+			}
+			if applied {
+				t.Error("the adapter input was applied after a delivered record took its ID")
+			}
+			var seq *transport.SequencedError
+			if !errors.As(err, &seq) || seq.Sequence != 2 {
+				t.Errorf("reply error = %v, want sequence 2", err)
+			}
+			if !strings.Contains(err.Error(), "through sequence 2") {
+				t.Errorf("reply error does not state the last committed sequence: %v", err)
+			}
+			n := 0
+			for _, got := range inputIDs(r) {
+				if got == id {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("%d groups with ID %s, want 1 (inputs %v)", n, id, inputIDs(r))
+			}
+		})
+	}
 }

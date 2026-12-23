@@ -386,8 +386,10 @@ but these leave none either:
   decided nothing: it restarts as a start cut short;
 - a run that stopped itself with an error.
 
-The engine accepts a resume of such a log, so choosing "resume" is then your
-judgement: `systemctl status` shows whether the process failed or was stopped.
+Without a clean-stop mark the engine goes on to its other resume checks;
+they can still refuse the log, as for an input it failed to record or
+process, or a replay that diverges (see the table above). Where they pass,
+choosing "resume" is your judgement: `systemctl status` shows whether the process failed or was stopped.
 
 The mark is not part of the record: it changes neither the final record hash
 an approval names nor the journal. A program older than the mark reports it as

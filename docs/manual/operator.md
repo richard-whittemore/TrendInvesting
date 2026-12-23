@@ -142,7 +142,9 @@ recorded, as of that earlier time.
 The file stays in the inbox afterwards; the durable log, not the inbox, is
 the evidence. Once the engine has flushed an instruction to the log, it
 writes a marker in its notes folder, under the file's name, ending
-`.delivered`, saying where it was recorded. An instruction with that marker, or already recorded in any log
+`.delivered`, saying where it was recorded. An instruction whose recording
+failed part-way ([engine](engine.md), "with incomplete decisions") gets no
+marker, though its input may be in the log. An instruction with that marker, or already recorded in any log
 in the engine's log folder (including the one a crash resume continues), is
 never recorded again, so moving a damaged log into `quarantine`, or
 starting a run with its log in another folder, does not replay old

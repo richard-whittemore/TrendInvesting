@@ -215,8 +215,10 @@ func NewDurableRecorder(handler replay.Handler, log *LogWriter, maxRecords int) 
 }
 
 // DurabilityError reports an input whose records could not be made durable,
-// or that a durable Recorder could no longer accept because an earlier one
-// could not. None of its decisions is returned (ADR 0027).
+// or that a durable Recorder no longer accepts because recording has
+// stopped: an earlier input could not be made durable, stamped, or kept
+// within the record bound or emission ceiling; Err holds that cause. None of
+// its decisions is returned (ADR 0027).
 type DurabilityError struct {
 	Input string
 	Err   error

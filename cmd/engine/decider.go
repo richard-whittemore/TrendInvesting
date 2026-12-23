@@ -188,14 +188,15 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 		return committed, sentWith(recorder, committed, input.Sequence), true, nil
 	}
 	before, _ := engine.Next()
-	at, err := g.applyLocked(ctx, engine, input, inbox)
+	at, err := g.applyLocked(ctx, engine, recorder, input, inbox)
 	if g.failure() != nil {
 		// A failed inbox or Flex delivery already stopped the run.
 		return journal.Committed{}, false, false, err
 	}
 	committed, ok = recorder.Committed(input.ID)
-	// An intervening delivery may have taken the ID. Only the input
-	// applied at this sequence can supply its reply (ADR 0027 §4).
+	// A backstop: a delivery taking the ID stops before the apply
+	// (applyLocked), but only the input applied at this sequence can
+	// supply its reply (ADR 0027 §4).
 	mismatch := ok && !sameInput(committed.Input, input, committed.Input.Sequence == at)
 	if ok && !mismatch && recorder.Failed() {
 		err = fmt.Errorf("engine: %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", input.ID, at, err)
@@ -306,7 +307,12 @@ func sentWith(recorder *journal.Recorder, committed journal.Committed, sequence 
 // moment ctx is found to have been cancelled once engine.Apply returns, and
 // when a record could not be delivered. It returns the sequence input was
 // applied at.
-func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, input event.Envelope, inbox *operatorInbox) (uint64, error) {
+//
+// A record delivered first that took input's ID stops the run before input
+// is applied, so nothing more is recorded under that ID: the log holds one
+// group per input ID, or Resume and shadow replay refuse it (ADR 0027,
+// section 4). The error states the last sequence committed.
+func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (uint64, error) {
 	g.wg.Add(1)
 	defer g.wg.Done()
 
@@ -333,6 +339,9 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, inpu
 			return stopDelivery(sequence, failed)
 		}
 		input.Sequence = sequence
+	}
+	if taken, ok := recorder.Committed(input.ID); ok {
+		return stopDelivery(input.Sequence, fmt.Errorf("engine: a record delivered before %s took its ID at sequence %d, so it is not applied and the run stops", input.ID, taken.Input.Sequence))
 	}
 	_, err := engine.Apply(ctx, input)
 	if ctxErr := ctx.Err(); ctxErr != nil {
