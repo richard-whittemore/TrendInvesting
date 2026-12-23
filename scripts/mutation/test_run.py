@@ -180,6 +180,39 @@ class GoReport(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "internal/x/a.go.*line 2"):
                 read(report, "internal/x", lambda p: ["a"])
 
+    def test_every_mutant_must_sit_on_a_real_position_whatever_its_status(self):
+        # A record off its file, or under another name for it, would key its
+        # baseline line differently and report that line as gone.
+        lines = {"internal/x/a.go": ["a := b", "\u00e9"]}
+        def at(file_name="a.go", line=1, column=1, status="KILLED"):
+            return {"schema_version": 1, "baseline_verified": True, "files": [{"file_name": file_name, "mutations": [
+                {"status": status, "type": "X", "line": line, "column": column}]}]}
+        for status in ("KILLED", "LIVED", "NOT VIABLE", "TIMED OUT"):
+            run.check_go_positions(at(status=status, line=1, column=6), "r.json", "internal/x", lines.__getitem__)
+            run.check_go_positions(at(status=status, line=2, column=2), "r.json", "internal/x", lines.__getitem__)
+            for report, why in [(at(status=status, line=3), "line 3"), (at(status=status, column=7), "column 7"),
+                                (at(status=status, line=2, column=3), "column 3")]:
+                with self.subTest(status=status, why=why):
+                    with self.assertRaisesRegex(SystemExit, "r.json.*internal/x/a.go.*" + why):
+                        run.check_go_positions(report, "r.json", "internal/x", lines.__getitem__)
+        for name in ("./a.go", "../x/a.go", "/a.go", "b//a.go", "b/./a.go", "b/../a.go", "a.go/", "b\\a.go"):
+            with self.subTest(file_name=name):
+                with self.assertRaisesRegex(SystemExit, "r.json.*file_name"):
+                    run.check_go_positions(at(file_name=name), "r.json", "internal/x", lines.__getitem__)
+
+    def test_the_run_checks_positions_before_reading_any_verdict(self):
+        report = dict(self.good, files=[{"file_name": "a.go", "mutations": [
+            {"status": "KILLED", "type": "X", "line": 9, "column": 1}]}])
+        def fake(cmd, **kwargs):
+            Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(report))
+        held = {"internal/x/a.go | F | X@1 | a": "untriaged"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "GO_TARGETS", [("internal/x", [])]), \
+                mock.patch.object(run, "ROOT", Path(tmp)), mock.patch.object(run.subprocess, "run", fake):
+            (Path(tmp) / "internal" / "x").mkdir(parents=True)
+            (Path(tmp) / "internal" / "x" / "a.go").write_text("a\n")
+            with self.assertRaisesRegex(SystemExit, "go-internal-x.json.*line 9"):
+                run.run_go(Path(tmp), 1, lambda m: None, held)
+
     def test_a_package_with_no_mutants_does_not_empty_its_baseline(self):
         def gremlins(files):
             def fake(cmd, **kwargs):

@@ -310,6 +310,33 @@ def check_go_report(report, name):
                 refuse("a mutant in {} has status {}".format(f["file_name"], m["status"]))
 
 
+def check_go_positions(report, name, package, source_lines):
+    """Stop the run (SystemExit) when a mutant of a checked report is not on a real source position.
+
+    Every record counts, whatever its status: a KILLED record on a line its
+    file lacks is no evidence either. file_name must be a plain path inside
+    the package (no "." or ".." part, no empty part, not absolute), since
+    ./a.go reads the same file under another baseline key. The line must be
+    one the file has and the column, a 1-based byte offset as Go counts
+    token positions, must fall inside that line.
+    """
+    def refuse(why):
+        raise SystemExit("gremlins report {} refused: {}".format(name, why))
+
+    for f in report["files"]:
+        file_name = f["file_name"]
+        parts = file_name.split("/")
+        if "\\" in file_name or any(part in ("", ".", "..") for part in parts):
+            refuse("file_name {!r} is not a plain path inside {}".format(file_name, package))
+        path = "{}/{}".format(package, file_name)
+        lines = source_lines(path)
+        for m in f["mutations"]:
+            if m["line"] > len(lines):
+                refuse("{} has no line {}".format(path, m["line"]))
+            if m["column"] > len(lines[m["line"] - 1].encode()):
+                refuse("{} line {} has no column {}".format(path, m["line"], m["column"]))
+
+
 def message_only(survivor):
     """A Go arithmetic mutant on a line that builds an error or a message: it changes only wording.
 
@@ -367,7 +394,11 @@ def run_go(out, workers, log, baseline):
         with open(out / "gremlins.log", "a") as output:
             subprocess.run(cmd, cwd=ROOT, check=True, stdout=output, stderr=subprocess.STDOUT)
         report = json.loads(target.read_text())
+        def source_lines(p):
+            return (ROOT / p).read_text().splitlines()
+
         check_go_report(report, target.name)
+        check_go_positions(report, target.name, package, source_lines)
         # gremlins succeeds with nothing in scope, which would read as every
         # baseline entry of the package no longer surviving.
         if not any(f["mutations"] for f in report["files"]) and any(
@@ -377,9 +408,6 @@ def run_go(out, workers, log, baseline):
         for f in report["files"]:
             for m in f["mutations"]:
                 counts[m["status"]] = counts.get(m["status"], 0) + 1
-        def source_lines(p):
-            return (ROOT / p).read_text().splitlines()
-
         survivors += go_survivors(report, package, source_lines)
         others += go_no_verdict(report, package, source_lines)
     return survivors, counts, others
