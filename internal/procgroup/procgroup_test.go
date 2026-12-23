@@ -35,7 +35,13 @@ func TestAPidBeyondPidTIsRefused(t *testing.T) {
 		t.Errorf("a signal was sent to target %d", target)
 		return nil
 	}
-	for _, pid := range []int{math.MaxInt32 + 1, 1<<32 + 1, 1 << 32, math.MaxInt} {
+	// Held as uint64 so the test compiles where int is 32 bits; a value no
+	// int can hold there is not a pid any caller could pass.
+	for _, wide := range []uint64{math.MaxInt32 + 1, 1<<32 + 1, 1 << 32, math.MaxInt} {
+		if wide > math.MaxInt {
+			continue
+		}
+		pid := int(wide)
 		if got, err := target(pid); err == nil {
 			t.Errorf("target(%d) = %d, want a refusal", pid, got)
 		}
