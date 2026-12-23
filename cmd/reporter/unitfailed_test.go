@@ -466,8 +466,9 @@ func TestAnUnusableSampleSkipsTheUnitStepButNotTheStateAtStartPage(t *testing.T)
 	r := &relay{sent: map[string][]string{}}
 	systemd := newStandInSystemd(t)
 	dir := t.TempDir()
-	// The adapter has an open unit-failure incident a resolution could end.
-	if err := notify(t, r, dir, systemd, twoChannels(), adapter); err != nil {
+	// The adapter has an open unit-failure incident, paged before the firing's
+	// sample, so a resolution could end it if the skip regressed.
+	if err := notifyAt(t, r, dir, systemd, twoChannels(), t0.Add(55*time.Minute), adapter); err != nil {
 		t.Fatal(err)
 	}
 	systemd.fail(engine)

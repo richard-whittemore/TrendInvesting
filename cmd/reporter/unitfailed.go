@@ -661,7 +661,7 @@ type unitSample struct {
 // skips the whole unit step, keeping every record, and withholds the
 // heartbeat.
 func sampleUnits(systemctl string, units []string) (map[string]unitSample, error) {
-	return sampleUnitsFor(systemctl, units, "the trading units were not checked, so there is no unit-failure backup page, reminder or resolution at this firing, the firing fails and no heartbeat ping is sent")
+	return sampleUnitsFor(systemctl, units, "the trading-unit check was incomplete, so there is no unit-failure backup page, reminder or resolution at this firing, the firing fails and no heartbeat ping is sent")
 }
 
 // sampleUnitsFor is sampleUnits with the consequence its error names for an
