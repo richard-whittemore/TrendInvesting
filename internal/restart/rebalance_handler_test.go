@@ -302,3 +302,34 @@ func testSource(eventType string) string {
 	}
 	return "test"
 }
+
+// TestADecisionAfterTheIRAAcceptanceIsPassedOver: the acceptance search reads
+// only acceptances, so a later decision of another kind in the run's log
+// neither refuses it nor moves the accepted input (ADR 0027, note of
+// 2026-10-28).
+func TestADecisionAfterTheIRAAcceptanceIsPassedOver(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	run.approve("approval", run.hash, december())
+	entries := append(run.recorder.Entries(), recorded(t, journal.KindDecision, "unrelated", "fixture.unrelated.decision", 1, map[string]string{}))
+	got, err := restart.RebalanceAtEnd(entries, "run-1.log")
+	if err != nil || describeRebalance(got) != describeRebalance(december()) {
+		t.Fatalf("recovery read %s, %v; want the accepted approval's %s", describeRebalance(got), err, describeRebalance(december()))
+	}
+	if err := restart.CheckIncidentInForce(entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log"); err != nil {
+		t.Errorf("CheckIncidentInForce = %v, want no incident", err)
+	}
+}
+
+// TestAnIRAApprovalInALogNamingNoAccountIsRefused: the acceptance is checked
+// against the account the log's configuration names, so a Momentum log whose
+// configuration names none refuses, never reads as no approval (fail closed,
+// AGENTS.md; ADR 0015).
+func TestAnIRAApprovalInALogNamingNoAccountIsRefused(t *testing.T) {
+	cfg := recorded(t, journal.KindInput, "configuration:x", event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion,
+		map[string]string{"strategy_id": event.TargetWeightStrategyMomentum})
+	approval := recorded(t, journal.KindInput, "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, map[string]string{})
+	err := restart.CheckIncidentInForce([]journal.Entry{cfg, approval}, event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log")
+	if err == nil || !strings.Contains(err.Error(), "names no account") {
+		t.Fatalf("CheckIncidentInForce = %v, want a refusal saying the configuration names no account", err)
+	}
+}
