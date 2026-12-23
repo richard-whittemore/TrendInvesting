@@ -55,8 +55,9 @@ const flexCostsName = "costs.jsonl"
 // likewise; the last status journalled stands. A ledger or status not yet
 // written delivers nothing. A record or status whose input the recorder did
 // not take (a failed write or flush, which ends the log, or its record bound
-// or emission ceiling) stops the run, as an operator record does, so the
-// next start delivers it.
+// or emission ceiling) stops the run, as an operator record does. After a
+// failed flush it may or may not be in the log (ADR 0027 §§4-5), so the log
+// is recovered to see where it ends; otherwise the next start delivers it.
 type flexLedger struct {
 	path      string
 	accountID string
@@ -236,6 +237,11 @@ func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input e
 		if committed, ok := l.recorder.Committed(in.ID); !ok || committed.Input.Sequence != next {
 			if err == nil {
 				err = errors.New("the recorder did not take it")
+			}
+			if durability := new(journal.DurabilityError); errors.As(err, &durability) {
+				// It may or may not be in the log (ADR 0027 §§4-5), so no
+				// delivery is promised.
+				return next, fmt.Errorf("engine: Flex input %s could not be recorded: %w", in.ID, err)
 			}
 			return next, fmt.Errorf("engine: Flex input %s was not delivered, so it is delivered at the next start: %w", in.ID, err)
 		}

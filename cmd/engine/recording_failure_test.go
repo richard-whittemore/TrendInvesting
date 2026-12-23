@@ -485,13 +485,18 @@ func TestAFirstPendingRecordRefusedByTheRecorderStatesTheLogsLastSequence(t *tes
 // A first pending operator or Flex record written completely whose flush
 // then fails is not confirmed durable, yet its complete commit may survive
 // and be recovered (ADR 0027 §§4-5). The refusal and the cause the run stops
-// with state the last confirmed sequence and that recovery may also find
-// the record at the next one, rather than claiming nothing was recorded, and
-// the run stops (ADR 0027).
-func TestAFirstPendingRecordWhoseFlushFailsStatesTheLastConfirmedSequence(t *testing.T) {
+// with say only that recording failed, the run stops and the log is
+// recovered to see where it ends, also when the run had applied nothing
+// before, and the run stops (ADR 0027).
+func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testing.T) {
 	at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
-	for _, kind := range []string{"operator", "flex"} {
+	for _, kind := range []string{"operator", "flex", "operator-fresh", "flex-fresh"} {
 		t.Run(kind, func(t *testing.T) {
+			fresh := strings.HasSuffix(kind, "-fresh")
+			adapterID, adapterAt, wantLast := "adapter:4", uint64(4), uint64(4)
+			if fresh {
+				adapterID, adapterAt, wantLast = "adapter:1", 1, 1
+			}
 			logPath, ledgerPath := instanceDirs(t, "joint")
 			disk := &failingRecordingLog{}
 			log, err := journal.CreateLog(disk, journal.NewLogHeader(flexHash, "test"))
@@ -506,13 +511,16 @@ func TestAFirstPendingRecordWhoseFlushFailsStatesTheLastConfirmedSequence(t *tes
 				t.Fatal(err)
 			}
 			for i, id := range []string{"adapter:1", "adapter:2", "adapter:3"} {
+				if fresh {
+					break
+				}
 				if _, err := engine.Apply(t.Context(), adapterInput(t, id, uint64(i+1), flexHash)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			inbox := directInbox(t, r, flexHash)
 			guard := &wireGuard{}
-			switch kind {
+			switch strings.TrimSuffix(kind, "-fresh") {
 			case "operator":
 				writeOperatorRecord(t, inbox.dir, at)
 			case "flex":
@@ -527,7 +535,7 @@ func TestAFirstPendingRecordWhoseFlushFailsStatesTheLastConfirmedSequence(t *tes
 			}
 			disk.fail = true
 			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
-			_, refusal := decide(t.Context(), adapterInput(t, "adapter:4", 4, flexHash))
+			_, refusal := decide(t.Context(), adapterInput(t, adapterID, adapterAt, flexHash))
 			guard.awaitIdle()
 			stop := guard.failure()
 			if refusal == nil || stop == nil {
@@ -547,38 +555,39 @@ func TestAFirstPendingRecordWhoseFlushFailsStatesTheLastConfirmedSequence(t *tes
 					last = e.Envelope.Sequence
 				}
 			}
-			if last != 4 {
-				t.Fatalf("the recovered log ends at sequence %d, want 4 (the complete commit whose flush failed)", last)
+			if last != wantLast {
+				t.Fatalf("the recovered log ends at sequence %d, want %d (the complete commit whose flush failed)", last, wantLast)
 			}
 			var seq *transport.SequencedError
 			if errors.As(refusal, &seq) {
 				t.Errorf("reply error carries sequence %d, want none since nothing was confirmed in this exchange", seq.Sequence)
 			}
 			for name, got := range map[string]error{"reply error": refusal, "stop cause": stop} {
-				statesUnconfirmed(t, name, got, 3, 4)
+				saysOnlyRecordingFailed(t, name, got)
 			}
 		})
 	}
 }
 
-// statesUnconfirmed asserts that err, the refusal or stop cause of an
-// exchange whose record at failedAt could not be made durable, names the
-// last confirmed sequence and says the failed record may or may not be in
-// the log, without asserting where the log ends.
-func statesUnconfirmed(t *testing.T, name string, err error, confirmed, failedAt uint64) {
+// saysOnlyRecordingFailed asserts that err, the refusal or stop cause of an
+// exchange whose record could not be made durable, says only that recording
+// failed, that the run stops and that the log is recovered to see where it
+// ends. A record written completely before its flush failed may or may not
+// survive recovery (ADR 0027 §§4-5), so the text names no sequence and
+// promises no delivery (docs/manual/engine.md, "What can go wrong, and
+// what the program does then").
+func saysOnlyRecordingFailed(t *testing.T, name string, err error) {
 	t.Helper()
 	text := err.Error()
-	for _, claim := range []string{"nothing was recorded", "log ends at", "was not recorded", "recorded through"} {
+	for _, claim := range []string{
+		"sequence", "nothing was recorded", "log ends at", "was not recorded", "recorded through",
+		"next start", "was not delivered", "stays in the inbox",
+	} {
 		if strings.Contains(text, claim) {
-			t.Errorf("%s = %v, want no definite claim %q", name, err, claim)
+			t.Errorf("%s = %v, want no claim %q", name, err, claim)
 		}
 	}
-	for _, want := range []string{
-		fmt.Sprintf("last confirmed sequence is %d", confirmed),
-		fmt.Sprintf("record given sequence %d", failedAt),
-		"may or may not be in the log",
-		"recover the log",
-	} {
+	for _, want := range []string{"recording failed", "the run stops", "recover the log to see where it ends"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%s = %v, want it to state %q", name, err, want)
 		}
@@ -588,11 +597,12 @@ func statesUnconfirmed(t *testing.T, name string, err error, confirmed, failedAt
 // A later record whose flush fails after an earlier one in the exchange
 // committed, or the adapter's own input whose flush fails, is not confirmed
 // durable, yet a complete commit may survive and be recovered (ADR 0027
-// §§4-5). The refusal and the cause the run stops with name the last
-// confirmed sequence and say the failed record may or may not be in the
-// log; a refusal after a committed record carries that sequence, and the
-// run stops (ADR 0027).
-func TestALaterRecordWhoseFlushFailsStatesTheLastConfirmedSequence(t *testing.T) {
+// §§4-5). The refusal and the cause the run stops with say only that
+// recording failed, the run stops and the log is recovered to see where it
+// ends; a refusal after a confirmed record still carries that record's
+// sequence on the wire (transport.SequencedError), and the run stops (ADR
+// 0027).
+func TestALaterRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testing.T) {
 	at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
 	for _, kind := range []string{"operator", "flex", "adapter", "adapter-after-operator"} {
 		t.Run(kind, func(t *testing.T) {
@@ -668,7 +678,59 @@ func TestALaterRecordWhoseFlushFailsStatesTheLastConfirmedSequence(t *testing.T)
 				t.Errorf("reply error = %v, want sequence %d only when this exchange confirmed a record", refusal, confirmed)
 			}
 			for name, got := range map[string]error{"reply error": refusal, "stop cause": stop} {
-				statesUnconfirmed(t, name, got, confirmed, failedAt)
+				saysOnlyRecordingFailed(t, name, got)
+			}
+		})
+	}
+}
+
+// An operator record or Flex input whose flush fails may or may not be in
+// the log (ADR 0027 §§4-5), so the inbox's and the ledger's own delivery
+// error promises no delivery at the next start.
+func TestADeliveryWhoseFlushFailsPromisesNoDelivery(t *testing.T) {
+	at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"operator", "flex"} {
+		t.Run(kind, func(t *testing.T) {
+			logPath, ledgerPath := instanceDirs(t, "joint")
+			disk := &failingRecordingLog{}
+			log, err := journal.CreateLog(disk, journal.NewLogHeader(flexHash, "test"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, nil
+			}), log, journal.DefaultMaxRecords)
+			engine, err := replay.New(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := engine.Apply(t.Context(), adapterInput(t, "adapter:1", 1, flexHash)); err != nil {
+				t.Fatal(err)
+			}
+			disk.fail = true
+			var failed error
+			switch kind {
+			case "operator":
+				inbox := directInbox(t, r, flexHash)
+				writeOperatorRecord(t, inbox.dir, at)
+				_, failed = inbox.deliver(t.Context(), engine, adapterInput(t, "adapter:2", 2, flexHash))
+			case "flex":
+				writeFile(t, ledgerPath, ledgerRecord("T1"))
+				ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ledger.recorder = r
+				_, failed = ledger.deliver(t.Context(), engine, adapterInput(t, "adapter:2", 2, flexHash))
+			}
+			var durability *journal.DurabilityError
+			if !errors.As(failed, &durability) {
+				t.Fatalf("delivery error = %v, want the recorder's durability failure", failed)
+			}
+			for _, claim := range []string{"next start", "was not delivered", "stays in the inbox"} {
+				if strings.Contains(failed.Error(), claim) {
+					t.Errorf("delivery error = %v, want no claim %q", failed, claim)
+				}
 			}
 		})
 	}

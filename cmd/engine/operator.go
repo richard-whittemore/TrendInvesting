@@ -78,8 +78,10 @@ const operatorClockSkew = 5 * time.Minute
 // closed, ADR 0019), as for a notes folder it cannot list. A record whose
 // input the recorder did not take (a
 // failed write or flush, which ends the log, ADR 0027 §3, or the recorder's
-// record bound or emission ceiling, ADR 0017) was not delivered: it gets no
-// note, and the run stops, so the next start delivers it.
+// record bound or emission ceiling, ADR 0017) gets no note, and the run
+// stops. After a failed flush it may or may not be in the log (ADR 0027
+// §§4-5), so the log is recovered to see where it ends; otherwise the next
+// start delivers it.
 //
 // Each record is read once: what was decoded, and which names are settled,
 // is kept, so an adapter input re-reads only the inbox's listing. Every
@@ -274,6 +276,11 @@ func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inbo
 	if committed, ok := b.recorder.Committed(r.ID); !ok || committed.Input.Sequence != next {
 		if err == nil {
 			err = errors.New("the recorder did not take it")
+		}
+		if durability := new(journal.DurabilityError); errors.As(err, &durability) {
+			// It may or may not be in the log (ADR 0027 §§4-5), so no
+			// delivery is promised.
+			return next, fmt.Errorf("engine: operator record %s could not be recorded: %w", name, err)
 		}
 		return next, fmt.Errorf("engine: operator record %s was not delivered, so it stays in the inbox and is delivered at the next start: %w", name, err)
 	}

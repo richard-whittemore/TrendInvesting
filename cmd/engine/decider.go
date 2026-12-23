@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -226,8 +227,8 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	// refused as non-contiguous (a duplicated or stale one) leaves it where
 	// it was and spends nothing, so that refusal alone never stops the run.
 	if next, _ := engine.Next(); recorder.Failed() || mismatch || next > before || at != input.Sequence {
-		if durability := new(journal.DurabilityError); errors.As(err, &durability) {
-			err = g.stopWith(unconfirmed(err, at))
+		if failed := unconfirmed(err); failed != nil {
+			err = g.stopWith(failed)
 			if at != input.Sequence {
 				err = &transport.SequencedError{Sequence: at - 1, Err: err}
 			}
@@ -284,13 +285,51 @@ func deliveredThrough(cause error, at uint64, inputID string) error {
 	}
 }
 
-// unconfirmed is cause for an exchange whose record given sequence at could
-// not be made durable (journal.DurabilityError). Such a record may have been
-// written completely before its flush failed, so recovery may find its
-// commit (ADR 0027 §§4-5), or it may never have been written; the text
-// names the last confirmed sequence and asserts no end for the log.
-func unconfirmed(cause error, at uint64) error {
-	return fmt.Errorf("%w (the run stops; the log's last confirmed sequence is %d, and the record given sequence %d could not be made durable and may or may not be in the log, so recover the log to see where it ends)", cause, at-1, at)
+// recordingFailed is cause for an exchange in which a record could not be
+// made durable (journal.DurabilityError). Such a record may have been
+// written completely before its flush failed, so recovery may or may not
+// find it (ADR 0027 §§4-5): its text says only that recording failed, that
+// the run stops and to recover the log to see where it ends, and names no
+// sequence and promises no delivery (docs/manual/engine.md, "What can go
+// wrong, and what the program does then"). The chain it wraps is kept for
+// errors.As.
+type recordingFailed struct {
+	err error
+}
+
+func (e *recordingFailed) Error() string {
+	return "engine: recording failed, so the run stops; recover the log to see where it ends: " + withoutWrappers(e.err)
+}
+
+func (e *recordingFailed) Unwrap() error { return e.err }
+
+// withoutWrappers is err's text without the wrappers around its
+// journal.DurabilityError, which name the sequence the record was given or
+// what delivery follows; every cause beside it keeps its full text.
+func withoutWrappers(err error) string {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var parts []string
+		for _, part := range joined.Unwrap() {
+			parts = append(parts, withoutWrappers(part))
+		}
+		return strings.Join(parts, "; ")
+	}
+	// err wraps its first DurabilityError, rather than being it, when the
+	// error it wraps holds that same one.
+	var first, below *journal.DurabilityError
+	if inner := errors.Unwrap(err); errors.As(err, &first) && errors.As(inner, &below) && below == first {
+		return withoutWrappers(inner)
+	}
+	return err.Error()
+}
+
+// unconfirmed is recordingFailed for cause when cause holds a
+// journal.DurabilityError, and nil otherwise.
+func unconfirmed(cause error) error {
+	if !errors.As(cause, new(*journal.DurabilityError)) {
+		return nil
+	}
+	return &recordingFailed{err: cause}
 }
 
 // sentWith reports whether sequence is one the input committed as committed
@@ -344,17 +383,17 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, reco
 		// the last committed sequence and keep both causes (ADR 0027).
 		// When nothing was confirmed the refusal carries no sequence. A
 		// record that could not be made durable may or may not be in the
-		// log (unconfirmed), so its text asserts no end for the log.
+		// log, so its text says only that recording failed (unconfirmed).
 		cause := errors.Join(failed, ctx.Err())
-		var durability *journal.DurabilityError
+		recording := unconfirmed(cause)
 		switch {
-		case sequence != sent && errors.As(failed, &durability):
-			cause = &transport.SequencedError{Sequence: sequence - 1, Err: unconfirmed(cause, sequence)}
+		case recording != nil && sequence != sent:
+			cause = &transport.SequencedError{Sequence: sequence - 1, Err: recording}
+		case recording != nil:
+			cause = recording
 		case sequence != sent:
 			cause = deliveredThrough(cause, sequence, input.ID)
 		case !hasBefore:
-		case errors.As(failed, &durability):
-			cause = unconfirmed(cause, before)
 		default:
 			cause = fmt.Errorf("%w (nothing was recorded in this exchange, so the log ends at sequence %d)", cause, before-1)
 		}
