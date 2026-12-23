@@ -295,7 +295,12 @@ and a dash inside an environment value cannot separate a command from
 its `if`. Use lowercase letters and hyphens for workflow, job and step
 keys, starting with a letter. This spelling rule does not apply to job IDs.
 The entire parsed `go` job and deploy summary must match their
-expected definitions, including the shell commands.
+expected definitions, including the shell commands. Make reads its flags
+and extra makefiles from environment variables (`MAKEFLAGS`,
+`GNUMAKEFLAGS`, `MFLAGS`, `MAKEFILES` and others), so any name starting
+`MAKE` followed by a capital or underscore, or `MFLAGS`, anywhere in
+`ci.yml`, even in a value, an action input or a comment, counts as no
+check run.
 
 Separate layout checks use the parser's boundaries to compare the required
 job, deploy summary and deploy test step line by line, ignoring blank lines

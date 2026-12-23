@@ -149,13 +149,19 @@ def deploy_targets(found):
     return set(SHARDS)
 
 
+MAKE_VARIABLE = re.compile(r"MAKE[A-Z_]|MFLAGS")
+
+
 def unrun(makefile, workflow):
     """make check's targets that no job required by go runs (docs/development.md, "What CI runs")."""
     document = load_workflow(workflow, plain_keys=False)
     found = document["jobs"]
     required = dependencies(found)
     run = set()
-    if "defaults" not in document and not unsafe_make_scope(document):
+    # Make reads its flags and extra makefiles from several variables; any of their names anywhere in the
+    # workflow, even in a value or a comment, counts as no check run (docs/development.md, "What CI runs").
+    if ("defaults" not in document and not unsafe_make_scope(document)
+            and not MAKE_VARIABLE.search(workflow)):
         for name in required:
             run.update(targets_run(found[name]))
         if "deploy-amd64" in required:
@@ -465,6 +471,11 @@ class CIJobsTest(unittest.TestCase):
                          (step, step + "        env:\n          MAKEFLAGS: -i\n"),
                          (step, '      - run: echo MAKEFLAGS=-i >> "$GITHUB_ENV"\n' + step),
                          ("\nenv:\n", "\nenv:\n  MAKEFLAGS: -i\n"),
+                         ("\nenv:\n", "\nenv:\n  GNUMAKEFLAGS: -i\n"),
+                         (job, job + "    env:\n      GNUMAKEFLAGS: -i\n"),
+                         (step, step + "        env:\n          MFLAGS: -i\n"),
+                         (step, step + "        env:\n          MAKEFILES: /tmp/override.mk\n"),
+                         (step, "      - uses: ./example\n        with:\n          flags: GNUMAKEFLAGS=-i\n" + step),
                          ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
             with self.subTest(new=new):
                 missing = unrun(self.makefile, self.changed(self.workflow, old, new))
