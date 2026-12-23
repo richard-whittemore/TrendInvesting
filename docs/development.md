@@ -305,9 +305,13 @@ does not fail a run. The versions and checksums are unchanged by this.
   reads workflow `defaults`, the `defaults` of each job with a download or the
   Go fetch, and the download steps line by line, not as YAML. So it refuses
   there any `?`, `&`, `*` or `!` (explicit keys, anchors, aliases, tags), any
-  quoted key, and any comment inside `defaults` or shallower than the step's
-  keys, because each can hide a shell override. Quoted values elsewhere are
-  fine. The checksum check must immediately follow the fetch.
+  quoted key, and any comment inside `defaults` (on its own line or after a
+  value) or shallower than the step's keys, because each can hide a shell
+  override. It also refuses a workflow key, or a key of such a job, that is not
+  a plain lowercase name followed directly by its colon (`defaults :` is
+  refused), and any step in such a job that does not start with `      - ` and
+  keep its keys from column 8. Quoted values elsewhere are fine. The checksum
+  check must immediately follow the fetch.
   The URL ends the curl command so the shell cannot exit successfully between
   the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
@@ -317,7 +321,9 @@ does not fail a run. The versions and checksums are unchanged by this.
   use block mappings and align each step's keys with its first key after
   the dash. Only the step's own `run` is a command. Before the fetch, the
   guard accepts action steps, the pinned shellcheck setup and simple
-  `true`, `echo` or `printf` commands. Run all Go commands, all make targets
+  `true`, `echo` or `printf` commands. It reads those `run` blocks as
+  written, so a line starting with `#` inside one is a command, and it
+  refuses a line that leaves a quote open or ends in a backslash. Run all Go commands, all make targets
   (including `deps`) and repository scripts after the fetch.
   The script tries `go mod download` up to three times, waiting 5 s and then 10 s.
   It stops immediately on `checksum mismatch`, `checksum error`,

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -34,9 +35,10 @@ def checks(makefile, target):
     return {target}.union(*(checks(makefile, name) for name in prerequisites(makefile, target)))
 
 
-def jobs(workflow):
-    """{job name: its lines}, comments left out."""
-    lines = [line for line in workflow.split("\njobs:\n", 1)[1].splitlines() if not line.lstrip().startswith("#")]
+def jobs(workflow, comments=False):
+    """{job name: its lines}, comments left out unless comments is true."""
+    lines = [line for line in workflow.split("\njobs:\n", 1)[1].splitlines()
+             if comments or not line.lstrip().startswith("#")]
     found, name = {}, None
     for line in lines:
         heading = re.fullmatch(r"  ([a-z0-9-]+):", line)
@@ -468,16 +470,44 @@ def download_settings(workflow):
                     yield block
 
 
+def unreadable_layout(workflow):
+    """Lines laid out other than the scanner reads them (docs/development.md, "Retried downloads").
+
+    Workflow keys, and the keys of each job with a download or the Go fetch, must be plain names followed directly
+    by a colon, and those jobs' steps must start with `      - ` and keep their keys from column 8. Anything else is
+    refused, not parsed.
+    """
+    for line in workflow.splitlines():
+        if re.match(r"[^\s#]", line) and not re.match(r"[a-z][a-z-]*:(?:\s|$)", line):
+            yield line
+    for job in re.split(r"(?m)(?=^  [^\s#])", workflow.partition("\njobs:\n")[2]):
+        if not DOWNLOAD.search(job) and not GO_PREFETCH.search(job):
+            continue
+        steps = False
+        for line in job.splitlines()[1:]:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if re.match(r"    \S", line):
+                if not re.match(r"    [a-z][a-z-]*:(?:\s|$)", line):
+                    yield line
+                steps = line == "    steps:"
+            elif not re.match(r"      - \S|        " if steps else "      ", line):
+                yield line
+
+
 def unreadable_settings(block):
     """Lines of a download setting this line scanner cannot read safely (docs/development.md, "Retried downloads").
 
     Fails closed instead of decoding YAML: explicit keys, anchors, aliases and tags (`?`, `&`, `*`, `!`), quoted
-    keys, and comments inside a defaults mapping or shallower than a download step's keys are all refused.
+    keys, and comments inside a defaults mapping (whole-line or inline) or shallower than a download step's keys
+    are all refused.
     """
     defaults = not block.startswith("      -")
     for line in block.splitlines():
         text = line.strip()
-        if text.startswith("#"):
+        if defaults and "#" in text:
+            yield text
+        elif text.startswith("#"):
             if defaults or len(line) - len(line.lstrip()) < 8:
                 yield text
         elif re.search(r"[?&*!]", text) or QUOTED_KEY.search(text):
@@ -496,6 +526,9 @@ def step_fields(step):
     fields = {}
     key = None
     for line in (indent + step[marker.end():]).splitlines():
+        # A comment no deeper than the keys cannot be part of a value; a deeper one stays with its value.
+        if line.lstrip().startswith("#") and len(line) - len(line.lstrip()) <= len(indent):
+            continue
         if not line.startswith(indent):
             return None
         text = line[len(indent):]
@@ -513,10 +546,17 @@ def step_fields(step):
 
 
 def go_setup(command):
-    """Only literal setup commands may run before the retried fetch (docs/development.md, "Retried downloads")."""
+    """Only literal setup commands may run before the retried fetch (docs/development.md, "Retried downloads").
+
+    A line the shell would join to the next one (an open quote, a trailing backslash) is refused.
+    """
     commands = command.splitlines()[1:] if command.startswith("|\n") else [command]
     for line in commands:
         line = line.strip()
+        try:
+            shlex.split(line)
+        except ValueError:
+            return False
         if line == "true" or line in SHELLCHECK_INSTALL:
             continue
         if not re.fullmatch(r"""(?:echo|printf)(?: +[A-Za-z0-9_.,% '"\\-]+)?""", line):
@@ -542,6 +582,7 @@ class DownloadRetryTest(unittest.TestCase):
         unsafe = re.compile(r"""continue-on-error|(?:^(?:-\s+)?|[{,]\s*)['"]?shell['"]?\s*:|\bset\b.*\+[A-Za-z]*e"""
                             r"|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b")
         bad = [line for line in lines if unsafe.search(line)]
+        bad.extend(unreadable_layout(workflow))
         bad.extend(line for block in download_settings(workflow) for line in unreadable_settings(block))
         # Only the workflow's setup and extraction commands may precede a fetch.
         # A conditional or here-document could otherwise hide the whole fetch/check pair.
@@ -634,6 +675,40 @@ class DownloadRetryTest(unittest.TestCase):
                 with self.subTest(heading=heading, defaults_key=key):
                     self.assertEqual(workflow.count(heading), 1)
                     self.assertTrue(self.downloads(workflow.replace(heading, replacement))[1])
+        # A space before the colon still makes a `defaults` key.
+        for defaults in ("defaults : {run: {\"sh\\u0065ll\": 'bash -n {0}'}}\n",
+                         "defaults :\n  run:\n    \"sh\\u0065ll\": bash -n {0}\n"):
+            for heading, replacement in (("jobs:\n", defaults + "jobs:\n"),
+                                         (lint, lint + "".join("    " + line for line in defaults.splitlines(True)))):
+                with self.subTest(heading=heading, spaced=defaults):
+                    self.assertTrue(self.downloads(workflow.replace(heading, replacement))[1])
+
+    def test_download_jobs_must_use_the_standard_step_indentation(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        start = workflow.index("  workflow-and-shell-lint:\n")
+        end = re.compile(r"(?m)^  [a-z]").search(workflow, start + 1).start()
+        lint = workflow[start:end]
+        self.assertIn("      - name: Install pinned linters\n", lint)
+        wide = lint.replace("      - ", "     -  ")
+        hidden = wide.replace("     -  name: Install pinned linters\n",
+                              "     -  name: Install pinned linters\n        \"sh\\u0065ll\": bash -n {0}\n")
+        for changed in (wide, hidden):
+            with self.subTest(changed=changed):
+                self.assertTrue(self.downloads(workflow[:start] + changed + workflow[end:])[1])
+
+    def test_comments_inside_defaults_are_refused(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        lint = "  workflow-and-shell-lint:\n"
+        for comment in (" # note", ""):
+            defaults = "defaults:\n  run:" + comment + "\n    working-directory: .\n"
+            for heading, replacement in (("jobs:\n", defaults + "jobs:\n"),
+                                         (lint, lint + "".join("    " + line for line in defaults.splitlines(True)))):
+                with self.subTest(heading=heading, comment=comment):
+                    found = self.downloads(workflow.replace(heading, replacement))
+                    if comment:
+                        self.assertTrue(found[1])
+                    else:
+                        self.assertEqual(found, (3, []))
 
     def test_unrelated_keys_do_not_change_the_download_shell(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -658,6 +733,15 @@ class DownloadRetryTest(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 self.assertEqual(workflow.count(heading), 1)
                 self.assertTrue(self.downloads(workflow.replace(heading, replacement))[1])
+        # A comment alone: shallower than the step's keys is refused, at their column it is not.
+        self.assertEqual(workflow.count(step), 1)
+        for comment, refused in (("    # note\n", True), ("      # note\n", True), ("        # note\n", False)):
+            with self.subTest(comment=comment):
+                found = self.downloads(workflow.replace(step, step + comment))
+                if refused:
+                    self.assertTrue(found[1])
+                else:
+                    self.assertEqual(found, (3, []))
 
     def test_anchors_aliases_and_tags_are_refused_where_they_reach_a_download(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -740,7 +824,8 @@ class DownloadRetryTest(unittest.TestCase):
 
     def has_go_prefetch(self, workflow, job, first_use):
         """Require an unconditional download before first use (docs/development.md, "Retried downloads")."""
-        lines = [line for line in jobs(workflow)[job] if line.strip()]
+        # Comment-looking lines stay: inside a run block they are commands (step_fields drops the real comments).
+        lines = [line for line in jobs(workflow, comments=True)[job] if line.strip()]
         if lines.count("    steps:") != 1:
             return False
         # No defaults, and only plain keys that could not be a hidden `defaults`, at workflow or job level.
@@ -749,8 +834,8 @@ class DownloadRetryTest(unittest.TestCase):
         if any(not re.match(r" *[a-z][a-z-]*:", line) or line.strip().startswith("defaults:") for line in settings):
             return False
         body = "\n".join(lines[lines.index("    steps:") + 1:])
-        marker = re.match(r" {4,}-", body)
-        if not marker:
+        marker = re.search(r"(?m)^ {4,}-", body)
+        if not marker or any(not line.lstrip().startswith("#") for line in body[:marker.start()].splitlines()):
             return False
         fetched = False
         for step in re.split(r"(?m)(?=^" + marker[0] + ")", body)[1:]:
@@ -828,7 +913,9 @@ jobs:
                         "go tool -modfile=tools.mod golangci-lint run", "go mod download", "go mod tidy -diff",
                         "go build ./...", "make deps", "python3 scripts/mutation/run.py", "./scripts/other.sh",
                         "echo $(go version)", "printf ready; make build", "unknown-command",
-                        "|\n          set -euo pipefail\n          go build ./..."):
+                        "|\n          set -euo pipefail\n          go build ./...",
+                        "|\n          echo \"ready\n          # x\" ; make check-main",
+                        "|\n          echo a\\\n          #x; make check-main"):
             with self.subTest(command=command):
                 early = workflow.replace(fetch, f"      - run: {command}\n" + fetch)
                 self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
@@ -841,7 +928,10 @@ jobs:
                      "- {name: Early, run: make check}", "- ? run\n        : make mutation",
                      r'- "r\u0075n": make mutation', "- 'name': Early\n        run: true",
                      "- run: &early echo setup", "- run: *early", "-  name: Early\n         run: go build",
-                     "-\n        run: make check", "- run: python3 scripts/mutation/run.py --only go"):
+                     "-\n        run: make check", "- run: python3 scripts/mutation/run.py --only go",
+                     "- run: |\n          echo \"ready\n          # x\" ; make mutation",
+                     "- run: |\n          echo a\\\n          #x; make mutation",
+                     "- run: |\n          echo 'starting\n          #'; go version"):
             with self.subTest(step=step):
                 early = workflow.replace(fetch, f"      {step}\n" + fetch)
                 self.assertFalse(self.has_go_prefetch(early, "mutation", "make mutation"))
