@@ -65,10 +65,12 @@ func TestFractionalSaleAlerts(t *testing.T) {
 			}
 			if len(fills) == 0 {
 				t.Errorf("no fractional fill alert")
-			} else if remainder := terminal == "complete"; !strings.Contains(fills[0].Body, "3.5 of 20") ||
-				strings.Contains(fills[0].Body, "16.5 still to fill") != remainder || strings.Contains(fills[0].Body, "already ended") == remainder {
-				// A later end of the order leaves no firm remainder
-				// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+			} else if completed := terminal == "complete"; !strings.Contains(fills[0].Body, "3.5 of 20") ||
+				strings.Contains(fills[0].Body, "16.5 still to fill") || strings.Contains(fills[0].Body, "already ended") == completed ||
+				strings.Contains(fills[0].Body, "later fills in the log complete the sale") != completed {
+				// A later fill or end of the order leaves no stale or firm
+				// remainder (docs/manual/alerts-and-dashboard.md, "What
+				// triggers an alert").
 				t.Errorf("partial = %+v", fills[0])
 			}
 			if terminal == "complete" {

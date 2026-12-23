@@ -392,7 +392,8 @@ a fill that would exceed the shares left, verify the executions at IBKR and
 do not place another order. A count the log itself disputes (a fill ID
 reused for a different execution, or a fill with no engine verdict) is
 never read as complete: the page keeps the failed title and the hand-sale
-steps.
+steps, and a cancellation after such a count still raises it. A resend under
+a counted fill ID that states another account is such a reused fill ID.
 
 A fill the engine refused that names a released sale, or a fill naming
 another account, is evidence those shares may have sold even though the log
@@ -407,13 +408,21 @@ and sends no "sale back to 98% filled" message of its own, so after a restart
 check IBKR's executions of that sale before any hand sale, since the earlier
 run's failed-sale page counted none of them. A cancellation the log marks
 refused raises no sale failure, and a terminal report the engine refused or
-that does not read leaves the sale it may be about in doubt. Each "sale back to
+that does not read leaves the sale it may be about in doubt. So does one
+naming a sale on terms that contradict its release, and one whose client
+order ID names no order of the log puts every sale already released in doubt
+(the ID may be damaged). Each "sale back to
 98% filled" message states the shares still to fill only while the order may
 still fill and the count is reconciled; after IBKR ended the order, or once
-the count is in doubt, it says to check IBKR instead. The envelope-only
+the count is in doubt, it says to check IBKR instead. A message for an earlier
+fill states the count later fills in the log bring the sale to, never a
+remainder they overtook. The envelope-only
 reading (without the journal's verdicts) treats a fill the log marks as
 refused as one with no engine verdict, so it never reads such a sale
-complete.
+complete. It trusts a mark only when it reads in full and names an input of
+the log of the type it states; any other mark leaves every input in doubt. A
+cancellation under a processing-failure mark, or under a mark it does not
+trust, still raises the sale failure, with no remaining quantity.
 
 A refused report still matters at IBKR. The sale may have ended with
 shares unsold, and the program never retries a failed sale. Check the

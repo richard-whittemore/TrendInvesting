@@ -593,7 +593,7 @@ func TestTheSaleBackTo98IsAlertedAtReleaseAndWhenItFills(t *testing.T) {
 	if len(fills) != 2 {
 		t.Fatalf("fill alerts = %+v, want one per distinct fill", fills)
 	}
-	if !contains(fills[0].Body, "5 of 20") || !contains(fills[0].Body, "15 still to fill") {
+	if !contains(fills[0].Body, "5 of 20") || contains(fills[0].Body, "15 still to fill") || !contains(fills[0].Body, "later fills in the log complete the sale") {
 		t.Errorf("the partial fill's alert = %q", fills[0].Body)
 	}
 	if !contains(fills[1].Body, "20 of 20") || !contains(fills[1].Body, "complete") {
@@ -1074,5 +1074,202 @@ func TestCarriedSaleFillPutsSalesInDoubt(t *testing.T) {
 	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
 	if len(failed) != 1 || strings.Contains(failed[0].Body, "14 unfilled in the log") || !strings.Contains(failed[0].Body, "Check IBKR") {
 		t.Fatalf("a carried sale's fill left the sale firm: %+v", failed)
+	}
+}
+
+// A full count a conflicting resend disputes is no completion, so an
+// accepted cancellation after it still pages the sale as failed, with no
+// firm figure (fail closed, AGENTS.md).
+func TestADisputedFullCountStillPagesTheCancellation(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "f", "sale", 20)
+	s.twFill(2, "f", "sale", 5)
+	s.out[len(s.out)-1].ID = "resent"
+	s.lifecycle(3, "end", "sale", event.OrderLifecycleStatusCanceled)
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 1 || strings.Contains(failed[0].Title, "complete") {
+		t.Fatalf("want one failure page, not complete, got %+v", got)
+	}
+	checkUnreconciledSale(t, failed[0], "20 of 20", "0 unfilled")
+}
+
+// A resend under a counted fill's ID that states another account is a
+// conflicting resend, so the count is disputed and the sale never reads
+// complete (risklimit.CheckFill; fail closed, AGENTS.md).
+func TestAResendUnderAnotherAccountDisputesTheCount(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(2, "late", "sale", 20)
+	s.add(event.FillEventType, event.FillTargetWeightVersion, "resent", day(3),
+		event.TargetWeightFillPayload{AccountID: "other", ClientOrderID: "sale", FillID: "late", InstrumentID: "SPY",
+			Side: event.OrderSideSell, Quantity: 5, Price: 96, Commission: 1, FilledAt: day(3)})
+	for _, a := range alertsOf(t, s) {
+		if strings.Contains(a.Title, "complete") || strings.Contains(a.Body, "the sale is complete") || strings.Contains(a.Body, "complete in the log") {
+			t.Errorf("%s: a disputed sale read complete: %s %s", a.Key, a.Title, a.Body)
+		}
+	}
+}
+
+// A terminal report whose order ID matches no order of the log may be a
+// released sale's under a damaged ID, so every released sale is in doubt
+// (event.VenueReportNames; ADR 0026, point 2, "Boost", clarified
+// 2026-12-16).
+func TestAnEndUnderADamagedIDDoubtsEverySale(t *testing.T) {
+	for _, id := range []string{"sal", "sale "} {
+		t.Run(fmt.Sprintf("%q", id), func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			s.lifecycle(2, "end", id, event.OrderLifecycleStatusCanceled)
+			notices := ofKind(alertsOf(t, s), report.KindSaleFilled)
+			if len(notices) != 1 {
+				t.Fatalf("want one fill notice, got %+v", notices)
+			}
+			if strings.Contains(notices[0].Body, "still to fill") || !strings.Contains(notices[0].Body, "IBKR") {
+				t.Errorf("a firm remainder after an end under a damaged ID: %s", notices[0].Body)
+			}
+		})
+	}
+}
+
+// A cancellation under a processing-failed mark was counted, and one under
+// a mark the reader cannot trust may have been: either still pages the
+// failure, with no firm unfilled figure (fail closed, AGENTS.md).
+func TestADoubtfulMarkOnAnEndStillPagesWithNoFirmFigure(t *testing.T) {
+	cases := map[string]func(*stream){
+		"processing failed": func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-failed:end", day(2),
+				event.InputProcessingFailedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Outcome: event.OutcomeProcessingFailed, Reason: "failed"})
+		},
+		"untrusted": func(s *stream) {
+			s.add(event.InputRefusedEventType, 99, "input-refused:x", day(2),
+				event.InputRefusedPayload{InputID: "other", InputType: event.FillEventType, Reason: "r"})
+		},
+	}
+	for name, mark := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+			mark(s)
+			got, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := ofKind(got, report.KindSaleFailed)
+			if len(failed) != 1 {
+				t.Fatalf("want one failure page, got %+v", got)
+			}
+			if strings.Contains(failed[0].Body, "unfilled in the log as a cross-check") || !strings.Contains(failed[0].Body, "Check IBKR") {
+				t.Errorf("a firm figure under a doubtful mark: %s", failed[0].Body)
+			}
+		})
+	}
+}
+
+// A terminal report naming a released sale on terms that contradict its
+// release ends nothing, but may be the sale's own damaged report, so it
+// leaves the sale in doubt and pages no failure (fail closed, AGENTS.md).
+func TestAnEndContradictingTheReleaseDoubtsTheSale(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 5)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	var p event.LimitOrderLifecyclePayload
+	if err := json.Unmarshal(s.out[len(s.out)-1].Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	p.Quantity = 99
+	s.rewrite(len(s.out)-1, p)
+	got := alertsOf(t, s)
+	if failed := ofKind(got, report.KindSaleFailed); len(failed) != 0 {
+		t.Errorf("a contradicting end paged %+v", failed)
+	}
+	for _, n := range ofKind(got, report.KindSaleFilled) {
+		if strings.Contains(n.Body, "still to fill") {
+			t.Errorf("a firm remainder after a contradicting end: %s", n.Body)
+		}
+	}
+}
+
+// A mark naming no input of the log, or one that does not validate, cannot
+// be tied to its input, so the envelope-only reader takes it as naming
+// every input (ADR 0015; fail closed, AGENTS.md).
+func TestAMarkTiedToNoInputNamesEveryInput(t *testing.T) {
+	cases := map[string]func(*stream){
+		"no such input": func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:x", day(1),
+				event.InputRefusedPayload{InputID: "ghost", InputType: event.FillEventType, Reason: "r"})
+		},
+		"wrong type": func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:x", day(1),
+				event.InputRefusedPayload{InputID: "release:sale", InputType: event.FillEventType, Reason: "r"})
+		},
+		"invalid outcome": func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-failed:x", day(1),
+				event.InputProcessingFailedPayload{InputID: "first", InputType: event.FillEventType, Outcome: "fine", Reason: "r"})
+			s.out[len(s.out)-1].ID = "input-failed:x"
+		},
+	}
+	for name, mark := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			mark(s)
+			got, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range ofKind(got, report.KindSaleFilled) {
+				if strings.Contains(n.Body, "still to fill") {
+					t.Errorf("a mark tied to no input left a firm remainder: %s", n.Body)
+				}
+			}
+		})
+	}
+}
+
+// An earlier fill notice, written once the whole log is read, states no
+// remainder later fills have overtaken (docs/manual/alerts-and-dashboard.md,
+// "What triggers an alert").
+func TestAnEarlierFillNoticeStatesNoStaleRemainder(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 5)
+	s.twFill(2, "rest", "sale", 15)
+	notices := ofKind(alertsOf(t, s), report.KindSaleFilled)
+	if len(notices) != 2 {
+		t.Fatalf("want two fill notices, got %+v", notices)
+	}
+	if strings.Contains(notices[0].Body, "15 still to fill") || !strings.Contains(notices[0].Body, "complete") {
+		t.Errorf("the first notice states a stale remainder: %s", notices[0].Body)
+	}
+}
+
+// While the sale is still short after later fills, an earlier notice states
+// the remainder from the count those fills bring it to.
+func TestAnEarlierFillNoticeStatesTheLatestRemainder(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 5)
+	s.twFill(2, "second", "sale", 5)
+	notices := ofKind(alertsOf(t, s), report.KindSaleFilled)
+	if len(notices) != 2 || !strings.Contains(notices[0].Body, "later fills in the log bring it to 10, so 10 still to fill") {
+		t.Errorf("fill notices %+v, want the first stating the latest remainder", notices)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -316,8 +315,11 @@ func TestAnAcceptedFillOfTheSaleCountsOnceAcrossAReporterRestart(t *testing.T) {
 	r.cancel(o)
 	alerts, _ = r.alerts()
 	after := ofKind(alerts, report.KindSaleFilled)
-	if len(after) != 2 || !reflect.DeepEqual(after[0], before[0]) || !strings.Contains(after[1].Body, "20 of 20 filled, the sale is complete") {
-		t.Errorf("fill messages after a restart %+v, want the first unchanged and the rest's", after)
+	// The first notice keeps its key, and once the whole log is read states
+	// no remainder the later fill overtook.
+	if len(after) != 2 || after[0].Key != before[0].Key || !strings.Contains(after[0].Body, "5 of 20 filled, and later fills in the log complete the sale") ||
+		!strings.Contains(after[1].Body, "20 of 20 filled, the sale is complete") {
+		t.Errorf("fill messages after a restart %+v, want the first under its key and the rest's", after)
 	}
 	if failed := ofKind(alerts, report.KindSaleFailed); len(failed) != 0 {
 		t.Errorf("a sale filled in full was paged as failed: %+v", failed)

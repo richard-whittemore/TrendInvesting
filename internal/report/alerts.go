@@ -609,11 +609,30 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				}
 				continue
 			}
-			if !engineReads || engine != nil && marks.ids[e.ID] {
+			// A terminal report naming no order of the log may be a released
+			// sale's under a damaged ID (event.VenueReportNames; ADR 0026,
+			// point 2, "Boost", clarified 2026-12-16), so every released sale
+			// is in doubt, whatever its verdict.
+			if p.Terminal() && !plannedIDs[p.ClientOrderID] {
+				for _, sl := range pending {
+					if sl.released != nil {
+						sl.unreconciled = true
+					}
+				}
+			}
+			if !engineReads || engine != nil && marks.refused[e.ID] {
 				if sl := pending[p.ClientOrderID]; sl != nil && sl.released != nil && p.Terminal() {
 					sl.unreconciled = true
 				}
 				continue
+			}
+			// Under a processing-failed mark the engine counted the report,
+			// and under a mark not trusted it may have: the sale may have
+			// ended, so the failure still pages, with no firm figure.
+			if engine != nil && marks.names(e.ID) {
+				if sl := pending[p.ClientOrderID]; sl != nil && sl.released != nil && p.Terminal() {
+					sl.unreconciled = true
+				}
 			}
 			if sl := pending.lifecycle(p); sl != nil {
 				attempt := incident.adviceFor(sl.planned.Tag)
@@ -1695,29 +1714,53 @@ func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSel
 // refusalMarks are the inputs the log's input-refused and
 // input-processing-failed records name, for the envelope-only path, which
 // cannot read the journal's verdicts: a mark that does not read names every
-// input (fail closed, AGENTS.md).
+// input (fail closed, AGENTS.md). refused holds the inputs only a refusal
+// names: a processing failure's input was counted.
 type refusalMarks struct {
-	ids map[string]bool
-	all bool
+	ids     map[string]bool
+	refused map[string]bool
+	all     bool
 }
 
 func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
-	m := refusalMarks{ids: map[string]bool{}}
+	m := refusalMarks{ids: map[string]bool{}, refused: map[string]bool{}}
+	types := map[string]string{}
+	for _, e := range envelopes {
+		types[e.ID] = e.Type
+	}
 	for _, e := range envelopes {
 		if e.Type != event.InputRefusedEventType {
 			continue
 		}
-		// Only a mark at a version this build reads, naming the input it
-		// was caused by when it says, is trusted (ADR 0015).
-		var p struct {
-			InputID string `json:"input_id"`
+		// Only a mark at a version this build reads, valid, naming an input
+		// of the log of the type it states, and the input it was caused by
+		// when it says, is trusted (ADR 0015; journal.Refusals reads it so).
+		var id, inputType string
+		var err error
+		switch e.SchemaVersion {
+		case event.InputRefusedSchemaVersion:
+			var p event.InputRefusedPayload
+			if err = json.Unmarshal(e.Payload, &p); err == nil {
+				err = p.Validate()
+			}
+			id, inputType = p.InputID, p.InputType
+		case event.InputProcessingFailedVersion:
+			var p event.InputProcessingFailedPayload
+			if err = event.DecodeStrict(e.Payload, &p); err == nil {
+				err = p.Validate()
+			}
+			id, inputType = p.InputID, p.InputType
+		default:
+			err = fmt.Errorf("schema version %d", e.SchemaVersion)
 		}
-		supported := e.SchemaVersion == event.InputRefusedSchemaVersion || e.SchemaVersion == event.InputProcessingFailedVersion
-		if !supported || json.Unmarshal(e.Payload, &p) != nil || p.InputID == "" || (e.CausationID != "" && e.CausationID != p.InputID) {
+		if err != nil || types[id] != inputType || (e.CausationID != "" && e.CausationID != id) {
 			m.all = true
 			continue
 		}
-		m.ids[p.InputID] = true
+		m.ids[id] = true
+		if e.SchemaVersion == event.InputRefusedSchemaVersion {
+			m.refused[id] = true
+		}
 	}
 	return m
 }
