@@ -814,6 +814,20 @@ class AccountValuesTests(unittest.TestCase):
                     self.assertIn("settled-cash", reading.unread, reading.summary)
                     self.assertNotIn("SettledCash", reading.balances)
 
+    def test_cash_held_in_another_currency_makes_settled_cash_unreadable_when_total_cash_is_missing_or_unreadable(self):
+        net_excess = [row for row in full_summary() if row[1] != "TotalCashValue"]
+        for total in ([], [(ACCOUNT, "TotalCashValue", "n/a", "USD")]):
+            for key in ("CashBalance", "TotalCashBalance"):
+                with self.subTest(total=total, key=key):
+                    h = connected(account_snapshot_version=6)
+                    h.fake.ledger_rows = False
+                    h.fake.summary = net_excess + total + [(ACCOUNT, "SettledCash", "400", "USD"),
+                                                           (ACCOUNT, key, "250.00", "EUR")]
+                    reading = read_account(h.conn)
+                    self.assertIn("settled-cash", reading.unread, reading.summary)
+                    self.assertNotIn("SettledCash", reading.balances)
+                    self.assertIn("cash in EUR", reading.summary)
+
     def test_a_zero_cash_row_in_another_currency_is_no_holding(self):
         h = connected()
         h.fake.summary = full_summary() + [(ACCOUNT, "CashBalance", "0.00", "EUR"),

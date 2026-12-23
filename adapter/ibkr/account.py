@@ -242,7 +242,10 @@ class AccountValues:
                 invalid.add(tag)
                 continue
             balances[tag] = Money(amount, currency)
-        cash = balances.get(TOTAL_CASH)
+        # The cash ledger is judged against the total's currency, or, with no
+        # total read, against the settled cash's, so settled cash is never
+        # left readable beside cash in another currency (ADR 0019).
+        cash = balances.get(TOTAL_CASH) or balances.get(SETTLED_CASH)
         foreign = []
         if cash is not None:
             foreign = sorted({c for key in CASH_LEDGER for c, v in self._rows.get(key, {}).items()
