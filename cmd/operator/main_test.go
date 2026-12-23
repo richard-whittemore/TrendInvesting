@@ -1355,3 +1355,23 @@ func testSource(eventType string) string {
 	}
 	return "test"
 }
+
+// A stated book cannot settle which of two listings IBKR sent, even when
+// there was no incident sale to recover (docs/manual/restart.md).
+func TestApprovalRefusesDuplicateBrokerListings(t *testing.T) {
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+	in := approvalReading(t, "a", false)
+	in.ID, in.Type, in.SchemaVersion = "broker", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion
+	in.Payload = json.RawMessage(`{"account_id":"joint","open_orders":[{"client_order_id":"sent","instrument_id":"SPY"}],"open_orders":[]}`)
+	in.PayloadHash = event.HashPayload(in.Payload)
+	approvalOnlyLog(t, path, event.TargetWeightStrategyBoost, in)
+	_, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out,
+		"-positions", "", "-cash", "250.5", "-currency", "USD", "-at", at)
+	if err == nil || !strings.Contains(err.Error(), `key "open_orders" is stated more than once`) || !strings.Contains(err.Error(), "run-1.log") {
+		t.Errorf("approval = %v, want the duplicate listing named", err)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("approval file: %v, want none", err)
+	}
+}

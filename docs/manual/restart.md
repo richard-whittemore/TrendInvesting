@@ -37,6 +37,28 @@ checked and approved, and the approval is recorded as the run's own input,
 so the record shows who allowed the restart, what they looked at, and what
 state the account was in.
 
+## When the engine refuses a broker snapshot or reconciliation
+
+From rules 1.46.0, a refusal of `account.broker.snapshot` or
+`account.reconciliation` stops the engine for investigation. A refused
+snapshot could hide a working order. A refused reconciliation could hide
+a reason to halt. The log keeps the original input and a version 1
+`strategy.input.refused` record with its ID, type and reason. The engine
+counts nothing from it and applies no later decision, settlement, clearance
+or retirement. Sending the input again cannot restart the run.
+
+**Leave the log unchanged.** The refusal blocks `-resume` before it creates
+a log. If replay encounters the failure while rebuilding, it stops even
+when the input alone matches the recorded group. Check holdings, cash,
+executions and open orders at IBKR and follow the
+[durable log runbook](../runbooks/durable-log.md) before approving a fresh run.
+
+`operator approve` refuses a broker snapshot with a repeated top-level
+field, even when there is no incident sale. A second `open_orders` list
+could hide an order on the first. Approval also fails if the reconciliation
+paired with the latest account snapshot cannot be decoded. Stating the
+starting book cannot bypass either check.
+
 ## What the approval says
 
 A small file `operator approve` writes for you from the previous log

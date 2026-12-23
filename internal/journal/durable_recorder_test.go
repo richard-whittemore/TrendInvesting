@@ -350,3 +350,27 @@ func TestARestartReproducesAHandlersRecordedFailure(t *testing.T) {
 		t.Fatal("the resumed log differs from the one it recovered")
 	}
 }
+
+// Matching a group with no decisions cannot undo a processing failure
+// (ADR 0027 §6). Even the next input already on disk must stay unapplied.
+func TestResumeStopsOnProcessingFailureInMatchingInputOnlyGroup(t *testing.T) {
+	d := &disk{}
+	log := createLog(t, d)
+	in := testEnvelope(1)
+	in.Type = event.ReconciliationEventType
+	for _, input := range []event.Envelope{in, testEnvelope(2)} {
+		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: input}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Refused: true, Err: errors.New("invalid reconciliation")}
+	r := durableRecorder(t, replay.HandlerFunc(func(_ context.Context, input event.Envelope) ([]event.Envelope, error) {
+		if input.ID != in.ID {
+			t.Errorf("applied %s after processing failed", input.ID)
+		}
+		return nil, failed
+	}), &disk{})
+	if err := journal.Resume(t.Context(), r, r, recoverLog(t, d.durable)); !errors.Is(err, failed) {
+		t.Errorf("resume returned %v, want the processing failure", err)
+	}
+}

@@ -511,8 +511,11 @@ strategies do. The refusal still reaches the adapter, which still stops.
 - **The reason may name account numbers**, when the report was for another
   account. The log is private and keeps them; `acknowledge-late-fill` masks
   them in what it prints.
-- **Only those four report types are marked.** Any other input the engine
-  refuses, an approval among them, is in the log with no mark (ADR 0027).
+- **From rules 1.46.0 two more inputs carry refusal marks.** A refused
+  broker snapshot or reconciliation gets the same version 1 record.
+  The engine [stops for investigation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
+  and refuses to resume. Other inputs, including approvals, still carry
+  no refusal mark (ADR 0027).
 - **A log written under earlier rules holds no such record whatever it
   refused.** The log's first line names its rules version; below 1.43.0,
   "no record" never means "counted".
@@ -556,7 +559,7 @@ strategies do. The refusal still reaches the adapter, which still stops.
   over a processing failure.
 - Every `journal-query` report refuses the whole file if a target-weight
   fill is recorded as a decision or a refusal mark is grouped with any
-  input outside the four report types above. The error gives the fill's
+  input outside the six types above. The error gives the fill's
   line or the lines of the mark and its input, without quoting the records.
 - Journal-query's `totals`, `positions` and `reconcile` count no refused
   fill, and `reconcile` fails on any selection holding one, even one whose
@@ -579,7 +582,7 @@ strategies do. The refusal still reaches the adapter, which still stops.
 is recorded, `TestAReportOnlyTheGateRefusesLeavesTheHandlerAsItWas` that a
 refused report changes no book and still stops its order's retirement,
 `TestALogHoldingARefusedFillResumesUnderTheSameBuild`
-(`cmd/engine`) that a log holding a refusal resumes, and
+(`cmd/engine`) that a log holding a refused fill resumes, and
 `test_a_trade_the_engine_refused_is_said_to_be_in_no_book_and_is_never_acknowledged`
 (`adapter/ibkr`) what the command says. `TestRefusalsReadsEachMarkBesideItsInput`
 (`internal/journal`) checks how a record is read.

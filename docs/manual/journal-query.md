@@ -188,9 +188,9 @@ these cases, even when a filter would hide the record.
   `input`. The error identifies the fill's line, even if the file has no
   refusal marks. A decision cannot supply a second copy of a refused trade.
 - A refusal mark is grouped with an input other than a fill, order status,
-  retirement or rebalance clearance. The [engine](engine.md#a-venue-report-the-engine-refuses)
-  marks only those four types. The error identifies the mark's line and
-  the input's line.
+  retirement, rebalance clearance, broker snapshot or reconciliation. The
+  [engine](engine.md#a-venue-report-the-engine-refuses) marks the last two
+  from rules 1.46.0. The error identifies the mark's line and the input's line.
 
 Both errors give only file locations and a fixed explanation. Keep the
 file unchanged and inspect those lines privately.

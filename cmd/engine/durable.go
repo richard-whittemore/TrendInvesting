@@ -144,14 +144,13 @@ func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, conf
 	if !bytes.Equal(event.CanonicalEnvelopeBytes(recovery.Entries[0].Envelope), event.CanonicalEnvelopeBytes(configEnvelope)) {
 		return errDifferentConfigurationInput
 	}
-	return resumeRefusal(journal.Refusals(recovery.Entries))
+	return resumeRefusal(recovery.Entries)
 }
 
-// resumeRefusal is why -resume refuses a log by its marks, nil when they
-// allow it: the earliest input whose engine counted it and then failed, or
-// that carries more than one mark, so the answer is the same on every read
-// (docs/manual/engine.md, "A report counted before the engine failed").
-func resumeRefusal(refusals map[int]journal.Refusal) error {
+// resumeRefusal reports the earliest mark that prevents a restart, in
+// recording order on every read (docs/manual/restart.md).
+func resumeRefusal(entries []journal.Entry) error {
+	refusals := journal.Refusals(entries)
 	for _, i := range slices.Sorted(maps.Keys(refusals)) {
 		refusal := refusals[i]
 		if errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
@@ -159,6 +158,9 @@ func resumeRefusal(refusals map[int]journal.Refusal) error {
 		}
 		if errors.Is(refusal.Damaged, journal.ErrMoreThanOneMark) {
 			return fmt.Errorf("engine: -resume refuses this log, which marks one report more than once, so whether its engine counted the report is unknown (docs/manual/engine.md, \"A report marked more than once\"): %w", refusal.Damaged)
+		}
+		if in := entries[i].Envelope; event.RefusalStopsRun(in.Type) && refusal.Reason != "" {
+			return fmt.Errorf("engine: -resume refuses this log, whose engine stopped at %s %s (docs/manual/restart.md): %s", in.Type, in.ID, refusal.Reason)
 		}
 	}
 	return nil

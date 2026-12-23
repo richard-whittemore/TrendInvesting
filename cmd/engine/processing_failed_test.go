@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 const processingFailedHash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -262,18 +262,77 @@ func TestALogWithAReportMarkedTwiceIsNotResumed(t *testing.T) {
 // failure and a report marked twice is always refused for the earliest such
 // input, whatever order the marks are read in.
 func TestTheResumeRefusalIsTheSameForEveryRead(t *testing.T) {
-	refusals := map[int]journal.Refusal{
-		2: {Damaged: fmt.Errorf("input b: %w", journal.ErrProcessingFailed)},
-		1: {Damaged: fmt.Errorf("input a carries %w", journal.ErrMoreThanOneMark)},
-		3: {Reason: "plain"},
+	input := func(id string) journal.Entry {
+		return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: id, Type: event.FillEventType}}
 	}
+	a := journal.Entry{Kind: journal.KindDecision, Envelope: failedRecord(t, "a", event.FillEventType)}
+	b := journal.Entry{Kind: journal.KindDecision, Envelope: failedRecord(t, "b", event.FillEventType)}
+	plain := journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{Type: event.InputRefusedEventType, SchemaVersion: event.InputRefusedSchemaVersion,
+		Payload: json.RawMessage(`{"input_id":"c","input_type":"execution.fill","reason":"plain"}`)}}
+	entries := []journal.Entry{input("a"), a, a, input("b"), b, input("c"), plain}
 	for range 50 {
-		err := resumeRefusal(refusals)
-		if !errors.Is(err, journal.ErrMoreThanOneMark) || !strings.Contains(err.Error(), "input a") {
+		err := resumeRefusal(entries)
+		if !errors.Is(err, journal.ErrMoreThanOneMark) || !strings.Contains(err.Error(), "execution.fill a") {
 			t.Fatalf("refusal %v, want the earliest input's, a", err)
 		}
 	}
-	if err := resumeRefusal(map[int]journal.Refusal{0: {Reason: "plain"}}); err != nil {
+	if err := resumeRefusal(entries[5:]); err != nil {
 		t.Errorf("a plain refusal: %v, want the log resumed", err)
+	}
+}
+
+// A refused reading ends the run even if the adapter asks again before the
+// socket closes. The same build must stop at the same group (ADR 0027 §6).
+func TestARefusedBrokerSnapshotStopsRedeliveryAndResume(t *testing.T) {
+	cfg := boostConfiguration(t, boostConfigPath)
+	newRun := func() *targetweight.Handler {
+		h, err := targetweight.New("test", cfg, targetweight.Options{DecideFrom: boostSession(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	h := newRun()
+	hash := h.ConfigurationHash()
+	path := filepath.Join(t.TempDir(), "run.log")
+	engine, recorder, err := durableWiring(t, path, hash, h, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := adapterInput(t, "configuration", 1, hash)
+	config.Type, config.SchemaVersion = event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion
+	config.Payload, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.PayloadHash = event.HashPayload(config.Payload)
+	if _, err := engine.Apply(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	in := adapterInput(t, "broker", 2, hash)
+	in.Type, in.SchemaVersion = event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion
+	in.Payload = json.RawMessage(`{"account_id":"joint","as_of":"2024-01-02T15:00:00Z","market_open":true,"positions":[],"open_orders":[],"net_liquidation":1000,"excess_liquidity":500,"excess_liquidity":500}`)
+	in.PayloadHash = event.HashPayload(in.Payload)
+	guard := &wireGuard{}
+	decide := newDecider(guard, engine, recorder, "test", hash, nil)
+	var failed *event.ProcessingFailedError
+	for _, attempt := range []event.Envelope{in, in, boostBarEnvelope(t, 0, 3, "test", hash)} {
+		if _, err := decide(t.Context(), attempt); !errors.As(err, &failed) || failed.InputID != in.ID || !strings.Contains(err.Error(), "excess_liquidity") {
+			t.Errorf("%s answered %v, want the snapshot's stop", attempt.ID, err)
+		}
+	}
+	if !errors.As(guard.failure(), &failed) {
+		t.Errorf("run stop = %v, want processing failure", guard.failure())
+	}
+	log := recoverFile(t, path)
+	if len(log.Entries) != 3 || log.Entries[1].Envelope.ID != in.ID || log.Entries[2].Envelope.CausationID != in.ID || !strings.Contains(journal.Refusals(log.Entries)[1].Reason, "excess_liquidity") {
+		t.Errorf("got %d entries, want only configuration, snapshot and its refusal", len(log.Entries))
+	}
+	if err := checkResumable(log, log.Header, config); err == nil || !strings.Contains(err.Error(), "excess_liquidity") {
+		t.Errorf("resume preflight = %v, want the refusal before creating a log", err)
+	}
+	_, _, err = durableWiring(t, filepath.Join(t.TempDir(), "resume.log"), hash, newRun(), &log)
+	if !errors.As(err, &failed) || failed.InputID != in.ID {
+		t.Errorf("resumed with %v, want the reproduced stop", err)
 	}
 }

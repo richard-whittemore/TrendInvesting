@@ -266,6 +266,14 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		return saleAttempt{}, err
 	}
 	if incident == "" && len(settlements) == 0 {
+		// Approval still needs unambiguous listings (docs/manual/restart.md).
+		for _, entry := range entries {
+			if entry.Kind == journal.KindInput && entry.Envelope.Type == event.BrokerSnapshotEventType {
+				if err := checkListingKeys(entry.Envelope, logName); err != nil {
+					return saleAttempt{}, err
+				}
+			}
+		}
 		return saleAttempt{}, nil
 	}
 	// decode reads an input, which the log keeps even when the engine
@@ -561,6 +569,15 @@ func (r *retirements) reportNamesSale(env event.Envelope, sales, settling map[st
 	return false
 }
 
+// checkListingKeys keeps a later open_orders from hiding an earlier listing
+// of a released order (ADR 0019, docs/manual/restart.md).
+func checkListingKeys(env event.Envelope, logName string) error {
+	if err := event.CheckBrokerSnapshotKeys(env.Payload); err != nil {
+		return fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+	}
+	return nil
+}
+
 // observe records what entry says of an order a retirement may name, as the
 // engine reads it: a venue's lifecycle report or execution, whether the
 // engine read it or refused it, names its order, or every order released
@@ -603,6 +620,9 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 		}
 		return decode(env, &event.LimitOrderLifecyclePayload{})
 	case env.Type == event.BrokerSnapshotEventType:
+		if err := checkListingKeys(env, logName); err != nil {
+			return err
+		}
 		var p struct {
 			AccountID  string `json:"account_id"`
 			OpenOrders []struct {

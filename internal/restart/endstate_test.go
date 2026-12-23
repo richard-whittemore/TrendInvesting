@@ -1125,3 +1125,20 @@ func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 		}
 	}
 }
+
+// A second listing cannot erase evidence that a sale reached IBKR
+// (ADR 0019, one attempt per incident).
+func TestDuplicateListingsCannotRetireAnIncidentSale(t *testing.T) {
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	listing := saleListed(t, "joint-sale-1")
+	listing.Envelope.Payload = append(listing.Envelope.Payload[:len(listing.Envelope.Payload)-1], `,"open_orders":[]}`...)
+	for name, entries := range map[string][]journal.Entry{
+		"normal":   {listing},
+		"incident": {halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), listing, retiredEntry(t, "joint-sale-1")},
+	} {
+		end, err := restart.ReadEndState(entries, "joint", "run.log")
+		if err == nil || !strings.Contains(err.Error(), `key "open_orders" is stated more than once`) {
+			t.Errorf("%s: retired %d sales, error %v, want duplicate listing refused", name, end.SaleRetiredAttempts, err)
+		}
+	}
+}

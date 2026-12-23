@@ -52,11 +52,11 @@ func compareGroup(input string, want, got []Entry) *ResumeDivergenceError {
 // into a byte-identical log. The recovered log itself is never written: it
 // stays the evidence it is, torn tail included.
 //
-// A handler error the recorded run also met is part of the run and does not
-// stop the resume; an input that is not recorded again, or a group that
-// differs, does. Decisions regenerated here are not released again: what a
-// log holds may already have been sent, and matching it against the broker
-// is reconciliation's job (ADR 0019).
+// An ordinary refusal can be reproduced. A processing failure stops the
+// resume even when the group matches, as does an input that is not recorded
+// again or a group that differs. Decisions regenerated here are not released
+// again. What a log holds may already have been sent, and matching it against
+// the broker is reconciliation's job (ADR 0019).
 func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, recovery Recovery) error {
 	if recorder.log == nil {
 		return errors.New("journal: resume requires a durable recorder, so the resumed run keeps a durable log")
@@ -78,6 +78,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		_, applyErr := through.Apply(ctx, input)
 		var divergence *ResumeDivergenceError
 		var durability *DurabilityError
+		var failed *event.ProcessingFailedError
 		switch {
 		case errors.As(applyErr, &divergence), errors.As(applyErr, &durability):
 			return applyErr
@@ -85,6 +86,8 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 			recorder.expected = nil
 			recorder.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the input was not recorded again"}
 			return errors.Join(recorder.failed, applyErr)
+		case errors.As(applyErr, &failed):
+			return applyErr
 		}
 	}
 	return nil

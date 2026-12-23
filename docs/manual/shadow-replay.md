@@ -531,13 +531,17 @@ program's as larger than expected, or still working after its end
 ([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
 A log in which that changed a decision fails until you have looked at it.
 
-1.46.0 has no file either. It changes a decision only where a reconciliation
+1.46.0 has no file either. It can change a decision where a reconciliation
 (`account.reconciliation`) left out, or sent as `null`, its total cash; where
 a broker snapshot (`account.broker.snapshot`) did the same with net
 liquidation or excess liquidity, or left net liquidation out beside IBKR's
 figure at the read; or where a record of either kind repeated a top-level
 field ([reconciliation](reconciliation.md), "What the adapter sends"). No
-writer in this project sends such a record. A declaration broad enough to
+writer in this project sends such a record. A refused broker snapshot or
+reconciliation now [stops the run](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
+and adds a version 1 `strategy.input.refused` record. Replay can therefore
+show a new record even where the earlier build also refused the input and
+made no decision. A declaration broad enough to
 cover these would also cover unrelated changes to the same records, so none
 is made: a log under the newest recorded rules for its strategy in which this
 change altered a decision fails until a person has looked at it. A change in
@@ -580,12 +584,12 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
 
 ## What it does not check
 
-- **Refusals, beyond closes.** A log records a refusal only of a fill, an
-  order report, a retirement or a clearance, as a `strategy.input.refused`
-  record ([engine](engine.md), "A venue report the engine refuses"), so a
-  refusal is compared through the records it changed. The one refusal the
-  replay judges on its own is a refused close, which fails its log ("Reading
-  the result"). If the candidate refused any inputs, the report prints
+- **Refusals, beyond closes.** The replay compares refusals through the
+  records they changed. The [engine](engine.md#a-venue-report-the-engine-refuses)
+  writes `strategy.input.refused` for a fill, an order status, a retirement,
+  a clearance or, from 1.46.0, a broker snapshot or reconciliation.
+  The replay judges a refused close separately, and that refusal fails its
+  log ("Reading the result"). If the candidate refused any inputs, the report prints
   `the candidate refused N input(s)` with the count. It omits that line
   when the count is zero (`internal/shadow/report.go`).
 - **Who sent an input.** A serving engine refuses any adapter but its own

@@ -13,7 +13,8 @@ import (
 // (ADR 0027). A log written under target-weight rules before 1.43.0 holds
 // none whatever it refused, so a reader must never take its absence there as
 // a report counted. At InputProcessingFailedVersion it says the opposite: the
-// run counted the report and then failed.
+// run counted the report and then failed. Broker snapshots and reconciliations
+// carry refusal marks only from target-weight rules 1.46.0.
 const InputRefusedEventType = "strategy.input.refused"
 
 // InputRefusedSchemaVersion is the current schema version of
@@ -31,14 +32,19 @@ type InputRefusedPayload struct {
 }
 
 // RecordsRefusal reports whether a run records its refusal of an input of
-// this type: a fill, a lifecycle report, a retirement or a clearance, the
-// reports that say what became of a released order.
+// this type (ADR 0027 and docs/manual/engine.md, "A venue report the engine refuses").
 func RecordsRefusal(inputType string) bool {
 	switch inputType {
 	case FillEventType, OrderLifecycleEventType, OrderRetiredEventType, RebalanceClearedEventType:
 		return true
 	}
-	return false
+	return RefusalStopsRun(inputType)
+}
+
+// RefusalStopsRun identifies observations whose refusal can hide an order
+// or a reason to halt (ADR 0019, docs/manual/restart.md).
+func RefusalStopsRun(inputType string) bool {
+	return inputType == BrokerSnapshotEventType || inputType == ReconciliationEventType
 }
 
 // Validate checks the input named and the reason.
@@ -109,16 +115,19 @@ func (p InputProcessingFailedPayload) Validate() error {
 	return nil
 }
 
-// ProcessingFailedError is a handler's error after it counted a venue report
-// in its books (InputProcessingFailedPayload). A driver that finds one in an
-// error's chain applies nothing more: the books hold the report and not what
-// should follow from it (ADR 0027, note of 2026-12-17).
+// ProcessingFailedError stops the driver after an unfinished update to the
+// books (ADR 0027, note of 2026-12-17) or a refused observation
+// (RefusalStopsRun). A driver that finds one applies nothing more.
 type ProcessingFailedError struct {
 	InputID, InputType string
 	Err                error
+	Refused            bool // the input was never counted (InputRefusedPayload)
 }
 
 func (e *ProcessingFailedError) Error() string {
+	if e.Refused {
+		return fmt.Sprintf("the engine refused %s %s, so its state needs investigation: %v", e.InputType, e.InputID, e.Err)
+	}
 	return fmt.Sprintf("the engine counted %s %s and then failed, so its state needs investigation: %v", e.InputType, e.InputID, e.Err)
 }
 

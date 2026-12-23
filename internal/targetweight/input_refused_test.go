@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,7 +111,7 @@ func TestAVenueReportRefusedBeforeItIsReadIsRecorded(t *testing.T) {
 }
 
 // TestOnlyAVenueReportsRefusalIsRecorded: a refused approval records
-// nothing (ADR 0027), nor does any other refused input.
+// nothing (ADR 0027), nor does a refused bar or an unknown input.
 func TestOnlyAVenueReportsRefusalIsRecorded(t *testing.T) {
 	h, s := configured(t)
 	at := sessionEnd(0)
@@ -226,4 +227,52 @@ func normalized(t *testing.T, entries []journal.Entry) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+// A malformed observation can hide a listing or a reason to halt (ADR 0019).
+// It was never counted, so its stop must not claim a counted report.
+func TestARefusedObservationStopsWithItsRefusal(t *testing.T) {
+	obs := observation("joint", 0, 1000)
+	obs.Unreadable = []string{event.ReconciliationComponentPositions}
+	h, s := bookedBoost(t)
+	out := mustApply(t, h, reconciliationInput(t, s, "reading", obs))
+	var state event.EngineStatePayload
+	if len(out) != 2 || out[1].Type != event.EngineStateEventType {
+		t.Fatalf("without the duplicate, want the result and Halt, got %+v", out)
+	}
+	decode(t, out[1], &state)
+	if state.State != event.EngineStateHalted {
+		t.Fatalf("unreadable positions left the account %s", state.State)
+	}
+
+	for _, tc := range []struct {
+		name, field, replacement, reason string
+		broker                           bool
+	}{
+		{"identical liquidity", `"excess_liquidity":`, `"excess_liquidity":2500,"excess_liquidity":`, `key "excess_liquidity" is stated more than once`, true},
+		{"hidden listing", `"open_orders":[]`, `"open_orders":[{"client_order_id":"sent","instrument_id":"SPY"}],"open_orders":[]`, `key "open_orders" is stated more than once`, true},
+		{"unreadable positions", `"total_cash":`, `"total_cash":0,"total_cash":`, `key "total_cash" is stated more than once`, false},
+		{"invalid snapshot", `"account_id":"joint"`, `"account_id":""`, "account id is required", true},
+		{"invalid reconciliation", `"account_id":"joint"`, `"account_id":""`, "account id is required", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := bookedBoost(t)
+			var in event.Envelope
+			if tc.broker {
+				in = s.broker(t, "reading", borrowing(obs.AsOf))
+			} else {
+				in = reconciliationInput(t, s, "reading", obs)
+			}
+			in.Payload = bytes.Replace(in.Payload, []byte(tc.field), []byte(tc.replacement), 1)
+			in.PayloadHash = event.HashPayload(in.Payload)
+			out, err := h.Apply(t.Context(), in)
+			var failed *event.ProcessingFailedError
+			if !errors.As(err, &failed) || failed.InputID != in.ID || failed.InputType != in.Type || !strings.Contains(failed.Err.Error(), tc.reason) || strings.Contains(err.Error(), "engine counted") {
+				t.Errorf("got %v, want a processing failure for %s", err, tc.reason)
+			}
+			if got := refusalOf(t, out); got.InputID != in.ID || got.InputType != in.Type || got.Reason != err.Error() || got.Validate() != nil {
+				t.Errorf("refusal %+v, want the uncounted input and its reason", got)
+			}
+		})
+	}
 }
