@@ -424,7 +424,8 @@ class StartTests(unittest.TestCase):
                 self.assertNotIn("released no orders", message)
 
     def test_changed_content_with_unchanged_input_ids_and_sequences_is_refused(self):
-        for change in ("no release", "send false", "send numeric", "input payload"):
+        for change in ("no release", "extra release", "next_sequence", "configuration_hash", "strategy_version",
+                       "refused", "damaged", "send false", "send numeric", "input payload"):
             with self.subTest(change=change):
                 loop = self.fresh()
                 order = released_order()
@@ -434,6 +435,15 @@ class StartTests(unittest.TestCase):
                 first = relay.read_engine_log(self.site.engine_log)
                 if change == "no release":
                     first = first._replace(released=())
+                elif change == "extra release":
+                    first = first._replace(released=first.released + (first.released[-1],))
+                elif change == "next_sequence":
+                    first = first._replace(next_sequence=first.next_sequence + 1)
+                elif change in ("configuration_hash", "strategy_version"):
+                    first = first._replace(**{change: "changed"})
+                elif change in ("refused", "damaged"):
+                    marked = first.inputs[-1]._replace(**{change: "changed"})
+                    first = first._replace(inputs=first.inputs[:-1] + (marked,))
                 elif change == "input payload":
                     first.inputs[-1].payload["excess_liquidity"] = 40
                 else:
@@ -443,6 +453,14 @@ class StartTests(unittest.TestCase):
                                            "check IBKR for any order this input released")
                 self.assertNotIn("released no orders", message)
                 self.assertNotIn("check IBKR for these orders first", message)
+
+    def test_nonfinite_log_payload_preserves_margin_refusal(self):
+        self.released()
+        first = relay.read_engine_log(self.site.engine_log)
+        first.inputs[-1].payload["excess_liquidity"] = float("nan")
+        with mock.patch.object(relay, "read_engine_log", return_value=first):
+            self.refused("tick", "zero rule", "could not be read or compared",
+                         "check IBKR for any order this input released.")
 
     def test_pending_input_committed_between_reads_is_refused(self):
         for releases in (False, True):
@@ -464,6 +482,21 @@ class StartTests(unittest.TestCase):
                     message = self.refused("tick", "changed while it was read",
                                            "check IBKR for any order this input released")
                 self.assertNotIn("was not found committed", message)
+
+    def test_pending_input_committed_during_earlier_run_lookup_requires_broker_check(self):
+        self.fresh()
+        envelope = self.waiting(reading(excess=0))
+        writer = fixtures.LoggedEngine(self.site.engine_log, decisions={"tick": [released_order()]})
+        real = relay.read_engine_log
+
+        def commit_before_second_read(path):
+            if read.call_count == 2:
+                writer.decide(envelope)
+            return real(path)
+
+        with mock.patch.object(relay, "read_engine_log", side_effect=commit_before_second_read) as read:
+            self.refused("pending input tick was not found committed; check IBKR for any order this input released.\n")
+        self.assertIn("tick", writer.committed)
 
     def test_a_log_that_changes_between_its_two_reads_is_not_read_for_released_orders(self):
         real = relay.read_engine_log

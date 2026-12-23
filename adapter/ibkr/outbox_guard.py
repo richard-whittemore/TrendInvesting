@@ -215,7 +215,11 @@ def _same_committed_log(path, log, found):
 
 
 def _trusted_log(path):
-    """Require agreement on every field retained by EngineLog (ADR 0027 section 4)."""
+    """Return relay.read_engine_log(path) only if it matches the verified committed chain.
+
+    Every field EngineLog retains must agree. A broken chain or any difference,
+    including a new commit, raises relay.ResolveRefused (ADR 0027 section 4).
+    """
     try:
         log = relay.read_engine_log(path)
         found = relay._committed_groups(path)
@@ -272,7 +276,7 @@ def _handover(pending, path, current, unread=None):
         if earlier is not None:
             prefix += f" from earlier run {earlier.log or earlier.run or 'unknown'}"
         if earlier is None or not earlier.committed:
-            return warning + prefix + " was not found committed"
+            return warning + prefix + " was not found committed; " + _CHECK_ANY
         try:
             current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
         except (relay.ResolveRefused, OSError) as err:
