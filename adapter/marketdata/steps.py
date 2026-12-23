@@ -146,7 +146,8 @@ def fetch_universe(client, session, now=_now, grouped_body=None):
 
 def universe_with_bars(client, session, bars, adjusted, now):
     """Pair a fresh listing with verified grouped bars, fetched or recorded (manual, Market data, Recording)."""
-    tickers = massive.page_rows(massive.TICKERS, client.tickers(session, "CS"))
+    with fetch_context("tickers for {}".format(session)):
+        tickers = massive.page_rows(massive.TICKERS, client.tickers(session, "CS"))
     if not tickers:
         raise MissingData("no common-stock reference tickers for session {}".format(session))
     return {"kind": "universe", "source": SOURCE, "session": session.isoformat(),

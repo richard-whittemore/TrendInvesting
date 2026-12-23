@@ -707,6 +707,18 @@ class ResponseTest(unittest.TestCase):
                 self.assertEqual(caught.exception.status, status)
                 self.assertTrue(caught.exception.__suppress_context__)
 
+    def test_ticker_listing_errors_name_the_session_and_keep_status_and_type(self):
+        for failure, status, detail in ((massive.MarketDataError("refused", status=403), 403, "refused"),
+                                        ([], None, "missing pages")):
+            with self.subTest(detail=detail):
+                client = mock.Mock()
+                client.tickers.side_effect = [failure]
+                with self.assertRaises(massive.MarketDataError) as caught:
+                    steps.universe_with_bars(client, DAY, [], False, lambda: NOW)
+                self.assertTrue(str(caught.exception).startswith("tickers for {}: {}".format(DAY, detail)),
+                                caught.exception)
+                self.assertEqual(caught.exception.status, status)
+
     def test_duplicate_fields_cannot_replace_results_or_a_failure_status(self):
         for body in (b'{"status":"OK","results":[{}],"results":[]}',
                      b'{"status":"ERROR","status":"OK","results":[]}'):
