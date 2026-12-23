@@ -324,7 +324,7 @@ account.
 | A broker snapshot record in the log cannot be read at all: it lists as unreadable a value the reporter does not know, is at a version it does not read, or holds figures or text that fail its checks ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). It pages whichever account the record names, for the joint account and an IRA alike. A damaged log is another matter: the whole journal is refused, with its own page | urgent | run of such records, from the first until a later snapshot for the account reads. Then the dashboard stops listing it, with no further message, and the next such record is a new page. A snapshot that reads but names another account, or is no later than the last one read, leaves the page standing; a record after it that cannot be read still pages again. The same limit as the row above: a snapshot the engine refused can end the page if it is later |
 | A sale back to 98% was released to be sent, sized from the IBKR snapshot it names; in dry-run, released and not sent | routine | sale (its client order ID) |
 | A sale back to 98% filled, in part or in full: the alert says how many shares are filled and, only while the order may still fill and nothing later in the log ends it or disputes the count, how many are left; otherwise it says to check IBKR, and no further alert may follow. Only a fill the engine read counts: one it refused sends no such message and pages as a venue report not read instead ([order lifecycle](order-lifecycle.md)) | routine | fill (its fill ID; a resent fill is not counted again) |
-| IBKR canceled or refused a sale back to 98%, and the engine accepted that report. It pages even when the log already counts the sale in full: a full count changes the page's title to "complete", never whether it is sent. The program will not try again. The page counts accepted late fills. If they complete the sale, check IBKR's executions and do not place another order. If shares remain, follow [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely) from the start. In step 5 check IBKR's executions and work out the quantity again | urgent | sale |
+| IBKR canceled or refused a sale back to 98%, and the engine accepted that report. It pages even when the log already counts the sale in full: a full count changes the page's title to "complete", never whether it is sent. The program will not try again. The page counts every accepted fill in the log, late fills included. If they complete the sale, check IBKR's executions and do not place another order. If shares remain, follow [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely) from the start. In step 5 check IBKR's executions and work out the quantity again | urgent | sale |
 | The engine went Degraded or Halted | urgent, repeated until acknowledged | change of state, reason and scope; the same state coming back after another is a new alert |
 | A reconciliation did not match: an unexplained difference (Degraded) or evidence that could not be compared (Halted); see [reconciliation](reconciliation.md) | urgent, repeated until acknowledged | reconciliation; the state change it caused is part of the same alert, not a second one |
 | A pending cash read: only an IRA's cash differs, on a day the Flex reader has not covered; see [reconciliation](reconciliation.md), "A deposit or withdrawal you make" | urgent. More cash than the book, with the account Normal, the kill switch off and no earlier read of less cash undecided, is **for information**: sent once, then listed in the daily summary until it clears. Any other is repeated until acknowledged | pending difference; its turning Degraded is the alert above, a new one |
@@ -413,7 +413,9 @@ refused or that does not read leaves the sale it may be about in doubt. So
 does one naming a sale on terms that contradict its release, even after an
 earlier report ended that sale, and one whose client order ID names no
 released order of the log (a plan never released included) puts every sale
-already released in doubt (the ID may be damaged). Each "sale back to
+already released in doubt (the ID may be damaged). An order the fresh run's
+approval carries over is not one this log released, so a terminal report
+naming it does the same. Each "sale back to
 98% filled" message states the shares still to fill only while the order may
 still fill and the count is reconciled; after IBKR ended the order, or once
 the count is in doubt, it says to check IBKR instead. A message for an earlier
@@ -422,10 +424,13 @@ remainder they overtook. The envelope-only
 reading (without the journal's verdicts) treats a fill the log marks as
 refused as one with no engine verdict, so it never reads such a sale
 complete. It reads a mark only when it reads in full and names an input of
-the log of the type it states; any other mark leaves every input in doubt. It
+the log of the type it states, and sits in that input's own group (no fill or
+venue report between them); any other mark leaves every input in doubt. It
 never takes a mark as proof the engine counted nothing: a cancellation under
 any mark, a refusal included, still raises the sale failure, with no
-remaining quantity.
+remaining quantity, and instead of "will not try the sale again" it says the
+sale may still be working or be made again under a new order reference, so
+check IBKR's open orders first.
 
 A refused report still matters at IBKR. The sale may have ended with
 shares unsold, and the program never retries a failed sale. Check the

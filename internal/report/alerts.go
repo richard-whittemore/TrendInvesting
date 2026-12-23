@@ -321,9 +321,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// the run's approval carries in force from the run before: a fill
 	// naming none of them may carry a damaged sale ID (sales.fill).
 	plannedIDs := map[string]bool{}
-	// releasedIDs holds every released order's client order ID, sale or
-	// not, and the carried orders plannedIDs holds: a terminal report
-	// naming none of them may be a released sale's under a damaged ID.
+	// releasedIDs holds every order this log released, sale or not: a
+	// terminal report naming none of them, an order the approval carries
+	// included (it may never have been released), may be a released sale's
+	// under a damaged ID.
 	releasedIDs := map[string]bool{}
 	// countedFills holds each accepted fill's ID with its order: a fill ID
 	// is the account's (risklimit.CheckFill, sales.reused).
@@ -440,7 +441,6 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				for _, id := range in.ScopeOrderIDs {
 					if id != "" && id != in.SaleClientOrderID {
 						plannedIDs[id] = true
-						releasedIDs[id] = true
 					}
 				}
 				ordersUnknown = in.State == event.EngineStateDegraded && e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion
@@ -634,12 +634,13 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				continue
 			}
 			// The envelope-only reader trusts no mark on a report: whatever
-			// a mark says, the engine may have counted the report and the
-			// sale may have ended, so the failure still pages, with no firm
-			// figure (fail closed, AGENTS.md).
+			// a mark says, the engine may have refused or counted the report
+			// and the sale may have ended, so the failure still pages, with no
+			// firm figure and no promise that the sale is over (fail closed,
+			// AGENTS.md).
 			if engine != nil && marks.names(e.ID) {
 				if sl := pending[p.ClientOrderID]; sl != nil && sl.released != nil && p.Terminal() {
-					sl.unreconciled = true
+					sl.unreconciled, sl.markedEnd = true, true
 				}
 			}
 			if sl := pending.lifecycle(p); sl != nil {
@@ -1732,10 +1733,12 @@ type refusalMarks struct {
 func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
 	m := refusalMarks{ids: map[string]bool{}}
 	types := map[string]string{}
-	for _, e := range envelopes {
+	at := map[string]int{}
+	for i, e := range envelopes {
 		types[e.ID] = e.Type
+		at[e.ID] = i
 	}
-	for _, e := range envelopes {
+	for i, e := range envelopes {
 		if e.Type != event.InputRefusedEventType {
 			continue
 		}
@@ -1760,13 +1763,27 @@ func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
 		default:
 			err = fmt.Errorf("schema version %d", e.SchemaVersion)
 		}
-		if err != nil || types[id] != inputType || (e.CausationID != "" && e.CausationID != id) {
+		if err != nil || types[id] != inputType || (e.CausationID != "" && e.CausationID != id) || venueInputBetween(envelopes, at[id], i) {
 			m.all = true
 			continue
 		}
 		m.ids[id] = true
 	}
 	return m
+}
+
+// venueInputBetween reports whether a fill or venue report lies between the
+// input at index from and its mark at index to: a mark is written in its
+// input's own group, one input followed by its decisions (ADR 0027;
+// journal.Refusals), so one separated from it by another venue
+// input cannot be placed and is not trusted (fail closed, AGENTS.md).
+func venueInputBetween(envelopes []event.Envelope, from, to int) bool {
+	for _, e := range envelopes[min(from+1, to):max(to, 0)] {
+		if e.Type == event.FillEventType || e.Type == event.OrderLifecycleEventType {
+			return true
+		}
+	}
+	return false
 }
 
 // names reports whether a mark names input id.

@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -72,6 +73,10 @@ type sale struct {
 	// disputed: the count itself may be wrong (no verdict, a conflicting
 	// resend), so a full count is no evidence the sale is complete.
 	disputed bool
+	// markedEnd: a terminal report on the sale came in a log with a refusal
+	// mark the envelope-only reader cannot place, so the engine may have
+	// refused it and the sale may still be working or be made again.
+	markedEnd bool
 }
 
 // sales follows the log's sales back to 98% by client order ID, for the
@@ -250,8 +255,8 @@ func (s sales) reused(counted map[string]string, p event.TargetWeightFillPayload
 	return true
 }
 
-// lifecycle marks the first report that IBKR ended a released sale before it
-// filled in full: canceled or invalid, by a venue's report (versions 2 and 4) that
+// lifecycle marks the first report that IBKR ended a released sale:
+// canceled or invalid, by a venue's report (versions 2 and 4) that
 // describes the order as released. The journal path requires orderLifecycles'
 // acceptance even for an exact match. The envelope-only path cannot judge
 // the engine's verdict and passes every decodable lifecycle report. The
@@ -291,6 +296,13 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). The engine counted %s of %s filled. The program will not try the sale again.",
 			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, scale), event.FormatQuantity(want, scale)),
 	}
+	if sl.markedEnd {
+		// risklimit.Gate.RetireSale frees the attempt of a sale retired as
+		// never sent, so a refused report promises nothing (fail closed,
+		// AGENTS.md).
+		a.Body = strings.TrimSuffix(a.Body, " The program will not try the sale again.") +
+			" The log may mark this report refused, so the sale may still be working at IBKR, or the program may make it again under a new order reference: check IBKR's open orders for the instrument before acting."
+	}
 	if sl.unmatchedFill {
 		a.Body += " A fill could not be read or matched to a released sale. The reported fill quantities cannot be reconciled. Check IBKR for the executions of every sale released before that fill was logged."
 	} else if sl.unreconciled {
@@ -300,7 +312,7 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 	// excess fill still leaves the sale complete (more sold, not less).
 	if sl.complete() {
 		a.Title = fmt.Sprintf("%s: sale back to 98%% complete after IBKR reported %s (%s)", account, p.Status, p.InstrumentID)
-		a.Body += " Including late fills, the sale is complete in the log. Do not place another order. Verify the executions at IBKR."
+		a.Body += " Counting every accepted fill in the log, the sale is complete. Do not place another order. Verify the executions at IBKR."
 		return a
 	}
 	a.Body += " After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused."

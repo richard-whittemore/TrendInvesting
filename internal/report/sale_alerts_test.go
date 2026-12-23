@@ -1393,3 +1393,76 @@ func TestASecondMatchingEndPagesOnce(t *testing.T) {
 		t.Errorf("want one failure page, from the first report, got %+v", failed)
 	}
 }
+
+// An order the run's approval carries in its incident's scope may never
+// have been released, so a terminal report naming it is no report of a
+// released order of this log: it puts every released sale in doubt (fail
+// closed, AGENTS.md; event.VenueReportNames).
+func TestAnEndNamingACarriedOrderDoubtsEverySale(t *testing.T) {
+	s := newStream(t)
+	s.approveIncidentAt(0, 7, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{"carried"}, nil)
+	s.salePlanned(1, "sale")
+	s.saleReleased(1, "sale", true)
+	s.twFill(1, "first", "sale", 5)
+	s.lifecycle(2, "end", "carried", event.OrderLifecycleStatusCanceled)
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range ofKind(got, report.KindSaleFilled) {
+		if strings.Contains(n.Body, "still to fill") {
+			t.Errorf("a firm remainder after an end naming a carried order: %s", n.Body)
+		}
+	}
+}
+
+// The envelope-only reader cannot tell which input group a mark belongs to,
+// so a mark anywhere in the log leaves every terminal report of a released
+// sale in doubt: a mark naming an earlier report cannot leave the
+// cancellation's figure firm (fail closed, AGENTS.md; ADR 0027).
+func TestAMisplacedMarkLeavesTheCancellationInDoubt(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "submitted", "sale", event.OrderLifecycleStatusSubmitted)
+	s.twFill(2, "first", "sale", 5)
+	s.lifecycle(3, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:submitted", day(3),
+		event.InputRefusedPayload{InputID: "submitted", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+	s.out[len(s.out)-1].CausationID = "submitted"
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 1 {
+		t.Fatalf("want one cancellation page, got %+v", got)
+	}
+	// The misplaced mark names every input, so the fill counts nothing.
+	checkUnreconciledSale(t, failed[0], "0 of 20", "unfilled in the log as a cross-check")
+}
+
+// A cancellation the log marks may be one the engine refused, and a sale
+// whose report the engine refused may still be working or may be made again
+// under a new order reference (risklimit.Gate.RetireSale frees the attempt
+// of a sale retired as never sent), so its page never promises that the
+// program will not try again (fail closed, AGENTS.md).
+func TestAMarkedCancellationPromisesNoEndToTheSale(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(1),
+		event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 1 {
+		t.Fatalf("want one cancellation page, got %+v", got)
+	}
+	if strings.Contains(failed[0].Body, "will not try the sale again") || !strings.Contains(failed[0].Body, "open orders") {
+		t.Errorf("a marked cancellation promised no further sale: %s", failed[0].Body)
+	}
+}
