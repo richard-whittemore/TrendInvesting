@@ -499,15 +499,15 @@ func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
 	long := `\q` + strings.Repeat("DU", 100000)
 	done := make(chan report.Alert, 1)
 	go func() {
-		done <- phoneCopy(report.Alert{Body: "delivery " + long + " and " + `\q` + strings.Repeat("DU", 50000) + "U0000003"})
+		// The tail AB12345 is caught only by the malformed-escape fallback:
+		// no other matcher reads it inside this word.
+		done <- phoneCopy(report.Alert{Body: "delivery " + long + " and " + `\q` + strings.Repeat("DU", 50000) + "xAB12345"})
 	}()
 	select {
 	case got := <-done:
-		if strings.Contains(got.Body, "U0000003") {
-			t.Errorf("account number after a long malformed escape reached the phone copy")
-		}
-		if !strings.HasPrefix(got.Body, "delivery "+long+" and ") {
-			t.Errorf("the digit-free run was changed: %.80q", got.Body)
+		want := "delivery " + long + " and " + `\q` + strings.Repeat("DU", 50000) + "x" + report.Redacted
+		if got.Body != want {
+			t.Errorf("got %.80q…, want the digit-free run kept and AB12345 masked", got.Body)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("masking a long malformed escape took more than 10s")

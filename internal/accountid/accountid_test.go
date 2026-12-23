@@ -73,6 +73,9 @@ func TestFirstSuffixAgreesWithIs(t *testing.T) {
 		}
 	}
 	walk(nil)
+	if got := accountid.FirstSuffix("U1234", -1); got != 0 {
+		t.Errorf("FirstSuffix(%q, -1) = %d, want 0: a negative start reads from the beginning", "U1234", got)
+	}
 	for _, s := range []string{
 		"xxU1234567", "abDU0000002", "qDUX1234567", "eU0000003", "DUDUDUDU",
 		"xU123", "xDU1234", "zAB123456789", "zAB1234567890", "q9DF00000",
