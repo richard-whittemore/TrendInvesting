@@ -148,11 +148,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bin"
           cd "$RUNNER_TEMP"
-          curl -fsSLo shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSLo shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
           echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -
           tar -xJf shellcheck.tar.xz
           mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/
-          curl -fsSLo actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSLo actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -
           tar -xzf actionlint.tar.gz actionlint
           mv actionlint bin/
@@ -211,7 +211,7 @@ jobs:
           go-version-file: go.mod
           cache: true
           # Three files give this job a cache key of its own, for the reason
-          # given at deploy-amd64's two.
+          # given at deploy-amd64-shard's two.
           cache-dependency-path: |
             go.mod
             go.sum
@@ -220,9 +220,14 @@ jobs:
       - name: Run the market-data suite
         run: ./scripts/isolated-tmp/run.sh make marketdata-full-test
 
-  deploy-amd64:
+  deploy-amd64-shard:
+    name: deploy-amd64-shard (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7]
     concurrency:
-      group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      group: ci-deploy-amd64-shard-${{ matrix.shard }}-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     # make check's deploy tests, the part go-amd64 does not run
     # (docs/development.md, "What CI runs").
@@ -239,15 +244,43 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          # Two files give this job a cache key of its own. Under go-amd64's
+          # Only shard 1 builds Go. The other shards must not save an empty
+          # cache first. Two files give shard 1 its own key. Under go-amd64's
           # key, whichever job ended first would save its build cache for both.
+          cache: ${{ matrix.shard == 1 }}
           cache-dependency-path: |
             go.mod
             go.sum
 
       - name: Run the deploy tests
-        run: ./scripts/isolated-tmp/run.sh make deploy-test
+        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}
+
+  deploy-amd64:
+    concurrency:
+      group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+    needs: [deploy-amd64-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # A cancelled shard can be missing from a successful matrix result.
+      - name: List jobs for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
+
+      - name: Require every deploy shard
+        env:
+          SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
+        run: python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
 
   go-amd64:
     concurrency:
@@ -276,15 +309,18 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bin"
           cd "$RUNNER_TEMP"
-          curl -fsSLo shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSLo shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
           echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -
           tar -xJf shellcheck.tar.xz
           mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      - name: Download Go modules and pinned tools
+        run: ./scripts/go-mod-download.sh
+
       - name: Run quality gates
         # All of make check but the market-data suite, which marketdata-amd64
-        # runs, and the deploy tests, which deploy-amd64 runs, under the same
+        # runs, and the deploy tests, which deploy-amd64-shard runs, under the same
         # temporary folder wrapper (Makefile, check-main).
         run: ./scripts/isolated-tmp/run.sh make check-main
 

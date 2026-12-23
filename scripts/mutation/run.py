@@ -568,7 +568,7 @@ def venv_python(out, python, log):
         shutil.rmtree(venv, ignore_errors=True)
         log("mutmut: creating its environment with " + python)
         subprocess.run([python, "-m", "venv", str(venv)], check=True)
-        subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet", "--require-hashes",
+        subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet", "--retries", "5", "--require-hashes",
                         "--only-binary", ":all:", "--no-deps", "-r", str(REQUIREMENTS)], check=True)
         stamp.write_text(want + "\n")
     return venv / "bin"
