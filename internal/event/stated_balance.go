@@ -15,8 +15,9 @@ import (
 // currency or its unreadable list twice would decide on whichever copy came
 // last. Such evidence is ambiguous, so it is refused rather than read (ADR
 // 0019, "An unavailable balance is not zero"; ADR 0015, fail closed). A value
-// that is not an object is left to the caller's decoder to refuse; malformed
-// input is refused.
+// that is not an object, and the syntax of the whole value, are left to the
+// caller's decoder (encoding/json checks it before calling UnmarshalJSON);
+// what this scan meets as malformed it refuses.
 func refuseDuplicateKeys(raw []byte, what string) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	open, err := decoder.Token()

@@ -189,6 +189,16 @@ func TestAnUnstatedNetLiquidationBesideAFigureAtTheReadIsRefused(t *testing.T) {
 			t.Errorf("%s: accepted with net liquidation %v and %v at the read; want it refused", name, p.NetLiquidation, p.ReadNetLiquidation)
 		}
 	}
+	// A figure at the read stated as zero is stated too.
+	for name, raw := range map[string][]byte{
+		"as of the close, omitted, zero at the read": edited(t, postCloseSnapshot(), map[string]any{"read_net_liquidation": 0}, "net_liquidation"),
+		"as of the close, null, zero at the read":    edited(t, postCloseSnapshot(), map[string]any{"read_net_liquidation": 0, "net_liquidation": nil}),
+	} {
+		var p event.BrokerSnapshotPayload
+		if err := json.Unmarshal(raw, &p); err == nil && p.ValidateSchema(event.BrokerSnapshotReadAtVersion) == nil {
+			t.Errorf("%s: accepted; want it refused", name)
+		}
+	}
 	v1 := validBrokerSnapshot()
 	v1.ReadNetLiquidation = 8530
 	var p event.BrokerSnapshotPayload

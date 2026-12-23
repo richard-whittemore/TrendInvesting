@@ -2,9 +2,10 @@ package event
 
 import "testing"
 
-// refuseDuplicateKeys leaves a well-formed value that is not an object to the
-// caller's decoder, and refuses malformed input itself.
-func TestRefuseDuplicateKeysRefusesMalformedInput(t *testing.T) {
+// refuseDuplicateKeys leaves a well-formed value that is not an object, and
+// full syntax checking, to the caller's decoder; what it meets as malformed
+// it refuses.
+func TestRefuseDuplicateKeysRefusesWhatItMeetsAsMalformed(t *testing.T) {
 	for name, raw := range map[string]string{"not an object": `[1,1]`, "null": `null`} {
 		if err := refuseDuplicateKeys([]byte(raw), "test"); err != nil {
 			t.Errorf("%s: %v, want none", name, err)
