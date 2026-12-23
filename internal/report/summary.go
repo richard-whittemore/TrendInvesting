@@ -255,6 +255,12 @@ type Summary struct {
 	// snapshots, the day's fills) that are at a schema version this build
 	// does not read or that fail validation. None of them moves a figure.
 	RejectedInputs int
+	// RetirementsNotRead is why the day's retirements could not be read,
+	// when OrderLifecycles refuses the log (a mark it cannot read, anywhere
+	// before the day's end): no order is then called retired, and an order
+	// retired that day may show as released (fail closed, AGENTS.md; manual,
+	// "Reading the figures").
+	RetirementsNotRead string `json:",omitempty"`
 }
 
 // Summarize builds the account's summary for the UTC date from the journal's
@@ -719,7 +725,8 @@ func (s *Summary) order(index map[string]int, id, instrument, side string, quant
 // ID) retired, with its recorded reason. The log keeps a retirement the
 // engine refused, and such an order may be working at the venue, so only the
 // one the engine reads counts (OrderLifecycles): any other leaves the line as
-// it was, and so does a log OrderLifecycles refuses. A venue's report naming
+// it was, and so does a log OrderLifecycles refuses, whose reason is then
+// RetirementsNotRead. A venue's report naming
 // a retired order, read or not, proves the retirement wrong, so that line
 // stays released and its reason says both. envelopes before end are read, so
 // a later event changes nothing.
@@ -758,6 +765,7 @@ func (s *Summary) markRetired(index map[string]int, retirements map[string]bool,
 	}
 	lifecycles, _, err := OrderLifecycles(entries, s.StrategyID)
 	if err != nil {
+		s.RetirementsNotRead = err.Error()
 		return
 	}
 	for _, o := range lifecycles {

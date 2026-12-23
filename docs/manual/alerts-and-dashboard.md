@@ -2357,11 +2357,19 @@ account or does not follow the last accepted snapshot replaces none of them.
   matches the order as released.
   A retirement the engine
   refused, such as one of an order IBKR had already reported on, changes
-  nothing: the order still says "released (send requested)". That holds
-  whenever the log marks it refused or marks that the engine failed on it,
-  on the release's day or a later one; only a later retirement the engine
-  applies says "retired without being sent", on its own day. One the program
-  cannot read is counted in "Inputs not read".
+  nothing: on the release's day the order still says "released (send
+  requested)", and a refused retirement on a later day adds no line for it to
+  that day's summary. That holds whenever the log marks it refused or marks
+  that the engine failed on it; only a later retirement the engine applies
+  lists the order as "retired without being sent", on its own day. One the
+  program cannot read is counted in "Inputs not read".
+  When the log holds a mark the program cannot read, such as one saying the
+  engine failed on an input, it reads no retirement at all from then on, so
+  an order retired that day may still say "released (send requested)". The
+  summary then says "Retirements not read", with the reason, under the
+  orders, and so does the dashboard's Orders card: check IBKR for those
+  orders. The urgent page "the orders in the journal cannot be read" comes
+  with it.
 - "Open for information", near the end, names each alert for information that
   is still open when the summary is sent, and since when ("Action needed or
   for information", above). It is left out when there is none.

@@ -156,6 +156,7 @@ tr.urgent td:first-child{border-left:3px solid var(--neg)}
 <div class="card"><h3>Holdings</h3>{{if .Holdings}}<table>{{$scale := .QuantityScale}}{{range .Holdings}}<tr><td>{{.InstrumentID}}</td><td>{{quantity .Quantity $scale}}</td></tr>{{end}}</table>{{else}}<p>None.</p>{{end}}</div>
 <div class="card"><h3>Targets</h3>{{if .Decisions}}<table>{{range .Decisions}}<tr><td>{{.Outcome}}</td><td>{{.WithheldReason}}</td><td>{{range .Targets}}{{.InstrumentID}} {{weight .Weight}} {{end}}</td></tr>{{end}}</table>{{else}}<p>No decision today.</p>{{end}}</div>
 <div class="card"><h3>Orders</h3>{{if .Orders}}<table>{{range .Orders}}<tr><td>{{.ClientOrderID}}</td><td>{{.Side}} {{quantity .Quantity .QuantityScale}} {{.InstrumentID}} @ {{printf "%.2f" .LimitPrice}}</td><td>{{.StatusText}}</td><td>{{.Reason}}</td></tr>{{end}}</table>{{else}}<p>None.</p>{{end}}
+{{if .RetirementsNotRead}}<p>Retirements not read: {{.RetirementsNotRead}}; an order retired today may show as released: check IBKR</p>{{end}}
 <p>Refusals today: {{.Refusals}}</p></div>
 <div class="card"><h3>Fills</h3>{{if .Fills}}<table>{{range .Fills}}<tr><td>{{.Side}}</td><td>{{.InstrumentID}}</td><td>{{quantity .Quantity .QuantityScale}} @ {{printf "%.2f" .Price}}</td><td>{{.ClientOrderID}}</td></tr>{{end}}</table>{{else}}<p>None.</p>{{end}}</div>
 {{if .SalesWithheld}}<div class="card"><h3>Sales back to 98% withheld</h3><table>{{range .SalesWithheld}}<tr><td>{{.ClientOrderID}}</td><td>{{.InstrumentID}}</td><td>{{.Reason}}</td><td>{{.Trigger}}</td><td>{{.Detail}}</td></tr>{{end}}</table></div>{{end}}
