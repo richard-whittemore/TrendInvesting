@@ -200,7 +200,10 @@ executions and commissions IBKR reported in that gap explain all of it;
 any change they do not explain releases and counts nothing, and a buy
 that then does not fit stops and pages. These cases belong in the paper
 proof (Migration, step 3). The Boost holdings test
-below uses holdings the same once-only way. Anything less
+below applies this whole rule to holdings: a rise in held shares counts
+for an order only when the executions IBKR reported in that gap explain
+all of it, and only once (a transfer-in or a corporate action releases
+nothing). Anything less
 keeps the buy reserved and the proceeds uncounted, and a buy that then
 does not fit stops and pages. How IBKR's cash moves after a fill must be
 proved on paper with a sell-then-buy basket before this is relied on
