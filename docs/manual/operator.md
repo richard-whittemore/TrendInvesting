@@ -212,8 +212,12 @@ retries it with the number it first sent. When an instruction was recorded
 before it, that number is taken, so a resumed engine refuses the retry as
 out of order and the adapter stops for a person ([engine](engine.md), "was given sequence
 N and not recorded"). The refusal's text in the adapter's log says
-`recorded through sequence` and the number; the engine's own stop message
-does not, unless an instruction's own delivery failed. The same holds with no instruction recorded first: when
+`recorded through sequence` and the number. The engine's own stop message
+says it too when the exchange stopped before the adapter's input was
+applied: an instruction or Flex input after yours failed to be delivered,
+or a record delivered in that exchange took the adapter's input's ID. When
+only the adapter's own input failed to be recorded, the stop message does
+not say it. The same holds with no instruction recorded first: when
 the engine cannot record the adapter's input for either of those reasons,
 its number is used up, so the refusal says so and the run stops; resumed, the
 adapter's next input carries the input's own number again. (Before this

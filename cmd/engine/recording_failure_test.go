@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -381,5 +382,96 @@ func TestAFirstPendingRecordCollisionStatesTheLastCommittedSequence(t *testing.T
 	}
 	if !strings.Contains(err.Error(), "log ends at sequence 3") {
 		t.Errorf("reply error = %v, want it to state sequence 3 as the last committed", err)
+	}
+}
+
+// A first pending operator or Flex record the recorder refuses (its record
+// bound, ADR 0017) records nothing in the exchange, though the engine's
+// cursor has moved past it. The refusal and the cause the run stops with
+// state the sequence the recovered log actually ends at, not the one the
+// refused record was given, and the run stops (ADR 0027).
+func TestAFirstPendingRecordRefusedByTheRecorderStatesTheLogsLastSequence(t *testing.T) {
+	at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"operator", "flex"} {
+		t.Run(kind, func(t *testing.T) {
+			logPath, ledgerPath := instanceDirs(t, "joint")
+			file, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = file.Close() })
+			log, err := journal.CreateLog(file, journal.NewLogHeader(flexHash, "test"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, nil
+			}), log, 3)
+			engine, err := replay.New(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, id := range []string{"adapter:1", "adapter:2", "adapter:3"} {
+				if _, err := engine.Apply(t.Context(), adapterInput(t, id, uint64(i+1), flexHash)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inbox := directInbox(t, r, flexHash)
+			guard := &wireGuard{}
+			switch kind {
+			case "operator":
+				writeOperatorRecord(t, inbox.dir, at)
+			case "flex":
+				inbox = nil
+				writeFile(t, ledgerPath, ledgerRecord("T1"))
+				ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ledger.recorder = r
+				guard.ledger = ledger
+			}
+			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
+			_, refusal := decide(t.Context(), adapterInput(t, "adapter:4", 4, flexHash))
+			guard.awaitIdle()
+			stop := guard.failure()
+			if refusal == nil || stop == nil {
+				t.Fatalf("refusal=%v, stop=%v", refusal, stop)
+			}
+			var bound *journal.RecordLimitError
+			if !errors.As(stop, &bound) {
+				t.Errorf("the run stops with %v, want the recorder's record bound", stop)
+			}
+			if !r.Failed() {
+				t.Error("the recorder did not refuse the pending record")
+			}
+			raw, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovered, err := journal.RecoverLog(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var last uint64
+			for _, e := range recovered.Entries {
+				if e.Kind == journal.KindInput {
+					last = e.Envelope.Sequence
+				}
+			}
+			if last != 3 {
+				t.Fatalf("the recovered log ends at sequence %d, want 3", last)
+			}
+			var seq *transport.SequencedError
+			if errors.As(refusal, &seq) {
+				t.Errorf("reply error carries sequence %d, want none since nothing was recorded", seq.Sequence)
+			}
+			want := fmt.Sprintf("log ends at sequence %d", last)
+			for name, got := range map[string]error{"reply error": refusal, "stop cause": stop} {
+				if !strings.Contains(got.Error(), want) {
+					t.Errorf("%s = %v, want it to state %q", name, got, want)
+				}
+			}
+		})
 	}
 }

@@ -319,6 +319,10 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, reco
 	defer g.wg.Done()
 
 	sent := input.Sequence
+	// The engine's cursor is read before any delivery: engine.Apply moves
+	// it past a record whose handler ran even when recording that record
+	// failed, so a cursor read after a failed delivery overstates the log.
+	before, hasBefore := engine.Next()
 	stopDelivery := func(sequence uint64, failed error) (uint64, error) {
 		// Even a failed delivery may have committed an input. Report
 		// the last committed sequence and keep both causes (ADR 0027).
@@ -326,8 +330,8 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, reco
 		cause := errors.Join(failed, ctx.Err())
 		if sequence != sent {
 			cause = deliveredThrough(cause, sequence, input.ID)
-		} else if next, ok := engine.Next(); ok {
-			cause = fmt.Errorf("%w (nothing was recorded in this exchange, so the log ends at sequence %d)", cause, next-1)
+		} else if hasBefore {
+			cause = fmt.Errorf("%w (nothing was recorded in this exchange, so the log ends at sequence %d)", cause, before-1)
 		}
 		return sequence, g.stopWith(cause)
 	}
