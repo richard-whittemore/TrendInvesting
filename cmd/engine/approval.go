@@ -342,16 +342,22 @@ func checkApprovalFor(source string, comp composition, approval event.OperatorRu
 }
 
 // checkRecordedApproval refuses a resumed log recording an approval this
-// run would not accept as a fresh run's, and returns the approval it
-// records, or nil when it records none. The handler refuses such an approval
-// again as the log is resumed, and that refusal replays exactly, so the
-// resume alone would open the socket with the approval's state in force
-// never restored; checked here, before the new log is created or the socket
-// opens, a resume restores the approved state or does not start
-// (docs/manual/restart.md, "Resuming after a crash"; ADR 0027, amended 2026-10-17;
-// fail closed, AGENTS.md). An approval comes once, straight after the
-// configuration, at a version this build reads, for this configuration and
-// its account, stating this strategy's state in force (ADR 0026, point 5).
+// run would not accept as a fresh run's, or a paper or live log holding
+// inputs past its configuration and no approval, and returns the approval
+// the log records, or nil when it records none. The handler refuses such an
+// approval again as the log is resumed, and that refusal replays exactly, so
+// the resume alone would open the socket with the approval's state in force
+// never restored. Checked here, before the new log is created or the socket
+// opens, a resume either restores the approved state, does not start, or,
+// for a refusal of the handler's not modelled here (an incident or sale
+// attempt it cannot restore), starts awaiting the approval (run,
+// armApproval) and decides nothing (docs/manual/restart.md, "Resuming after
+// a crash"; ADR 0027, amended 2026-10-17; fail closed, AGENTS.md). An
+// approval comes once, straight after the configuration, from the engine
+// (ADR 0025, point 3), at a version this build reads, for this
+// configuration, strategy version and account, stating this strategy's state
+// in force (ADR 0026, point 5); a run reaching an account records one before
+// it decides (ADR 0027, amended 2026-10-18).
 func checkRecordedApproval(opts options, comp composition, recovery journal.Recovery) (*event.OperatorRunApprovedPayload, error) {
 	var recorded *event.OperatorRunApprovedPayload
 	for i, entry := range recovery.Entries {
@@ -359,11 +365,20 @@ func checkRecordedApproval(opts options, comp composition, recovery journal.Reco
 		if entry.Kind != journal.KindInput || in.Type != event.OperatorRunApprovedEventType {
 			continue
 		}
-		if i != 1 || recorded != nil {
+		if recorded != nil {
+			return nil, fmt.Errorf("engine: -resume refuses %s, which holds a second run approval, %s, after the one it records; a run holds at most one, and this resume does not guess which took effect: set the log aside as docs/manual/restart.md, \"Investigating a Boost approval\", says (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID)
+		}
+		if i != 1 {
 			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is not its second record, straight after its configuration, so this run would refuse it and start with nothing approved (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID)
+		}
+		if in.Source != sourceEngine {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s names source %q, not the engine's, %q: only the engine records an approval, so this run would refuse it and start with nothing approved (ADR 0025, point 3; ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID, in.Source, sourceEngine)
 		}
 		if in.ConfigurationHash != comp.configurationHash {
 			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s belongs to another configuration, %s, not this run's %s, so this run would refuse it and start with nothing approved (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID, in.ConfigurationHash, comp.configurationHash)
+		}
+		if in.StrategyVersion != comp.strategyVersion {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s was recorded at strategy version %q, not this build's %q, and a run does not resume across builds (ADR 0027)", opts.resumePath, in.ID, in.StrategyVersion, comp.strategyVersion)
 		}
 		if versions := event.OperatorRunApprovedVersions(); !slices.Contains(versions, in.SchemaVersion) {
 			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is at schema version %d, not one of the versions %v this build reads (ADR 0015)", opts.resumePath, in.ID, in.SchemaVersion, versions)
@@ -373,9 +388,12 @@ func checkRecordedApproval(opts options, comp composition, recovery journal.Reco
 			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is invalid: %w", opts.resumePath, in.ID, err)
 		}
 		if err := checkApprovalFor(opts.resumePath, comp, approval); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s this run would refuse, so it would start with nothing approved; the recorded approval cannot be rewritten: %w", opts.resumePath, in.ID, err)
 		}
 		recorded = &approval
+	}
+	if recorded == nil && reachesAccount(opts.mode) && !restart.CutShort(recovery) {
+		return nil, fmt.Errorf("engine: -resume refuses %s, which holds inputs past its configuration but records no approval, and a -mode %s run decides only once its approval is recorded, so this resume would decide with nothing approved (ADR 0027, amended 2026-10-18)", opts.resumePath, opts.mode)
 	}
 	return recorded, nil
 }
