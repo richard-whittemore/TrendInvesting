@@ -424,8 +424,8 @@ remainder they overtook. The envelope-only
 reading (without the journal's verdicts) treats a fill the log marks as
 refused as one with no engine verdict, so it never reads such a sale
 complete. It reads a mark only when it reads in full and names an input of
-the log of the type it states, and sits in that input's own group (no fill or
-venue report between them); any other mark leaves every input in doubt. It
+the log of the type it states, and sits in that input's own group (recorded after it,
+with no fill, venue report, retirement or clearance between them); any other mark leaves every input in doubt. It
 never takes a mark as proof the engine counted nothing: a cancellation under
 any mark, a refusal included, still raises the sale failure, with no
 remaining quantity, and instead of "will not try the sale again" it says the

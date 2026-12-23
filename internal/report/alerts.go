@@ -1763,7 +1763,7 @@ func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
 		default:
 			err = fmt.Errorf("schema version %d", e.SchemaVersion)
 		}
-		if err != nil || types[id] != inputType || (e.CausationID != "" && e.CausationID != id) || venueInputBetween(envelopes, at[id], i) {
+		if err != nil || types[id] != inputType || (e.CausationID != "" && e.CausationID != id) || markOutsideGroup(envelopes, at[id], i) {
 			m.all = true
 			continue
 		}
@@ -1772,14 +1772,18 @@ func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
 	return m
 }
 
-// venueInputBetween reports whether a fill or venue report lies between the
-// input at index from and its mark at index to: a mark is written in its
-// input's own group, one input followed by its decisions (ADR 0027;
-// journal.Refusals), so one separated from it by another venue
-// input cannot be placed and is not trusted (fail closed, AGENTS.md).
-func venueInputBetween(envelopes []event.Envelope, from, to int) bool {
-	for _, e := range envelopes[min(from+1, to):max(to, 0)] {
-		if e.Type == event.FillEventType || e.Type == event.OrderLifecycleEventType {
+// markOutsideGroup reports whether the mark at index to cannot sit in the
+// group of the input at index from: a mark is written in its input's own
+// group, one input followed by its decisions (ADR 0027; journal.Refusals), so
+// its input comes first and no other input whose refusal a run records
+// (event.RecordsRefusal) lies between them. Such a mark is not trusted (fail
+// closed, AGENTS.md).
+func markOutsideGroup(envelopes []event.Envelope, from, to int) bool {
+	if from >= to {
+		return true
+	}
+	for _, e := range envelopes[from+1 : to] {
+		if event.RecordsRefusal(e.Type) {
 			return true
 		}
 	}

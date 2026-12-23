@@ -1416,10 +1416,10 @@ func TestAnEndNamingACarriedOrderDoubtsEverySale(t *testing.T) {
 	}
 }
 
-// The envelope-only reader cannot tell which input group a mark belongs to,
-// so a mark anywhere in the log leaves every terminal report of a released
-// sale in doubt: a mark naming an earlier report cannot leave the
-// cancellation's figure firm (fail closed, AGENTS.md; ADR 0027).
+// A mark is written in its input's own group (ADR 0027), so one the
+// envelope-only reader cannot place there names every input: a mark naming
+// an earlier report across another venue input cannot leave the
+// cancellation's figure firm (fail closed, AGENTS.md).
 func TestAMisplacedMarkLeavesTheCancellationInDoubt(t *testing.T) {
 	s := newStream(t)
 	s.salePlanned(0, "sale")
@@ -1464,5 +1464,47 @@ func TestAMarkedCancellationPromisesNoEndToTheSale(t *testing.T) {
 	}
 	if strings.Contains(failed[0].Body, "will not try the sale again") || !strings.Contains(failed[0].Body, "open orders") {
 		t.Errorf("a marked cancellation promised no further sale: %s", failed[0].Body)
+	}
+}
+
+// A mark that names an input recorded after it, or one recorded before a
+// retirement or clearance that starts another group, cannot be placed in its
+// input's group (ADR 0027; event.RecordsRefusal), so it names every input and
+// the cancellation's figure is never firm (fail closed, AGENTS.md).
+func TestAMarkOutsideItsInputsGroupNamesEveryInput(t *testing.T) {
+	retired := func(s *stream, id string) {
+		s.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, id, day(1),
+			event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "other", InstrumentID: "SPY"})
+	}
+	cases := map[string]func(*stream){
+		"a later input": func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:later", day(3),
+				event.InputRefusedPayload{InputID: "later", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+			s.lifecycle(4, "later", "sale", event.OrderLifecycleStatusSubmitted)
+		},
+		"across a retirement": func(s *stream) {
+			s.lifecycle(3, "submitted", "sale", event.OrderLifecycleStatusSubmitted)
+			retired(s, "retired")
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:submitted", day(3),
+				event.InputRefusedPayload{InputID: "submitted", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+		},
+	}
+	for name, mark := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+			mark(s)
+			got, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := ofKind(got, report.KindSaleFailed)
+			if len(failed) != 1 || strings.Contains(failed[0].Body, "unfilled in the log as a cross-check") {
+				t.Errorf("a mark outside its input's group left a firm figure: %+v", failed)
+			}
+		})
 	}
 }
