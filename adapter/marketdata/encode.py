@@ -293,7 +293,9 @@ def verify_recordings(directory, first, last):
     """(files checked, [failure]) for the grouped and universe recordings of
     first..last in ``directory``: each file named for a day in the span is
     read and checked as iter_sessions checks it (digest, kind, session, the
-    raw adjusted flag and each bar's New York date), a day with both files is
+    raw adjusted flag and each bar's New York date, and a universe file's
+    reference rows: well formed, no ticker listed with two types), a day
+    with both files is
     checked for agreement, and each NYSE session with neither file and no
     recorded retraction is named, so an empty or wrong folder fails. It does
     not check bar values, splits, dividends, sectors or the streams.
@@ -330,7 +332,10 @@ def verify_recordings(directory, first, last):
         for kind, name in sorted(days[day].items()):
             checked += 1
             try:
-                good[kind] = sorted(map(record.canonical, _read_bar_recording(directory, name, None, kind, day)["bars"]))
+                rec = _read_bar_recording(directory, name, None, kind, day)
+                good[kind] = sorted(map(record.canonical, rec["bars"]))
+                if kind == "universe":   # reported apart, so a bar disagreement is still named
+                    _reference_types(day, rec)
             except Exception as e:   # any failure is reported; the check never stops at the first
                 failed.append("{}: {}: {}".format(os.path.join(directory, name), type(e).__name__, e))
         if len(good) == 2 and good["grouped"] != good["universe"]:
@@ -410,17 +415,29 @@ def _view(label, r, price, shares):
             "low": float(r["l"]) * price, "close": float(r["c"]) * price, "volume": float(r["v"]) / shares}
 
 
-def _universe_rows(directory, day, rec, max_age_days, named, listing=None):
-    """(rows, skipped): the snapshot rows, and {ticker: reason} for each row
-    whose close or volume is missing or negative. Such a row is left out of
-    this session's snapshot, unless the ticker is ``named`` (required or
-    optional), which refuses the stream."""
+def _reference_types(day, rec):
+    """{ticker: reference type} from a universe recording's reference rows.
+    A malformed row, or one ticker listed with two types, is refused:
+    reference row order must never decide Momentum eligibility (manual,
+    Market data, "Encoding"; ADR 0026 point 1, "Universe")."""
     types = {}
     for t in rec.get("tickers") or ():
         sym, kind = t.get("ticker"), t.get("type")
         if not isinstance(sym, str) or not sym or not isinstance(kind, str) or not kind:
             raise Malformed("universe {} has a reference ticker {!r}".format(day, t))
+        if sym in types and types[sym] != kind:
+            raise Malformed("universe {} has conflicting reference types for {}: {!r} and {!r}".format(
+                day, sym, types[sym], kind))
         types[sym] = kind
+    return types
+
+
+def _universe_rows(directory, day, rec, max_age_days, named, listing=None):
+    """(rows, skipped): the snapshot rows, and {ticker: reason} for each row
+    whose close or volume is missing or negative. Such a row is left out of
+    this session's snapshot, unless the ticker is ``named`` (required or
+    optional), which refuses the stream."""
+    types = _reference_types(day, rec)
     if not types:
         raise MissingData("universe {} has no reference tickers".format(day))
     def latest(kind):

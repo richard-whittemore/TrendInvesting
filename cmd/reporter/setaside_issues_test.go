@@ -214,8 +214,8 @@ func (b *asideBench) gateway(t *testing.T, dir string, g standInGateway, aside b
 func TestAGatewayRecoveryWhileIssuesAreSetAsideClosesTheIssueWhenTheyWork(t *testing.T) {
 	b, g, dir := newAsideBench(t), newStandInGateway(t), t.TempDir()
 	g.logout()
-	for _, min := range []int{0, 5, 10} {
-		ranAs(t, false, b.gateway(t, dir, g, false, tuesday(14, min)))
+	for _, minute := range []int{0, 5, 10} {
+		ranAs(t, false, b.gateway(t, dir, g, false, tuesday(14, minute)))
 	}
 	b.want(t, "after the page", gatewayIssue, true)
 	g.login(tuesday(14, 12))
@@ -233,15 +233,15 @@ func TestASecondGatewayOutageKeepsTheIssueOfAChannelSetAside(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b, g, dir := newAsideBench(t), newStandInGateway(t), t.TempDir()
 			g.logout()
-			for _, min := range []int{0, 5, 10} {
-				ranAs(t, false, b.gateway(t, dir, g, false, tuesday(14, min)))
+			for _, minute := range []int{0, 5, 10} {
+				ranAs(t, false, b.gateway(t, dir, g, false, tuesday(14, minute)))
 			}
 			g.login(tuesday(14, 12))
 			ranAs(t, true, b.gateway(t, dir, g, true, tuesday(14, 15)))
 			pages := count(b.relay.to("ntfy.private.test"), gatewayIssue)
 			g.ibc(stamp(tuesday(14, 16), ibcCompleted), stamp(tuesday(14, 17), ibcRefused))
-			for _, min := range []int{20, 25, 31} {
-				ranAs(t, true, b.gateway(t, dir, g, true, tuesday(14, min)))
+			for _, minute := range []int{20, 25, 31} {
+				ranAs(t, true, b.gateway(t, dir, g, true, tuesday(14, minute)))
 			}
 			if got := count(b.relay.to("ntfy.private.test"), gatewayIssue); got != pages+1 {
 				t.Errorf("ntfy took %d pages of the second outage, want 1", got-pages)
