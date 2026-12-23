@@ -69,6 +69,9 @@ type sale struct {
 	failed        bool
 	unreconciled  bool
 	unmatchedFill bool
+	// disputed: the count itself may be wrong (no verdict, a conflicting
+	// resend), so a full count is no evidence the sale is complete.
+	disputed bool
 }
 
 // sales follows the log's sales back to 98% by client order ID, for the
@@ -155,7 +158,7 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 		return Alert{}, false
 	}
 	if !decided {
-		sl.unreconciled = true
+		sl.unreconciled, sl.disputed = true, true
 		return Alert{}, false
 	}
 	if p.AccountID != account {
@@ -163,7 +166,7 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 	}
 	if counted, ok := sl.fills[p.FillID]; ok {
 		if !counted.SameExecution(p) {
-			sl.unreconciled = true
+			sl.unreconciled, sl.disputed = true, true
 		}
 		return Alert{}, false
 	}
@@ -223,7 +226,9 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 	} else if sl.unreconciled {
 		a.Body += " The reported fill quantities cannot be reconciled. Check IBKR for this order and all its executions."
 	}
-	if sl.filled == want {
+	// A full count is completion only when nothing disputes the count; an
+	// excess fill still leaves the sale complete (more sold, not less).
+	if sl.filled == want && !sl.disputed && !sl.unmatchedFill {
 		a.Title = fmt.Sprintf("%s: sale back to 98%% complete after IBKR reported %s (%s)", account, p.Status, p.InstrumentID)
 		a.Body += " Including late fills, the sale is complete in the log. Do not place another order. Verify the executions at IBKR."
 		return a

@@ -375,15 +375,20 @@ once through the end of the journal the reporter read. A fill recorded
 after delivery can make that count stale. A channel that already received
 the page does not get a revised copy.
 
-If a fill cannot be read, or its client order ID matches no order the
-log planned (a damaged ID may hide a sale's), check the executions at IBKR for **every
-such sale already released in that log**. Each affected cancellation or
+If a fill cannot be read, or its client order ID names no order the log
+planned or a sale not yet released (a damaged ID may hide a sale's), check
+the executions at IBKR for **every sale back to 98% already released in
+that log**. Each affected cancellation or
 failure page warns that the quantities cannot be reconciled and gives no
 remaining quantity. The same warning applies to an individual sale if a
 fill uses different quantity units, exceeds the shares left or reuses a
 counted fill ID for a different execution. An identical resend counts
-only once. If the log shows the sale complete despite a warning, verify
-the executions at IBKR and do not place another order.
+only once. If the log shows the sale complete despite a warning about
+a fill that would exceed the shares left, verify the executions at IBKR and
+do not place another order. A count the log itself disputes (a fill ID
+reused for a different execution, or a fill with no engine verdict) is
+never read as complete: the page keeps the failed title and the hand-sale
+steps.
 
 A refused report still matters at IBKR. The sale may have ended with
 shares unsold, and the program never retries a failed sale. Check the

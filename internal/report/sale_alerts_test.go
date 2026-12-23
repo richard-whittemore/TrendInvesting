@@ -212,6 +212,30 @@ func TestFailedSaleWarnsOfUnreconciledLateFill(t *testing.T) {
 	}
 }
 
+// A count disputed by a conflicting resend is not evidence that the sale
+// is complete: the page keeps the failed title and the hand-sale steps
+// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+func TestDisputedCountNeverReadsComplete(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 5)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(3, "late", "sale", 15)
+	s.twFill(4, "late", "sale", 5)
+	s.out[len(s.out)-1].ID = "resent"
+	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
+	if len(failed) != 1 {
+		t.Fatalf("want one failed sale, got %d", len(failed))
+	}
+	a := failed[0]
+	if !strings.Contains(a.Title, "failed") || strings.Contains(a.Body, "Do not place another order") ||
+		!strings.Contains(a.Body, "Selling by hand safely") {
+		t.Errorf("a disputed count read as complete: %q / %q", a.Title, a.Body)
+	}
+	checkUnreconciledSale(t, a, "20 of 20 filled", "0 unfilled")
+}
+
 // A readable fill for a planned order that is not a sale (an ordinary
 // buy) says nothing about any sale, so a failed sale keeps its definite
 // remainder (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
@@ -300,8 +324,7 @@ func TestCompleteLateSaleWarnsOfRefusedExcess(t *testing.T) {
 	s.saleReleased(0, "sale", true)
 	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
 	s.twFill(2, "late", "sale", 20)
-	s.twFill(3, "late", "sale", 1)
-	s.out[len(s.out)-1].ID = "extra"
+	s.twFill(3, "extra", "sale", 1)
 	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:extra", day(3),
 		event.InputRefusedPayload{InputID: "extra", InputType: event.FillEventType, Reason: markedReason})
 	got, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
