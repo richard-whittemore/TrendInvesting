@@ -212,39 +212,37 @@ sale proceeds only once IBKR includes them. Never add proceeds from the
 log. "Includes" needs a test the adapter can read, and a read taken
 later than the execution is not proof on its own: IBKR's cash can lag
 its execution reports, so the cash may change one or more reads after
-the execution was reported. The proposal therefore matches each
-execution to the later reading that reflects it:
+the execution was reported. The proposal therefore uses one plain rule
+and stops for a person in every other case:
 
-- Keep the executions IBKR has reported for the account, by execution
-  ID, as **unmatched**. Each has a cash effect once its commission is
-  reported: a sale's proceeds less commission, a buy's cost plus
-  commission. One without its commission cannot be matched yet.
-- At each complete read, compare cash with the previous complete read.
-  If the change equals, to the cent, the total cash effect of a set of
-  unmatched executions, those executions are matched to this read and
-  consumed. Each execution is consumed once and never counts again. A
-  change of zero consumes nothing. If more than one set fits, the
-  oldest-reported executions are consumed; a wrong choice then leaves a
-  later change unexplained, which stops (next point).
-- A change that no set of unmatched executions explains (a withdrawal,
-  deposit, distribution or fee, or a partial update) counts nothing.
-  The next buy **stops and pages**; it is never counted as proceeds or
-  as a release.
-- A sale's proceeds count from the read that consumes its execution. A
-  filled buy's reservation for those shares clears at the read that
-  consumes its execution, since cash then shows the cost. Until then
-  proceeds stay uncounted and the buy stays reserved, however many
-  reads pass.
-- Readings are never compared across a disconnect (above). After one,
-  the next complete read is a fresh baseline, and an execution reported
-  before it stays unmatched: its buy stays reserved and its proceeds
-  uncounted.
+- A filled buy's reservation is released, and a sale's proceeds count,
+  only when a complete IBKR read shows the change in cash and no other
+  execution of that account is unaccounted for between that read and
+  the previous complete read. The change must be wholly explained by
+  that single execution, its commission included. Each execution is
+  accounted for once and never counts again.
+- Any other case keeps every reservation, counts no proceeds, and
+  **stops and pages** for a person: more than one unaccounted
+  execution, any cash or position change not wholly explained by a
+  single execution (a withdrawal, deposit, distribution, interest, fee
+  or partial update), an execution without its commission, a
+  disconnect, a restart mid-basket, or a correction or bust.
+- Until a read accounts for an execution, its proceeds stay uncounted
+  and its buy stays reserved, however many reads pass. Readings are
+  never compared across a disconnect (above).
 
-The Boost holdings test below applies the same matching to held shares
-in each contract. A change in the position must equal the signed shares
-of a set of unmatched executions in that contract; otherwise the next
-Boost buy stops and pages (a transfer or a corporate action is never
-credited). How IBKR's cash
+This may stop more often than a smarter rule would: a bond fund's
+monthly distribution or interest, several fills landing between two
+reads, or a partial fill will each stop the IRA's buys until a person
+clears them. That is deliberate. A rule that matches several
+executions to one change is a follow-up for the owner, not part of
+this proposal.
+
+The Boost holdings test below applies the same rule to held shares in
+each contract. A position change must be wholly explained by a single
+execution in that contract, with no other execution of the account
+unaccounted for; otherwise the next Boost buy stops and pages (a
+transfer or a corporate action is never credited). How IBKR's cash
 and positions move after a fill must be proved on paper with a
 sell-then-buy basket and a Boost entry before this is relied on
 (Migration, step 3). If it cannot be proved, the owner chooses what
@@ -253,7 +251,7 @@ happens instead (item 9 below). Reserve shares × buy limit rounded up to cents 
 outstanding buy commitments must fit that cash. Equality passes.
 
 Include manual, working and unconfirmed buys, each once. Keep filled
-amounts reserved until a read consumes their executions (above). Release
+amounts reserved until a read accounts for their executions (above). Release
 the unfilled balance only when it can no longer fill. A cancellation
 request alone frees nothing. A missing limit or uncertain commitment
 stops the buy. The snapshot's open-order summary lacks limit prices.
@@ -273,10 +271,10 @@ value of each holding, all outstanding buys and the proposed buy.
 Use each contract's send-time price. Include manual and unconfirmed
 buys once each. Count a buy's whole quantity, filled and unfilled, on
 the order. Its filled shares move from the order to the holding at the
-read that consumes their executions (the matching above), so they are
+read that accounts for their execution (the rule above), so they are
 counted once, in one place. Its unfilled balance stays on the order
 until it can no longer fill; a cancellation request alone frees nothing.
-A position change the unmatched executions do not explain stops and
+A position change not wholly explained by a single execution stops and
 pages.
 Give no credit for unfilled sells.
 The sum must be at most **150% of IBKR net liquidation**. This is a
@@ -394,8 +392,9 @@ and `docs/manual/redelivery.md`, “What it does”.
    configuration and keep the stop, page and retirement procedure.
 2. Approve a fresh read before each send, with the 30-minute outer bound
    at send time, and the send-time price for buys: before the open
-   (Boost's order and morning-released IRA buys, sent from about 06:05
-   New York), IBKR's official close of the latest completed session;
+   (Boost's order, sent from about 06:05 New York, and morning-released
+   IRA buys, sent from about 06:15 New York), IBKR's official close of
+   the latest completed session;
    during regular hours (IRA buys released by the last sell's report),
    an IBKR last trade no more than 30 minutes old. Neither falls back to
    the other; when the one required is not fresh enough, the buy stops
@@ -404,7 +403,10 @@ and `docs/manual/redelivery.md`, “What it does”.
    read delays the emergency sale. Approve counting pending and manual
    orders against available shares, cash and exposure.
 4. Keep total cash and the $2.00 fee allowance for the IRA. Leave its
-   separate 100% exposure test and budget reserves to Go.
+   separate 100% exposure test and budget reserves to Go. Accept that
+   buys stop for a person whenever a read is not wholly explained by a
+   single execution (distributions, interest, several or partial
+   fills); a smarter matching rule is a separate follow-up.
 5. Keep Boost at 150% and choose the valuation basis. The suggestion is
    the send-time price for all shares. A buy-limit valuation gives a tighter bound
    with more refusals.
@@ -420,7 +422,7 @@ and `docs/manual/redelivery.md`, “What it does”.
    ever bypass an exhausted cap. The proposal allows no bypass.
 8. Accept the paper evidence for each account before removing the mirror.
 9. Choose the fallback if paper cannot prove how IBKR's cash and
-   positions move after a fill (the matching rule under “Momentum IRA
+   positions move after a fill (the read rule under “Momentum IRA
    buys must fit cash”): **keep the mirror** for that account, or
    **wait**, sending no buys until the next session's read. The “wait”
    option is a strategy-rule change, not only a limit change: ADR 0026
