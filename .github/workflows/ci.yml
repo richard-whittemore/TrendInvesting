@@ -221,6 +221,7 @@ jobs:
         run: ./scripts/isolated-tmp/run.sh make marketdata-full-test
 
   deploy-amd64-shard:
+    name: deploy-amd64-shard (${{ matrix.shard }})
     strategy:
       fail-fast: false
       matrix:
@@ -243,9 +244,10 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          # Two files give this job a cache key of its own. Under go-amd64's
+          # Only shard 1 builds Go. The other shards must not save an empty
+          # cache first. Two files give shard 1 its own key. Under go-amd64's
           # key, whichever job ended first would save its build cache for both.
+          cache: ${{ matrix.shard == 1 }}
           cache-dependency-path: |
             go.mod
             go.sum
@@ -260,11 +262,25 @@ jobs:
     needs: [deploy-amd64-shard]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # A cancelled shard can be missing from a successful matrix result.
+      - name: List jobs for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
+
       - name: Require every deploy shard
         env:
           SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
-        run: test "$SHARDS_RESULT" = success
+        run: python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
 
   go-amd64:
     concurrency:

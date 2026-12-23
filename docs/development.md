@@ -260,6 +260,11 @@ CI runs the three parts of `make check` in parallel on amd64.
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
+The deploy summary requires a successful matrix result and checks the jobs
+listed by GitHub for this run attempt. Each shard must appear exactly once
+and have succeeded. To retry a failed deploy check, re-run all jobs. A
+partial retry that omits a shard cannot pass the summary.
+
 The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
 then `deploy-test`. The main-branch ruleset requires only the job `go`, which

@@ -2,6 +2,7 @@
 (docs/development.md, "What CI runs"). Reads the Makefile and ci.yml as text, in the plain form both are written in;
 a form it cannot read counts as a check no job runs, so it fails. Also the coverage floor, which only the Makefile
 sets."""
+import json
 import os
 from pathlib import Path
 import re
@@ -73,19 +74,34 @@ DEPLOY_GATE = """    concurrency:
     needs: [deploy-amd64-shard]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: List jobs for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
       - name: Require every deploy shard
         env:
           SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
-        run: test "$SHARDS_RESULT" = success"""
+        run: python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
+"""
 
 
 def deploy_targets(found):
     """Only count the matrix when its whole strategy and its always-running gate match the expected form."""
     gate = [line for line in found["deploy-amd64"] if line.strip()]
-    job = found["deploy-amd64-shard"]
-    strategy = re.findall(r"^    strategy:.*(?:\n      .*)*", "\n".join(job), re.M)
-    if gate != DEPLOY_GATE.splitlines() or strategy != [
+    job = [line for line in found["deploy-amd64-shard"] if line.strip()]
+    if gate != DEPLOY_GATE.splitlines() or "    name: deploy-amd64-shard (${{ matrix.shard }})" not in job:
+        return set()
+    # Job keys start at four spaces. Keep every more deeply indented line, including unexpected matrix keys.
+    strategy = re.findall(r"^    strategy:.*(?:\n {5}.*)*", "\n".join(job), re.M)
+    if strategy != [
             "    strategy:\n      fail-fast: false\n      matrix:\n        shard: [" + ", ".join(SHARD_IDS) + "]"]:
         return set()
     return set().union(*(targets_run([line.replace("${{ matrix.shard }}", n) for line in job]) for n in SHARD_IDS))
@@ -222,23 +238,62 @@ class CIJobsTest(unittest.TestCase):
         self.assertIn("\ndeploy-shards-check:\n\tcd scripts/ci-jobs && python3 -m unittest test_deploy_shards\n",
                       self.makefile)
 
+    def test_blank_lines_inside_the_strategy_are_ignored(self):
+        workflow = self.changed(self.workflow, "      matrix:\n", "      matrix:\n\n")
+        self.assertEqual(unrun(self.makefile, workflow), set())
+
+    def test_the_summary_reads_this_attempt_and_checks_the_named_shards(self):
+        for part in ("    name: deploy-amd64-shard (${{ matrix.shard }})",
+                     "      actions: read",
+                     "          GH_TOKEN: ${{ github.token }}",
+                     " --paginate", "/attempts/$GITHUB_RUN_ATTEMPT",
+                     "python3 scripts/ci-jobs/check_deploy.py"):
+            with self.subTest(part=part):
+                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, part, "")), set(SHARDS))
+
     def test_an_incomplete_matrix_or_weakened_summary_is_found(self):
         matrix = "        shard: [" + ", ".join(SHARD_IDS) + "]"
         for old, new in ((matrix, "        shard: [1]"),
                          (matrix, matrix + "\n        exclude: [{shard: 1}]"),
+                         (matrix, matrix + "\n\n        exclude: [{shard: 7}]"),
+                         (matrix, matrix + "\n\n        include: [{shard: 8}]"),
                          ("    needs: [deploy-amd64-shard]", "    needs: []"),
-                         ('test "$SHARDS_RESULT" = success', 'test "$SHARDS_RESULT" != failure')):
+                         ("SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}", "SHARDS_RESULT: success")):
             with self.subTest(new=new):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
 
-    def test_only_success_passes_the_deploy_summary(self):
+    def test_only_the_build_shard_caches_go(self):
+        job = jobs(self.workflow)["deploy-amd64-shard"]
+        self.assertEqual([line.strip() for line in job if line.strip().startswith("cache:")],
+                         ["cache: ${{ matrix.shard == 1 }}"])
+
+    def check_summary(self, result, pages, passes):
         gate = [line for line in jobs(self.workflow)["deploy-amd64"] if line.strip()]
         self.assertEqual(gate, DEPLOY_GATE.splitlines())
         command = gate[-1].split("run: ", 1)[1]
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "deploy-jobs.json").write_text(json.dumps(pages))
+            run = subprocess.run(["sh", "-ec", command], cwd=ROOT, capture_output=True, text=True,
+                                 env=dict(os.environ, SHARDS_RESULT=result, RUNNER_TEMP=folder))
+            self.assertEqual(run.returncode == 0, passes, run.stderr)
+
+    def test_only_success_passes_the_deploy_summary(self):
+        shards = [{"name": f"deploy-amd64-shard ({n})", "conclusion": "success"} for n in SHARD_IDS]
+        first = {"jobs": [{"name": "go", "conclusion": None}, *shards[:3]]}
         for result in ("success", "failure", "cancelled", "skipped", ""):
             with self.subTest(result=result):
-                run = subprocess.run(["sh", "-ec", command], env=dict(os.environ, SHARDS_RESULT=result))
-                self.assertEqual(run.returncode == 0, result == "success")
+                self.check_summary(result, [first, {"jobs": shards[3:]}], result == "success")
+        for conclusion in ("cancelled", "failure", "skipped", None):
+            with self.subTest(conclusion=conclusion):
+                last = dict(shards[-1], conclusion=conclusion)
+                self.check_summary("success", [{"jobs": [*shards[:-1], last]}], False)
+        with self.subTest(case="missing"):
+            self.check_summary("success", [{"jobs": shards[:-1]}], False)
+        with self.subTest(case="duplicate across pages"):
+            self.check_summary("success", [first, {"jobs": shards[2:]}], False)
+        with self.subTest(case="unexpected shard"):
+            extra = {"name": "deploy-amd64-shard (8)", "conclusion": "success"}
+            self.check_summary("success", [{"jobs": [*shards, extra]}], False)
 
     def test_the_fourteen_month_run_is_not_taken_for_the_two_year_one(self):
         # go-arm64 runs the same suite on the shorter fixture.
