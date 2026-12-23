@@ -189,6 +189,15 @@ func acknowledge(args []string, out io.Writer) error {
 		return fmt.Errorf("operator: -alert must hold no newline: it is one line, the alert key exactly as the alert ends with it, not %q", *key)
 	}
 	key = &trimmed
+	// A key that names an account ends with "@" and its IBKR account ID, and
+	// the engine journals and refuses an acknowledgement for another account
+	// than it decides, leaving the alert repeating (ADR 0019, "Alerting";
+	// docs/manual/operator.md, "Acknowledging an alert"). A mismatch is refused here, before anything
+	// is written. A key with no "@" names no account and is recorded as
+	// before; an empty -account is left to the payload's own refusal.
+	if i := strings.LastIndex(*key, "@"); i >= 0 && *c.account != "" && (*key)[i+1:] != *c.account {
+		return fmt.Errorf("operator: -account %q is not the account the alert key ends with %q (the part after the last @): -account is the IBKR account ID, the installed account, not an instance or strategy name; nothing was written (docs/manual/operator.md, \"Acknowledging an alert\")", *c.account, (*key)[i+1:])
+	}
 	at, err := when(*c.at)
 	if err != nil {
 		return err
