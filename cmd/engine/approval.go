@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -156,7 +157,7 @@ func firstRunApproval(opts options, comp composition, dir string) (*event.Operat
 	if !approval.FirstRun() {
 		return nil, fmt.Errorf("engine: the approval in %s names an earlier run, %q, but %s holds no earlier run's durable log (*%s): this is a first run, approved with the starting book and no previous log (`operator approve -first-run`)", opts.approvalPath, approval.PreviousLog, dir, durableLogSuffix)
 	}
-	if err := checkApprovalFor(opts, comp, approval); err != nil {
+	if err := checkApprovalFor(opts.approvalPath, comp, approval); err != nil {
 		return nil, err
 	}
 	return &approval, nil
@@ -265,7 +266,7 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	if err != nil {
 		return nil, err
 	}
-	if err := checkApprovalFor(opts, comp, approval); err != nil {
+	if err := checkApprovalFor(opts.approvalPath, comp, approval); err != nil {
 		return nil, err
 	}
 	if approval.FirstRun() {
@@ -322,22 +323,61 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	return &approval, nil
 }
 
-// checkApprovalFor refuses an approval for another account than the
-// configuration's, or one stating another strategy's state in force: a
+// checkApprovalFor refuses an approval, read from source, for another
+// account than the configuration's, or one stating another strategy's state in force: a
 // momentum run is approved with its rebalance in progress or none, and a
 // Boost run with its latch (ADR 0026, point 5), so a Boost-shaped approval
 // never starts an IRA as if no rebalance were in progress.
-func checkApprovalFor(opts options, comp composition, approval event.OperatorRunApprovedPayload) error {
+func checkApprovalFor(source string, comp composition, approval event.OperatorRunApprovedPayload) error {
 	if approval.AccountID != comp.accountID {
-		return fmt.Errorf("engine: the approval in %s is for account %q; this configuration decides %q", opts.approvalPath, approval.AccountID, comp.accountID)
+		return fmt.Errorf("engine: the approval in %s is for account %q; this configuration decides %q", source, approval.AccountID, comp.accountID)
 	}
 	switch got := approval.StrategyID(); {
 	case comp.strategyID == event.TargetWeightStrategyMomentum && got != comp.strategyID:
-		return fmt.Errorf("engine: the approval in %s is Boost-shaped: it states Boost's latch and no momentum state, so it says nothing of a rebalance in progress, and this configuration is a momentum run's; write it with `operator approve`, which reads the strategy from the previous log (ADR 0026, point 5)", opts.approvalPath)
+		return fmt.Errorf("engine: the approval in %s is Boost-shaped: it states Boost's latch and no momentum state, so it says nothing of a rebalance in progress, and this configuration is a momentum run's; write it with `operator approve`, which reads the strategy from the previous log (ADR 0026, point 5)", source)
 	case comp.strategyID == event.TargetWeightStrategyBoost && got != comp.strategyID:
-		return fmt.Errorf("engine: the approval in %s states an IRA's momentum state and no latch, but this configuration is a Boost run's, approved with its latch (ADR 0026, point 5)", opts.approvalPath)
+		return fmt.Errorf("engine: the approval in %s states an IRA's momentum state and no latch, but this configuration is a Boost run's, approved with its latch (ADR 0026, point 5)", source)
 	}
 	return nil
+}
+
+// checkRecordedApproval refuses a resumed log recording an approval this
+// run would not accept as a fresh run's, and returns the approval it
+// records, or nil when it records none. The handler refuses such an approval
+// again as the log is resumed, and that refusal replays exactly, so the
+// resume alone would open the socket with the approval's state in force
+// never restored; checked here, before the new log is created or the socket
+// opens, a resume restores the approved state or does not start
+// (docs/manual/restart.md, "Resuming after a crash"; ADR 0027, amended 2026-10-17;
+// fail closed, AGENTS.md). An approval comes once, straight after the
+// configuration, at a version this build reads, for this configuration and
+// its account, stating this strategy's state in force (ADR 0026, point 5).
+func checkRecordedApproval(opts options, comp composition, recovery journal.Recovery) (*event.OperatorRunApprovedPayload, error) {
+	var recorded *event.OperatorRunApprovedPayload
+	for i, entry := range recovery.Entries {
+		in := entry.Envelope
+		if entry.Kind != journal.KindInput || in.Type != event.OperatorRunApprovedEventType {
+			continue
+		}
+		if i != 1 || recorded != nil {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is not its second record, straight after its configuration, so this run would refuse it and start with nothing approved (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID)
+		}
+		if in.ConfigurationHash != comp.configurationHash {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s belongs to another configuration, %s, not this run's %s, so this run would refuse it and start with nothing approved (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID, in.ConfigurationHash, comp.configurationHash)
+		}
+		if versions := event.OperatorRunApprovedVersions(); !slices.Contains(versions, in.SchemaVersion) {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is at schema version %d, not one of the versions %v this build reads (ADR 0015)", opts.resumePath, in.ID, in.SchemaVersion, versions)
+		}
+		approval, err := event.DecodeRecordedOperatorRunApproved(in.Payload, in.SchemaVersion)
+		if err != nil {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is invalid: %w", opts.resumePath, in.ID, err)
+		}
+		if err := checkApprovalFor(opts.resumePath, comp, approval); err != nil {
+			return nil, err
+		}
+		recorded = &approval
+	}
+	return recorded, nil
 }
 
 // stateBefore returns the entries and name of the latest run older than
