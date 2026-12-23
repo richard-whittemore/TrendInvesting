@@ -258,7 +258,8 @@ func TestAStatusIsNeverNewerThanTheLedgerItIsDeliveredWith(t *testing.T) {
 	}
 	var covered string
 	var transfers []string
-	for _, e := range l.pending() {
+	pending := l.pending()
+	for _, e := range pending {
 		switch e.Type {
 		case event.FlexStatusEventType:
 			var p event.FlexStatusPayload
@@ -368,7 +369,8 @@ func TestAStatusIsNeverNewerThanTheCostsItIsDeliveredWith(t *testing.T) {
 	}
 	var covered string
 	var costs []string
-	for _, e := range l.pending() {
+	pending := l.pending()
+	for _, e := range pending {
 		switch e.Type {
 		case event.FlexStatusEventType:
 			var p event.FlexStatusPayload

@@ -8,7 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"text/tabwriter"
+	"unicode/utf8"
 )
 
 // Table is the answer to a query: named columns and string cells, already
@@ -37,17 +37,50 @@ func (t *Table) addWithheld(it item, column, verdict string) {
 	t.Rows = append(t.Rows, row)
 }
 
-// WriteText prints the table aligned, with a header row.
+// textRow escapes controls and literal backslashes before alignment so only
+// the table can start a column or row (docs/manual/journal-query.md, "Running it").
+func textRow(row []string) []string {
+	cells := make([]string, len(row))
+	for i, cell := range row {
+		// Keep printable quotes literal in the unquoted table.
+		quoted := strconv.Quote(cell)
+		cells[i] = strings.ReplaceAll(quoted[1:len(quoted)-1], `\"`, `"`)
+	}
+	return cells
+}
+
+// maxTextWidth limits how many escaped runes a cell contributes to alignment.
+// Longer values overflow intact (docs/manual/journal-query.md, "Running it").
+const maxTextWidth = 64
+
+// WriteText prints the header and rows with two spaces between columns
+// (docs/manual/journal-query.md, "Running it").
 func (t Table) WriteText(w io.Writer) error {
+	rows := append([][]string{t.Columns}, t.Rows...)
+	var widths []int
+	for r, row := range rows {
+		rows[r] = textRow(row)
+		for c := 0; c+1 < len(row); c++ {
+			if c == len(widths) {
+				widths = append(widths, 0)
+			}
+			widths[c] = max(widths[c], min(maxTextWidth, utf8.RuneCountInString(rows[r][c])))
+		}
+	}
+
 	// The table is composed in memory, where a write cannot fail, and handed
 	// to w in one call, so a failing w is reported once and never half-written.
 	var b bytes.Buffer
-	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, strings.Join(t.Columns, "\t"))
-	for _, row := range t.Rows {
-		_, _ = fmt.Fprintln(tw, strings.Join(row, "\t"))
+	for _, row := range rows {
+		for c, cell := range row {
+			if c == len(row)-1 {
+				b.WriteString(cell)
+			} else {
+				_, _ = fmt.Fprintf(&b, "%-*s  ", widths[c], cell)
+			}
+		}
+		b.WriteByte('\n')
 	}
-	_ = tw.Flush()
 	_, err := w.Write(b.Bytes())
 	return err
 }
@@ -86,8 +119,8 @@ func (t Table) writeCSV(w io.Writer) error {
 	return err
 }
 
-// writeJSON prints an array of objects, one per row, keys in column order and
-// every value the same string the text table shows.
+// writeJSON prints an array of objects, one per row, with keys in column
+// order and the original cell values (docs/manual/journal-query.md, "Running it").
 func (t Table) writeJSON(w io.Writer) error {
 	var b bytes.Buffer
 	b.WriteByte('[')

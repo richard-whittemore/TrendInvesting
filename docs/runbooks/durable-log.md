@@ -30,9 +30,24 @@ procedure. An upgrade is always a new run.
    read it. On **FAIL**, stop here and leave
    the old engine running ([shadow replay](../manual/shadow-replay.md), "At
    a fresh-run approval").
+   **If the build changes Boost's rules version**, read
+   [restart](../manual/restart.md), "Before installing a build that changes
+   Boost's rules version". The new build refuses every Boost log whose
+   approval was recorded under the old rules, so `operator approve -log`
+   (step 7) writes nothing for Boost, and an approval the old build wrote
+   before the install is refused by the new engine's own start check. Boost
+   can then start only as a first run, which states the boost not latched
+   and no incident. The check is at step 3a. An IRA's log is not affected.
 2. **Wait for the end of a session.** Do not upgrade with a session in
    progress or an order working that the old engine placed and has not seen
-   settle.
+   settle. For Boost after a rules version change, also check now, with the
+   engine still running, for an undecided pending cash difference, as in
+   `reconciliation.md`, *Recover* ("Before you stop anything, check for an
+   undecided pending cash difference"), just before the stop commands of
+   step 3. Go on only if it says nothing is
+   pending; otherwise leave the old engine running and try after a later
+   session. A stopped run cannot be resumed to settle one, and a first
+   run's stated book would drop it.
 3. **Stop the adapter, then the old engine**, as two commands:
    `sudo systemctl stop ti-adapter-boost` (an IRA's is
    `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`,
@@ -45,6 +60,50 @@ procedure. An upgrade is always a new run.
    failed, and stopping it does not clear that: first decide between a resume
    and a fresh run ("Restarting an engine", below), and follow what the refusal
    prints.
+
+   3a. **For Boost after a rules version change, check before installing.**
+   With the old build still installed, hold the install unless every one
+   of these holds. Holding means: start a fresh run on the old build with an
+   approval of the latest log ("Start a fresh run after an earlier one"),
+   and try again after a later session.
+   - **Still no undecided pending cash difference.** Run the same check as
+     at step 2 again on the stopped log. Go on only if it prints `nothing
+     pending` and exits 0. On an error or no output, run it again exactly
+     as printed; if it still fails, hold the install, state no book, leave
+     the adapter and engine stopped, open an issue, and neither set aside
+     nor approve the log until the error is explained. If it prints a
+     pending line, hold the install. The run is stopped, so the only start is a fresh run
+     on the old build with a stated book (`reconciliation.md`, *Recover*,
+     steps 4 and 5), and only once the difference is explained at IBKR.
+     Never go on to the install or a first run with it unexplained.
+   - **The end state is unlatched with no incident.** Run `sudo -u ti-trader
+     operator approve -log <latest>.log -account "$(engine_account boost)"
+     -by owner -out <new file>` to a file name not used before. It reads the
+     end state as the engine does, including a latch or incident the run
+     carried in from its own approval and never recorded again. Go on only
+     if the command exits 0, the file's `previous_log` and
+     `previous_log_final_hash` name the log you stopped (step 2 of "Start a
+     fresh run after an earlier one" shows the hash), its `boost.latched` is
+     `false` and its `incident_in_force` key is present and `null`:
+     `sudo -u ti-trader python3 -I -c 'import json,sys; a=json.load(open(sys.argv[1])); sys.exit(0 if a["boost"]["latched"] is False and "incident_in_force" in a and a["incident_in_force"] is None else 1)' <new file>`
+     must exit 0. If it asks for a book only because of a pending cash
+     difference, hold, as in the bullet above.
+   - **Nothing the adapter still holds from the old run.** Its pending file
+     holds no input awaiting a reply, and its outbox and held reports hold
+     nothing. Settle any of them on the old build first, with the old log in
+     place ([paper trading](../manual/paper-trading.md)): the new run's
+     adapter reads no log from before its first run, so it could not tell
+     what the old run committed.
+   - **IBKR shows no open order and no trade of today in the joint account**,
+     whatever placed it (the adapter's New York session date). The new
+     run's adapter cannot explain any of them, and stops at start ([paper
+     trading](../manual/paper-trading.md), "no order the engine released
+     explains").
+
+   If the command says the kill switch was engaged when the log ended,
+   record it again in Boost's inbox before the new run starts, with the
+   full command in [the kill switch](../manual/states-and-kill-switch.md#the-kill-switch),
+   and check that it was recorded: a first run starts with it released.
 4. **Keep the old durable log and journal.** They are recorded evidence and
    are never edited or deleted (ADR 0018).
 5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs. It refuses a release
@@ -54,7 +113,16 @@ procedure. An upgrade is always a new run.
    cash and open orders are compared and the baseline is journalled before any
    trading decision.
 7. **Approve the fresh run** as described in “Start a fresh run after an earlier one” below, then **start a fresh run** with `-mode` as before, a new `-log` path, and no
-   `-resume`. The new log begins with its own configuration input.
+   `-resume`. The new log begins with its own configuration input. For
+   Boost after a rules version change (checked at step 3a), approve a first
+   run instead: a first run's approval is refused while the state directory
+   holds an earlier run, so first move each of Boost's logs, unchanged, into
+   the quarantine folder as in "An unrecoverable log", steps 1 and 2. The
+   new run's adapter follows the Run approvals back only to the first run,
+   so it reads none of them. Then use `operator approve -first-run` with the
+   book you reconciled at step 6 ([operator](../manual/operator.md)). The
+   new `TI_RUN` needs its market-data warm-up before the adapter starts, as
+   for any new run ([market data](../manual/market-data.md)).
 8. **Check** the new run's first session against the broker before leaving it
    unattended.
 
@@ -155,7 +223,10 @@ The engine reads its settings from
 3. Write the approval, for example `approval-<new TI_RUN>.json` in the
    account's state directory. First define
    [`engine_account`](../manual/operator.md#reading-the-account) and replace
-   `<instance>` with `boost` or `trad-ira`. `sudo -u ti-trader operator approve -log
+   `<instance>` with `boost` or `trad-ira`. (For Boost on a build that
+   changed its rules version since that log, this refuses with `does not
+   establish the current Boost rules`: see "Upgrading the build", steps 3a
+   and 7.) `sudo -u ti-trader operator approve -log
    <latest>.log -account "$(engine_account <instance>)" -by owner -out <file>` writes it from the log, with the final
    hash, the latch and the incident in force read from the log itself, and
    `-clear-incident <id>` clears the incident instead

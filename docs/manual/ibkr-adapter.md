@@ -65,9 +65,9 @@ refuses `-mode live` until the limited-live gate (`cmd/engine/compose.go`).
 
 | Piece (file) | What it does | Built? |
 | --- | --- | --- |
-| Configuration (`config.py`) | Host, port (4002 is IB Gateway's paper port), this engine's client ID, the IBKR account, the mode, the timing bounds (`commission_wait` among them) and `con_ids`, IBKR's contract number for each instrument. Every value is required except the nightly retry-wait settings ("Nightly Gateway restart", below), `gateway_clock_check_interval` (43200 seconds, 12 hours, when left out; allowed range 1 to 48 hours), `paper_sending_enabled` (off when left out), and the IRA's two, `account_snapshot_version` (3, Boost's, when left out; 4 for a whole-share IRA, 6 for a fractional IRA) and `resolve_contracts` (off when left out; on for an IRA). Every configuration without the nightly keys, including the IRAs', now uses the default nightly window and waits through it after connection or incomplete-read failures ("Nightly Gateway restart", below; "The IRAs' adapter", below). The required timing values include `mark_timeout`, how long the adapter waits for IBKR's last prices (the example sets 15 seconds: IBKR sends the last price at once but only finishes the request at the end of an 11-second window, and the adapter takes a price only from a finished request, so a wait of 11 seconds or less can miss a price IBKR did send). A key that looks like a credential is refused: the adapter never holds the IBKR login, IBC does. A paper configuration must name a paper account (beginning `DU`), and a `live` one must not. The file check itself accepts `live` with a non-paper account, but the adapter then stops at start, before it contacts the engine or IBKR ("Every stop, and the command that settles it", below) | Built |
+| Configuration (`config.py`) | Host, port (4002 is IB Gateway's paper port), this engine's client ID, the IBKR account, the mode, the timing bounds (`commission_wait` among them) and `con_ids`, IBKR's contract number for each instrument. Every value is required except the nightly retry-wait settings ("Nightly Gateway restart", below), `gateway_clock_check_interval` (43200 seconds, 12 hours, when left out; allowed range 1 to 48 hours), `paper_sending_enabled` (off when left out), and the IRA's two, `account_snapshot_version` (3, Boost's, when left out; 6 for an IRA, which runs D7-F, whole-share or fractional; the adapter still accepts 4, the retired D7-L's, and writes it if a configuration sets it, so an IRA adapter configuration kept from before D7-F (provisioning keeps existing configurations) must be changed to 6 together with its engine configuration) and `resolve_contracts` (off when left out; on for an IRA). Every configuration without the nightly keys, including the IRAs', now uses the default nightly window and waits through it after connection or incomplete-read failures ("Nightly Gateway restart", below; "The IRAs' adapter", below). The required timing values include `mark_timeout`, how long the adapter waits for IBKR's last prices (the example sets 15 seconds: IBKR sends the last price at once but only finishes the request at the end of an 11-second window, and the adapter takes a price only from a finished request, so a wait of 11 seconds or less can miss a price IBKR did send). A key that looks like a credential is refused: the adapter never holds the IBKR login, IBC does. A paper configuration must name a paper account (beginning `DU`), and a `live` one must not. The file check itself accepts `live` with a non-paper account, but the adapter then stops at start, before it contacts the engine or IBKR ("Every stop, and the command that settles it", below) | Built |
 | Connection (`connection.py`) | Connects under the engine's own **client ID** (Boost 11, Traditional IRA 12, Roth IRA 13; 0 is refused). Set IB Gateway's **Master API client ID** to it (Configure > Settings > API > Settings): IBKR shows an API client other clients' and TWS's executions only then, and the adapter asks for every client's (`docs/runbooks/first-paper-order.md`, A4); its check of the holdings and cash since the previous close needs no client ID ([paper trading](paper-trading.md), "A paper day"). It notices a lost link (a closed socket, IBKR's codes 1100, 2110, 504, 1300, or no answer to a heartbeat) and a restored one (1101, 1102), after which it matches IBKR's orders and balances again before sending, and reconnects with growing pauses. When Gateway says it has lost IBKR's servers (1100 or 2110) it waits for Gateway to restore them (1101, 1102) until the later of the scheduled window end and loss time plus `restore_timeout` (outside a window, `restore_timeout`; "Scheduled interruptions" below), and only while Gateway's connection stays open: if the connection closes during that wait, it reports the link lost at once and connects again straight away. Each new session records which accounts the IBKR login manages | Built |
-| Account read (`account.py`, `snapshot.py`) | Reads positions, net liquidation, total cash, Excess Liquidity and every open order in one pass, bracketed by IBKR's clock, and builds the records the engine reads from one reading: the engine's **account snapshot** (positions and net liquidation, which orders are valued against), the **broker snapshot** the risk gate sizes sells from and the margin alarm watches, both stamped as of the session's close when the reading stands for it (your decision of 2026-10-18) or at the read time with the reason, the **mark** (the delivered bar's official close, IBKR's last price beside it, which the price band compares with when it is set), and the **reconciliation** the engine compares against its book. For an IRA (`account_snapshot_version` 4 for whole shares, 6 for D7-F) the account snapshot includes the same positions and net liquidation with IBKR's **settled cash** (`SettledCash`) and **total cash** (`TotalCashValue`) beside them, from the same reading; versions 4 and 6 require both figures. The paper Traditional IRA receives no `SettledCash` from IBKR, either in account updates or a one-shot summary. With the adapter configured for version 6, an ended download without that row instead writes **version 7**, with settled cash **unavailable**, never zero. No server setting changes. Invalid settled-cash rows and every other missing balance still stop the read. Under the account's `total-cash` rule, settled cash funds neither buys nor the unexplained-cash-drop check (ADR 0026, Budget; owner decision 2026-11-14). A switch to `settled-cash` needs a settled-cash source first: the engine halts on version 7 under that rule (ADR 0019). `SettledCashByDate` is not read. Every other required component IBKR did not deliver, or delivered in a form the engine cannot hold exactly, is marked **unreadable**, never sent as zero ([reconciliation](reconciliation.md), "What the adapter sends") | Built |
+| Account read (`account.py`, `snapshot.py`) | Reads positions, net liquidation, total cash, Excess Liquidity and every open order in one pass, bracketed by IBKR's clock, and builds the records the engine reads from one reading: the engine's **account snapshot** (positions and net liquidation, which orders are valued against), the **broker snapshot** the risk gate sizes sells from and the margin alarm watches, both stamped as of the session's close when the reading stands for it (your decision of 2026-10-18) or at the read time with the reason, the **mark** (the delivered bar's official close, IBKR's last price beside it, which the price band compares with when it is set), and the **reconciliation** the engine compares against its book. For an IRA (`account_snapshot_version` 6, D7-F; version 4, the retired D7-L's, is still written by a configuration that sets it, and is found in recorded D7-L logs) the account snapshot includes the same positions and net liquidation with IBKR's **settled cash** (`SettledCash`) and **total cash** (`TotalCashValue`) beside them, from the same reading; versions 4 and 6 require both figures. The paper Traditional IRA receives no `SettledCash` from IBKR, either in account updates or a one-shot summary. With the adapter configured for version 6, an ended download without that row instead writes **version 7**, with settled cash **unavailable**, never zero. No server setting changes. Invalid settled-cash rows and every other missing balance still stop the read. Under the account's `total-cash` rule, settled cash funds neither buys nor the unexplained-cash-drop check (ADR 0026, Budget; owner decision 2026-11-14). A switch to `settled-cash` needs a settled-cash source first: the engine halts on version 7 under that rule (ADR 0019). `SettledCashByDate` is not read. Every other required component IBKR did not deliver, or delivered in a form the engine cannot hold exactly, is marked **unreadable**, never sent as zero ([reconciliation](reconciliation.md), "What the adapter sends") | Built |
 | Contracts (`snapshot.py`, `resolve_contracts`) | For an IRA only (`resolve_contracts`): asks IBKR, by name (a class share in IBKR's spelling, `BRK.B` as `BRK B`), for the contract of each instrument a delivery marks, as a US-dollar stock on SMART, and records the one contract IBKR answers (its contract number, SMART, its primary exchange, US dollars) with the mark. A name IBKR answers with no contract, more than one, or one that is not that name's own US-dollar stock gets no mark ("Contracts and marks for an IRA", below) | Built, against a stand-in for IB Gateway built from what IBKR's own `ibapi` hands the adapter |
 | Same-day probe (`probe.py`) | `python3 -m adapter.ibkr probe ...`: reads one start's journal lines and the engine's durable log, talks to nothing, and says check by check whether the start worked ("The same-day probe", below) | Built; run on the server after every adapter install |
 | Relay (`relay.py`) | Keeps the input waiting for the engine's reply in a small file on disk (the **pending file**), asks the engine for that reply again after either side restarts, and hands each released order marked `send` to the sender once, writing "about to send" before and "sent" after (the **hand-over** marks) ([re-delivery](redelivery.md)) | Built |
@@ -212,10 +212,43 @@ The rules have not changed:
     request time limit for the late "finished". If it does not come, the
     link is dropped and made again, and that read is unread.
 
-The broker snapshot is still read twice, with the marks read between the
-two reads. Both reads must be complete, with no order report or
-execution between them, and must show the same holdings, open orders and
-cash (ADR 0019).
+For a broker snapshot the adapter reads the account twice, with the marks
+in between. Both reads must be complete and show the same holdings, open
+orders and cash. The adapter then asks for open orders and executions.
+If it records an order report or sees a new execution during any of these
+reads, it reads again to keep one cutoff (ADR 0019).
+
+Each of the three open-order lists must be a reading of one moment
+(ADR 0019, one cutoff). A list is no reading when it shows the same order
+both open and finished (for example, `Submitted` and `Cancelled`), whether
+by two of its rows or by a row and an order status IBKR sends while the
+list is read. A status names no account, so it is checked only against an
+order this account's row names in that list. In any of the three lists, a
+working status for an order no row of any account names is no reading
+either: the list left that order out. An account read that is no reading
+leaves its open orders unread and is read again. Nor is any list of an
+attempt a reading when an open-order row or "finished" arrives with no
+list outstanding during the attempt (a stray, counted in
+`open_order_strays`): a "finished" that is no list's own may have ended
+each list before its rows, so all three lists can miss the same working
+sell and still agree. Such an attempt is withheld like a list that
+disagrees, below. The final list must also show the same working orders as the
+account reads, with the same side, symbol and quantity, because a sale is
+sized net of the working sells. If it shows a sell the account reads did
+not, or no longer shows one they did, or shows a different quantity, no
+snapshot is built from them.
+
+When the final list is no reading or disagrees, the adapter logs the order
+numbers and sends no snapshot, even if IBKR also fails to finish its
+executions. The adapter keeps the link because the open-order list ended.
+After the close it records the reason in the same incomplete-read record
+as a cut-off reading outside the nightly restart window. The file waits for
+a fresh reading on the next turn. An urgent snapshot reads again after the
+5, 15 and 30 second waits, as for an order report between its reads. If
+every attempt fails, the next scheduled full snapshot decides the sale
+again. An open-order list that never ends drops the link for a fresh one,
+also when IB Gateway has lost IBKR's servers meanwhile: the drop then
+waits for them to come back.
 
 ## The IRAs' adapter: one per account
 
@@ -474,8 +507,9 @@ import json
 import sys
 with open(sys.argv[1]) as source:
     rule = json.load(source)["execution"]["share_quantity"]
-# ADR 0026 D7-F uses fractional cash snapshots; D7-L keeps whole-share cash snapshots.
-print({"fractional": 6, "minimum-lot": 4}[rule])
+# ADR 0026 D7-F uses version-6 cash snapshots; D7-L is refused at start
+# (ADR 0026, "Note (2026-12-23): D7-L is retired").
+print({"fractional": 6}[rule])
 PYTHON
 )
 invocation=$(systemctl show -p InvocationID --value ti-adapter@trad-ira)
@@ -488,9 +522,9 @@ sudo -u ti-trader /opt/trend-investing/adapter-venv/bin/python3 -m adapter.ibkr 
 ```
 
 The command reads the engine's `execution.share_quantity`: `fractional`
-requires the fractional cash snapshot version (currently 6), and `minimum-lot`
-requires version 4. The example below shows fractional shares; minimum-lot
-output reports version 4 and has no holdings line.
+requires the fractional cash snapshot version (currently 6). The retired D7-L
+(`minimum-lot`) never gets this far: the engine refuses it at start (ADR 0026,
+"Note (2026-12-23): D7-L is retired").
 
 What a good dry-run start prints, one line a check, last line `probe: passed`.
 In paper the first line says `mode=paper`, with `sending=on` when sending is
@@ -735,13 +769,17 @@ then holds the sale back to 98% (`risk.sale.withheld`, reason
 the engine's log and takes **one** full snapshot at once, so the engine can
 decide the sale during the session. The engine still makes the decision.
 
-- **What it reads.** Everything the reading after the close does: positions,
-  balances, open orders and executions, read twice around IBKR's last price,
-  and read again (at most 4 tries, with waits of 5, 15 and 30 seconds) if
-  something is missing or the account changed meanwhile. It is stamped at its
-  read time. It goes to the engine as a reconciliation and a broker snapshot of
-  the same reading. A difference from the engine's book can therefore degrade
-  or halt the account, as at a reconnect.
+- **What it reads.** As after the close, the adapter reads positions,
+  balances and open orders twice around IBKR's last price, then asks for
+  open orders and executions. A final list showing an order both open and
+  finished, one unlike the account reads, or a stray open-order row or
+  "finished" during the attempt ends the attempt without a snapshot
+  ("How the balances are read" above). If only executions are
+  missing, a balance is unread or the account changed meanwhile, it reads
+  again (at most 4 tries, with waits of 5, 15 and 30 seconds). The adapter
+  stamps a successful reading at its read time and sends the engine a
+  reconciliation and a broker snapshot of that reading. A difference from
+  the engine's book can therefore degrade or halt the account, as at a reconnect.
 - **It needs IBKR's last price.** During the session there is no official
   close, so the holding is valued at IBKR's last traded price, and the engine
   works out the shares to sell and the limit price from it. If IBKR gives none

@@ -620,6 +620,25 @@ time the market was closed. The alarm is urgent for `no-reading` only if
 at least 30 minutes have elapsed and the snapshot reports the market open.
 Otherwise the level stands.
 
+**A ratio the engine cannot hold never reaches it.** Two figures that are
+each a valid number can still divide to infinity: a positive net
+liquidation too small to divide by (around 1e-307 dollars), for example. A
+positive net liquidation can also be too small for the engine's numbers and
+round to zero. The adapter marks the figure it cannot state unreadable
+(Excess Liquidity for the ratio, net liquidation for the rounding) and
+sends nothing built from it: no margin reading that tick, and the day's
+broker snapshot is read up to four times in all, then refused, and the
+adapter stops for a person. The extra snapshot for an urgent sale is
+different: a read that fails is logged, the adapter does not stop, and the
+sale waits for the next scheduled snapshot ([IBKR adapter](ibkr-adapter.md),
+"The margin ratio", "The extra full snapshot for an urgent sale" and "What
+can go wrong"). Were a snapshot with the figure marked unreadable ever to
+reach the engine, it would be no reading, under the 30-minute rule above;
+tests hold the engine to that with the records the adapter builds. The
+engine itself does not yet check the ratio of a record that states both
+figures readable, so it relies on the adapter for this. IBKR's two-decimal
+figures should never cause any of this.
+
 **The adapter sends the margin readings** to a Boost engine on rules version
 1.36.0 or later ([when, and when not](ibkr-adapter.md#the-margin-reading-during-the-day)).
 With an older engine or an older adapter there are none: the only Excess
@@ -971,7 +990,8 @@ account ID.
 | --- | --- | --- |
 | `<account>: sale back to 98% released for sending (<instrument>)`, routine | The sale was released to be sent in paper or live. The log is written before the send, so this means "send requested" | Find the client order ID in the full alert on your private ntfy server or the dashboard, then check IBKR for an order with that order reference. Do not trade that instrument by hand while it works |
 | `<account>: sale back to 98% released, not sent (<mode>)`, routine | Only in dry-run, which neither account runs today (both are on IBKR paper trading, which sends to the paper account). The sale is recorded, never sent. Nothing reaches IBKR. The release spent the attempt, so the program cannot make that sale again in this incident, engagement or alarm | If the account really is borrowed and needs it, stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), and only then sell back to 98% by hand at IBKR |
-| `<account>: sale back to 98% filled <filled> of <wanted> (<instrument>)`, routine, one per fill | Records each fill; the body says how many are still to fill | Nothing, unless it stops partway: then a sale back to 98% failed alert follows |
+| `<account>: sale back to 98% filled <filled> of <wanted> (<instrument>)`, routine, one per fill | Records each fill; the body says how many are still to fill only while the order may still fill and nothing in the log disputes the count, and otherwise says to check IBKR | Check IBKR for this order and its executions before acting: a fill after IBKR ended the order, or one whose count is in doubt, may bring no further alert. |
+| `<account>: sale back to 98% complete after IBKR reported <status> (<instrument>)`, urgent | IBKR reported the order canceled or invalid. The fills the engine accepted, before or after that report, account for the full order. The page keeps the time of IBKR's original report | Check IBKR's executions and do not place another order. |
 | `<account>: sale back to 98% failed (<status>, <instrument>)`, urgent | IBKR ended the sale (`canceled` or `invalid`, a rejection). The log shows it as incomplete. Its count omits any fill the engine refused. The attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm; the account stays in its state | Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale ("Selling by hand safely", step 1; the kill switch does not stop the sale back to 98%). Follow [Selling by hand safely](#selling-by-hand-safely). Cancel open orders and confirm none is working. In step 5 check IBKR's executions and recalculate from the current holding, net liquidation and price. The alert's count is only a cross-check |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)`, urgent | The sale was withheld for a reason that counts as its one attempt (`broker-values-unreadable` or `unknown-working-sell`, the two rows below), once per withheld sale: the attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm. Or it was withheld for IBKR values that are not positive (`non-positive-broker-values`, below), once per sale: not an attempt, but nothing sells until a positive snapshot comes. The page carries the steps of "Selling by hand safely": stop the adapter, then the engine (step 1, with its guard), cancel every open order on the instrument in IBKR's app, confirm none is open, sell, and start again as a fresh run whose approval states the book after your sale | Before any hand sale, stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard). broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, sell back to 98% of net liquidation at IBKR, and start again as a fresh run whose approval states the book after your sale (`docs/runbooks/margin-warning.md`). unknown-working-sell: CONTAINMENT REQUIRED: a sell this program did not release is working at IBKR; cancel or settle it first, confirm none is open, and only then sell back to 98% by hand. non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours |
 | `<account>: sale back to 98% refused, sell by hand (<instrument>)`, urgent, beside `<account>: order refused (broker-holding)` | The risk gate refused the sale back to 98% itself because it is larger than IBKR's holding net of working sells. The refusal spends the attempt, so the program cannot make that sale again in this incident, engagement or alarm. Once per sale. The page names the order and the gate's detail and carries the steps of "Selling by hand safely" | Before any hand sale, stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, sell back to 98% by hand, and start again as a fresh run whose approval states the book after your sale |

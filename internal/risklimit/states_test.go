@@ -1,6 +1,9 @@
 package risklimit_test
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -566,8 +569,14 @@ func TestMarginAlarmChangesOnlyOnANewLevel(t *testing.T) {
 
 // ADR 0019: the engine's own division is not guarded, so an individually
 // finite pair whose ratio overflows yields an alarm that fails Validate; the
-// refusal is the adapter's alone. With Excess Liquidity marked unreadable,
-// as the adapter marks it, the engine takes no reading from the snapshot.
+// refusal is the adapter's alone (docs/manual/ibkr-adapter.md, "The margin
+// ratio"). The records the IBKR adapter's broker_snapshot_record builds for
+// such a pair, and for a positive net liquidation that underflows to 0.0,
+// mark the balance unreadable (its fixtures); the adapter never delivers
+// one, refusing the snapshot instead. Were one to reach the gate it would be
+// no reading: the level stands and, while the market is open, is urgent once
+// there has been no reading for the stale period (ADR 0019, amended
+// 2026-10-18: an unavailable balance is not zero).
 func TestAnOverflowingRatioIsRefusedOnlyWhenExcessIsMarkedUnreadable(t *testing.T) {
 	s := broker(14700)
 	s.NetLiquidation, s.ExcessLiquidity = 1e-307, -100
@@ -580,15 +589,32 @@ func TestAnOverflowingRatioIsRefusedOnlyWhenExcessIsMarkedUnreadable(t *testing.
 		t.Fatalf("ratio %v: want a non-finite ratio error, got %v", obs.Alarm.Ratio, err)
 	}
 
-	g = gate(t, limits(), event.TradingModeDryRun)
-	s.Unreadable, s.ExcessLiquidity = []string{event.BrokerComponentExcessLiquidity}, 0
-	if obs := observe(t, g, "broker:0", s); obs.Alarm != nil {
-		t.Fatalf("unreadable excess gave a reading: %+v", obs.Alarm)
-	}
-	s.AsOf = at.Add(30 * time.Minute)
-	obs = observe(t, g, "broker:30", s)
-	if obs.Alarm == nil || obs.Alarm.Cause != event.MarginAlarmCauseNoReading || obs.Alarm.LastReadingSet {
-		t.Fatalf("want no reading since the first snapshot, got %+v", obs.Alarm)
+	for _, name := range []string{"broker_snapshot_ratio_overflow.json", "broker_snapshot_net_underflow.json"} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "adapter", "ibkr", "tests", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s event.BrokerSnapshotPayload
+		if err := json.Unmarshal(raw, &s); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		g, err := risklimit.NewGate(s.AccountID, limits(), event.TradingModeDryRun, 30*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if obs := observe(t, g, "broker:0", s); obs.Alarm != nil || obs.Urgent {
+			t.Fatalf("%s gave a reading: %+v", name, obs)
+		}
+		first := s.AsOf
+		s.AsOf, s.ReadAt = first.Add(29*time.Minute), first.Add(29*time.Minute)
+		if obs := observe(t, g, "broker:29", s); obs.Alarm != nil {
+			t.Errorf("%s, 29 minutes on: %+v", name, obs.Alarm)
+		}
+		s.AsOf, s.ReadAt = first.Add(30*time.Minute), first.Add(30*time.Minute)
+		obs := observe(t, g, "broker:30", s)
+		if obs.Alarm == nil || !obs.Urgent || obs.Alarm.Cause != event.MarginAlarmCauseNoReading || obs.Alarm.LastReadingSet {
+			t.Errorf("%s, 30 minutes on: want no reading since the first snapshot, got %+v", name, obs.Alarm)
+		}
 	}
 }
 

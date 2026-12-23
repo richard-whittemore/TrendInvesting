@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -532,12 +533,36 @@ func loginProblem(lines []string) bool {
 	return false
 }
 
+// completedLogin anchors the whole journal message: optional leading
+// whitespace, then optionally one IBC 3.24.2 stamp in its
+// yyyy-MM-dd HH:mm:ss:SSS form ("2026-11-20 13:05:45:805 "), then the
+// literal completion line and trailing whitespace only. Any other prefix,
+// such as a diagnostic quoting the line or a partial stamp, does not count
+// (fails closed; docs/manual/server.md, Gateway healer).
+var completedLogin = regexp.MustCompile(`^\s*(?:(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}):\d{3} )?IBC: Login has completed\s*$`)
+
+// LoginCompleted recognizes IBC's completion line for recovery
+// (docs/manual/server.md, Gateway healer). A second-factor prompt alone
+// can clear the starter's attempt count but cannot authorize recovery.
+// A stamp must be a real calendar date and time, or the line does not count.
+func LoginCompleted(line string) bool {
+	match := completedLogin.FindStringSubmatch(line)
+	if match == nil {
+		return false
+	}
+	if match[1] == "" {
+		return true
+	}
+	_, err := time.Parse(time.DateTime, match[1])
+	return err == nil
+}
+
 // LoggedIn uses ordered evidence from exactly one invocation. A logout or
 // refused login after completion withdraws permission (ADR 0019, Alerting).
 func LoggedIn(lines []string) bool {
 	logged := false
 	for _, line := range lines {
-		if strings.Contains(line, "Login has completed") {
+		if LoginCompleted(line) {
 			logged = true
 		}
 		if strings.Contains(line, "LOGGED_OUT") || strings.Contains(line, "Unrecognized Username or Password") || strings.Contains(line, "gateway-start: starting IBC") || strings.Contains(line, "gateway-start: cannot start IBC") {

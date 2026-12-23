@@ -32,7 +32,21 @@ For a server installed through services, copy the built programs to the
 server, then run
 `sudo env TI_DIST=/path/to/build deploy/provision.sh services` from the checkout.
 The services step installs all eight programs from `deploy/build-engine.sh`,
-including `ti-engine`. It also installs `ti-data` from that same directory.
+including `ti-engine`. `operator` goes in only beside the engine build it
+came with, the rule `ti-release` follows: its build stamp must be the staged
+engine's own stamp and the staged `BUILD`, or, when no engine is staged, the installed engine's and
+`bin/BUILD`'s. A newer `operator` could write a fresh-run approval the
+installed engine cannot read. Otherwise the installed `operator` is left as it
+is and the log says so, naming both builds; the other programs still go in.
+The step decides this before copying anything, and installs `operator` only
+after `ti-engine`, so a failed engine install never leaves a newer `operator`.
+It copies `operator` in beside the installed one, checks that copy, the
+installed engine and `BUILD` again, and that no release was installed
+meanwhile (if any changed, the log says so and `operator` is left as it is),
+and only then syncs and renames it into place: the
+bytes installed are the bytes checked, and an interrupted copy leaves the old
+`operator`.
+It also installs `ti-data` from that same directory.
 `TI_DATA_BUILD` can select a different data-job file. With `TI_DIST` unset,
 the build directory defaults to `dist/` beside `deploy/`.
 
@@ -99,8 +113,9 @@ On a server set up earlier, apply all of this from the checkout, in this order:
    guard and the units. On a server with no release installed, first copy a
    fresh build including `BUILD` into `dist/` (or name another build directory
    with `sudo env TI_DIST=/path/to/build deploy/provision.sh services`): it
-   installs those programs too, `ti-engine` included, and a running engine
-   picks up the new binary at its next fresh run. Where `ti-release` manages
+   installs those programs too, `ti-engine` included (`operator` only beside
+   the engine build it came with; otherwise the log says it was left), and a
+   running engine picks up the new binary at its next fresh run. Where `ti-release` manages
    the programs, it leaves them alone ("Installing a build", above).
 3. `sudo deploy/provision.sh gateway` (repairs `/opt/ibc` modes).
 4. `sudo deploy/provision.sh twsapi` (rebuilds the adapter environment with
@@ -1537,9 +1552,20 @@ reads or writes the other's reservation or restarts the other Gateway. One
 lock, `/var/lib/ti-gateway-heal/lock`, is shared by every healer, so only one
 recovery runs on the server at a time.
 
+Before a restart and again before starting the adapter, the healer checks the
+current Gateway invocation's journal. Only a line that is exactly
+`IBC: Login has completed` counts as a completed login. IBC's own complete
+date and time stamp in front of it (`2026-11-20 13:05:45:805 `), and
+whitespace around it, are allowed; any other text before or after it,
+including a partial stamp or one that is not a real date and time, is
+not. A quoted or negated mention (for example a
+diagnostic that ends with the line) and a second-factor prompt do not
+count. A later logout, login refusal, new IBC launch or failed launch
+invalidates the earlier completion.
+
 | Case | Healer action / journal row |
 |---|---|
-| Exit 3 with the remedy, outside windows, logged in, no recent restart | `eligible`: reserve the restart, restart the adapter's own Gateway once, wait at most ten minutes for “Login has completed” in the new invocation, then start only its own adapter by unit name; this is the same unattended login as the scheduled restarts |
+| Exit 3 with the remedy, outside windows, logged in, no recent restart | `eligible`: reserve the restart, restart the adapter's own Gateway once, wait at most ten minutes for a completed login in the new invocation, then start only its own adapter by unit name. This is the same unattended login as the scheduled restarts |
 | A Gateway invocation newer than this adapter’s loss has completed login | `already-restarted`: re-check the gates and start only its own adapter, without another restart |
 | Restart needed, but one occurred in the last two hours | `rate-limit`: nothing; the existing operational page stands |
 | Inside the adapter schedule, 23:40–01:00 ET, or the Sunday cold restart with a 10-minute margin either side | `window`: wait for the union to end, then re-check once; a changed schedule can still refuse recovery |

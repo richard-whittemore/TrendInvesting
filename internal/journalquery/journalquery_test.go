@@ -242,6 +242,59 @@ func TestTableFormats(t *testing.T) {
 	}
 }
 
+func TestOnlyTextEscapesControlsAndBackslashesBeforeAlignment(t *testing.T) {
+	tab := journalquery.Table{
+		Columns: []string{"by\t", "detail"},
+		Rows:    [][]string{{"Zoë", "first\nsecond\tcol\r\x1b[31m\\n\u009b\u202e"}},
+	}
+	for _, tc := range []struct{ format, want string }{
+		{"text", `by\t  detail` + "\n" + `Zoë   first\nsecond\tcol\r\x1b[31m\\n\u009b\u202e` + "\n"},
+		{"csv", "by\t,detail\nZoë,\"first\nsecond\tcol\r\x1b[31m\\n\u009b\u202e\"\n"},
+		{"json", `[{"by\t":"Zoë","detail":"first\nsecond\tcol\r\u001b[31m\\n` + "\u009b\u202e\"}]\n"},
+	} {
+		var out bytes.Buffer
+		if err := tab.Write(&out, tc.format); err != nil || out.String() != tc.want {
+			t.Errorf("%s: got %q, %v, want %q", tc.format, out.String(), err, tc.want)
+		}
+	}
+}
+
+func TestWriteTextBoundsPaddingWithoutCuttingLongValues(t *testing.T) {
+	const shortRows = 100
+	tab := journalquery.Table{Columns: []string{"id", "status"}}
+	for range shortRows {
+		tab.Rows = append(tab.Rows, []string{"x", "ok"})
+	}
+	tab.Rows = append(tab.Rows, []string{strings.Repeat("\n", 1024), "filled"})
+
+	var out bytes.Buffer
+	if err := tab.WriteText(&out); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(out.String(), "\n")
+	if len(lines) != shortRows+3 || lines[shortRows+1] != strings.Repeat(`\n`, 1024)+"  filled" {
+		t.Fatal("expected the complete escaped value and its status on one line")
+	}
+	want := "x" + strings.Repeat(" ", 64-1+2) + "ok"
+	for i, line := range lines[1 : shortRows+1] {
+		if line != want {
+			t.Fatalf("short row %d has length %d, want %d with alignment capped at 64", i, len(line), len(want))
+		}
+	}
+}
+
+func TestWriteTextAlignsByCodePointNotByte(t *testing.T) {
+	tab := journalquery.Table{Columns: []string{"id", "status"}, Rows: [][]string{{"éé", "ok"}, {"x", "ok"}}}
+	var out bytes.Buffer
+	if err := tab.WriteText(&out); err != nil {
+		t.Fatal(err)
+	}
+	want := "id  status\néé  ok\nx   ok\n"
+	if out.String() != want {
+		t.Fatalf("WriteText = %q, want %q", out.String(), want)
+	}
+}
+
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }

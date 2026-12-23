@@ -321,32 +321,26 @@ func TestWrongAccountKillSwitchIsDeliveredButRefused(t *testing.T) {
 	}
 }
 
-// TestAnOperatorRecordTheEngineRefusesIsNoted: a record the engine cannot
-// decode is never delivered, and one the run refuses (another account's) is
-// journalled as delivered with no effect; each is noted, with why, in the
-// engine's notes folder, never retried, and the adapter's input is decided
-// as usual.
+// TestAnOperatorRecordTheEngineRefusesIsNoted: a record the run refuses
+// (another account's) is journalled as delivered with no effect, noted, with
+// why, in the engine's notes folder, never retried, and the adapter's input
+// is decided as usual. A file the engine cannot decode stops the run instead
+// (TestUndecodableRecordStops).
 func TestAnOperatorRecordTheEngineRefusesIsNoted(t *testing.T) {
 	dir := t.TempDir()
 	opts := inboxOptions(t, dir)
 	stop := startEngine(t, opts)
 	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
 	feed.sessions(0, 1)
-	damaged := filepath.Join(opts.operatorDir, "20240103T190000Z-operator.kill-switch.json")
-	if err := os.WriteFile(damaged, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	other := writeKillSwitch(t, opts.operatorDir, "ira", boostSession(1).Add(-time.Hour), true)
 	feed.sessions(1, 3)
 	_ = feed.client.Close()
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]string{damaged: "decode the operator record", filepath.Join(opts.operatorDir, other.FileName()): "kill switch for account"} {
-		note, err := os.ReadFile(noteFor(opts.operatorDir, filepath.Base(path), refusedSuffix))
-		if err != nil || !strings.Contains(string(note), want) {
-			t.Errorf("%s: note %q (%v), want it to say %q", path, note, err, want)
-		}
+	note, err := os.ReadFile(noteFor(opts.operatorDir, other.FileName(), refusedSuffix))
+	if err != nil || !strings.Contains(string(note), "kill switch for account") {
+		t.Errorf("%s: note %q (%v), want it to say %q", other.FileName(), note, err, "kill switch for account")
 	}
 	inputs := operatorInputs(recoverFile(t, opts.logPath).Entries)
 	if len(inputs) != 1 || inputs[0].ID != other.ID {
@@ -565,8 +559,8 @@ func TestARecordAnEarlierLayoutDeliveredIsNotRecordedTwice(t *testing.T) {
 
 // TestARecordUnreadableAtRunTimeStopsTheDelivery: a record that cannot be
 // read after the start-up check (one placed by hand with another mode) may
-// be a kill switch, so the delivery stops with an error rather than deciding
-// with it unread (fail closed, ADR 0019).
+// be a kill switch, so the delivery stops with an error at its turn rather
+// than deciding with it unread (fail closed, ADR 0019).
 func TestARecordUnreadableAtRunTimeStopsTheDelivery(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any file")
@@ -583,8 +577,9 @@ func TestARecordUnreadableAtRunTimeStopsTheDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(record, 0o600) })
-	if _, err := inbox.pending(); err == nil || !strings.Contains(err.Error(), r.FileName()) {
-		t.Errorf("pending() = %v, want an error naming the unreadable record", err)
+	records, err := inbox.pending()
+	if err != nil || len(records) != 1 || records[0].unreadable == nil || !strings.Contains(records[0].unreadable.Error(), r.FileName()) {
+		t.Errorf("pending() = %+v, %v, want the record held with an error naming it", records, err)
 	}
 }
 
@@ -1143,7 +1138,7 @@ func TestAFailedDeliveryStatesTheLastSequenceRecorded(t *testing.T) {
 		}
 	}
 	inbox := &operatorInbox{
-		dir: dir, notes: t.TempDir(), delivered: map[string]bool{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
+		dir: dir, notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
 		recorder: recorder, out: io.Discard, strategyVersion: "test", configurationHash: hash,
 	}
 	adapter := record(at.Add(3*time.Hour)).Envelope(2, "test", hash)
@@ -1199,7 +1194,7 @@ func TestAnInputMovedByAnOperatorInputIsAnsweredAgain(t *testing.T) {
 func directInbox(t *testing.T, recorder *journal.Recorder, hash string) *operatorInbox {
 	t.Helper()
 	return &operatorInbox{
-		dir: t.TempDir(), notes: t.TempDir(), delivered: map[string]bool{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
+		dir: t.TempDir(), notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
 		recorder: recorder, out: io.Discard, strategyVersion: "test", configurationHash: hash,
 	}
 }

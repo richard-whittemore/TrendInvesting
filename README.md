@@ -71,13 +71,16 @@ each piece does, which decision backs it, and what can go wrong. Its table
   month, which the owner runs before shipping a change.
 - Before a new engine build is installed, a **shadow replay** has it
   re-decide the sessions in copies of the server's durable logs and
-  compares each decision with production's; only sessions recorded under
-  the current rules version gate it (`ti-engine shadow-replay`,
-  `docs/manual/shadow-replay.md`); any undeclared difference in a log
-  recorded under the current rules blocks the install, and logs recorded
-  under older rules versions are reported without blocking it, unless one
-  names an account with no session compared, or no account at all. Every
-  release replays the Linux program it built against committed synthetic
+  compares each decision with production's (`ti-engine shadow-replay`,
+  [shadow replay](docs/manual/shadow-replay.md#reading-the-result)).
+  Under current rules, any undeclared difference blocks installation.
+  A candidate refusal without the required evidence also blocks it, even
+  when every decision matches. Logs recorded under older rules versions
+  block it only if an account has no session
+  compared, a log names no account, a configuration input or decision has
+  a strategy identity difference, or the candidate's strategy identity
+  was refused. An interruption before the verdict leaves no usable result.
+  Every release replays the Linux program it built against committed synthetic
   logs and publishes the attested result. A nightly run builds and replays
   `main` the same way. Both require exit 0 and a single complete PASS verdict
   at the end of the report. An invalid report fails the nightly run. In a
@@ -153,9 +156,15 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Gateway logged out) reach it only when a session is near, and are handled
   without the owner otherwise. For Boost's automatic sale back to 98%, a
   refused venue report cannot mark the sale as filled or failed. The
-  urgent warning tells you to check IBKR before selling by hand. If the
-  journal's orders cannot be verified, the dashboard names each sale whose
-  outcome is unknown and the reporter pages that it cannot read the log.
+  urgent warning tells you to check IBKR before selling by hand. The
+  [failure alert](docs/manual/alerts-and-dashboard.md#what-triggers-an-alert)
+  counts accepted late fills. A fill naming no order released in this
+  log puts every sale already released in doubt, even if an approval
+  names the order. When the count is uncertain, the alert gives only
+  the verified fill quantity, omits the remainder and warns that the
+  engine may have counted more. If the journal's orders cannot be
+  verified, the dashboard names each sale whose outcome is unknown
+  and the reporter pages that it cannot read the log.
 
 `docs/architecture.md` draws the boundaries, `docs/adr/` records every
 decision, `docs/live-trading/plan.md` is the owner's plan and its gates, and

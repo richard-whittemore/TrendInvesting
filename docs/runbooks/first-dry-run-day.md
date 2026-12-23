@@ -1167,9 +1167,9 @@ use depends only on whether this start had a file to deliver:
   passes with `probe: ok no new batch since start; caught up (...)`.
 
 The probe reads `execution.share_quantity` from the engine configuration:
-`fractional` requires the fractional cash snapshot version (currently 6);
-`minimum-lot` requires version 4. The example output below is for fractional
-shares; minimum-lot output reports version 4 and has no holdings line.
+`fractional` requires the fractional cash snapshot version (currently 6).
+The retired D7-L (`minimum-lot`) never reaches this step: the engine refuses
+it at start (ADR 0026, "Note (2026-12-23): D7-L is retired").
 The block is for a dry-run: for an account running in paper, add
 `--mode paper` to the probe command, or the probe fails a good start.
 
@@ -1182,8 +1182,9 @@ import json
 import sys
 with open(sys.argv[1]) as source:
     rule = json.load(source)["execution"]["share_quantity"]
-# ADR 0026 D7-F uses fractional cash snapshots; D7-L keeps whole-share cash snapshots.
-print({"fractional": 6, "minimum-lot": 4}[rule])
+# ADR 0026 D7-F uses version-6 cash snapshots; D7-L is refused at start
+# (ADR 0026, "Note (2026-12-23): D7-L is retired").
+print({"fractional": 6}[rule])
 PYTHON
 )
 invocation=$(systemctl show -p InvocationID --value ti-adapter@trad-ira)
@@ -1293,7 +1294,7 @@ reporter runs and the heartbeat remains Boost's alone.
 **Same day, before leaving the installation:** run I-8's probe for Roth,
 expect `client_id=13` and sending off. Read Roth's engine configuration
 instead of Traditional IRA's: `fractional` requires the fractional cash
-snapshot version (currently 6), and `minimum-lot` requires version 4. Retain the
+snapshot version (currently 6); the retired `minimum-lot` is refused at start. Retain the
 account-masked output. Start Roth's Flex reader by hand and confirm its
 executions proof; start its data job and reporter and read their unit
 results. Record a withheld decision's stated reason if one occurs. Do not

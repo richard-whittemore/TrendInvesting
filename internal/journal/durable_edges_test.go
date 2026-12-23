@@ -1,10 +1,12 @@
 package journal_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -107,10 +109,104 @@ func TestRecoverLogReportsAReadFailure(t *testing.T) {
 		"records": {prefix: append([]byte(nil), header...)},
 	} {
 		_, err := journal.RecoverLog(reader)
-		if !errors.Is(err, errWrite) {
+		var fault *journal.LogReadError
+		if !errors.As(err, &fault) || !errors.Is(err, errWrite) {
 			t.Fatalf("%s: RecoverLog() error = %v, want the read failure", name, err)
 		}
 	}
+}
+
+// TestRecoverLogTakesOnlyABareEOFAsTheEnd: the io.Reader contract returns
+// io.EOF itself at the end, so an error that wraps io.EOF beside a fault is a
+// read fault, and recovery refuses it rather than reporting what it read
+// (ADR 0027).
+func TestRecoverLogTakesOnlyABareEOFAsTheEnd(t *testing.T) {
+	t.Parallel()
+
+	whole := logBytes(t, group(1, 2))
+	// RecoverLogStart is asked for more groups than the log holds, so it
+	// reads to the end.
+	recoverers := map[string]func(io.Reader) (journal.Recovery, error){
+		"RecoverLog":      journal.RecoverLog,
+		"RecoverLogStart": func(r io.Reader) (journal.Recovery, error) { return journal.RecoverLogStart(r, 2) },
+	}
+	// A fault joined with bufio.ErrBufferFull, the sentinel a line longer
+	// than the buffer is read past, is a fault too.
+	joins := map[string]error{
+		"with io.EOF":                         errors.Join(io.EOF, errWrite),
+		"with io.EOF and bufio.ErrBufferFull": errors.Join(io.EOF, bufio.ErrBufferFull, errWrite),
+	}
+	for name, recoverer := range recoverers {
+		if _, err := recoverer(bytes.NewReader(whole)); err != nil {
+			t.Fatalf("%s refuses the whole log: %v", name, err)
+		}
+		for join, joined := range joins {
+			got, err := recoverer(&joinedEOFReader{rest: append([]byte(nil), whole...), joined: joined})
+			if !errors.Is(err, errWrite) {
+				t.Fatalf("%s() of a fault joined %s: error = %v, want the read fault", name, join, err)
+			}
+			if got.Header != (journal.LogHeader{}) || len(got.Entries) != 0 {
+				t.Fatalf("%s() of a fault joined %s refused with %+v, want an empty recovery", name, join, got)
+			}
+		}
+	}
+}
+
+// TestRecoverLogRefusesAReadThatMakesNoProgress: reads that return neither
+// bytes nor an error are a fault bufio reports as io.ErrNoProgress, never the
+// end of the log, so recovery refuses it (ADR 0027).
+func TestRecoverLogRefusesAReadThatMakesNoProgress(t *testing.T) {
+	t.Parallel()
+
+	whole := logBytes(t, group(1, 2))
+	got, err := journal.RecoverLog(&stallingReader{rest: whole, empty: 100})
+	var fault *journal.LogReadError
+	if !errors.As(err, &fault) || !errors.Is(err, io.ErrNoProgress) {
+		t.Fatalf("RecoverLog() error = %v, want io.ErrNoProgress", err)
+	}
+	if got.Header != (journal.LogHeader{}) || len(got.Entries) != 0 {
+		t.Fatalf("RecoverLog() refused with %+v, want an empty recovery", got)
+	}
+}
+
+// stallingReader reads rest, then returns (0, nil) empty times, then a bare
+// io.EOF.
+type stallingReader struct {
+	rest  []byte
+	empty int
+}
+
+func (r *stallingReader) Read(p []byte) (int, error) {
+	if len(r.rest) > 0 {
+		n := copy(p, r.rest)
+		r.rest = r.rest[n:]
+		return n, nil
+	}
+	if r.empty > 0 {
+		r.empty--
+		return 0, nil
+	}
+	return 0, io.EOF
+}
+
+// joinedEOFReader reads rest, then returns joined once, then a bare io.EOF.
+type joinedEOFReader struct {
+	rest   []byte
+	joined error
+	done   bool
+}
+
+func (r *joinedEOFReader) Read(p []byte) (int, error) {
+	if len(r.rest) > 0 {
+		n := copy(p, r.rest)
+		r.rest = r.rest[n:]
+		return n, nil
+	}
+	if !r.done {
+		r.done = true
+		return 0, r.joined
+	}
+	return 0, io.EOF
 }
 
 func TestRecoverLogRefusesMalformedLines(t *testing.T) {

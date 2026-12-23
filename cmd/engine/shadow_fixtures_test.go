@@ -740,17 +740,20 @@ func TestTheCommittedDeclarationsAreNarrow(t *testing.T) {
 }
 
 // narrowCommittedDeclarations refuses, naming it, the first declaration
-// that does not name both a session and one exact record ID (no "*"
-// prefix): the committed logs take only those (docs/manual/shadow-replay.md,
+// that is not exact (Declaration.Exact: one session and one exact record
+// ID, no "*" prefix): the committed logs take only those (docs/manual/shadow-replay.md,
 // "In the release and nightly on main").
 func narrowCommittedDeclarations(declarations []shadow.Declaration) error {
 	for i, d := range declarations {
+		if d.Exact() {
+			continue
+		}
 		switch {
 		case d.Session == "":
 			return fmt.Errorf("declaration %d names no session; a declaration for the committed logs names the session it covers", i+1)
 		case d.RecordID == "":
 			return fmt.Errorf("declaration %d names no record_id; a declaration for the committed logs names the record it covers", i+1)
-		case strings.HasSuffix(d.RecordID, "*"):
+		default:
 			return fmt.Errorf("declaration %d covers the record ID prefix %q; a declaration for the committed logs names one record", i+1, d.RecordID)
 		}
 	}

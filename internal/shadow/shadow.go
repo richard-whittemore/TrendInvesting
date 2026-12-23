@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -39,6 +40,9 @@ const (
 	// KindConfiguration is a configuration input the candidate composes
 	// differently from the one the log opens with.
 	KindConfiguration = "configuration"
+	// KindIdentity is a candidate record that cannot show it belongs to
+	// the composed strategy and rules (ADR 0016). It is never declarable.
+	KindIdentity = "strategy identity"
 	// KindNotRecorded is a recorded input the candidate's engine refused
 	// before its handler read it, after which nothing can be compared. It is
 	// never declarable: it is a replay that could not be made.
@@ -72,10 +76,8 @@ type Run struct {
 	// candidate recorded and accepted (docs/manual/shadow-replay.md, "Reading the result").
 	Sessions    []string
 	Differences []Difference
-	// Refusals counts inputs the candidate's handler refused. A log records
-	// a refusal only of the input types event.RecordsRefusal names, so a
-	// refusal is compared through the records it changes, and a refused
-	// close is also judged on its own (UnmatchedRefusedCloses).
+	// Refusals counts every input the candidate refused, even when its
+	// decisions match (docs/manual/shadow-replay.md, "Reading the result").
 	Refusals int
 	// RefusedCloses lists, in log order, the New York dates of session
 	// closes the candidate refused, which are not sessions compared and
@@ -86,7 +88,14 @@ type Run struct {
 	// candidate never re-decided them, so each fails the log
 	// (docs/manual/shadow-replay.md, "Reading the result").
 	UnmatchedRefusedCloses []string
-	// Stopped says why the replay ended before the log's last input.
+	// UnmatchedRefusedInputs lists all other refusals without sufficient
+	// evidence, in log order. Detail holds the reason. Keep these outside
+	// Differences so no declaration covers the refusal itself
+	// (docs/manual/shadow-replay.md, "Reading the result").
+	UnmatchedRefusedInputs []Difference
+	// Stopped says why the replay stopped at an input; any later inputs were
+	// not compared, and a stopped log fails (docs/manual/shadow-replay.md,
+	// "Reading the result").
 	Stopped string
 }
 
@@ -97,18 +106,46 @@ type group struct {
 	entries []journal.Entry
 }
 
+// ErrComposedIdentity marks a candidate whose composed strategy version
+// cannot be read, or whose rules version is not dot-separated numbers: a
+// defect of the candidate's identity (ADR 0016), never explained by a rules
+// change.
+var ErrComposedIdentity = errors.New("the candidate's composed strategy identity is refused")
+
+// CheckComposedVersion returns the candidate's strategy ID and rules version
+// (ADR 0016). An unreadable version or rules other than dot-separated numbers
+// yield ErrComposedIdentity. Check before any comparison so an early stop
+// cannot skip the refusal.
+func CheckComposedVersion(composedVersion string) (strategy, rules string, err error) {
+	strategy, rules, _, err = event.DecomposeStrategyVersion(composedVersion)
+	if err != nil {
+		return "", "", fmt.Errorf("shadow: cannot read the candidate's composed strategy version: %w (%w)", err, ErrComposedIdentity)
+	}
+	if _, ok := rulesNumbers(rules); !ok {
+		return "", "", fmt.Errorf("shadow: the candidate's composed rules version %q is not dot-separated numbers (%w)", rules, ErrComposedIdentity)
+	}
+	return strategy, rules, nil
+}
+
 // Replay applies every input of recovery to candidate, composed exactly as
 // the engine composes its handler (a journal.Recorder behind a
 // replay.Engine, cmd/engine's run), and compares the group each input
 // commits with the group the log holds for it. Records are paired by ID
-// within the group; the strategy version, which names the build (ADR 0016),
-// and the output sequence, which follows from the records before, are not
-// compared, so one difference is named once and not again in every record
-// after it.
+// within the group. Each decision must name the strategy and rules of
+// composedVersion (ADR 0016), even on a log recorded under older rules
+// (docs/manual/shadow-replay.md, "Logs recorded under older rules").
+// The build and the output sequence are ignored so an earlier change
+// does not cause a difference in every record after it.
 //
 // A log that commits nothing, or opens with a decision, is refused: it is
-// not a run, and is never read as one with no sessions.
-func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Handler) (Run, error) {
+// not a run, and is never read as one with no sessions. After the candidate's
+// engine returns event.ProcessingFailedError the replay stops: a driver
+// applies nothing further (ADR 0027, note of 2026-12-17).
+func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Handler, composedVersion string) (Run, error) {
+	strategy, rules, err := CheckComposedVersion(composedVersion)
+	if err != nil {
+		return Run{}, err
+	}
 	groups, err := groupsOf(recovery.Entries)
 	if err != nil {
 		return Run{}, err
@@ -123,8 +160,7 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 	// does cannot have its later group compared, and the replay stops there
 	// rather than compare it with the first.
 	firstRecord := map[string]int{}
-	// What production's log records as refused, by input position: the
-	// evidence a refused close is judged against (sameRecordedRefusal).
+	// Production's refusal marks by input position (sameRecordedRefusal).
 	marks := journal.Refusals(recovery.Entries)
 	for i, g := range groups {
 		if err := ctx.Err(); err != nil {
@@ -155,34 +191,155 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 		}
 		if applyErr != nil || committed.Refusal != "" {
 			run.Refusals++
+			reason := committed.Refusal
+			if reason == "" && applyErr != nil {
+				reason = applyErr.Error()
+			}
+			evidenced := refusalEvidenced(committed, marks, g.start, reason, g.entries)
 			if input.Type == event.SessionClosedEventType {
 				run.RefusedCloses = append(run.RefusedCloses, session)
-				reason := committed.Refusal
-				if reason == "" && applyErr != nil {
-					reason = applyErr.Error()
-				}
-				if !sameRecordedRefusal(marks, g.start, reason) {
+				if !evidenced {
 					run.UnmatchedRefusedCloses = append(run.UnmatchedRefusedCloses, session)
 				}
+			} else if !evidenced {
+				run.UnmatchedRefusedInputs = append(run.UnmatchedRefusedInputs, Difference{
+					Session: session, Record: g.start + 1, Input: input.ID, InputType: input.Type, Detail: reason,
+				})
 			}
 		} else if input.Type == event.SessionClosedEventType {
 			run.Sessions = append(run.Sessions, session)
 		}
-		run.Differences = append(run.Differences, compareGroup(g, committed.Decisions, committed.Refusal, session)...)
+		run.Differences = append(run.Differences, compareGroup(g, committed.Decisions, committed.Refusal, session, strategy, rules)...)
+		// The candidate's books now hold a report and not what should follow
+		// from it, so it is given nothing further and the log fails (ADR 0027,
+		// note of 2026-12-17).
+		// A processing failure's mark in the candidate's group stops it too,
+		// whatever error the handler returned: the mark says the run counted
+		// the input and then failed (fail closed, AGENTS.md).
+		if failed := new(event.ProcessingFailedError); errors.As(applyErr, &failed) || marksProcessingFailure(committed.Decisions) {
+			if after := len(groups) - i - 1; after > 0 {
+				run.Stopped = fmt.Sprintf("the candidate's engine failed processing input %q at record %d, so the %d input(s) after it were not compared", Mask(input.ID), g.start+1, after)
+			} else {
+				run.Stopped = fmt.Sprintf("the candidate's engine failed processing input %q at record %d, the log's last input", Mask(input.ID), g.start+1)
+			}
+			return run, nil
+		}
 	}
 	return run, nil
 }
 
+// refusalEvidenced checks the evidence required for this input type
+// (docs/manual/shadow-replay.md, "Reading the result"). A venue refusal needs
+// one readable version 1 mark in the candidate's own group, read strictly
+// (strictMarks). Version 2 means
+// the engine counted the report and then failed, which blocks restart
+// (ADR 0027, "Note (2026-12-17): a report counted before the engine failed is not a refusal").
+func refusalEvidenced(committed journal.Committed, marks map[int]journal.Refusal, position int, reason string, recorded []journal.Entry) bool {
+	if !event.RecordsRefusal(committed.Input.Type) {
+		return sameRecordedRefusal(marks, position, reason, recorded)
+	}
+	entries := make([]journal.Entry, 1, 1+len(committed.Decisions))
+	entries[0] = journal.Entry{Kind: journal.KindInput, Envelope: committed.Input}
+	for _, decision := range committed.Decisions {
+		entries = append(entries, journal.Entry{Kind: journal.KindDecision, Envelope: decision})
+	}
+	mark, ok := journal.Refusals(entries)[0]
+	return ok && mark.Damaged == nil && strictMarks(entries)
+}
+
+// strictMarks reports whether every version 1 refusal mark among entries
+// decodes strictly, stating no field twice: journal.Refusals reads a mark
+// leniently, keeping the last copy of a duplicated field, so a mark naming
+// another input first could pass as its own. Such a mark is ambiguous and
+// never evidence (ADR 0015; fail closed, AGENTS.md).
+func strictMarks(entries []journal.Entry) bool {
+	for _, entry := range entries {
+		e := entry.Envelope
+		if entry.Kind != journal.KindDecision || e.Type != event.InputRefusedEventType || e.SchemaVersion != event.InputRefusedSchemaVersion {
+			continue
+		}
+		var p event.InputRefusedPayload
+		if event.DecodeStrict(e.Payload, &p) != nil || statesAKeyTwice(e.Payload) || !statesExactly(e.Payload, refusalMarkKeys) {
+			return false
+		}
+	}
+	return true
+}
+
+// refusalMarkKeys are the fields a version 1 refusal mark states, in their
+// recorded case (event.InputRefusedPayload).
+var refusalMarkKeys = []string{"input_id", "input_type", "reason"}
+
+// statesExactly reports whether raw, a JSON object, states each of keys, in
+// that exact case, and no other key. encoding/json matches keys
+// case-insensitively, so INPUT_TYPE would otherwise read as input_type
+// (ADR 0015, fail closed).
+func statesExactly(raw []byte, keys []string) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != len(keys) {
+		return false
+	}
+	for _, key := range keys {
+		if _, ok := fields[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// marksProcessingFailure reports whether decisions hold a refusal mark at
+// the processing-failure version, readable or not (ADR 0027, note of
+// 2026-12-17).
+func marksProcessingFailure(decisions []event.Envelope) bool {
+	for _, d := range decisions {
+		if d.Type == event.InputRefusedEventType && d.SchemaVersion == event.InputProcessingFailedVersion {
+			return true
+		}
+	}
+	return false
+}
+
+// statesAKeyTwice reports whether raw, a JSON object, states a top-level key
+// twice, matched as encoding/json matches keys (case-insensitively), or
+// cannot be scanned. DecodeStrict keeps the last copy of a duplicated key, so
+// it does not refuse one itself.
+func statesAKeyTwice(raw []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return true
+	}
+	var seen []string
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return true
+		}
+		key, _ := token.(string)
+		for _, earlier := range seen {
+			if strings.EqualFold(earlier, key) {
+				return true
+			}
+		}
+		seen = append(seen, key)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // sameRecordedRefusal reports whether production's log records the input at
-// position as refused with reason, read as journal.Refusals reads a mark. A
-// mark it cannot read, or one with another reason, is not the same refusal
-// (fail closed, AGENTS.md). A run records a refusal only for the input types
+// position as refused with reason, read as journal.Refusals reads a mark and
+// then strictly (strictMarks) from recorded, that input's group. A mark it
+// cannot read, or one with another reason, is not the same refusal (fail
+// closed, AGENTS.md). A run records a refusal only for the input types
 // event.RecordsRefusal names, and a session close is not one, so no close in
 // a log written today is recorded as refused, and every close the candidate
 // refuses fails its log (docs/manual/shadow-replay.md, "Reading the result").
-func sameRecordedRefusal(marks map[int]journal.Refusal, position int, reason string) bool {
+func sameRecordedRefusal(marks map[int]journal.Refusal, position int, reason string, recorded []journal.Entry) bool {
 	m, ok := marks[position]
-	return ok && m.Damaged == nil && reason != "" && m.Reason == reason
+	return ok && m.Damaged == nil && reason != "" && m.Reason == reason && strictMarks(recorded)
 }
 
 // groupsOf splits a log's committed entries into its groups.
@@ -205,9 +362,22 @@ func groupsOf(entries []journal.Entry) ([]group, error) {
 	return groups, nil
 }
 
+// IdentityDifference checks a candidate envelope's version against the
+// strategy and rules from composition, ignoring only the build (ADR 0016).
+func IdentityDifference(strategy, rules, version string) string {
+	id, actualRules, _, err := event.DecomposeStrategyVersion(version)
+	if err != nil {
+		return fmt.Sprintf("expected %s/%s, cannot read the candidate's strategy version: %v", strategy, rules, err)
+	}
+	if id != strategy || actualRules != rules {
+		return fmt.Sprintf("expected %s/%s, candidate emitted %s/%s", strategy, rules, id, actualRules)
+	}
+	return ""
+}
+
 // compareGroup names every difference between the decisions a log recorded
 // for one input and the ones the candidate made for it.
-func compareGroup(g group, candidate []event.Envelope, refusal, session string) []Difference {
+func compareGroup(g group, candidate []event.Envelope, refusal, session, strategy, rules string) []Difference {
 	input := g.entries[0].Envelope
 	refused := ""
 	if refusal != "" {
@@ -217,6 +387,11 @@ func compareGroup(g group, candidate []event.Envelope, refusal, session string) 
 		return Difference{Kind: kind, Session: session, Record: record, Input: input.ID, InputType: input.Type, Type: e.Type, ID: e.ID, Detail: detail}
 	}
 	var out []Difference
+	checkIdentity := func(record int, got event.Envelope) {
+		if detail := IdentityDifference(strategy, rules, got.StrategyVersion); detail != "" {
+			out = append(out, at(KindIdentity, record, got, detail))
+		}
+	}
 	used := make([]bool, len(candidate))
 	var order []int
 	for i, entry := range g.entries[1:] {
@@ -235,6 +410,7 @@ func compareGroup(g group, candidate []event.Envelope, refusal, session string) 
 		used[match] = true
 		order = append(order, match)
 		got := candidate[match]
+		checkIdentity(record, got)
 		got.StrategyVersion, got.Sequence = want.StrategyVersion, want.Sequence
 		if detail := FirstDifference(want, got); detail != "" {
 			out = append(out, at(KindChanged, record, want, detail))
@@ -243,6 +419,7 @@ func compareGroup(g group, candidate []event.Envelope, refusal, session string) 
 	last := g.start + len(g.entries)
 	for j, got := range candidate {
 		if !used[j] {
+			checkIdentity(last, got)
 			out = append(out, at(KindNew, last, got, fmt.Sprintf("the candidate decided it after record %d and the log does not record it%s", last, refused)))
 		}
 	}

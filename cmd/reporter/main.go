@@ -31,11 +31,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -763,7 +766,7 @@ var openJournal = func(path string) (io.ReadCloser, error) { return os.Open(path
 func readJournal(path, instance string, now time.Time, ackWithin time.Duration, seen map[string]bool) (history report.History, envelopes []event.Envelope, account string, alerts []report.Alert, err error) {
 	f, err := openJournal(path)
 	if err != nil {
-		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal: %w", err)
+		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal %s: %w", filepath.Base(path), withoutPath(err))
 	}
 	defer func() { _ = f.Close() }()
 	read := &faultRecorder{r: pathlessReader{f}}
@@ -868,30 +871,57 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 	return journal.RecoverLog(pathlessReader{f})
 }
 
-// withoutPath is err reduced to its cause when it is a path error.
+// errNoStatedCause stands in for a path error that names no cause, so a
+// failed read is never reduced to nil or to a claim that the file ended early
+// (docs/manual/alerts-and-dashboard.md, "What they read").
+var errNoStatedCause = errors.New("read failed with no stated cause")
+
+// withoutPath strips host paths from an alert (docs/manual/alerts-and-dashboard.md,
+// "What they read"). It keeps the causes of a joined failure but not the text
+// of any error that wraps the path error or the join. A fault is never reduced
+// to nil, and only a bare io.EOF may signal the end of a read (io.Reader).
 func withoutPath(err error) error {
 	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
-		return pathErr.Err
+	if !errors.As(err, &pathErr) {
+		return err
 	}
-	return err
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		var causes []error
+		for _, cause := range joined.Unwrap() {
+			causes = append(causes, withoutPath(cause))
+		}
+		if joinedErr := errors.Join(causes...); joinedErr != nil {
+			return joinedErr
+		}
+		return errNoStatedCause
+	}
+	if pathErr.Err == nil {
+		return errNoStatedCause
+	}
+	if errors.Is(pathErr.Err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return withoutPath(pathErr.Err)
 }
 
 // pathlessReader reads a file, reducing a read's path error to its cause
-// (withoutPath).
+// (withoutPath), a path error joined beside io.EOF included: only a bare
+// io.EOF is the end of the file, as the io.Reader contract states.
 type pathlessReader struct{ r io.Reader }
 
 func (p pathlessReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
-	if err != nil && !errors.Is(err, io.EOF) {
-		err = withoutPath(err)
+	if err == nil || err == io.EOF {
+		return n, err
 	}
-	return n, err
+	return n, withoutPath(err)
 }
 
-// faultRecorder reads r and keeps its first read fault, so a log that could
-// not be read is refused as a read and never as a log that does not verify;
-// the refusal stands either way (fail closed).
+// faultRecorder reads r and keeps its first read fault, any error other than
+// a bare io.EOF, so a log that could not be read is refused as a read and
+// never as a log that does not verify; the refusal stands either way (fail
+// closed).
 type faultRecorder struct {
 	r     io.Reader
 	fault error
@@ -899,7 +929,7 @@ type faultRecorder struct {
 
 func (f *faultRecorder) Read(b []byte) (int, error) {
 	n, err := f.r.Read(b)
-	if err != nil && !errors.Is(err, io.EOF) && f.fault == nil {
+	if err != nil && err != io.EOF && f.fault == nil {
 		f.fault = err
 	}
 	return n, err
@@ -967,6 +997,101 @@ func notDelivering(setAside []channelFault) string {
 	return "Channels not delivering: " + strings.Join(names, "; ") + "\n"
 }
 
+// deliveryChannel returns the channel or bookkeeping prefix of a channelKey,
+// or "" if either part is missing. The alert itself may contain pipes
+// (alerts-and-dashboard.md, "The delivery rules").
+func deliveryChannel(key string) string {
+	channel, alert, _ := strings.Cut(key, "|")
+	if alert == "" {
+		return ""
+	}
+	return channel
+}
+
+// decodeDeliveryState checks the delivery layout and indexes its keys in
+// an empty seen map (alerts-and-dashboard.md, "The delivery rules"). Discard
+// the index on error. Every writer includes
+// keys, even when empty. Optional fields may be absent, but a JSON null
+// anywhere would silently decode as a zero value.
+func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
+	rejectNull := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
+		if dec.PeekKind() == jsontext.KindNull {
+			return errors.New("unexpected null in delivery state")
+		}
+		return errors.ErrUnsupported
+	})
+	var d delivered
+	if err := jsonv2.Unmarshal(raw, &d, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(rejectNull)); err != nil {
+		// The decoder's text can quote account numbers and emergency
+		// receipts (alerts-and-dashboard.md, "The delivery rules").
+		var offset int64
+		if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
+			offset = syntax.ByteOffset
+		} else if semantic, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+			offset = semantic.ByteOffset
+		}
+		return delivered{}, fmt.Errorf("invalid delivery state JSON at byte offset %d", offset)
+	}
+	if d.Keys == nil {
+		return delivered{}, errors.New("missing keys array")
+	}
+	for _, key := range d.Keys {
+		if deliveryChannel(key) == "" {
+			return delivered{}, errors.New("invalid delivery key")
+		}
+		seen[key] = true
+	}
+	for key := range d.Sent {
+		channel := deliveryChannel(key)
+		if channel == "" {
+			return delivered{}, errors.New("invalid send time key")
+		}
+		// Receipts and their pending cancellations are kept as keys only;
+		// pruning a receipt forgets its key, so a send time under one would
+		// outlive it and be refused at the next firing
+		// (alerts-and-dashboard.md, "The delivery rules").
+		if keysOnlyChannel(channel) {
+			return delivered{}, errors.New("send time for a receipt or cancellation")
+		}
+		// Paging, maintenance and failed-unit bookkeeping can precede a
+		// delivery or survive it. A channel send always records both.
+		if channel == "observed" || channel == "escalation" || channel == "handled" ||
+			strings.HasPrefix(channel, heldPrefix) || strings.HasPrefix(channel, "run:") || strings.HasPrefix(channel, "reminded:") {
+			continue
+		}
+		if !seen[key] {
+			return delivered{}, errors.New("send time without a matching delivery key")
+		}
+	}
+	for key, count := range d.Repeats {
+		channel := deliveryChannel(key)
+		if channel == "" {
+			return delivered{}, errors.New("invalid repeat count key")
+		}
+		// A repeat count under a receipt would outlive the pruned receipt
+		// and keep its credential (alerts-and-dashboard.md, "The delivery
+		// rules").
+		if keysOnlyChannel(channel) {
+			return delivered{}, errors.New("repeat count for a receipt or cancellation")
+		}
+		if count < 0 || count == math.MaxInt {
+			return delivered{}, errors.New("repeat count out of range")
+		}
+	}
+	return d, nil
+}
+
+// keysOnlyChannel reports a Pushover emergency receipt or its pending
+// cancellation, which the state keeps in keys only
+// (alerts-and-dashboard.md, "The delivery rules").
+func keysOnlyChannel(channel string) bool {
+	return strings.HasPrefix(channel, "receipt:") || strings.HasPrefix(channel, "cancel:")
+}
+
+func unreadableState(path string, cause error) error {
+	return fmt.Errorf("reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open (%s): %w", path, cause)
+}
+
 // loadState reads the delivered channel keys, when each was last sent and
 // how many repeats each has taken. A key with no send time (a state file
 // written before repeats) is due for its repeat at once, if it repeats; a key
@@ -980,12 +1105,9 @@ func loadState(path string) (seen map[string]bool, sent map[string]time.Time, re
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("reporter: read state: %w", err)
 	}
-	var d delivered
-	if err := json.Unmarshal(raw, &d); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open: %w", err)
-	}
-	for _, k := range d.Keys {
-		seen[k] = true
+	d, err := decodeDeliveryState(raw, seen)
+	if err != nil {
+		return nil, nil, nil, nil, unreadableState(path, err)
 	}
 	for k, at := range d.Sent {
 		sent[k] = at

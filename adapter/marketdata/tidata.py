@@ -1100,6 +1100,12 @@ def _record_universe(client, data, day, now, settle, warn):
     if not os.path.exists(grouped):   # a universe recording alone holds the session's bars already
         return
     recorded = history.read_grouped(grouped, day)
+    # A universe is never replaced, so a grouped file the encoder refuses (a
+    # ticker or its fetch time) must not be copied into one. The grouped file
+    # can then be re-fetched only while no later grouped or universe recording
+    # exists; otherwise it stops for a person (manual, Market data,
+    # "Re-fetching one grouped file").
+    encode.check_grouped_reuse(grouped, recorded)
     steps.require_settled(day, now, settle)
     try:
         record.write(data, steps.universe_with_bars(client, day, recorded["bars"], recorded["adjusted"], now))

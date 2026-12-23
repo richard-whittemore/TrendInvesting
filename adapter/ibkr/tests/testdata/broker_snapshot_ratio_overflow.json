@@ -1,0 +1,18 @@
+{
+  "account_id": "DU0000001",
+  "as_of": "2027-01-15T08:00:00Z",
+  "market_open": true,
+  "unreadable": [
+    "excess-liquidity"
+  ],
+  "net_liquidation": 1e-307,
+  "excess_liquidity": 0,
+  "positions": [],
+  "open_orders": [],
+  "read_at": "2027-01-15T08:00:00Z",
+  "as_of_close": false,
+  "not_as_of_close": "the reading is not on the session's own New York date",
+  "read_net_liquidation": 1e-307,
+  "cash_drift": 0,
+  "unexplained_cash": 0
+}
