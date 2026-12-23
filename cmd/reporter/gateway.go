@@ -403,7 +403,11 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Only a current failing start or IBC logout warrants the restart remedy.
 	// RestartOnly records how the outage opened for recovery purposes
 	// (ADR 0019, "Alerting"; server.md, "The Gateway is logged out").
-	if !restartOut && !ev.ibcOut {
+	if restartOut {
+		// The shared incident may have opened while the Gateway was logged
+		// in (server.md, "The Gateway is logged out").
+		a.Body = strings.Replace(a.Body, "IB Gateway has been logged out of IBKR since about", "The Gateway outage was first observed at", 1)
+	} else if !ev.ibcOut {
 		a.Title = fmt.Sprintf("%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)", host)
 		detail := "Treat IBKR's servers as unreachable. The journals do not establish the current cause of the outage."
 		if ev.ibkrUnreachable {

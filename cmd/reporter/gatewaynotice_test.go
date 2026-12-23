@@ -360,6 +360,40 @@ func TestGatewayReminderAfterFailingStartCloses(t *testing.T) {
 	checkUnknownGatewayNotice(t, p.alerts[1])
 }
 
+func TestGatewayFailingStartWithLossWithoutTrustedLogin(t *testing.T) {
+	start := tuesday(12, 0)
+	for name, lines := range map[string][]string{
+		"silent IBC":         nil,
+		"future-dated login": {stamp(start.Add(time.Hour), ibcCompleted)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			g.ibc(lines...)
+			loss := stamp(start.Add(-3*time.Hour), linkLost)
+			g.adapter(loss)
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			p := &policyRecorder{channel: "ntfy"}
+			gatewayNoticeStep(t, g, path, start.Add(-5*time.Minute), p, "ti-adapter-boost.service")
+			g.unit(3, "activating", "start")
+			for _, at := range []time.Time{start, start.Add(10 * time.Minute)} {
+				gatewayNoticeStep(t, g, path, at, p, "ti-adapter-boost.service")
+			}
+			if len(p.alerts) != 1 || p.alerts[0].Title != "synthetic: IB Gateway is logged out" {
+				t.Fatalf("expected a failing-start page, got %+v", p.alerts)
+			}
+			a := p.alerts[0]
+			for _, want := range []string{"keeps failing to start", "no trustworthy IBC login evidence", loss, "sudo systemctl restart ti-gateway"} {
+				if !strings.Contains(a.Body, want) {
+					t.Errorf("missing %q in failing-start page: %s", want, a.Body)
+				}
+			}
+			if strings.Contains(a.Body+pushoverMessage(a), "unreachable") {
+				t.Errorf("failing start conflicts with an unreachable diagnosis: %s", a.Body)
+			}
+		})
+	}
+}
+
 func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
 	g := newStandInGateway(t)
 	start := tuesday(12, 0)
@@ -370,7 +404,7 @@ func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
 	for _, at := range []time.Time{start, start.Add(10 * time.Minute)} {
 		gatewayNoticeStep(t, g, path, at, p, "ti-adapter-boost.service")
 	}
-	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Title, "IBKR's servers are unreachable") {
+	if len(p.alerts) != 1 || p.alerts[0].Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
 		t.Fatalf("expected a link outage, got %+v", p.alerts)
 	}
 
@@ -381,11 +415,19 @@ func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
 		if i == 1 {
 			g.login(start.Add(129 * time.Minute)) // A newer login outdates the loss.
 		}
-		gatewayNoticeStep(t, g, path, start.Add(time.Duration(minute)*time.Minute), p, "ti-adapter-boost.service")
+		at := start.Add(time.Duration(minute) * time.Minute)
+		gatewayNoticeStep(t, g, path, at, p, "ti-adapter-boost.service")
 		if len(p.alerts) != i+2 || p.alerts[i+1].Key != p.alerts[0].Key {
 			t.Fatalf("expected a reminder for the same incident at minute %d, got %+v", minute, p.alerts)
 		}
 		a := p.alerts[i+1]
+		chronology := "The Gateway outage was first observed at " + start.UTC().Format(time.RFC3339) + " (checked at " + at.UTC().Format(time.RFC3339) + ")"
+		if !strings.HasPrefix(a.Body, chronology) || strings.Contains(a.Body, "has been logged out") {
+			t.Errorf("reminder must date the shared outage, not the logout: %s", a.Body)
+		}
+		if !strings.Contains(a.Body, "sudo systemctl restart ti-gateway") {
+			t.Errorf("failing-start reminder lost the restart remedy: %s", a.Body)
+		}
 		if a.Title != "synthetic: IB Gateway is logged out" || !strings.Contains(a.Body, "keeps failing to start") || strings.Contains(a.Body+pushoverMessage(a), "Do not restart") {
 			t.Errorf("wrong failing-start reminder: %+v", a)
 		}

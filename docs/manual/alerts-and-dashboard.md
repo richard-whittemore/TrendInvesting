@@ -101,11 +101,18 @@ reconciliation counts as a Gateway outage. Plain API reconnects do not restore
 the link. A Gateway that keeps failing to start also counts as logged out,
 whatever its journal says: three or more restarts, by systemd's own count,
 since it was last quiet (active, with no new restart, at two firings in a
-row). A loss strictly older than that Gateway's newest completed login no
+row). A failing start keeps the logged-out title and remedy. The timestamp
+marks the first observation of the Gateway outage, which can precede the
+start failures. The check can report the adapter's loss and a lack of
+trustworthy login evidence without diagnosing an IBKR server outage.
+
+A loss strictly older than that Gateway's newest completed login no
 longer counts; a stopped adapter then keeps only its own failed-unit page
 ([The Gateway is logged out](server.md#the-gateway-is-logged-out)). When
 qualifying link loss alone establishes the outage and IBC's newest login
-event is a completed login, the title is “IB Gateway is logged in but IBKR's servers are unreachable”.
+event is a completed login no more than two minutes ahead of the clock, the
+title is “IB Gateway is logged in but IBKR's servers are unreachable”.
+A future-dated adapter loss can block recovery without changing that title.
 Only the wording changes: the host Gateway incident key, detection grace,
 routing, reminders and resolution are unchanged. Inside a scheduled window or
 off-session with the default policy, it reaches the orchestrator's channels
@@ -115,7 +122,8 @@ scheduled IBKR windows included). It names the affected accounts while their
 adapters still show unresolved loss. Other accounts' trading status is unknown.
 If the journals cannot establish the cause, the title is “IB Gateway:
 IBKR's servers treated as unreachable (login status unknown)”. This can
-happen on the first page when IBC has no login event, or on a reminder
+happen on the first page when IBC has no login event or its completed login
+is more than two minutes ahead of the clock, or on a reminder
 after a logout line rotates away or an adapter start clears earlier loss
 evidence. Both titles carry the same warning on the full message and the
 Pushover page. The Gateway healer acts only when an

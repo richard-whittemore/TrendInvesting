@@ -222,6 +222,18 @@ func TestGatewayFutureLossDoesNotPostponeDetection(t *testing.T) {
 		if ev.out != out {
 			t.Errorf("at %s: out = %v, want %v: %s", at.Format(time.Kitchen), ev.out, out, ev.said)
 		}
+		if ev.ahead == "" {
+			t.Error("future loss must still prevent recovery")
+		}
+	}
+	p := &policyRecorder{channel: "ntfy"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	start := now.Add(3 * time.Hour)
+	for _, at := range []time.Time{start, start.Add(10 * time.Minute)} {
+		gatewayNoticeStep(t, g, path, at, p, "ti-adapter-boost.service")
+	}
+	if len(p.alerts) != 1 || p.alerts[0].Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
+		t.Fatalf("future adapter loss must preserve the completed IBC login in the title: %+v", p.alerts)
 	}
 }
 

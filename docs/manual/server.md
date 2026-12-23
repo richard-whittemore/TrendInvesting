@@ -1784,9 +1784,14 @@ session-near; `0` keeps immediate delivery after grace. Outside session-near,
 the shared IBKR schedule holds Pushover through its window; a duration setting
 counts its delay from the window's end, while `session` waits for session-near.
 At each check, an IBC logout, refused login or failing start keeps the logged-out
-wording and remedy regardless of what the adapters report. If a start is failing
-and the journals show a completed login followed by sustained link loss, the
-check reports both events without claiming the Gateway is still logged in.
+title and remedy regardless of what the adapters report. For a failing start,
+the timestamp marks when the reporter first observed the Gateway outage.
+The Gateway may still have been logged in then. If an adapter also shows
+sustained link loss, the check reports that loss and any trustworthy completed
+login without claiming the Gateway is still logged in. If IBC is silent or
+its login is more than two minutes ahead of the clock, the check reports the
+loss and the lack of trustworthy login evidence. In both cases the failing
+start takes precedence over a diagnosis of unreachable servers.
 With no logout, refusal or failing start, the reporter chooses between two
 titles for the same incident.
 The key, detection grace, routing, reminders and resolution stay the same.
@@ -1872,9 +1877,9 @@ written while the reporter is reading the journals. In practice:
   clock catches up with the line;
 - a logout, refusal or IBC start dated ahead still counts at once, since it
   is the newest event in the journal whatever its date;
-- a link loss dated ahead does not start the three-hour clock; the clock runs
-  from the earliest loss not dated ahead, and the loss holds an open page
-  open;
+- a link loss dated ahead keeps an incident open. The three-hour clock runs
+  from the earliest loss that is not dated ahead. The reporter still uses a
+  trustworthy completed IBC login to choose the alert title.
 - a reset-wait line dated ahead never quiets a page and holds an open page
   open, but does not open one by itself;
 - an "Existing session detected" line dated ahead is noticed once its time is

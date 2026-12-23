@@ -301,9 +301,9 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			}
 		}
 		ibcOut := len(reasons) > 0
-		// The login that can outdate an adapter's loss: IBC's newest login
-		// event only, and only with no line dated ahead of the clock. Zero
-		// outdates nothing.
+		// Only IBC's newest trusted login can outdate a loss or establish
+		// the login for the title. A future adapter loss blocks recovery
+		// without changing that login (server.md, "The Gateway is logged out").
 		var login time.Time
 		if !ibcOut && ahead == "" {
 			login = recovered
@@ -344,10 +344,8 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 		switch {
 		case len(reasons) > 0:
 			ev.out, ev.resetWait = true, resetWait
-			// A line dated ahead of the clock establishes no login (server.md,
-			// "The Gateway is logged out").
-			ev.ibkrUnreachable = !ibcOut && len(ibc) > 0 && ahead == ""
-			status := "IBKR's servers are unreachable, login status unknown"
+			ev.ibkrUnreachable = !login.IsZero()
+			status := "no trustworthy IBC login evidence"
 			if ibcOut {
 				status = "logged out"
 			} else if ev.ibkrUnreachable {

@@ -150,7 +150,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   are unreachable or should be treated as unreachable, even with login
   status unknown, do not restart the Gateway or start its adapter by hand.
   Read that Gateway's healer journal, wait for the healer during a scheduled
-  window and otherwise stop and tell the developer.
+  window and otherwise stop and tell the developer. If the Gateway keeps
+  failing to start, the reporter uses the logged-out alert even when an
+  adapter reports link loss. Its timestamp marks when the reporter first
+  observed the Gateway outage, which may have begun before the start failures.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled
