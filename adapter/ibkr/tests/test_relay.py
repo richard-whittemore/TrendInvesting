@@ -188,7 +188,8 @@ def log_group(sequence, entries, committed=True, at="2026-10-17T13:30:00Z"):
     lines = []
     for n, (kind, event_type, schema_version, payload) in enumerate(entries, sequence):
         raw = json.dumps(payload, separators=(",", ":"))
-        envelope = json.dumps({"id": "e:{}".format(n), "type": event_type, "envelope_version": 1,
+        cause = {"causation_id": "e:{}".format(sequence)} if kind == "decision" else {}
+        envelope = json.dumps({"id": "e:{}".format(n), "type": event_type, "envelope_version": 1, **cause,
                                "schema_version": schema_version, "event_time": at,
                                "recorded_at": at, "sequence": n, "source": "ibkr-adapter",
                                "strategy_version": LOG_STRATEGY, "configuration_hash": LOG_CONFIGURATION,
@@ -223,7 +224,8 @@ def chained(lines):
             record = json.loads(line)["record"]
         except (ValueError, KeyError, TypeError):
             continue
-        payload = json.dumps(record["envelope"]["payload"], separators=(",", ":")).encode("utf-8")
+        # Hash the original bytes even when the payload repeats a key (ADR 0027).
+        payload = line.split('"payload":', 1)[1].rsplit('},"record_hash":', 1)[0].encode("utf-8")
         chain = log_chain_next(chain, record["kind"], record["envelope"], payload)
         if chain is None:
             break

@@ -75,7 +75,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   [shadow replay](docs/manual/shadow-replay.md#reading-the-result)).
   Under current rules, any undeclared difference blocks installation.
   A candidate refusal without the required evidence also blocks it, even
-  when every decision matches. Logs recorded under older rules versions
+  when every decision matches. If the candidate refuses a broker snapshot
+  or reconciliation, replay stops at that input and fails the current log
+  even if the refusal matches. Logs recorded under older rules versions
   block it only if an account has no session
   compared, a log names no account, a configuration input or decision has
   a strategy identity difference, or the candidate's strategy identity
@@ -94,6 +96,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   record of either kind that repeats a top-level field; a field repeated
   inside a nested row, such as a position, is not yet refused
   (`docs/manual/reconciliation.md`).
+  From rules 1.46.0, a refusal of either input stops the engine. The log
+  keeps the input and its refusal mark. Neither the engine nor the adapter
+  will start on that log. [Keep both stopped for investigation](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
 - **At startup the adapter checks saved margin readings and broker snapshots**
   before retrying, moving or removing inputs. It checks the pending input,
   the entire outbox and this run's whole staged batch if any part remains

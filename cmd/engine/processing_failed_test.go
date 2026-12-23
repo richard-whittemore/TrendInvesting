@@ -1,10 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +14,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 const processingFailedHash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -30,7 +31,7 @@ func failedRecord(t *testing.T, id, inputType string) event.Envelope {
 		t.Fatal(err)
 	}
 	e := stubEnvelope("input-processing-failed:" + id)
-	e.Type, e.SchemaVersion = event.InputRefusedEventType, event.InputProcessingFailedVersion
+	e.Type, e.SchemaVersion, e.CausationID = event.InputRefusedEventType, event.InputProcessingFailedVersion, id
 	e.Payload, e.PayloadHash = payload, event.HashPayload(payload)
 	return e
 }
@@ -148,6 +149,379 @@ func TestAProcessingFailureOnAnOperatorRecordStopsTheRun(t *testing.T) {
 	}
 }
 
+// refusedObservationLog records a snapshot and its refused reconciliation,
+// or a refused broker snapshot, through the normal adapter connection.
+func refusedObservationLog(t *testing.T, kind string, payload json.RawMessage) options {
+	t.Helper()
+	opts := boostOptions(t, t.TempDir())
+	stop := startEngine(t, opts)
+	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
+	at := boostSession(0)
+	version := event.BrokerSnapshotSchemaVersion
+	if kind == event.ReconciliationEventType {
+		version = event.ReconciliationSchemaVersion
+		feed.send(event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, "a:account.snapshot", at,
+			event.AccountPositionsSnapshotPayload{AccountID: feed.account, AsOf: at, NetLiquidation: 1000, Currency: "USD"})
+	}
+	if err := feed.trySend(kind, version, "a:"+kind, at, payload); err == nil {
+		t.Fatal("observation accepted")
+	}
+	_ = feed.client.Close()
+	var failed *event.ProcessingFailedError
+	if err := stop(); !errors.As(err, &failed) || !failed.Refused {
+		t.Fatalf("want the refusal to stop the run, got %v", err)
+	}
+	return opts
+}
+
+// A marked observation stops every later start, even with a checked book
+// or a cut-short start in between (docs/manual/restart.md).
+func TestMarkedObservationBlocksResumeAndFreshRun(t *testing.T) {
+	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
+		first := refusedObservationLog(t, kind, json.RawMessage(`{}`))
+		log := recoverFile(t, first.logPath)
+		for name, version := range map[string]uint32{
+			"refused": event.InputRefusedSchemaVersion,
+			"failed":  event.InputProcessingFailedVersion,
+			"damaged": 99,
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				path := rewriteLog(t, "first.log", log, log.Header, nil, func(g []journal.Entry) {
+					if g[0].Envelope.Type != kind {
+						return
+					}
+					mark := &g[1].Envelope
+					mark.SchemaVersion = version
+					if version == event.InputProcessingFailedVersion {
+						failed := failedRecord(t, g[0].Envelope.ID, kind)
+						mark.Payload, mark.PayloadHash = failed.Payload, failed.PayloadHash
+					}
+				})
+				dir := filepath.Dir(path)
+				next := boostOptions(t, dir)
+				next.resumePath = path
+				refuse(t, "resume", next, "Do not quarantine")
+
+				next.resumePath, next.asOf = "", boostSession(4).Format(time.RFC3339)
+				next.approvalPath = writeApproval(t, dir, filepath.Base(path), recoverFile(t, path).FinalRecordHash, false)
+				refuse(t, "fresh run", next, "Do not quarantine")
+				approval, err := readApproval(next.approvalPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				approval.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 1000, Currency: "USD"}
+				next.approvalPath = writeJSON(t, "approval.json", approval)
+				refuse(t, "stated book", next, "Do not quarantine")
+
+				cut := configurationOnlyLog(t, dir, "cut.log", laterAsOf, time.Now().Add(time.Hour))
+				approval.PreviousLog, approval.PreviousLogFinalHash = filepath.Base(cut), recoverFile(t, cut).FinalRecordHash
+				next.approvalPath = writeJSON(t, "approval.json", approval)
+				refuse(t, "cut-short start", next, "Do not quarantine")
+			})
+		}
+	}
+}
+
+// A mark can name an observation outside its group. Neither start may
+// pass it over or create a new log (docs/manual/restart.md).
+func TestMisplacedObservationMarkBlocksBothStarts(t *testing.T) {
+	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
+		first := refusedObservationLog(t, kind, json.RawMessage(`{}`))
+		log := recoverFile(t, first.logPath)
+		last := len(log.Entries) - 1
+		mark := log.Entries[last]
+		bar := boostBarEnvelope(t, 0, log.Entries[last-1].Envelope.Sequence+1, log.Header.StrategyVersion, log.Header.ConfigurationHash)
+		log.Entries[last] = journal.Entry{Kind: journal.KindInput, Envelope: bar}
+		log.Entries = append(log.Entries, mark)
+		for _, mode := range []string{"resume", "approval", "damaged type", "damaged ID"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				path := rewriteLog(t, "first.log", log, log.Header, nil, func(g []journal.Entry) {
+					if g[0].Envelope.ID != bar.ID {
+						return
+					}
+					m := &g[1].Envelope
+					switch mode {
+					case "damaged type":
+						m.Payload = json.RawMessage(`{"input_id":"a:` + kind + `"}`)
+					case "damaged ID":
+						m.Payload = json.RawMessage(`{"input_type":"` + kind + `"}`)
+					}
+					m.PayloadHash = event.HashPayload(m.Payload)
+				})
+				dir := filepath.Dir(path)
+				next := boostOptions(t, dir)
+				if mode == "resume" {
+					next.resumePath = path
+				} else {
+					next.asOf = boostSession(4).Format(time.RFC3339)
+					next.approvalPath = writeApproval(t, dir, filepath.Base(path), recoverFile(t, path).FinalRecordHash, false)
+				}
+				refuse(t, mode, next, "the run stopped for a person")
+			})
+		}
+	}
+}
+
+// A mark must stand on its own group, even before another input with
+// the ID it names arrives (docs/manual/restart.md).
+func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
+	comp, err := compose(boostConfigPath, "test-build", boostSession(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := func(id, kind string) journal.Entry {
+		e := comp.configEnvelope
+		e.ID, e.Type, e.Payload = id, kind, json.RawMessage(`{}`)
+		e.PayloadHash = event.HashPayload(e.Payload)
+		return journal.Entry{Kind: journal.KindInput, Envelope: e}
+	}
+	fill := input("fill", event.FillEventType)
+	mark := func(raw, cause string, version uint32) journal.Entry {
+		m := input("mark", event.InputRefusedEventType)
+		m.Kind = journal.KindDecision
+		m.Envelope.SchemaVersion, m.Envelope.CausationID = version, cause
+		m.Envelope.Payload = json.RawMessage(raw)
+		m.Envelope.PayloadHash = event.HashPayload(m.Envelope.Payload)
+		return m
+	}
+	const good = `{"input_id":"fill","input_type":"execution.fill","reason":"bad"}`
+	var checkStopsFor func(t *testing.T, valid bool, path, want string)
+	writeLog := func(t *testing.T, entries ...journal.Entry) string {
+		t.Helper()
+		log := journal.Recovery{Header: logHeader(comp), Entries: append([]journal.Entry{{Kind: journal.KindInput, Envelope: comp.configEnvelope}}, entries...)}
+		for i := range log.Entries {
+			log.Entries[i].Envelope.Sequence = uint64(i + 1)
+		}
+		return rewriteLog(t, "first.log", log, log.Header, nil, nil)
+	}
+	checkStarts := func(t *testing.T, valid bool, path string) {
+		t.Helper()
+		checkStopsFor(t, valid, path, "inspect invalid mark")
+	}
+	checkStopsFor = func(t *testing.T, valid bool, path, want string) {
+		t.Helper()
+		recovered := recoverFile(t, path)
+		dir := filepath.Dir(path)
+		opts := boostOptions(t, dir)
+		opts.approvalPath = writeApproval(t, dir, filepath.Base(path), recovered.FinalRecordHash, false)
+		_, approvalErr := checkApproval(opts, comp, dir, filepath.Base(path))
+		for start, err := range map[string]error{"approval": approvalErr, "resume": checkResumable(recovered, logHeader(comp), comp.configEnvelope)} {
+			if valid {
+				if err != nil {
+					t.Errorf("%s: %v", start, err)
+				}
+				continue
+			}
+			const advice = "Do not start on this log. Do not quarantine the log. See docs/manual/restart.md"
+			if err == nil || !strings.Contains(err.Error(), "stopped for a person") || !strings.Contains(err.Error(), want) ||
+				!strings.Contains(err.Error(), advice) || strings.Contains(err.Error(), "durable-log.md") ||
+				strings.Contains(err.Error(), "engine.md") {
+				t.Errorf("%s: got %v, want a stop for a person without quarantine", start, err)
+			}
+		}
+	}
+	check := func(t *testing.T, valid bool, entries ...journal.Entry) {
+		t.Helper()
+		checkStarts(t, valid, writeLog(t, entries...))
+	}
+	t.Run("ordinary refusal", func(t *testing.T) { check(t, true, fill, mark(good, "fill", 1)) })
+	for _, test := range []struct{ name, cause, field, extra string }{
+		{"matching causation last", "fill", `"causation_id":"fill"`, `"causation_id":"obs"`},
+		{"matching causation first", "obs", `"causation_id":"obs"`, `"causation_id":"fill"`},
+		{"same ID twice", "fill", `"id":"mark"`, `"id":"mark"`},
+	} {
+		t.Run("duplicate envelope/"+test.name, func(t *testing.T) {
+			// Hash the last value, as the decoder would read it (ADR 0017).
+			path := writeLog(t, input("obs", event.BrokerSnapshotEventType), fill, mark(good, test.cause, 1))
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := strings.Replace(string(raw), test.field, test.extra+","+test.field, 1)
+			if changed == string(raw) {
+				t.Fatal("refusal envelope field missing")
+			}
+			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkStopsFor(t, false, path, "inspect ambiguous record mark")
+		})
+	}
+	// Every line is one JSON object stating each key once, at every level
+	// the scan reads, envelope included (docs/manual/restart.md).
+	notAMark := mark(good, "fill", 1)
+	notAMark.Envelope.Type = event.OrderRefusedEventType
+	replace := func(old, with string) func(string) string {
+		return func(line string) string { return strings.Replace(line, old, with, 1) }
+	}
+	for _, test := range []struct {
+		name, line string // line: a text only the line to change holds
+		m          journal.Entry
+		edit       func(string) string
+	}{
+		{"type repeated, refusal first", `"id":"mark"`, notAMark, replace(`"type":"risk.order.refused"`, `"type":"strategy.input.refused","type":"risk.order.refused"`)},
+		{"type repeated, refusal last", `"id":"mark"`, mark(good, "fill", 1), replace(`"type":"strategy.input.refused"`, `"type":"risk.order.refused","type":"strategy.input.refused"`)},
+		{"second envelope after", `"id":"mark"`, mark(good, "fill", 1), func(line string) string {
+			line = strings.Replace(line, `"causation_id":"fill"`, `"causation_id":"obs","causation_id":"fill"`, 1)
+			return strings.Replace(line, `,"record_hash":`, `,"envelope":{},"record_hash":`, 1)
+		}},
+		{"second envelope before", `"id":"mark"`, mark(good, "fill", 1), replace(`"envelope":{`, `"envelope":{},"envelope":{`)},
+		{"second record after", `"id":"mark"`, mark(good, "fill", 1), func(line string) string {
+			line = strings.Replace(line, `"causation_id":"fill"`, `"causation_id":"obs","causation_id":"fill"`, 1)
+			return strings.TrimSuffix(line, "}\n") + `,"record":{"envelope":{}}}` + "\n"
+		}},
+		{"second record before", `"id":"mark"`, mark(good, "fill", 1), replace(`{"record":{`, `{"record":{"envelope":{}},"record":{`)},
+		{"repeated field on a fill", `"id":"fill"`, mark(good, "fill", 1), replace(`"id":"fill"`, `"id":"fill","id":"fill"`)},
+		{"repeated commit field", `{"commit":{"sequence":3,`, mark(good, "fill", 1), replace(`{"commit":{`, `{"commit":{"sequence":3,`)},
+	} {
+		t.Run("repeated key/"+test.name, func(t *testing.T) {
+			path := writeLog(t, fill, test.m)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.SplitAfter(string(raw), "\n")
+			changed := 0
+			for i, line := range lines {
+				if strings.Contains(line, test.line) {
+					lines[i], changed = test.edit(line), changed+1
+				}
+			}
+			if changed != 1 || strings.Join(lines, "") == string(raw) {
+				t.Fatalf("%d lines changed", changed)
+			}
+			if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkStopsFor(t, false, path, "inspect ambiguous record")
+		})
+	}
+	t.Run("a second value after the line's object", func(t *testing.T) {
+		for _, extra := range []string{`{"record":{}}`, ` x`} {
+			path := writeLog(t, fill, mark(good, "fill", 1))
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := bytes.Index(raw, []byte(`"id":"mark"`))
+			end := at + bytes.IndexByte(raw[at:], '\n')
+			changed := string(raw[:end]) + extra + string(raw[end:])
+			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := journal.RecoverLog(file); err == nil || !strings.Contains(err.Error(), "trailing data") {
+				t.Errorf("%q: got %v, want the line refused", extra, err)
+			}
+			_ = file.Close()
+		}
+	})
+	for name, m := range map[string]journal.Entry{
+		"missing causation": mark(good, "", 1),
+		"missing ID":        mark(`{"input_type":"execution.fill","reason":"bad"}`, "fill", 1),
+		"unreadable ID":     mark(`{"input_id":[],"input_type":"execution.fill","reason":"bad"}`, "fill", 1),
+		"unreadable type":   mark(`{"input_id":"fill","input_type":{},"reason":"bad"}`, "fill", 1),
+		"other ID":          mark(strings.Replace(good, `"fill"`, `"unknown"`, 1), "fill", 1),
+		"extra field":       mark(`{"extra":1,`+good[1:], "fill", 1),
+		"wrong case":        mark(strings.Replace(good, "input_id", "INPUT_ID", 1), "fill", 1),
+		"missing reason":    mark(`{"input_id":"fill","input_type":"execution.fill"}`, "fill", 1),
+		"duplicate reason":  mark(`{"reason":"again",`+good[1:], "fill", 1),
+		"unknown version":   mark(good, "fill", 99),
+		"wrong outcome":     mark(`{"outcome":"wrong",`+good[1:], "fill", 2),
+		"duplicate outcome": mark(`{"outcome":"wrong","outcome":"processing_failed",`+good[1:], "fill", 2),
+	} {
+		t.Run(name, func(t *testing.T) { check(t, false, fill, m) })
+	}
+	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
+		obs := input("obs", kind)
+		idOnly := mark(`{"input_id":"obs"}`, "fill", 1)
+		standalone := idOnly
+		standalone.Kind = journal.KindInput
+		standalone.Envelope.CausationID = ""
+		shared := input("obs", event.FillEventType)
+		sameID := mark(`{"input_id":"obs"}`, "obs", 1)
+		for name, entries := range map[string][]journal.Entry{
+			"standalone":                 {obs, standalone},
+			"mark first":                 {fill, idOnly, obs},
+			"observation first":          {obs, fill, idOnly},
+			"shared ID first":            {shared, sameID, obs},
+			"shared ID last":             {obs, shared, sameID},
+			"wrong causation":            {obs, fill, mark(good, "obs", 1)},
+			"wrong causation without ID": {obs, fill, mark(`{"input_type":"execution.fill"}`, "obs", 1)},
+			"duplicate ID first":         {obs, fill, mark(`{"input_id":"obs",`+good[1:], "fill", 1)},
+			"duplicate ID last":          {obs, fill, mark(good[:len(good)-1]+`,"input_id":"obs"}`, "fill", 1)},
+			"duplicate type first":       {obs, fill, mark(`{"input_type":"`+kind+`",`+good[1:], "fill", 1)},
+			"duplicate type last":        {obs, fill, mark(good[:len(good)-1]+`,"input_type":"`+kind+`"}`, "fill", 1)},
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) { check(t, false, entries...) })
+		}
+	}
+}
+
+// A single input is normally a configuration. A refusal in its place
+// must stop the start before it can be mistaken for a cut-short run.
+func TestStandaloneRefusalCannotBeSkippedAsACutShortStart(t *testing.T) {
+	comp, err := compose(boostConfigPath, "test-build", boostSession(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := comp.configEnvelope
+	m.ID, m.Type, m.SchemaVersion = "mark", event.InputRefusedEventType, event.InputRefusedSchemaVersion
+	m.Payload = json.RawMessage(`{"input_id":"obs"}`)
+	m.PayloadHash = event.HashPayload(m.Payload)
+	log := journal.Recovery{Header: logHeader(comp), Entries: []journal.Entry{{Kind: journal.KindInput, Envelope: m}}}
+	path := rewriteLog(t, "latest.log", log, log.Header, nil, nil)
+	recovered := recoverFile(t, path)
+	dir := filepath.Dir(path)
+	previous := filepath.Join(dir, "previous.log")
+	craftedLog(t, previous, comp)
+	before := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(previous, before, before); err != nil {
+		t.Fatal(err)
+	}
+	opts := boostOptions(t, dir)
+	opts.approvalPath = writeApproval(t, dir, filepath.Base(path), recovered.FinalRecordHash, false)
+	_, approvalErr := checkApproval(opts, comp, dir, filepath.Base(path))
+	opts.resumePath, opts.approvalPath = path, ""
+	refuse(t, "resume before checking for a pending approval", opts, "Do not quarantine the log. See docs/manual/restart.md")
+	for start, err := range map[string]error{"approval": approvalErr, "resume": checkResumable(recovered, log.Header, comp.configEnvelope)} {
+		if err == nil || !strings.Contains(err.Error(), "Do not quarantine the log. See docs/manual/restart.md") {
+			t.Errorf("%s: got %v, want the mark to stop the start", start, err)
+		}
+	}
+}
+
+func TestDamagedObservationMarkBlocksResumeBeforeCreatingALog(t *testing.T) {
+	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
+		opts := refusedObservationLog(t, kind, json.RawMessage(`{}`))
+		log := recoverFile(t, opts.logPath)
+		for name, damage := range map[string]func(*event.Envelope){
+			"version": func(m *event.Envelope) { m.SchemaVersion = 99 },
+			"payload": func(m *event.Envelope) { m.Payload = json.RawMessage(`[]`) },
+			"id": func(m *event.Envelope) {
+				m.Payload = json.RawMessage(strings.Replace(string(m.Payload), "a:"+kind, "other", 1))
+			},
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				resume := opts
+				resume.resumePath = rewriteLog(t, "run.log", log, log.Header, nil, func(g []journal.Entry) {
+					if g[0].Envelope.Type == kind {
+						m := &g[1].Envelope
+						damage(m)
+						m.PayloadHash = event.HashPayload(m.Payload)
+					}
+				})
+				resume.logPath = filepath.Join(filepath.Dir(resume.resumePath), "second.log")
+				resume.outPath = filepath.Join(t.TempDir(), "second.jsonl")
+				refuse(t, "damaged observation mark", resume, "-resume refuses this log")
+			})
+		}
+	}
+}
+
 // TestALogHoldingAProcessingFailureIsNotResumed: resuming would serve again
 // from books the failure left unfinished, so the start is refused before a new
 // log is made, and the way on is a fresh run (ADR 0027, note of 2026-12-17).
@@ -262,18 +636,77 @@ func TestALogWithAReportMarkedTwiceIsNotResumed(t *testing.T) {
 // failure and a report marked twice is always refused for the earliest such
 // input, whatever order the marks are read in.
 func TestTheResumeRefusalIsTheSameForEveryRead(t *testing.T) {
-	refusals := map[int]journal.Refusal{
-		2: {Damaged: fmt.Errorf("input b: %w", journal.ErrProcessingFailed)},
-		1: {Damaged: fmt.Errorf("input a carries %w", journal.ErrMoreThanOneMark)},
-		3: {Reason: "plain"},
+	input := func(id string) journal.Entry {
+		return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: id, Type: event.FillEventType}}
 	}
+	a := journal.Entry{Kind: journal.KindDecision, Envelope: failedRecord(t, "a", event.FillEventType)}
+	b := journal.Entry{Kind: journal.KindDecision, Envelope: failedRecord(t, "b", event.FillEventType)}
+	plain := journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{Type: event.InputRefusedEventType, CausationID: "c", SchemaVersion: event.InputRefusedSchemaVersion,
+		Payload: json.RawMessage(`{"input_id":"c","input_type":"execution.fill","reason":"plain"}`)}}
+	entries := []journal.Entry{input("a"), a, a, input("b"), b, input("c"), plain}
 	for range 50 {
-		err := resumeRefusal(refusals)
-		if !errors.Is(err, journal.ErrMoreThanOneMark) || !strings.Contains(err.Error(), "input a") {
+		err := resumeRefusal(entries)
+		if !errors.Is(err, journal.ErrMoreThanOneMark) || !strings.Contains(err.Error(), "execution.fill a") {
 			t.Fatalf("refusal %v, want the earliest input's, a", err)
 		}
 	}
-	if err := resumeRefusal(map[int]journal.Refusal{0: {Reason: "plain"}}); err != nil {
+	if err := resumeRefusal(entries[5:]); err != nil {
 		t.Errorf("a plain refusal: %v, want the log resumed", err)
+	}
+}
+
+// A refused reading ends the run even if the adapter asks again before the
+// socket closes. The same build must stop at the same group (ADR 0027 §6).
+func TestARefusedBrokerSnapshotStopsRedeliveryAndResume(t *testing.T) {
+	cfg := boostConfiguration(t, boostConfigPath)
+	newRun := func() *targetweight.Handler {
+		h, err := targetweight.New("test", cfg, targetweight.Options{DecideFrom: boostSession(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	h := newRun()
+	hash := h.ConfigurationHash()
+	path := filepath.Join(t.TempDir(), "run.log")
+	engine, recorder, err := durableWiring(t, path, hash, h, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := adapterInput(t, "configuration", 1, hash)
+	config.Type, config.SchemaVersion = event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion
+	config.Payload, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.PayloadHash = event.HashPayload(config.Payload)
+	if _, err := engine.Apply(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	in := adapterInput(t, "broker", 2, hash)
+	in.Type, in.SchemaVersion = event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion
+	in.Payload = json.RawMessage(`{"account_id":"joint","as_of":"2024-01-02T15:00:00Z","market_open":true,"positions":[],"open_orders":[],"net_liquidation":1000,"excess_liquidity":500,"excess_liquidity":500}`)
+	in.PayloadHash = event.HashPayload(in.Payload)
+	guard := &wireGuard{}
+	decide := newDecider(guard, engine, recorder, "test", hash, nil)
+	var failed *event.ProcessingFailedError
+	for _, attempt := range []event.Envelope{in, in, boostBarEnvelope(t, 0, 3, "test", hash)} {
+		if _, err := decide(t.Context(), attempt); !errors.As(err, &failed) || failed.InputID != in.ID || !strings.Contains(err.Error(), "excess_liquidity") {
+			t.Errorf("%s answered %v, want the snapshot's stop", attempt.ID, err)
+		}
+	}
+	if !errors.As(guard.failure(), &failed) {
+		t.Errorf("run stop = %v, want processing failure", guard.failure())
+	}
+	log := recoverFile(t, path)
+	if len(log.Entries) != 3 || log.Entries[1].Envelope.ID != in.ID || log.Entries[2].Envelope.CausationID != in.ID || !strings.Contains(journal.Refusals(log.Entries)[1].Reason, "excess_liquidity") {
+		t.Errorf("got %d entries, want only configuration, snapshot and its refusal", len(log.Entries))
+	}
+	if err := checkResumable(log, log.Header, config); err == nil || !strings.Contains(err.Error(), "excess_liquidity") {
+		t.Errorf("resume preflight = %v, want the refusal before creating a log", err)
+	}
+	_, _, err = durableWiring(t, filepath.Join(t.TempDir(), "resume.log"), hash, newRun(), &log)
+	if !errors.As(err, &failed) || failed.InputID != in.ID {
+		t.Errorf("resumed with %v, want the reproduced stop", err)
 	}
 }

@@ -55,7 +55,7 @@ in place of recorded values.
 | --- | --- |
 | `orders` | orders planned, released and refused, trades skipped (sized but not ordered), order lifecycle changes, and orders retired without being sent |
 | `fills` | fill reports with quantity (negative for a sell), price, commission, client order ID, execution ID and engine response |
-| `refusals` | refused orders, withheld sales back to 98%, engine-state changes (degraded, halted), and each fill, order status, retirement or clearance the engine refused (`report-refused`) |
+| `refusals` | refused orders, withheld sales back to 98%, engine-state changes (degraded, halted), and each fill, order status, retirement, clearance, broker snapshot or reconciliation the engine marked refused (`report-refused`) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
 | `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, a split and its cash in lieu move it as the engine does, and a Turtle delisting closes it (below) |
 | `reconcile` | whether the fills agree with the account snapshots recorded in the journal; it fails, rather than report a clean result, when the log is empty or has a torn (uncommitted) tail, any journal compared nothing, fills came after an account's last snapshot (`-allow-trailing-fills` accepts those), or the selection holds a fill the engine refused, which it never reconciles. This is not the engine's morning reconciliation; the [glossary](glossary.md) ("Reconciled, reconciliation") tells the three apart |
@@ -188,9 +188,9 @@ these cases, even when a filter would hide the record.
   `input`. The error identifies the fill's line, even if the file has no
   refusal marks. A decision cannot supply a second copy of a refused trade.
 - A refusal mark is grouped with an input other than a fill, order status,
-  retirement or rebalance clearance. The [engine](engine.md#a-venue-report-the-engine-refuses)
-  marks only those four types. The error identifies the mark's line and
-  the input's line.
+  retirement, rebalance clearance, broker snapshot or reconciliation. The
+  [engine](engine.md#a-venue-report-the-engine-refuses) marks the last two
+  from rules 1.46.0. The error identifies the mark's line and the input's line.
 
 Both errors give only file locations and a fixed explanation. Keep the
 file unchanged and inspect those lines privately.
@@ -219,6 +219,8 @@ explanation, such as `line 2: invalid record payload (withheld)`.
 
 `refusals` lists each paired refusal as `report-refused`. Use its file line
 to read the original report privately ([Refused reports](#refused-reports)).
+A refused broker snapshot or reconciliation [stops the engine](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+Neither the engine nor the adapter will start on that log.
 
 Why was an order not sent, and did the engine change state?
 

@@ -148,3 +148,43 @@ func TestAProcessingFailedErrorNamesTheReportAndKeepsItsCause(t *testing.T) {
 		t.Error("the cause is lost")
 	}
 }
+
+func TestARefusedObservationNamesTheInputWithoutClaimingItWasCounted(t *testing.T) {
+	cause := errors.New("duplicate key")
+	for _, typ := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
+		err := &event.ProcessingFailedError{InputID: "reading", InputType: typ, Err: cause, Refused: true}
+		want := "the engine refused " + typ + " reading, so its state needs investigation: duplicate key"
+		if err.Error() != want || !errors.Is(err, cause) {
+			t.Errorf("got %v, want %q with its cause", err, want)
+		}
+	}
+}
+
+// A restart can use only a reason read from an unambiguous mark for its
+// own input (docs/manual/restart.md).
+func TestRefusalMarkReasonRequiresAnExactMark(t *testing.T) {
+	in := event.Envelope{ID: "f", Type: event.FillEventType}
+	const fields = `"input_id":"f","input_type":"execution.fill","reason":"bad"`
+	for _, test := range []struct {
+		name      string
+		version   uint32
+		raw, want string
+	}{
+		{"refused", 1, `{` + fields + `}`, "bad"},
+		{"failed", 2, `{` + fields + `,"outcome":"processing_failed"}`, "bad"},
+		{"duplicate", 1, `{"input_id":"other",` + fields + `}`, ""},
+		{"unreadable", 1, `[]`, ""},
+		{"misplaced", 1, `{"input_id":"other","input_type":"execution.fill","reason":"bad"}`, ""},
+		{"unknown field", 1, `{` + fields + `,"extra":null}`, ""},
+		{"invalid outcome", 2, `{` + fields + `,"outcome":"refused"}`, ""},
+		{"blank reason", 1, `{"input_id":"f","input_type":"execution.fill","reason":" "}`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mark := event.Envelope{Type: event.InputRefusedEventType, SchemaVersion: test.version, CausationID: in.ID, Payload: []byte(test.raw)}
+			reason, err := event.RefusalMarkReason(in, mark)
+			if reason != test.want || (err == nil) != (test.want != "") {
+				t.Errorf("got %q, %v, want %q and an error only for an invalid mark", reason, err, test.want)
+			}
+		})
+	}
+}

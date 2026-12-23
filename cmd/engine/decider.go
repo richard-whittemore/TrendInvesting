@@ -166,10 +166,9 @@ type wireGuard struct {
 //
 // An envelope the identity check refuses (adapterIdentity; ADR 0025, point 3)
 // also stops the run, with nothing recorded and no sequence spent. So does an
-// input the handler counted and then failed on (event.ProcessingFailedError;
-// ADR 0027, note of 2026-12-17): its books are then not what its decisions
-// say, so nothing more is applied. That input is recorded, and the adapter is
-// answered with its failure first.
+// event.ProcessingFailedError, whether the handler counted a report and
+// then failed or refused a broker snapshot or reconciliation. The input is
+// recorded and the adapter gets its failure first (docs/manual/engine.md).
 func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -209,7 +208,7 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	if !recorder.Failed() && !mismatch {
 		abandoned := g.poisoned != nil
 		if failed := new(event.ProcessingFailedError); errors.As(err, &failed) {
-			_ = g.stopWith(fmt.Errorf("engine: the run stops for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", err))
+			_ = g.stopWith(fmt.Errorf("engine: the run stops for a person to investigate (docs/manual/engine.md): %w", err))
 		}
 		if abandoned {
 			return journal.Committed{}, false, false, err
