@@ -77,11 +77,14 @@ func TestABrokerSnapshotWhoseMarginRatioIsNotFiniteIsRefused(t *testing.T) {
 }
 
 // TestTheAdaptersUnusableMarginBalancesDecodeAndValidate reads the broker
-// snapshots the IBKR adapter writes (adapter/ibkr/snapshot.py; its
-// test_margin_balance_fixtures.py produces exactly these files) for a pair
-// whose ratio overflows and for a positive net liquidation that underflows
-// to 0.0: each decodes and validates at the version the adapter writes, the
-// balance it cannot state is marked unreadable and carries no value.
+// snapshot records the IBKR adapter's broker_snapshot_record builds
+// (adapter/ibkr/snapshot.py) for a pair whose ratio overflows and for a
+// positive net liquidation that underflows to 0.0; its
+// test_margin_balance_fixtures.py asserts these checked-in files equal what
+// it builds. The adapter never delivers such a record: it refuses the
+// snapshot (docs/manual/ibkr-adapter.md, "The margin ratio"). Each decodes
+// and validates at the version the adapter writes, the balance it cannot
+// state marked unreadable and carrying no value.
 func TestTheAdaptersUnusableMarginBalancesDecodeAndValidate(t *testing.T) {
 	for name, unreadable := range map[string]string{
 		"broker_snapshot_ratio_overflow.json": event.BrokerComponentExcessLiquidity,

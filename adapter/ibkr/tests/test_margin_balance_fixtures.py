@@ -1,12 +1,15 @@
-"""The broker snapshots the adapter writes when a margin balance cannot reach the engine as a number it can use.
+"""The broker snapshot records the adapter builds when a margin balance cannot reach the engine as a number it can use.
 
-Each fixture is the contract: internal/event decodes and validates the same
-file, and internal/risklimit's gate takes no margin reading from it (ADR
-0019, amended 2026-10-18: an unavailable balance is not zero). One is a pair
-whose Excess Liquidity over net liquidation overflows to infinity, which
-leaves Excess Liquidity unreadable; the other a positive net liquidation that
-underflows to 0.0, which leaves net liquidation unreadable
-(snapshot.margin_balance_problems).
+snapshot.broker_snapshot_record builds each record; these tests assert the
+checked-in fixtures equal what it builds. The adapter never delivers such a
+record: the day's snapshot is read again and then refused (docs/manual/
+ibkr-adapter.md, "The margin ratio"). internal/event decodes and validates
+the same files, and internal/risklimit's gate would take no margin reading
+from either (ADR 0019, amended 2026-10-18: an unavailable balance is not
+zero). One is a pair whose Excess Liquidity over net liquidation overflows
+to infinity, which leaves Excess Liquidity unreadable; the other a positive
+net liquidation that underflows to 0.0, which leaves net liquidation
+unreadable (snapshot.margin_balance_problems).
 """
 import json
 import sys

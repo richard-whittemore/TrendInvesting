@@ -570,13 +570,16 @@ func TestMarginAlarmChangesOnlyOnANewLevel(t *testing.T) {
 // TestAnOverflowingRatioIsNoReadingAndARawOneIsRefused: Excess Liquidity
 // over a positive net liquidation that overflows, or a positive net
 // liquidation that underflows to 0.0, gives the margin-cushion alarm no
-// level. As the IBKR adapter writes either (its fixtures), the balance is
-// marked unreadable, so the snapshot is no reading: the level stands and,
-// while the market is open, is urgent once there has been no reading for the
-// stale period (ADR 0019, amended 2026-10-18: an unavailable balance is not
-// zero). Stated readable, whatever wrote it, the gate refuses the snapshot
-// and the margin reading rather than compute a ratio it cannot record (fail
-// closed, AGENTS.md; event.BrokerSnapshotPayload.ValidateMarginRatio).
+// level. The IBKR adapter's broker_snapshot_record marks the balance
+// unreadable in the records it builds (its fixtures); the adapter never
+// delivers one, refusing the snapshot instead (docs/manual/ibkr-adapter.md,
+// "The margin ratio"). Were one to reach the gate it would be no reading:
+// the level stands and, while the market is open, is urgent once there has
+// been no reading for the stale period (ADR 0019, amended 2026-10-18: an
+// unavailable balance is not zero). Stated readable, whatever wrote it, the
+// gate refuses the snapshot and the margin reading rather than compute a
+// ratio it cannot record (fail closed, AGENTS.md;
+// event.BrokerSnapshotPayload.ValidateMarginRatio).
 func TestAnOverflowingRatioIsNoReadingAndARawOneIsRefused(t *testing.T) {
 	g := gate(t, limits(), event.TradingModeDryRun)
 	for _, excess := range []float64{-100, 100} {
