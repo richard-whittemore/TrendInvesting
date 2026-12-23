@@ -164,6 +164,49 @@ as unavailable, never as zero, and must not combine a reading with one taken
 before a link change."""
 
 
+def margin_balance_problems(balances):
+    """Return each balance tag the engine cannot use for its margin alarm, with why (ADR 0019, amended 2026-10-18).
+
+    Check each USD balance independently for non-finite values. Positive
+    net liquidation and nonzero Excess Liquidity must also survive conversion
+    to float without rounding to zero. As in Gate.cushion, divide the transmitted
+    floats only for positive net liquidation. A non-finite ratio or one
+    that underflows to zero makes Excess Liquidity unreadable. Either way
+    the reading has an unread component, so no caller uses it (ADR 0019: an
+    unavailable balance is not zero).
+    """
+    problems, usable = {}, {}
+    for tag in (NET_LIQUIDATION, EXCESS_LIQUIDITY):
+        balance = balances.get(tag)
+        if balance is None or balance.currency != BASE_CURRENCY:
+            continue
+        value = float(balance.amount)
+        if not math.isfinite(value):
+            problems[tag] = None
+        elif tag == NET_LIQUIDATION and balance.amount > 0 and value == 0:
+            problems[tag] = "positive but zero in the engine's numbers"
+        elif tag == EXCESS_LIQUIDITY and balance.amount != 0 and value == 0:
+            problems[tag] = "nonzero but zero in the engine's numbers"
+        else:
+            usable[tag] = value
+    if len(usable) != 2 or usable[NET_LIQUIDATION] <= 0:
+        return problems
+    try:
+        ratio = usable[EXCESS_LIQUIDITY] / usable[NET_LIQUIDATION]
+    except OverflowError:
+        ratio = math.inf
+    if not math.isfinite(ratio):
+        problems[EXCESS_LIQUIDITY] = "its ratio to net liquidation is not finite"
+    elif ratio == 0 and usable[EXCESS_LIQUIDITY] != 0:
+        problems[EXCESS_LIQUIDITY] = "its ratio to net liquidation underflows to zero"
+    return problems
+
+
+def unreadable_margin_balances(balances):
+    """The tags of margin_balance_problems: the balances the margin alarm cannot use (ADR 0019)."""
+    return set(margin_balance_problems(balances))
+
+
 def read_account(conn):
     """Read positions, the account values and every open order in one pass.
 
@@ -239,6 +282,7 @@ def read_account(conn):
             end_account_values(conn, account, summary)
         if summary is not None:
             balances, invalid = summary.balances()
+            invalid.update(unreadable_margin_balances(balances))
             _log_summary(conn, summary, balances, invalid)
     as_of = None
     if conn.connected:
@@ -308,9 +352,12 @@ def _summary_outcome(conn, summary, balances, invalid):
                 else "the link to IB Gateway went before it ended")
     else:
         problems = []
+        margin = margin_balance_problems(balances)
         for tag in summary.tags:
             if tag in invalid and tag == TOTAL_CASH and summary.foreign_cash:
                 problems.append("{} unreadable: cash in {}".format(MARKERS[tag], ", ".join(summary.foreign_cash)))
+            elif tag in invalid and margin.get(tag):
+                problems.append("{} unreadable: {}".format(MARKERS[tag], margin[tag]))
             elif tag in invalid:
                 problems.append("{} unreadable".format(MARKERS[tag]))
             elif tag not in balances:

@@ -408,7 +408,8 @@ strategies do. The refusal still reaches the adapter, which still stops.
   Count only `accepted` rows. If a refusal cannot be paired with its input,
   unmarked fills show `not recorded`. Every query refuses a version 2 failure.
 - Other journal-query views, the comparison after the close, the daily summary
-  and the state page at the reporter's start still show or count a refused
+  (except for a retirement the engine refused: [alerts and
+  dashboard](alerts-and-dashboard.md), "Reading the figures") and the state page at the reporter's start still show or count a refused
   report like any other. The same applies to three of the
   adapter's own checks: which earlier runs' logs it still needs, whether an
   order is still open before planned maintenance, and whether the order named
@@ -532,20 +533,26 @@ it does not know and stops, where it would pass over a type it does not know
   and `state needs investigation`. Neither `-clear-incident` nor
   `-sale-attempted` bypasses this check. Otherwise `operator approve` warns
   `CHECK IBKR FIRST`, gives the reason and requires the book.
-- **The reporter pages that the orders cannot be read**, with the reason. Its other
-  pages about a sale count the report. If a "sell incomplete" page is due, it
-  leaves out a sale that filled and gives the shares left of one that filled in
-  part. The log has no session after the stop, so there may be no such page at
-  all. If the report ended a sale with shares unsold, the "sell ended" page says
-  the engine stopped and plans no more buys. **Check the sale at IBKR before you
-  sell anything.**
+- **The reporter pages urgently that it cannot read the journal**
+  (`<account>: the reporter cannot read the journal`), with the reason, and
+  sends no other page from that log: no "sell incomplete" or "sell ended" page
+  comes. The dashboard shows `<account>: the orders in the journal cannot be
+  read` and, for a Momentum rebalance sale, still lists the sale alerts,
+  counting the report (Boost has neither alert). Its
+  "sell incomplete" alert leaves out a sale that filled and gives the shares
+  left of one that filled in part; the log has no session after the stop, so
+  there may be no such alert at all. If the report ended a sale with shares
+  unsold, its "sell ended" alert says the engine stopped and plans no more
+  buys. **Check the sale at IBKR before you sell anything.**
 - **The adapter does not start on the log**, for either strategy, refuses the buys
   of a Momentum rebalance (`adapter-limit:sell-fills`), and
   `relay.py acknowledge-late-fill` refuses to read it.
 - **`journal-query` refuses the log**, and so do the dashboard's tables made by
   it. Read the log's own lines instead.
 - **The check of your holdings after the close still counts a trade so marked**,
-  because the engine did count it. The daily summary lists it as any other.
+  because the engine did count it. The reporter sends no daily summary for
+  that log: it pages urgently that the journal cannot be read
+  ([alerts and dashboard](alerts-and-dashboard.md), "Reading the figures").
 
 What to do: leave the log unchanged, check every open order and trade at IBKR,
 and open an issue. The report is real, and the engine counted it, so do not

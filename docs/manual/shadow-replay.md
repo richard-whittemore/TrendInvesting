@@ -125,17 +125,32 @@ can install it. Both runs below take the program to replay from
 `scripts/shadow-replay/engine-program.sh`, which finds `ti-engine` in
 `ti-release`'s list, whatever other programs move with it. If the list
 cannot be read, or does not have `ti-engine` exactly once with the class
-`engine`, the run fails and nothing is replayed or published:
+`engine`, the run fails and nothing is replayed or published.
+
+Both runs require the engine to exit 0 and print **exactly one verdict**
+as the last line of its report. `scripts/shadow-replay/verdict.py` checks
+the full PASS line from `internal/shadow/report.go` (a Go test feeds it this build's own report, so the two cannot drift apart unseen), including the session
+and log counts, the exact match or count of declared differences, and the
+optional note about logs recorded under older rules; each count must be one
+the engine can print (1 up to 9223372036854775807, with no leading zero). A missing or truncated
+verdict, any other line in which `PASS` or `FAIL` comes before any letter (well formed or not, whatever spaces or punctuation precede it), anything after the verdict, or a report holding anything but printable ASCII (space to tilde), tabs and the "…" (U+2026) the engine writes, other than the newlines between lines (a carriage return, a terminal colour code, a NUL byte, an accented or look-alike letter or a character that shows as blank, for example)
+fails the replay, even if the engine exited 0. The report is read from the
+engine's standard output alone; its standard error is printed as messages
+and fails the replay if any of its lines is a verdict line by the same rule, or if it holds such a character. So apart from the "…" that marks a shortened value or a masked account, the report and standard error must be printable ASCII: any other non-ASCII character anywhere in them, such as an em dash or an accented letter in a declaration's reason or a path, fails the replay with the unreadable-text reason.
 
 - **In the release.** The release workflow (`release.yml`) builds the
   programs, then replays the logs with the engine it just built, before it
   attests or publishes anything, and publishes the result with the release:
-  `shadow-replay.txt`, the report followed by one last line, `PASS` or
-  `FAIL`, and its checksum, `shadow-replay.sha256`
+  `shadow-replay.txt` (the replay's checks and messages, then the
+  engine's report, each under its own heading, then one last line, `PASS`
+  or `FAIL`) and its checksum, `shadow-replay.sha256`
   (`scripts/shadow-replay/write-release-result.sh`). The attestation covers
-  both. The last line is `PASS` only when the replay exited cleanly and its
-  report ends in the engine's own PASS line; a replay that could not run, or
-  that gave no verdict, is a `FAIL`.
+  both. The writer checks the engine's report again, the same text the
+  nightly run checks (not the checksum lines printed before it, which it
+  records too), and appends `PASS` only when the replay exited 0 and the
+  report passes the same check. Otherwise it
+  records `FAIL`, even if the replay could not run. The writer exits 0
+  after recording either result.
   **A FAIL blocks the engine, and `operator`, which moves with it, and nothing
   else.** The release is still
   published, and `sudo ti-release <tag>` installs the other programs from it
@@ -152,8 +167,8 @@ cannot be read, or does not have `ti-engine` exactly once with the class
   it in the file, in the run's summary, and when `--engine` refuses.
   A retry replays the same tag's tree, so a FAIL stays a FAIL for that tag.
   The fix, or the declaration, is merged as a new change: a merge that
-  changes the committed logs, their declarations or any of the three scripts
-  (`engine-program.sh`, `replay-committed-logs.sh`,
+  changes the committed logs, their declarations or any of the four scripts
+  (`engine-program.sh`, `replay-committed-logs.sh`, `verdict.py`,
   `write-release-result.sh`) is tagged like a
   program change, so it gets a new tag and its own release, with no hand
   tag needed.
@@ -178,12 +193,16 @@ cannot be read, or does not have `ti-engine` exactly once with the class
   and its release replays first, straight after the merge, so the nightly
   adds the merges that get no tag (a change to `deploy/build-engine.sh` or
   the `Makefile`, say) and any change in GitHub's runner or the toolchain.
-  It reads and builds only, and a difference fails only its own run.
+  It reads and builds only. A failed replay, including an invalid report,
+  fails only the nightly run.
 - **In every pull request**, `make check` replays the same logs with the
   build under test (`TestTheCommittedShadowLogsPassOnThisBuild`), so the
   change that breaks them fails in its own pull request first.
 
-The report is in each run's log and its summary page.
+The report is in each run's log and its summary page, followed there by
+the check's own result (`Result of this check: PASS` or `FAIL`, with the
+reason for a FAIL), so a report that ends in PASS but was rejected shows as
+a FAIL.
 
 **The logs it replays are synthetic, not the server's.** The server's logs
 name the real accounts and hold real prices, which never go into the
@@ -553,12 +572,13 @@ all); that `engine-program.sh` names `ti-engine` from the real program list
 and refuses a list without it, with it twice or in another class, or that
 cannot be read, and that both workflows replay the program it names; that
 the script runs the named engine on those logs, passes the declarations only when they exist, prints the report
-and writes it to the run's summary page, and exits with the engine's
-status; that the release's recorded result says `PASS` only for a replay
-that exited cleanly and ended in the engine's PASS line, and `FAIL` for a
-difference, an engine that could not run, a refused log or a report with no
-verdict; that the release workflow records the replay of the engine it built
-before attesting it, attests and publishes the result and keeps it out of
+and writes it to the run's summary page, and preserves a non-zero engine
+status, and that the summary page shows the check's own result. Both scripts reject a missing, incomplete, repeated or contradictory
+verdict (one after punctuation included), a count the engine cannot print, a report holding anything but printable ASCII, tabs and "…", and any line after a PASS, even on exit 0; the replay script also rejects a verdict line, or any such character, on the engine's standard error. The writer records
+`FAIL` in each case and for a difference, an engine that could not run or
+a refused log. The test also checks that the release workflow records the
+replay of the engine it built before attesting it, attests and publishes
+the result and keeps it out of
 `checksums.txt`, and the nightly workflow replays main's build; and that in
 both the replay is the step's last command, with no `|| true`, no
 continue-on-error and no `if:` on the step, on any later step or on the
