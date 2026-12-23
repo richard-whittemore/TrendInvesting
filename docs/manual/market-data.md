@@ -1898,9 +1898,11 @@ Choose between them only with help.
   the backup as it was ([server](server.md), "Backups"); never edit it.
 - **The staged batch cannot be read** ("the staged batch ... cannot be
   read"): the `.delivered.staged` file is missing, or is not the one the
-  `.delivered` file names (its checksum or length differ). The parts already
-  in the outbox go; nothing more of the batch is sent. Restore both files
-  from the backup as they were; never edit either.
+  `.delivered` file names (its checksum or length differ). At startup the
+  adapter checks this run's whole unfinished staged file before sending
+  anything, even a part already in the outbox. Check IBKR first for any
+  orders named in the stop. Leave the adapter stopped and involve the
+  developer to restore both files together from backup. Never edit either.
 - **The link to IB Gateway drops while the snapshot is read**: nothing is
   written down or sent. Once the link is back and matched, the adapter takes
   a fresh snapshot and hands the file over then.

@@ -189,15 +189,24 @@ def margin_balance_problems(balances):
             problems[tag] = "nonzero but zero in the engine's numbers"
         else:
             usable[tag] = value
-    if len(usable) != 2 or usable[NET_LIQUIDATION] <= 0:
+    if len(usable) == 2:
+        problems.update(margin_pair_problems(usable[EXCESS_LIQUIDITY], usable[NET_LIQUIDATION]))
+    return problems
+
+
+def margin_pair_problems(excess, nl):
+    """Check the floats Gate.cushion uses, whether fresh or saved (ADR 0019, amended 2026-10-18)."""
+    problems = {tag: None for tag, value in ((EXCESS_LIQUIDITY, excess), (NET_LIQUIDATION, nl))
+                if not math.isfinite(value)}
+    if problems or nl <= 0:
         return problems
     try:
-        ratio = usable[EXCESS_LIQUIDITY] / usable[NET_LIQUIDATION]
+        ratio = excess / nl
     except OverflowError:
         ratio = math.inf
     if not math.isfinite(ratio):
         problems[EXCESS_LIQUIDITY] = "its ratio to net liquidation is not finite"
-    elif ratio == 0 and usable[EXCESS_LIQUIDITY] != 0:
+    elif ratio == 0 and excess != 0:
         problems[EXCESS_LIQUIDITY] = "its ratio to net liquidation underflows to zero"
     return problems
 

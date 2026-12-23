@@ -2041,17 +2041,13 @@ class DeliveryTests(unittest.TestCase):
                     last = lines[-1].replace('"SPY"', '"SPX"')
                     self.assertNotEqual(last, lines[-1])
                     staged.write_text("".join(lines[:-1] + [last]))
+                received = list(self.engine.received)
                 with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
                     restarted = self.loop()
-                    restarted.start()
-                    with self.assertRaises(DeliveryRecordInvalid) as caught:
-                        self.settle(restarted)
-                    restarted.close()
+                    with contextlib.closing(restarted), self.assertRaises(DeliveryRecordInvalid) as caught:
+                        restarted.start()
                 self.assertIn(str(staged), str(caught.exception))
-                self.assertEqual([e["id"] for e in self.engine.inputs() if e["source"] == "marketdata"],
-                                 [e["id"] for e in session_envelopes([date(2027, 1, 12), date(2027, 1, 13),
-                                                                      FRIDAY])][:5],
-                                 "the part already in the outbox went; nothing after it")
+                self.assertEqual(self.engine.received, received, "even the queued part must wait")
 
     def test_a_record_with_parts_not_as_the_adapter_writes_them_is_refused(self):
         file = {"name": "boost-2027-01-14.jsonl", "sha256": "0" * 64, "lines": 2}
