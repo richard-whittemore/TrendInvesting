@@ -26,6 +26,11 @@ if test "$status" -ne 124 || ! grep -q '^-k 10 300 python3 -m pip install .*--re
   exit 1
 fi
 
+if test -n "$(find "$work/cache" -name 'ruff-install.*' -print)"; then
+  echo "test-ruff: timed-out install left a temporary directory in the cache" >&2
+  exit 1
+fi
+
 if "$here/ruff.sh" "$work/bad.py" > "$work/out" 2>&1; then
   echo "test-ruff: an unused import passed the adapter lint" >&2
   cat "$work/out" >&2

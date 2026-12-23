@@ -22,6 +22,7 @@ dir="$cache/ruff-$version-$key"
 if ! test -x "$dir/bin/ruff"; then
   mkdir -p "$cache"
   tmp=$(mktemp -d "$cache/ruff-install.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
   timeout -k 10 300 python3 -m pip install --quiet --disable-pip-version-check --no-input --retries 5 \
     --require-hashes --only-binary :all: --no-deps \
     --target "$tmp" -r "$requirements"
@@ -29,6 +30,7 @@ if ! test -x "$dir/bin/ruff"; then
   # and drop this one (mv onto an existing directory would nest inside it).
   test -d "$dir" || mv "$tmp" "$dir"
   rm -rf "$tmp"
+  trap - EXIT
 fi
 
 got=$("$dir/bin/ruff" --version)

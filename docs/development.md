@@ -265,9 +265,11 @@ listed by GitHub for this run attempt. Each shard must appear exactly once
 and have succeeded. To retry a failed deploy check, re-run all jobs. A
 partial retry that omits a shard cannot pass the summary.
 
-The inventory reads the Makefile without running Make. Keep the deploy targets
-phony, with one literal rule per target and each test command on its own
-recipe line. The check rejects conditional directives, includes, definitions
+The inventory reads the Makefile without running Make. It rejects a root
+`GNUmakefile` or `makefile` that would take precedence. Keep the deploy targets
+phony, with literal names on `.PHONY` lines, one rule per target and each
+test command on its own recipe line. `deploy-shards-check` must run only the
+inventory suite. The check rejects conditional directives, includes, definitions
 that could hide recipes, and rules with multiple targets. It also rejects
 `.IGNORE` and a leading `-` on a shard command, either of which can hide a failure.
 
@@ -298,23 +300,27 @@ A failed fetch of a pinned linter or tool is tried again, so one network fault
 does not fail a run. The versions and checksums are unchanged by this.
 
 - The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
-  --retry-all-errors --connect-timeout 30 --max-time 300`. The checksum check
-  must immediately follow the fetch. The URL ends the curl command so the
-  shell cannot exit successfully between the fetch and the check.
+  --retry-all-errors --connect-timeout 30 --max-time 300`. Use the default
+  shell and start each download block with `set -euo pipefail`. The checksum
+  check must immediately follow the fetch. The URL ends the curl command so
+  the shell cannot exit successfully between the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
   `scripts/go-mod-download.sh` in an unconditional step. It tries
   `go mod download` up to three times, waiting 5 s and then 10 s.
   It stops immediately on `checksum mismatch`, `checksum error`,
-  `SECURITY ERROR` or `missing go.sum entry`. Go also says `verifying` when
-  a checksum database lookup times out or returns a 502. Those failures
-  get another try with the same `go.sum` checks.
+  `SECURITY ERROR`, `missing go.sum entry` or `malformed go.sum`. Go also says
+  `verifying` when a checksum database lookup times out or returns a 502.
+  Those failures get another try. For public modules Go checks `go.sum`
+  first and consults the signed checksum database if the sum is missing.
 - Ruff and mutmut use `pip install --retries 5` for failed connections.
   `--require-hashes` still refuses a mismatched file.
 
 Each Go try and the entire Ruff install, including pip's retries, run under
 `timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
-On status 124 the Go script reports which try timed out on stderr.
+The Go script reports which try timed out (124) or was killed (137) on stderr.
+The mutmut install has no deadline of its own yet. In CI it relies on the
+mutation job timeout.
 
 `make ci-jobs-test` checks the workflow steps, Go retries and pip flags.
 `scripts/ruff/test-ruff.sh` checks the Ruff install deadline with a temporary

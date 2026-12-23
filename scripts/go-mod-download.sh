@@ -6,20 +6,25 @@
 #
 # Go's modfetch.checkSumDB also reports lookup failures as "verifying".
 # Match the integrity diagnostics themselves so a sumdb timeout or 502
-# gets another try. Go still checks the bytes against go.sum on every try.
+# gets another try. For public modules Go checks go.sum first, then consults
+# the signed checksum database if the sum is missing.
 set -u
 
 for attempt in 1 2 3; do
   if output=$(timeout -k 10 300 go mod download 2>&1); then
     exit 0
-  elif test "$?" -eq 124; then
-    printf 'go mod download: try %s timed out after 300 s\n' "$attempt" >&2
+  else
+    case $? in
+      124) printf 'go mod download: try %s timed out after 300 s\n' "$attempt" >&2 ;;
+      137) printf 'go mod download: try %s killed (status 137)\n' "$attempt" >&2 ;;
+    esac
   fi
   if test -n "$output"; then
     printf '%s\n' "$output" >&2
   fi
   case $output in
-    *"checksum mismatch"* | *"checksum error"* | *"SECURITY ERROR"* | *"missing go.sum entry"*) exit 1 ;;
+    *"checksum mismatch"* | *"checksum error"* | *"SECURITY ERROR"* | \
+    *"missing go.sum entry"* | *"malformed go.sum"*) exit 1 ;;
   esac
   if test "$attempt" -lt 3; then
     sleep $((attempt * 5))
