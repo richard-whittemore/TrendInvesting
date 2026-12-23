@@ -139,6 +139,8 @@ var whatToDo = []whatToDoEntry{
 		}}},
 	{"%s: sale back to 98%% failed (%s, %s)",
 		"Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale (\"Selling by hand safely\", step 1; the kill switch does not stop the sale back to 98%).", nil, &byHand{}},
+	{"%s: sale back to 98%% complete after IBKR reported %s (%s)",
+		"Check IBKR's executions and do not place another order.", nil, nil},
 	{"%s: sale back to 98%% refused, sell by hand (%s)",
 		"Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, sell back to 98% by hand, and start again as a fresh run whose approval states the book after your sale.", nil, &byHand{}},
 	{"%s: sale of %s withheld, sell by hand (%s)",

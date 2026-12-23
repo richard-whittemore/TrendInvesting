@@ -118,6 +118,98 @@ func TestBoostSaleLateFillAfterCancellation(t *testing.T) {
 	}
 }
 
+// The cancellation stays in the journal, but the page must include late
+// executions the engine accepted (ADR 0022, manual "What triggers an alert").
+func TestFailedSaleReflectsAcceptedLateFills(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		late int64
+		want string
+	}{
+		{"partial", 3, "8 of 20 filled"},
+		{"complete", 15, "20 of 20 filled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+			s.twFill(3, "late", "sale", tc.late)
+
+			got := alertsOf(t, s)
+			if len(got) != 4 || got[2].Kind != report.KindSaleFailed || got[2].Key != "sale-failed:sale@joint" ||
+				!got[2].At.Equal(day(2)) || !strings.Contains(got[2].Body, "canceled") || got[3].Kind != report.KindSaleFilled {
+				t.Fatalf("want cancellation followed by late execution, got %+v", got)
+			}
+			body := got[2].Body
+			if !strings.Contains(body, tc.want) || strings.Contains(body, "15 unfilled") {
+				t.Errorf("want %s on cancellation page, got %s", tc.want, body)
+			}
+			if tc.name == "partial" {
+				if !strings.Contains(body, "12 unfilled in the log") || !strings.Contains(body, "recalculate from IBKR") {
+					t.Error("missing updated cross-check or IBKR recalculation")
+				}
+			} else {
+				phone := report.WhatToDoAbout(got[2])
+				if !strings.Contains(body, "the sale is complete") || strings.Contains(body, "by hand") || strings.Contains(body, "unfilled") {
+					t.Error("completed sale still has outstanding shares or hand-sale advice")
+				}
+				if !strings.Contains(got[2].Title, "complete") || !strings.Contains(phone, "Check IBKR") || strings.Contains(phone, "hand sale") {
+					t.Errorf("phone still suggests a failed sale: %s, %s", got[2].Title, phone)
+				}
+			}
+		})
+	}
+}
+
+// The journal's refusal mark wins even when a late execution fits the
+// remaining shares (ADR 0027, manual "What triggers an alert").
+func TestFailedSaleIgnoresMarkedLateFill(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(2, "late", "sale", 5)
+	s.twFill(3, "refused", "sale", 15)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:refused", day(3),
+		event.InputRefusedPayload{InputID: "refused", InputType: event.FillEventType, Reason: markedReason})
+	got, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 1 || !strings.Contains(failed[0].Body, "15 unfilled in the log") || len(ofKind(got, report.KindSaleFilled)) != 1 {
+		t.Errorf("want only the 5 accepted shares counted, got %+v", failed)
+	}
+}
+
+func TestFailedSaleWarnsOfUnreconciledLateFill(t *testing.T) {
+	for _, name := range []string{"overfill", "unreadable"} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+			s.twFill(3, "late", "sale", 16)
+			if name == "unreadable" {
+				s.rewrite(len(s.out)-1, map[string]string{"client_order_id": "sale", "quantity": "unknown"})
+			}
+			got := alertsOf(t, s)
+			failed := ofKind(got, report.KindSaleFailed)
+			if len(failed) != 1 || len(ofKind(got, report.KindSaleFilled)) != 1 {
+				t.Fatalf("want cancellation and only the first fill, got %+v", got)
+			}
+			body := failed[0].Body
+			if !strings.Contains(body, "cannot be reconciled") || !strings.Contains(body, "Check IBKR") ||
+				strings.Contains(body, "15 unfilled") || strings.Contains(body, "the sale is complete") {
+				t.Errorf("want an IBKR check without a remaining quantity, got %s", body)
+			}
+		})
+	}
+}
+
 func ofKind(alerts []report.Alert, kind report.Kind) []report.Alert {
 	var out []report.Alert
 	for _, a := range alerts {

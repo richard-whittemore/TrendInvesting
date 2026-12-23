@@ -229,6 +229,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: sale back to 98% released, not sent (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% filled <detail> of <detail> (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% failed (<detail>, <detail>)` | Class: capital-safety |
+| `<account>: sale back to 98% complete after IBKR reported <detail> (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% refused, sell by hand (<detail>)` | Class: capital-safety |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety |
 | `<account>: state at reporter start: <state>` | Class: capital-safety |
@@ -319,7 +320,7 @@ account.
 | A broker snapshot record in the log cannot be read at all: it lists as unreadable a value the reporter does not know, is at a version it does not read, or holds figures or text that fail its checks ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). It pages whichever account the record names, for the joint account and an IRA alike. A damaged log is another matter: the whole journal is refused, with its own page | urgent | run of such records, from the first until a later snapshot for the account reads. Then the dashboard stops listing it, with no further message, and the next such record is a new page. A snapshot that reads but names another account, or is no later than the last one read, leaves the page standing; a record after it that cannot be read still pages again. The same limit as the row above: a snapshot the engine refused can end the page if it is later |
 | A sale back to 98% was released to be sent, sized from the IBKR snapshot it names; in dry-run, released and not sent | routine | sale (its client order ID) |
 | A sale back to 98% filled, in part or in full: the alert says how many shares are filled and how many are left. Only a fill the engine read counts: one it refused sends no such message and pages as a venue report not read instead ([order lifecycle](order-lifecycle.md)) | routine | fill (its fill ID; a resent fill is not counted again) |
-| IBKR canceled or refused a sale back to 98% that the log shows as incomplete, and the engine accepted that report. The program will not try again. The count can miss refused or later fills. Follow [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely) from the start. In step 5 check IBKR's executions and work out the quantity again | urgent | sale |
+| IBKR canceled or refused a sale back to 98% before the log showed it filled in full, and the engine accepted that report. The program will not try again. The page counts accepted late fills. If they complete the sale, check IBKR's executions and do not place another order. If shares remain, follow [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely) from the start. In step 5 check IBKR's executions and work out the quantity again | urgent | sale |
 | The engine went Degraded or Halted | urgent, repeated until acknowledged | change of state, reason and scope; the same state coming back after another is a new alert |
 | A reconciliation did not match: an unexplained difference (Degraded) or evidence that could not be compared (Halted); see [reconciliation](reconciliation.md) | urgent, repeated until acknowledged | reconciliation; the state change it caused is part of the same alert, not a second one |
 | A pending cash read: only an IRA's cash differs, on a day the Flex reader has not covered; see [reconciliation](reconciliation.md), "A deposit or withdrawal you make" | urgent. More cash than the book, with the account Normal, the kill switch off and no earlier read of less cash undecided, is **for information**: sent once, then listed in the daily summary until it clears. Any other is repeated until acknowledged | pending difference; its turning Degraded is the alert above, a new one |
@@ -368,6 +369,12 @@ details match the released order. A refused cancellation raises no sale
 failure alert. A refused fill adds nothing to the share count, so a later
 cancellation the engine accepts still triggers the failure alert if the
 sale is incomplete.
+
+The page keeps the time of IBKR's report and counts each accepted fill
+once through the end of the journal the reporter read. A fill recorded
+after delivery can make that count stale. If a fill quantity is unreadable
+or would take the order past its released size, the page warns that the
+quantities cannot be reconciled and gives no remaining quantity.
 
 A refused report still matters at IBKR. The sale may have ended with
 shares unsold, and the program never retries a failed sale. Check the
@@ -2497,6 +2504,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<account>: sale back to 98% released for sending (<instrument>)` and `... released, not sent (<mode>)` | routine | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% filled <filled> of <wanted> (<instrument>)` | routine | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% failed (<status>, <instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
+| `<account>: sale back to 98% complete after IBKR reported <status> (<instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% refused, sell by hand (<instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |

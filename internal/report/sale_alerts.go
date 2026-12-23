@@ -62,11 +62,12 @@ func marginAlarmAlert(account, instance string, e event.Envelope, p event.Margin
 // sale is one sale back to 98% the log records: its plan, its release once
 // the gate passed it, and the executions read for it.
 type sale struct {
-	planned  event.OrderPlannedPayload
-	released *event.OrderReleasedPayload
-	filled   int64
-	fills    map[string]bool
-	failed   bool
+	planned      event.OrderPlannedPayload
+	released     *event.OrderReleasedPayload
+	filled       int64
+	fills        map[string]bool
+	failed       bool
+	unreconciled bool
 }
 
 // sales follows the log's sales back to 98% by client order ID, for the
@@ -129,10 +130,27 @@ func (sl *sale) completeOutcome() string {
 // fill reports shares sold once per fill ID (execution.fill versions 5 and
 // 6, ADR 0026 D7-F). The journal path requires orderLifecycles' acceptance.
 // The envelope-only path uses boostRejections.readsFill without the journal's
-// marks. Counting a refused fill could hide an incomplete sale (lifecycle).
-func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPayload) (Alert, bool) {
+// marks. An unreadable or excess quantity makes the remaining quantity
+// uncertain but never adds shares (ADR 0019, "Alerting").
+func (s sales) fill(account string, e event.Envelope, accepted bool) (Alert, bool) {
+	var p event.TargetWeightFillPayload
+	if read(e, targetWeightFillVersions, &p) != nil {
+		for id, sl := range s {
+			if sl.released != nil && (p.ClientOrderID == "" || p.ClientOrderID == id) {
+				sl.unreconciled = true
+			}
+		}
+		return Alert{}, false
+	}
 	sl, ok := s[p.ClientOrderID]
-	if !ok || sl.released == nil || sl.fills[p.FillID] {
+	if !ok || sl.released == nil || sl.fills[p.FillID] || p.AccountID != account {
+		return Alert{}, false
+	}
+	if p.QuantityScale != sl.released.QuantityScale || p.Quantity > sl.released.Quantity-sl.filled {
+		sl.unreconciled = true
+		return Alert{}, false
+	}
+	if !accepted {
 		return Alert{}, false
 	}
 	sl.fills[p.FillID] = true
@@ -151,7 +169,7 @@ func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPa
 	}, true
 }
 
-// lifecycle returns the alert that IBKR ended a released sale before it
+// lifecycle marks the first report that IBKR ended a released sale before it
 // filled in full: canceled or invalid, by a venue's report (versions 2 and 4) that
 // describes the order as released. The journal path requires orderLifecycles'
 // acceptance even for an exact match. The envelope-only path cannot judge
@@ -159,19 +177,41 @@ func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPa
 // sale is not retried (ADR 0019, amended 2026-10-15: once per incident), so
 // the owner checks the quantity again at IBKR
 // (docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 5).
-func (s sales) lifecycle(account, instance string, e event.Envelope, p event.LimitOrderLifecyclePayload, incident *incidentSale) (Alert, bool) {
+func (s sales) lifecycle(p event.LimitOrderLifecyclePayload) *sale {
 	sl, ok := s[p.ClientOrderID]
 	if !ok || sl.released == nil || sl.failed || !p.Terminal() || !p.Describes(*sl.released) || sl.filled >= sl.released.Quantity {
-		return Alert{}, false
+		return nil
 	}
 	sl.failed = true
-	want := sl.released.Quantity
-	return Alert{
+	return sl
+}
+
+// failureAlert keeps the original terminal report and attempt advice, but
+// counts all accepted executions through the end of the log (ADR 0022).
+func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event.LimitOrderLifecyclePayload, attempt attemptAdvice) Alert {
+	want, scale := sl.released.Quantity, sl.released.QuantityScale
+	a := Alert{
 		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% failed (%s, %s)", account, p.Status, p.InstrumentID),
-		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). The engine counted %s of %s filled. The program will not try the sale again. After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused. Use the %s unfilled in the log as a cross-check only. Before selling by hand, recalculate from IBKR's current holding, net liquidation and price (docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5). At or below 98%% of net liquidation, sell nothing. %s",
-			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale), event.FormatQuantity(want-sl.filled, p.QuantityScale), handSaleSteps(account, instance, incident.adviceFor(sl.planned.Tag))),
-	}, true
+		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). The engine counted %s of %s filled. The program will not try the sale again.",
+			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, scale), event.FormatQuantity(want, scale)),
+	}
+	if sl.unreconciled {
+		a.Body += " The reported fill quantities cannot be reconciled. Check IBKR for this order and all its executions."
+	}
+	if sl.filled == want {
+		a.Title = fmt.Sprintf("%s: sale back to 98%% complete after IBKR reported %s (%s)", account, p.Status, p.InstrumentID)
+		a.Body += " Including late fills, the sale is complete in the log. Do not place another order. Verify the executions at IBKR."
+		return a
+	}
+	a.Body += " After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused."
+	if sl.unreconciled {
+		a.Body += " Do not rely on the quantity unfilled in the log."
+	} else {
+		a.Body += fmt.Sprintf(" Use the %s unfilled in the log as a cross-check only.", event.FormatQuantity(want-sl.filled, scale))
+	}
+	a.Body += " Before selling by hand, recalculate from IBKR's current holding, net liquidation and price (docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5). At or below 98% of net liquidation, sell nothing. " + handSaleSteps(account, instance, attempt)
+	return a
 }
 
 // refused returns the page that the gate refused a planned sale as

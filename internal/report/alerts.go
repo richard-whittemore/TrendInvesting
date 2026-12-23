@@ -330,9 +330,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// (ADR 0026, amendment of 2026-10-29). Earlier journals without the pick
 	// evidence retain their refusal alerts.
 	withheldPicks := map[[2]string]bool{}
-	// A held-back page's remedy rests on the engine state at the journal's
-	// end, which a later record may still set, so its text is written once
-	// every record is read: text[i] writes out[i].
+	// A held-back page needs the final engine state and a failed sale
+	// needs late fills (ADR 0022). After the last record, text[i] writes
+	// out[i] without moving the original alert.
 	text := map[int]func() Alert{}
 	heldBack := func(e event.Envelope, sell heldBackSell) {
 		if key := sell.key(account); !paged[key] {
@@ -556,15 +556,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				out = append(out, a)
 			}
 		case event.FillEventType:
-			// A venue's report is an input the log keeps even when the
-			// engine refused it, so one the engine did not read raises no
-			// sale alert; UnreadReportAlerts pages it (ADR 0019,
-			// "Alerting").
-			var p event.TargetWeightFillPayload
-			if !engineReads || read(e, targetWeightFillVersions, &p) != nil || p.AccountID != account {
-				continue
-			}
-			if a, ok := pending.fill(account, e, p); ok {
+			if a, ok := pending.fill(account, e, engineReads); ok {
 				out = append(out, a)
 			}
 		case event.OrderLifecycleEventType:
@@ -572,8 +564,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if !engineReads || read(e, lifecycleVersions, &p) != nil {
 				continue
 			}
-			if a, ok := pending.lifecycle(account, instance, e, p, &incident); ok {
-				out = append(out, a)
+			if sl := pending.lifecycle(p); sl != nil {
+				attempt := incident.adviceFor(sl.planned.Tag)
+				text[len(out)] = func() Alert { return sl.failureAlert(account, instance, e, p, attempt) }
+				out = append(out, Alert{})
 			}
 		case event.EngineStateEventType:
 			var p event.EngineStatePayload
