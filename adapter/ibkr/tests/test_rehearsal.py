@@ -11,6 +11,7 @@ engine withhold; a crash resume of the engine under a new run name that
 takes the next day's stream from the run's own folder; and a holding no
 order explains, which takes the engine out of Normal at the next start.
 """
+import datetime
 import io
 import os
 import sys
@@ -57,6 +58,22 @@ class RehearsalTests(unittest.TestCase):
                      "PASS: a holding no journalled order explains was found at the next start's reconciliation, and "
                      "the engine left Normal: Degraded on SPY (ADR 0019)"):
             self.assertIn(line, out)
+
+    def test_the_rehearsal_passes_when_its_second_session_closes_early(self):
+        # 2026-12-24 closes at 1 p.m. New York (ADR 0026, amended 2026-12-05):
+        # the fills after that session's close come before its evening
+        # reading, not after.
+        self.assert_passes_counted_from(datetime.date(2026, 12, 23))
+
+    def test_the_rehearsal_passes_when_its_sessions_are_full_days(self):
+        # 2026-12-17, 18 and 21 all close at 4 p.m. New York.
+        self.assert_passes_counted_from(datetime.date(2026, 12, 17))
+
+    def assert_passes_counted_from(self, today):
+        with mock.patch.object(rehearse_paper, "TODAY", today):
+            status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")
+        self.assertEqual(status, 0, out)
+        self.assertEqual(out.count("PASS:"), 13)
 
     def test_an_account_not_beginning_du_fails_before_anything_runs(self):
         status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="U1234567")
