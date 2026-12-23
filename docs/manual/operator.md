@@ -152,9 +152,11 @@ instructions that have a marker. An instruction without one (its recording
 failed part-way) is skipped only while a log holding it stays in the
 engine's log folder: quarantine that log, or start in another folder, and it
 can be delivered again, so move or delete its inbox file first. Leave the
-markers in place. Two inbox files holding the same instruction, or an
-instruction whose ID the log already holds, stop the run before it is
-recorded again ([engine](engine.md), "which the log already holds").
+markers in place. A second inbox file holding the same instruction, found
+in the same exchange, or an instruction whose ID the log already holds,
+stops the run before it is recorded again ([engine](engine.md), "which the
+log already holds"); a copy found in a later exchange, or at the next
+start, is marked delivered and skipped.
 
 Your instructions count in the order of the times they state (ADR 0019,
 amendment of 2026-10-17, "operator instructions count in the order of the
@@ -211,7 +213,7 @@ before it, that number is taken, so a resumed engine refuses the retry as
 out of order and the adapter stops for a person ([engine](engine.md), "was given sequence
 N and not recorded"). The refusal's text in the adapter's log says
 `recorded through sequence` and the number; the engine's own stop message
-does not. The same holds with no instruction recorded first: when
+does not, unless an instruction's own delivery failed. The same holds with no instruction recorded first: when
 the engine cannot record the adapter's input for either of those reasons,
 its number is used up, so the refusal says so and the run stops; resumed, the
 adapter's next input carries the input's own number again. (Before this

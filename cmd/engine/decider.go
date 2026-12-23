@@ -310,7 +310,7 @@ func sentWith(recorder *journal.Recorder, committed journal.Committed, sequence 
 //
 // A record delivered first that took input's ID stops the run before input
 // is applied, so nothing more is recorded under that ID: the log holds one
-// group per input ID (ADR 0027, section 4). Resume does not check this, and
+// group per input ID (ADR 0027, amendment "re-delivery on request"). Resume does not check this, and
 // shadow replay stops at a second group under an ID, so nothing may write
 // one; the inbox and the Flex ledger refuse a record whose ID is already
 // held the same way. The error states the last sequence committed.
@@ -322,9 +322,12 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, reco
 	stopDelivery := func(sequence uint64, failed error) (uint64, error) {
 		// Even a failed delivery may have committed an input. Report
 		// the last committed sequence and keep both causes (ADR 0027).
+		// When nothing was recorded the refusal carries no sequence.
 		cause := errors.Join(failed, ctx.Err())
 		if sequence != sent {
 			cause = deliveredThrough(cause, sequence, input.ID)
+		} else if next, ok := engine.Next(); ok {
+			cause = fmt.Errorf("%w (nothing was recorded in this exchange, so the log ends at sequence %d)", cause, next-1)
 		}
 		return sequence, g.stopWith(cause)
 	}

@@ -347,3 +347,39 @@ func TestAPendingRecordWhoseIDIsCommittedStopsBeforeApply(t *testing.T) {
 		})
 	}
 }
+
+// A collision on the first pending record of an exchange records nothing,
+// so the refusal carries no sequence (transport.SequencedError), and its
+// text still states the log's last committed sequence (ADR 0027).
+func TestAFirstPendingRecordCollisionStatesTheLastCommittedSequence(t *testing.T) {
+	at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
+	logPath, _ := instanceDirs(t, "joint")
+	engine, r, err := durableWiring(t, logPath, flexHash, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, nil
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox := directInbox(t, r, flexHash)
+	guard := &wireGuard{}
+	taken := operatorRecord(t, at).ID
+	writeOperatorRecord(t, inbox.dir, at)
+	for i, id := range []string{taken, "adapter:2", "adapter:3"} {
+		if _, err := engine.Apply(t.Context(), adapterInput(t, id, uint64(i+1), flexHash)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decide := newDecider(guard, engine, r, "test", flexHash, inbox)
+	_, err = decide(t.Context(), adapterInput(t, "adapter:4", 4, flexHash))
+	guard.awaitIdle()
+	if err == nil || guard.failure() == nil {
+		t.Fatalf("err=%v, stop=%v", err, guard.failure())
+	}
+	var seq *transport.SequencedError
+	if errors.As(err, &seq) {
+		t.Errorf("reply error carries sequence %d, want none since nothing was recorded", seq.Sequence)
+	}
+	if !strings.Contains(err.Error(), "log ends at sequence 3") {
+		t.Errorf("reply error = %v, want it to state sequence 3 as the last committed", err)
+	}
+}
