@@ -7,10 +7,10 @@ UNSET_FIGURE = Decimal("1.7E308")
 
 
 def is_unset_figure(value):
-    """Recognise IBKR's unset marker in a finite Decimal from to_decimal (ADR 0019).
+    """True when a Decimal from to_decimal is IBKR's unset marker, of either sign (ADR 0019).
 
-    Keep the margin reader's abs comparison so a magnitude that rounds
-    up to the cutoff is also rejected. An overflowing magnitude is unreadable.
+    Any magnitude at or above UNSET_FIGURE is the marker, never a balance
+    or a price; a magnitude too large to compare is unreadable too.
     """
     try:
         return abs(value) >= UNSET_FIGURE

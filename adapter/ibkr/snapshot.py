@@ -436,6 +436,20 @@ def read_marks(conn, con_ids):
     return prices
 
 
+def _finite_positive(price):
+    """True when a LAST price is a real, finite, positive number (ADR 0019).
+
+    A bool is no price, and an integer too large for a float is not finite
+    here: this never raises, so read_marks keeps its contract.
+    """
+    if not isinstance(price, (int, float)) or isinstance(price, bool):
+        return False
+    try:
+        return math.isfinite(price) and price > 0
+    except OverflowError:
+        return False
+
+
 def _read_mark_batch(conn, con_ids):
     """read_marks for one batch of at most MARK_BATCH contracts."""
     if not conn.connected or not con_ids:
@@ -457,8 +471,7 @@ def _read_mark_batch(conn, con_ids):
                 continue
             if event.name == "tick_price" and event.args[1] == LAST_PRICE_TICK:
                 price = event.args[2]
-                if not isinstance(price, (int, float)) or isinstance(price, bool) or not math.isfinite(price) \
-                        or price <= 0:
+                if not _finite_positive(price):
                     failed.add(req_id)
                     continue
                 mark = to_decimal(price, "mark")

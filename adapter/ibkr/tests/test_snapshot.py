@@ -498,6 +498,11 @@ class MarkTests(unittest.TestCase):
                     self.assertIs(mark_record("SPY", CLOSE, 401.5, "marketdata",
                                               marks.get("SPY")).payload["broker_last_set"], False)
 
+    def test_an_integer_last_too_large_for_a_float_is_no_mark_and_raises_nothing(self):
+        h = scripted()
+        h.fake.mark_ticks = {756733: [(LAST_PRICE_TICK, 10 ** 400)]}
+        self.assertEqual(read_marks(h.conn, {"SPY": 756733}), {})
+
     def test_a_price_whose_snapshot_never_ended_is_no_mark(self):
         # IBKR sent a price but not the snapshot's end within the timeout:
         # the request did not complete, so its price is not the mark.
@@ -755,6 +760,17 @@ class AccountValuesTests(unittest.TestCase):
             reading = read_account(h.conn)
             self.assertEqual(reading.unread, frozenset({"total-cash"}), key)
             self.assertIn("cash in EUR", reading.summary)
+
+    def test_an_unset_cash_ledger_row_makes_total_and_settled_cash_unreadable(self):
+        for key in ("CashBalance", "TotalCashBalance"):
+            for value in (sys.float_info.max, -sys.float_info.max):
+                with self.subTest(key=key, value=value):
+                    h = connected(account_snapshot_version=6)
+                    h.fake.ledger_rows = False
+                    h.fake.summary = full_summary() + [(ACCOUNT, "SettledCash", "400", "USD"),
+                                                       (ACCOUNT, key, str(value), "USD")]
+                    reading = read_account(h.conn)
+                    self.assertEqual(reading.unread, frozenset({"total-cash", "settled-cash"}), reading.summary)
 
     def test_a_zero_cash_row_in_another_currency_is_no_holding(self):
         h = connected()
