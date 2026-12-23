@@ -119,8 +119,8 @@ var markFields = map[uint32][]string{
 
 // undeclared is why mark, a refusal mark, is not read strictly, or "": a
 // field its version does not declare (in any other case too), a field stated
-// twice, or an envelope naming another causing input than the one it
-// follows. The JSON decoders match keys ignoring case and keep the last of
+// twice, or an envelope naming no causing input or another than the one it
+// follows (the engine stamps the input's ID, replay.Stamp). The JSON decoders match keys ignoring case and keep the last of
 // two, so any such mark is damaged rather than read as a verdict (fail
 // closed, AGENTS.md; ADR 0027). A version this build does not read, or a
 // payload that is not an object, is left to journal.Refusals, which refuses
@@ -133,14 +133,16 @@ func undeclared(mark event.Envelope, entries []journal.Entry, input int) string 
 	seen := map[string]bool{}
 	for _, key := range topLevelKeys(mark.Payload) {
 		if !slices.Contains(declared, key) {
-			return fmt.Sprintf("states field %q, which its version does not declare", key)
+			// Masked before quoting, which could join an account number
+			// to the escape before it (ADR 0028).
+			return fmt.Sprintf("states field %q, which its version does not declare", maskAccounts(key))
 		}
 		if seen[key] {
-			return fmt.Sprintf("states field %q twice", key)
+			return fmt.Sprintf("states field %q twice", maskAccounts(key))
 		}
 		seen[key] = true
 	}
-	if input >= 0 && mark.CausationID != "" && mark.CausationID != entries[input].Envelope.ID {
+	if input >= 0 && mark.CausationID != entries[input].Envelope.ID {
 		return fmt.Sprintf("names %s as its cause, not the input %s it follows", mark.CausationID, entries[input].Envelope.ID)
 	}
 	return ""

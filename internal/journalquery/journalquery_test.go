@@ -33,13 +33,20 @@ func buildVersion(t *testing.T, version string, recs ...rec) []byte {
 	t.Helper()
 	var entries []journal.Entry
 	var start, end time.Time
+	input := ""
 	for i, r := range recs {
-		payload, causation, recorded := r.payload, "", r.at
+		payload, causation, recorded := r.payload, markCause(r, input), r.at
 		if w, ok := payload.(stamped); ok {
-			payload, causation = w.payload, w.causation
+			payload = w.payload
+			if w.causation != "" || w.uncaused {
+				causation = w.causation
+			}
 			if !w.recorded.IsZero() {
 				recorded = w.recorded
 			}
+		}
+		if r.kind == journal.KindInput {
+			input = fmt.Sprintf("e%d", i+1)
 		}
 		raw, err := json.Marshal(payload)
 		if err != nil {
@@ -100,12 +107,22 @@ func plannedPayload(instrument, side string) event.OrderPlannedPayload {
 	}
 }
 
-// stamped is a payload whose envelope states a causing input or a time
-// recorded other than its rec's own.
+// stamped is a payload whose envelope states a causing input (or, when
+// uncaused, none) or a time recorded other than its rec's own.
 type stamped struct {
 	payload   any
 	causation string
+	uncaused  bool
 	recorded  time.Time
+}
+
+// markCause is the causing input the engine stamps on r when r is a refusal
+// mark: the input it follows (replay.Stamp), or "" for any other record.
+func markCause(r rec, input string) string {
+	if r.typ == event.InputRefusedEventType && r.kind == journal.KindDecision {
+		return input
+	}
+	return ""
 }
 
 func dec(typ string, schema uint32, when time.Time, p any) rec {
@@ -448,13 +465,20 @@ func buildLog(t *testing.T, uncommitted bool, recs ...rec) []byte {
 func buildLogVersion(t *testing.T, version string, uncommitted bool, recs ...rec) []byte {
 	t.Helper()
 	var groups [][]journal.Entry
+	input := ""
 	for i, r := range recs {
-		payload, causation, recorded := r.payload, "", r.at
+		payload, causation, recorded := r.payload, markCause(r, input), r.at
 		if w, ok := payload.(stamped); ok {
-			payload, causation = w.payload, w.causation
+			payload = w.payload
+			if w.causation != "" || w.uncaused {
+				causation = w.causation
+			}
 			if !w.recorded.IsZero() {
 				recorded = w.recorded
 			}
+		}
+		if r.kind == journal.KindInput {
+			input = fmt.Sprintf("e%d", i+1)
 		}
 		raw, err := json.Marshal(payload)
 		if err != nil {

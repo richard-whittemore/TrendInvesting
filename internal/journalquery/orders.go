@@ -74,10 +74,12 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 				// A refused report can name another account in its IDs or
 				// detail, not only its reason (ADR 0028).
 				event, note = "engine-refused-"+event, maskAccounts(note+"; refused by the engine: "+refusal)
-				instrument = maskAccounts(instrument)
 			}
 			if !f.keep(it, instrument) {
 				continue
+			}
+			if refusal != "" {
+				instrument = maskAccounts(instrument)
 			}
 			t.Rows = append(t.Rows, []string{
 				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), it.accountColumn(), instrument,

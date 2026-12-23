@@ -150,8 +150,9 @@ reconciled`, wherever they fall and whatever account they name (an
 and `-to` keep one when either the time it states or the time it was
 recorded is in range, since a late report states an earlier time), and
 `-allow-trailing-fills` does not accept them. With several journals it
-counts every journal's refused fills. When a journal compared nothing, it
-says that too, after the table of the others. The failure holds for any selection holding a
+counts every journal's refused fills, and the fills after a journal's last
+snapshot, even in a journal that compared nothing. When a journal compared
+nothing, it says that too, after the table of the others. The failure holds for any selection holding a
 refused fill, even one whose execution was later redelivered and accepted:
 nothing in the log marks a refusal as checked. Check each one against IBKR's
 own trade records; once checked, narrow the selection past it (`-from`,
@@ -163,11 +164,13 @@ either.
 
 Every report but `fills` refuses a file holding a refusal mark it cannot pair
 with its report (`the engine's refusal mark cannot be paired with its report`):
-a mark naming another input, or whose envelope names another causing input,
+a mark naming another input, or whose envelope names no causing input or
+another (the engine always records the input it follows),
 two marks on one input, a mark with no reason, a mark with any field its
 version does not declare (exactly `input_id`, `input_type` and `reason`, and
 `outcome` at version 2, in that letter case) or stating one twice, or one
-recorded as an input. Whether the engine counted that report is not known.
+recorded as an input. Any account number in a field it quotes is masked.
+Whether the engine counted that report is not known.
 `fills` still lists the file, with every unmarked fill, and the fill beside
 such a mark, `not recorded`, never `refused`; if the file also holds a
 version 2 processing failure, `fills` refuses it too. Such a

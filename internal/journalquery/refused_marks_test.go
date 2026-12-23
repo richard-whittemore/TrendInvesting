@@ -204,6 +204,12 @@ func TestADamagedMarkIsRefused(t *testing.T) {
 			json.RawMessage(`{"input_id":"e2","INPUT_TYPE":"`+event.FillEventType+`","reason":"refused"}`))}, nil},
 		"naming another cause": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
 			stamped{payload: event.InputRefusedPayload{InputID: "e2", InputType: event.FillEventType, Reason: "refused"}, causation: "e1"})}, nil},
+		// The engine stamps every mark with the input it follows
+		// (replay.Stamp), so a mark naming no cause is not one it wrote.
+		"version 1 naming no cause": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+			stamped{payload: event.InputRefusedPayload{InputID: "e2", InputType: event.FillEventType, Reason: "refused"}, uncaused: true})}, nil},
+		"version 2 naming no cause": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt,
+			stamped{payload: event.InputProcessingFailedPayload{InputID: "e2", InputType: event.FillEventType, Outcome: "refused", Reason: "refused"}, uncaused: true})}, nil},
 		"stating two outcomes": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt,
 			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","outcome":"refused","reason":"broken","outcome":"`+event.OutcomeProcessingFailed+`"}`))}, nil},
 	} {
@@ -633,6 +639,72 @@ func TestReconcileCountsRefusedFillsOfEveryJournal(t *testing.T) {
 				t.Errorf("reconcile = %v %v, want the refused fill and the empty journal both stated", table.Rows, err)
 			}
 		})
+	}
+}
+
+// TestADamagedMarkQuotesNoAccount: the damage verdict on a mark stating an
+// undeclared field prints no account number that field names (ADR 0028).
+func TestADamagedMarkQuotesNoAccount(t *testing.T) {
+	d := at(time.March, 2)
+	mark := dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+		json.RawMessage(`{"input_id":"e1","input_type":"`+event.FillEventType+`","reason":"refused","\tDU7654321":"x"}`))
+	for format, js := range inBothFormats(t, limitFill("one", "buy", 3, 0, d), mark) {
+		_, err := journalquery.Totals(js, journalquery.Filter{})
+		if err == nil || !strings.Contains(err.Error(), "refusal mark") || strings.Contains(err.Error(), "7654321") {
+			t.Errorf("%s: %v, want the damaged mark refused with its account masked", format, err)
+		}
+	}
+}
+
+// TestOrdersSelectsARefusedReportByItsRecordedInstrument: orders, like
+// refusals, keeps a refused report whose recorded instrument is the one
+// selected, and masks it only where it is printed.
+func TestOrdersSelectsARefusedReportByItsRecordedInstrument(t *testing.T) {
+	d := at(time.March, 2)
+	status := lifecycleRec("canceled", d)
+	p := status.payload.(event.LimitOrderLifecyclePayload)
+	p.InstrumentID = "DU7654321"
+	status.payload = p
+	f, err := journalquery.NewFilter("", "DU7654321", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, js := range inBothFormats(t, status, markOf("e1", event.OrderLifecycleEventType)) {
+		for report, query := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
+			"refusals": journalquery.Refusals, "orders": journalquery.Orders,
+		} {
+			table, err := query(js, f)
+			if err != nil || len(table.Rows) != 1 || strings.Contains(strings.Join(table.Rows[0], " "), "DU7654321") {
+				t.Errorf("%s %s = %v %v, want the refused report, its instrument masked", name, report, table.Rows, err)
+			}
+		}
+	}
+}
+
+// TestReconcileCountsTrailingFillsOfAnEmptyJournal: a journal that compared
+// nothing still has its fills after the baseline counted as unchecked in the
+// combined verdict, unless trailing fills are allowed.
+func TestReconcileCountsTrailingFillsOfAnEmptyJournal(t *testing.T) {
+	d := at(time.March, 2)
+	a := load(t, "a", buildVersion(t, markVersion,
+		cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		limitFill("one", "sell", 10, 0, d), markOf("e2", event.FillEventType),
+		cashSnap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 10})))
+	b := load(t, "b", buildVersion(t, markVersion,
+		cashSnap(at(time.January, 2), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		limitFill("two", "buy", 2, 0, d)))
+	for name, js := range map[string][]journalquery.Journal{"refused first": {a, b}, "refused last": {b, a}} {
+		for _, allow := range []bool{false, true} {
+			want := 1
+			if allow {
+				want = 0
+			}
+			_, err := journalquery.Reconcile(js, journalquery.Filter{AllowTrailingFills: allow})
+			var notReconciled *journalquery.RefusedFillsError
+			if !errors.As(err, &notReconciled) || notReconciled.Trailing != want || !strings.Contains(err.Error(), "compared nothing in b") {
+				t.Errorf("%s, allowed %t: reconcile = %v, want %d trailing fill", name, allow, err, want)
+			}
+		}
 	}
 }
 
