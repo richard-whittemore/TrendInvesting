@@ -241,12 +241,13 @@ was sent; the dashboard shows the state now.
    the book as it then is, and clearing a Halted incident, or one Degraded on
    this instrument, as above.
 
-Acknowledge the page with the key it ends with. That stops the repeats; it
-does not release the count. The page belongs to the run's own log, so once the
-reporter reads a fresh run's log it sends no more repeats, even if that run
-carries the incident in force. A Pushover page already ringing is not
-cancelled: it rings every 60 seconds until you acknowledge it in the app or 30
-minutes pass. Its GitHub issue stays open unless the reporter saw your
+If the phone shows `[redacted]`, [find the full key on the server](../manual/alerts-and-dashboard.md#account-numbers-on-the-phone).
+Run `operator acknowledge` with that full key to stop the repeats.
+Acknowledging the page does not release the count. The page belongs to the
+run's own log, so once the reporter reads a fresh run's log it sends no more
+repeats, even if that run carries the incident in force. A Pushover page
+already ringing continues every 60 seconds until you acknowledge it in the
+app or 30 minutes pass. Its GitHub issue stays open unless the reporter saw your
 acknowledgement in the old run's log; close it yourself. If a later month-end
 holds the sell back again, a new page comes, and it names the state that run is
 in.

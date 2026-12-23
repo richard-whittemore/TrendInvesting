@@ -83,7 +83,7 @@ func (r *handlerRun) apply(id, eventType string, version uint32, hash string, at
 	}
 	r.sequence++
 	_, r.errs[id] = r.recorder.Apply(context.Background(), event.Envelope{ID: id, Type: eventType, SchemaVersion: version, EnvelopeVersion: event.CurrentEnvelopeVersion,
-		EventTime: at, RecordedAt: at, Sequence: r.sequence, Source: "test", StrategyVersion: "momentum/test", ConfigurationHash: hash,
+		EventTime: at, RecordedAt: at, Sequence: r.sequence, Source: testSource(eventType), StrategyVersion: "momentum/test", ConfigurationHash: hash,
 		PayloadHash: event.HashPayload(raw), Payload: raw})
 }
 
@@ -106,6 +106,7 @@ func TestRecoveryReadsTheApprovalTheRunAccepted(t *testing.T) {
 	if err != nil || describeRebalance(got) != describeRebalance(carried) {
 		t.Fatalf("recovery read %s, %v; want the accepted approval's %s", describeRebalance(got), err, describeRebalance(carried))
 	}
+	checkAcceptedApproval(t, run.recorder.Entries(), carried)
 }
 
 // TestRecoveryReadsRecordsNotTheRunningBuildsRules: recovery reads what the
@@ -141,6 +142,105 @@ func TestAnAcceptedApprovalAfterARefusedInputIsRead(t *testing.T) {
 	if err != nil || describeRebalance(got) != describeRebalance(december()) {
 		t.Fatalf("recovery read %s, %v; want %s", describeRebalance(got), err, describeRebalance(december()))
 	}
+	checkAcceptedApproval(t, run.recorder.Entries(), december())
+}
+
+func checkAcceptedApproval(t *testing.T, entries []journal.Entry, want *event.RebalanceInProgress) {
+	t.Helper()
+	end, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
+	if err != nil || !end.Momentum || describeRebalance(end.Rebalance) != describeRebalance(want) || end.IncidentID != "" {
+		t.Errorf("ReadEndState = %+v, %v, want the accepted approval's %s and no incident", end, err, describeRebalance(want))
+	}
+	if err := restart.CheckIncidentInForce(entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log"); err != nil {
+		t.Errorf("CheckIncidentInForce = %v, want no incident", err)
+	}
+}
+
+// Only the approval named by the IRA's acceptance carries an incident
+// into the run (ADR 0027, note of 2026-10-28; ADR 0019).
+func TestReadEndStateUsesTheLaterAcceptedIRAApproval(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	at := time.Date(2025, time.January, 2, 9, 0, 0, 0, time.UTC)
+	approve := func(id, hash, incident string, attempted bool) {
+		run.apply(id, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, hash, at, event.OperatorRunApprovedPayload{
+			AccountID: iraLogAccount, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("b", 64),
+			ApprovedBy: "owner", ApprovedAt: at, Momentum: &event.MomentumStateInForce{},
+			IncidentInForce: &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: new(attempted)},
+		})
+	}
+	approve("approval:wrong", "sha256:other", "other-incident", false)
+	approve("approval:accepted", run.hash, incidentID, false)
+	approve("approval:again", run.hash, incidentID, true)
+	if run.errs["approval:wrong"] == nil || run.errs["approval:accepted"] != nil || run.errs["approval:again"] == nil {
+		t.Fatalf("unexpected handler verdicts: %v", run.errs)
+	}
+	entries := run.recorder.Entries()
+	end, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
+	if err != nil || !end.Momentum || end.IncidentID != incidentID || end.State != event.EngineStateHalted || end.SaleAttempted {
+		t.Errorf("ReadEndState = %+v, %v, want the accepted incident without a sale", end, err)
+	}
+	if err := restart.CheckIncidentInForce(entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount, IncidentID: incidentID}, "run-1.log"); err != nil {
+		t.Errorf("clearing the accepted incident: %v", err)
+	}
+}
+
+// A run accepts at most one approval (ADR 0027, amended 2026-10-17).
+// A second acceptance cannot erase a halt or a carried rebalance, even
+// when both decisions name the same input.
+func TestRecoveryRefusesASecondIRAAcceptance(t *testing.T) {
+	for _, group := range []string{"same group", "later group"} {
+		t.Run(group, func(t *testing.T) {
+			run, _ := newHandlerRun(t)
+			at := time.Date(2025, time.January, 2, 9, 0, 0, 0, time.UTC)
+			run.apply("first", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, run.hash, at, event.OperatorRunApprovedPayload{
+				AccountID: iraLogAccount, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("b", 64),
+				ApprovedBy: "owner", ApprovedAt: at, Momentum: &event.MomentumStateInForce{RebalanceInProgress: december()},
+				IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false)},
+			})
+			if err := run.errs["first"]; err != nil {
+				t.Fatal(err)
+			}
+			id := "first"
+			if group == "later group" {
+				id = "second"
+				run.approve(id, run.hash, nil)
+			}
+			second := recorded(t, journal.KindDecision, "second-acceptance", event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion,
+				event.RunApprovalAcceptedPayload{AccountID: iraLogAccount, ApprovalID: id, ApprovalSequence: run.sequence})
+			entries := append(run.recorder.Entries(), second)
+			stated := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+			_, readErr := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
+			_, rebalanceErr := restart.RebalanceAtEnd(entries, "run-1.log")
+			for reader, err := range map[string]error{
+				"ReadEndState":             readErr,
+				"RebalanceAtEnd":           rebalanceErr,
+				"CheckRebalanceInProgress": restart.CheckRebalanceInProgress(entries, stated, "run-1.log"),
+				"CheckIncidentInForce":     restart.CheckIncidentInForce(entries, stated, "run-1.log"),
+				"CheckSaleAttempt":         restart.CheckSaleAttempt(entries, stated, "run-1.log"),
+			} {
+				if err == nil || !strings.Contains(err.Error(), "cannot be read back") || !strings.Contains(err.Error(), second.Envelope.ID) {
+					t.Errorf("%s = %v, want a refusal naming the second acceptance", reader, err)
+				}
+			}
+		})
+	}
+}
+
+// The acceptance must identify the input that supplied the incident by
+// both ID and sequence (ADR 0027, note of 2026-10-28).
+func TestAnIRAAcceptanceMustNameItsApprovalInput(t *testing.T) {
+	for name, damage := range map[string]func(*event.Envelope){
+		"ID":       func(env *event.Envelope) { env.ID = "another" },
+		"sequence": func(env *event.Envelope) { env.Sequence++ },
+	} {
+		run, _ := newHandlerRun(t)
+		run.approve("approval", run.hash, nil)
+		entries := run.recorder.Entries()
+		damage(&entries[1].Envelope)
+		if _, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log"); err == nil {
+			t.Errorf("read an approval whose %s disagrees with its acceptance", name)
+		}
+	}
 }
 
 // TestAnAcceptanceThatCannotBeReadBackIsRefused: a recorded acceptance that
@@ -151,7 +251,7 @@ func TestAnAcceptanceThatCannotBeReadBackIsRefused(t *testing.T) {
 		"undecodable":     func(e *event.Envelope) { e.Payload = json.RawMessage(`{"account_id":"DUIRA"}`) },
 		"unknown version": func(e *event.Envelope) { e.SchemaVersion = 2 },
 		"another account": func(e *event.Envelope) {
-			e.Payload = json.RawMessage(`{"account_id":"DUOTHER","approval_id":"a","approval_sequence":2,"rebalance_in_progress":null}`)
+			e.Payload = json.RawMessage(`{"account_id":"DUOTHER","approval_id":"approval","approval_sequence":2,"rebalance_in_progress":null}`)
 		},
 	} {
 		run, _ := newHandlerRun(t)
@@ -164,6 +264,9 @@ func TestAnAcceptanceThatCannotBeReadBackIsRefused(t *testing.T) {
 		}
 		if _, err := restart.RebalanceAtEnd(entries, "run-1.log"); err == nil || !strings.Contains(err.Error(), "cannot be read back") {
 			t.Errorf("%s: %v, want a refusal saying it cannot be read back", name, err)
+		}
+		if err := restart.CheckIncidentInForce(entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "cannot be read back") {
+			t.Errorf("%s: CheckIncidentInForce = %v, want a refusal saying it cannot be read back", name, err)
 		}
 	}
 }
@@ -187,5 +290,46 @@ func TestTheRestartCheckReadsTheEnginesApprovalAcceptedFixture(t *testing.T) {
 	want := "targets-decided:DUIRA:2024-12-31T21:00:00Z 2024-12-31T21:00:00Z " + event.RebalancePhaseSellsWorking + " DUIRA-dec-1,DUIRA-dec-2"
 	if got, err := restart.RebalanceAtEnd(entries, "run-1.log"); err != nil || describeRebalance(got) != want {
 		t.Errorf("the check read %s, %v; want %s", describeRebalance(got), err, want)
+	}
+}
+
+// testSource is the source an envelope of eventType carries: the engine's
+// for the configuration and the approval, the inputs the engine records
+// itself (ADR 0027, amended 2026-10-17), and the adapter's otherwise.
+func testSource(eventType string) string {
+	if eventType == event.TargetWeightConfigurationEventType || eventType == event.OperatorRunApprovedEventType {
+		return "engine"
+	}
+	return "test"
+}
+
+// TestADecisionAfterTheIRAAcceptanceIsPassedOver: the acceptance search reads
+// only acceptances, so a later decision of another kind in the run's log
+// neither refuses it nor moves the accepted input (ADR 0027, note of
+// 2026-10-28).
+func TestADecisionAfterTheIRAAcceptanceIsPassedOver(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	run.approve("approval", run.hash, december())
+	entries := append(run.recorder.Entries(), recorded(t, journal.KindDecision, "unrelated", "fixture.unrelated.decision", 1, map[string]string{}))
+	got, err := restart.RebalanceAtEnd(entries, "run-1.log")
+	if err != nil || describeRebalance(got) != describeRebalance(december()) {
+		t.Fatalf("recovery read %s, %v; want the accepted approval's %s", describeRebalance(got), err, describeRebalance(december()))
+	}
+	if err := restart.CheckIncidentInForce(entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log"); err != nil {
+		t.Errorf("CheckIncidentInForce = %v, want no incident", err)
+	}
+}
+
+// TestAnIRAApprovalInALogNamingNoAccountIsRefused: the acceptance is checked
+// against the account the log's configuration names, so a Momentum log whose
+// configuration names none refuses, never reads as no approval (fail closed,
+// AGENTS.md; ADR 0015).
+func TestAnIRAApprovalInALogNamingNoAccountIsRefused(t *testing.T) {
+	cfg := recorded(t, journal.KindInput, "configuration:x", event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion,
+		map[string]string{"strategy_id": event.TargetWeightStrategyMomentum})
+	approval := recorded(t, journal.KindInput, "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, map[string]string{})
+	err := restart.CheckIncidentInForce([]journal.Entry{cfg, approval}, event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log")
+	if err == nil || !strings.Contains(err.Error(), "names no account") {
+		t.Fatalf("CheckIncidentInForce = %v, want a refusal saying the configuration names no account", err)
 	}
 }

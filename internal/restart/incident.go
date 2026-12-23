@@ -161,6 +161,10 @@ func (s *incidentScope) placeFromOrders(entries []journal.Entry, logName string)
 // record says so of (scope is never inferred from absence, ADR 0019, amended
 // 2026-09-24).
 func incidentAtEnd(entries []journal.Entry, logName string) (incident, state string, scope incidentScope, err error) {
+	approval, err := approvalIndex(entries, logName)
+	if err != nil {
+		return "", "", incidentScope{}, err
+	}
 	widen := func(to, ids []string) []string {
 		for _, id := range ids {
 			if !slices.Contains(to, id) {
@@ -191,10 +195,10 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 			}
 		}
 	}
-	for _, entry := range entries {
+	for i, entry := range entries {
 		env := entry.Envelope
 		switch {
-		case entry.Kind == journal.KindInput && env.Type == event.OperatorRunApprovedEventType:
+		case i == approval:
 			// The approved log's own approval: the incident it carried in
 			// force was restored without a strategy.engine.state decision,
 			// so it is the state the log starts in. It is read at the

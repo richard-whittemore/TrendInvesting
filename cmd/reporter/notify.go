@@ -13,12 +13,14 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -378,10 +380,93 @@ func (s stdoutSender) send(a report.Alert, _ int) error {
 	return err
 }
 
+// withPhoneAccount gives both phone channels the journal configuration's
+// account even for alerts labelled by host or instance (ADR 0028).
+func withPhoneAccount(senders []sender, account string) {
+	for i, s := range senders {
+		switch phone := s.(type) {
+		case ntfySender:
+			phone.account = account
+			senders[i] = phone
+		case *pushoverSender:
+			phone.account = account
+		}
+	}
+}
+
+// escapedToken includes the backslash so a Go escape can be separated
+// from the account number immediately after it (ADR 0028).
+var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
+
+// inWordAccount is the IBKR paper (DU, DF) and live (U) account number
+// shape, matched even inside a word such as a delivery ID, so a number
+// glued to letters fails closed with or without a journal (ADR 0028).
+var inWordAccount = regexp.MustCompile(`D[UF]\d{6,8}|U\d{7,8}`)
+
+// phoneCopy masks account numbers in the title, body, public body and account
+// sent to ntfy and Pushover, including whole tokens after Go escapes (ADR 0028,
+// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+// A key carrying a detected number is replaced whole, even in the text, since
+// part of a key names nothing. The caller keeps the original key for deliveries,
+// repeats, receipts and acknowledgement on the server.
+func phoneCopy(a report.Alert, configured ...string) report.Alert {
+	// Only known account numbers match inside words. AccountID can also
+	// name a host or an instance, even one with digits (ADR 0028).
+	accounts := configured
+	if accountid.Is(a.AccountID) {
+		accounts = append([]string{a.AccountID}, configured...)
+	}
+	mask := func(text string) string {
+		text = accountid.Replace(text, func(string) string { return report.Redacted })
+		text = escapedToken.ReplaceAllStringFunc(text, func(token string) string {
+			_, _, tail, err := strconv.UnquoteChar(token, 0)
+			if err == nil {
+				if accountid.Is(tail) {
+					return strings.TrimSuffix(token, tail) + report.Redacted
+				}
+				return token
+			}
+			// An escape strconv cannot parse (a JSON surrogate, a C-style escape) fails
+			// closed: the first account-shaped tail is masked (ADR 0028).
+			for i := 2; i < len(token); i++ {
+				if accountid.Is(token[i:]) {
+					return token[:i] + report.Redacted
+				}
+			}
+			return token
+		})
+		text = inWordAccount.ReplaceAllString(text, report.Redacted)
+		for _, id := range accounts {
+			if strings.ContainsAny(id, "0123456789") {
+				text = strings.ReplaceAll(text, id, report.Redacted)
+			}
+		}
+		return text
+	}
+	field := mask
+	if a.Key != "" && mask(a.Key) != a.Key {
+		key := a.Key
+		field = func(text string) string {
+			parts := strings.Split(text, key)
+			for i := range parts {
+				parts[i] = mask(parts[i])
+			}
+			return strings.Join(parts, report.Redacted)
+		}
+		a.Key = report.Redacted
+	}
+	a.Title = field(a.Title)
+	a.Body = field(a.Body)
+	a.PublicBody = field(a.PublicBody)
+	a.AccountID = mask(a.AccountID)
+	return a
+}
+
 // ntfySender posts to an ntfy server (https://docs.ntfy.sh/publish/). The
 // topic is the credential: it never appears in an error or in output.
 type ntfySender struct {
 	server, topic string
+	account       string
 	client        *http.Client
 	public        bool
 }
@@ -410,6 +495,7 @@ const ntfyMessageLimit = 4096
 // alone and the other channels are reached without waiting (ADR 0019,
 // "Alerting": one channel's fault must not silence another).
 func (n ntfySender) send(a report.Alert, _ int) error {
+	a = phoneCopy(a, n.account)
 	body := a.Body
 	if n.public && a.PublicBody != "" {
 		body = a.PublicBody
@@ -420,7 +506,7 @@ func (n ntfySender) send(a report.Alert, _ int) error {
 		ctx, cancel = context.WithTimeout(ctx, n.client.Timeout)
 		defer cancel()
 	}
-	parts := splitMessage(body, ntfyMessageLimit)
+	parts := splitMessage(report.WithPhoneAcknowledgement(body), ntfyMessageLimit)
 	for i, part := range parts {
 		title := a.Title
 		if len(parts) > 1 {
@@ -552,6 +638,7 @@ func pushoverFullTextLine(a report.Alert) string {
 // of transport fault.
 type pushoverSender struct {
 	url, token, user string
+	account          string
 	client           *http.Client
 	// warn receives the reporter's fixed warnings; nil discards them.
 	warn io.Writer
@@ -585,8 +672,15 @@ func cutRunes(text string, limit int) string {
 // and the full-text line are never cut; the title gives way first, down to
 // pushoverTitleRoom characters, then the key and account.
 func pushoverMessage(a report.Alert) string {
+	return pushoverPage(a, report.WhatToDoAbout(a))
+}
+
+// pushoverPage formats the short page with the supplied instruction (ADR 0028).
+// For phone delivery, callers must supply the masked alert and the masked
+// instruction selected from the original alert.
+func pushoverPage(a report.Alert, do string) string {
 	const sep = "\n\n"
-	middle := sep + report.WhatToDoAbout(a) + sep + pushoverFullTextLine(a) + sep
+	middle := sep + do + sep + pushoverFullTextLine(a) + sep
 	key := "Alert: " + cutRunes(a.Key, pushoverKeyLimit)
 	if a.AccountID != "" {
 		key += " (" + cutRunes(a.AccountID, pushoverAccountLimit) + ")"
@@ -597,17 +691,21 @@ func pushoverMessage(a report.Alert) string {
 }
 
 func (p *pushoverSender) send(a report.Alert, repeat int) error {
+	// What to do and the priority come from the alert as raised; only the
+	// text the phone shows is masked (ADR 0028).
+	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a), AccountID: a.AccountID}, p.account).Title
+	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
+	a = phoneCopy(a, p.account)
 	form := url.Values{
 		"token":    {p.token},
 		"user":     {p.user},
 		"title":    {cutRunes(a.Title, pushoverTitleLimit)},
-		"message":  {pushoverMessage(a)},
+		"message":  {pushoverPage(a, do)},
 		"priority": {"1"},
 	}
 	// An emergency rings until it is acknowledged in the app, so an alert for
 	// information is one high-priority message (alerts-and-dashboard.md,
 	// "Action needed or for information").
-	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
 	if emergency {
 		form.Set("priority", "2")
 		form.Set("retry", fmt.Sprint(int(pushoverRetry.Seconds())))

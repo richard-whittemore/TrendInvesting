@@ -70,7 +70,7 @@ func (r *saleRun) apply(id, eventType string, version uint32, at time.Time, payl
 	before := len(r.recorder.Entries())
 	r.sequence++
 	out, err := r.recorder.Apply(context.Background(), event.Envelope{ID: id, Type: eventType, SchemaVersion: version,
-		EnvelopeVersion: event.CurrentEnvelopeVersion, EventTime: at, RecordedAt: at, Sequence: r.sequence, Source: "test",
+		EnvelopeVersion: event.CurrentEnvelopeVersion, EventTime: at, RecordedAt: at, Sequence: r.sequence, Source: testSource(eventType),
 		StrategyVersion: saleRunVersion, ConfigurationHash: r.hash, PayloadHash: event.HashPayload(raw), Payload: raw})
 	r.groups = append(r.groups, append([]journal.Entry{}, r.recorder.Entries()[before:]...))
 	return out, err
@@ -164,7 +164,7 @@ func reportLog(t *testing.T, path string, decisions []event.Envelope, report eve
 	t.Helper()
 	stamp := func(e event.Envelope, sequence int) event.Envelope {
 		e.EnvelopeVersion, e.EventTime, e.RecordedAt, e.Sequence = event.CurrentEnvelopeVersion, saleClock(sequence), saleClock(sequence), uint64(sequence)
-		e.Source, e.StrategyVersion, e.ConfigurationHash, e.PayloadHash = "test", saleRunVersion, "sha256:cfg", event.HashPayload(e.Payload)
+		e.Source, e.StrategyVersion, e.ConfigurationHash, e.PayloadHash = testSource(e.Type), saleRunVersion, "sha256:cfg", event.HashPayload(e.Payload)
 		return e
 	}
 	x := encoded(t, map[string]string{"x": "y"})

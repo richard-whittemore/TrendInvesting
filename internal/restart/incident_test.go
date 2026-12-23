@@ -64,7 +64,7 @@ func TestAnApprovalNeverLoosensThePreviousRunsState(t *testing.T) {
 		{"normal, the would-be ID carried in force", nil, "", inForce(event.EngineStateDegraded, "SPY"), "no incident"},
 	} {
 		approval := event.OperatorRunApprovedPayload{IncidentID: c.clears, IncidentInForce: c.in}
-		err := restart.CheckIncidentInForce(c.entries, approval, "run-1.log")
+		err := restart.CheckIncidentInForce(started(c.entries...), approval, "run-1.log")
 		switch {
 		case c.refusal == "" && err != nil:
 			t.Errorf("%s: %v", c.name, err)
@@ -88,7 +88,7 @@ func approvalEntry(t *testing.T, p event.OperatorRunApprovedPayload) journal.Ent
 		t.Fatal(err)
 	}
 	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{
-		ID: "operator-run-approved:x", Type: event.OperatorRunApprovedEventType, SchemaVersion: event.OperatorRunApprovedSchemaVersion, Payload: raw,
+		ID: "operator-run-approved:x", Type: event.OperatorRunApprovedEventType, SchemaVersion: event.OperatorRunApprovedSchemaVersion, Source: "engine", Sequence: 2, Payload: raw,
 	}}
 }
 
@@ -132,7 +132,7 @@ func TestAnInheritedIncidentSurvivesARunThatRecordsNoStateChange(t *testing.T) {
 		{"inherited degraded, widened later, the later record cleared", []journal.Entry{inherited(inForce(event.EngineStateDegraded, "SPY")), degradedTLT}, "engine-state:joint:2", nil, "engine-state:joint:1"},
 	} {
 		approval := event.OperatorRunApprovedPayload{IncidentID: c.clears, IncidentInForce: c.in}
-		err := restart.CheckIncidentInForce(c.entries, approval, "run-1.log")
+		err := restart.CheckIncidentInForce(started(c.entries...), approval, "run-1.log")
 		switch {
 		case c.refusal == "" && err != nil:
 			t.Errorf("%s: %v", c.name, err)
@@ -153,7 +153,7 @@ func TestAnUndecodableRecordRefusesTheIncidentCheck(t *testing.T) {
 	brokenState := engineStateEntry(t, event.EngineStatePayload{})
 	brokenState.Envelope.Payload = json.RawMessage(`not json`)
 	for name, entry := range map[string]journal.Entry{"approval": brokenApproval, "engine state": brokenState} {
-		err := restart.CheckIncidentInForce([]journal.Entry{entry}, event.OperatorRunApprovedPayload{}, "run-1.log")
+		err := restart.CheckIncidentInForce(started(entry), event.OperatorRunApprovedPayload{}, "run-1.log")
 		if err == nil || !strings.Contains(err.Error(), entry.Envelope.ID) || !strings.Contains(err.Error(), "run-1.log") {
 			t.Errorf("%s: CheckIncidentInForce = %v, want a refusal naming %s in run-1.log", name, err, entry.Envelope.ID)
 		}
@@ -220,7 +220,7 @@ func TestAnApprovalNeverDropsTheCashScope(t *testing.T) {
 		{"cash inherited, carried", []journal.Entry{inherited}, inForce(nil, cash), ""},
 		{"version 1 inherited, carried", []journal.Entry{version1}, unknownOrders, ""},
 	} {
-		err := restart.CheckIncidentInForce(c.entries, event.OperatorRunApprovedPayload{IncidentInForce: c.in}, "run-1.log")
+		err := restart.CheckIncidentInForce(started(c.entries...), event.OperatorRunApprovedPayload{IncidentInForce: c.in}, "run-1.log")
 		switch {
 		case c.refusal == "" && err != nil:
 			t.Errorf("%s: %v", c.name, err)
@@ -258,7 +258,7 @@ func TestAnApprovalNeverDropsAnIncidentsOrders(t *testing.T) {
 		{"inherited, carried", []journal.Entry{inherited}, inForce("tw-1"), ""},
 		{"inherited, dropped", []journal.Entry{inherited}, inForce(), "tw-1"},
 	} {
-		err := restart.CheckIncidentInForce(c.entries, event.OperatorRunApprovedPayload{IncidentInForce: c.in}, "run-1.log")
+		err := restart.CheckIncidentInForce(started(c.entries...), event.OperatorRunApprovedPayload{IncidentInForce: c.in}, "run-1.log")
 		switch {
 		case c.refusal == "" && err != nil:
 			t.Errorf("%s: %v", c.name, err)
@@ -286,7 +286,7 @@ func orderEntry(t *testing.T, planned bool, client, instrument string) journal.E
 // checked by the engine's own rule against that log.
 func proposed(t *testing.T, entries []journal.Entry) *event.IncidentInForce {
 	t.Helper()
-	end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func proposed(t *testing.T, entries []journal.Entry) *event.IncidentInForce {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := restart.CheckIncidentInForce(entries, p, "run-1.log"); err != nil {
+	if err := restart.CheckIncidentInForce(started(entries...), p, "run-1.log"); err != nil {
 		t.Errorf("CheckIncidentInForce refuses the proposed approval: %v", err)
 	}
 	return p.IncidentInForce
@@ -352,18 +352,18 @@ func TestTheApprovalNamesEachOrdersInstrument(t *testing.T) {
 	// an order placed nowhere.
 	broken := orderEntry(t, false, "tw-1", "SPY")
 	broken.Envelope.Payload = json.RawMessage(`{}`)
-	if _, err := restart.ReadEndState([]journal.Entry{broken, scope()}, "joint", "run-1.log"); err == nil {
+	if _, err := restart.ReadEndState(started(broken, scope()), "joint", "run-1.log"); err == nil {
 		t.Error("an unreadable order record was passed over")
 	}
 	broken = orderEntry(t, true, "tw-1", "SPY")
 	broken.Envelope.Payload = json.RawMessage(`{}`)
-	if _, err := restart.ReadEndState([]journal.Entry{broken, scope()}, "joint", "run-1.log"); err == nil {
+	if _, err := restart.ReadEndState(started(broken, scope()), "joint", "run-1.log"); err == nil {
 		t.Error("an unreadable planned order was passed over")
 	}
 	// Nor is a state record of a version this build does not read.
 	later := scope()
 	later.Envelope.SchemaVersion = 4
-	if _, err := restart.ReadEndState([]journal.Entry{later}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "schema version 4") {
+	if _, err := restart.ReadEndState(started(later), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "schema version 4") {
 		t.Errorf("a later engine-state version: %v", err)
 	}
 }
@@ -414,7 +414,7 @@ func TestAnIncidentCarriedFromVersion6HasItsOrdersUnknown(t *testing.T) {
 			}
 			loosened := *in
 			loosened.OrdersUnknown = false
-			if err := restart.CheckIncidentInForce(c.entries, event.OperatorRunApprovedPayload{IncidentInForce: &loosened}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "orders_unknown") {
+			if err := restart.CheckIncidentInForce(started(c.entries...), event.OperatorRunApprovedPayload{IncidentInForce: &loosened}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "orders_unknown") {
 				t.Errorf("an approval that drops orders_unknown: %v", err)
 			}
 		})
@@ -440,7 +440,7 @@ func TestAnApprovalMayNotPlaceAnOrderElsewhere(t *testing.T) {
 	} {
 		in := &event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded, ScopeOrderIDs: []string{"tw-1", "tw-2"},
 			ScopeOrderInstruments: c.named, SaleAttempted: new(false)}
-		err := restart.CheckIncidentInForce(entries, event.OperatorRunApprovedPayload{IncidentInForce: in}, "run-1.log")
+		err := restart.CheckIncidentInForce(started(entries...), event.OperatorRunApprovedPayload{IncidentInForce: in}, "run-1.log")
 		if c.refused == "" && err != nil || c.refused != "" && (err == nil || !strings.Contains(err.Error(), c.refused)) {
 			t.Errorf("%s: CheckIncidentInForce = %v, want a refusal naming %q", name, err, c.refused)
 		}
@@ -485,7 +485,7 @@ func TestAStateRecordIsReadUnderItsVersionsRules(t *testing.T) {
 		"orders_unknown":          {ScopeInstrumentIDs: []string{"SPY"}, OrdersUnknown: true},
 	} {
 		p.State, p.Reason, p.Detail = event.EngineStateDegraded, event.EngineStateReasonReconciliationUnexplained, "x"
-		if _, err := restart.ReadEndState([]journal.Entry{engineStateEntry(t, p)}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), name) {
+		if _, err := restart.ReadEndState(started(engineStateEntry(t, p)), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("a version 2 record stating %s: %v", name, err)
 		}
 	}

@@ -485,3 +485,19 @@ func TestSellEndedPageNamesTheInstancesUnitsNotTheMarginAccountsProcedure(t *tes
 		}
 	}
 }
+
+// TestPhoneAcknowledgementOnlyChangesHiddenKeys checks the ntfy instruction
+// even when more text follows it (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneAcknowledgementOnlyChangesHiddenKeys(t *testing.T) {
+	const extra = " The adapter's reading after the close could not stand for the close either."
+	body := "Rebalance withheld." + acknowledgeLine(Redacted) + extra
+	got := WithPhoneAcknowledgement(body)
+	if !strings.Contains(got, "Find the full key on the server") || !strings.HasSuffix(got, "Alert key: [redacted]"+extra) {
+		t.Errorf("masked instruction = %q", got)
+	}
+	for _, line := range []string{acknowledgeLine("pick-withheld:2026-12:AAA@joint"), informationLine(Redacted)} {
+		if got := WithPhoneAcknowledgement(line); got != line {
+			t.Errorf("changed %q to %q", line, got)
+		}
+	}
+}
