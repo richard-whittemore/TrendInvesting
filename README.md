@@ -45,7 +45,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   than 300 pages leaves the session or action window open for retry. The
   job checks individual splits and dividends when it reads the recorded
   windows for the requested tickers. At fetch and replay it checks the raw
-  adjustment flag and each bar's New York date. LEAN, which fed the Turtle
+  adjustment flag and each bar's New York date. After quarantine,
+  [`ti-data --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
+  can restore one past session's grouped bars that no run has published
+  yet; a day any run already published, a missing `DATA/streams`, or a
+  later grouped recording is refused and stops for a person. It leaves universe
+  recordings and published streams untouched. LEAN, which fed the Turtle
   backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live
@@ -78,6 +83,14 @@ each piece does, which decision backs it, and what can go wrong. Its table
   at the end of the report. An invalid report fails the nightly run. In a
   release it blocks `ti-release --engine`, and the other programs still
   install without `--engine`.
+- **A missing balance is unreadable, never zero.** If a reconciliation or
+  broker snapshot leaves its total cash, net liquidation or excess liquidity
+  out, or sends it as `null`, the engine counts that figure as unreadable and
+  uses the rest of the record. It refuses a snapshot that leaves net
+  liquidation out but states IBKR's figure at the read. It also refuses a
+  record of either kind that repeats a top-level field; a field repeated
+  inside a nested row, such as a position, is not yet refused
+  (`docs/manual/reconciliation.md`).
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
