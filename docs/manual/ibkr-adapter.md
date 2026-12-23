@@ -128,6 +128,23 @@ The rules have not changed:
   - any of its rows that is not a number;
   - two different amounts for it in one download. The same amount
     written two ways (`512.30` and `512.300`) is not a difference.
+- **The margin ratio.** The adapter checks each US dollar balance even
+  when the other is missing or unusable. A balance too large for the
+  engine's 64-bit floating-point numbers is unreadable. If positive net
+  liquidation or nonzero Excess Liquidity rounds to zero, that balance
+  is also unreadable (`net-liquidation unreadable: positive but zero in
+  the engine's numbers`, for example). When both balances are usable and
+  IBKR's net liquidation at the read is positive, the adapter divides
+  Excess Liquidity by it using those same numbers. If the ratio is not
+  finite or underflows to zero, the adapter marks Excess Liquidity
+  unreadable and logs why (`its ratio to net liquidation is not finite`
+  or `its ratio to net liquidation underflows to zero`). A genuine zero
+  Excess Liquidity stays readable.
+  An unreadable balance makes the account read incomplete. No margin
+  reading is sent that tick, the reconciliation at start or after a
+  reconnect stops the adapter, and the day's broker snapshot is read again
+  and then refused ("What can go wrong" below). Nothing is sized from that
+  read (ADR 0019). IBKR's two-decimal figures should never cause this.
 - **Cash in another currency.** IBKR also sends a cash line per currency
   the account holds (`CashBalance` and `TotalCashBalance`). The engine
   keeps its books in US dollars only. So if one of those lines shows a
@@ -663,6 +680,10 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   is made. A failed reading never stops the adapter, never counts as an
   incomplete account read and asks for no reconciliation. IBKR's "not set"
   marker (a figure of about 1.8 followed by 308 digits) counts as no value.
+  The same balance and margin ratio checks described under "The margin
+  ratio" above apply here, including refusal on underflow to zero.
+  Zero or negative net liquidation passes through as read and makes the
+  alarm urgent without a division.
 - **A download IBKR never finishes stops the readings**, often for the rest
   of the day. IBKR's late figures would carry no request number, so a new
   reading on that connection could pass off old figures as new ones (ADR 0025,
@@ -977,7 +998,7 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | "could not be read in full" | IBKR did not answer every part of the account read at start or after a reconnect, and either an order is due (then after three reads in a row, the message saying "an order is due" and why) or what is missing is not positions or cash. With no order due, missing positions or cash make the adapter wait instead of stopping (see "A reading of positions or cash that stays incomplete" below) | Check IB Gateway is logged in, then start the adapter again |
 | "the link to IB Gateway was dropped during 3 reconciles in a row", "did not agree in 4 account reads", or open-order reads that disagree (`ReconcileIncomplete`, "the link is not reconciled and nothing is sent") | The link kept dropping, or IBKR's orders kept changing, while the adapter matched them | See "The link to IB Gateway drops" under "What can go wrong" below |
 | "the reconciliation owed after the start or reconnect was cut off: ... an order is due (...), so the read was tried 3 times in a row" | The link was made again and matched each time, but in three readings in a row for the reconciliation sent to the engine, IBKR did not give everything (the last one was cut off), with an order due each time. The message says what was not finished and why an order is due; "IBKR's open orders in the account read were not read" means the open-order list itself was not finished or the link went, so the adapter cannot tell and counts it as due. No reconciliation and no stream input is sent | Check IBKR for the account's open orders, and that IB Gateway is logged in and keeps its link (`docs/runbooks/gateway-login.md`), then start the adapter again |
-| "the reconciliation owed after the start or reconnect could not be read (...)" with "an order is due", or "the account could not be read in full for the broker snapshot in 4 attempts over N seconds" | For the first message: the positions or the cash were missing from three readings in a row for the reconciliation, with an order due each time. With no order due the adapter waits instead of stopping (see "A reading of positions or cash that stays incomplete" below). For the second: IBKR did not give the whole account for the day's snapshot in four reads, with waits of 5, 15 and 30 seconds between them. Either way no stream input is sent. N is the time the four reads actually took: the 50 seconds of waits plus each request's own time, up to its timeout. The message ends with what became of the last download of the account values ("the last account values errored: IBKR code 2100: ...", "did not end within 10s", "ended; ExcessLiquidity missing") | See "The balances could not be read" under "What can go wrong" below, then start the adapter again; the file is delivered then ([market data](market-data.md), "What happens to the file") |
+| "the reconciliation owed after the start or reconnect could not be read (...)" with "an order is due", or "the account could not be read in full for the broker snapshot in 4 attempts over N seconds" | For the first message: the positions or the cash were missing from three readings in a row for the reconciliation, with an order due each time. With no order due the adapter waits instead of stopping (see "A reading of positions or cash that stays incomplete" below). For the second: IBKR did not give the whole account for the day's snapshot in four reads, with waits of 5, 15 and 30 seconds between them. Either way no stream input is sent. N is the time the four reads actually took: the 50 seconds of waits plus each request's own time, up to its timeout. The message ends with what became of the last download of the account values ("the last account values errored: IBKR code 2100: ...", "did not end within 10s", "ended; ExcessLiquidity missing", or "ended; excess-liquidity unreadable: its ratio to net liquidation is not finite" when IBKR's net liquidation is a positive figure too small for Excess Liquidity to be divided by it; see "The margin ratio" above) | See "The balances could not be read" under "What can go wrong" below, then start the adapter again; the file is delivered then ([market data](market-data.md), "What happens to the file") |
 | "awaits its reply from an earlier engine run" | The adapter stopped while it waited for the engine's answer to an input, and the engine now running is a fresh run, not that run resumed | Resume the crashed run, or cancel at IBKR what the message names and any order the earlier run sent that is still open, confirm each cancelled, then with the adapter stopped settle with `resolve --run-ended ... --journal ENGINE_LOG --reason "..."` ([paper trading](paper-trading.md), "What can go wrong") |
 | "carries other content than the input the engine committed", or "has no ... that can be read" naming a report | An input or report in the adapter's files is not as the adapter records it; it is neither sent nor dropped | Never edit the files; investigate against IBKR before starting again |
 | "gave up after N attempts", "no handshake within connect_timeout", "Gateway closed the connection during the handshake" | The adapter could not connect to IB Gateway after its growing pauses (`max_connect_attempts`) | `docs/runbooks/gateway-login.md`, then start the adapter |
