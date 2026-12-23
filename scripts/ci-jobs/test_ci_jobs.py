@@ -452,10 +452,21 @@ SHELLCHECK_INSTALL = DOWNLOAD_SETUP | {
 REFUSED = {
     "defaults": re.compile(r"defaults"),
     "escape": re.compile(r"\\[uxU]"),
-    "node property": re.compile(r"(?m)(?:^|[\s\[{,])(?:[&*][\w-]|![^\s=])"),
-    "explicit key": re.compile(r"(?m)^[ \t]*(?:-[ \t]+)?\?(?:[ \t]|$)"),
+    # At a key or value boundary even ! and && can start nodes. A shell case arm
+    # has a command or ;; after its pattern, never an alias key's colon.
+    "node property": re.compile(
+        r'(?m)(?:^[ \t]*(?!\*(?:"[^"\n]*"\*)?\)[ \t]+(?:[a-z]+[ \t].*)?;;[ \t]*$)'
+        r'|(?:[:?\[{,]|(?:^|\s)-)[ \t]*)(?:!|[&*]\S)'
+        # Elsewhere allow shell "if !", "!=", "&&", case patterns and the final star of a quoted cron schedule.
+        r'|\s(?:![^\s=]|&[^\s&]|\*[^\s")])'),
+    "explicit key": re.compile(r"(?m)(?:^|[\s\[{,])\?(?:\s|$|[\[\]{},])"),
     "quoted key": re.compile(r"""(?m)(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)(?:'[^'\n]*'|"[^"\n]*")[ \t]*:"""),
 }
+
+
+def workflow_paths(directory=ROOT / ".github/workflows"):
+    """Workflows covered by the whole-file and download checks (docs/development.md, "Retried downloads")."""
+    return sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")])
 
 
 def refused(workflow):
@@ -556,9 +567,16 @@ class DownloadRetryTest(unittest.TestCase):
                 start = number + 2
         return found, bad
 
+    def test_the_guard_reads_both_workflow_extensions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            for name in ("ci.yml", "tools.yaml", "notes.txt"):
+                (directory / name).touch()
+            self.assertEqual(workflow_paths(directory), [directory / "ci.yml", directory / "tools.yaml"])
+
     def test_every_workflow_download_retries_and_is_checksummed(self):
         found = 0
-        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for path in workflow_paths():
             count, bad = self.downloads(path.read_text())
             found += count
             with self.subTest(file=path.name):
@@ -606,6 +624,23 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertTrue(self.downloads(workflow.replace(heading, replacement))[1])
         self.assertTrue(self.downloads(workflow.replace(setup, "        run: |\n"))[1])
 
+    def test_a_bare_tag_cannot_hide_the_linter_shell(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = "      - name: Install pinned linters\n"
+        self.assertEqual(workflow.count(step), 1)
+        changed = workflow.replace(step, step + "        ! 'shell': bash -n {0}\n")
+        self.assertEqual(self.downloads(changed), (3, ["node property"]))
+
+    def test_shell_negation_in_a_run_block_is_allowed(self):
+        self.assertEqual(refused("      - run: |\n          if ! cmd; then exit 1; fi\n"), [])
+
+    def test_a_punctuation_alias_cannot_supply_the_linter_shell_key(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = "      - name: Install pinned linters\n"
+        self.assertEqual(workflow.count(step), 1)
+        changed = workflow.replace(step, "      - name: &.s shell\n        *.s : bash -n {0}\n")
+        self.assertEqual(self.downloads(changed), (3, ["node property"]))
+
     def test_a_wider_step_layout_cannot_hide_a_shell_override(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         start = workflow.index("  workflow-and-shell-lint:\n")
@@ -627,8 +662,17 @@ class DownloadRetryTest(unittest.TestCase):
                      "defaults: {run: {working-directory: .}}\n"],
         "escape": ['        name: "b\\u0061sh -n {0}"\n', '        name: "\\x41"\n', '        name: "\\U00000041"\n'],
         "node property": ["    env: &d {}\n", "    env: *d\n", "    name: !!str y\n", "        &a shell: bash\n",
-                          "        !!str shell: bash\n", "    env: !!map {}\n"],
-        "explicit key": ["        ? shell\n        : bash -n {0}\n", "      - ? run\n        : make mutation\n"],
+                          "        !!str shell: bash\n", "    env: !!map {}\n",
+                          "        ! 'shell': bash -n {0}\n", "    name: ! tools\n",
+                          "    env: {key: ! value}\n", "    names: [! value]\n",
+                          "      - ! 'run': echo ready\n", "    name: !=tag tools\n",
+                          "    name: &.s shell\n", "        *.s : bash -n {0}\n",
+                          "    name: &/s shell\n", "    env: {*/s : bash}\n",
+                          "    name: && shell\n", "        *) : bash -n {0}\n"],
+        "explicit key": ["        ? shell\n        : bash -n {0}\n", "      - ? run\n        : make mutation\n",
+                         "      - {? run: echo ready}\n", "      - {? 'shell': 'bash -n {0}', run: echo ready}\n",
+                         "    steps: [? run: echo ready]\n", "      - {name: lint,? run: echo ready}\n",
+                         '    env: { ? "defau\\\n      lts": {}}\n'],
         "quoted key": ["        'shell': bash\n", '      - "run": echo ready\n', "    env: {'id': x}\n",
                        '"defaults": {}\n'.replace("defaults", "jobs")],
     }
@@ -642,7 +686,7 @@ class DownloadRetryTest(unittest.TestCase):
     def test_every_workflow_is_refused_for_any_unreadable_form(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         mutation = (ROOT / ".github/workflows/mutation.yml").read_text()
-        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for path in workflow_paths():
             with self.subTest(file=path.name):
                 self.assertEqual(refused(path.read_text()), [])
         for name, repros in self.REPROS.items():

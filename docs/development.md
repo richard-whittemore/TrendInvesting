@@ -302,14 +302,17 @@ does not fail a run. The versions and checksums are unchanged by this.
 - The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
   --retry-all-errors --connect-timeout 30 --max-time 300`. Use the default
   shell and start each download block with `set -euo pipefail`; a `shell:`
-  key anywhere in a workflow is refused. The guard reads workflows line by
-  line, not as YAML, so it refuses any workflow in `.github/workflows/` whose
-  text contains, anywhere: the word `defaults`; a `\u`, `\x` or `\U` escape;
-  an anchor, alias or tag at the start of a token (`&name`, `*name`, `!tag`);
-  an explicit key (`? `); or a quoted mapping key (`'key':`, `"key":`). Each
-  could hide a shell override, and none is needed. Layout, indentation and
-  comments are not checked. Quoted values are fine. The checksum
-  check must immediately follow the fetch.
+  key anywhere in a workflow is refused. The guard scans the full text of
+  every `.yml` and `.yaml` file in `.github/workflows/` for shell overrides,
+  regardless of layout, indentation or comment position. It refuses
+  `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
+  of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `)
+  or a quoted mapping key (`'key':`, `"key":`). These patterns apply inside
+  comments and quoted values too.
+  To recognise a download, the guard still requires the literal block layout
+  used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
+  six spaces, with no trailing comment. Indent the commands beneath it.
+  The checksum check must immediately follow the fetch.
   The URL ends the curl command so the shell cannot exit successfully between
   the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
