@@ -626,7 +626,8 @@ func (l MarginLimits) Validate() error {
 }
 
 // PaperAccountPrefix begins every IBKR paper trading account ID, and no live
-// account ID (IBKR: a paper account's ID starts "DU"; ADR 0025, point 3).
+// account ID (IBKR: a paper account's ID starts "DU"; ADR 0027, amendment of
+// 2026-10-17, "Mode binding").
 const PaperAccountPrefix = "DU"
 
 // accountMatchesMode binds the account to the mode: a paper configuration
