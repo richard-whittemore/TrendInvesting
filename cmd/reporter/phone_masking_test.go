@@ -247,6 +247,17 @@ func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 		{"no_digit", "hostDUPLICATEwest1", "hostDUPLICATEwest1"},
 		{"lowercase", "hostdu12345east", "hostdu12345east"},
 		{"too_short", "nodeDFABC1east", "nodeDFABC1east"},
+		// The documented boundaries: DU and four or more digits, DU or DF and
+		// five or more capitals and digits, a live U and seven or eight digits.
+		{"DU_six_digits", "xDU123456y", "x[redacted]y"},
+		{"DF_six_digits", "xDF123456y", "x[redacted]y"},
+		{"DU_four_digits", "xDU1234y", "x[redacted]y"},
+		{"DU_three_digits", "xDU123y", "xDU123y"},
+		{"DF_five_digits", "xDF12345y", "x[redacted]y"},
+		{"DF_four_digits", "xDF1234y", "xDF1234y"},
+		{"U_six_digits", "xU123456y", "xU123456y"},
+		{"U_seven_digits", "xU1234567y", "x[redacted]y"},
+		{"U_eight_digits", "xU12345678y", "x[redacted]y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkPhoneDelivery(t, configured, tc.delivery, tc.want)

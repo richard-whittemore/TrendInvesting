@@ -71,11 +71,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   month, which the owner runs before shipping a change.
 - Before a new engine build is installed, a **shadow replay** has it
   re-decide the sessions in copies of the server's durable logs and
-  compares each decision with production's; only sessions recorded under
-  the current rules version gate it (`ti-engine shadow-replay`,
-  `docs/manual/shadow-replay.md`); any undeclared difference in a log
-  recorded under the current rules blocks the install, and logs recorded
-  under older rules versions block it only if an account has no session
+  compares each decision with production's (`ti-engine shadow-replay`,
+  [shadow replay](docs/manual/shadow-replay.md#reading-the-result)).
+  Under current rules, any undeclared difference blocks installation.
+  A candidate refusal without the required evidence also blocks it, even
+  when every decision matches. Logs recorded under older rules versions
+  block it only if an account has no session
   compared, a log names no account, a configuration input or decision has
   a strategy identity difference, or the candidate's strategy identity
   was refused. An interruption before the verdict leaves no usable result.

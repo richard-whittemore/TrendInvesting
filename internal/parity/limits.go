@@ -237,24 +237,48 @@ func CheckIRALimits(cfg event.TargetWeightConfigurationPayload, run string, mont
 		return LimitReport{}, err
 	}
 	r := LimitReport{Run: run, Read: len(orders)}
-	exported, listed := map[string]bool{}, map[int]bool{}
+	exported := map[string]bool{}
+	// owner is the month whose export records each order ID as placed: an
+	// ID two exports both claim cannot be judged in either.
+	owner := map[int]string{}
 	for _, m := range months {
 		if exported[m.Month] {
 			return LimitReport{}, fmt.Errorf("parity: limits: %s is exported twice", m.Month)
 		}
 		exported[m.Month] = true
+		for _, id := range slices.Sorted(maps.Keys(m.Placed)) {
+			if first, ok := owner[id]; ok {
+				return LimitReport{}, fmt.Errorf("parity: limits: order %d is placed by both %s and %s", id, first, m.Month)
+			}
+			owner[id] = m.Month
+		}
 	}
+	// listedAs is the month each listed order is tagged for, or carrierOrder
+	// for an export carrier ("" for an order tagged for no month, which
+	// fails for its tag): a placed ID stands for the order its month
+	// placed only when the listing shows it as that month's order.
+	listedAs := map[int]string{}
 	placed := map[string]map[string][]Order{}
 	names := placedNames(months, orders)
 	byID := slices.SortedFunc(slices.Values(orders), func(a, b Order) int { return a.ID - b.ID })
 	for _, o := range byID {
-		listed[o.ID] = true
 		month, phase, why := iraOrderOf(o)
+		listedAs[o.ID] = month
+		if own, ok := owner[o.ID]; ok && month != "" && own != month {
+			// Placed by another month's export: it fails once, there,
+			// below, and is not judged again in the month of its tag.
+			continue
+		}
 		switch {
 		case why == "" && !exported[month]:
 			why = "no export for the month it was placed in"
 		case why == carrierOrder:
-			r.Carriers++
+			// A carrier a month's export records as placed fails there,
+			// below, and is not also counted as a carrier.
+			listedAs[o.ID] = carrierOrder
+			if _, placed := owner[o.ID]; !placed {
+				r.Carriers++
+			}
 			continue
 		}
 		if why != "" {
@@ -273,8 +297,13 @@ func CheckIRALimits(cfg event.TargetWeightConfigurationPayload, run string, mont
 	for i := range months {
 		m := &months[i]
 		for _, id := range slices.Sorted(maps.Keys(m.Placed)) {
-			if !listed[id] {
+			switch as, listed := listedAs[id]; {
+			case !listed:
 				r.unevaluated(m.Month, "", Order{ID: id}, m.Placed[id], "placed by the run, and not in the orders listing")
+			case as == carrierOrder:
+				r.unevaluated(m.Month, "", Order{ID: id}, m.Placed[id], "placed by the run, and listed as an export carrier")
+			case as != "" && as != m.Month:
+				r.unevaluated(m.Month, "", Order{ID: id}, m.Placed[id], "placed by the run, and listed as an order of "+as)
 			}
 		}
 		if err := r.month(cfg, m, placed[m.Month]); err != nil {
