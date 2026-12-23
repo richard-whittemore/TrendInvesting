@@ -1537,9 +1537,20 @@ reads or writes the other's reservation or restarts the other Gateway. One
 lock, `/var/lib/ti-gateway-heal/lock`, is shared by every healer, so only one
 recovery runs on the server at a time.
 
+Before a restart and again before starting the adapter, the healer checks the
+current Gateway invocation's journal. Only a line that is exactly
+`IBC: Login has completed` counts as a completed login. IBC's own complete
+date and time stamp in front of it (`2026-11-20 13:05:45:805 `), and
+whitespace around it, are allowed; any other text before or after it,
+including a partial stamp or one that is not a real date and time, is
+not. A quoted or negated mention (for example a
+diagnostic that ends with the line) and a second-factor prompt do not
+count. A later logout, login refusal, new IBC launch or failed launch
+invalidates the earlier completion.
+
 | Case | Healer action / journal row |
 |---|---|
-| Exit 3 with the remedy, outside windows, logged in, no recent restart | `eligible`: reserve the restart, restart the adapter's own Gateway once, wait at most ten minutes for “Login has completed” in the new invocation, then start only its own adapter by unit name; this is the same unattended login as the scheduled restarts |
+| Exit 3 with the remedy, outside windows, logged in, no recent restart | `eligible`: reserve the restart, restart the adapter's own Gateway once, wait at most ten minutes for a completed login in the new invocation, then start only its own adapter by unit name. This is the same unattended login as the scheduled restarts |
 | A Gateway invocation newer than this adapter’s loss has completed login | `already-restarted`: re-check the gates and start only its own adapter, without another restart |
 | Restart needed, but one occurred in the last two hours | `rate-limit`: nothing; the existing operational page stands |
 | Inside the adapter schedule, 23:40–01:00 ET, or the Sunday cold restart with a 10-minute margin either side | `window`: wait for the union to end, then re-check once; a changed schedule can still refuse recovery |
