@@ -16,8 +16,9 @@ import (
 // read a map keyed by exact spelling: a key stated twice, or in another
 // case, could carry state those checks never read. Refusing both makes the
 // checks and the decoder read the same keys (fail closed, ADR 0015). t is the
-// Go type raw decodes into; a value whose type is not a struct, pointer or
-// slice is skipped. A key that names no field in any case is left to the
+// Go type raw decodes into; pointers are followed, slices and arrays are
+// walked element by element, structs other than time.Time are walked field
+// by field, and any other value is skipped. A key that names no field in any case is left to the
 // strict decoder, which refuses it as unknown, and which keys a schema
 // version may state is left to the version checks.
 func checkExactKeys(raw []byte, t reflect.Type) error {
@@ -77,7 +78,7 @@ func walkExactKeys(decoder *json.Decoder, t reflect.Type, path string) error {
 			if !known {
 				for field := range fields {
 					if strings.EqualFold(field, key) {
-						return fmt.Errorf("the approval states %s, not %s as recorded; every key is spelt exactly", name, strings.TrimPrefix(path+"."+field, "."))
+						return fmt.Errorf("the approval states %s, not %s as its schema names it; every key is spelt exactly", name, strings.TrimPrefix(path+"."+field, "."))
 					}
 				}
 				fieldType = reflect.TypeFor[any]()
