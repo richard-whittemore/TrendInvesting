@@ -286,12 +286,33 @@ adapter suites, when `go` differs in any line but a comment from the job the
 test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
-The guard counts a `run:` command only in the job's `steps:` sequence.
-Text inside a block scalar such as `name: |` cannot supply a step.
-A key written with whitespace before its colon (`if :`) is refused: the
-guard counts no `run:` in a step or job that holds one; write `if:`. In
-`ci.yml` and `mutation.yml` the plain form check (see "Retried
-downloads") also refuses such a key anywhere in `jobs:`.
+The gating check compares the parsed job IDs with `go.needs`. The only
+exceptions are `go` itself and `deploy-amd64-shard`, which gates the deploy
+summary. An underscore in an ID or a comment after its colon makes no
+difference. The check reads conditions, settings and commands from each
+job and its own `steps` sequence. A multiline name cannot supply a job,
+and a dash inside an environment value cannot separate a command from
+its `if`. Use lowercase letters and hyphens for workflow, job and step
+keys, starting with a letter. This spelling rule does not apply to job IDs.
+The entire parsed `go` job and deploy summary must match their
+expected definitions, including the shell commands. Make reads its flags
+and extra makefiles from environment variables (`MAKEFLAGS`,
+`GNUMAKEFLAGS`, `MFLAGS`, `MAKEFILES` and others), so any name starting
+`MAKE` followed by a capital or underscore, `MFLAGS`, or `GITHUB_ENV`
+(through which a step sets variables for later steps; also spelled as the
+expression `github.env` or `github['env']`, in any case), anywhere in
+`ci.yml`, in the raw text or in a value as decoded, an action input or a
+comment, counts as no check run. The check matches these names as they
+are spelled in the file: a step that reaches the environment file only by
+building its name or path at run time (indirect expansion, a glob on the
+runner's file-command folder) is not seen by it, and is for review to
+refuse.
+
+Separate layout checks use the parser's boundaries to compare the required
+job, deploy summary and deploy test step line by line, ignoring blank lines
+and whole-line comments. Keep six spaces before each step dash in
+`go-amd64`. Write `if:` with no whitespace before the colon. The download
+checks below also refuse whitespace before a key's colon.
 
 The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
 `COVERAGE_MIN` variable in the environment, the one in `ci.yml` included, does
@@ -312,7 +333,8 @@ does not fail a run. The versions and checksums are unchanged by this.
   key anywhere in a workflow is refused. The guard scans the full text of
   every `.yml` and `.yaml` file in `.github/workflows/` for shell overrides,
   regardless of layout, indentation or comment position. It refuses
-  `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
+  YAML directives (including a switch to YAML 1.1), `defaults`, a `\u`,
+  `\x` or `\U` escape, an anchor, alias or tag at the start
   of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
   certain quoted keys, a carriage return or Unicode line break
   (U+0085, U+2028, U+2029), or any whitespace other than space, tab and
@@ -326,7 +348,19 @@ does not fail a run. The versions and checksums are unchanged by this.
   stops at the next matching quote, even if doubled or escaped. It misses
   `'it''s': ready` and `# "BASH_ENV": example` (the quote follows `#`).
 
-  To recognise a download, the guard still requires the literal block layout
+  After these text checks, the guard loads one YAML 1.2 document with
+  [ruamel.yaml](dependency-policy.md#ruamelyaml) in pure Python safe mode.
+  Invalid YAML, duplicate mapping keys and a second document fail the check.
+  The parser also catches quoted keys missed by the text check. Use plain
+  keys without `#`, merge keys (`<<`) or whitespace before the colon.
+
+  The guard reads each step's parsed `run` value and compares the download
+  count with the raw text. It checks for both spaces and tabs after
+  `curl` or `wget`, including a tab decoded from `\t` in a quoted value.
+  Either word anywhere in a command outside the recognised download form
+  fails the check, even a quoted executable or a second command following
+  a valid fetch. A multiline step name cannot supply a download.
+  Keep the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
   The checksum check must immediately follow the fetch.
@@ -343,57 +377,35 @@ does not fail a run. The versions and checksums are unchanged by this.
   anywhere in either workflow, even in comments or values. This covers
   block and inline `env` mappings at workflow, job and step level.
 
-  Keep `jobs:` last. Within it, every non-comment line indented exactly
-  two spaces must be a job heading (lowercase letters, digits or hyphens
-  followed by a colon). Write top-level keys at column one and the checked
-  job's keys at four spaces, using lowercase letters and hyphens and
-  starting with a letter. Write `steps:` alone as a direct key of that job.
-  The Go prefetch guard accepts step dashes aligned with `steps:` or
-  indented deeper. The separate gating-job check requires six spaces
-  before each step dash in `go-amd64`.
+  The guard selects `jobs.go-amd64` in `ci.yml` and `jobs.mutation` in
+  `mutation.yml` from the parsed document. Only the selected job's own
+  `steps` sequence supplies commands. The parser determines where a job,
+  step or scalar ends. The prefetch check therefore accepts `jobs:` in
+  any position, with a trailing comment or different indentation.
+  A single document may have start and end markers. A
+  `needs: [build, lint]` list, a quoted name, a multiline plain name
+  containing quotes and a `>-` header on the line after `- name:` all work.
+  A block scalar can also be a list item. Expressions are scalar text,
+  so the guard needs no special rules for braces or quotes inside them.
+  The separate gating check still requires its layout above.
 
-  Throughout `jobs:` the two workflows it reads must use the plain
-  form: outside block scalars (such as `run: |`), whole-line and trailing
-  `#` comments and `${{ }}` expressions, any `'`, `"`, `{` or `[` on a
-  line refuses the whole file, with a message naming the line. No
-  quoted or flow value is read, so none can supply or hide a job or
-  step boundary. A key may not contain `#`, and may not have whitespace
-  before its colon. Write a list as a block
-  sequence (`- item` lines) and a command that needs quotes as a block
-  scalar. Put the `|` or `>` and any modifiers on the same line as its
-  key. A header on its own, or after a bare list dash (`- |`), could
-  continue a plain value, so it refuses the file.
-
-  Write a condition that needs quotes inside `${{ }}`. The guard strips
-  comments first, then reads each expression as one plain word. An expression
-  may not contain `{` or `}` between its delimiters, even in a string,
-  so `${{ format('{0}', github.run_id) }}` refuses the file. An expression
-  that holds `: `, ` #` or an unbalanced quote, or is followed directly
-  by `#`, also refuses the file.
-
-  The file must have exactly one `jobs` line, written `jobs:` with
-  nothing after it, and no line starting with `{`, `[`, `---` or `...`.
-  Other workflows are not read by this guard.
-
-  The guard refuses `container` on the checked job because a container
-  can change `PATH` before the fetch.
-  At workflow level and on the checked job, `env` allows only
-  `COVERAGE_MIN`, `GOTOOLCHAIN`, `SHELLCHECK_VERSION` and `SHELLCHECK_SHA256`.
-  For these settings and the action inputs below, use a nonempty block
-  mapping; at workflow level a single-line mapping in braces also works
-  (inside `jobs:` the plain form rules it out). Write each key once,
-  unquoted, followed by a colon and whitespace. Use one-line literal values
-  made of ASCII letters, digits, dots, underscores or hyphens, quoted only
-  at workflow level. Keep comments on separate lines. When reading `env`
-  and `with` mappings, the guard ignores whole-line comments. Expressions
-  cannot supply a mapping, key or value.
+  Use lowercase letters and hyphens for workflow and checked job keys,
+  starting with a letter. The guard refuses `container` on the checked job
+  because a container can change `PATH` before the fetch. At workflow level
+  and on the checked job, `env` allows only `COVERAGE_MIN`, `GOTOOLCHAIN`,
+  `SHELLCHECK_VERSION` and `SHELLCHECK_SHA256`. For these settings and
+  the action inputs below, use a nonempty block or flow mapping. Values
+  must be one-line literals made of ASCII letters, digits, dots, underscores
+  or hyphens. They may be quoted. The parser separates YAML comments,
+  including trailing ones, from values. Expressions cannot supply a
+  setting, action input or mapping.
 
   From the first step through the expected `make check-main` or
-  `make mutation` step **inclusive**, use block mappings. Align each
-  step's keys with its first key after the dash and give it exactly one
-  of `run` and `uses`. A nested `run` does not count. The guard rejects
-  a flow-style step even between the fetch and that make step. It stops
-  reading step layout once it finds that command.
+  `make mutation` step **inclusive**, use block mappings with exactly
+  one direct `run` or `uses` key. A flow-style step still fails, even
+  between the fetch and that make step. The guard stops checking step
+  layout once it finds that command. Job settings anywhere in the
+  mapping, including after the steps, still apply.
 
   Before the fetch, the guard accepts only these steps.
 
@@ -403,11 +415,11 @@ does not fail a run. The versions and checksums are unchanged by this.
     The only allowed actions and their optional `with` keys are
     `actions/checkout` (`persist-credentials`), `actions/setup-go`
     (`go-version-file`, `cache`) and `actions/setup-python` (`python-version`).
-    `python-version` must be a one-line plain literal; neither a `>-`
-    block nor an expression works here. The guard does not check how
-    YAML reads it: `3.12` (as in `mutation.yml`) reads as the number
-    3.12 and works, but `3.10` reads as 3.1. Write a version that ends
-    in zero with its patch number, such as `3.10.16`.
+    `python-version` must be a one-line literal. A `>-` block or an
+    expression fails. The guard preserves the spelling of scalars for
+    these checks, including `true` as a shell command. GitHub can read
+    an unquoted `3.10` as 3.1. Quote it or include the patch number,
+    such as `3.10.16`.
   - A `run` step with optional `name`, `id` and `if` and no other keys.
     Use simple `true`, `echo` or `printf` commands. The guard refuses a first
     `printf` argument starting with `-v` after shell quote removal, a line
@@ -425,9 +437,14 @@ does not fail a run. The versions and checksums are unchanged by this.
   Those failures get another try. For public modules Go checks `go.sum`
   first and consults the signed checksum database if the sum is missing.
 - Ruff and mutmut use `pip install --retries 5` for failed connections.
-  `--require-hashes` still refuses a mismatched file.
+  The workflow runner uses `pip download --retries 5` to cache the
+  ruamel.yaml wheel. Every run checks the wheel's SHA-256 against
+  `scripts/ci-jobs/requirements.txt` before installing a verified copy
+  into a fresh private directory with `pip install --no-index`.
+  A mismatched cache entry stops the run. All these pip commands use
+  `--require-hashes`.
 
-Each Go try and the entire Ruff install, including pip's retries, run under
+Each Go try, Ruff install and ruamel.yaml download or install, including pip's retries, runs under
 `timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
 The Go script reports which try timed out (124) or was killed (137) on stderr.
 The mutmut install has no deadline of its own yet. In CI it relies on the
