@@ -218,7 +218,12 @@ snapshot and the adapter stops. `operator approve` and the engine's start
 check refuse the log (`the rebalance in progress of ... cannot be read
 back: broker snapshot ... lists order ..., which was retired as never
 sent`), the reporter refuses it and pages `<account>: the reporter cannot
-read the journal`, and the dashboard's sell card says to start no run (ADR 0026, point 2, note of 2026-12-18). Keep the log
+read the journal`, and the dashboard's sell card names the listed order and
+says to start no run (ADR 0026, point 2, note of 2026-12-18). The same holds
+when the snapshot's row cannot be read but may be the retired order, and
+for an older log whose retirement read-back would now refuse, say because an
+earlier snapshot could not be read: a later listing of that order still
+stops the log (`... which the log retired as never sent`). Keep the log
 unchanged. In IBKR, check the order, its fills and the position, and end
 the order there. Then run the IRA again by `docs/runbooks/durable-log.md`,
 "An unrecoverable log", with the owner's attestation of what IBKR shows.

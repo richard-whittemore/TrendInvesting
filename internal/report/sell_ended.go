@@ -64,14 +64,14 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 		o, _ := log.reports.Order(id)
 		a := sellEndedAlert(instance, end, o, log.buyPhase(o.Released.Tag), log.history[id])
 		if log.contradicted {
-			// A retirement the log shows may be the one IBKR's listing
-			// disproved, so the page states no order as ended or never
-			// sent and gives no hand-sale steps (ADR 0026, point 2, note
-			// of 2026-12-18; fail closed, AGENTS.md).
+			// IBKR's listing disproved a retirement in this log, so the
+			// page names the listed order, states no order as ended or
+			// never sent and gives no hand-sale steps (ADR 0026, point 2,
+			// note of 2026-12-18; fail closed, AGENTS.md).
 			r := o.Released
 			label, stop := stopUnits(instance)
 			a.Title = fmt.Sprintf("%s: IBKR listed an order retired as never sent; reconcile before any run", label)
-			a.Body = fmt.Sprintf("%s Order %s, the rebalance's sell of %s, may still be working at IBKR. To act safely: %s; sell nothing by hand until IBKR shows no open order for the account from any client.", log.buyPhase(r.Tag), r.ClientOrderID, r.InstrumentID, stop)
+			a.Body = fmt.Sprintf("%s %s Order %s, the rebalance's sell of %s, is not shown ended here until the account is reconciled. To act safely: %s; sell nothing by hand until IBKR shows no open order for the account from any client.", log.buyPhase(r.Tag), log.contradiction, r.ClientOrderID, r.InstrumentID, stop)
 		}
 		out = append(out, a)
 	}

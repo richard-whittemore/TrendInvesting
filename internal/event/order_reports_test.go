@@ -379,6 +379,12 @@ func TestOrderReportsAnUnreadableSnapshotMarksEveryOrder(t *testing.T) {
 		"list folded long s":  `{"account_id":"ira","open_orders":[],"open_orderſ":[]}`,
 		"marker repeated":     `{"account_id":"ira","unreadable":[],"unreadable":[],"open_orders":[]}`,
 		"marker malformed":    `{"account_id":"ira","unreadable":"open-orders","open_orders":[]}`,
+		"marker null entry":   `{"account_id":"ira","unreadable":[null],"open_orders":[]}`,
+		"marker padded":       `{"account_id":"ira","unreadable":["open-orders "],"open_orders":[]}`,
+		"marker folded":       `{"account_id":"ira","unreadable":["Open-Orders"],"open_orders":[]}`,
+		"marker unknown":      `{"account_id":"ira","unreadable":["positions","orders"],"open_orders":[]}`,
+		"marker unordered":    `{"account_id":"ira","unreadable":["positions","net-liquidation"],"open_orders":[]}`,
+		"marker repeats one":  `{"account_id":"ira","unreadable":["positions","positions"],"open_orders":[]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := event.NewOrderReports()
@@ -572,6 +578,25 @@ func TestOrderReportsCheckListingsRefusesARetiredOrder(t *testing.T) {
 		if err := r.CheckListings(in); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
 			t.Errorf("%s: listing the retired order = %v, want a refusal", name, err)
 		}
+	}
+	// A row that cannot be read may be any order of its account, the
+	// retired one too, even when its identifiers read exactly and only
+	// another field repeats: it is refused, not skipped (fail closed,
+	// AGENTS.md; ADR 0026, point 2, note of 2026-12-18).
+	for name, row := range map[string]string{
+		"status repeated":    `{"client_order_id":"tw-a","instrument_id":"AAA","status":"Submitted","status":"Cancelled"}`,
+		"remaining repeated": `{"client_order_id":"tw-a","instrument_id":"AAA","remaining_quantity":1,"Remaining_Quantity":0}`,
+		"identifier damaged": `{"client_order_id":"tw-x","instrument_id":7}`,
+		"row not an object":  `"tw-a"`,
+	} {
+		in := event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(`{"account_id":"ira","open_orders":[` + row + `]}`)}
+		if err := r.CheckListings(in); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
+			t.Errorf("%s: an unreadable row beside the retired order = %v, want a refusal", name, err)
+		}
+	}
+	other := event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(`{"account_id":"joint","open_orders":[{"client_order_id":"tw-x","instrument_id":7}]}`)}
+	if err := r.CheckListings(other); err != nil {
+		t.Errorf("an unreadable row of another account = %v, want it to pass", err)
 	}
 	beside := event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(`{"account_id":"ira","open_orders":[{"client_order_id":"tw-x","instrument_id":7},{"client_order_id":"tw-a","instrument_id":"AAA"}]}`)}
 	if err := r.CheckListings(beside); err == nil || !strings.Contains(err.Error(), "retired as never sent") {

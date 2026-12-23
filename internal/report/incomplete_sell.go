@@ -100,8 +100,10 @@ type sellLog struct {
 	// contradicted is set when a readable listing names an order the log
 	// shows retired as never sent: the retirement was wrong, the engine
 	// refused the listing, and the run must stop for a person (ADR 0026,
-	// point 2, note of 2026-12-18; fail closed, AGENTS.md).
-	contradicted bool
+	// point 2, note of 2026-12-18; fail closed, AGENTS.md). contradiction
+	// is the first such listing's refusal, which names the listed order.
+	contradicted  bool
+	contradiction string
 	// buys follows the released buys by the same rule; buyReleased holds
 	// their client order IDs, so a re-recorded release is read once.
 	buys        *event.OrderReports
@@ -150,8 +152,12 @@ func readSells(entries []journal.Entry) sellLog {
 		}
 		switch e.Type {
 		case event.BrokerSnapshotEventType:
-			if log.reports.CheckListings(e) != nil || log.buys.CheckListings(e) != nil {
-				log.contradicted = true
+			err := log.reports.CheckListings(e)
+			if err == nil {
+				err = log.buys.CheckListings(e)
+			}
+			if err != nil && !log.contradicted {
+				log.contradicted, log.contradiction = true, fmt.Sprintf("Broker snapshot %s %v.", e.ID, err)
 			}
 			log.reports.LearnListings(e)
 			for _, o := range log.buys.LearnListings(e) {

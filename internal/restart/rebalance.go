@@ -208,6 +208,10 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	// refusedPrevious is the previous log the refused approval names: "" for
 	// a first run's, nil when it names none it can be read for.
 	var refusedPrevious *string
+	// loggedRetired holds the orders whose unmarked retirement the log
+	// records but this read refuses (an earlier snapshot that could not be
+	// read marks every order); a later listing of one still disproves it.
+	loggedRetired := map[string]bool{}
 	refusals := journal.Refusals(entries)
 	for i, entry := range entries {
 		env := entry.Envelope
@@ -279,8 +283,18 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		switch env.Type {
 		case event.BrokerSnapshotEventType:
 			// Before 1.47.0 a listed order's retirement may have no refusal
-			// mark. The listing still rules it out (ADR 0026, point 2).
-			reports.LearnListings(env)
+			// mark. The listing still rules it out (ADR 0026, point 2). No
+			// snapshot's refusal is marked (event.RecordsRefusal), so every
+			// snapshot is read here, the ones the run refused too. A listing
+			// of an order whose retirement the log accepted but this read
+			// refuses shows that retirement was wrong too: the log is not
+			// read back (ADR 0026, point 2, note of 2026-12-18; fail closed,
+			// AGENTS.md).
+			for _, o := range reports.LearnListings(env) {
+				if loggedRetired[o.Released.ClientOrderID] {
+					return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s lists order %s, which the log retired as never sent; the listing shows it reached IBKR, so the retirement was wrong: reconcile the account with IBKR and start a fresh run", env.ID, o.Released.ClientOrderID))
+				}
+			}
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
 			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.LimitOrderLifecycleInputVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil && p.AccountID == accountID {
@@ -300,7 +314,9 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		case event.OrderRetiredEventType:
 			var p event.OrderRetiredPayload
 			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil && p.AccountID == accountID {
-				_, _ = reports.Retire(p)
+				if _, err := reports.Retire(p); err != nil {
+					loggedRetired[p.ClientOrderID] = true
+				}
 			}
 		case event.RebalanceClearedEventType:
 			var p event.RebalanceClearedPayload

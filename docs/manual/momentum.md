@@ -274,23 +274,33 @@ Other orders that never went out can still be retired.
 
 Each row of the list is read on its own. A row the engine cannot read, or
 one with no client order ID or no instrument, with a space before or after
-either, or stating either twice, may be any of the account's orders, so then
-none of them can be retired as never sent. A snapshot whose account or
-open-order list cannot be read, that states a field twice, or that marks the
-list unreadable, may be about any order, so none can be retired; one such
-reading, say while the Gateway reconnects, is enough. Its readable rows still
-count: one naming an order already retired is refused as below. Such an order
-stays in the rebalance in progress. While the adapter runs, confirm in IBKR
-that no open order exists for the account from any client, then end the
+either, or stating any field twice, may be any of the account's orders, so
+then none of them can be retired as never sent. A snapshot whose account or
+open-order list cannot be read, that states a field twice, that marks the
+list unreadable, or whose list of unreadable parts holds anything but the
+exact names of known parts in order (a blank, a null, a padded or misspelt
+name), may be about any order, so none can be retired; one such reading, say
+while the Gateway reconnects, is enough. Its readable rows still count: one
+naming an order already retired is refused as below, and so is an unreadable
+row in an account with an order already retired, since it may be that order.
+
+**A retirement refused this way.** The order was never retired: it stays in
+the rebalance in progress, as working. While the adapter runs, confirm in
+IBKR that no open order exists for the account from any client, then end the
 rebalance as `docs/runbooks/missed-rebalance.md`, "A stuck rebalance
 (rebalance-in-progress)", says. If the adapter stopped because the engine
 refused the order's retirement, those steps cannot complete: start no run and
 stop for the developer, who settles the pending retirement
-([redelivery](redelivery.md)) before any fresh run. An order IBKR lists after its retirement was accepted
-reached IBKR after all: the engine refuses that snapshot and the adapter
-stops. The log then cannot start a fresh run, the reporter refuses it, and
-the dashboard's sell page says to reconcile (see
-[restart](restart.md), "An order IBKR listed after it was retired").
+([redelivery](redelivery.md)) before any fresh run.
+
+**A retirement accepted and then disproved.** An order IBKR lists after its
+retirement was accepted reached IBKR after all; it is not in the rebalance
+in progress, and the steps above do not apply. The engine refuses that
+snapshot and the adapter stops. Stop and reconcile the account with IBKR
+before any further run: the log cannot start a fresh run, the reporter
+refuses it, and the dashboard's sell page names the listed order and says to
+reconcile (see [restart](restart.md), "An order IBKR listed after it was
+retired").
 
 ## The hard limits in plain words
 

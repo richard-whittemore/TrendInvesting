@@ -204,14 +204,24 @@ func (r *OrderReports) LearnListings(in Envelope) (listed []*ReportedOrder) {
 // lists an order retired as never sent: the listing shows it reached IBKR,
 // so the retirement was wrong and the run stops for a person to reconcile
 // (ADR 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md). Every
-// readable row counts, in a listing that is not whole too. It changes
-// nothing.
+// readable row counts, in a listing that is not whole too. A row that cannot
+// be read, a repeated field of any kind included, may be any order of its
+// account (LearnListings), so it is refused when that account holds an order
+// retired as never sent, not skipped. It changes nothing.
 func (r *OrderReports) CheckListings(in Envelope) error {
 	accounts, rows, _ := listingRows(in)
 	for _, l := range rows {
 		if o, ok := r.orders[l.ClientOrderID]; ok && l.readable && o.Retired &&
 			slices.Contains(accounts, o.Released.AccountID) && o.Released.InstrumentID == l.InstrumentID {
 			return fmt.Errorf("lists order %s, which was retired as never sent; the listing shows it reached IBKR, so the retirement was wrong: reconcile the account with IBKR and start a fresh run", l.ClientOrderID)
+		}
+		if l.readable {
+			continue
+		}
+		for id, o := range r.orders {
+			if o.Retired && slices.Contains(accounts, o.Released.AccountID) {
+				return fmt.Errorf("has an open-order row that cannot be read and may list order %s, which was retired as never sent; if it does, the retirement was wrong: reconcile the account with IBKR and start a fresh run", id)
+			}
 		}
 	}
 	return nil
@@ -230,7 +240,8 @@ type listedRow struct {
 // keys matched as encoding/json matches them (refuseDuplicateKeys). whole is
 // false when the payload is no object, repeats a key, states no single exact
 // account (exactID), has no single list or a null one, or has a marker of
-// unreadable parts that is repeated, malformed or names the open orders: such
+// unreadable parts that is repeated, malformed, names the open orders or
+// holds any entry that is not exactly a known component in order: such
 // a listing may hide any order and blocks retirement across every account,
 // while its readable rows still count as evidence (ADR 0026, point 2, note of
 // 2026-12-18; fail closed, AGENTS.md).
@@ -275,6 +286,15 @@ func listingRows(in Envelope) (accounts []string, rows []listedRow, whole bool) 
 			if json.Unmarshal(f.value, &unreadable) != nil || slices.Contains(unreadable, BrokerComponentOpenOrders) {
 				whole = false
 			}
+			for i, c := range unreadable {
+				// An entry that is not exactly a known component in strictly
+				// ascending order, as BrokerSnapshotPayload's Validate
+				// requires, says nothing sure of the open orders.
+				known := c == BrokerComponentExcessLiquidity || c == BrokerComponentNetLiquidation || c == BrokerComponentPositions
+				if !known || (i > 0 && c <= unreadable[i-1]) {
+					whole = false
+				}
+			}
 		}
 	}
 	if len(accounts) != 1 || lists != 1 || markers > 1 {
@@ -291,7 +311,8 @@ type objectField struct {
 
 // objectFields returns every key of a JSON object in order, repeats
 // included, so a repeated key's earlier copy is not lost to encoding/json's
-// last-wins rule (refuseDuplicateKeys).
+// last-wins rule: evidence of a listing in either copy is kept (ADR 0015;
+// ADR 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md).
 func objectFields(raw []byte) ([]objectField, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	open, err := decoder.Token()

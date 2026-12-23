@@ -717,3 +717,29 @@ func TestRecoveryReadsFractionalReportsAtTheirDeclaredVersions(t *testing.T) {
 		})
 	}
 }
+
+// An older log may accept a retirement that read-back refuses, because an
+// earlier snapshot could not be read; a later readable listing of that
+// order still disproves the retirement the log accepted, so the log is not read back until a person reconciles the
+// account (ADR 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md).
+func TestAListingAfterAnOlderRetirementBehindAnUnreadableSnapshotIsNotReadBack(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	orders := run.month()
+	o := orders[0]
+	run.apply("broker:unreadable", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, run.hash, afterMonth, map[string]any{
+		"account_id": o.AccountID, "unreadable": []string{event.BrokerComponentOpenOrders}, "open_orders": []any{}})
+	for _, buy := range orders {
+		run.retire(buy)
+	}
+	run.apply("broker:listed", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, run.hash, afterMonth,
+		listingOf(t, o.ClientOrderID, o.AccountID, o.InstrumentID).Envelope.Payload)
+	entries := unmarked(run.recorder.Entries())
+	if got, err := restart.RebalanceAtEnd(entries, "run-1.log"); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
+		t.Errorf("rebalance = %s, %v; want a refusal", describeRebalance(got), err)
+	}
+	approval := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{RebalanceInProgress: &event.RebalanceInProgress{
+		DecisionID: janDecision, DecisionTime: time.Date(2025, time.January, 31, 21, 0, 0, 0, time.UTC), Phase: event.RebalancePhaseBuysWorking, ClientOrderIDs: ids(orders)}}}
+	if err := restart.CheckRebalanceInProgress(entries, approval, "run-1.log"); err == nil {
+		t.Error("an approval carrying the orders as working was accepted")
+	}
+}

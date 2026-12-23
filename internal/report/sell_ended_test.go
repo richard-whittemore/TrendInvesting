@@ -863,3 +863,26 @@ func TestAListingAfterARetirementSaysToReconcile(t *testing.T) {
 		})
 	}
 }
+
+// The reconcile page names the order IBKR's listing showed was wrongly
+// retired, and does not say an unrelated sell that ended may still be
+// working (ADR 0026, point 2, note of 2026-12-18).
+func TestTheReconcilePageNamesTheListedOrder(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(at, sell, event.OrderLifecycleStatusCanceled)
+	buy := run.releaseBuy(at.Add(time.Minute), "tw-buy-a", "CCC")
+	run.sellRetire(at.Add(2*time.Minute), buy)
+	run.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", at.Add(3*time.Minute),
+		event.BrokerSnapshotPayload{AccountID: buy.AccountID, AsOf: at.Add(3 * time.Minute), Positions: []event.BrokerPosition{},
+			OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-1", ClientOrderID: buy.ClientOrderID, InstrumentID: buy.InstrumentID,
+				Side: buy.Side, RemainingQuantity: buy.Quantity, Status: event.BrokerOrderWorking}}})
+	got := sellEnded(t, run)
+	if len(got) != 1 || !strings.Contains(got[0].Body, "tw-buy-a") || strings.Contains(got[0].Body, "tw-sell-a, the rebalance's sell of AAA, may still be working") ||
+		!strings.Contains(got[0].Title, "reconcile before any run") {
+		t.Fatalf("pages = %+v, want one naming the listed buy, not the cancelled sell, as possibly working", got)
+	}
+}
