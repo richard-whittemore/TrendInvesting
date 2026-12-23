@@ -426,10 +426,24 @@ func TestTheVerdictCheckAcceptsThisBuildsReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shadow-replay of the committed logs = %v\n%s", err, report)
 	}
-	check := exec.Command("python3", filepath.Join("..", "..", "scripts", "shadow-replay", "verdict.py"))
+	verdictCheckAccepts(t, report)
+}
+
+// verdictCheckAccepts fails t unless the strict verdict check of the release
+// and the nightly run (scripts/shadow-replay/verdict.py) takes report as a
+// PASS. The script is read here, not by the child, so Go's test cache counts
+// it as an input: a change to verdict.py alone re-runs the tests that call
+// this.
+func verdictCheckAccepts(t *testing.T, report string) {
+	t.Helper()
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "shadow-replay", "verdict.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := exec.Command("python3", "-c", string(script))
 	check.Stdin = strings.NewReader(report)
 	if out, err := check.CombinedOutput(); err != nil {
-		t.Fatalf("verdict.py refused this build's passing report: %v %s\n%s", err, out, report)
+		t.Fatalf("verdict.py refused a passing report: %v %s\n%s", err, out, report)
 	}
 }
 

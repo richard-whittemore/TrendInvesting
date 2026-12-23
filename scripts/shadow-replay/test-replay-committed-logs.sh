@@ -204,6 +204,9 @@ result 'a truncated older-rules note' "$exact; 2 log(s)\n" 0 FAIL
 result 'a PASS with trailing data after a NUL' "$exact\000other\n" 0 FAIL
 result 'a FAIL followed by a PASS' "FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
 result 'two PASS lines' "$exact\n$exact\n" 0 FAIL
+result 'a malformed FAIL before a PASS' "FAIL : 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'a malformed PASS before a PASS' "PASS truncated\n$exact\n" 0 FAIL
+result 'an indented FAILED before a PASS' "  FAILED one\n$exact\n" 0 FAIL
 result 'a FAIL line with a passing exit status' "$exact\nFAIL: two\n" 0 FAIL
 result 'a report that goes on after its PASS line' "$exact\nmore\n" 0 FAIL
 result 'an exact match with older logs' "$exact$older\n" 0 PASS
@@ -228,9 +231,12 @@ rm -rf "$work/result" && mkdir "$work/result"
 STANDIN_REPORT='PASS: every decision\n' STANDIN_EXIT=0 \
   "$fake/scripts/shadow-replay/write-release-result.sh" "$work/ti-engine" "$work/result" >"$work/out" 2>&1 || fail "recording an incomplete report failed"
 test "$(tail -n 1 "$work/result/shadow-replay.txt")" = FAIL || fail "the writer trusted a truncated PASS from a successful replay script"
+rm -rf "$work/result" && mkdir "$work/result"
 s=0
 "$writer" "$work/missing" "$work/result" >"$work/out" 2>&1 || s=$?
+test "$s" = 0 || fail "recording a missing engine exited $s"
 test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = FAIL || fail "a missing engine is not a FAIL"
+(cd "$work/result" && { sha256sum -c shadow-replay.sha256 2>/dev/null || shasum -a 256 -c shadow-replay.sha256; }) >/dev/null || fail "a missing engine's FAIL has no matching checksum"
 # No result can be written, or none is asked for: the step fails.
 s=0
 "$writer" "$work/ti-engine" "$work/no-such-folder" >"$work/out" 2>&1 || s=$?

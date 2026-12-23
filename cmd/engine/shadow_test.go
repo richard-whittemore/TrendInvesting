@@ -217,6 +217,9 @@ func TestADeclaredDifferencePassesWithItsDeclarationShown(t *testing.T) {
 			t.Errorf("the report does not state %q:\n%s", want, report)
 		}
 	}
+	// The strict verdict check takes this declared-difference PASS too
+	// (docs/manual/shadow-replay.md, "In the release and nightly on main").
+	verdictCheckAccepts(t, report)
 
 	// A declaration for another session covers nothing: the difference
 	// fails the replay, and the unused declaration is listed.

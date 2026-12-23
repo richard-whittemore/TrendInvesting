@@ -132,7 +132,7 @@ as the last line of its report. `scripts/shadow-replay/verdict.py` checks
 the full PASS line from `internal/shadow/report.go` (a Go test feeds it this build's own report, so the two cannot drift apart unseen), including the session
 and log counts, the exact match or count of declared differences, and the
 optional note about logs recorded under older rules. A missing or truncated
-verdict, any line that starts with `FAIL`, a second line that starts with `PASS`, or anything after the verdict
+verdict, any other line that, after any leading spaces, starts with `PASS` or `FAIL` (well formed or not), or anything after the verdict
 fails the replay, even if the engine exited 0.
 
 - **In the release.** The release workflow (`release.yml`) builds the

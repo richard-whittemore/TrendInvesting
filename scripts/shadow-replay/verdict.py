@@ -13,7 +13,10 @@ PASS = re.compile(
     rb"(?: exactly|, but for [1-9][0-9]* declared difference\(s\) shown above)"
     rb"(?:; [1-9][0-9]* log\(s\) recorded under older rules are reported above)?\n?"
 )
-VERDICT = re.compile(rb"\s*(?:PASS|FAIL)(?::|\s*$)")
+# Every line that begins with PASS or FAIL, after any leading spaces, counts
+# as a verdict, well formed or not, so a malformed earlier verdict cannot
+# hide behind a complete last line (fail closed, AGENTS.md rule 5).
+VERDICT = re.compile(rb"\s*(?:PASS|FAIL)")
 
 
 def passed(report):
