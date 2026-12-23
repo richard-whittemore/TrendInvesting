@@ -122,7 +122,9 @@ class RefetchTest(unittest.TestCase):
 
     def test_refetch_cannot_be_combined_with_a_firing(self):
         for extra in (["--session", str(WARM)], ["--backfill-from", str(BASE)],
-                      ["--run-env", str(self.job.root / "run.env")]):
+                      ["--run-env", str(self.job.root / "run.env")],
+                      ["--config", str(self.job.root / "c.json")], ["--engine-log", str(self.job.root / "r.log")],
+                      ["--streams", str(self.job.root / "streams")], ["--settle-minutes", "5"]):
             with self.subTest(extra=extra):
                 before = self.snapshot()
                 status, _, err = self.refetch(DAY, *extra)

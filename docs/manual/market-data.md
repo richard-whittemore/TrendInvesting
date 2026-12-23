@@ -2172,6 +2172,11 @@ Recover the original listing from evidence.
    must be absent. The [recording checks](#recording) apply to every bar,
    including agreement with any surviving universe bars. A refusal exits
    non-zero and leaves the recordings unchanged. Keep the quarantined file.
+   One failure is different: if the output says the file is recorded but its
+   folder could not be synced, the new grouped file is already in place.
+   Keep it, never quarantine it, and run the command again only after the
+   folder's disk is healthy: the retry then refuses because the file exists,
+   which is expected. Go on to step 3.
    Success prints the new path. No stream is written by this command.
 
 3. Check each current run that already published the day. Use that account's
@@ -2186,7 +2191,11 @@ Recover the original listing from evidence.
    follow **A file already written differs** under [The daily data job](#the-daily-data-job)
    for a fresh run. Never edit a timestamp or replace a published file.
    Where the check passes or the day was never published, let the next
-   firing proceed. If the first warm-up had failed, repeat that warm-up.
+   firing proceed. If that weekday's last timer firing has already run
+   (08:05 New York for Boost, 08:15 for the IRA), start the job by hand
+   (`sudo systemctl start ti-data.service` or `ti-data@trad-ira.service`),
+   or the day's stream waits for the next weekday. If the first warm-up had
+   failed, repeat that warm-up.
 
 ## Upgrading to dividend currency conversion
 

@@ -1720,8 +1720,10 @@ def parse(argv):
                          "recordings reach, however many (a morning firing checks at most {})".format(MAX_REENCODED))
     args = ap.parse_args(argv)
     if args.refetch:
-        if args.session or args.backfill_from or args.run_env or args.engine != ENGINE:
-            ap.error("--refetch cannot be combined with a firing or warm-up")
+        if (args.session or args.backfill_from or args.run_env or args.engine != ENGINE
+                or args.config or args.engine_log or args.streams or "--settle-minutes" in argv
+                or any(a.startswith("--settle-minutes=") for a in argv)):
+            ap.error("--refetch cannot be combined with a firing, warm-up or its options")
     elif args.refetch_kind:
         ap.error("--refetch-kind requires --refetch")
     elif not (args.config and args.engine_log):
