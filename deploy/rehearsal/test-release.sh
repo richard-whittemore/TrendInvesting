@@ -2566,7 +2566,7 @@ fi
 exec "$real_awk" "\$@"
 STUB
 chmod +x "$work/path/awk"
-for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat open-current-tags read-current-tags tags-open tags-read \
+for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat linked-moved linked-moved-rollback open-current-tags read-current-tags tags-open tags-read \
     installing-link neither linked-build damaged-build dangling-auto dangling-rollback linked-mark mark-stat \
     listing build-stat releases-file releases-dangling releases-linked orphan-marker \
     replaced-stat replaced-file replaced-link replaced-dangling tags-stat tags-link tags-dangling tags-fifo current-fifo \
@@ -2654,6 +2654,13 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
           FAIL_RECORD=$release_dir/moved FAIL_AT=os.lstat
           reason="malformed $FAIL_RECORD" ;;
       esac ;;
+    linked-moved | linked-moved-rollback)
+      # A well-formed list reached through a link is still refused: it may
+      # name other programs than the move between these two builds.
+      mv "$release_dir/moved" "$TI_PREFIX/list"
+      ln -s "$TI_PREFIX/list" "$release_dir/moved"
+      if test "$bad" = linked-moved-rollback; then args=(--rollback); fi
+      reason="malformed $release_dir/moved" ;;
     dangling-auto | dangling-rollback | linked-mark | mark-stat)
       case $bad in
         dangling-auto) args=(--auto-only v1.3.0) ;;

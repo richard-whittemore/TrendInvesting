@@ -321,6 +321,11 @@ sys.stdout.buffer.write(line)
   if ! state_installing=$(state_entry "$releases/installing" file); then
     problem="${problem:+$problem, }malformed $releases/installing"
   fi
+  # Rollback and install read the move list in every mode, so a link or an
+  # unstatable entry is refused here too (docs/manual/server.md, "Release state").
+  if ! moved=$(state_entry "$releases/moved" file); then
+    problem="${problem:+$problem, }malformed $releases/moved"
+  fi
   if ! state_replaced=$(state_entry "$releases/.replaced" directory); then
     problem="${problem:+$problem, }malformed $releases/.replaced"
     state_replaced=invalid
@@ -332,8 +337,6 @@ sys.stdout.buffer.write(line)
       problem="inconsistent release state in $releases: current is missing but previous exists"
     elif test -n "$state_installing"; then
       problem="inconsistent release state in $releases: current and previous are missing but installing exists"
-    elif ! moved=$(state_entry "$releases/moved" file); then
-      problem="malformed $releases/moved"
     elif test -n "$moved"; then
       problem="inconsistent release state in $releases: current and previous are missing but moved exists"
     elif ! saved=$(python3 -I -c '
