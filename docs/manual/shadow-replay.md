@@ -272,10 +272,13 @@ fresh-run approval.
   `cmd/engine/testdata/shadow-replay/expected.json`, which the release, the
   nightly run and `make check` all pass with `-expected` when it exists.
   A declaration there must name its `session` and one exact `record_id`
-  (no `*` prefix): the committed logs are never rewritten, so a broader
-  declaration would exempt every later change of that kind in that log for
-  as long as its rules version is current. `make check` refuses a broader
-  one (`TestTheCommittedDeclarationsAreNarrow`).
+  (no trailing `*`). It covers exactly one difference. If the same record
+  changes in two logs, add one entry per log, so a single entry never
+  covers a second difference unseen; a resumed log's copy of the log it
+  resumed counts as a log of its own. The committed logs are never rewritten,
+  so a broader declaration would exempt every later change of that kind
+  in that log for as long as its rules version is current. `make check`
+  refuses a broader one (`TestTheCommittedDeclarationsAreNarrow`).
 - **When an entry is removed.** An entry stays while the log it covers is
   under the current rules: that log still differs, and always will, so
   removing the entry fails the replay. Remove an entry in the pull request
@@ -441,11 +444,30 @@ decides it:
 
 `reference`, `reason`, `strategy` (`boost` or `momentum`), `record_type`
 and `kind` are required; `session` (a New York date) and `record_id` (an
-exact ID, or a prefix ending in `*`) narrow it. The kind is required so a
-declaration of changed records never covers records the candidate stops
-making (a candidate that stops planning orders shows `not re-decided`, which
-a `changed` declaration does not cover). A declaration names a strategy,
-never an account. The replay refuses a declaration whose section is not a
+exact ID, or a prefix ending in `*`) narrow it.
+
+A declaration naming one `session` and one exact `record_id` covers
+**exactly one difference** across the replay. A second match in the same
+log or another log fails the replay unless another declaration covers it.
+If the same record is meant to change in two logs, list the declaration
+twice, once per log.
+A resumed run's log begins with a copy of the log it resumed (ADR 0027 §6),
+so a record committed before a crash appears again in each later log of
+the chain that copied it. A record committed after a resume is not in the
+log that was resumed, and a record past the end of an abandoned attempt's
+copy is not in that attempt's log. Each log under the current rules that
+reports the differing record needs its own exact entry, and no more (logs
+under older rules are reported, not declared); for copied server logs, a
+declaration without `session`, or with a `record_id` prefix, may be used
+instead.
+A declaration that omits either field or ends its `record_id` in `*` still
+covers every matching difference.
+
+The kind is required so a declaration of changed records never covers
+records the candidate stops making (a candidate that stops planning orders
+shows `not re-decided`, which a `changed` declaration does not cover).
+A declaration names a strategy, never an account.
+The replay refuses a declaration whose section is not a
 heading of the cited file (its anchor as GitHub links it), a file the
 candidate does not hold, a reference with a `.` or `..` segment, or a field
 it does not know. Records made in another order are named `reordered` even

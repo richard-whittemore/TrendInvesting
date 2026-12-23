@@ -76,6 +76,77 @@ func TestDeclareMarksEachCoveredDifferenceAndTheDeclarationsUsed(t *testing.T) {
 	}
 }
 
+func TestDeclareRepeatedDifferences(t *testing.T) {
+	// Both committed Momentum 1.43.0 logs record this release on the
+	// same date with different payloads (docs/manual/shadow-replay.md,
+	// "Declaring an expected difference").
+	diff := Difference{Kind: KindChanged, Type: event.OrderReleasedEventType,
+		Session: "2025-01-31", ID: "risk-order-released:tw-7b9fecbc0909ec2bb6afb26f"}
+	exact := Declaration{Strategy: "momentum", RecordType: diff.Type, Kind: diff.Kind,
+		Session: diff.Session, RecordID: diff.ID}
+
+	t.Run("one entry across two logs", func(t *testing.T) {
+		declarations := []Declaration{exact}
+		logs := []LogReport{
+			{Name: "momentum-1.43.0-held.log", Strategy: "momentum", Account: "trad-ira"},
+			{Name: "momentum-1.43.0.log", Strategy: "momentum", Account: "trad-ira"},
+		}
+		used := map[int]bool{}
+		for i := range logs {
+			logs[i].Run = Run{Sessions: []string{diff.Session}, Differences: []Difference{diff}}
+			Declare(logs[i].Strategy, &logs[i].Run, declarations, used)
+		}
+		if logs[0].Run.Differences[0].Declared != &declarations[0] || logs[1].Run.Differences[0].Declared != nil {
+			t.Error("one exact declaration must cover only the first log's difference")
+		}
+		var out bytes.Buffer
+		pass, err := WriteReport(&out, "candidate", logs)
+		if err != nil || pass || !strings.Contains(out.String(), "FAIL: 1 undeclared difference(s)") {
+			t.Errorf("WriteReport = %v, %v, want one undeclared difference:\n%s", pass, err, out.String())
+		}
+	})
+
+	t.Run("one entry within a log", func(t *testing.T) {
+		declarations := []Declaration{exact}
+		run := Run{Differences: []Difference{diff, diff}}
+		Declare("momentum", &run, declarations, map[int]bool{})
+		if run.Differences[0].Declared != &declarations[0] || run.Differences[1].Declared != nil {
+			t.Error("one exact declaration must cover only the first difference in the log")
+		}
+	})
+
+	t.Run("two identical entries", func(t *testing.T) {
+		declarations := []Declaration{exact, exact}
+		run := Run{Differences: []Difference{diff, diff}}
+		used := map[int]bool{}
+		Declare("momentum", &run, declarations, used)
+		for i, d := range run.Differences {
+			if d.Declared != &declarations[i] || !used[i] {
+				t.Errorf("difference %d should use declaration %d, used = %v", i, i, used)
+			}
+		}
+	})
+
+	for _, tc := range []struct{ name, session, id string }{
+		{"no session", "", diff.ID},
+		{"no record ID", diff.Session, ""},
+		{"record prefix", diff.Session, "risk-order-released:*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broad := exact
+			broad.Session, broad.RecordID = tc.session, tc.id
+			declarations := []Declaration{broad}
+			run := Run{Differences: []Difference{diff, diff}}
+			Declare("momentum", &run, declarations, map[int]bool{})
+			for i, d := range run.Differences {
+				if d.Declared != &declarations[0] {
+					t.Errorf("broad declaration missed difference %d", i)
+				}
+			}
+		})
+	}
+}
+
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }

@@ -187,12 +187,24 @@ func (d Declaration) Matches(strategy string, diff Difference) bool {
 	return d.RecordID == "" || d.RecordID == diff.ID
 }
 
-// Declare marks each difference of run that a declaration covers with the
-// first declaration covering it, and marks in used the index of each
-// declaration that covered one.
+// Exact reports whether the declaration names one session and one exact
+// record ID (no trailing "*"). Such a declaration covers exactly one
+// difference across the whole replay, in whichever log it is first seen
+// (docs/manual/shadow-replay.md, "Declaring an expected difference").
+func (d Declaration) Exact() bool {
+	return d.Session != "" && d.RecordID != "" && !strings.HasSuffix(d.RecordID, "*")
+}
+
+// Declare marks each difference with the first available matching declaration
+// and records its index in used. An exact declaration covers one difference
+// across the replay (docs/manual/shadow-replay.md, "Declaring an expected
+// difference"). Share the same declarations and used map across all runs.
 func Declare(strategy string, run *Run, declarations []Declaration, used map[int]bool) {
 	for i := range run.Differences {
 		for j := range declarations {
+			if used[j] && declarations[j].Exact() {
+				continue
+			}
 			if declarations[j].Matches(strategy, run.Differences[i]) {
 				run.Differences[i].Declared = &declarations[j]
 				used[j] = true

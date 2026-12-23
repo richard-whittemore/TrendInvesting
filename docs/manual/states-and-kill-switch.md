@@ -620,6 +620,25 @@ time the market was closed. The alarm is urgent for `no-reading` only if
 at least 30 minutes have elapsed and the snapshot reports the market open.
 Otherwise the level stands.
 
+**A ratio the engine cannot hold never reaches it.** Two figures that are
+each a valid number can still divide to infinity: a positive net
+liquidation too small to divide by (around 1e-307 dollars), for example. A
+positive net liquidation can also be too small for the engine's numbers and
+round to zero. The adapter marks the figure it cannot state unreadable
+(Excess Liquidity for the ratio, net liquidation for the rounding) and
+sends nothing built from it: no margin reading that tick, and the day's
+broker snapshot is read up to four times in all, then refused, and the
+adapter stops for a person. The extra snapshot for an urgent sale is
+different: a read that fails is logged, the adapter does not stop, and the
+sale waits for the next scheduled snapshot ([IBKR adapter](ibkr-adapter.md),
+"The margin ratio", "The extra full snapshot for an urgent sale" and "What
+can go wrong"). Were a snapshot with the figure marked unreadable ever to
+reach the engine, it would be no reading, under the 30-minute rule above;
+tests hold the engine to that with the records the adapter builds. The
+engine itself does not yet check the ratio of a record that states both
+figures readable, so it relies on the adapter for this. IBKR's two-decimal
+figures should never cause any of this.
+
 **The adapter sends the margin readings** to a Boost engine on rules version
 1.36.0 or later ([when, and when not](ibkr-adapter.md#the-margin-reading-during-the-day)).
 With an older engine or an older adapter there are none: the only Excess
