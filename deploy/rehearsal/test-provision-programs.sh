@@ -91,6 +91,10 @@ cat >"$work/scenario.sh" <<'SCENARIO'
     command mkdir -p "$(dirname "$dest")"
     if test -d "$dest"; then dest=$dest/$(basename "$src"); fi
     if test "${FAIL_ENGINE_INSTALL:-0}" = 1 && test "$src" = "$work/dist/ti-engine"; then return 1; fi
+    # Another build lands in TI_DIST between the operator check and its copy.
+    if test "${SWAP_OPERATOR_ON_COPY:-0}" = 1 && test "$src" = "$work/dist/operator"; then
+      printf '\000buildinfo.Version=swapped-build\000' >>"$src"
+    fi
     if test "${FAIL_BUILD_INSTALL:-0}" = 1 && test "$dest" = "$work/root/opt/trend-investing/bin/.BUILD.new"; then return 1; fi
     command cp "$src" "$dest"
     command chmod "${2}" "$dest"
@@ -536,8 +540,9 @@ import sys
 calls = Path(sys.argv[1]).read_text().splitlines()
 b, d = sys.argv[2], sys.argv[3]
 engine_move = calls.index(f'mv -f {b}/.ti-engine.new {b}/ti-engine')
-op = calls.index(f'install -m 0755 {d}/operator {b}/operator')
-assert engine_move < op
+op = calls.index(f'install -m 0755 {d}/operator {b}/.operator.new')
+published = calls.index(f'mv -f {b}/.operator.new {b}/operator')
+assert engine_move < op < published
 PYCODE
 # e. A failed engine install leaves operator alone.
 reset_operator
@@ -588,6 +593,17 @@ run_services
 operator_kept 'operator beside an engine with no BUILD'
 grep -Fq 'operator in '"$work/dist"' is build new-build, but the engine it would run beside is build new-build; '"$bin"'/BUILD is missing; operator left as it is' "$work/out" || fail "missing no-BUILD diagnostic: $(cat "$work/out")"
 mv "$work/staged-engine" "$work/dist/ti-engine"
+# k. A staged operator replaced after its check is never published: the bytes
+# installed are the bytes checked, renamed into place.
+reset_operator
+printf 'new-build\n' >"$bin/BUILD"
+export SWAP_OPERATOR_ON_COPY=1
+run_services
+unset SWAP_OPERATOR_ON_COPY
+operator_kept 'operator replaced in TI_DIST after its check'
+test ! -e "$bin/.operator.new" || fail 'a refused operator copy was left in bin'
+grep -Fq 'operator in '"$work/dist"', the installed engine or '"$bin"'/BUILD changed during this run' "$work/out" || fail "missing changed-mid-run diagnostic: $(cat "$work/out")"
+cp "$work/stamped-operator" "$work/dist/operator"
 
 # Exercise the build entry point with local stand-ins for Go compilation.
 mkdir -p "$work/build-repo/deploy" "$work/build-repo/scripts" "$work/build-tools"

@@ -40,6 +40,10 @@ installed engine cannot read. Otherwise the installed `operator` is left as it
 is and the log says so, naming both builds; the other programs still go in.
 The step decides this before copying anything, and installs `operator` only
 after `ti-engine`, so a failed engine install never leaves a newer `operator`.
+It copies `operator` in beside the installed one, checks that copy, the
+installed engine and `BUILD` again, and only then renames it into place: the
+bytes installed are the bytes checked, and an interrupted copy leaves the old
+`operator`.
 It also installs `ti-data` from that same directory.
 `TI_DATA_BUILD` can select a different data-job file. With `TI_DIST` unset,
 the build directory defaults to `dist/` beside `deploy/`.

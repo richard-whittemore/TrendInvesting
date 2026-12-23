@@ -1117,16 +1117,22 @@ $busy"
   done
   # Only after ti-engine is installed, so a failed engine install never
   # leaves a newer operator beside the older engine (server.md, Installing a build).
-  # Checked again just before the copy: no release appeared, the staged
-  # operator is still the approved build, and the engine and BUILD now are.
+  # The copy is staged beside the installed one and checked again there: no
+  # release appeared, the staged bytes are still the approved build, and the
+  # engine and BUILD now are. Only then is it renamed into place, so the bytes
+  # published are the bytes checked and an interrupted copy leaves the old one.
   local op_now
-  if test "$operator_ok" = 1 && { test -e "$current" || ! op_now=$(build_stamp "$dist/operator") || test "$op_now" != "$op_stamp" ||
-    test "$(build_stamp "$bin/ti-engine")" != "$op_stamp" || ! valid_build_identity "$bin/BUILD" || test "$(cat "$bin/BUILD")" != "$op_stamp"; }; then
-    operator_ok=0
-    log "operator in $dist, the installed engine or $bin/BUILD changed during this run, or a release is now installed; operator left as it is (docs/manual/server.md, \"Installing a build\")"
+  if test "$operator_ok" = 1; then
+    install -m 0755 "$dist/operator" "$bin/.operator.new" || die "could not stage operator; the other programs are installed, operator unchanged"
+    if test -e "$current" || ! op_now=$(build_stamp "$bin/.operator.new") || test "$op_now" != "$op_stamp" ||
+      test "$(build_stamp "$bin/ti-engine")" != "$op_stamp" || ! valid_build_identity "$bin/BUILD" || test "$(cat "$bin/BUILD")" != "$op_stamp"; then
+      operator_ok=0
+      rm -f "$bin/.operator.new"
+      log "operator in $dist, the installed engine or $bin/BUILD changed during this run, or a release is now installed; operator left as it is (docs/manual/server.md, \"Installing a build\")"
+    fi
   fi
   if test "$operator_ok" = 1; then
-    install -m 0755 "$dist/operator" /opt/trend-investing/bin/operator
+    mv -f "$bin/.operator.new" "$bin/operator" || die "could not replace operator"
     log "installed operator from $dist"
   elif ! test -e "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && ! test -f "$dist/operator"; then
     log "no $dist/operator: operator is not installed (deploy/build-engine.sh builds it)"
