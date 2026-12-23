@@ -39,6 +39,10 @@ type allowance struct {
 	phrases []string
 }
 
+// acknowledgeAlert points to the server procedure for identifying a masked
+// key (alerts-and-dashboard.md, "Account numbers on the phone").
+const acknowledgeAlert = `Run operator acknowledge with the full key, looking it up on the server if the phone shows [redacted] (alerts and dashboard, "Account numbers on the phone")`
+
 // whatToDo pairs each alert title's format with what the owner does now: the
 // first sentence of the "What you do" cell of that title's row in the owner's
 // manual, as a phone shows it (a link's text without its target, no backticks
@@ -60,7 +64,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale of %s withheld (%s)",
 		"Check the Gateway and the adapter; if snapshots stay old and you must sell by hand, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), or the sale decided from the next good snapshot can go out beside yours.", nil, &byHand{}},
 	{"%s: engine %s (%s)",
-		"Acknowledge it with the key at the end of its text (operator acknowledge, operator), then work the halted-account runbook.", nil, nil},
+		acknowledgeAlert + ", then follow the halted-account runbook.", nil, nil},
 	{"%s: order %s rejected, two orders in a row; Boost buys stopped",
 		"Find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it.", nil, nil},
 	{"%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)",
@@ -88,7 +92,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: reading after the close could not stand for the close",
 		"Read this alert's full text on the reporter's other channels for the reason, and fix its cause before the month's last session.", nil, nil},
 	{"%s: %s withheld this month (missing mark: %s — %s)",
-		"Acknowledge the page.", nil, nil},
+		acknowledgeAlert + ".", nil, nil},
 	{"%s: the server's clock failed its check",
 		"Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time (server, \"The clock\").", nil, &byHand{exempt: map[string]allowance{"": {"the clock check run by hand, not an order", []string{"Run the check by hand"}}}}},
 	{"%s: IB Gateway is logged out",
@@ -126,7 +130,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: broker snapshot record could not be read",
 		"Look at the account in IBKR's own app and read the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); if the adapter has stopped, settle it by the IBKR adapter chapter, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", then, after an approved fresh run of the engine, the row \"awaits its reply from an earlier engine run\".", nil, nil},
 	{"%s: sale back to 98%% released for sending (%s)",
-		"Check IBKR for the order whose order reference is the client order ID in the alert.", nil, nil},
+		"Find the client order ID in the full alert on your private ntfy server or the dashboard, then check IBKR for an order with that order reference.", nil, nil},
 	{"%s: sale back to 98%% released, not sent (%s)",
 		"If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR.", nil, &byHand{}},
 	{"%s: sale back to 98%% filled %s of %s (%s)",
@@ -154,7 +158,7 @@ var whatToDo = []whatToDoEntry{
 			"": {"it clears an incident and starts a fresh run to release the held sell, and orders no sale by hand", []string{"leaves the sell refused", "an open sell of it", "the sell ended", "\"A sell held back\""}},
 		}}},
 	{"%s: state at reporter start: %s",
-		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and the key it gives (operator, \"Acknowledging an alert\").", nil, nil},
+		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and its full key, read on the server (operator, \"Acknowledging an alert\").", nil, nil},
 	{"%s: %s failed",
 		"Read the unit's row in its chapter (the engine's or the adapter's; for the data job, server, \"The data job fails\"), journalctl -u <unit> for the whole reason, then start the engine or the adapter as that row says.", nil, nil},
 	{"%s: %s still failing",
