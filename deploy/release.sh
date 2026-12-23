@@ -264,6 +264,15 @@ print("present")
 check_state() {
   local name value problem='' saved
   state_recovery=
+  # Never consult records, locks or kept copies through a redirected store.
+  if test -L "$releases"; then
+    problem="$releases is a symbolic link"
+    case $mode in
+      status) log "$problem"; exit 0 ;;
+      installed) printf 'ti-release: %s\n' "$problem" >&2; state_current='' state_previous=''; return ;;
+      *) die "$problem. Nothing installed. Check the release directory" ;;
+    esac
+  fi
   for name in current previous; do
     if ! value=$(python3 -I -c '
 import os, re, stat, sys
@@ -285,17 +294,26 @@ sys.stdout.buffer.write(line)
 ' "$releases/$name" 2>/dev/null) || { test -n "$value" && ! valid_release "$value"; }; then
       problem="${problem:+$problem, }malformed $releases/$name"
       value=
+    elif test -n "$value" && ! state_entry "$releases/$value/.tags" file >/dev/null; then
+      problem="${problem:+$problem, }malformed $releases/$value/.tags"
+      value=
     fi
     printf -v "state_$name" '%s' "$value"
   done
   if ! state_installing=$(state_entry "$releases/installing" file); then
     problem="${problem:+$problem, }malformed $releases/installing"
   fi
-  if { test -e "$releases" || test -L "$releases"; } && test ! -d "$releases"; then
+  if ! state_replaced=$(state_entry "$releases/.replaced" directory); then
+    problem="${problem:+$problem, }malformed $releases/.replaced"
+    state_replaced=invalid
+  fi
+  if test -e "$releases" && test ! -d "$releases"; then
     problem="$releases is not a directory"
   elif test -z "$problem" && test -z "$state_current"; then
     if test -n "$state_previous"; then
       problem="inconsistent release state in $releases: current is missing but previous exists"
+    elif test -n "$state_installing"; then
+      problem="inconsistent release state in $releases: current and previous are missing but installing exists"
     elif ! saved=$(python3 -I -c '
 import os, re, stat, sys
 try:
@@ -547,7 +565,12 @@ moved_list() {
 # each program DIR/checksums.txt lists and no other: a lost line would
 # otherwise read as a program held back.
 check_tags() {
-  test -e "$1/.tags" || return 0
+  local tags
+  if ! tags=$(state_entry "$1/.tags" file); then
+    echo "cannot verify $1/.tags as a regular file" >&2
+    return 1
+  fi
+  test -n "$tags" || return 0
   awk 'NR == FNR { want[$2] = 1; next }
     NF != 3 || !($1 in want) || seen[$1]++ || $2 !~ /^[A-Za-z0-9._-]+$/ || ($3 != "none" && ($3 !~ /^[0-9a-f]+$/ || length($3) != 64)) { bad = 1 }
     END { for (p in want) if (!(p in seen)) bad = 1; exit bad }' "$1/checksums.txt" "$1/.tags" && return 0
@@ -743,7 +766,9 @@ if test "$mode" = status; then
   else
     echo "lock: none"
   fi
-  if test -e "$releases/.replaced"; then
+  if test "$state_replaced" = invalid; then
+    echo ".replaced: cannot verify a real directory. Leave it in place for the owner"
+  elif test -n "$state_replaced"; then
     if test -d "$releases/.lock" && test "$lock_stale" = 0; then
       echo ".replaced: kept build $(kept_tag) at $releases/.replaced; while the lock is held it belongs to the running release and must not be touched"
     elif test -d "$releases/.lock"; then
@@ -1006,7 +1031,8 @@ refuse_if_engine_busy
 # (which holds the old build at .replaced for a moment) is told another release
 # is running, not given a false ALERT. Until the full trap exists, only the lock
 # is removed on exit.
-if test ! -e "$releases" && test ! -L "$releases"; then install -d -m 0755 "$releases"; fi
+test ! -L "$releases" || die "$releases is a symbolic link, so nothing changed. Check the release directory before retrying"
+if test ! -e "$releases"; then install -d -m 0755 "$releases"; fi
 test -d "$releases" || die "$releases is not a directory; nothing changed. Check it before retrying"
 lock=$releases/.lock
 mkdir "$lock" 2>/dev/null || die "another ti-release is running (or died: run sudo ti-release --status, check pgrep -af ti-release shows nothing, then sudo rm -r $lock)"
@@ -1015,8 +1041,8 @@ printf '%s\n' "$$" >"$lock/pid" || true
 check_state
 # A build kept at .replaced by an earlier failed save is the only copy: refuse,
 # before the full exit trap (which clears .replaced) exists, until it is moved.
-if test -e "$releases/.replaced"; then
-  die "ALERT: a kept build (tag $(kept_tag)) was left at $releases/.replaced by an earlier failed save; move it to $releases/<that tag> (or to a dot-prefixed name such as $releases/.aside-<that tag>) by hand first; nothing installed"
+if test -n "$state_replaced"; then
+  die "ALERT: a kept build (tag $(kept_tag)) is at $releases/.replaced. Stop and ask the owner to check it. Do not move .replaced onto an existing $releases/<tag>. Keep both folders (docs/manual/server.md, Release state). Nothing installed"
 fi
 keep_replaced=0
 trap 'close_window; rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true; rm -rf "$releases/.staging"; test "$keep_replaced" = 1 || rm -rf "$releases/.replaced"' EXIT
@@ -1029,7 +1055,7 @@ write_state() {
     || ! mv -f "$tmp" "$releases/$1" || ! flush "$releases"; then
     log "could not record $2 in $releases/$1. Check the disk and release state before retrying"
     if test "$keep_replaced" = 1; then
-      log "ALERT: the original build $tag is kept at $releases/.replaced. Check it before moving it by hand (docs/manual/server.md, Release state)"
+      log "ALERT: the original build $tag is kept at $releases/.replaced. Keep both folders for the owner to check (docs/manual/server.md, Release state)"
     fi
     return 1
   fi
@@ -1579,7 +1605,7 @@ snapshot_installed() {
   local d=$releases/initial p digest
   local failed="could not keep a copy of the programs installed by hand; nothing installed"
   mkdir "$d" || die "$failed. Check $d before retrying"
-  failed="$failed. $d was left; retries are refused until it is checked (docs/manual/server.md, Release state)"
+  failed="$failed. $d was left. The record current may already name initial. Run sudo ti-release --status before retrying (docs/manual/server.md, Release state)"
   if test -f "$bin/BUILD"; then cp "$bin/BUILD" "$d/BUILD" || die "$failed"; fi
   : >"$d/checksums.txt" || die "$failed"
   for p in $programs; do
@@ -1870,10 +1896,10 @@ if test "$mode" = release; then
   if ! write_tags "$stage" "$tag"; then
     kept=0
   elif test -d "$releases/$tag"; then
+    # A signal can run the exit trap as soon as mv returns. Protect the
+    # original weekend copies through the final flush (docs/manual/server.md, "Release state").
+    keep_replaced=1
     if mv "$releases/$tag" "$releases/.replaced"; then
-      # Only the original may hold the rollback build's weekend copies.
-      # Keep it until both records reach disk (docs/manual/server.md, "Release state").
-      keep_replaced=1
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
     else
       kept=0
@@ -1902,8 +1928,13 @@ if test "$mode" = release; then
   # previous goes first, as current_build expects.
   if test "$cur" != "$tag"; then write_state previous "$cur" || exit 1; fi
   write_state current "$tag" || exit 1
+  if ! flush_finished "$tag"; then
+    if test "$keep_replaced" = 1; then
+      die "$tag could not be forced to disk. The install is unfinished. Keep $releases/.replaced and $releases/$tag for the owner to check (docs/manual/server.md, Release state)"
+    fi
+    die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
+  fi
   keep_replaced=0
-  flush_finished "$tag" || die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
   end_moves
   # The copies kept with $cur stay with it while it is the previous build, so a
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the
