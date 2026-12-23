@@ -477,6 +477,9 @@ REFUSED = {
     "quoted key": re.compile(r"""(?m)(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)(?:'[^'\n]*'|"(?:[^"\n]|\\\n)*")[ \t]*:"""),
     # YAML also breaks lines at these, which the line patterns above never see.
     "line break": re.compile("[\r\u0085\u2028\u2029]"),
+    # YAML separates tokens only with space and tab; Python's strip() also removes these, so a key could pass as
+    # a comment or padding.
+    "unicode space": re.compile("[^\\S \t\n\r\u0085\u2028\u2029]"),
 }
 
 
@@ -536,9 +539,12 @@ def mapping_fields(lines, indent):
 
 
 def quotes_close_on_each_line(lines):
-    """Keep quoted values from supplying job or step boundaries (docs/development.md, "Retried downloads").
+    """Keep quoted values and flow collections from supplying job or step boundaries (docs/development.md,
+    "Retried downloads").
 
-    Block scalar content is text. For a list item, measure its indentation from the key after the dash.
+    Block scalar content is text. For a list item, measure its indentation from the key after the dash. Refuse,
+    rather than read, the forms that could hide where a value ends: a nested sequence item, a quoted key, a plain
+    key holding #, and a flow collection left open at the end of its line.
     """
     block_indent = None
     for line in lines:
@@ -553,14 +559,21 @@ def quotes_close_on_each_line(lines):
         if item:
             text = text[item.end():]
             indent += item.end()
+            if re.match(r"-[ \t]", text):
+                return False
+        brackets = re.sub(r"[ \t]+#.*$", "", text)
+        if sum(map(brackets.count, "{[")) != sum(map(brackets.count, "}]")):
+            return False
         field = re.match(r"""(?!['"])[^#]+?:[ \t]+""", text)
+        if not field and re.match(r"""[^'"]*#.*?:(?:[ \t]|$)""", text):
+            return False
         if field:
             text = text[field.end():]
             if re.fullmatch(r"[|>](?:[+-]?[1-9]?|[1-9][+-])(?:[ \t]+#.*)?", text.rstrip()):
                 block_indent = indent
-        if text.startswith('"') and not re.match(r'"(?:[^"\\]|\\.)*"', text):
-            return False
-        if text.startswith("'") and not re.match(r"'(?:[^']|'')*'(?!')", text):
+        quoted = re.match(r'"(?:[^"\\]|\\.)*"', text) if text.startswith('"') else (
+            re.match(r"'(?:[^']|'')*'(?!')", text) if text.startswith("'") else None)
+        if text.startswith(("'", '"')) and (not quoted or re.match(r"[ \t]*:", text[quoted.end():])):
             return False
     return True
 
@@ -1242,6 +1255,37 @@ jobs:
 """
                     self.assertEqual(refused(changed), [])
                     self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_forms_that_could_hide_a_job_boundary_refuse_the_prefetch(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        fake = '"Report\n  summary:\n      done"'
+        for quote in ('"', "'"):
+            fake_quoted = fake.replace('"', quote)
+            for setting in ("container: {image: ubuntu, env: {PATH: ./bin}}", "env: {PATH: ./bin}"):
+                # A nested sequence item, a quoted key with a doubled quote and a plain key holding #.
+                for opener in (f"    strategy:\n      matrix:\n        x:\n        - - {fake_quoted}",
+                               f"      - name: done\n        env:\n          'it''s': {fake_quoted}",
+                               f"      - name: done\n        env:\n          C#: {fake_quoted}"):
+                    with self.subTest(quote=quote, setting=setting, opener=opener):
+                        changed = workflow + f"{opener}\n        run: echo done\n    {setting}\n"
+                        self.assertEqual(refused(changed), [])
+                        self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+        # A flow collection that spans lines, with or without quotes inside it.
+        for flow in ("    services: {\n  summary:\n      {image: redis}}\n",
+                     "      - name: done\n        env: {NOTE: \"Report\n  summary:\n          done\"}\n"
+                     "        run: echo done\n"):
+            with self.subTest(flow=flow):
+                changed = workflow + flow + "    container: {image: ubuntu, env: {PATH: ./bin}}\n"
+                self.assertEqual(refused(changed), [])
+                self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+        # Whitespace outside space and tab (a no-break space before # starts a key, not a comment).
+        for space in ("\u00a0", "\u2003", "\x0b", "\x0c"):
+            with self.subTest(space=repr(space)):
+                changed = workflow.replace("  GOTOOLCHAIN: local\n",
+                                           "  GOTOOLCHAIN: local\n  " + space + "#NOTE: ${{ github.ref }}\n")
+                self.assertNotEqual(changed, workflow)
+                self.assertIn("unicode space", refused(changed))
+                self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
     def test_go_prefetch_accepts_quotes_closed_on_the_same_line(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")

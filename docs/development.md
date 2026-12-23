@@ -307,8 +307,9 @@ does not fail a run. The versions and checksums are unchanged by this.
   regardless of layout, indentation or comment position. It refuses
   `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
   of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
-  certain quoted keys, or a carriage return or Unicode line break
-  (U+0085, U+2028, U+2029). The guard reads workflow files with line endings
+  certain quoted keys, a carriage return or Unicode line break
+  (U+0085, U+2028, U+2029), or any whitespace other than space, tab and
+  newline (such as a no-break space, U+00A0). The guard reads workflow files with line endings
   untranslated and scans comments and quoted values too.
 
   The quoted-key pattern looks for `'key':` or `"key":` at the start of a
@@ -347,7 +348,12 @@ does not fail a run. The versions and checksums are unchanged by this.
   Throughout `jobs:`, a single- or double-quoted value must close on
   the line where it starts. This rule skips the contents of block
   scalars such as `run: |`. Text inside a multiline job name cannot
-  supply its steps.
+  supply its steps. Outside block scalars, the guard also refuses a
+  nested sequence item (`- -`), a quoted key (including one with a
+  doubled `''`), a plain key containing `#`, and a flow collection
+  (`{` or `[`) that does not close on the line where it opens. It
+  refuses these forms instead of reading them, so a valid workflow
+  written that way also fails; write it plainly instead.
 
   The guard refuses `container` on the checked job because a container
   can change `PATH` before the fetch.
