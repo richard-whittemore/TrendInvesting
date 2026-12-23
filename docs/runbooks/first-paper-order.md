@@ -163,8 +163,8 @@ server) and unreachable from another machine (step 3, from the Mac):
    hook at priority -10 and `tcp dport 4001-4004 iifname != "lo" drop`.
    `systemctl status ti-gateway-guard --no-pager` shows `active (exited)`.
 3. **Remote access.** From the Mac, `nc -vz -G 5 trend-investing-1 4002` must
-   time out while the Gateway is listening. The Tailscale policy can also
-   block this probe, so the `nft` listing is what shows the server's own guard.
+   time out while the Gateway is listening. This probe is also blocked by the Tailscale policy,
+   so the `nft` listing is what shows the server's own guard.
 
 Also follow the owner checks in
 [the server's own guard on the Gateway's ports](../manual/server.md#the-servers-own-guard-on-the-gateways-ports),
