@@ -173,7 +173,9 @@ A watchdog that restarts networking when the server's network interface fails
 and a page when CPU steal stays high also await installation, as does the
 reporter and dashboard build that keeps an order "released (send requested)"
 in the daily summary when the log marks its retirement refused, and says
-"Retirements not read" there when a mark in the log cannot be read. When something
+"Retirements not read" there, on a day the log records a retirement, when a
+mark in the log cannot be read: an order retired that day may then show as
+released or not be listed. When something
 goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;

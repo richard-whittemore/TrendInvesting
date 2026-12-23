@@ -71,7 +71,7 @@ func RenderText(s Summary) string {
 		b.WriteString("\n")
 	}
 	if s.RetirementsNotRead != "" {
-		fmt.Fprintf(&b, "Retirements not read: %s; an order retired today may show as released: check IBKR\n", s.RetirementsNotRead)
+		fmt.Fprintf(&b, "Retirements not read: %s; an order retired today may show as released or not be listed: check IBKR\n", s.RetirementsNotRead)
 	}
 	fmt.Fprintf(&b, "Refusals: %d\nFills:", s.Refusals)
 	if len(s.Fills) == 0 {

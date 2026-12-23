@@ -258,8 +258,9 @@ type Summary struct {
 	// RetirementsNotRead is why the day's retirements could not be read,
 	// when OrderLifecycles refuses the log (a mark it cannot read, anywhere
 	// before the day's end): no order is then called retired, and an order
-	// retired that day may show as released (fail closed, AGENTS.md; manual,
-	// "Reading the figures").
+	// retired that day may show as released, or not be listed when it was
+	// released on an earlier day (fail closed, AGENTS.md; manual, "Reading
+	// the figures").
 	RetirementsNotRead string `json:",omitempty"`
 }
 

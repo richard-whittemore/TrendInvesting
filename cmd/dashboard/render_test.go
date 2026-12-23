@@ -57,7 +57,7 @@ func TestDashboardNamesRetirementsItCouldNotRead(t *testing.T) {
 	if err := execPage(&buf, []account{{Summary: s}}); err != nil {
 		t.Fatal(err)
 	}
-	if want := "Retirements not read: a mark &lt;b&gt; not read; an order retired today may show as released: check IBKR"; !strings.Contains(buf.String(), want) {
+	if want := "Retirements not read: a mark &lt;b&gt; not read; an order retired today may show as released or not be listed: check IBKR"; !strings.Contains(buf.String(), want) {
 		t.Errorf("page lacks %q:\n%s", want, buf.String())
 	}
 }

@@ -546,7 +546,9 @@ it does not know and stops, where it would pass over a type it does not know
 - **`journal-query` refuses the log**, and so do the dashboard's tables made by
   it. Read the log's own lines instead.
 - **The check of your holdings after the close still counts a trade so marked**,
-  because the engine did count it. The daily summary lists it as any other.
+  because the engine did count it. The reporter sends no daily summary for
+  that log: it pages urgently that the journal cannot be read
+  ([alerts and dashboard](alerts-and-dashboard.md), "Reading the figures").
 
 What to do: leave the log unchanged, check every open order and trade at IBKR,
 and open an issue. The report is real, and the engine counted it, so do not

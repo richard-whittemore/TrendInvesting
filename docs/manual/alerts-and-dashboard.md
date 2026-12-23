@@ -2365,10 +2365,14 @@ account or does not follow the last accepted snapshot replaces none of them.
   A mark saying the engine failed on an input is different: the reporter
   then sends no daily summary for that log, and pages you urgently that the
   journal cannot be read. The dashboard still shows the day's orders, but
-  calls none of them retired from then on, and its Orders card says
-  "Retirements not read", with the reason: check IBKR for those orders. The
-  summary says the same under its orders whenever it cannot read a mark in a
-  log the reporter does read.
+  calls none of them retired from then on. On a day the log records a
+  retirement, its Orders card also says "Retirements not read", with the
+  reason, and that an order retired that day may show as released or not be
+  listed (one released on an earlier day gets no line): check IBKR for those
+  orders. A failure on a fill or a cancellation alone, on a day with no
+  retirement, gives only the general page that the orders cannot be read,
+  without that line. The summary says the same under its orders on such a
+  day whenever it cannot read a mark in a log the reporter does read.
 - "Open for information", near the end, names each alert for information that
   is still open when the summary is sent, and since when ("Action needed or
   for information", above). It is left out when there is none.

@@ -116,10 +116,12 @@ func TestARefusedThenAcceptedRetirementRetiresOnTheAcceptedDay(t *testing.T) {
 
 // TestADamagedMarkIsNamedBesideTheOrdersItHides: a mark the summary cannot
 // read (here a processing failure on one order's retirement) refuses the
-// whole log's retirements, so a later day's genuine retirement of another
-// order shows as released too. The summary names that beside its orders on
-// both days, instead of letting a retired order read as possibly at IBKR
-// with nothing said (fail closed, AGENTS.md; manual, "Reading the figures").
+// whole log's retirements. On the release's day both orders show as
+// released; on the later day of another order's genuine retirement that
+// order, released the day before, is not listed at all. The summary names
+// the unread retirements beside its orders on both days, instead of letting
+// a retired order read as possibly at IBKR, or vanish, with nothing said
+// (fail closed, AGENTS.md; manual, "Reading the figures").
 func TestADamagedMarkIsNamedBesideTheOrdersItHides(t *testing.T) {
 	s := newStream(t)
 	s.decided(0, 0.98)
@@ -141,6 +143,20 @@ func TestADamagedMarkIsNamedBesideTheOrdersItHides(t *testing.T) {
 		if contains(text, "retired without being sent") {
 			t.Errorf("%s: an order is called retired from a log whose marks do not read:\n%s", date, text)
 		}
+		if !contains(text, "; an order retired today may show as released or not be listed: check IBKR\n") {
+			t.Errorf("%s: the warning does not say a retired order may be missing:\n%s", date, text)
+		}
+	}
+	_, text := summaryText(t, s, "2024-01-02")
+	for _, id := range []string{"tw-a", "tw-b"} {
+		if !contains(text, id+" buy 9 SPY limit 101.00: released (send requested)\n") {
+			t.Errorf("the release's day does not show %s as released:\n%s", id, text)
+		}
+	}
+	// tw-b's own retirement day lists no line for it: only an applied
+	// retirement adds an earlier day's order (markRetired).
+	if got, text := summaryText(t, s, "2024-01-03"); len(got.Orders) != 0 || !contains(text, "Orders:\n  none\n") {
+		t.Errorf("tw-b's retirement day lists an order from a log whose marks do not read:\n%s", text)
 	}
 	// A day with no retirement names nothing.
 	if got, _ := summaryText(t, s, "2024-01-04"); got.RetirementsNotRead != "" {
