@@ -266,6 +266,9 @@ works it out itself. `--ranker` names the command that does:
 python3 -m marketdata encode ... --ranker "bin/universe-rank -config momentum.json"
 ```
 
+`universe-rank` refuses stray positional arguments and names the first one
+before reading the configuration or any snapshots.
+
 `universe-rank` (`go build -o bin/universe-rank ./cmd/universe-rank`) reads
 the IRA's own configuration file, which must say `"universe_input":
 "compact"` (it refuses `"bars"`), and answers, for each universe snapshot,
