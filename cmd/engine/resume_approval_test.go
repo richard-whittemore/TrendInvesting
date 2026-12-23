@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +15,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
-// recordedApprovalLog writes, at path, the durable log a Boost run of opts
+// recordedApprovalLog writes, at path, the durable log a run of opts
 // leaves when it records its configuration and then the approval, changed
 // by alter before it is applied, as the engine records it: through the
 // durable recorder, which commits a refused input without an acceptance
@@ -63,14 +66,11 @@ func recordedLog(t *testing.T, path string, opts options, second func(compositio
 	return recoverFile(t, path)
 }
 
-// TestACrashResumeRefusesALogWhoseRecordedApprovalWasRefused: a durable log
-// holding this run's configuration and then an approval this run refuses,
-// with nothing decided after it, is a valid chain the handler's repeated
-// refusal replays exactly, so the resume itself would succeed; but the
-// approval's state in force was never restored, and the run would open its
-// socket and decide with nothing approved. The resume refuses before it
-// creates its log or opens its socket (docs/manual/restart.md, "Resuming
-// after a crash"; ADR 0027, amended 2026-10-17; fail closed, AGENTS.md).
+// TestACrashResumeRefusesALogWhoseRecordedApprovalWasRefused: a Boost
+// approval input alone cannot show whether the handler accepted it. Resume
+// checks it before creating the log or opening the socket, including the
+// source and strategy version the handler ignores (docs/manual/restart.md,
+// "Resuming after a crash").
 func TestACrashResumeRefusesALogWhoseRecordedApprovalWasRefused(t *testing.T) {
 	approval := event.OperatorRunApprovedPayload{
 		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + event.HashPayload([]byte("synthetic run-0")),
@@ -92,10 +92,10 @@ func TestACrashResumeRefusesALogWhoseRecordedApprovalWasRefused(t *testing.T) {
 		{"an approval at a version this build does not read", "schema version", approval, func(e *event.Envelope) {
 			e.SchemaVersion = 99
 		}},
-		{"an approval an adapter supplied", "not the engine's", approval, func(e *event.Envelope) {
+		{"an approval an adapter supplied", "only the engine records an approval, so this resume would restore state in force from an approval the engine did not record", approval, func(e *event.Envelope) {
 			e.Source = "adapter"
 		}},
-		{"an approval of another build's strategy version", "strategy version", approval, func(e *event.Envelope) {
+		{"an approval of another build's strategy version", "in the log's own header and this build. The log is inconsistent", approval, func(e *event.Envelope) {
 			e.StrategyVersion = "another-build"
 		}},
 	} {
@@ -118,9 +118,33 @@ func TestACrashResumeRefusesALogWhoseRecordedApprovalWasRefused(t *testing.T) {
 	}
 }
 
-// TestACrashResumeOfAnApprovedLogStillStarts: a durable log whose recorded
-// approval this run accepts resumes as before, its approval restored by the
-// replay (ADR 0027).
+// TestACrashResumeRefusesABoostApprovalInAnIRALog: a recorded approval is
+// evidence. A strategy mismatch requires investigation, not a replacement
+// approval file (docs/manual/restart.md, "Resuming after a crash").
+func TestACrashResumeRefusesABoostApprovalInAnIRALog(t *testing.T) {
+	dir := t.TempDir()
+	crashed := momentumOptions(t, dir)
+	cfg := boostConfiguration(t, crashed.configPath)
+	recordedApprovalLog(t, crashed.logPath, crashed, event.OperatorRunApprovedPayload{
+		AccountID: cfg.AccountID, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + event.HashPayload([]byte("synthetic run-0")),
+		ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 2, 13, 0, 0, 0, time.UTC),
+		Boost: event.BoostStateInForce{Latched: new(false)},
+	}, func(*event.Envelope) {})
+	resumed := momentumOptions(t, dir)
+	resumed.resumePath = crashed.logPath
+	resumed.logPath = filepath.Join(dir, "run-2.log")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := run(ctx, resumed, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "Boost-shaped") || !strings.Contains(err.Error(), "momentum") ||
+		!strings.Contains(err.Error(), `docs/manual/restart.md, "Resuming after a crash"`) || strings.Contains(err.Error(), "operator approve") {
+		t.Fatalf("want a strategy mismatch directing the owner to investigate the recorded log, got %v", err)
+	}
+}
+
+// TestACrashResumeOfAnApprovedLogStillStarts: the first decision after
+// resume starts from the latch restored by replaying the recorded approval
+// (ADR 0026, point 5; ADR 0027).
 func TestACrashResumeOfAnApprovedLogStillStarts(t *testing.T) {
 	dir := t.TempDir()
 	crashed := boostOptions(t, dir)
@@ -128,20 +152,37 @@ func TestACrashResumeOfAnApprovedLogStillStarts(t *testing.T) {
 	recordedApprovalLog(t, crashed.logPath, crashed, event.OperatorRunApprovedPayload{
 		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + event.HashPayload([]byte("synthetic run-0")),
 		ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC),
-		Boost: event.BoostStateInForce{Latched: new(false)},
+		Boost: event.BoostStateInForce{Latched: new(true)},
 	}, func(*event.Envelope) {})
 	resumed := boostOptions(t, dir)
 	resumed.logPath, resumed.outPath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal")
 	resumed.resumePath = crashed.logPath
 	run := resumeEngine(t, resumed)
+	feed := newBoostFeed(t, resumed.socketPath, boostConfiguration(t, resumed.configPath), resumed.build, approvalSequence+1)
+	feed.sessions(0, 1)
+	_ = feed.client.Close()
 	if err := run.stop(); err != nil {
 		t.Fatalf("resume: %v\n%s", err, run.out.String())
 	}
 	approvals := 0
+	decided := false
 	for _, entry := range recoverFile(t, resumed.logPath).Entries {
 		if entry.Kind == journal.KindInput && entry.Envelope.Type == event.OperatorRunApprovedEventType {
 			approvals++
 		}
+		if entry.Kind == journal.KindDecision && entry.Envelope.Type == event.TargetsDecidedEventType {
+			var p event.TargetsDecidedPayload
+			if err := json.Unmarshal(entry.Envelope.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			decided = true
+			if !p.Boost.LatchedBefore {
+				t.Errorf("%s: LatchedBefore = false, want the approved latch restored", entry.Envelope.ID)
+			}
+		}
+	}
+	if !decided {
+		t.Error("the resumed run made no target decision")
 	}
 	if approvals != 1 {
 		t.Fatalf("the resumed log holds %d approval inputs, want exactly the crashed run's one", approvals)
