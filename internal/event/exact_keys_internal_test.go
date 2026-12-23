@@ -1,10 +1,12 @@
 package event
 
 import (
+	"encoding/json"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestJSONFieldsNamesFieldsAsEncodingJSONDoes: a field is named by its json
@@ -55,7 +57,17 @@ func TestCheckExactKeysSkipsValuesNoFieldReads(t *testing.T) {
 	if grew := after.TotalAlloc - before.TotalAlloc; grew > 16<<20 {
 		t.Errorf("checkExactKeys allocated %d bytes over a %d-byte input; want it bounded", grew, len(raw))
 	}
-	if _, err := DecodeRecordedOperatorRunApproved(raw, OperatorRunApprovedSchemaVersion); err == nil {
-		t.Error("DecodeRecordedOperatorRunApproved accepted a malformed approval")
+	latched := true
+	valid, err := json.Marshal(OperatorRunApprovedPayload{AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64), ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC), Boost: BoostStateInForce{Latched: &latched}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep := strings.Replace(string(valid), `{`, `{"unknown":`+strings.Repeat("[", depth)+strings.Repeat("]", depth)+`,`, 1)
+	if _, err := DecodeRecordedOperatorRunApproved([]byte(deep), OperatorRunApprovedSchemaVersion); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Errorf("an otherwise valid approval with a deeply nested unknown key: %v, want the strict decoder's unknown field refusal", err)
+	}
+	wrongKind := strings.Replace(string(valid), `"account_id":"joint"`, `"account_id":`+strings.Repeat("[", depth)+strings.Repeat("]", depth), 1)
+	if _, err := DecodeRecordedOperatorRunApproved([]byte(wrongKind), OperatorRunApprovedSchemaVersion); err == nil || !strings.Contains(err.Error(), "account_id") {
+		t.Errorf("an otherwise valid approval whose account_id is deeply nested: %v, want a refusal naming account_id", err)
 	}
 }
