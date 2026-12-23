@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,11 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
+
+// followHealer matches a pointer that sends the owner to the Gateway healer's
+// procedure, whose stand-down steps restart the Gateway and start the adapter
+// (server.md, "Gateway healer").
+var followHealer = regexp.MustCompile(`(?i)follow[^.]*Gateway healer`)
 
 func gatewayNoticeStep(t *testing.T, g standInGateway, path string, at time.Time, recorder *policyRecorder, adapters ...string) {
 	t.Helper()
@@ -109,18 +115,20 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 			if !reflect.DeepEqual(metadata, want) {
 				t.Fatalf("wording changed alert identity or routing: %+v", a)
 			}
-			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "inside a scheduled IBKR window, wait", "over three hours", "1100/2110", "If its newest row for this outage is login-problem, order-busy, guard-unreadable or owner-stopped, follow server.md, \"Gateway healer\"."} {
+			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "inside a scheduled IBKR window, wait", "over three hours", "1100/2110", "give them the healer's row"} {
 				if !strings.Contains(a.Body, text) {
 					t.Errorf("missing %q in remedy: %s", text, a.Body)
 				}
 			}
-			// The healer comes first, and outside a window the notice fails
-			// closed: no check the owner can run by hand yet shows that the
-			// healer is not on its way to its own adapter start or that no
-			// adapter is handing an order over, so it gives no restart and
-			// stops for the developer, in the joint and an instance's
-			// messages and their phone pages alike (server.md, "Gateway
-			// healer").
+			// The notice fails closed unconditionally: no check the owner can
+			// run by hand yet shows that the healer is not on its way to its
+			// own adapter start or that no adapter is handing an order over,
+			// so every message and page refuses a hand restart before
+			// anything else, reads the healer's journal for diagnosis only,
+			// waits for the healer inside a window and otherwise stops for
+			// the developer; a healer stand-down row is never a pointer to
+			// a procedure with restart steps (server.md, "The Gateway is
+			// logged out").
 			instance := gatewayTarget{instance: "trad-ira"}.present(a)
 			if !strings.Contains(a.Body, "(`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`)") {
 				t.Errorf("joint message lacks the quoted healer journal command: %s", a.Body)
@@ -134,19 +142,22 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 				{"instance full message", instance.Body, "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
 				{"instance Pushover page", pushoverMessage(instance), "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
 			} {
-				refuse := strings.Index(c.message, "do not restart the Gateway or start the")
-				if refuse < 0 || !strings.Contains(c.message[refuse:], "tell the developer") {
+				refuse := strings.Index(c.message, "Do not restart the Gateway or start the")
+				if refuse < 0 || !strings.Contains(c.message[refuse:], "tell the developer") || !strings.Contains(c.message[refuse:], "give them the healer's row") {
 					t.Fatalf("%s does not refuse a hand restart and stop for the developer: %s", c.name, c.message)
 				}
-				for _, first := range []string{c.journal, "newest row for this outage", "login-problem", "order-busy", "guard-unreadable", "owner-stopped", "wait"} {
-					if i := strings.Index(c.message, first); i < 0 || i > refuse {
-						t.Errorf("%s does not give %q before the refusal: %s", c.name, first, c.message)
+				for _, later := range []string{c.journal, "inside a", "wait for the healer", "therwise", "tell the developer"} {
+					if i := strings.Index(c.message, later); i < refuse {
+						t.Errorf("%s gives %q before the refusal: %s", c.name, later, c.message)
 					}
+				}
+				if strings.Contains(c.message, "follow server.md") || followHealer.MatchString(c.message) {
+					t.Errorf("%s still points to the healer's procedure: %s", c.name, c.message)
 				}
 				if strings.Contains(c.message, "heal@*") || strings.Contains(c.message, "ti-gateway-heal@ti-adapter-boost.service.service") != (c.name[:5] == "joint") {
 					t.Errorf("%s reads another Gateway's healer: %s", c.name, c.message)
 				}
-				for _, restart := range []string{"systemctl restart", "restart by hand only after", "restart only after", "hand-over check showing", "reset-failed", "vetoed", "approve"} {
+				for _, restart := range []string{"systemctl restart", "systemctl start", "restart by hand only after", "restart only after", "hand-over check showing", "reset-failed", "vetoed", "approve"} {
 					if strings.Contains(c.message, restart) {
 						t.Errorf("%s still gives a hand restart (%q): %s", c.name, restart, c.message)
 					}

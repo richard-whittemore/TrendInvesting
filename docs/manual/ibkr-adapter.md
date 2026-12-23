@@ -1284,7 +1284,9 @@ notifier sends its notice with the Gateway remedy. The Gateway healer
 (`ti-gateway-heal@`) checks whether it may act. If it may, it restarts the
 Gateway and starts this adapter, and you do nothing. If it stands down, you
 restart the Gateway, then the adapter, but only as its `gateway-heal:` row
-allows ([server](server.md), "Gateway healer").
+allows ([server](server.md), "Gateway healer"). An open `IB Gateway is logged in but IBKR's servers are unreachable` notice
+takes precedence: stop for the developer ([server](server.md), "The Gateway is
+logged out").
 
 This does **not** promise one notice for the outage. After 3 hours 10 minutes
 of unrestored link loss, the reporter's next firing also says `IB Gateway is

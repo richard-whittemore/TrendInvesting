@@ -339,51 +339,42 @@ func TestAnInstanceGatewaysTitleTakesItsInstancesInstruction(t *testing.T) {
 	}
 }
 
-// TestTheUnreachablePageChecksTheHealerFirst: four of the healer's
-// stand-down rows send the owner to the healer's own recovery, so the page
-// names the healer's journal and all four rows before anything else, and
-// inside a scheduled IBKR window it waits for the healer, for the joint
-// Gateway and an instance's alike (server.md, "Gateway healer").
-func TestTheUnreachablePageChecksTheHealerFirst(t *testing.T) {
+// TestTheUnreachablePageRefusesAHandRestartFirst: no check the owner can run
+// by hand yet shows that the healer is not on its way to its own adapter
+// start or that no adapter is handing an order over (queued starts, earlier
+// rows, a lost hand-over record), so the page fails closed unconditionally:
+// it opens with the refusal, then reads this Gateway's own healer journal
+// for diagnosis, waits for the healer inside a window and otherwise stops for
+// the developer, for the joint Gateway and an instance's alike. A healer
+// stand-down row is never a pointer to a procedure with restart steps
+// (server.md, "The Gateway is logged out").
+func TestTheUnreachablePageRefusesAHandRestartFirst(t *testing.T) {
+	const refusal = "Do not restart the Gateway or start the adapters yourself."
 	for _, c := range []struct{ title, journal string }{
 		{"host: IB Gateway is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service"},
 		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
 	} {
 		got := WhatToDo(c.title)
-		wait := strings.Index(got, "in a scheduled IBKR window, wait for the healer")
-		if wait < 0 {
-			t.Fatalf("%q: %q does not wait for the healer inside a window", c.title, got)
+		if !strings.HasPrefix(got, refusal) {
+			t.Errorf("%q: %q does not open with the refusal", c.title, got)
 		}
-		for _, first := range []string{c.journal, "newest row for this outage", "order-busy", "guard-unreadable", "login-problem", "owner-stopped", "“Gateway healer”"} {
-			if i := strings.Index(got, first); i < 0 || i > wait {
-				t.Errorf("%q: %q does not give %q before the wait", c.title, got, first)
+		last := 0
+		for _, next := range []string{c.journal, "inside a window wait for the healer", "otherwise tell the developer", "give them the healer's row"} {
+			i := strings.Index(got, next)
+			if i < last {
+				t.Errorf("%q: %q lacks %q after the refusal, in order", c.title, got, next)
 			}
+			last = max(last, i)
 		}
 		if strings.Contains(got, "heal@*") {
 			t.Errorf("%q: %q reads every Gateway's healer", c.title, got)
 		}
-	}
-}
-
-// TestTheUnreachablePageRefusesAHandRestart: no check the owner can run by
-// hand yet shows that the healer is not on its way to its own adapter start
-// or that no adapter is handing an order over (queued starts, earlier rows,
-// a lost hand-over record), so outside a window the page fails closed: no
-// restart of the Gateway and no adapter start by hand, stop for the
-// developer (server.md, "Gateway healer").
-func TestTheUnreachablePageRefusesAHandRestart(t *testing.T) {
-	for _, title := range []string{
-		"host: IB Gateway is logged in but IBKR's servers are unreachable",
-		"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable",
-	} {
-		got := WhatToDo(title)
-		wait, refuse := strings.Index(got, "wait for the healer"), strings.Index(got, "do not restart the Gateway or start the adapters yourself")
-		if refuse < 0 || refuse < wait || !strings.Contains(got[refuse:], "tell the developer") {
-			t.Errorf("%q: %q does not refuse a hand restart after the wait and send the owner to the developer", title, got)
+		if regexp.MustCompile(`(?i)follow[^.]*Gateway healer`).MatchString(got) {
+			t.Errorf("%q: %q points to the healer's procedure", c.title, got)
 		}
-		for _, restart := range []string{"systemctl restart", "restart only after", "hand-over check showing", "reset-failed", "vetoed", "approve any phone prompt"} {
+		for _, restart := range []string{"systemctl restart", "systemctl start", "restart only after", "hand-over check showing", "reset-failed", "vetoed", "approve any phone prompt"} {
 			if strings.Contains(got, restart) {
-				t.Errorf("%q: %q still gives a hand restart (%q)", title, got, restart)
+				t.Errorf("%q: %q still gives a hand restart (%q)", c.title, got, restart)
 			}
 		}
 	}
