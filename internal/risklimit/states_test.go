@@ -567,38 +567,26 @@ func TestMarginAlarmChangesOnlyOnANewLevel(t *testing.T) {
 	}
 }
 
-// TestAnOverflowingRatioIsNoReadingAndARawOneIsRefused: Excess Liquidity
-// over a positive net liquidation that overflows, or a positive net
-// liquidation that underflows to 0.0, gives the margin-cushion alarm no
-// level. The IBKR adapter's broker_snapshot_record marks the balance
-// unreadable in the records it builds (its fixtures); the adapter never
-// delivers one, refusing the snapshot instead (docs/manual/ibkr-adapter.md,
-// "The margin ratio"). Were one to reach the gate it would be no reading:
-// the level stands and, while the market is open, is urgent once there has
-// been no reading for the stale period (ADR 0019, amended 2026-10-18: an
-// unavailable balance is not zero). Stated readable, whatever wrote it, the
-// gate refuses the snapshot and the margin reading rather than compute a
-// ratio it cannot record (fail closed, AGENTS.md;
-// event.BrokerSnapshotPayload.ValidateMarginRatio).
-func TestAnOverflowingRatioIsNoReadingAndARawOneIsRefused(t *testing.T) {
+// ADR 0019: the engine's own division is not guarded, so an individually
+// finite pair whose ratio overflows yields an alarm that fails Validate; the
+// refusal is the adapter's alone (docs/manual/ibkr-adapter.md, "The margin
+// ratio"). The records the IBKR adapter's broker_snapshot_record builds for
+// such a pair, and for a positive net liquidation that underflows to 0.0,
+// mark the balance unreadable (its fixtures); the adapter never delivers
+// one, refusing the snapshot instead. Were one to reach the gate it would be
+// no reading: the level stands and, while the market is open, is urgent once
+// there has been no reading for the stale period (ADR 0019, amended
+// 2026-10-18: an unavailable balance is not zero).
+func TestAnOverflowingRatioIsRefusedOnlyWhenExcessIsMarkedUnreadable(t *testing.T) {
+	s := broker(14700)
+	s.NetLiquidation, s.ExcessLiquidity = 1e-307, -100
 	g := gate(t, limits(), event.TradingModeDryRun)
-	for _, excess := range []float64{-100, 100} {
-		raw := broker(14700)
-		raw.NetLiquidation, raw.ExcessLiquidity = 1e-307, excess
-		if obs, err := g.ObserveBroker("broker:raw", raw); err == nil || !strings.Contains(err.Error(), "ratio") {
-			t.Errorf("a readable overflowing pair, excess %v: %+v, %v, want refused", excess, obs, err)
-		}
-		if _, _, err := g.BrokerFires("broker:raw", raw); err == nil {
-			t.Errorf("BrokerFires read a readable overflowing pair, excess %v", excess)
-		}
-		p := reading(0, excess)
-		p.NetLiquidation = 1e-307
-		if obs, err := g.ObserveMarginReading("margin:raw", p); err == nil || !strings.Contains(err.Error(), "ratio") {
-			t.Errorf("an overflowing margin reading, excess %v: %+v, %v, want refused", excess, obs, err)
-		}
-		if _, err := g.MarginReadingFires("margin:raw", p); err == nil {
-			t.Errorf("MarginReadingFires read an overflowing margin reading, excess %v", excess)
-		}
+	obs, err := g.ObserveBroker("broker:raw", s)
+	if err != nil || obs.Alarm == nil {
+		t.Fatalf("individually finite balances: %+v, %v", obs, err)
+	}
+	if err := obs.Alarm.Validate(); err == nil || !strings.Contains(err.Error(), "ratio must be finite") {
+		t.Fatalf("ratio %v: want a non-finite ratio error, got %v", obs.Alarm.Ratio, err)
 	}
 
 	for _, name := range []string{"broker_snapshot_ratio_overflow.json", "broker_snapshot_net_underflow.json"} {

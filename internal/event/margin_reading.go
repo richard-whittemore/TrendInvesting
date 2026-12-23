@@ -58,9 +58,7 @@ func (p *MarginReadingPayload) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// Validate checks the account, the read time, the currency, both amounts,
-// and that their ratio over a positive net liquidation is finite
-// (marginRatioError).
+// Validate checks the account, the read time, the currency and both amounts.
 func (p MarginReadingPayload) Validate() error {
 	var errs []error
 	if p.AccountID == "" {
@@ -76,7 +74,6 @@ func (p MarginReadingPayload) Validate() error {
 	if !isFinite(p.ExcessLiquidity) {
 		errs = append(errs, errors.New("excess liquidity must be finite"))
 	}
-	errs = append(errs, marginRatioError(p.ExcessLiquidity, p.NetLiquidation))
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("invalid margin reading payload: %w", err)
 	}

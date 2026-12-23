@@ -43,7 +43,7 @@ class MarginBalanceFixtureTests(unittest.TestCase):
 
     def test_an_overflowing_ratio_is_the_fixture_the_engine_reads(self):
         # internal/event's TestTheAdaptersUnusableMarginBalancesDecodeAndValidate
-        # and internal/risklimit's TestAnOverflowingRatioIsNoReadingAndARawOneIsRefused read this file.
+        # and internal/risklimit's TestAnOverflowingRatioIsRefusedOnlyWhenExcessIsMarkedUnreadable read this file.
         written = self.payload("1E-307", "-100")
         self.assertEqual(written, fixture("broker_snapshot_ratio_overflow.json"))
         self.assertEqual((written["unreadable"], written["excess_liquidity"]), (["excess-liquidity"], 0))
