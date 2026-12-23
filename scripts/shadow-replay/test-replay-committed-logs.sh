@@ -5,8 +5,11 @@
 # - the script runs the named engine's shadow-replay on the committed logs'
 #   folder, with the candidate tree as -repo, and passes -expected only when
 #   the committed declarations file exists;
-# - the engine's exit status is the script's, its report is printed, and in
-#   a GitHub Actions run it is also written to the run's summary page;
+# - the script preserves a non-zero engine status, prints the report and
+#   also writes it to the summary page in a GitHub Actions run;
+# - both scripts require exit 0 and one complete PASS at the very end
+#   (exact or declared differences, with or without older logs). A missing
+#   or truncated verdict, a FAIL or a second PASS fails even on exit 0;
 # - a missing or non-executable engine fails before anything runs;
 # - the committed logs are checked against their SHA256SUMS before the
 #   engine runs: a log cut or edited, a log the list does not name, a listed
@@ -14,7 +17,8 @@
 #   all fails, and the engine is never run;
 # - write-release-result.sh records that replay for a release: the report,
 #   then PASS only when the replay exited 0 and its report ends in the
-#   engine's own PASS line, else FAIL, with the result's SHA-256; a FAIL is
+#   engine's own PASS line, else FAIL, with the result's SHA-256. It checks
+#   the report even if the replay script wrongly exits 0. A FAIL is
 #   recorded and exits 0, and a result that cannot be written fails;
 # - engine-program.sh names ti-engine from ti-release's real list, beside
 #   other engine-class programs, and fails, naming nothing, on a list that
@@ -45,12 +49,18 @@ unset GITHUB_STEP_SUMMARY
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 
-# A stand-in engine: records its arguments one per line, prints a report
-# line and exits with STANDIN_EXIT.
+# The PASS forms in internal/shadow/report.go, WriteReport.
+exact="PASS: every decision of 1 session(s) in 1 log(s) matched production's exactly"
+declared="PASS: every decision of 30 session(s) in 1 log(s) matched production's, but for 1 declared difference(s) shown above"
+older='; 2 log(s) recorded under older rules are reported above'
+export STANDIN_REPORT="stand-in report\n$exact\n"
+
+# A stand-in engine records its arguments, prints the chosen report and
+# exits with STANDIN_EXIT.
 cat >"$work/ti-engine" <<'STANDIN'
 #!/bin/bash
 printf '%s\n' "$@" >"$STANDIN_ARGS"
-echo "stand-in report"
+printf '%b' "$STANDIN_REPORT"
 exit "${STANDIN_EXIT:-0}"
 STANDIN
 chmod +x "$work/ti-engine"
@@ -74,7 +84,7 @@ test "$(cat "$work/args")" = "$want" || fail "the engine was run with $(tr '\n' 
 fake=$work/tree
 flogs=$fake/cmd/engine/testdata/shadow-replay
 mkdir -p "$fake/scripts/shadow-replay" "$flogs"
-cp "$script" "$fake/scripts/shadow-replay/" 2>/dev/null || fail "the script is missing"
+cp "$script" "$here/verdict.py" "$fake/scripts/shadow-replay/" || fail "the replay script or verdict check is missing"
 echo 'a synthetic log' >"$flogs/a-1.0.0.log"
 if command -v sha256sum >/dev/null 2>&1; then sum_of() { sha256sum "$1" | cut -d' ' -f1; }; else sum_of() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
 good_sums="$(sum_of "$flogs/a-1.0.0.log")  a-1.0.0.log"
@@ -124,7 +134,7 @@ STANDIN_EXIT=1 "$script" "$work/ti-engine" >"$work/out" 2>&1 || s=$?
 test "$s" != 0 || fail "a failing replay passed"
 grep -q 'stand-in report' "$work/out" || fail "a failing replay's report is not printed"
 
-# The engine's own exit status is the script's, so a FAIL (1) and a log it
+# The engine's non-zero exit status is preserved, so a FAIL (1) and a log it
 # cannot read (another status) both fail the step that runs it.
 s=0
 STANDIN_EXIT=3 "$script" "$work/ti-engine" >"$work/out" 2>&1 || s=$?
@@ -156,16 +166,22 @@ test "$s" != 0 || fail "no engine named passed"
 # nightly on main"): the last line is PASS only for a replay that exited 0
 # and whose report ends in the engine's PASS line.
 writer=$here/write-release-result.sh
-# result WHAT REPORT STATUS WANT: an engine that prints REPORT and exits
-# STATUS is recorded as WANT, and the writer exits 0 whichever it is.
+# result WHAT REPORT STATUS WANT: only a PASS succeeds in the nightly run.
+# The writer records WANT and exits 0 for either verdict.
 result() {
   local what=$1 want=$4 last
+  local -x STANDIN_REPORT=$2 STANDIN_EXIT=$3
+  s=0
+  "$fake/scripts/shadow-replay/replay-committed-logs.sh" "$work/ti-engine" >"$work/out" 2>&1 || s=$?
+  if test "$want" = PASS; then
+    test "$s" = 0 || fail "nightly: $what exited $s"
+  else
+    test "$s" != 0 || fail "nightly: $what passed"
+  fi
   rm -rf "$work/result"
   mkdir "$work/result"
-  printf '%s\n' '#!/bin/bash' "printf '$2'" "exit $3" >"$work/says"
-  chmod +x "$work/says"
   s=0
-  "$writer" "$work/says" "$work/result" >"$work/out" 2>&1 || s=$?
+  "$writer" "$work/ti-engine" "$work/result" >"$work/out" 2>&1 || s=$?
   test "$s" = 0 || fail "recording $what exited $s: $(cat "$work/out")"
   last=$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null || true)
   test "$last" = "$want" || fail "$what is recorded as '$last', want $want"
@@ -173,38 +189,54 @@ result() {
   test "$(cat "$work/result/shadow-replay.sha256" 2>/dev/null)" = "$(sum_of "$work/result/shadow-replay.txt")  shadow-replay.txt" || fail "the checksum file for $what is not the result's"
   test "$(find "$work/result" -type f | wc -l | tr -d ' ')" = 2 || fail "recording $what left other files: $(ls -A "$work/result")"
 }
-result 'a passing replay' 'compared\nPASS: every decision matched\n' 0 PASS
+result 'a passing replay' "compared\n$exact\n" 0 PASS
 grep -qx 'compared' "$work/result/shadow-replay.txt" 2>/dev/null || fail "the result does not hold the report"
 grep -q 'compared' "$work/out" || fail "the report is not printed when the result is recorded"
 result 'a failing replay' 'FAIL: 1 undeclared difference(s)\n' 1 FAIL
 grep -q '1 undeclared' "$work/result/shadow-replay.txt" 2>/dev/null || fail "a FAIL result does not hold the report"
-result 'a PASS line with a failing exit status' 'PASS: every decision matched\n' 1 FAIL
+result 'a PASS line with a failing exit status' "$exact\n" 1 FAIL
 result 'an engine that could not run' 'cannot execute\n' 126 FAIL
 result 'a report with no verdict' 'compared\n' 0 FAIL
 result 'an empty report' '' 0 FAIL
-result 'a FAIL line with a passing exit status' 'PASS: one\nFAIL: two\n' 0 FAIL
-result 'a report that goes on after its PASS line' 'PASS: one\nmore\n' 0 FAIL
-result 'a PASS line with no newline' 'PASS: every decision matched' 0 PASS
+result 'a bare PASS prefix' 'PASS: \n' 0 FAIL
+result 'a truncated PASS' 'PASS: every decision\n' 0 FAIL
+result 'a truncated older-rules note' "$exact; 2 log(s)\n" 0 FAIL
+result 'a PASS with trailing data after a NUL' "$exact\000other\n" 0 FAIL
+result 'a FAIL followed by a PASS' "FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'two PASS lines' "$exact\n$exact\n" 0 FAIL
+result 'a FAIL line with a passing exit status' "$exact\nFAIL: two\n" 0 FAIL
+result 'a report that goes on after its PASS line' "$exact\nmore\n" 0 FAIL
+result 'an exact match with older logs' "$exact$older\n" 0 PASS
+result 'declared differences' "$declared\n" 0 PASS
+result 'declared differences with older logs' "$declared$older\n" 0 PASS
+result 'a PASS line with no newline' "$exact" 0 PASS
 # An engine named by a relative path is found from the caller's folder.
-(cd "$work" && "$writer" ./says result) >"$work/out" 2>&1 || fail "recording an engine named by a relative path failed"
+(cd "$work" && "$writer" ./ti-engine result) >"$work/out" 2>&1 || fail "recording an engine named by a relative path failed"
 test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = PASS || fail "an engine named by a relative path was not run"
 # A replay refused before the engine runs is a FAIL too.
 cp "$writer" "$fake/scripts/shadow-replay/" 2>/dev/null || fail "write-release-result.sh is missing"
-printf '%s\n' '#!/bin/bash' "echo 'PASS: every decision matched'" >"$work/says"
 echo 'an edited log' >"$flogs/a-1.0.0.log"
 rm -rf "$work/result" && mkdir "$work/result"
-"$fake/scripts/shadow-replay/write-release-result.sh" "$work/says" "$work/result" >"$work/out" 2>&1 || fail "recording a refused replay failed: $(cat "$work/out")"
+"$fake/scripts/shadow-replay/write-release-result.sh" "$work/ti-engine" "$work/result" >"$work/out" 2>&1 || fail "recording a refused replay failed: $(cat "$work/out")"
 test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = FAIL || fail "a replay refused before the engine ran is not a FAIL"
 cp "$work/a.saved" "$flogs/a-1.0.0.log"
+# A replay script that exits 0 with an incomplete report must still leave
+# the writer with a FAIL (docs/manual/shadow-replay.md, "In the release
+# and nightly on main").
+cp "$work/ti-engine" "$fake/scripts/shadow-replay/replay-committed-logs.sh"
+rm -rf "$work/result" && mkdir "$work/result"
+STANDIN_REPORT='PASS: every decision\n' STANDIN_EXIT=0 \
+  "$fake/scripts/shadow-replay/write-release-result.sh" "$work/ti-engine" "$work/result" >"$work/out" 2>&1 || fail "recording an incomplete report failed"
+test "$(tail -n 1 "$work/result/shadow-replay.txt")" = FAIL || fail "the writer trusted a truncated PASS from a successful replay script"
 s=0
 "$writer" "$work/missing" "$work/result" >"$work/out" 2>&1 || s=$?
 test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = FAIL || fail "a missing engine is not a FAIL"
 # No result can be written, or none is asked for: the step fails.
 s=0
-"$writer" "$work/says" "$work/no-such-folder" >"$work/out" 2>&1 || s=$?
+"$writer" "$work/ti-engine" "$work/no-such-folder" >"$work/out" 2>&1 || s=$?
 test "$s" != 0 || fail "a result that cannot be written passed"
 s=0
-"$writer" "$work/says" >"$work/out" 2>&1 || s=$?
+"$writer" "$work/ti-engine" >"$work/out" 2>&1 || s=$?
 test "$s" != 0 || fail "no folder named passed"
 
 # The engine the workflows replay is ti-engine, read from ti-release's list

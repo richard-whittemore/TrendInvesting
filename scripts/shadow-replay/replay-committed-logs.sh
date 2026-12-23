@@ -18,9 +18,8 @@
 # section is looked up in it; the committed declarations file is passed
 # only when it exists, since the engine refuses an empty one. The engine's
 # report is printed, and in a GitHub Actions run also written to the run's
-# summary page; the engine's exit status is this script's, so any
-# undeclared difference, or a log it cannot replay, fails the step that
-# runs it (fail closed, AGENTS.md rule 5).
+# summary page. Preserve a non-zero engine status. Even on exit 0 the
+# report must end in a single complete PASS (fail closed, AGENTS.md rule 5).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -58,4 +57,8 @@ if test -n "${GITHUB_STEP_SUMMARY:-}"; then
     echo '```'
   } >>"$GITHUB_STEP_SUMMARY"
 fi
-exit "$status"
+if test "$status" -ne 0; then exit "$status"; fi
+if ! python3 "$root/scripts/shadow-replay/verdict.py" <"$report"; then
+  echo "replay-committed-logs: engine exited 0 but the report lacks a single complete final PASS" >&2
+  exit 1
+fi
