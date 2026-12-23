@@ -2,7 +2,7 @@
 // replay's report (internal/shadow), the alerts, summary and public issues
 // (internal/report) and, as its Python twin adapter/ibkr/masking.py, the
 // adapter mask by: no account number leaves the server unmasked
-// (docs/live-trading/lessons-2026-10.md L12; ADR 0028).
+// (docs/live-trading/lessons-2026-10.md L12).
 package accountid
 
 import "regexp"
@@ -15,8 +15,8 @@ var token = regexp.MustCompile(`[A-Za-z0-9]+`)
 // or two capitals and five to nine digits (U1234567, DU1234567); DU or DF (a
 // paper or paper advisor account) and five or more capitals and digits
 // (DUX1234567); or U or DU and four or more digits
-// (docs/live-trading/lessons-2026-10.md L12; ADR 0028). Is adds that the token
-// holds a digit.
+// (docs/live-trading/lessons-2026-10.md L12, docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone"). Is adds that the token holds a digit.
 var number = regexp.MustCompile(`^(?:[A-Z]{1,2}\d{5,9}|D[UF][0-9A-Z]{5,}|D?U\d{4,})$`)
 
 // digit finds a digit in a token.
@@ -24,13 +24,13 @@ var digit = regexp.MustCompile(`\d`)
 
 // Is reports whether t, a whole token, is an IBKR account number: shaped
 // like one and holding a digit, since every IBKR account number has digits
-// and a word of capitals alone (DURATION, DUPLICATE) is not one (ADR 0028).
+// and a word of capitals alone (DURATION, DUPLICATE) is not one (see number).
 // RE2 has no lookahead, so the digit is a second check; the Python twin
 // reads the same rule as one pattern with a lookahead.
 func Is(t string) bool { return number.MatchString(t) && digit.MatchString(t) }
 
 // Index returns the start and end offsets in s of every IBKR account number,
-// each a whole token, in order; the numbers Replace replaces (ADR 0028).
+// in order, using the same whole-token rule as Replace (see Is).
 func Index(s string) [][]int {
 	var found [][]int
 	for at := 0; at < len(s); {
@@ -62,7 +62,7 @@ func Replace(s string, repl func(id string) string) string {
 // Is(s[i:]) holds, or -1 if there is none. It reads s once from the end and
 // then judges each suffix in constant time, so a long run such as DUDUDU…
 // with no digit costs linear time, where calling Is on every suffix would
-// cost quadratic time (ADR 0028; docs/manual/alerts-and-dashboard.md,
+// cost quadratic time (docs/manual/alerts-and-dashboard.md,
 // "Account numbers on the phone"). It accepts exactly the suffixes Is
 // accepts, the shapes of number above.
 func FirstSuffix(s string, from int) int {

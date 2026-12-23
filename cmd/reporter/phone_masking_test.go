@@ -173,7 +173,7 @@ func TestPhoneAccountBoundariesAfterEscapes(t *testing.T) {
 
 // Escapes that strconv cannot parse, such as a JSON surrogate pair or a
 // C-style escape, must not let an account number through: masking fails
-// closed, and the whole run after the last backslash is masked (ADR 0028;
+// closed, and the whole run after the last backslash is masked (internal/accountid,
 // alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksAccountAfterUnparsableEscapes(t *testing.T) {
 	for _, escape := range []string{`\ud83d\ude00`, `\U0011ffff`, `\400`, `\0`, `\e`} {
@@ -190,7 +190,7 @@ func TestPhoneMasksAccountAfterUnparsableEscapes(t *testing.T) {
 }
 
 // An IBKR number glued inside a word, such as a delivery ID, is masked
-// even when no journal has named the configured account (ADR 0028;
+// even when no journal has named the configured account (internal/accountid,
 // alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksAccountInsideWordsWithoutJournal(t *testing.T) {
 	got := phoneCopy(report.Alert{Body: "delivery xDU1234567y and aU7654321b and DF0000004z"}).Body
@@ -200,7 +200,7 @@ func TestPhoneMasksAccountInsideWordsWithoutJournal(t *testing.T) {
 }
 
 // Both phone senders mask another paper account inside a delivery ID
-// while keeping ordinary host and instance labels (ADR 0028,
+// while keeping ordinary host and instance labels (internal/accountid,
 // docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 	const configured = "U0000001"
@@ -322,10 +322,13 @@ func TestRedactedKeyKeepsEscapeBeforeAccount(t *testing.T) {
 func TestRedactedKeyBoundsAdjacentAccount(t *testing.T) {
 	const key = "order:DU0000001x"
 	for _, account := range []string{"U12345", "AB12345", "U1234567"} {
-		for _, body := range []string{key + account, account + key, key + account + key} {
-			got := phoneCopy(report.Alert{Key: key, Body: body}).Body
-			if strings.Contains(got, strings.TrimLeft(account, "ABU")) {
-				t.Errorf("%q: account digits reached the phone copy: %q", body, got)
+		for _, tc := range []struct{ body, want string }{
+			{key + account, "[redacted][redacted]"},
+			{account + key, "[redacted][redacted]"},
+			{key + account + key, "[redacted][redacted][redacted]"},
+		} {
+			if got := phoneCopy(report.Alert{Key: key, Body: tc.body}).Body; got != tc.want {
+				t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
 			}
 		}
 	}
@@ -339,6 +342,8 @@ func TestRedactedKeyInsideLongerAccount(t *testing.T) {
 		{"DU76543", "see DU7654321 x", "see [redacted] x"},
 		{"K-DU12345", "K-DU123456789", "[redacted]"},
 		{"4567-DU55555", "DU1234567-DU55555", "[redacted]"},
+		{"U1234567U1234567", "U1234567U1234567U123456789", "[redacted]"},
+		{"56789U123456756789", "see AB123456789U123456756789U123456756789 now", "see [redacted] now"},
 	} {
 		if got := phoneCopy(report.Alert{Key: tc.key, Body: tc.body}).Body; got != tc.want {
 			t.Errorf("key %q, body %q: got %q, want %q", tc.key, tc.body, got, tc.want)
@@ -622,7 +627,7 @@ func TestAccountNumbersAreMaskedWhenTheKeyCarriesNone(t *testing.T) {
 // A malformed escape before a long run of DU with no digit is masked in
 // linear time: a persistent record like it must not spend the reporter's
 // service deadline rescanning shorter and shorter tails, and masking still
-// fails closed on an account after it, masking that whole run (ADR 0028;
+// fails closed on an account after it, masking that whole run (internal/accountid,
 // alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
 	long := `\q` + strings.Repeat("DU", 100000)
@@ -646,7 +651,7 @@ func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
 // An account that starts inside one redacted key occurrence and ends right
 // at the next one is not read whole by either pass; the digits left between
 // the two occurrences are masked rather than reach the phone, failing closed
-// (ADR 0028; alerts-and-dashboard.md, "Account numbers on the phone").
+// (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestRedactedKeyMasksDigitsBetweenOccurrences(t *testing.T) {
 	const key = "order:AB12345"
 	for _, body := range []string{
@@ -661,7 +666,7 @@ func TestRedactedKeyMasksDigitsBetweenOccurrences(t *testing.T) {
 }
 
 // The account field Pushover appends is masked like the title and body, so a
-// redacted key inside it is replaced too (ADR 0028; alerts-and-dashboard.md,
+// redacted key inside it is replaced too (alerts-and-dashboard.md,
 // "Account numbers on the phone").
 func TestRedactedKeyIsMaskedInTheAccountField(t *testing.T) {
 	got := phoneCopy(report.Alert{Key: "AB12345", AccountID: "nodeAB12345", Body: "AB12345"})
@@ -672,12 +677,13 @@ func TestRedactedKeyIsMaskedInTheAccountField(t *testing.T) {
 
 // Masking one account inside a word can leave a shorter account standing as a
 // whole token after the marker; an account-shaped word beside a redaction is
-// masked too, so what the phone shows holds no account number (ADR 0028; alerts-and-dashboard.md,
-// "Account numbers on the phone").
+// masked too (internal/accountid, alerts-and-dashboard.md, "Account numbers
+// on the phone").
 func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
 		{"xU1234567U12345", "x[redacted][redacted]"},
 		{"see xU1234567U12345 now", "see x[redacted][redacted] now"},
+		{"xU1234567U12345\\nend", "x[redacted][redacted]"},
 	} {
 		if got := phoneCopy(report.Alert{Key: "status:boost", Body: tc.body}).Body; got != tc.want {
 			t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
@@ -687,7 +693,7 @@ func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
 
 // A Go escape right before an account glued to a redacted key can lose its
 // last hex digit to the account's redaction; that fails closed, no digit of
-// the account reaches the phone (ADR 0028; alerts-and-dashboard.md, "Account
+// the account reaches the phone (alerts-and-dashboard.md, "Account
 // numbers on the phone").
 func TestRedactedKeyAfterEscapedAccountFailsClosed(t *testing.T) {
 	const key = "order:DU0000001"
@@ -701,7 +707,7 @@ func TestRedactedKeyAfterEscapedAccountFailsClosed(t *testing.T) {
 
 // A malformed escape whose run holds an account-shaped tail is masked whole,
 // so no shorter account is left standing beside the redaction however many
-// account-shaped tails are chained in it (ADR 0028; alerts-and-dashboard.md,
+// account-shaped tails are chained in it (alerts-and-dashboard.md,
 // "Account numbers on the phone").
 func TestPhoneMasksChainedTailsAfterMalformedEscapeWhole(t *testing.T) {
 	got := phoneCopy(report.Alert{Key: "status:boost", Body: `\U123456X12345Y12345`}).Body
@@ -710,12 +716,17 @@ func TestPhoneMasksChainedTailsAfterMalformedEscapeWhole(t *testing.T) {
 	}
 }
 
-// An account-shaped word left standing beside a redaction, once an account
-// inside the longer word is masked, is masked too, in one pass (ADR 0028;
-// alerts-and-dashboard.md, "Account numbers on the phone").
+// A run beside a redaction can end in an account even after a valid or
+// malformed escape (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksAccountLeftBeforeAnInWordMatch(t *testing.T) {
-	got := phoneCopy(report.Alert{Key: "status:boost", Body: "see U12345DU1234567x now"}).Body
-	if want := "see " + report.Redacted + report.Redacted + "x now"; got != want {
-		t.Errorf("got %q, want %q", got, want)
+	for _, tc := range []struct{ body, want string }{
+		{"see U12345DU1234567x now", "see [redacted][redacted]x now"},
+		{"bad\\nU12345DU1234567", "[redacted][redacted]"},
+		{"bad\\nAB12345U1234567x", "[redacted][redacted]x"},
+		{"bad\\xU3559U1234567x", "[redacted][redacted]x"},
+	} {
+		if got := phoneCopy(report.Alert{Key: "status:boost", Body: tc.body}).Body; got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
+		}
 	}
 }

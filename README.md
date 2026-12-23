@@ -165,8 +165,10 @@ or `DU` or `DF` followed by five or more uppercase letters or digits including
 at least one digit; everything from the `DU` or `DF` to the end of the run of
 capitals and digits is masked), live IDs (`U` followed by
 seven or eight digits) and any account number known from this run's journal.
-It replaces any key containing a detected number with `[redacted]`. For a repeating
-alert, [find the full key on the server](docs/manual/alerts-and-dashboard.md#account-numbers-on-the-phone)
+It replaces any key containing a detected number with `[redacted]`. It may
+also hide surrounding text when keys overlap or an escape sits beside a
+redaction. For a repeating alert,
+[find the full key on the server](docs/manual/alerts-and-dashboard.md#account-numbers-on-the-phone)
 to acknowledge it.
 
 A watchdog that restarts networking when the server's network interface fails
