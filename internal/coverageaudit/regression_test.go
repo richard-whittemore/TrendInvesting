@@ -558,13 +558,22 @@ func TestGeneratedProfileRegistersCacheInputs(t *testing.T) {
 	writeAuditFixture(t, root, "go.sum", "")
 	writeAuditFixture(t, root, "cmd/sample/testdata/input.json", "{}")
 	writeAuditFixture(t, root, "docs/manual/sample.md", "sample")
+	// The checkout is reached through a symbolic link, as an opened worktree can be.
+	link := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	root = link
 	log := filepath.Join(t.TempDir(), "inputs.log")
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(executable, "-test.run=^TestGeneratedProfileRegistersCacheInputs$", "-test.testlogfile="+log)
-	cmd.Env = append(os.Environ(), fixtureEnv+"="+root, profileEnv+"=", "COVERAGE_AUDIT_CACHE_PROBE=1", "GOENV=off", "GOWORK=off", "GOFLAGS=-p=2")
+	// TI_GOLDEN_DIR must be absent, not empty, to show it is registered while unset.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "TI_GOLDEN_DIR=") })
+	env = append(env, fixtureEnv+"="+root, profileEnv+"=", "COVERAGE_AUDIT_CACHE_PROBE=1", "GOENV=off", "GOWORK=off", "GOFLAGS=-p=2")
+	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generate fixture profile: %v\n%s", err, out)
 	}

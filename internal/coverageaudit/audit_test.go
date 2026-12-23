@@ -263,7 +263,8 @@ func profile(t *testing.T, root string) string {
 }
 
 // optionalEnvInputs are environment variables tests under internal/ read
-// when set. A new optional variable belongs here.
+// when set; each joins the cache key even while unset (docs/development.md,
+// "The uncovered-branch audit"). A new optional variable belongs here.
 var optionalEnvInputs = []string{"TI_GOLDEN_DIR"}
 
 // profileArgs are the nested go test arguments that write the profile to path.
@@ -293,7 +294,9 @@ func registerProfileInputs(t *testing.T, root string) {
 	for _, key := range optionalEnvInputs {
 		os.LookupEnv(key)
 	}
-	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	// The trailing separator makes WalkDir follow a checkout reached through a
+	// symbolic link; links inside the checkout are still registered as links.
+	if err := filepath.WalkDir(root+string(filepath.Separator), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
