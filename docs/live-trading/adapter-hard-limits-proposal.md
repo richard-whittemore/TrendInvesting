@@ -184,12 +184,18 @@ See `adapter/ibkr/snapshot.py` (`_take_order`) and
 
 Use `TotalCashValue` under `execution.cash_rule = total-cash`. Count
 sale proceeds only once IBKR includes them. Never add proceeds from the
-log. "Includes" needs a test the adapter can read: the proposal is to
-treat a fill as reflected in cash only when a complete account read
-taken after IBKR reported that execution shows it (the read's time is
-later than the execution's), and to stop and page when that cannot be
-shown, rather than guess. It must be proved on paper with a
-sell-then-buy basket before it is relied on (Migration, step 3). Reserve shares × buy limit rounded up to cents plus
+log. "Includes" needs a test the adapter can read, and a read taken
+later than the execution is not proof on its own: IBKR's cash can lag
+its execution reports. The proposal is the conservative reading: a
+sale's proceeds count only when a complete read after the execution
+shows cash risen by at least those proceeds (net of commission) from the
+read before it, and a filled buy's reservation is released only when a
+complete read shows cash fallen by at least its cost. Anything less
+keeps the buy reserved and the proceeds uncounted, and a buy that then
+does not fit stops and pages. How IBKR's cash moves after a fill must be
+proved on paper with a sell-then-buy basket before this is relied on
+(Migration, step 3); if it cannot be proved, the owner chooses between a
+wait (no buys until the next session's read) and keeping the mirror. Reserve shares × buy limit rounded up to cents plus
 `execution.max_fees_per_order` ($2.00) per order. The new buy and all
 outstanding buy commitments must fit that cash. Equality passes.
 
@@ -212,10 +218,12 @@ if cash is short or uncertain.
 For the joint account use `limits.max_exposure = 1.5`. Add the absolute
 value of each holding, all outstanding buys and the proposed buy.
 Use each contract's fresh IBKR last trade. Include manual and unconfirmed
-buys once each. Count a buy's filled shares once they appear in the
-holdings, and keep its unfilled balance counted until that balance can no
-longer fill (as the IRA cash rule does); a cancellation request alone frees
-nothing.
+buys once each. Count a buy's whole quantity, filled and unfilled, as
+outstanding until IBKR's holdings show the filled shares (then they are
+counted there, once) and the unfilled balance can no longer fill. Shares
+IBKR has reported filled but the position list does not yet show stay
+counted on the order, as the IRA cash rule keeps a filled buy reserved
+until cash reflects it; a cancellation request alone frees nothing.
 Give no credit for unfilled sells.
 The sum must be at most **150% of IBKR net liquidation**. This is a
 pre-trade test. A move above the cap alone never orders a sale or
