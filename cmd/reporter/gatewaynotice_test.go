@@ -479,3 +479,22 @@ func TestGatewayAdapterReadFaultFailsDuringMaintenance(t *testing.T) {
 		t.Errorf("maintenance must retain outage without delivery: %+v %+v %v", h, p.alerts, loadErr)
 	}
 }
+
+// A completed login dated ahead of the clock is not trusted as recovery, so it
+// cannot establish a login either: with sustained link loss the page takes the
+// unknown-cause title, never "logged in" (server.md, "The Gateway is logged out").
+func TestGatewayLoginDatedAheadIsUnknownLogin(t *testing.T) {
+	g := newStandInGateway(t)
+	start := tuesday(12, 0)
+	g.ibc(stamp(start.Add(3*time.Hour), ibcCompleted))
+	g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
+	p := &policyRecorder{channel: "ntfy"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	for _, minutes := range []int{0, 10} {
+		gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p, "ti-adapter-boost.service")
+	}
+	if len(p.alerts) != 1 {
+		t.Fatalf("expected one Gateway page, got %+v", p.alerts)
+	}
+	checkUnknownGatewayNotice(t, p.alerts[0])
+}

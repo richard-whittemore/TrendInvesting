@@ -344,7 +344,9 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 		switch {
 		case len(reasons) > 0:
 			ev.out, ev.resetWait = true, resetWait
-			ev.ibkrUnreachable = !ibcOut && len(ibc) > 0
+			// A line dated ahead of the clock establishes no login (server.md,
+			// "The Gateway is logged out").
+			ev.ibkrUnreachable = !ibcOut && len(ibc) > 0 && ahead == ""
 			status := "IBKR's servers are unreachable, login status unknown"
 			if ibcOut {
 				status = "logged out"
