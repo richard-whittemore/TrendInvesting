@@ -306,6 +306,9 @@ current rules` and fails the replay, even when this build can replay none
 of those logs: the account is read from the configuration each log opens
 with, before anything else in it is decoded. A session held by two logs is counted once: a resumed run's log
 begins with a copy of the log it resumed (ADR 0027 §6).
+A session counts only if the candidate recorded and accepted its close.
+A refused close never counts as a compared session, so a log whose only
+close was refused cannot pass on its own.
 
 A log holding only its header is reported as `abandoned start, nothing to
 compare`: a start that crashed or was refused before its first record

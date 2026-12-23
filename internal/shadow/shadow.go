@@ -68,7 +68,8 @@ type Difference struct {
 // Run is one log's replay: what it holds and every difference found.
 type Run struct {
 	Records, Inputs, Decisions int
-	// Sessions are the New York dates of the log's session closes, in order.
+	// Sessions lists, in log order, the New York dates of session closes the
+	// candidate recorded and accepted (docs/manual/shadow-replay.md, "Reading the result").
 	Sessions    []string
 	Differences []Difference
 	// Refusals counts inputs the candidate's handler refused. A log does
@@ -125,9 +126,6 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 		firstRecord[input.ID] = g.start + 1
 		run.Inputs++
 		run.Decisions += len(g.entries) - 1
-		if input.Type == event.SessionClosedEventType {
-			run.Sessions = append(run.Sessions, session)
-		}
 		_, applyErr := engine.Apply(ctx, input)
 		committed, ok := recorder.Committed(input.ID)
 		if !ok || !bytes.Equal(event.CanonicalEnvelopeBytes(committed.Input), event.CanonicalEnvelopeBytes(input)) {
@@ -142,8 +140,10 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 			run.Stopped = fmt.Sprintf("the candidate did not record input %s (record %d), so the %d input(s) after it were not compared", input.ID, g.start+1, len(groups)-i-1)
 			return run, nil
 		}
-		if committed.Refusal != "" {
+		if applyErr != nil || committed.Refusal != "" {
 			run.Refusals++
+		} else if input.Type == event.SessionClosedEventType {
+			run.Sessions = append(run.Sessions, session)
 		}
 		run.Differences = append(run.Differences, compareGroup(g, committed.Decisions, committed.Refusal, session)...)
 	}
