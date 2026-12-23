@@ -51,7 +51,8 @@ def jobs(workflow, comments=False):
 
 
 def needed(workflow):
-    return re.search(r"^    needs: \[(.*)\]$", "\n".join(jobs(workflow)["go"]), re.M).group(1).split(", ")
+    block = re.search(r"^    needs:\n((?:      - [a-z0-9-]+\n?)+)", "\n".join(jobs(workflow)["go"]), re.M).group(1)
+    return re.findall(r"- ([a-z0-9-]+)", block)
 
 
 def targets_run(job):
@@ -80,7 +81,7 @@ SHARD_TEST_STEP = """name: Run the deploy tests
 DEPLOY_GATE = """    concurrency:
       group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' }}
-    needs: [deploy-amd64-shard]
+    needs: deploy-amd64-shard
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -94,11 +95,13 @@ DEPLOY_GATE = """    concurrency:
       - name: List jobs for this attempt
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
       - name: Require every deploy shard
         env:
           SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
-        run: python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
+        run: |
+          python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
 """
 
 
@@ -115,7 +118,8 @@ def deploy_targets(found):
     # Job keys start at four spaces. Keep every more deeply indented line, including unexpected matrix keys.
     strategy = re.findall(r"^    strategy:.*(?:\n {5}.*)*", "\n".join(job), re.M)
     if strategy != [
-            "    strategy:\n      fail-fast: false\n      matrix:\n        shard: [" + ", ".join(SHARD_IDS) + "]"]:
+            "    strategy:\n      fail-fast: false\n      matrix:\n        shard:\n" + "\n".join(
+                "          - " + n for n in SHARD_IDS)]:
         return set()
     return set().union(*(targets_run([line.replace("${{ matrix.shard }}", n) for line in job]) for n in SHARD_IDS))
 
@@ -148,7 +152,8 @@ RESULTS = {"go-amd64": "AMD64_RESULT", "go-arm64": "ARM64_RESULT", "marketdata-a
 # The one job that runs only on a pull request: its result must be success there, and skipped on main.
 ON_PULL_REQUESTS = "rule-surface-append-only"
 GATE = """    if: always()
-    needs: [{needs}]
+    needs:
+{needs}
     runs-on: ubuntu-latest
     steps:
       - name: Require every gating job
@@ -174,7 +179,7 @@ def expected_check():
     """The lines required_check must give: the job that fails unless every job in RESULTS passed. Compare them whole,
     since a line added anywhere in the job could make it pass regardless."""
     return GATE.format(
-        needs=", ".join(RESULTS),
+        needs="\n".join("      - " + job for job in RESULTS),
         env="\n".join("          {}: ${{{{ needs.{}.result }}}}".format(var, job) for job, var in RESULTS.items()),
         tests="\n".join('          test "${}" = success'.format(var) for job, var in RESULTS.items()
                         if job != ON_PULL_REQUESTS),
@@ -216,7 +221,7 @@ class CIJobsTest(unittest.TestCase):
         step = "      - name: Require every gating job\n"
         first, deploy = '          test "$AMD64_RESULT" = success\n', '          test "$DEPLOY_RESULT" = success\n'
         rule = '            test "$RULE_SURFACE_RESULT" = success\n'
-        runs_on = "rule-surface-append-only]\n"
+        runs_on = "      - rule-surface-append-only\n"
         for old, new in (("    if: always()\n    needs:", "    needs:"),
                          ("          set -eu\n" + first, first),
                          (deploy, ""),
@@ -244,8 +249,8 @@ class CIJobsTest(unittest.TestCase):
                     "        if: false\n" + run, "        continue-on-error: true\n" + run, ""):
             with self.subTest(new=new):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, run, new)), set(SHARDS))
-        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
-                                                           "marketdata-amd64,")), set(SHARDS))
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "      - deploy-amd64\n", "")),
+                         set(SHARDS))
 
     def test_the_deploy_inventory_check_runs(self):
         self.assertTrue(shard_rules(read_makefile(ROOT)))
@@ -264,12 +269,12 @@ class CIJobsTest(unittest.TestCase):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, part, "")), set(SHARDS))
 
     def test_an_incomplete_matrix_or_weakened_summary_is_found(self):
-        matrix = "        shard: [" + ", ".join(SHARD_IDS) + "]"
-        for old, new in ((matrix, "        shard: [1]"),
+        matrix = "        shard:\n" + "\n".join("          - " + n for n in SHARD_IDS)
+        for old, new in ((matrix, "        shard:\n          - 1"),
                          (matrix, matrix + "\n        exclude: [{shard: 1}]"),
                          (matrix, matrix + "\n\n        exclude: [{shard: 7}]"),
                          (matrix, matrix + "\n\n        include: [{shard: 8}]"),
-                         ("    needs: [deploy-amd64-shard]", "    needs: []"),
+                         ("    needs: deploy-amd64-shard", "    needs: go-amd64"),
                          ("SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}", "SHARDS_RESULT: success")):
             with self.subTest(new=new):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
@@ -282,7 +287,8 @@ class CIJobsTest(unittest.TestCase):
     def check_summary(self, result, pages, passes):
         gate = [line for line in jobs(self.workflow)["deploy-amd64"] if line.strip()]
         self.assertEqual(gate, DEPLOY_GATE.splitlines())
-        command = gate[-1].split("run: ", 1)[1]
+        self.assertEqual(gate[-2].strip(), "run: |")
+        command = gate[-1].strip()
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "deploy-jobs.json").write_text(json.dumps(pages))
             run = subprocess.run(["sh", "-ec", command], cwd=ROOT, capture_output=True, text=True,
@@ -337,8 +343,8 @@ class CIJobsTest(unittest.TestCase):
 
     def test_the_fourteen_month_run_is_not_taken_for_the_two_year_one(self):
         # go-arm64 runs the same suite on the shorter fixture.
-        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
-                                                           "deploy-amd64,")), {"marketdata-full-test"})
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "      - marketdata-amd64\n", "")),
+                         {"marketdata-full-test"})
         self.assertIn("\nmarketdata-full-test: export TI_MOMENTUM_MEMORY_FULL = 1\n"
                       "marketdata-full-test:\n\t$(MAKE) marketdata-test\n", self.makefile)
 
@@ -538,16 +544,25 @@ def mapping_fields(lines, indent):
     return fields
 
 
-def quotes_close_on_each_line(lines):
-    """Keep quoted values and flow collections from supplying job or step boundaries (docs/development.md,
+# A GitHub expression is text inside the plain scalar that holds it (docs/development.md, "Retried downloads").
+EXPRESSION = re.compile(r"\$\{\{[^{}]*\}\}")
+
+
+def plain_form_refusal(workflow):
+    """The first line of jobs: that is not in the plain form, as a message, or None (docs/development.md,
     "Retried downloads").
 
-    Block scalar content is text. For a list item, measure its indentation from the key after the dash. Refuse,
-    rather than read, the forms that could hide where a value ends: a nested sequence item, a quoted key, a plain
-    key holding #, and a flow collection left open at the end of its line.
+    Outside block scalars, comments and ${{ }} expressions, a quote, '{' or '[' anywhere refuses the whole file:
+    quoted and flow values are the forms a line scanner could misread as job or step boundaries.
     """
+    # The jobs section must start at its one plain key, or quoted text could hold a second jobs: line.
+    if re.findall(r"(?m)^jobs\b.*$", workflow) != ["jobs:"] or re.search(r"(?m)^(?:[{\[]|---|\.\.\.)", workflow):
+        return ("only one plain 'jobs:' line and no top-level flow or document marker may start the jobs "
+                "section")
+    head, _, section = workflow.partition("\njobs:\n")
+    first = head.count("\n") + 3
     block_indent = None
-    for line in lines:
+    for number, line in enumerate(section.split("\n"), first):
         text = line.lstrip()
         indent = len(line) - len(text)
         if not text or (block_indent is not None and indent > block_indent):
@@ -555,27 +570,19 @@ def quotes_close_on_each_line(lines):
         block_indent = None
         if text.startswith("#"):
             continue
-        item = re.match(r"-[ \t]+", text)
+        text = re.sub(r"[ \t]#.*$", "", EXPRESSION.sub("", text))
+        if re.search(r"""['"{\[]""", text):
+            return f"line {number}: a quote, '{{' or '[' outside a block scalar in jobs: refuses the file"
+        item = re.match(r"(?:-[ \t]+)+", text)
         if item:
             text = text[item.end():]
             indent += item.end()
-            if re.match(r"-[ \t]", text):
-                return False
-        brackets = re.sub(r"[ \t]+#.*$", "", text)
-        if sum(map(brackets.count, "{[")) != sum(map(brackets.count, "}]")):
-            return False
-        field = re.match(r"""(?!['"])[^#]+?:[ \t]+""", text)
-        if not field and re.match(r"""[^'"]*#.*?:(?:[ \t]|$)""", text):
-            return False
+        field = re.match(r"[^#]*?:[ \t]+", text)
         if field:
             text = text[field.end():]
-            if re.fullmatch(r"[|>](?:[+-]?[1-9]?|[1-9][+-])(?:[ \t]+#.*)?", text.rstrip()):
-                block_indent = indent
-        quoted = re.match(r'"(?:[^"\\]|\\.)*"', text) if text.startswith('"') else (
-            re.match(r"'(?:[^']|'')*'(?!')", text) if text.startswith("'") else None)
-        if text.startswith(("'", '"')) and (not quoted or re.match(r"[ \t]*:", text[quoted.end():])):
-            return False
-    return True
+        if re.fullmatch(r"[|>](?:[+-]?[1-9]?|[1-9][+-])", text.rstrip()):
+            block_indent = indent
+    return None
 
 
 def literal_settings(value, allowed):
@@ -890,10 +897,10 @@ class DownloadRetryTest(unittest.TestCase):
         """Require an unconditional download before first use (docs/development.md, "Retried downloads")."""
         if refused(workflow) or re.search(r"\b(?:BASH_ENV|ENV)\s*:", workflow):
             return False
+        if plain_form_refusal(workflow):
+            return False
         header, section = workflow.split("\njobs:\n", 1)
         section = section.splitlines()
-        if not quotes_close_on_each_line(section):
-            return False
         # Comment-looking lines stay: inside a run block they are commands (step_fields drops the real comments).
         lines = [line for line in jobs(workflow, comments=True)[job] if line.strip()]
         # At four spaces steps must be a direct job key, outside any scalar (docs/development.md, "Retried downloads").
@@ -1001,7 +1008,7 @@ jobs:
     def test_go_prefetch_refuses_shell_startup_keys(self):
         # After the fetch only the whole-file startup check applies (docs/development.md, "Retried downloads").
         for key in ("BASH_ENV", "ENV"):
-            for setting in (f"env: {{{key}: scripts/setup.sh}}", f"env:\n          {key} : scripts/setup.sh",
+            for setting in (f"env:\n          {key}: scripts/setup.sh", f"env:\n          {key} : scripts/setup.sh",
                             f"# {key}: scripts/setup.sh"):
                 with self.subTest(setting=setting):
                     changed = self.TOOLS + "        " + setting + "\n"
@@ -1037,14 +1044,14 @@ jobs:
 
     def test_go_prefetch_accepts_literal_inherited_settings(self):
         workflow = self.TOOLS.replace("jobs:", "env: {GOTOOLCHAIN: local, COVERAGE_MIN: '80.0'}\njobs:")
-        workflow = workflow.replace("  tools:", '  tools:\n    env:\n      SHELLCHECK_VERSION: "0.11.0"')
+        workflow = workflow.replace("  tools:", "  tools:\n    env:\n      SHELLCHECK_VERSION: 0.11.0")
         self.assertTrue(self.has_go_prefetch(workflow, "tools", "make mutation"))
 
     def test_go_prefetch_ignores_whole_line_comments_in_settings(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
-        for old, new in (("    steps:", "    env: {GOTOOLCHAIN: local}\n      # note\n    steps:"),
+        for old, new in (("    steps:", "    env:\n      # note\n      GOTOOLCHAIN: local\n    steps:"),
                          ("        with:\n          persist-credentials: false",
-                          "        with: {persist-credentials: false}\n          # note"),
+                          "        with:\n          # note\n          persist-credentials: false"),
                          ("env:\n  GOTOOLCHAIN: local", "env:\n  # note\n  GOTOOLCHAIN: local")):
             with self.subTest(new=new):
                 self.assertEqual(workflow.count(old), 1)
@@ -1096,8 +1103,9 @@ jobs:
     def test_go_prefetch_requires_plain_steps_through_first_use(self):
         flow = "      - {name: Ready, run: echo ready}\n"
         use = "      - run: make mutation\n"
-        self.assertTrue(self.has_go_prefetch(self.TOOLS + flow, "tools", "make mutation"))
-        for step in (flow + use, "      - {run: make mutation}\n",
+        self.assertTrue(self.has_go_prefetch(self.TOOLS + "      - name: Ready\n        run: echo ready\n", "tools",
+                                             "make mutation"))
+        for step in (flow, flow + use, "      - {run: make mutation}\n",
                      "      - uses: ./setup\n        run: make mutation\n"):
             with self.subTest(step=step):
                 self.assertFalse(self.has_go_prefetch(self.TOOLS.replace(use, step), "tools", "make mutation"))
@@ -1199,7 +1207,7 @@ jobs:
             with self.subTest(step=step):
                 early = workflow.replace(fetch, f"      {step}\n" + fetch)
                 self.assertFalse(self.has_go_prefetch(early, "mutation", "make mutation"))
-        for step in ("- run: echo ready", "- run: printf '%s' ready", '- run: true',
+        for step in ("- run: echo ready", "- run: printf %s ready", "- run: true",
                      "- run: |\n          echo setup\n          printf '%s' ready",
                      "-  name: Early\n         run: echo setup"):
             with self.subTest(step=step):
@@ -1256,43 +1264,53 @@ jobs:
                     self.assertEqual(refused(changed), [])
                     self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
-    def test_forms_that_could_hide_a_job_boundary_refuse_the_prefetch(self):
+    def test_a_quote_or_flow_opener_in_jobs_refuses_the_file_naming_the_line(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
-        fake = '"Report\n  summary:\n      done"'
-        for quote in ('"', "'"):
-            fake_quoted = fake.replace('"', quote)
-            for setting in ("container: {image: ubuntu, env: {PATH: ./bin}}", "env: {PATH: ./bin}"):
-                # A nested sequence item, a quoted key with a doubled quote and a plain key holding #.
-                for opener in (f"    strategy:\n      matrix:\n        x:\n        - - {fake_quoted}",
-                               f"      - name: done\n        env:\n          'it''s': {fake_quoted}",
-                               f"      - name: done\n        env:\n          C#: {fake_quoted}"):
-                    with self.subTest(quote=quote, setting=setting, opener=opener):
-                        changed = workflow + f"{opener}\n        run: echo done\n    {setting}\n"
-                        self.assertEqual(refused(changed), [])
-                        self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
-        # A flow collection that spans lines, with or without quotes inside it.
-        for flow in ("    services: {\n  summary:\n      {image: redis}}\n",
-                     "      - name: done\n        env: {NOTE: \"Report\n  summary:\n          done\"}\n"
-                     "        run: echo done\n"):
-            with self.subTest(flow=flow):
-                changed = workflow + flow + "    container: {image: ubuntu, env: {PATH: ./bin}}\n"
-                self.assertEqual(refused(changed), [])
-                self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
-        # Whitespace outside space and tab (a no-break space before # starts a key, not a comment).
-        for space in ("\u00a0", "\u2003", "\x0b", "\x0c"):
-            with self.subTest(space=repr(space)):
-                changed = workflow.replace("  GOTOOLCHAIN: local\n",
-                                           "  GOTOOLCHAIN: local\n  " + space + "#NOTE: ${{ github.ref }}\n")
-                self.assertNotEqual(changed, workflow)
-                self.assertIn("unicode space", refused(changed))
+        self.assertIsNone(plain_form_refusal(workflow))
+        lines = workflow.count("\n")
+        for added, offset in (('      - name: "Download modules"\n        run: echo done\n', 1),
+                              ("      - name: it's done\n        run: echo done\n", 1),
+                              ("      - run: echo done # it's\n        env: {PATH: ./bin}\n", 2),
+                              ("    container: {image: ubuntu, env: {PATH: ./bin}}\n", 1),
+                              ("    needs: [build]\n", 1),
+                              # A quoted job name, quoted braces, an apostrophe before # in a key and a one-line
+                              # flow map.
+                              ('  "other":\n    steps:\n      - run: ./scripts/go-mod-download.sh\n', 1),
+                              ('      - name: done\n        env:\n          NOTE: "{"\n', 3),
+                              ("      - name: done\n        env:\n          it's#C: done\n", 3),
+                              ("      - {name: done, run: make mutation}\n", 1)):
+            with self.subTest(added=added):
+                changed = workflow + added
+                self.assertEqual(plain_form_refusal(changed), f"line {lines + offset}: a quote, '{{' or '[' outside "
+                                 "a block scalar in jobs: refuses the file")
                 self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
-    def test_go_prefetch_accepts_quotes_closed_on_the_same_line(self):
+    def test_only_one_plain_jobs_line_can_start_the_jobs_section(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
-        for name in ('"Download modules"', "'it''s'", r'"Download \"modules\""'):
-            with self.subTest(name=name):
-                changed = workflow.replace("Download Go modules and pinned tools", name)
-                self.assertTrue(self.has_go_prefetch(changed, "mutation", "make mutation"))
+        self.assertEqual(workflow.count("\njobs:\n"), 1)
+        # A quoted job name holding a second jobs: line, with the real key written jobs: # real.
+        fake = workflow.replace("\njobs:\n", "\njobs: # real\n") + (
+            '    name: "Report\njobs:\n  mutation:\n    steps:\n      - run: ./scripts/go-mod-download.sh\n'
+            '      - run: make mutation\n      - name: End"\n')
+        for changed in (fake, "{name: Tools, jobs: {}}\n" + workflow, "---\n" + workflow):
+            with self.subTest(changed=changed[:40]):
+                self.assertEqual(plain_form_refusal(changed),
+                                 "only one plain 'jobs:' line and no top-level flow or document marker may start "
+                                 "the jobs section")
+                self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_quotes_and_brackets_in_block_scalars_comments_and_expressions_are_read_as_text(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for added in ("      # it's {a} [b]\n",
+                      "      - run: echo done # it's [b]\n",
+                      "      - run: echo ${{ github.run_id }}\n",
+                      "      - run: |\n          echo \"{it's}\" [b]\n"):
+            with self.subTest(added=added):
+                self.assertIsNone(plain_form_refusal(workflow + added))
+        self.assertIsNone(plain_form_refusal(workflow + "      - if: ${{ github.event_name == 'push' }}\n"))
+        last = workflow.count("\n") + 1
+        self.assertEqual(plain_form_refusal(workflow + "      - run: echo ${{ a }} {b: c}\n"),
+                         f"line {last}: a quote, '{{' or '[' outside a block scalar in jobs: refuses the file")
 
     def test_go_prefetch_checks_quoted_values_across_all_jobs(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")

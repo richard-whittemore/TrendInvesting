@@ -122,7 +122,7 @@ check_line=$(printf '%s\n' "$steps" | grep -n 'make check-main' | head -n 1 | cu
 # groups are on the jobs and never on the whole workflow or on `go`: `go` always
 # runs, so a cancelled run would last until `go` got a runner, and the new
 # head's jobs would wait for it (docs/development.md, "Local checks").
-needed=$(sed -n 's/^    needs: \[\(.*\)\]$/\1/p' "$ci" | tr -d ' ' | tr ',' '\n')
+needed=$(awk '/^    needs: [a-z0-9-]+$/ { print $2; next } /^    needs:$/ { in_needs = 1; next } in_needs && /^      - [a-z0-9-]+$/ { print $2; next } { in_needs = 0 }' "$ci")
 [ -n "$needed" ] || fail "cannot read the gating jobs from ci.yml"
 for name in $needed; do
   job=$(awk -v want="  $name:" '/^  [a-z0-9-]+:$/ { in_job = ($0 == want) } in_job' "$ci")

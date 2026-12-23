@@ -345,25 +345,27 @@ does not fail a run. The versions and checksums are unchanged by this.
   indented deeper. The separate gating-job check requires six spaces
   before each step dash in `go-amd64`.
 
-  Throughout `jobs:`, a single- or double-quoted value must close on
-  the line where it starts. This rule skips the contents of block
-  scalars such as `run: |`. Text inside a multiline job name cannot
-  supply its steps. Outside block scalars, the guard also refuses a
-  nested sequence item (`- -`), a quoted key (including one with a
-  doubled `''`), a plain key containing `#`, and a flow collection
-  (`{` or `[`) that does not close on the line where it opens. It
-  refuses these forms instead of reading them, so a valid workflow
-  written that way also fails; write it plainly instead.
+  Throughout `jobs:` the two workflows it reads must use the plain
+  form: outside block scalars (such as `run: |`), whole-line and trailing
+  `#` comments and `${{ }}` expressions, any `'`, `"`, `{` or `[` on a
+  line refuses the whole file, with a message naming the line. No
+  quoted or flow value is read, so none can supply or hide a job or
+  step boundary. Write a list as a block sequence (`- item` lines), a
+  command that needs quotes as a block scalar, and a condition with
+  quotes inside `${{ }}`. The file must have exactly one `jobs` line,
+  written `jobs:` with nothing after it, and no line starting with `{`,
+  `[`, `---` or `...`. Other workflows are not read by this guard.
 
   The guard refuses `container` on the checked job because a container
   can change `PATH` before the fetch.
   At workflow level and on the checked job, `env` allows only
   `COVERAGE_MIN`, `GOTOOLCHAIN`, `SHELLCHECK_VERSION` and `SHELLCHECK_SHA256`.
   For these settings and the action inputs below, use a nonempty block
-  mapping or a single-line mapping in braces. Write each key once, unquoted,
-  followed by a colon and whitespace. Use one-line literal values made of
-  ASCII letters, digits, dots, underscores or hyphens, optionally in single
-  or double quotes. Keep comments on separate lines. When reading `env`
+  mapping; at workflow level a single-line mapping in braces also works
+  (inside `jobs:` the plain form rules it out). Write each key once,
+  unquoted, followed by a colon and whitespace. Use one-line literal values
+  made of ASCII letters, digits, dots, underscores or hyphens, quoted only
+  at workflow level. Keep comments on separate lines. When reading `env`
   and `with` mappings, the guard ignores whole-line comments. Expressions
   cannot supply a mapping, key or value.
 

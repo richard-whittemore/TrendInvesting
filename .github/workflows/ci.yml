@@ -44,7 +44,13 @@ jobs:
     # rule-surface-append-only runs only on a pull request and is skipped on
     # a push to main, where there is no base to compare against.
     if: always()
-    needs: [go-amd64, go-arm64, marketdata-amd64, deploy-amd64, workflow-and-shell-lint, rule-surface-append-only]
+    needs:
+      - go-amd64
+      - go-arm64
+      - marketdata-amd64
+      - deploy-amd64
+      - workflow-and-shell-lint
+      - rule-surface-append-only
     runs-on: ubuntu-latest
     steps:
       - name: Require every gating job
@@ -79,7 +85,7 @@ jobs:
     # row, which no checked-in value can do for its own history — so this
     # compares against main instead. Runs only on a pull request, where a
     # base to compare against exists.
-    if: github.event_name == 'pull_request'
+    if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -135,7 +141,7 @@ jobs:
     # first.
     runs-on: ubuntu-24.04
     env:
-      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_VERSION: 1.7.12
       ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
     steps:
       - name: Check out repository
@@ -159,7 +165,8 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Lint shell scripts
-        run: git ls-files -z '*.sh' | xargs -0 --no-run-if-empty shellcheck
+        run: |
+          git ls-files -z '*.sh' | xargs -0 --no-run-if-empty shellcheck
 
       - name: Lint workflows
         run: actionlint
@@ -225,7 +232,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard:
+          - 1
+          - 2
+          - 3
+          - 4
+          - 5
+          - 6
+          - 7
     concurrency:
       group: ci-deploy-amd64-shard-${{ matrix.shard }}-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' }}
@@ -259,7 +273,7 @@ jobs:
     concurrency:
       group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' }}
-    needs: [deploy-amd64-shard]
+    needs: deploy-amd64-shard
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -275,12 +289,14 @@ jobs:
       - name: List jobs for this attempt
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
 
       - name: Require every deploy shard
         env:
           SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
-        run: python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
+        run: |
+          python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
 
   go-amd64:
     concurrency:
