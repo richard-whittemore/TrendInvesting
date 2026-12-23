@@ -93,9 +93,9 @@ func TestLoadFromNamesThePathOnceOnReadFailure(t *testing.T) {
 	}
 }
 
-// TestLoadFromKeepsReadContextItCannotShorten shortens only a path error that
-// is the read error itself and names the file given: any other context, or a
-// different path, stays in the refusal whole.
+// TestLoadFromKeepsReadContextItCannotShorten shortens only a read error
+// whose message is a path error naming the file given: any other context, or
+// a different path, stays in the refusal whole.
 func TestLoadFromKeepsReadContextItCannotShorten(t *testing.T) {
 	fault := errors.New("disk fault")
 	for _, tc := range []struct {
@@ -107,6 +107,12 @@ func TestLoadFromKeepsReadContextItCannotShorten(t *testing.T) {
 			"run.log: read: checksum fault\nread run.log: disk fault"},
 		{"wrapped", fmt.Errorf("mount lost: %w", &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
 			"run.log: read: mount lost: read run.log: disk fault"},
+		// A wrapper that adds no text has the path error's message: shortening
+		// it drops only the repeated operation and path.
+		{"transparent wrap", fmt.Errorf("%w", &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: disk fault"},
+		{"single join", errors.Join(&fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: disk fault"},
 		{"other path", &fs.PathError{Op: "read", Path: "/mnt/other.log", Err: fault},
 			"run.log: read: read /mnt/other.log: disk fault"},
 	} {
