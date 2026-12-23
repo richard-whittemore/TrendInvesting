@@ -436,6 +436,11 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			entries := slices.Concat(c.before, []journal.Entry{c.mark}, c.after)
+			if len(c.before) == 0 {
+				entries = slices.Insert(entries, 1, configurationEntry())
+			} else {
+				entries = started(entries...)
+			}
 			if len(c.before) == 0 && entries[0].Envelope.ID != c.mark.Envelope.ID {
 				t.Fatal("the refusal mark must precede every input")
 			}

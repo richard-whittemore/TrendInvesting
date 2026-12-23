@@ -31,7 +31,7 @@ class RunApprovedFixture(unittest.TestCase):
                                  "schema_version": GO_VERSION, "recorded_at": "2026-10-17T14:30:05Z",
                                  "payload": json.loads(FRESH.read_text())})])
         self.assertEqual(held.inherit, (
-            "run-1.log", "sha256:12b994854900a224371853978dc0912a7d4d73c9ac7817b1d0194ae194659465"))
+            "run-1.log", "sha256:9e0bfd375dee24329bbf8e80aad7a72a9236fb41b672949b54efe017600a020f"))
 
 
 if __name__ == "__main__":

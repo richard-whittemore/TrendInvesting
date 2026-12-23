@@ -211,6 +211,10 @@ func TestAnInputTheToolCannotRecordIsRefused(t *testing.T) {
 	}
 }
 
+func boostLogConfiguration(account string) map[string]string {
+	return map[string]string{"account_id": account, "strategy_id": event.TargetWeightStrategyBoost}
+}
+
 // previousLog writes a durable log at path with decisions, or only a
 // configuration when there are no decisions (docs/manual/restart.md).
 func previousLog(t *testing.T, path string, decisions ...event.Envelope) journal.Recovery {
@@ -234,7 +238,7 @@ func previousLog(t *testing.T, path string, decisions ...event.Envelope) journal
 			EventTime: when, RecordedAt: when, Sequence: sequence, Source: "test", StrategyVersion: "boost/1.6.0/test",
 			ConfigurationHash: "sha256:cfg", PayloadHash: event.HashPayload(raw), Payload: raw}
 	}
-	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, 5, 1, map[string]string{"x": "y"})}}); err != nil {
+	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, 5, 1, boostLogConfiguration("joint"))}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(decisions) > 0 {
@@ -540,6 +544,8 @@ func TestTheApprovalWarnsOfAKillSwitchLeftEngaged(t *testing.T) {
 	}
 	cfg := r.Envelope(1, "boost/1.6.0/test", "sha256:cfg")
 	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, 5, "engine"
+	cfg.Payload = encoded(t, boostLogConfiguration("joint"))
+	cfg.PayloadHash = event.HashPayload(cfg.Payload)
 	for _, e := range []event.Envelope{cfg, r.Envelope(2, "boost/1.6.0/test", "sha256:cfg")} {
 		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: e}}); err != nil {
 			t.Fatal(err)
@@ -614,6 +620,8 @@ func killSwitchLog(t *testing.T, dir, account string, more ...operator.Record) s
 	}
 	cfg := r.Envelope(1, "boost/1.12.0/test", "sha256:cfg")
 	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, 5, "engine"
+	cfg.Payload = encoded(t, boostLogConfiguration(account))
+	cfg.PayloadHash = event.HashPayload(cfg.Payload)
 	inputs := []event.Envelope{cfg, r.Envelope(2, "boost/1.12.0/test", "sha256:cfg")}
 	for i, m := range more {
 		inputs = append(inputs, m.Envelope(uint64(3+i), "boost/1.12.0/test", "sha256:cfg"))

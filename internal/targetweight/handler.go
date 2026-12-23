@@ -1043,9 +1043,6 @@ func (h *Handler) applyApproval(in event.Envelope) error {
 	if err != nil {
 		return err
 	}
-	if p.Momentum != nil {
-		return fmt.Errorf("targetweight: approval %s states an IRA's momentum state, not Boost's latch: a Boost run is approved with the latch it ends with (ADR 0026, point 5)", in.ID)
-	}
 	if incident := p.IncidentInForce; incident != nil {
 		if err := h.gate.RestoreSaleAttempt(incident.IncidentID, *incident.SaleAttempted, incident.SaleRetiredAttempts); err != nil {
 			return fmt.Errorf("targetweight: approval %s: %w", in.ID, err)
@@ -1073,6 +1070,28 @@ func (h *Handler) decodeApproval(in event.Envelope) (event.OperatorRunApprovedPa
 	if !slices.Contains(versions, in.SchemaVersion) {
 		return event.OperatorRunApprovedPayload{}, fmt.Errorf("targetweight: %s schema version %d is not one of the versions %v this build reads (ADR 0015)", in.Type, in.SchemaVersion, versions)
 	}
+	if h.momentum != nil {
+		return decodeApprovalForAccount(in, h.hash, h.cfg.AccountID)
+	}
+	return DecodeRecordedBoostApproval(in, h.hash, h.cfg.AccountID)
+}
+
+// DecodeRecordedBoostApproval checks the approval against the opening
+// configuration and requires Boost's latch (ADR 0026, point 5; ADR 0027,
+// note of 2026-10-28). Callers check startup position. Recovery reads
+// version 1 as recorded, but a fresh run cannot start from it (ADR 0015).
+func DecodeRecordedBoostApproval(in event.Envelope, configurationHash, accountID string) (event.OperatorRunApprovedPayload, error) {
+	p, err := decodeApprovalForAccount(in, configurationHash, accountID)
+	if err != nil {
+		return event.OperatorRunApprovedPayload{}, err
+	}
+	if p.Momentum != nil {
+		return event.OperatorRunApprovedPayload{}, fmt.Errorf("targetweight: approval %s states an IRA's momentum state, not Boost's latch: a Boost run is approved with the latch it ends with (ADR 0026, point 5)", in.ID)
+	}
+	return p, nil
+}
+
+func decodeApprovalForAccount(in event.Envelope, configurationHash, accountID string) (event.OperatorRunApprovedPayload, error) {
 	// Read by the approval's own decoder, the rule the engine checked the
 	// file by, so a key left out (a momentum state with no
 	// rebalance_in_progress) is refused here too, never read as its zero
@@ -1081,11 +1100,11 @@ func (h *Handler) decodeApproval(in event.Envelope) (event.OperatorRunApprovedPa
 	if err != nil {
 		return event.OperatorRunApprovedPayload{}, fmt.Errorf("targetweight: %s %s is invalid: %w", in.Type, in.ID, err)
 	}
-	if in.ConfigurationHash != h.hash {
-		return event.OperatorRunApprovedPayload{}, fmt.Errorf("targetweight: approval %s belongs to another configuration", in.ID)
+	if in.ConfigurationHash != configurationHash {
+		return event.OperatorRunApprovedPayload{}, fmt.Errorf("targetweight: approval %s belongs to another configuration with a different configuration hash", in.ID)
 	}
-	if p.AccountID != h.cfg.AccountID {
-		return event.OperatorRunApprovedPayload{}, fmt.Errorf("targetweight: approval %s is for another account, %q; this run decides %q", in.ID, p.AccountID, h.cfg.AccountID)
+	if p.AccountID != accountID {
+		return event.OperatorRunApprovedPayload{}, fmt.Errorf("targetweight: approval %s is for another account, %q; this run decides %q", in.ID, p.AccountID, accountID)
 	}
 	return p, nil
 }

@@ -47,7 +47,7 @@ func TestTheRestartCheckReadsTheEnginesWithheldSaleFixture(t *testing.T) {
 		{"the fixture of another sale", []journal.Entry{halted, engineWireFixture(t, "sale-withheld.json")}, false},
 		{"the fixture's sale under another incident", []journal.Entry{other, engineWireFixture(t, "sale-withheld-incident.json")}, false},
 	} {
-		end, err := restart.ReadEndState(c.entries, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(c.entries...), "joint", "run-1.log")
 		incident := c.entries[0].Envelope.ID
 		if err != nil || end.IncidentID != incident || end.SaleAttempted != c.attempted || end.SaleClientOrderID != "" {
 			t.Errorf("%s: read %+v, %v; want incident %s with its sale attempted %t and none sent", c.name, end, err, incident, c.attempted)
@@ -63,14 +63,14 @@ func TestTheRestartCheckReadsTheEnginesPendingCashFixture(t *testing.T) {
 		"reconciliation-result-pending.json": {{InputID: "reconciliation:1", ReconciliationID: "morning:1", Residual: -1234, Currency: "USD"}},
 		"reconciliation-result.json":         nil,
 	} {
-		end, err := restart.ReadEndState([]journal.Entry{engineWireFixture(t, name)}, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(engineWireFixture(t, name)), "joint", "run-1.log")
 		if err != nil || !slices.Equal(end.PendingCash, want) {
 			t.Errorf("%s: read %+v, %v; want %+v", name, end.PendingCash, err, want)
 		}
 	}
 	// The matched result of the same input decides the difference.
 	decided := []journal.Entry{engineWireFixture(t, "reconciliation-result-pending.json"), engineWireFixture(t, "reconciliation-result-matched.json")}
-	if end, err := restart.ReadEndState(decided, "joint", "run-1.log"); err != nil || len(end.PendingCash) != 0 {
+	if end, err := restart.ReadEndState(started(decided...), "joint", "run-1.log"); err != nil || len(end.PendingCash) != 0 {
 		t.Errorf("decided: read %+v, %v; want none pending", end.PendingCash, err)
 	}
 }

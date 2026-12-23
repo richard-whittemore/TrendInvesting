@@ -2,6 +2,7 @@ package restart_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func endedWithAnUnsentSale(t *testing.T) []journal.Entry {
 // reads it; ADR 0026, point 2, "Order identity"). Without the settlement
 // the attempt stays spent (fail closed, AGENTS.md).
 func TestASaleTheAdapterNeverSentIsNotAttemptedOnceSettled(t *testing.T) {
-	entries := endedWithAnUnsentSale(t)
+	entries := started(endedWithAnUnsentSale(t)...)
 	unsettled, err := restart.ReadEndState(entries, "joint", "run-1.log")
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +102,7 @@ func TestASaleTheAdapterSentStaysAttempted(t *testing.T) {
 		"executed": fillOf(t, "joint-sale-1", "joint"),
 		"listed":   saleListed(t, "joint-sale-1"),
 	} {
-		entries := append(endedWithAnUnsentSale(t), named)
+		entries := append(started(endedWithAnUnsentSale(t)...), named)
 		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
 		if err != nil || !end.SaleAttempted {
 			t.Errorf("%s, no settlement: %+v %v, want the sale attempted", name, end, err)
@@ -118,7 +119,7 @@ func TestASaleTheAdapterSentStaysAttempted(t *testing.T) {
 // with a named error, never ignored (fail closed, AGENTS.md). A settlement
 // of another log is not this approval's, and is left out.
 func TestASettlementThatDoesNotMatchTheLogIsRefused(t *testing.T) {
-	entries := endedWithAnUnsentSale(t)
+	entries := started(endedWithAnUnsentSale(t)...)
 	type change func(*event.NeverSentSettlement)
 	for _, c := range []struct {
 		name   string
@@ -145,7 +146,7 @@ func TestASettlementThatDoesNotMatchTheLogIsRefused(t *testing.T) {
 	if _, err := restart.ReadEndState(entries, "joint", "run-1.log", twice...); err == nil || !strings.Contains(err.Error(), "retired already") {
 		t.Errorf("settled twice: %v, want the second refused", err)
 	}
-	retired := append(endedWithAnUnsentSale(t), retiredEntry(t, "joint-sale-1"))
+	retired := append(slices.Clone(entries), retiredEntry(t, "joint-sale-1"))
 	if _, err := restart.ReadEndState(retired, "joint", "run-1.log", neverSent("joint-sale-1")); err == nil || !strings.Contains(err.Error(), "retired already") {
 		t.Errorf("retired in the log, then settled: %v, want the settlement refused", err)
 	}
@@ -163,7 +164,7 @@ func TestASettlementThatDoesNotMatchTheLogIsRefused(t *testing.T) {
 // sale of the incident, is refused (ADR 0019, amended 2026-10-15; fail
 // closed, AGENTS.md).
 func TestTheEngineChecksTheApprovalsSettlements(t *testing.T) {
-	entries := endedWithAnUnsentSale(t)
+	entries := started(endedWithAnUnsentSale(t)...)
 	carried := func(settlements ...event.NeverSentSettlement) event.OperatorRunApprovedPayload {
 		return event.OperatorRunApprovedPayload{AccountID: "joint", PreviousLog: "run-1.log", IncidentInForce: &event.IncidentInForce{
 			IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false), SaleRetiredAttempts: len(settlements), SaleSettlements: settlements}}
@@ -188,7 +189,7 @@ func TestTheEngineChecksTheApprovalsSettlements(t *testing.T) {
 	}
 	buy := neverSent("tw-buy-1")
 	buy.Retirement.Side = event.OrderSideBuy
-	withBuy := append(endedWithAnUnsentSale(t), recorded(t, journal.KindDecision, "order-released:tw-buy-1", event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, event.OrderReleasedPayload{
+	withBuy := append(slices.Clone(entries), recorded(t, journal.KindDecision, "order-released:tw-buy-1", event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, event.OrderReleasedPayload{
 		AccountID: "joint", PlanID: "order-planned:tw-buy-1", Tag: "d", ClientOrderID: "tw-buy-1", InstrumentID: "SPY", Side: event.OrderSideBuy,
 		Quantity: 5, LimitPrice: 90, Mode: event.TradingModePaper, Send: true, Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 90, OrdersInDecision: 1},
 	}))

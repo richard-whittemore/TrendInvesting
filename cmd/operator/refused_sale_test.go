@@ -173,7 +173,7 @@ func reportLog(t *testing.T, path string, decisions []event.Envelope, report eve
 		group = append(group, journal.Entry{Kind: journal.KindDecision, Envelope: stamp(d, i+1)})
 	}
 	writeGroups(t, path, "sha256:cfg", [][]journal.Entry{
-		{{Kind: journal.KindInput, Envelope: stamp(event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, SchemaVersion: 5, Payload: x}, 1)}},
+		{{Kind: journal.KindInput, Envelope: stamp(event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, SchemaVersion: 5, Payload: encoded(t, boostLogConfiguration("joint"))}, 1)}},
 		group,
 		{{Kind: journal.KindInput, Envelope: stamp(report, 3)}},
 	})

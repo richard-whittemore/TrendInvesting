@@ -404,15 +404,36 @@ func TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch(t *testing.T
 	if _, err := restart.ReadEndState(started(approvalEntry(t, ira)), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "momentum state") {
 		t.Errorf("a Boost log holding an IRA approval: %v, want a refusal naming the momentum state", err)
 	}
-	run, _ := newHandlerRunAwaiting(t)
-	run.approve("approval:ira", run.hash, nil)
-	entries := run.recorder.Entries()
-	end, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
-	if err != nil || end.Latched || !end.Momentum {
-		t.Errorf("a Momentum log holding an accepted IRA approval: %+v, %v", end, err)
+	for name, carried := range map[string]*event.RebalanceInProgress{
+		"no rebalance": nil, "unfinished rebalance": december(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			run, _ := newHandlerRunAwaiting(t)
+			run.approve("approval:ira", run.hash, carried)
+			if err := run.errs["approval:ira"]; err != nil {
+				t.Fatal(err)
+			}
+			entries := run.recorder.Entries()
+			end, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
+			if err != nil || end.Latched || !end.Momentum || describeRebalance(end.Rebalance) != describeRebalance(carried) {
+				t.Errorf("a Momentum log holding an accepted IRA approval: %+v, %v", end, err)
+			}
+			boost := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Boost: event.BoostStateInForce{Latched: new(true)}}
+			if err := restart.CheckApprovedLatch(entries, boost, "run-1.log"); err == nil || !strings.Contains(err.Error(), "momentum") {
+				t.Errorf("Boost approval of a Momentum log = %v, want refusal naming momentum", err)
+			}
+		})
 	}
-	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
-		t.Errorf("an accepted IRA approval should supply no latch: %v", err)
+}
+
+func TestBoostLatchRequiresABoostConfigurationEvenWithoutAnApproval(t *testing.T) {
+	stated := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Boost: event.BoostStateInForce{Latched: new(false)}}
+	for _, strategy := range []string{"momentum", "other", ""} {
+		entries := recordedLog(t)
+		entries[0] = edited(t, entries[0], entries[0].Envelope.SchemaVersion, func(keys map[string]any) { keys["strategy_id"] = strategy })
+		if err := restart.CheckApprovedLatch(entries, stated, "run-1.log"); err == nil || !strings.Contains(err.Error(), "strategy") {
+			t.Errorf("strategy %q: CheckApprovedLatch = %v, want refusal naming the strategy", strategy, err)
+		}
 	}
 }
 
@@ -424,8 +445,9 @@ func TestAnAcceptedIRAApprovalMustStillDecode(t *testing.T) {
 	entries := run.recorder.Entries()
 	entries[1].Envelope.Payload = json.RawMessage(`{}`)
 	stated := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Boost: event.BoostStateInForce{Latched: new(true)}, IncidentID: incidentID}
+	_, readErr := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
 	for reader, err := range map[string]error{
-		"CheckApprovedLatch":   restart.CheckApprovedLatch(entries, stated, "run-1.log"),
+		"ReadEndState":         readErr,
 		"CheckIncidentInForce": restart.CheckIncidentInForce(entries, stated, "run-1.log"),
 		"CheckSaleAttempt":     restart.CheckSaleAttempt(entries, stated, "run-1.log"),
 	} {

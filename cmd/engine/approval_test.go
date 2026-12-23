@@ -1188,6 +1188,45 @@ func writeFirstRunApproval(t *testing.T, account string) string {
 	return path
 }
 
+// A fresh approval names the new run's account, and the previous log
+// must belong to that same account (ADR 0027, the restart model).
+func TestFreshBoostRunRefusesAnotherAccountsApprovedLog(t *testing.T) {
+	dir := t.TempDir()
+	first := boostOptions(t, dir)
+	first.configPath = writeBoostConfiguration(t, dir, first.mode, "DUOTHER")
+	first.approvalPath = writeFirstRunApproval(t, "DUOTHER")
+	if err := startEngine(t, first)(); err != nil {
+		t.Fatal(err)
+	}
+	previous := recoverFile(t, first.logPath)
+	fresh := boostOptions(t, dir)
+	fresh.logPath, fresh.outPath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal")
+	fresh.asOf = laterAsOf
+	fresh.approvalPath = writeApproval(t, dir, "run.log", previous.FinalRecordHash, false)
+	refuse(t, "another account's Boost log", fresh, "DUOTHER")
+}
+
+// A start cut short supplies no latch, but it is still the log the
+// approval names and must belong to this account (ADR 0027, §6).
+func TestFreshBoostRunRefusesAnotherAccountsCutShortStart(t *testing.T) {
+	dir := t.TempDir()
+	first := boostOptions(t, dir)
+	first.approvalPath = writeFirstRunApproval(t, "joint")
+	if err := startEngine(t, first)(); err != nil {
+		t.Fatal(err)
+	}
+	cut := boostOptions(t, dir)
+	cut.asOf = laterAsOf
+	cut.configPath = writeBoostConfiguration(t, dir, cut.mode, "DU1234567")
+	path := configurationOnlyLogOf(t, dir, "cut.log", cut, time.Now().Add(time.Hour))
+
+	fresh := boostOptions(t, dir)
+	fresh.logPath, fresh.outPath = filepath.Join(dir, "fresh.log"), filepath.Join(dir, "fresh.journal")
+	fresh.asOf = boostSession(4).Format(time.RFC3339)
+	fresh.approvalPath = writeApproval(t, dir, "cut.log", recoverFile(t, path).FinalRecordHash, false)
+	refuse(t, "another account's cut-short start", fresh, "DU1234567")
+}
+
 // The engine's own startup approval must survive durable recovery as
 // input 2, even though the journal also counts decisions (ADR 0027,
 // amended 2026-10-17; ADR 0025, point 3).

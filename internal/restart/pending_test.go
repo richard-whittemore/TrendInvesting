@@ -46,7 +46,7 @@ func freshRequest() restart.ApprovalRequest {
 
 func TestAFreshRunIsRefusedWhileACashDifferenceIsPendingUnlessItStatesTheBook(t *testing.T) {
 	pending := []journal.Entry{resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead)}
-	end, err := restart.ReadEndState(pending, "joint", "run-1.log")
+	end, err := restart.ReadEndState(started(pending...), "joint", "run-1.log")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestADecidedPendingCashDifferenceIsNoBarToAFreshRun(t *testing.T) {
 			resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead),
 			resultEntry(t, "reconciliation-result:joint:reconciliation:8:pending-cash:reconciliation:7", "reconciliation:7", settled),
 		}
-		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+		end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log")
 		if err != nil || len(end.PendingCash) != 0 {
 			t.Fatalf("%s: %+v %v", settled, end.PendingCash, err)
 		}
@@ -90,7 +90,7 @@ func TestADecidedPendingCashDifferenceIsNoBarToAFreshRun(t *testing.T) {
 		}
 	}
 	bad := recorded(t, journal.KindDecision, "reconciliation-result:joint:x", event.ReconciliationResultEventType, 1, "not a result")
-	if _, err := restart.ReadEndState([]journal.Entry{bad}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "reconciliation-result:joint:x") {
+	if _, err := restart.ReadEndState(started(bad), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "reconciliation-result:joint:x") {
 		t.Errorf("an undecodable result is refused, named: %v", err)
 	}
 }
@@ -105,7 +105,7 @@ func TestAReconciliationResultThatCannotBeReadRefusesTheFreshRun(t *testing.T) {
 	pending := resultEntry(t, id, "reconciliation:7", event.ReconciliationPendingCashRead)
 	fractional := edited(t, pending, event.ReconciliationResultFractionalVersion, func(keys map[string]any) { keys["quantity_scale"] = event.FractionalQuantityScale })
 	for _, entry := range []journal.Entry{pending, fractional} {
-		if end, err := restart.ReadEndState([]journal.Entry{entry}, "joint", "run-1.log"); err != nil || len(end.PendingCash) != 1 {
+		if end, err := restart.ReadEndState(started(entry), "joint", "run-1.log"); err != nil || len(end.PendingCash) != 1 {
 			t.Errorf("version %d: pending %+v, %v; want the one difference", entry.Envelope.SchemaVersion, end.PendingCash, err)
 		}
 	}
@@ -115,7 +115,7 @@ func TestAReconciliationResultThatCannotBeReadRefusesTheFreshRun(t *testing.T) {
 		"no classification": edited(t, pending, event.ReconciliationResultSchemaVersion, func(keys map[string]any) { delete(keys, "classification") }),
 	} {
 		entries := []journal.Entry{entry}
-		if _, err := restart.ReadEndState(entries, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), id+" in run-1.log") {
+		if _, err := restart.ReadEndState(started(entries...), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), id+" in run-1.log") {
 			t.Errorf("%s: ReadEndState = %v, want a refusal naming %s", name, err, id)
 		}
 		// Only the naming tells this refusal from the pending difference's own.

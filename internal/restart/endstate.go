@@ -113,7 +113,7 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 		case account != accountID:
 			return EndState{}, fmt.Errorf("engine: %s is the run of %q, not of %q", logName, account, accountID)
 		}
-	} else if end.Latched, _, _, err = latchAtEnd(entries, logName); err != nil {
+	} else if end.Latched, _, _, err = latchAtEnd(entries, accountID, logName); err != nil {
 		return EndState{}, err
 	}
 	var scope incidentScope

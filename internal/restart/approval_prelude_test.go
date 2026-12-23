@@ -2,6 +2,7 @@ package restart_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -83,6 +84,52 @@ func boostConfiguration(t *testing.T) event.TargetWeightConfigurationPayload {
 	return cfg
 }
 
+// The state in a Boost log belongs only to the account that ran it
+// (ADR 0027, the restart model), even when its approval was accepted.
+func TestBoostRecoveryRequiresTheRequestedAccount(t *testing.T) {
+	run := newConfiguredHandlerRun(t, boostConfiguration(t), true)
+	approved := boostApprovalPayload(true, true)
+	run.apply("approval:joint", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, run.hash, approved.ApprovedAt, approved)
+	if err := run.errs["approval:joint"]; err != nil {
+		t.Fatal(err)
+	}
+	proposed := approved
+	proposed.AccountID = "DUOTHER"
+	for name, entries := range map[string][]journal.Entry{
+		"accepted approval": run.recorder.Entries(),
+		"decision only":     started(decidedEntry(t, true)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, readErr := restart.ReadEndState(entries, proposed.AccountID, "run-1.log")
+			for reader, err := range map[string]error{
+				"ReadEndState":       readErr,
+				"CheckApprovedLatch": restart.CheckApprovedLatch(entries, proposed, "run-1.log"),
+			} {
+				if err == nil || !strings.Contains(err.Error(), approved.AccountID) || !strings.Contains(err.Error(), proposed.AccountID) {
+					t.Errorf("%s = %v, want a refusal naming both accounts", reader, err)
+				}
+			}
+		})
+	}
+}
+
+func TestBoostRecoveryRequiresAConfiguration(t *testing.T) {
+	entries := []journal.Entry{decidedEntry(t, true)}
+	_, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	if err == nil || !strings.Contains(err.Error(), "configuration input") {
+		t.Errorf("ReadEndState = %v, want refusal for missing configuration", err)
+	}
+}
+
+func TestBoostRecoveryRequiresAnAccountEvenWithoutAnApproval(t *testing.T) {
+	entries := started(decidedEntry(t, true))
+	entries[0].Envelope.Payload = json.RawMessage(`{"strategy_id":"boost"}`)
+	_, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	if err == nil || !strings.Contains(err.Error(), "names no readable account") {
+		t.Errorf("ReadEndState = %v, want the missing Boost account refusal", err)
+	}
+}
+
 // A Boost approval for another configuration cannot supply the latch,
 // incident or sale attempt (ADR 0027, amended 2026-10-17; ADR 0019).
 func TestRecoveryRefusesABoostApprovalForAnotherConfiguration(t *testing.T) {
@@ -94,7 +141,7 @@ func TestRecoveryRefusesABoostApprovalForAnotherConfiguration(t *testing.T) {
 	if err := run.errs[id]; err == nil || !strings.Contains(err.Error(), "another configuration") {
 		t.Fatalf("handler = %v, want a refusal for another configuration", err)
 	}
-	checkBoostRefusal(t, run.recorder.Entries(), stated, id, "configuration hash")
+	checkBoostRefusal(t, run.recorder.Entries(), stated, id, run.errs[id].Error())
 }
 
 // The recorder commits even an approval the handler refused. A matching
@@ -126,9 +173,22 @@ func TestRecoveryRefusesABoostRunsRejectedApproval(t *testing.T) {
 				t.Fatal("the recorder did not commit the refused approval as the second input")
 			}
 			stated := boostApprovalPayload(true, *tc.offered.IncidentInForce.SaleAttempted)
-			checkBoostRefusal(t, entries, stated, id, tc.reason)
+			checkBoostRefusal(t, entries, stated, id, run.errs[id].Error())
 		})
 	}
+}
+
+// Recovery must preserve the handler's schema refusal, even if the
+// approval would decode at the current version (ADR 0015, ADR 0027).
+func TestBoostRecoveryReportsTheHandlersSchemaRefusal(t *testing.T) {
+	run := newConfiguredHandlerRun(t, boostConfiguration(t), true)
+	const id = "approval:starting-book"
+	stated := boostApprovalPayload(true, true)
+	run.apply(id, event.OperatorRunApprovedEventType, event.OperatorRunApprovedCashScopeVersion, run.hash, stated.ApprovedAt, stated)
+	if err := run.errs[id]; err == nil || !strings.Contains(err.Error(), "schema version") {
+		t.Fatalf("handler = %v, want a schema version refusal", err)
+	}
+	checkBoostRefusal(t, run.recorder.Entries(), stated, id, run.errs[id].Error())
 }
 
 func checkBoostRefusal(t *testing.T, entries []journal.Entry, stated event.OperatorRunApprovedPayload, id, reason string) {
@@ -153,7 +213,21 @@ func TestRecoveryRefusesABoostApprovalWithoutAConfiguredAccount(t *testing.T) {
 	entries := started(approval)
 	entries[0].Envelope.Payload = json.RawMessage(`{"strategy_id":"boost"}`)
 	stated := event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(true)}}
-	checkBoostRefusal(t, entries, stated, approval.Envelope.ID, "account")
+	checkBoostRefusal(t, entries, stated, approval.Envelope.ID, "names no readable account")
+	_, err := restart.ReadEndState(entries, stated.AccountID, "run-1.log")
+	if err == nil || !strings.Contains(err.Error(), "configuration input configuration names no account") {
+		t.Errorf("ReadEndState = %v, want the missing account cause", err)
+	}
+}
+
+func TestBoostApprovalPreservesTheAccountDecodeError(t *testing.T) {
+	entries := started(startedFrom(t, true))
+	entries[0].Envelope.Payload = json.RawMessage(`{"strategy_id":"boost","account_id":42}`)
+	_, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	var cause *json.UnmarshalTypeError
+	if !errors.As(err, &cause) || cause.Field != "account_id" {
+		t.Errorf("ReadEndState = %v, want a wrapped account_id type error", err)
+	}
 }
 
 // A later latch decision cannot make an approval readable at a schema
@@ -205,7 +279,7 @@ func TestAnApprovalAfterTheRunBeganRefusesEveryReading(t *testing.T) {
 
 	// The approval in its place stays readable.
 	started := []journal.Entry{configuration, boostApproval(t, "operator-run-approved:start", true, true)}
-	if err := restart.CheckApprovedLatch(started, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
+	if err := restart.CheckApprovedLatch(started, event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
 		t.Errorf("an approval straight after the configuration: %v", err)
 	}
 }

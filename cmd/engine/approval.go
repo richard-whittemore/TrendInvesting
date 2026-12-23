@@ -290,6 +290,13 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 		if entries, stateLog, err = stateBefore(opts, latest); err != nil {
 			return nil, err
 		}
+		// The approval names latest even when an older run supplies the
+		// latch. Both logs must belong to this Boost account (ADR 0027 §6).
+		if stateLog != latest && comp.strategyID == event.TargetWeightStrategyBoost {
+			if err := restart.CheckApprovedLatch(recovery.Entries, approval, latest); err != nil {
+				return nil, err
+			}
+		}
 		// No earlier run holds more: latest is an account's first start cut
 		// short before its approval was recorded. In a mode that reaches an
 		// account, that start is resumed with its first run's approval, which

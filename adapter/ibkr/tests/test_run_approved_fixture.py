@@ -51,7 +51,7 @@ class RunApprovedFixture(unittest.TestCase):
             chain = run_chain(str(path))
             self.assertEqual(approval, next(chain)[2])
             with self.assertRaisesRegex(ResolveRefused, "names run-1.log with final record hash "
-                                        "'sha256:12b994854900a224371853978dc0912a7d4d73c9ac7817b1d0194ae194659465', but"):
+                                        "'sha256:9e0bfd375dee24329bbf8e80aad7a72a9236fb41b672949b54efe017600a020f', but"):
                 next(chain)
 
 
