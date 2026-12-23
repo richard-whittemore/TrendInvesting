@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -164,6 +165,58 @@ func TestEachLogNamesTheClosesTheCandidateRefused(t *testing.T) {
 	// described as something a PASS could hold.
 	if n := strings.Count(out.String(), "2026-01-06"); n != 1 || strings.Contains(out.String(), "even on a PASS") {
 		t.Fatalf("report names 2026-01-06 %d time(s), or says \"even on a PASS\", want once and never:\n%s", n, out.String())
+	}
+}
+
+// TestRefusedClosesCountInputsButNameEachNewYorkDateOnce: two closes
+// straddling midnight UTC can share a session date (docs/manual/shadow-replay.md,
+// "Reading the result").
+func TestRefusedClosesCountInputsButNameEachNewYorkDateOnce(t *testing.T) {
+	inputs := sessionInputs(t)
+	at := inputs[1].EventTime.Add(4 * time.Hour)
+	inputs[2] = envelope(t, "session:second", event.SessionClosedEventType, at, 3, map[string]any{"period_end": at})
+	refuse := map[string]bool{inputs[1].ID: true, inputs[2].ID: true}
+	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: refuse})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := []LogReport{{Name: "run.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: run}}
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", logs)
+	want := "the candidate refused the close of 1 session(s) production's log does not record as refused the same way, so this log fails: 2026-01-06"
+	if err != nil || pass || !strings.Contains(out.String(), "the candidate refused 2 input(s)") ||
+		!strings.Contains(out.String(), want) || strings.Count(out.String(), "2026-01-06") != 1 {
+		t.Fatalf("WriteReport = %v, %v, want a FAIL with two refused inputs and one refused date:\n%s", pass, err, out.String())
+	}
+}
+
+// TestRefusalCountPointsOnlyToListedCloses: only refused closes are
+// judged separately (docs/manual/shadow-replay.md, "What it does not check").
+func TestRefusalCountPointsOnlyToListedCloses(t *testing.T) {
+	const count = "  the candidate refused 1 input(s). The replay compares the records each refusal changed"
+	for _, tc := range []struct {
+		name, inputType, want string
+	}{
+		{"fill", event.FillEventType, count},
+		{"close", event.SessionClosedEventType, count + ", and a refused close is judged on its own below"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputs := sessionInputs(t)[:2]
+			inputs[1].Type = tc.inputType
+			candidate := quiet{refuse: map[string]bool{inputs[1].ID: true}}
+			run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logs := []LogReport{{Name: "run.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: run}}
+			var out bytes.Buffer
+			if _, err := WriteReport(&out, "c", logs); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), tc.want+"\n") {
+				t.Fatalf("want refusal line %q:\n%s", tc.want, out.String())
+			}
+		})
 	}
 }
 
@@ -422,9 +475,9 @@ func TestSameRecordedRefusal(t *testing.T) {
 // investigation (docs/manual/shadow-replay.md, "Reading the result").
 func TestARefusedCloseProductionRefusedTheSameWayIsNamedAndDoesNotFail(t *testing.T) {
 	run := Run{
-		Records: 2, Inputs: 2, Refusals: 1,
+		Records: 3, Inputs: 3, Refusals: 2,
 		Sessions:      []string{"2026-01-05"},
-		RefusedCloses: []string{"2026-01-06"},
+		RefusedCloses: []string{"2026-01-06", "2026-01-06"},
 	}
 	logs := []LogReport{{Name: "run.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: run}}
 	var out bytes.Buffer

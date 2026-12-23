@@ -471,13 +471,18 @@ A log in which that changed a decision fails until you have looked at it.
 Run it before you approve a fresh run on a new build
 ([durable-log runbook](../runbooks/durable-log.md), "Upgrading the build").
 
-- **PASS, nothing declared:** every decision the new build re-made matches
-  the one it replaces, and it decided every close it accepted exactly as
-  before. A refused close under the current rules fails the replay, so a
-  PASS holds none. If a log's paragraph says `the candidate refused` an
-  input, or a log under older rules names a refused close, investigate each
-  refusal first. Approve only once each is explained; with none, approve as
-  usual.
+Investigate every refusal the report lists before approving, even on a
+PASS. Under the current rules, a close the candidate refused can pass only
+if production's log records the same refusal with the same reason. The
+report names that date but does not count it as a compared session. Logs
+under older rules can show refused closes and changed decisions without
+failing the replay.
+
+- **PASS, nothing declared:** the candidate's decision records match
+  production's in every log under the current rules. The candidate accepted
+  every close counted as compared. If a close produced no decision and
+  carries no refusal mark, the replay cannot tell whether production
+  accepted it or refused it.
 - **PASS with declared differences:** read each one. Each should be what the
   cited ADR or manual section says the change does, and nothing else.
 - **FAIL:** do not approve the install. Each difference is either a defect

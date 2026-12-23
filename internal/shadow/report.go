@@ -310,29 +310,36 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 		line("  left out a torn tail of %d byte(s) at byte %d: an input whose write a crash interrupted, or the end of a copy taken while the engine ran; it was never committed and none of its decisions was released, so the records before it were replayed, as a resume trusts them (ADR 0027)", l.Torn.Length, l.Torn.Offset)
 	}
 	if r.Refusals > 0 {
-		line("  the candidate refused %d input(s); a log records a refusal only of a fill, an order report, a retirement or a clearance (event.RecordsRefusal), so each refusal is compared through the records it changed, and a refused close is judged on its own below", r.Refusals)
-	}
-	// A close production's log records as refused the same way is named
-	// here; one it does not is named once, below, where it fails its log.
-	unmatched := map[string]bool{}
-	for _, s := range r.UnmatchedRefusedCloses {
-		unmatched[s] = true
-	}
-	var matched []string
-	for _, s := range r.RefusedCloses {
-		if !unmatched[s] {
-			matched = append(matched, s)
+		suffix := ""
+		if len(r.RefusedCloses) > 0 {
+			suffix = ", and a refused close is judged on its own below"
 		}
+		line("  the candidate refused %d input(s). The replay compares the records each refusal changed%s", r.Refusals, suffix)
 	}
+	// Name each date once in log order. Any unmatched refusal on a date
+	// takes precedence (docs/manual/shadow-replay.md, "Reading the result").
+	seen := map[string]bool{}
+	unseenDates := func(dates []string) []string {
+		var out []string
+		for _, date := range dates {
+			if !seen[date] {
+				seen[date] = true
+				out = append(out, date)
+			}
+		}
+		return out
+	}
+	unmatched := unseenDates(r.UnmatchedRefusedCloses)
+	matched := unseenDates(r.RefusedCloses)
 	if n := len(matched); n > 0 {
 		line("  the candidate refused the close of %d session(s) production's log records as refused the same way, not compared: %s; investigate each before approving, even on a PASS", n, strings.Join(matched, ", "))
 	}
-	if n := len(r.UnmatchedRefusedCloses); n > 0 {
+	if n := len(unmatched); n > 0 {
 		t.refusedCloses++
 		if l.OlderRules {
-			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way; reported for investigation, and this log does not decide the result: %s", n, strings.Join(r.UnmatchedRefusedCloses, ", "))
+			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way; reported for investigation, and this log does not decide the result: %s", n, strings.Join(unmatched, ", "))
 		} else {
-			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way, so this log fails: %s", n, strings.Join(r.UnmatchedRefusedCloses, ", "))
+			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way, so this log fails: %s", n, strings.Join(unmatched, ", "))
 		}
 	}
 	if r.Stopped != "" {
