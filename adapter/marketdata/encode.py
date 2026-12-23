@@ -211,13 +211,17 @@ def record_retraction(directory, day, reason, recorded_at=None, now=_now):
     ``retraction_<day>.json``: never overwritten (record.write), so a
     retraction is recorded once. ``day`` must be a session by the NYSE rules.
     The encoder then writes it as a market.session.retracted and treats the
-    day as no session."""
+    day as no session.
+
+    ``recorded_at`` None means now. Any other value must be in the one fetch
+    time shape load_retractions takes (_fetched_at); one that is empty or
+    in another shape is refused as Malformed and nothing is written."""
     if not nyse_calendar.is_trading_day(day):
         raise ValueError("{} is not a session by the NYSE rules, so there is nothing to retract".format(day))
     if not reason:
         raise ValueError("a retraction needs a reason")
     rec = {"kind": "retraction", "source": RETRACTION_SOURCE, "session": day.isoformat(),
-           "fetched_at": recorded_at or steps.utc_stamp(now()), "reason": reason}
+           "fetched_at": steps.utc_stamp(now()) if recorded_at is None else recorded_at, "reason": reason}
     # load_retractions refuses any other shape of time, and a retraction is
     # never overwritten, so one it would refuse is never written.
     _fetched_at(rec, os.path.join(directory, "retraction_{}.json".format(day.isoformat())))

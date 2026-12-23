@@ -622,7 +622,7 @@ class BoostRetractionTest(unittest.TestCase):
     def test_a_retraction_time_the_reader_would_refuse_is_refused_before_it_is_written(self):
         # load_retractions takes only the canonical fetch time, and a
         # retraction is never overwritten, so a bad one is refused at write.
-        for bad in ("2026-11-24T23:00:00z", "2026-11-24 23:00:00", "2026-11-24T23:0:00Z"):
+        for bad in ("2026-11-24T23:00:00z", "2026-11-24 23:00:00", "2026-11-24T23:0:00Z", "", False, 0):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
                 with self.assertRaises(encode.Malformed):
                     encode.record_retraction(d, D(2026, 11, 25), "NYSE closed (synthetic)", recorded_at=bad)
