@@ -3,12 +3,35 @@ package journal
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
+
+// UnmarshalJSON retains the original envelope only for refusal marks.
+// The chain checks the decoded values. A repeated field can leave them
+// unchanged, so restart also checks the raw keys after the group commits
+// (ADR 0027, docs/manual/restart.md).
+func (line *logLine) UnmarshalJSON(raw []byte) error {
+	type plain logLine
+	if err := event.DecodeStrict(raw, (*plain)(line)); err != nil {
+		return err
+	}
+	if line.Record == nil || line.Record.Envelope.Type != event.InputRefusedEventType {
+		return nil
+	}
+	var original struct {
+		Record struct {
+			Envelope json.RawMessage
+		}
+	}
+	err := json.Unmarshal(raw, &original)
+	line.Record.Envelope.RawRefusalEnvelope = original.Record.Envelope
+	return err
+}
 
 // ResumeDivergenceError reports a restart whose handler, given a recorded
 // input, did not reproduce the records the durable log holds for it. The

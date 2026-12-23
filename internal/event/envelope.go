@@ -69,6 +69,10 @@ type Envelope struct {
 	// exactly as stored, hex-encoded.
 	PayloadHash string          `json:"payload_hash"`
 	Payload     json.RawMessage `json:"payload"`
+
+	// RawRefusalEnvelope preserves the original bytes of a durable refusal
+	// mark for validation on commit. It is never written (ADR 0027).
+	RawRefusalEnvelope json.RawMessage `json:"-"`
 }
 
 // HashPayload returns the hex-encoded SHA-256 of payload, hashing the bytes

@@ -439,11 +439,13 @@ def _payload(path, n, raw, record):
     if start < 0 or not raw.endswith(suffix) or hashlib.sha256(payload).hexdigest() != envelope["payload_hash"]:
         raise LogUnreadable(path, n, "its payload does not match its payload hash")
     if envelope["type"] == "strategy.input.refused" and isinstance(envelope["payload"], dict):
-        # A dict hides repeated fields. Keep ambiguous marks as pairs so
-        # the adapter refuses them at commit, never in a torn tail
-        # (docs/manual/restart.md, ADR 0027).
-        pairs = json.loads(payload, object_pairs_hook=list)
-        if len(pairs) != len(envelope["payload"]):
+        # A dict hides repeated fields in either the envelope or its payload.
+        # Keep the payload as pairs for any ambiguous mark so the adapter
+        # refuses it at commit, never in a torn tail (docs/manual/restart.md, ADR 0027).
+        line = dict(json.loads(raw, object_pairs_hook=list))
+        fields = dict(line["record"])["envelope"]
+        pairs = dict(fields)["payload"]
+        if len(fields) != len(envelope) or len(pairs) != len(envelope["payload"]):
             envelope["payload"] = pairs
     return payload
 

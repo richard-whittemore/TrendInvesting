@@ -122,6 +122,11 @@ func (p InputProcessingFailedPayload) Validate() error {
 // after checking the original bytes for duplicates. Both versions require
 // every field, and none may be supplied by a case-insensitive alias.
 func RefusalMarkReason(input, mark Envelope) (string, error) {
+	if mark.RawRefusalEnvelope != nil {
+		if err := refuseDuplicateKeys(mark.RawRefusalEnvelope, "refusal envelope"); err != nil {
+			return "", err
+		}
+	}
 	if err := refuseDuplicateKeys(mark.Payload, "refusal mark"); err != nil {
 		return "", err
 	}

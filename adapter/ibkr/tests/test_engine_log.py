@@ -42,6 +42,7 @@ class RefusalChecks(unittest.TestCase):
             self.assert_stopped(caught.exception)
             messages.append(str(caught.exception))
         self.assertEqual(len(set(messages)), 1)
+        return messages[0]
 
 
 class EngineLogTests(RefusalChecks):
@@ -217,6 +218,21 @@ class EngineLogTests(RefusalChecks):
                         self.path.write_text(chained(prefix + lines))
                         self.assertIsNone(engine_log.read(self.path).chain_break)
                         self.assert_mark_stops_readers()
+
+    def test_duplicate_refusal_envelope_fields_stop_the_readers_in_either_order(self):
+        kind, version = relay_module.kinds.BROKER_SNAPSHOT
+        prefix = [log_header()] + log_group(1, [("input", kind, version, {})])
+        fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
+        cause, other = '"causation_id":"e:2"', '"causation_id":"e:1"'
+        mark_id = '"id":"e:3"'
+        for field, repeated in ((cause, cause + "," + other), (cause, other + "," + cause),
+                                (mark_id, mark_id + "," + mark_id)):
+            with self.subTest(repeated=repeated):
+                group = log_group(2, [fill, refusal("e:2")])
+                group[1] = group[1].replace(field, repeated)
+                self.path.write_text(chained(prefix + group))
+                self.assertIsNone(engine_log.read(self.path).chain_break)
+                self.assertIn("invalid strategy.input.refused mark", self.assert_mark_stops_readers())
 
     def test_refusal_causation_must_name_its_groups_input(self):
         fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))

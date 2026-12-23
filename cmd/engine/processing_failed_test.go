@@ -284,19 +284,22 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 		return m
 	}
 	const good = `{"input_id":"fill","input_type":"execution.fill","reason":"bad"}`
-	check := func(t *testing.T, valid bool, entries ...journal.Entry) {
+	writeLog := func(t *testing.T, entries ...journal.Entry) string {
 		t.Helper()
 		log := journal.Recovery{Header: logHeader(comp), Entries: append([]journal.Entry{{Kind: journal.KindInput, Envelope: comp.configEnvelope}}, entries...)}
 		for i := range log.Entries {
 			log.Entries[i].Envelope.Sequence = uint64(i + 1)
 		}
-		path := rewriteLog(t, "first.log", log, log.Header, nil, nil)
+		return rewriteLog(t, "first.log", log, log.Header, nil, nil)
+	}
+	checkStarts := func(t *testing.T, valid bool, path string) {
+		t.Helper()
 		recovered := recoverFile(t, path)
 		dir := filepath.Dir(path)
 		opts := boostOptions(t, dir)
 		opts.approvalPath = writeApproval(t, dir, filepath.Base(path), recovered.FinalRecordHash, false)
 		_, approvalErr := checkApproval(opts, comp, dir, filepath.Base(path))
-		for start, err := range map[string]error{"approval": approvalErr, "resume": checkResumable(recovered, log.Header, comp.configEnvelope)} {
+		for start, err := range map[string]error{"approval": approvalErr, "resume": checkResumable(recovered, logHeader(comp), comp.configEnvelope)} {
 			if valid {
 				if err != nil {
 					t.Errorf("%s: %v", start, err)
@@ -304,14 +307,40 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 				continue
 			}
 			const advice = "Do not start on this log. Do not quarantine the log. See docs/manual/restart.md"
-			if err == nil || !strings.Contains(err.Error(), "stopped for a person") ||
+			if err == nil || !strings.Contains(err.Error(), "stopped for a person") || !strings.Contains(err.Error(), "inspect invalid mark") ||
 				!strings.Contains(err.Error(), advice) || strings.Contains(err.Error(), "durable-log.md") ||
 				strings.Contains(err.Error(), "engine.md") {
 				t.Errorf("%s: got %v, want a stop for a person without quarantine", start, err)
 			}
 		}
 	}
+	check := func(t *testing.T, valid bool, entries ...journal.Entry) {
+		t.Helper()
+		checkStarts(t, valid, writeLog(t, entries...))
+	}
 	t.Run("ordinary refusal", func(t *testing.T) { check(t, true, fill, mark(good, "fill", 1)) })
+	for _, test := range []struct{ name, cause, field, extra string }{
+		{"matching causation last", "fill", `"causation_id":"fill"`, `"causation_id":"obs"`},
+		{"matching causation first", "obs", `"causation_id":"obs"`, `"causation_id":"fill"`},
+		{"same ID twice", "fill", `"id":"mark"`, `"id":"mark"`},
+	} {
+		t.Run("duplicate envelope/"+test.name, func(t *testing.T) {
+			// Hash the last value, as the decoder would read it (ADR 0017).
+			path := writeLog(t, input("obs", event.BrokerSnapshotEventType), fill, mark(good, test.cause, 1))
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := strings.Replace(string(raw), test.field, test.extra+","+test.field, 1)
+			if changed == string(raw) {
+				t.Fatal("refusal envelope field missing")
+			}
+			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkStarts(t, false, path)
+		})
+	}
 	for name, m := range map[string]journal.Entry{
 		"missing causation": mark(good, "", 1),
 		"missing ID":        mark(`{"input_type":"execution.fill","reason":"bad"}`, "fill", 1),

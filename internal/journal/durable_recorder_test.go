@@ -41,6 +41,27 @@ func durableRecorder(t *testing.T, handler replay.Handler, d *disk) *journal.Rec
 	return journal.NewDurableRecorder(handler, createLog(t, d), journal.DefaultMaxRecords)
 }
 
+// The chain attests the decoded envelope. Restart also needs the original
+// fields of a committed refusal mark (docs/manual/restart.md).
+func TestRecoveryKeepsRepeatedRefusalEnvelopeFields(t *testing.T) {
+	d := &disk{}
+	input, mark := testEnvelope(1), testEnvelope(2)
+	input.Type = event.FillEventType
+	mark.Type, mark.CausationID = event.InputRefusedEventType, input.ID
+	mark.Payload = json.RawMessage(`{"input_id":"evt-1","input_type":"execution.fill","reason":"bad"}`)
+	mark.PayloadHash = event.HashPayload(mark.Payload)
+	appendGroups(t, createLog(t, d), []journal.Entry{
+		{Kind: journal.KindInput, Envelope: input},
+		{Kind: journal.KindDecision, Envelope: mark},
+	})
+	duplicate := []byte(`"causation_id":"other","causation_id":"evt-1"`)
+	raw := bytes.Replace(d.durable, []byte(`"causation_id":"evt-1"`), duplicate, 1)
+	entries := recoverLog(t, raw).Entries
+	if !bytes.Contains(entries[1].Envelope.RawRefusalEnvelope, duplicate) {
+		t.Fatal("recovery lost the repeated causation ID")
+	}
+}
+
 // TestADurableRecorderMakesDecisionsDurableBeforeReturningThem is
 // journal-before-send (ADR 0019, amended 2026-09-24; ADR 0026 §3): Apply's
 // return value is the only path a decision has to the adapter, so a crash at

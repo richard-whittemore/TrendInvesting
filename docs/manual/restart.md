@@ -51,7 +51,9 @@ applies no later input.
 for a person**, even on a fill. The engine and adapter check each committed
 `strategy.input.refused` record against its own group. It must be a
 decision with a valid version 1 refusal or version 2 processing failure.
-Each top-level field must appear exactly once. The mark's `input_id` and
+Each top-level payload field must appear exactly once. A repeated envelope
+field also makes the mark invalid and stops the run for a person to
+investigate. The mark's `input_id` and
 `input_type` must match the group's input, and its envelope's
 `causation_id` must be that input's ID. A mark recorded as an input fails
 this check too. The adapter stops as soon as the group commits, regardless
