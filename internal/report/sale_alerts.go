@@ -258,20 +258,22 @@ func (s sales) reused(counted map[string]string, p event.TargetWeightFillPayload
 // sale is not retried (ADR 0019, amended 2026-10-15: once per incident), so
 // the owner checks the quantity again at IBKR
 // (docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 5).
-// Only a complete sale (sale.complete) passes over the report: a full count
-// in dispute is no completion. A terminal report naming a released sale on
-// terms that contradict its release ends nothing but leaves that sale in
-// doubt (fail closed, AGENTS.md).
+// Every such report pages, a sale the log counts in full included: the
+// count cannot rule out a doubt the log shows only later, so a full count
+// changes the page's text, never whether it is raised. A terminal report
+// naming a released sale on terms that contradict its release ends nothing
+// but leaves that sale in doubt, an earlier report's failure notwithstanding
+// (fail closed, AGENTS.md).
 func (s sales) lifecycle(p event.LimitOrderLifecyclePayload) *sale {
 	sl, ok := s[p.ClientOrderID]
-	if !ok || sl.released == nil || sl.failed || !p.Terminal() {
+	if !ok || sl.released == nil || !p.Terminal() {
 		return nil
 	}
 	if !p.Describes(*sl.released) {
 		sl.unreconciled = true
 		return nil
 	}
-	if sl.complete() {
+	if sl.failed {
 		return nil
 	}
 	sl.failed = true

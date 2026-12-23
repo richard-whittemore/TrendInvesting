@@ -969,21 +969,6 @@ func TestEnvelopeReaderAppliesNoRefusedFill(t *testing.T) {
 	checkUnreconciledSale(t, failed[0], "counted 5 of 20", "15 unfilled")
 }
 
-// The envelope-only reader raises no sale failure from a cancellation the
-// log marks refused (docs/manual/alerts-and-dashboard.md, "What triggers an
-// alert").
-func TestEnvelopeReaderRaisesNoFailureFromARefusedCancellation(t *testing.T) {
-	s := newStream(t)
-	s.salePlanned(0, "sale")
-	s.saleReleased(0, "sale", true)
-	s.lifecycle(1, "refused", "sale", event.OrderLifecycleStatusCanceled)
-	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:refused", day(1),
-		event.InputRefusedPayload{InputID: "refused", InputType: event.OrderLifecycleEventType, Reason: "the engine refused it"})
-	if failed := ofKind(alertsOf(t, s), report.KindSaleFailed); len(failed) != 0 {
-		t.Errorf("a refused cancellation raised %+v", failed)
-	}
-}
-
 // A mark the envelope-only reader cannot trust, at a version it does not
 // read or naming an input other than its own, names every input, so no
 // fill counts firmly (ADR 0015; fail closed, AGENTS.md).
@@ -1271,5 +1256,140 @@ func TestAnEarlierFillNoticeStatesTheLatestRemainder(t *testing.T) {
 	notices := ofKind(alertsOf(t, s), report.KindSaleFilled)
 	if len(notices) != 2 || !strings.Contains(notices[0].Body, "later fills in the log bring it to 10, so 10 still to fill") {
 		t.Errorf("fill notices %+v, want the first stating the latest remainder", notices)
+	}
+}
+
+// An accepted cancellation of a released sale always pages, even after the
+// log counts the sale in full: the count cannot rule out a doubt the log
+// shows later, so a full count adds only the late-fill notice and never
+// silences the page (docs/manual/alerts-and-dashboard.md, "What triggers an
+// alert"; fail closed, AGENTS.md).
+func TestACancellationAfterAFullCountStillPages(t *testing.T) {
+	cases := map[string]func(*stream){
+		"nothing after": func(*stream) {},
+		"a later dispute": func(s *stream) {
+			s.twFill(3, "f", "sale", 5)
+			s.out[len(s.out)-1].ID = "resent"
+		},
+		"a later unreadable end": func(s *stream) {
+			s.lifecycle(3, "end2", "sale", event.OrderLifecycleStatusCanceled)
+			s.rewrite(len(s.out)-1, map[string]any{"client_order_id": "sale", "status": 7})
+		},
+	}
+	for name, after := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "f", "sale", 20)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+			after(s)
+			got, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := ofKind(got, report.KindSaleFailed)
+			if len(failed) != 1 {
+				t.Fatalf("want the cancellation paged, got %+v", got)
+			}
+			if name == "a later dispute" && (strings.Contains(failed[0].Title, "complete") || strings.Contains(failed[0].Body, "complete in the log")) {
+				t.Errorf("a doubted full count read complete: %s %s", failed[0].Title, failed[0].Body)
+			}
+		})
+	}
+}
+
+// A terminal report naming an order the log planned but never released is
+// no report of any released order, so it may be a released sale's under a
+// damaged ID: every released sale is in doubt (event.VenueReportNames; ADR
+// 0026, point 2, "Boost", clarified 2026-12-16).
+func TestAnEndNamingAnUnreleasedPlanDoubtsEverySale(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.salePlanned(0, "unreleased")
+	s.twFill(1, "first", "sale", 5)
+	s.lifecycle(2, "end", "unreleased", event.OrderLifecycleStatusCanceled)
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range ofKind(got, report.KindSaleFilled) {
+		if strings.Contains(n.Body, "still to fill") {
+			t.Errorf("a firm remainder after an end naming an unreleased plan: %s", n.Body)
+		}
+	}
+}
+
+// The envelope-only reader trusts no refusal mark on a terminal report: a
+// marked cancellation, however marked, still pages the sale, with no firm
+// figure (fail closed, AGENTS.md).
+func TestEnvelopeReaderPagesAMarkedCancellationWithNoFirmFigure(t *testing.T) {
+	cases := map[string]func(*stream){
+		"refused": func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2),
+				event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+		},
+		"refused and processing failed": func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2),
+				event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+			s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-failed:end", day(2),
+				event.InputProcessingFailedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Outcome: event.OutcomeProcessingFailed, Reason: "failed"})
+		},
+	}
+	for name, mark := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+			mark(s)
+			got, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := ofKind(got, report.KindSaleFailed)
+			if len(failed) != 1 {
+				t.Fatalf("want the marked cancellation paged, got %+v", got)
+			}
+			checkUnreconciledSale(t, failed[0], "5 of 20", "15 unfilled")
+		})
+	}
+}
+
+// A later terminal report that contradicts the release, after an earlier
+// one ended the sale, leaves the sale in doubt (fail closed, AGENTS.md).
+func TestALaterContradictingEndDoubtsAFailedSale(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 5)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.lifecycle(3, "end2", "sale", event.OrderLifecycleStatusCanceled)
+	var p event.LimitOrderLifecyclePayload
+	if err := json.Unmarshal(s.out[len(s.out)-1].Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	p.Quantity = 99
+	s.rewrite(len(s.out)-1, p)
+	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
+	if len(failed) != 1 {
+		t.Fatalf("want one failure page, got %+v", failed)
+	}
+	checkUnreconciledSale(t, failed[0], "5 of 20", "15 unfilled")
+}
+
+// A second matching terminal report on a sale already paged as failed sends
+// no second page: the sale is paged once (docs/manual/alerts-and-dashboard.md,
+// "What triggers an alert").
+func TestASecondMatchingEndPagesOnce(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.lifecycle(2, "end2", "sale", event.OrderLifecycleStatusCanceled)
+	if failed := ofKind(alertsOf(t, s), report.KindSaleFailed); len(failed) != 1 || !failed[0].At.Equal(day(1)) {
+		t.Errorf("want one failure page, from the first report, got %+v", failed)
 	}
 }

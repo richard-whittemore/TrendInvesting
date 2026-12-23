@@ -321,6 +321,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// the run's approval carries in force from the run before: a fill
 	// naming none of them may carry a damaged sale ID (sales.fill).
 	plannedIDs := map[string]bool{}
+	// releasedIDs holds every released order's client order ID, sale or
+	// not, and the carried orders plannedIDs holds: a terminal report
+	// naming none of them may be a released sale's under a damaged ID.
+	releasedIDs := map[string]bool{}
 	// countedFills holds each accepted fill's ID with its order: a fill ID
 	// is the account's (risklimit.CheckFill, sales.reused).
 	countedFills := map[string]string{}
@@ -436,6 +440,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				for _, id := range in.ScopeOrderIDs {
 					if id != "" && id != in.SaleClientOrderID {
 						plannedIDs[id] = true
+						releasedIDs[id] = true
 					}
 				}
 				ordersUnknown = in.State == event.EngineStateDegraded && e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion
@@ -584,6 +589,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if err := read(e, releasedVersions, &p); err != nil {
 				return nil, err
 			}
+			releasedIDs[p.ClientOrderID] = true
 			if a, ok := pending.release(account, e, p); ok {
 				out = append(out, a)
 			}
@@ -609,26 +615,28 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				}
 				continue
 			}
-			// A terminal report naming no order of the log may be a released
-			// sale's under a damaged ID (event.VenueReportNames; ADR 0026,
-			// point 2, "Boost", clarified 2026-12-16), so every released sale
-			// is in doubt, whatever its verdict.
-			if p.Terminal() && !plannedIDs[p.ClientOrderID] {
+			// A terminal report naming no released order of the log, a plan
+			// never released included, may be a released sale's under a
+			// damaged ID (event.VenueReportNames; ADR 0026, point 2, "Boost",
+			// clarified 2026-12-16), so every released sale is in doubt,
+			// whatever its verdict.
+			if p.Terminal() && !releasedIDs[p.ClientOrderID] {
 				for _, sl := range pending {
 					if sl.released != nil {
 						sl.unreconciled = true
 					}
 				}
 			}
-			if !engineReads || engine != nil && marks.refused[e.ID] {
+			if !engineReads {
 				if sl := pending[p.ClientOrderID]; sl != nil && sl.released != nil && p.Terminal() {
 					sl.unreconciled = true
 				}
 				continue
 			}
-			// Under a processing-failed mark the engine counted the report,
-			// and under a mark not trusted it may have: the sale may have
-			// ended, so the failure still pages, with no firm figure.
+			// The envelope-only reader trusts no mark on a report: whatever
+			// a mark says, the engine may have counted the report and the
+			// sale may have ended, so the failure still pages, with no firm
+			// figure (fail closed, AGENTS.md).
 			if engine != nil && marks.names(e.ID) {
 				if sl := pending[p.ClientOrderID]; sl != nil && sl.released != nil && p.Terminal() {
 					sl.unreconciled = true
@@ -1714,16 +1722,15 @@ func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSel
 // refusalMarks are the inputs the log's input-refused and
 // input-processing-failed records name, for the envelope-only path, which
 // cannot read the journal's verdicts: a mark that does not read names every
-// input (fail closed, AGENTS.md). refused holds the inputs only a refusal
-// names: a processing failure's input was counted.
+// input (fail closed, AGENTS.md). A mark only puts its input in doubt: the
+// reader never takes one as proof the engine counted nothing.
 type refusalMarks struct {
-	ids     map[string]bool
-	refused map[string]bool
-	all     bool
+	ids map[string]bool
+	all bool
 }
 
 func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
-	m := refusalMarks{ids: map[string]bool{}, refused: map[string]bool{}}
+	m := refusalMarks{ids: map[string]bool{}}
 	types := map[string]string{}
 	for _, e := range envelopes {
 		types[e.ID] = e.Type
@@ -1758,9 +1765,6 @@ func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
 			continue
 		}
 		m.ids[id] = true
-		if e.SchemaVersion == event.InputRefusedSchemaVersion {
-			m.refused[id] = true
-		}
 	}
 	return m
 }
