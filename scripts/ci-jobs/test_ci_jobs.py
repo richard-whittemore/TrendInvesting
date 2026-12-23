@@ -9,12 +9,14 @@ import subprocess
 import tempfile
 import unittest
 
+from test_deploy_shards import SHARD_IDS, SHARDS
+
 ROOT = Path(__file__).resolve().parents[2]
 # What make check must run (AGENTS.md, rule 2; docs/development.md, "What CI runs"): a check removed from the
 # Makefile's lists fails here, and is removed from this one only on purpose.
 CHECKS = ("deps", "fmt-check", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
           "test", "coverage", "vuln", "build", "adapter-lint", "ibkr-test", "marketdata-full-test",
-          "research-test", "deploy-test", "mutation-test", "release-tag-test",
+          "research-test", "deploy-test", "deploy-shards-check", "mutation-test", "release-tag-test",
           "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test", "ci-jobs-test")
 RUN = re.compile(r"(?:\./scripts/isolated-tmp/run\.sh )?make ([a-z0-9-]+)")
 
@@ -65,6 +67,30 @@ def targets_run(job):
     return found
 
 
+DEPLOY_GATE = """    concurrency:
+      group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+    needs: [deploy-amd64-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every deploy shard
+        env:
+          SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
+        run: test "$SHARDS_RESULT" = success"""
+
+
+def deploy_targets(found):
+    """Only count the matrix when its whole strategy and its always-running gate match the expected form."""
+    gate = [line for line in found["deploy-amd64"] if line.strip()]
+    job = found["deploy-amd64-shard"]
+    strategy = re.findall(r"^    strategy:.*(?:\n      .*)*", "\n".join(job), re.M)
+    if gate != DEPLOY_GATE.splitlines() or strategy != [
+            "    strategy:\n      fail-fast: false\n      matrix:\n        shard: [" + ", ".join(SHARD_IDS) + "]"]:
+        return set()
+    return set().union(*(targets_run([line.replace("${{ matrix.shard }}", n) for line in job]) for n in SHARD_IDS))
+
+
 def unrun(makefile, workflow):
     """make check's targets that no job `go` needs runs: all of them, if a setting of the whole workflow could hide a
     failure."""
@@ -72,6 +98,8 @@ def unrun(makefile, workflow):
     if re.search(r"(?m)^defaults:|MAKEFLAGS", workflow.split("\njobs:\n", 1)[0]):
         found = dict.fromkeys(found, [])
     run = set().union(*(targets_run(found[name]) for name in needed(workflow)))
+    if "deploy-amd64" in needed(workflow):
+        run.update(deploy_targets(found))
     covered = set().union(*(checks(makefile, target) for target in run))
 
     def missing(target):
@@ -175,20 +203,42 @@ class CIJobsTest(unittest.TestCase):
                 self.assertNotEqual(required_check(self.changed(self.workflow, old, new)), expected_check())
 
     def test_every_job_is_needed_by_the_required_check(self):
-        self.assertEqual(set(jobs(self.workflow)) - {"go"}, set(needed(self.workflow)))
+        self.assertEqual(set(jobs(self.workflow)) - {"go", "deploy-amd64-shard"}, set(needed(self.workflow)))
 
     def test_a_check_no_job_runs_is_found(self):
         makefile = re.sub(r"(?m)^(check-run: check-main .*)$", r"\1 new-check", self.makefile)
         self.assertEqual(unrun(makefile, self.workflow), {"new-check"})
 
     def test_a_job_that_no_longer_runs_or_gates_its_checks_is_found(self):
-        run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test\n"
-        for new in ("        run: ./scripts/isolated-tmp/run.sh make deploy-test || true\n",
+        run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}\n"
+        for new in (run.rstrip() + " || true\n",
                     "        if: false\n" + run, "        continue-on-error: true\n" + run, ""):
             with self.subTest(new=new):
-                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, run, new)), {"deploy-test"})
+                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, run, new)), set(SHARDS))
         self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
-                                                           "marketdata-amd64,")), {"deploy-test"})
+                                                           "marketdata-amd64,")), set(SHARDS))
+
+    def test_the_deploy_inventory_check_runs(self):
+        self.assertIn("\ndeploy-shards-check:\n\tcd scripts/ci-jobs && python3 -m unittest test_deploy_shards\n",
+                      self.makefile)
+
+    def test_an_incomplete_matrix_or_weakened_summary_is_found(self):
+        matrix = "        shard: [" + ", ".join(SHARD_IDS) + "]"
+        for old, new in ((matrix, "        shard: [1]"),
+                         (matrix, matrix + "\n        exclude: [{shard: 1}]"),
+                         ("    needs: [deploy-amd64-shard]", "    needs: []"),
+                         ('test "$SHARDS_RESULT" = success', 'test "$SHARDS_RESULT" != failure')):
+            with self.subTest(new=new):
+                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
+
+    def test_only_success_passes_the_deploy_summary(self):
+        gate = [line for line in jobs(self.workflow)["deploy-amd64"] if line.strip()]
+        self.assertEqual(gate, DEPLOY_GATE.splitlines())
+        command = gate[-1].split("run: ", 1)[1]
+        for result in ("success", "failure", "cancelled", "skipped", ""):
+            with self.subTest(result=result):
+                run = subprocess.run(["sh", "-ec", command], env=dict(os.environ, SHARDS_RESULT=result))
+                self.assertEqual(run.returncode == 0, result == "success")
 
     def test_the_fourteen_month_run_is_not_taken_for_the_two_year_one(self):
         # go-arm64 runs the same suite on the shorter fixture.
@@ -198,7 +248,7 @@ class CIJobsTest(unittest.TestCase):
                       "marketdata-full-test:\n\t$(MAKE) marketdata-test\n", self.makefile)
 
     def test_a_setting_that_could_hide_a_failed_make_is_found(self):
-        job = "  deploy-amd64:\n"
+        job = "  deploy-amd64-shard:\n"
         step = "      - name: Run the deploy tests\n"
         for old, new in ((job, job + "    defaults:\n      run:\n        shell: bash +e {0}\n"),
                          (job, job + "    container: example\n"),
@@ -207,7 +257,8 @@ class CIJobsTest(unittest.TestCase):
                          ("\nenv:\n", "\nenv:\n  MAKEFLAGS: -i\n"),
                          ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
             with self.subTest(new=new):
-                self.assertIn("deploy-test", unrun(self.makefile, self.changed(self.workflow, old, new)))
+                missing = unrun(self.makefile, self.changed(self.workflow, old, new))
+                self.assertTrue(set(SHARDS).issubset(missing), missing)
 
     def test_adapter_test_runs_both_adapter_suites(self):
         self.assertEqual(adapter_suites(self.makefile), ADAPTER_SUITES)

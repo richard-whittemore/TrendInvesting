@@ -211,7 +211,7 @@ jobs:
           go-version-file: go.mod
           cache: true
           # Three files give this job a cache key of its own, for the reason
-          # given at deploy-amd64's two.
+          # given at deploy-amd64-shard's two.
           cache-dependency-path: |
             go.mod
             go.sum
@@ -220,9 +220,13 @@ jobs:
       - name: Run the market-data suite
         run: ./scripts/isolated-tmp/run.sh make marketdata-full-test
 
-  deploy-amd64:
+  deploy-amd64-shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7]
     concurrency:
-      group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      group: ci-deploy-amd64-shard-${{ matrix.shard }}-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     # make check's deploy tests, the part go-amd64 does not run
     # (docs/development.md, "What CI runs").
@@ -247,7 +251,20 @@ jobs:
             go.sum
 
       - name: Run the deploy tests
-        run: ./scripts/isolated-tmp/run.sh make deploy-test
+        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}
+
+  deploy-amd64:
+    concurrency:
+      group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+    needs: [deploy-amd64-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every deploy shard
+        env:
+          SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
+        run: test "$SHARDS_RESULT" = success
 
   go-amd64:
     concurrency:
@@ -284,7 +301,7 @@ jobs:
 
       - name: Run quality gates
         # All of make check but the market-data suite, which marketdata-amd64
-        # runs, and the deploy tests, which deploy-amd64 runs, under the same
+        # runs, and the deploy tests, which deploy-amd64-shard runs, under the same
         # temporary folder wrapper (Makefile, check-main).
         run: ./scripts/isolated-tmp/run.sh make check-main
 

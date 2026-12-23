@@ -249,28 +249,27 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 ### What CI runs
 
-CI runs all of `make check` on amd64, in three jobs at once so that the merge
-waits for the longest one, not for their sum:
+CI runs the three parts of `make check` in parallel on amd64.
 
 | Job | Runs |
 |---|---|
 | `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
-| `deploy-amd64` | `make deploy-test`: the shell and Python tests of `deploy/` |
+| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
 | `go-arm64` | the race-enabled Go tests and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
-The three amd64 jobs use the same wrapper and `TMPDIR` rule as a local
+The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
 then `deploy-test`. The main-branch ruleset requires only the job `go`, which
 needs all six and fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
-job that `go` needs, when a check in the test's own list is gone from
-`check-run`, when a step that runs one has a condition or may fail
-unnoticed, when `adapter-test` no longer runs both adapter suites, when `go`
-differs in any line but a comment from the job the test expects, or when a job
-is missing from its `needs`. So a new check is added to `check-main` and to
+job that `go` needs directly or through the deploy summary, when a check in
+the test's own list is gone from `check-run`, when a step that runs one has
+a condition or may fail unnoticed, when `adapter-test` no longer runs both
+adapter suites, when `go` differs in any line but a comment from the job the
+test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
 The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
