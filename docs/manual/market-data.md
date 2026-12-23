@@ -1606,6 +1606,13 @@ adapter was stopped for some days), it takes them all, oldest first.
    they are read reads again too (each execution counted once, by its ID,
    so a replay of the day's list is no change). The snapshots are the
    second read, with its IBKR time.
+
+   If the final list shows one order both open and finished (for example,
+   `Submitted` and `Cancelled`), neither snapshot goes to the engine, even
+   at the read time. The file waits for a fresh reading on the next turn.
+   This holds even when IBKR also fails to finish its executions. An
+   executions timeout alone still allows a snapshot at the read time.
+
    IBKR's answers for the positions and the open orders carry no request
    number, so if IBKR does not finish either list in time, or Gateway
    loses IBKR's servers part-way through (it restores them on the same

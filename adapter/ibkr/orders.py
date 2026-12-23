@@ -100,7 +100,7 @@ OPEN_ORDER_DISAGREEMENTS = 3
 
 
 class OpenOrdersUnsettled(Exception):
-    """IBKR's open orders read differently each time, so no read of them can be taken as whole."""
+    """IBKR's open orders disagree within a snapshot list or across successive reconciliation reads."""
 
 
 class BrokerOrdersIncomplete(Exception):
@@ -515,7 +515,7 @@ class OrderTracker:
         self._commissions.add(report.execId)
 
 
-def collect_broker_orders(conn):
+def collect_broker_orders(conn, *, for_snapshot=False):
     """Read every open order and this session's executions for the configured account.
 
     Uses reqAllOpenOrders, not reqOpenOrders, so orders placed by hand or by
@@ -530,6 +530,10 @@ def collect_broker_orders(conn):
     reads through collect_settled_broker_orders, which takes a list as
     whole only once two reads agree.
 
+    For a snapshot, one completed list showing the same order both open
+    and finished raises OpenOrdersUnsettled even if executions never end
+    (ADR 0019, one cutoff). An unended list still needs its link dropped.
+
     A row's account is checked before its numbers and times are read
     (names_this_account): one of another account's that cannot be read must
     not stop this account's adapter, one of this account's raises ValueError,
@@ -542,6 +546,7 @@ def collect_broker_orders(conn):
     conn.api.req_executions(exec_req, account)
     open_orders = {}
     executions = {}
+    conflict = None
     orders_done = execs_done = False
     for event in conn.events(conn.config.request_timeout):
         if not conn.connected:
@@ -550,7 +555,12 @@ def collect_broker_orders(conn):
         if name == "open_order" and conn.open_order_list(ticket) == LIST_READING:
             if names_this_account(account, args[2].account, args[0], args[2]):
                 record = open_order_record(*args)
-                open_orders[order_key(record.client_id, record.broker_order_id, record.perm_id)] = record
+                key = order_key(record.client_id, record.broker_order_id, record.perm_id)
+                previous = open_orders.get(key)
+                if for_snapshot and previous is not None and (
+                        (previous.ibkr_status in FINISHED) != (record.ibkr_status in FINISHED)):
+                    conflict = key
+                open_orders[key] = record
         elif name == "exec_details" and args[0] == exec_req:
             if names_this_account(account, args[2].acctNumber, args[2].orderId, args[2], exec_id=args[2].execId):
                 report = execution_report(args[1], args[2], unverified_receipt(conn, event.received_at))
@@ -560,6 +570,9 @@ def collect_broker_orders(conn):
         orders_done = conn.open_order_list(ticket) == LIST_ENDED
         if orders_done and execs_done:
             break
+    if conn.connected and orders_done and conflict is not None:
+        raise OpenOrdersUnsettled(
+            "IBKR's last open-order list shows {} both open and finished".format(order_label(conflict)))
     missing = []
     if not conn.connected:
         missing.append("connection")

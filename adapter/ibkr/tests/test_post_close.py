@@ -1581,6 +1581,58 @@ class PostCloseTests(unittest.TestCase):
         self.assertIsNone(self.episode())
 
     # -- the final reads (ADR 0019: one cutoff) -------------------------------
+    def test_a_conflicting_last_list_withholds_even_a_read_time_snapshot(self):
+        sell = order(client_id=12, action="SELL", order_ref="")
+        rows = [(7, contract(), sell, SimpleNamespace(status=s)) for s in ("Submitted", "Cancelled")]
+        for ended in (False, True):
+            with self.subTest(executions_ended=ended):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+                self.fake.open_order_answers = [[], [], rows]
+                self.fake.end_executions = ended
+                loop.step()
+                self.assertEqual(self.fake.open_order_answers, [])
+                self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+                self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+                self.assertEqual(loop.outbox.load(), [])
+                self.assertTrue(loop.ready())
+                self.assertIn("order:12:7", self.episode()["reason"])
+                self.fake.end_executions = True
+                loop.step()
+                broker, = self.sent(BROKER_SNAPSHOT_TYPE)
+                self.assertTrue(broker["payload"]["as_of_close"])
+                self.assertIsNone(self.episode())
+
+    def test_only_executions_unfinished_keeps_the_link_and_stamps_the_read_time(self):
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        row = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        self.fake.open_order_answers = [[row], [row], [row, row]]
+        self.fake.end_executions = False
+        loop.step()
+        self.assert_stamped_at_read_time("executions could not be read in full")
+        self.assertTrue(loop.ready())
+
+    def test_an_unfinished_last_open_order_list_drops_the_link_and_holds_the_batch(self):
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        read = loop._broker_lists
+
+        def unfinished():
+            with mock.patch.object(self.fake, "end_open_orders", False):
+                return read()
+
+        with mock.patch.object(loop, "_broker_lists", unfinished):
+            loop.step()
+        self.assertEqual(loop.conn.last_drop_reason, "untagged-read-interrupted")
+        self.assertFalse(loop.conn.connected)
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(loop.outbox.load(), [])
+
     def test_an_order_in_the_last_open_order_list_stamps_the_read_time(self):
         class OrderAtTheLastRead(FakeTWS):
             lists = 0

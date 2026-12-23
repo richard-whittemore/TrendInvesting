@@ -1806,13 +1806,14 @@ class AdapterLoop:
         outcome line states (delivery.Deliverer, outcome=waiting).
 
         A reading cut off is put in the episode record, so the reporter
-        pages once it has stayed so for 60 minutes: the link is made again
-        and reconciled after each, with no limit, so nothing else would
-        tell a person (fail closed, AGENTS.md; incomplete_read). Inside the
+        pages once it has stayed so for 60 minutes. There is no limit on
+        fresh reads. A contradictory final list keeps the link (ADR 0019,
+        one cutoff). A lost link or unended untagged list needs a new link
+        and reconciliation first (AGENTS.md, incomplete_read). Inside the
         nightly restart window none is counted, as a reconnect's is not
         (docs/manual/ibkr-adapter.md, "Nightly Gateway restart").
         SnapshotRefused ends the episode, as every stop for a person does,
-        and so does a reading IBKR finished, whether it is delivered or the
+        and so does a coherent reading IBKR finished, whether delivered or the
         adapter holds it. That is judged once the reading is over: one cut
         off after an attempt IBKR finished is still cut off. A wait in which
         no reading is taken neither counts nor ends it; its reason names the
@@ -1959,7 +1960,8 @@ class AdapterLoop:
         the reading's own stamp after it (_held_for_later_close), the batch
         waits for the executions proof (_awaits_proof), the link went, an
         execution awaits its commission, a read was cut off before answers
-        that carry no request ID ended, the account changed on every attempt,
+        that carry no request ID ended, the last open-order list contradicted
+        itself, the account changed on every attempt,
         or the read time does not follow the last snapshot the engine holds);
         SnapshotRefused when the account could not be read in full within
         BROKER_SNAPSHOT_ATTEMPTS, each read after one that left a component
@@ -2133,16 +2135,20 @@ class AdapterLoop:
     def _broker_lists(self):
         """IBKR's open orders and executions for a broker snapshot: orders.BrokerOrders, "unread", or None to wait.
 
-        None when the link went or the open-order list was cut off (it carries
-        no request ID, so the link is dropped first; see the module);
-        "unread" when only the executions could not be read in full.
+        None when the link went, the open-order list contradicted itself
+        (ADR 0019, one cutoff), or it never ended (no request ID, so drop
+        the link first). "unread" when only the executions were incomplete.
         """
         self._cut_off = "the link to IB Gateway went"
         if not self.ready():
             return None
         try:
-            broker = collect_broker_orders(self.conn)
+            broker = collect_broker_orders(self.conn, for_snapshot=True)
         except NotConnected:
+            return None
+        except OpenOrdersUnsettled as err:
+            self._cut_off = str(err)
+            log.warning("ibkr broker snapshot withheld: %s", err)
             return None
         except BrokerOrdersIncomplete as err:
             if "open-orders" in err.missing and "connection" not in err.missing:
