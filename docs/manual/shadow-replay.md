@@ -626,8 +626,10 @@ keeps none, while the load path gives it the default; the test checks
 target-weight configurations, so a strategy with another configuration type
 must extend its decode and its absent-field check). `internal/shadow/shadow_test.go`
 covers the pairing of records and the declarations file, and
-`internal/shadow/mask_table_test.go` the masking. `internal/shadow/rules_test.go`
-covers an input recorded twice, the rules classification, valid and
+`internal/shadow/mask_table_test.go` the masking of account IDs in the
+report. `internal/shadow/rules_test.go` covers a long value masked whole
+before it is shortened (`TestShowMasksTheWholeValueBeforeItShortensIt`), an
+input recorded twice, the rules classification, valid and
 malformed abandoned starts beside a matching run, and a malformed one alone;
 `cmd/engine/shadow_test.go` covers a header-only log whose strategy version
 cannot be read, alone. `internal/shadow/edges_test.go`
