@@ -929,12 +929,18 @@ configured account number if it learned it from the journal on this run.
 Host and instance names such as `node1` stay readable unless they match one
 of these checks. When an escape cannot be parsed (a JSON surrogate pair or
 `\e`), the reporter still masks an account number that follows it.
+The reporter then checks its masked copy once more, so an account number
+left standing beside a `[redacted]` is masked too: `xU1234567U12345` goes
+as `x[redacted][redacted]`.
 
 If the reporter finds an account number in a key, it replaces the whole
 key with `[redacted]` wherever it appears.
 Each place the key appears ends a word, so an account number written right
 before or after it is still masked. Where the key and an account number
-overlap, the two are replaced by a single `[redacted]`.
+overlap, the two are replaced by a single `[redacted]`. Letters and digits
+caught right between two places the key appears are masked when they hold a
+digit, since they may be the rest of an account number. The account field
+Pushover shows has the key replaced too.
 This includes a reconciliation key and a lost-heartbeat key when the journal
 names the paper account. For a repeating alert with a hidden key, ntfy tells
 you where to find the full key on the server. A failed unit's key names the

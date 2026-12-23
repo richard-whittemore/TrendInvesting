@@ -478,11 +478,14 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 			}
 		}
 		bounded := []byte(text)
+		covered := make([]bool, len(text))
 		for i, open := 0, 0; i < len(text); i++ {
 			if open += cover[i]; open > 0 {
 				bounded[i] = spanFiller
+				covered[i] = true
 			}
 		}
+		recordBetweenLiterals(text, covered, record)
 		accountPasses(bounded, record)
 	}
 	for _, id := range accounts {
@@ -491,6 +494,35 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		}
 	}
 	return ends
+}
+
+// recordBetweenLiterals records each run of letters and digits that holds a
+// digit and lies right between two literal occurrences, touching both. An
+// account starting inside one occurrence and ending at the next is read whole
+// by neither the original text nor the blanked copy, so its rest is masked
+// rather than shown: masking fails closed (ADR 0028;
+// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+// covered marks the bytes of text inside an occurrence.
+func recordBetweenLiterals(text string, covered []bool, record func(start, end int)) {
+	for i := 1; i < len(text); {
+		if covered[i] || !covered[i-1] || !isWordByte(text[i]) {
+			i++
+			continue
+		}
+		start, digit := i, false
+		for ; i < len(text) && !covered[i] && isWordByte(text[i]); i++ {
+			digit = digit || (text[i] >= '0' && text[i] <= '9')
+		}
+		if digit && i < len(text) && covered[i] {
+			record(start, i)
+		}
+	}
+}
+
+// isWordByte reports whether c is an ASCII letter or digit, the bytes that
+// make one token (internal/accountid).
+func isWordByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
 
 // accountPasses records the whole-token, escape-tail and in-word account
@@ -577,24 +609,26 @@ func phoneCopy(a report.Alert, configured ...string) report.Alert {
 	if accountid.Is(a.AccountID) {
 		accounts = append([]string{a.AccountID}, configured...)
 	}
-	mask := func(text string) string {
-		return redactSpans(text, accountSpans(text, accounts))
+	maskOnce := func(text string, extra ...string) string {
+		return redactSpans(text, accountSpans(text, accounts, extra...))
 	}
+	// The masked copy is masked once more: a marker can leave a shorter
+	// account standing as a whole token beside it, and what the phone shows
+	// holds no account number (ADR 0028).
+	mask := func(text string) string { return maskOnce(maskOnce(text)) }
 	field := mask
 	if a.Key != "" && mask(a.Key) != a.Key {
 		key := a.Key
 		// Key occurrences are found with the account matches in the same
 		// text and merged, so a key cannot cut an account short and the
 		// rest of the text is masked exactly as without the key (ADR 0028).
-		field = func(text string) string {
-			return redactSpans(text, accountSpans(text, accounts, key))
-		}
+		field = func(text string) string { return maskOnce(maskOnce(text, key)) }
 		a.Key = report.Redacted
 	}
 	a.Title = field(a.Title)
 	a.Body = field(a.Body)
 	a.PublicBody = field(a.PublicBody)
-	a.AccountID = mask(a.AccountID)
+	a.AccountID = field(a.AccountID)
 	return a
 }
 

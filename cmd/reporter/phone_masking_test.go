@@ -640,3 +640,57 @@ func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
 		t.Fatal("masking a long malformed escape took more than 10s")
 	}
 }
+
+// An account that starts inside one redacted key occurrence and ends right
+// at the next one is not read whole by either pass; the digits left between
+// the two occurrences are masked rather than reach the phone, failing closed
+// (ADR 0028; alerts-and-dashboard.md, "Account numbers on the phone").
+func TestRedactedKeyMasksDigitsBetweenOccurrences(t *testing.T) {
+	const key = "order:AB12345"
+	for _, body := range []string{
+		"order:AB123456789order:AB12345",
+		"see order:AB123456789order:AB12345 now",
+	} {
+		got := phoneCopy(report.Alert{Key: key, Body: body}).Body
+		if strings.ContainsAny(got, "0123456789") {
+			t.Errorf("%q: account digits reached the phone copy: %q", body, got)
+		}
+	}
+}
+
+// The account field Pushover appends is masked like the title and body, so a
+// redacted key inside it is replaced too (ADR 0028; alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestRedactedKeyIsMaskedInTheAccountField(t *testing.T) {
+	got := phoneCopy(report.Alert{Key: "AB12345", AccountID: "nodeAB12345", Body: "AB12345"})
+	if got.AccountID != "node"+report.Redacted {
+		t.Errorf("account field %q, want the key masked: %q", got.AccountID, "node"+report.Redacted)
+	}
+}
+
+// Masking one account inside a word can leave a shorter account standing as a
+// whole token after the marker; the phone copy is masked again, so what the
+// phone shows holds no account number (ADR 0028; alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{"xU1234567U12345", "x[redacted][redacted]"},
+		{"see xU1234567U12345 now", "see x[redacted][redacted] now"},
+	} {
+		if got := phoneCopy(report.Alert{Key: "status:boost", Body: tc.body}).Body; got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
+		}
+	}
+}
+
+// A Go escape right before an account glued to a redacted key can lose its
+// last hex digit to the account's redaction; that fails closed, no digit of
+// the account reaches the phone (ADR 0028; alerts-and-dashboard.md, "Account
+// numbers on the phone").
+func TestRedactedKeyAfterEscapedAccountFailsClosed(t *testing.T) {
+	const key = "order:DU0000001"
+	got := phoneCopy(report.Alert{Key: key, Body: `\x1DU0000003` + key}).Body
+	if strings.Contains(got, "0000003") || strings.Contains(got, "0000001") {
+		t.Errorf("account digits reached the phone copy: %q", got)
+	}
+}
