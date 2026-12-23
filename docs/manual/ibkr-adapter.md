@@ -111,8 +111,6 @@ code 322) for minutes, although the adapter had cancelled each, and the
 adapter stopped. Why Gateway refused them is not confirmed. The account
 summary is no longer used.
 
-The rules have not changed:
-
 - **Which figures.** Each balance is the figure IBKR sends for the whole
   account (its `NetLiquidation`, `TotalCashValue` and `ExcessLiquidity`)
   in the account's base currency, which must be US dollars. Total cash is
@@ -125,15 +123,18 @@ The rules have not changed:
   - the balance given in two currencies, so it is unclear which one is
     the total;
   - an extra row for it labelled `BASE` with a different amount;
-  - any of its rows that is not a number;
   - two different amounts for it in one download. The same amount
     written two ways (`512.30` and `512.300`) is not a difference.
+  - any row with a nonnumeric value or IBKR's **unset** marker of either
+    sign. An unset `SettledCash` row fails the read even when the IRA can
+    accept an absent row. An unset cash ledger row makes both total and
+    settled cash unreadable.
 - **Cash in another currency.** IBKR also sends a cash line per currency
   the account holds (`CashBalance` and `TotalCashBalance`). The engine
   keeps its books in US dollars only. So if one of those lines shows a
   non-zero amount in any currency other than US dollars, total cash is
   unreadable, and the log names the currency (`total-cash unreadable:
-  cash in EUR`). A line of zero, or the `BASE` total line, is fine. Net
+  cash in EUR`). A line of zero, or a readable `BASE` total line, is fine. Net
   liquidation and Excess Liquidity are still read, since IBKR states
   them in US dollars.
 - **Only this read's own download counts.** IBKR's account-update
@@ -199,6 +200,11 @@ The broker snapshot is still read twice, with the marks read between the
 two reads. Both reads must be complete, with no order report or
 execution between them, and must show the same holdings, open orders and
 cash (ADR 0019).
+
+If any last-trade tick (`LAST`) carries IBKR's unset marker of either
+sign, the adapter discards that request's price even if a valid tick
+follows. The holding has no IBKR last price from that request: an
+unset price is never stated as a mark (ADR 0019).
 
 ## The IRAs' adapter: one per account
 

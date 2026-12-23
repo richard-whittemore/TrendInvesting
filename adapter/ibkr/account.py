@@ -27,7 +27,7 @@ from connection import ACCOUNT_VALUES_ASKED, CODE_ACCOUNT_UNSUBSCRIBED, NotConne
 from masking import mask_accounts
 from orders import names_an_account
 from spelling import engine_symbol
-from values import to_decimal
+from values import is_unset_figure, to_decimal
 
 NET_LIQUIDATION = "NetLiquidation"
 TOTAL_CASH = "TotalCashValue"
@@ -145,7 +145,7 @@ class AccountValues:
         self.ended = False
         self.error = None  # (code, message)
         self._rows = {}  # key -> {currency: Decimal}
-        self._invalid = set()  # keys with a row that is not a number or conflicts
+        self._invalid = set()  # keys with an unreadable or conflicting row
         self.foreign_cash = ()  # currencies of cash held other than the balances' (set by balances())
 
     @property
@@ -198,6 +198,9 @@ class AccountValues:
         except ValueError:
             self._invalid.add(key)
             return
+        if is_unset_figure(amount):
+            self._invalid.add(key)
+            return
         rows = self._rows.setdefault(key, {})
         if currency in rows and rows[currency] != amount:
             self._invalid.add(key)
@@ -208,13 +211,13 @@ class AccountValues:
 
         Each balance is IBKR's one row in the account's base currency (a
         real currency, not BASE). Every row received for the tag is
-        validated, not only the one taken: a tag with a row that is not a
-        number, a row restated with another amount, rows in two real
+        validated, not only the one taken: a tag with an unset or nonnumeric
+        row, a row restated with another amount, rows in two real
         currencies (ambiguous), a BASE row that disagrees with the
         base-currency row, or no real currency at all is invalid. The total
         cash is also invalid when the cash ledger shows cash held in a
         currency other than the balances' (foreign_cash names them) or a
-        ledger row that is not a number (see CASH_LEDGER). A tag with no row
+        ledger row that is unset or nonnumeric (see CASH_LEDGER). A tag with no row
         is in neither: it is missing.
         """
         balances, invalid = {}, set()

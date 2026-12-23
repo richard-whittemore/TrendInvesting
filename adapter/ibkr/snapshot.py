@@ -63,7 +63,7 @@ from masking import mask_accounts
 from orders import FINISHED, UnrecognisedOrderReport, names_this_account, open_order_record, order_key, order_label
 from sender import CURRENCY, EXCHANGE, SEC_TYPE
 from spelling import ibkr_symbol
-from values import to_decimal
+from values import is_unset_figure, to_decimal
 from quantities import SCALE, quantity_scale, units, shares
 from wire import kinds
 
@@ -419,11 +419,10 @@ def read_marks(conn, con_ids):
     to the configuration's mark_timeout, which outlasts the 11-second window
     at whose end IBKR ends a snapshot (config.MARK_TIMEOUT). A symbol has a mark only when
     its request completed (IBKR ended its snapshot) and every LAST price it
-    carried was finite and positive, the mark being the last of them. A
-    request refused (IBKR's error under it, such as no market-data
-    permission), one that ended with no LAST price or carried any price
-    that is not finite and positive, and one not ended in time (cancelled)
-    give no mark: an uncertain price is never stated as the mark (ADR 0019).
+    carried was set, finite and positive, the mark being the last of them.
+    An unset or invalid LAST fails the whole request, even if a valid tick
+    follows. A refusal (such as no market-data permission), no LAST or a
+    timeout (cancelled) also gives no mark (ADR 0019).
     Nothing here raises: with the link down there are no marks, not even a
     batch's read before it went.
     """
@@ -458,11 +457,15 @@ def _read_mark_batch(conn, con_ids):
                 continue
             if event.name == "tick_price" and event.args[1] == LAST_PRICE_TICK:
                 price = event.args[2]
-                if isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price) \
-                        and price > 0:
-                    prices[req_id] = to_decimal(price, "mark")
-                else:
+                if not isinstance(price, (int, float)) or isinstance(price, bool) or not math.isfinite(price) \
+                        or price <= 0:
                     failed.add(req_id)
+                    continue
+                mark = to_decimal(price, "mark")
+                if is_unset_figure(mark):
+                    failed.add(req_id)
+                else:
+                    prices[req_id] = mark
             elif event.name in ("tick_snapshot_end", "error"):
                 if event.name == "error":
                     failed.add(req_id)

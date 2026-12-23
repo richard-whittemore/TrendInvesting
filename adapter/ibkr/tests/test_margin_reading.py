@@ -182,6 +182,18 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual([self.sent()[0]["payload"][k] for k in ("net_liquidation", "excess_liquidity")], [-12.5, -90.0])
 
     # -- what is not -------------------------------------------------------
+    def test_either_sign_at_the_unset_threshold_blocks_a_margin_reading(self):
+        loop = self.started()
+        for n, (net, excess) in enumerate((("1.7E308", "100"), ("-1.7E308", "100"),
+                                           ("200", "1.7E308"), ("200", "-1.7E308"),
+                                           ("200", "1.699999999999999999999999999999E308"))):
+            with self.subTest(net=net, excess=excess):
+                self.fake.summary = [(ACCOUNT, "NetLiquidation", net, "USD"), (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                asked = self.asked()
+                self.at(loop, 10, 5 * n)
+                self.assertEqual(self.asked(), asked + 2)
+                self.assertEqual(self.sent(), [])
+
     def test_a_missing_foreign_or_unparseable_value_sends_nothing_and_waits_for_the_next_tick(self):
         loop = self.started()
         net, excess = (ACCOUNT, "NetLiquidation", "100000.00", "USD"), (ACCOUNT, "ExcessLiquidity", "63000.00", "USD")

@@ -1,5 +1,21 @@
 """Exact decimal reading of the numbers IBKR reports (ADR 0019: no binary-float money)."""
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, Overflow
+
+# ibapi's UNSET_DOUBLE is sys.float_info.max. Figures this large in either
+# direction are unavailable evidence (ADR 0019).
+UNSET_FIGURE = Decimal("1.7E308")
+
+
+def is_unset_figure(value):
+    """Recognise IBKR's unset marker in a finite Decimal from to_decimal (ADR 0019).
+
+    Keep the margin reader's abs comparison so a magnitude that rounds
+    up to the cutoff is also rejected. An overflowing magnitude is unreadable.
+    """
+    try:
+        return abs(value) >= UNSET_FIGURE
+    except Overflow:
+        return True
 
 
 def to_decimal(value, what):

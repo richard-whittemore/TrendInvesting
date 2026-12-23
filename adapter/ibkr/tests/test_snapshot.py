@@ -127,6 +127,24 @@ class BrokerSnapshotTests(unittest.TestCase):
         payload = broker_snapshot_record(read_account(h.conn), market_open=True, why=WHY).payload
         self.assertEqual(payload["unreadable"], ["excess-liquidity", "net-liquidation"])
 
+    def test_an_unset_balance_is_unreadable_even_when_settled_cash_may_be_absent(self):
+        rows = full_summary() + [(ACCOUNT, "SettledCash", "400", "USD")]
+        for tag, marker in (("NetLiquidation", "net-liquidation"), ("ExcessLiquidity", "excess-liquidity"),
+                            ("TotalCashValue", "total-cash"), ("SettledCash", "settled-cash")):
+            for value in (sys.float_info.max, -sys.float_info.max):
+                with self.subTest(tag=tag, value=value):
+                    h = connected(account_snapshot_version=6)
+                    h.fake.ledger_rows = False
+                    h.fake.summary = [row for row in rows if row[1] != tag] + [(ACCOUNT, tag, str(value), "USD")]
+                    reading = read_account(h.conn)
+                    self.assertEqual(reading.unread, {marker})
+                    self.assertNotIn(tag, reading.balances)
+                    self.assertIn(marker + " unreadable", reading.summary)
+                    if tag in ("NetLiquidation", "ExcessLiquidity"):
+                        payload = broker_snapshot_record(reading, market_open=True, why=WHY).payload
+                        self.assertEqual(payload["unreadable"], [marker])
+                        self.assertEqual(payload[marker.replace("-", "_")], 0)
+
     def test_a_position_the_engine_cannot_name_makes_positions_unreadable(self):
         for name, row in {
             "an option": (ACCOUNT, contract(sec_type="OPT"), Decimal("1"), 1.0),
@@ -465,6 +483,20 @@ class MarkTests(unittest.TestCase):
                 h = connected()
                 h.fake.mark_ticks = {756733: [(LAST_PRICE_TICK, 401.17), (LAST_PRICE_TICK, bad)]}
                 self.assertEqual(read_marks(h.conn, {"SPY": 756733}), {})
+
+    def test_an_unset_last_fails_the_mark_even_if_a_valid_price_follows(self):
+        for value in (sys.float_info.max, -sys.float_info.max, 1.7e308, -1.7e308):
+            for prices in ((value,), (value, 401.17)):
+                with self.subTest(prices=prices):
+                    h = scripted()
+                    h.fake.mark_ticks = {756733: [(LAST_PRICE_TICK, price) for price in prices]}
+                    reading = read_account(h.conn)
+                    marks = read_marks(h.conn, {"SPY": 756733})
+                    self.assertEqual(marks, {})
+                    payload = broker_snapshot_record(reading, market_open=True, marks=marks, why=WHY).payload
+                    self.assertIs(payload["positions"][0]["mark_set"], False)
+                    self.assertIs(mark_record("SPY", CLOSE, 401.5, "marketdata",
+                                              marks.get("SPY")).payload["broker_last_set"], False)
 
     def test_a_price_whose_snapshot_never_ended_is_no_mark(self):
         # IBKR sent a price but not the snapshot's end within the timeout:
