@@ -180,7 +180,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: %s session used by another login",
 		"Stop using that username elsewhere.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
-		"First read journalctl -u 'ti-gateway-heal@*': if the healer stood down for order-busy, guard-unreadable, login-problem or owner-stopped, do not restart it yourself (server.md, “Gateway healer”). Otherwise, inside a scheduled IBKR window, wait for the healer; outside one, check IBKR's system status, then sudo systemctl restart ti-gateway, approve any phone prompt and start the affected adapters.", nil, nil},
+		"First read journalctl -u 'ti-gateway-heal@*': if the healer's newest row for this outage is order-busy, guard-unreadable, login-problem or owner-stopped, do not restart it yourself (server.md, “Gateway healer”). Otherwise, inside a scheduled IBKR window, wait for the healer. Outside one, with or without a healer row (no row for this outage means it may not have run), restart it yourself only once the hand-over check shows nothing outstanding (server.md, “Gateway healer”; ibkr-adapter.md, the RelayCloseTimeout row): check IBKR's system status, then sudo systemctl restart ti-gateway, approve any phone prompt and start the affected adapters.", nil, nil},
 }
 
 // whatToDoFallback is what to do for a title the table does not know: find

@@ -48,7 +48,7 @@ func (g gatewayTarget) present(a report.Alert) report.Alert {
 		"/var/lib/ti-gateway/login-failures", "/var/lib/ti-gateway-"+g.instance+"/login-failures",
 		"`sudo systemctl restart ti-gateway`", "`sudo systemctl restart ti-gateway@"+g.instance+"`",
 		"`journalctl -u ti-gateway`", "`journalctl -u ti-gateway@"+g.instance+"`",
-		"journalctl -u ti-gateway-heal@*", "journalctl -u ti-gateway-heal@ti-adapter@"+g.instance+".service.service",
+		"journalctl -u 'ti-gateway-heal@*'", "journalctl -u ti-gateway-heal@ti-adapter@"+g.instance+".service.service",
 	).Replace(a.Body)
 	if !strings.Contains(a.Body, "ti-gateway-heal@ti-adapter@"+g.instance+".service.service") {
 		a.Body += " Read this Gateway's healer journal with `journalctl -u ti-gateway-heal@ti-adapter@" + g.instance + ".service.service` (docs/manual/server.md, Gateway healer)."

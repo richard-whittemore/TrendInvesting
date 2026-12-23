@@ -108,26 +108,45 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 			if !reflect.DeepEqual(metadata, want) {
 				t.Fatalf("wording changed alert identity or routing: %+v", a)
 			}
-			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "inside a scheduled IBKR window, wait", "Outside one, check IBKR's system status", "over three hours", "sudo systemctl restart ti-gateway", "1100/2110", "stood down for login-problem, order-busy, guard-unreadable or owner-stopped, do not restart by hand; follow server.md, \"Gateway healer\"."} {
+			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "inside a scheduled IBKR window, wait", "check IBKR's system status", "over three hours", "sudo systemctl restart ti-gateway", "1100/2110", "If its newest row for this outage is login-problem, order-busy, guard-unreadable or owner-stopped, do not restart by hand; follow server.md, \"Gateway healer\"."} {
 				if !strings.Contains(a.Body, text) {
 					t.Errorf("missing %q in remedy: %s", text, a.Body)
 				}
 			}
-			// The full message and the phone's short page both give the healer
-			// check and the four rows that forbid a restart before any
-			// instruction to restart (server.md, "Gateway healer").
-			for name, message := range map[string]string{"full message": a.Body, "Pushover page": pushoverMessage(a)} {
-				restart := strings.Index(message, "sudo systemctl restart ti-gateway")
-				if prose := strings.Index(message, "restart the Gateway"); prose >= 0 && prose < restart {
+			// The healer may not have run for this outage (it acts only on exit
+			// 3 with the restart remedy), so the absence of a stand-down row
+			// authorizes nothing: a restart by hand comes only after the
+			// adapters' hand-over check, as the joint and an instance's
+			// messages and their phone pages all say, each with its own exact
+			// healer journal command and restart (server.md, "Gateway healer";
+			// ibkr-adapter.md, the RelayCloseTimeout row).
+			instance := gatewayTarget{instance: "trad-ira"}.present(a)
+			if !strings.Contains(a.Body, "(`journalctl -u 'ti-gateway-heal@*'`)") {
+				t.Errorf("joint message lacks the quoted healer journal command: %s", a.Body)
+			}
+			if !strings.Contains(instance.Body, "(`journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`)") || strings.Contains(instance.Body, "heal@*") {
+				t.Errorf("instance message lacks its own healer journal command: %s", instance.Body)
+			}
+			for _, c := range []struct{ name, message, journal, restart string }{
+				{"joint full message", a.Body, "journalctl -u 'ti-gateway-heal@*'", "sudo systemctl restart ti-gateway`"},
+				{"joint Pushover page", pushoverMessage(a), "journalctl -u 'ti-gateway-heal@*'", "sudo systemctl restart ti-gateway,"},
+				{"instance full message", instance.Body, "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service", "sudo systemctl restart ti-gateway@trad-ira`"},
+				{"instance Pushover page", pushoverMessage(instance), "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service", "sudo systemctl restart ti-gateway@trad-ira,"},
+			} {
+				restart := strings.Index(c.message, c.restart)
+				if prose := strings.Index(c.message, "restart the Gateway"); prose >= 0 && prose < restart {
 					restart = prose
 				}
 				if restart < 0 {
-					t.Fatalf("%s gives no restart: %s", name, message)
+					t.Fatalf("%s gives no restart %q: %s", c.name, c.restart, c.message)
 				}
-				for _, first := range []string{"ti-gateway-heal@", "login-problem", "order-busy", "guard-unreadable", "owner-stopped", "do not restart"} {
-					if i := strings.Index(message, first); i < 0 || i > restart {
-						t.Errorf("%s does not give %q before the restart: %s", name, first, message)
+				for _, first := range []string{c.journal, "newest row for this outage", "login-problem", "order-busy", "guard-unreadable", "owner-stopped", "do not restart", "no row for this outage", "hand-over check", "nothing outstanding", "RelayCloseTimeout"} {
+					if i := strings.Index(c.message, first); i < 0 || i > restart {
+						t.Errorf("%s does not give %q before the restart: %s", c.name, first, c.message)
 					}
+				}
+				if outside, check := strings.Index(c.message, "Outside "), strings.Index(c.message, "hand-over check"); outside < 0 || check < outside {
+					t.Errorf("%s does not put the hand-over check on the restart path outside a window: %s", c.name, c.message)
 				}
 			}
 			for _, text := range []string{"check the paper login", "login-failures", "let the scheduled window finish", "restarts the Gateway automatically", "has been logged out"} {

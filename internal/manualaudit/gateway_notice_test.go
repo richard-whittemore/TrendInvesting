@@ -33,7 +33,10 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 	if !ok {
 		t.Fatal("alerts-and-dashboard.md lacks the end of the link-only notice overview")
 	}
-	for _, want := range []string{"Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then restart the Gateway", "[The Gateway is logged out](server.md#the-gateway-is-logged-out), its \"Gateway healer\" part"} {
+	// The healer may not have run for this outage (it acts only on exit 3 with
+	// the restart remedy), so no stand-down row permits a hand restart: the
+	// hand-over check comes first (server.md, "The Gateway is logged out").
+	for _, want := range []string{"If its newest row for this outage is", "Otherwise, inside a scheduled IBKR window, wait for the Gateway healer.", "outside a window, with or without a healer row, restart by hand only once the server manual's hand-over check shows nothing outstanding", "RelayCloseTimeout", "Then check IBKR's system status, restart the Gateway", "[The Gateway is logged out](server.md#the-gateway-is-logged-out), its \"Gateway healer\" part"} {
 		if !strings.Contains(overview, want) {
 			t.Errorf("alerts-and-dashboard.md lacks conditional overview remedy %q", want)
 		}
@@ -42,7 +45,7 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 	restart := "sudo systemctl restart " + strings.TrimSuffix(gatewayheal.GatewayUnit, ".service")
 	const logout = "The Gateway is logged out"
 	section := manualSection(t, "server.md", logout)
-	for _, want := range []string{"Inside a scheduled IBKR window", "outside a window, check IBKR's system status", "only when an adapter stops at the end of a scheduled window", restart} {
+	for _, want := range []string{"Inside a scheduled IBKR window", "If its newest row for this outage is", "Any other row, or no row for this outage, permits nothing by itself: outside a window, restart by hand only once the **hand-over check** shows nothing outstanding", "RelayCloseTimeout", "If one cannot be read or settled, do not restart. Then check IBKR's system status", "only when an adapter stops at the end of a scheduled window", restart} {
 		requireIn(t, section, logout, regexp.QuoteMeta(want), "the link-only remedy "+want)
 	}
 	// A healer that stood down for a login problem, an order mid-hand-over, a
