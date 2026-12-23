@@ -472,8 +472,11 @@ func TestPagingSupersededResetWaitStopsQuieting(t *testing.T) {
 	step(start)
 	g.ibc(stamp(start.Add(time.Minute), "gateway-start: cannot start IBC: synthetic failure"))
 	step(start.Add(10 * time.Minute))
-	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Title, "logged out") {
-		t.Fatal("a superseded reset wait still quieted the genuine logout")
+	// A cannot-start line alone is start evidence, not a logout: the outage
+	// pages with the unknown-status refusal (server.md, "The Gateway is
+	// logged out").
+	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Title, "login status unknown") {
+		t.Fatal("a superseded reset wait still quieted the outage")
 	}
 }
 

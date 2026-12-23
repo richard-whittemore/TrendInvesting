@@ -400,11 +400,15 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	}
 	// Past a window an outage not yet ten minutes old keeps its hold: if it
 	// logs in before it pages, the window's hold is handled and said then.
+	// A failing start gives the restart remedy only with a current sample,
+	// only while it alone explains the outage and only with no unresolved
+	// link loss of any age. Journal evidence takes precedence even on the
+	// first page (server.md, "The Gateway is logged out").
+	startRemedy := restartOut && sampleErr == nil && h.RestartOnly && ev.linkLoss == ""
+	if restartOut && h.RestartOnly && ev.linkLoss != "" {
+		said += " " + ev.linkLoss + "."
+	}
 	a := report.GatewayLoggedOutAlert(host, *h.Since, now, said)
-	// A failing start gives the restart remedy only with a current sample
-	// and only while it alone explains the outage. Journal evidence takes
-	// precedence even on the first page (server.md, "The Gateway is logged out").
-	startRemedy := restartOut && sampleErr == nil && h.RestartOnly
 	switch {
 	case startRemedy || (ev.ibcOut && paged):
 		// An IBC logout on a reminder can be newer than the shared

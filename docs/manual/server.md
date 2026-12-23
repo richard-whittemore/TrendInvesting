@@ -1785,8 +1785,13 @@ the shared IBKR schedule holds Pushover through its window; a duration setting
 counts its delay from the window's end, while `session` waits for session-near.
 
 An IBC logout or refused login gives the logged-out title and remedy regardless
-of what the adapters report. A failing start gives that remedy only while
-the start loop alone explains the outage and the systemd sample is current.
+of what the adapters report. Logout evidence is a refused login (IBC's dialog
+or the start script's reset wait after one), `login retries stopped`, or
+`LoginState is LOGGED_OUT` outside a start: IBC shows that login screen after
+every `gateway-start: starting IBC`, and the start lines themselves are start
+evidence, not a logout. A failing start gives that remedy only while
+the start loop alone explains the outage, the systemd sample is current and
+no adapter reports an unresolved link loss, even one younger than three hours.
 When the journals show a link outage without an IBC logout or refused login,
 the first page and every reminder warn against a hand restart even if the
 Gateway is also failing to start.
@@ -2089,7 +2094,9 @@ even when the journal takes nothing; a single restart pages nothing. If
 failure is the firing's error.
 Each such start logs "cannot start IBC", as does every exit that leaves the
 unit down without contacting IBKR (the renderer's 64, 65 and 78); the health
-check reads that line as logged out when the journal works. The reporter also
+check reads that line as outage evidence, not as a logout, when the journal
+works, so the notice says “login status unknown” and warns against a hand
+restart. The reporter also
 samples both Gateways as it does the engines and the adapters, so a unit
 that is failed and stays down pages at its next firing as a failed unit ("A
 failed unit").

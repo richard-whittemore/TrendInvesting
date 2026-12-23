@@ -151,12 +151,16 @@ each piece does, which decision backs it, and what can go wrong. Its table
   are unreachable or should be treated as unreachable, even with login
   status unknown, do not restart the Gateway or start its adapter by hand.
   Read that Gateway's healer journal, wait for the healer during a scheduled
-  window and otherwise stop and tell the developer. Only an IBC logout or
-  refused login can change that advice while the incident stays open.
-  A failing start gets the logged-out remedy only while it alone explains
-  the outage and the systemd sample is current. Once the journals show a
-  lost link or other outage evidence, a failing start never lifts the
-  warning against a hand restart. The reminder dates the first
+  window and otherwise stop and tell the developer. Once the journals show
+  the outage, only an IBC logout outside a start, a refused login or
+  stopped login retries can change that advice; the start script's own
+  start lines are start evidence, not a logout. A failing start gets the
+  logged-out remedy only while it alone explains the outage, the systemd
+  sample is current and no adapter reports an unresolved link loss of any
+  age. The one exception is a start loop the journals never showed that
+  was paged “login status unknown” only because systemd could not be
+  asked: the next current sample gives the restart remedy again (a known
+  limit, see the server manual). The reminder dates the first
   observation of the outage, which can precede a logout or start failure.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the

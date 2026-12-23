@@ -69,6 +69,10 @@ type gatewayEvidence struct {
 	// (ADR 0019, "Alerting"; server.md, "The Gateway is logged out").
 	ibcOut          bool
 	ibkrUnreachable bool
+	// linkLoss names an adapter's unresolved link loss of any age, which
+	// withholds the restart remedy from a failing start for this firing only
+	// (server.md, "The Gateway is logged out").
+	linkLoss string
 	// recoveredAt is the time of the newest positive event the journals show:
 	// IBC's completed login when it is IBC's newest login event, or the
 	// adapter's restored link or reconciliation. An open outage is closed only
@@ -300,20 +304,26 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 				reasons = append(reasons, "IBC's newest login event: "+ibc[n-1])
 			}
 		}
-		ibcOut := len(reasons) > 0
+		// Any newest login event other than a completed login establishes the
+		// outage; only affirmative logout evidence selects the logged-out
+		// remedy. A start line is start evidence (server.md, "The Gateway is
+		// logged out").
+		ibcReason := len(reasons) > 0
+		ibcOut := ibcLogout(ibc)
 		// Only IBC's newest trusted login can outdate a loss or establish
 		// the login for the title. A future adapter loss blocks recovery
 		// without changing that login (server.md, "The Gateway is logged out").
 		var login time.Time
-		if !ibcOut && ahead == "" {
+		if !ibcReason && ahead == "" {
 			login = recovered
 		}
 		var diagnostics []string
 		var readErr error
+		var linkLoss string
 		for _, unit := range adapters {
 			lines, err := journalQuery(journalctl, unit, linkEvent)
 			if err != nil {
-				if !ibcOut {
+				if !ibcReason {
 					return gatewayEvidence{}, err
 				}
 				readErr = errors.Join(readErr, err)
@@ -323,7 +333,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			since, line, restored, lostAhead, err := lostSince(lines, now)
 			if err != nil {
 				err = fmt.Errorf("reporter: the gateway check could not read %s's link events: %w", unit, err)
-				if !ibcOut {
+				if !ibcReason {
 					return gatewayEvidence{}, err
 				}
 				readErr = errors.Join(readErr, err)
@@ -336,11 +346,19 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			if lostAhead != "" && ahead == "" {
 				ahead = unit + " reports a loss dated ahead of the clock with no restoration since: " + lostAhead
 			}
+			// Any unresolved loss, however young, withholds the start remedy
+			// (server.md, "The Gateway is logged out").
+			if !since.IsZero() && !lossOutdated(lines, login) && linkLoss == "" {
+				linkLoss = unit + " has reported IBKR's servers lost (1100/2110) with no restoration since: " + line
+			}
+			if lostAhead != "" && linkLoss == "" {
+				linkLoss = unit + " reports a loss dated ahead of the clock with no restoration since: " + lostAhead
+			}
 			if !since.IsZero() && now.Sub(since) >= gatewayLinkLossAfter && !lossOutdated(lines, login) {
 				reasons = append(reasons, fmt.Sprintf("%s has reported IBKR's servers lost (1100/2110) with no restoration since, for over %s: %s", unit, gatewayLinkLossAfter, line))
 			}
 		}
-		ev := gatewayEvidence{ibcOut: ibcOut, recoveredAt: recovered, ahead: ahead, resetEnd: resetEnd}
+		ev := gatewayEvidence{ibcOut: ibcOut, linkLoss: linkLoss, recoveredAt: recovered, ahead: ahead, resetEnd: resetEnd}
 		switch {
 		case len(reasons) > 0:
 			ev.out, ev.resetWait = true, resetWait
@@ -424,6 +442,34 @@ func lostSince(lines []string, now time.Time) (since time.Time, first string, re
 		}
 	}
 	return since, first, restored, ahead, nil
+}
+
+// ibcLogout reports whether IBC's journal holds affirmative logout evidence
+// since its newest completed login: a refused login (IBC's dialog or the start
+// script's reset wait after one), stopped login retries, or LoginState
+// LOGGED_OUT outside a start cycle. LOGGED_OUT after the start script's start
+// line is IBC's login screen after that start; start lines themselves are
+// start evidence, and a later start does not undo a refusal (server.md, "The
+// Gateway is logged out").
+func ibcLogout(ibc []string) bool {
+	isStart := func(l string) bool {
+		return strings.Contains(l, "gateway-start: starting IBC") || strings.Contains(l, "gateway-start: cannot start IBC")
+	}
+	for i := len(ibc) - 1; i >= 0 && !strings.Contains(ibc[i], "Login has completed"); i-- {
+		switch l := ibc[i]; {
+		case strings.Contains(l, "Unrecognized Username or Password"), strings.Contains(l, "login retries stopped"), strings.Contains(l, "gateway-start: reset wait: login refused"):
+			return true
+		case strings.Contains(l, "LoginState is LOGGED_OUT"):
+			started := false
+			for j := i - 1; j >= 0 && !strings.Contains(ibc[j], "Login has completed"); j-- {
+				started = started || isStart(ibc[j])
+			}
+			if !started {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // lossOutdated reports whether every loss in an adapter's lines is strictly

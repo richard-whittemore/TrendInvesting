@@ -711,3 +711,124 @@ func TestGatewayLoginDatedAheadIsUnknownLogin(t *testing.T) {
 	}
 	checkUnknownGatewayNotice(t, p.alerts[0])
 }
+
+// The start script's start lines are start evidence, not logout evidence: a
+// start loop during a link outage keeps the refusal on the first page and on
+// every reminder (server.md, "The Gateway is logged out").
+func TestGatewayStartLinesDuringLinkLossKeepRefusal(t *testing.T) {
+	const cannotStart = "host gateway-start[1]: gateway-start: cannot start IBC: synthetic failure"
+	start := tuesday(12, 0)
+	for _, startLine := range []string{ibcStarting, cannotStart} {
+		for _, name := range []string{"first page", "reminder"} {
+			t.Run(startLine+"/"+name, func(t *testing.T) {
+				g := newStandInGateway(t)
+				g.login(start.Add(-5 * time.Hour))
+				g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
+				path := filepath.Join(t.TempDir(), "gateway.json")
+				p := &policyRecorder{channel: "ntfy"}
+				step := func(minutes int) {
+					t.Helper()
+					gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p, "ti-adapter-boost.service")
+				}
+				step(-5)
+				if name == "first page" {
+					g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted), stamp(start.Add(-time.Minute), startLine))
+					g.unit(3, "activating", "start")
+					step(0)
+					step(10)
+				} else {
+					step(0)
+					step(10)
+					g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted), stamp(start.Add(60*time.Minute), startLine), stamp(start.Add(64*time.Minute), startLine))
+					g.unit(3, "activating", "start")
+					step(65)
+					step(70)
+				}
+				if len(p.alerts) == 0 {
+					t.Fatal("expected a page")
+				}
+				a := p.alerts[len(p.alerts)-1]
+				if name == "reminder" && (len(p.alerts) != 2 || a.Key != p.alerts[0].Key) {
+					t.Fatalf("expected a reminder for the same incident, got %+v", p.alerts)
+				}
+				checkUnknownGatewayNotice(t, a)
+				if !strings.Contains(a.Body, startLine) || !strings.Contains(a.Body, linkLost) {
+					t.Errorf("check evidence lost the start or link line: %s", a.Body)
+				}
+			})
+		}
+	}
+}
+
+// A refused login, a LOGGED_OUT state outside a start cycle, or stopped login
+// retries are logout evidence, and keep the logged-out remedy during a start
+// loop with link loss; LOGGED_OUT after a start is IBC's login screen
+// (server.md, "The Gateway is logged out").
+func TestGatewayLogoutEvidenceDuringStartLoop(t *testing.T) {
+	const loggedOut = "host ibc[1]: LoginState is LOGGED_OUT"
+	start := tuesday(12, 0)
+	for name, tail := range map[string][]string{
+		"refused":            {stamp(start.Add(-2*time.Minute), ibcStarting), stamp(start.Add(-time.Minute), ibcRefused)},
+		"retries stopped":    {stamp(start.Add(-2*time.Minute), ibcStarting), stamp(start.Add(-time.Minute), ibcStopped)},
+		"logged out":         {stamp(start.Add(-time.Minute), loggedOut)},
+		"start-cycle logout": {stamp(start.Add(-2*time.Minute), ibcStarting), stamp(start.Add(-time.Minute), loggedOut)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			g.login(start.Add(-5 * time.Hour))
+			g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			p := &policyRecorder{channel: "ntfy"}
+			gatewayNoticeStep(t, g, path, start.Add(-5*time.Minute), p, "ti-adapter-boost.service")
+			g.ibc(append([]string{stamp(start.Add(-5*time.Hour), ibcCompleted)}, tail...)...)
+			g.unit(3, "activating", "start")
+			for _, at := range []time.Time{start, start.Add(10 * time.Minute)} {
+				gatewayNoticeStep(t, g, path, at, p, "ti-adapter-boost.service")
+			}
+			if len(p.alerts) != 1 {
+				t.Fatalf("expected one page, got %+v", p.alerts)
+			}
+			a := p.alerts[0]
+			if name == "start-cycle logout" {
+				checkUnknownGatewayNotice(t, a)
+				return
+			}
+			if a.Title != "synthetic: IB Gateway is logged out" || !strings.Contains(a.Body, "sudo systemctl restart ti-gateway") {
+				t.Errorf("logout evidence must keep the logged-out remedy: %+v", a)
+			}
+		})
+	}
+}
+
+// Any unresolved adapter link loss, however young, keeps the refusal on a
+// failing start: the loss may be IBKR's, not the Gateway's (server.md, "The
+// Gateway is logged out").
+func TestGatewayFailingStartWithYoungLinkLoss(t *testing.T) {
+	start := tuesday(12, 0)
+	for _, name := range []string{"first page", "reload"} {
+		t.Run(name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			g.login(start.Add(-5 * time.Hour))
+			g.adapter(stamp(start.Add(-30*time.Minute), linkLost))
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			p := &policyRecorder{channel: "ntfy"}
+			gatewayNoticeStep(t, g, path, start.Add(-5*time.Minute), p, "ti-adapter-boost.service")
+			g.unit(3, "activating", "start")
+			gatewayNoticeStep(t, g, path, start, p, "ti-adapter-boost.service")
+			if name == "reload" {
+				if h, err := loadHostGateway(path); err != nil || !h.RestartOnly {
+					t.Fatalf("expected an outage the restart rule opened alone: %+v, %v", h, err)
+				}
+				g.unit(3, "activating", "start")
+			}
+			gatewayNoticeStep(t, g, path, start.Add(10*time.Minute), p, "ti-adapter-boost.service")
+			if len(p.alerts) != 1 {
+				t.Fatalf("expected one page, got %+v", p.alerts)
+			}
+			checkUnknownGatewayNotice(t, p.alerts[0])
+			if !strings.Contains(p.alerts[0].Body, linkLost) {
+				t.Errorf("check evidence must name the unresolved loss: %s", p.alerts[0].Body)
+			}
+		})
+	}
+}

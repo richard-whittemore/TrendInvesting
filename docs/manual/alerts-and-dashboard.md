@@ -101,8 +101,9 @@ reconciliation counts as a Gateway outage. Plain API reconnects do not restore
 the link. The reporter also detects a failing start when systemd counts
 three or more restarts since the Gateway was last quiet (active, with no
 new restart, at two firings in a row). A failing start gives the logged-out
-title and remedy only while the start loop alone explains the outage and
-the systemd sample is current. A simultaneous link outage keeps its warning
+title and remedy only while the start loop alone explains the outage, the
+systemd sample is current and no adapter reports an unresolved link loss,
+even one younger than three hours. A simultaneous link outage keeps its warning
 against a hand restart from the first page onward. On reminders the timestamp
 marks the first observation of the Gateway outage, which can precede a start
 failure or an IBC logout.
@@ -129,8 +130,10 @@ after a logout line rotates away or an adapter start clears earlier loss
 evidence. Both titles carry the same warning on the full message and the
 Pushover page. Once the journals have shown evidence of the outage, a
 failing start appears only in the check evidence, from the first page
-on and after the reporter reloads its state. Only an IBC logout or refused
-login can switch that open incident to the logged-out remedy. A start loop
+on and after the reporter reloads its state. Only an IBC logout outside a
+start, a refused login or stopped login retries can switch that open
+incident to the logged-out remedy; the start script's start lines are start
+evidence, not a logout. A start loop
 the journals never showed is the one exception: if it was paged “login
 status unknown” only because systemd could not be asked, the next current
 sample gives the logged-out remedy again, and two quiet firings can close
