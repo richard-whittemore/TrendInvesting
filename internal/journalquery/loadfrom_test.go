@@ -3,7 +3,9 @@ package journalquery_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"reflect"
 	"strings"
 	"testing"
@@ -59,6 +61,67 @@ func TestLoadFromRefusesAFileThatCannotBeRead(t *testing.T) {
 			reader := ioMultiFault(r.data, fault)
 			if _, err := journalquery.LoadFrom("run.log", reader); !errors.Is(err, fault) {
 				t.Fatalf("LoadFrom of a failing reader = %v, want the read fault", err)
+			}
+		})
+	}
+}
+
+func TestLoadFromNamesThePathOnceOnReadFailure(t *testing.T) {
+	fault := errors.New("disk fault")
+	pathErr := &fs.PathError{Op: "read", Path: "run.log", Err: fault}
+	// Cross the header peek during a read of either kind of file.
+	long := bytes.Repeat([]byte("x"), 70<<10)
+	for _, tc := range []struct {
+		name   string
+		prefix []byte
+		want   string
+	}{
+		{"peek", nil, "run.log: read: disk fault"},
+		{"whole file", long, "run.log: read: disk fault"},
+		{"durable log", append(buildLog(t, false), long...), "run.log: refused, the durable log cannot be read: disk fault"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := journalquery.LoadFrom(pathErr.Path, ioMultiFault(tc.prefix, pathErr))
+			var got *fs.PathError
+			if !errors.Is(err, fault) || !errors.As(err, &got) || got != pathErr {
+				t.Fatalf("LoadFrom lost the path error or its cause: %v", err)
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("LoadFrom error = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestLoadFromKeepsReadContextItCannotShorten shortens only a read error
+// whose message is a read path error naming the file given: any other
+// context, another operation or a different path stays in the refusal whole.
+func TestLoadFromKeepsReadContextItCannotShorten(t *testing.T) {
+	fault := errors.New("disk fault")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"joined", errors.Join(errors.New("checksum fault"), &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: checksum fault\nread run.log: disk fault"},
+		{"wrapped", fmt.Errorf("mount lost: %w", &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: mount lost: read run.log: disk fault"},
+		// A wrapper that adds no text has the path error's message: shortening
+		// it drops only the repeated operation and path.
+		{"transparent wrap", fmt.Errorf("%w", &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: disk fault"},
+		{"single join", errors.Join(&fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: disk fault"},
+		{"other operation", &fs.PathError{Op: "seek", Path: "run.log", Err: fault},
+			"run.log: read: seek run.log: disk fault"},
+		{"other path", &fs.PathError{Op: "read", Path: "/mnt/other.log", Err: fault},
+			"run.log: read: read /mnt/other.log: disk fault"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := journalquery.LoadFrom("run.log", ioMultiFault(nil, tc.err))
+			if err == nil || err.Error() != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("LoadFrom error = %v, want %q wrapping the read error", err, tc.want)
 			}
 		})
 	}
