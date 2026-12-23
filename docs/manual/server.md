@@ -1848,6 +1848,13 @@ default), and five minutes before to 30 minutes after the Sunday cold restart
 (08:55–09:30). The IBKR schedule is a separate paging rule. The incident record
 is `host-gateway.json` in `/var/lib/trend-investing/reports/`.
 
+**If the Gateway state could not be saved.** The reporter still sends any
+page due at that check. Both the full notice and the Pushover page warn
+you about the failed save. The check reports the write error and leaves
+the outage open. At the next successful check, a reminder may repeat or
+the outage clocks may restart if the reporter lost those updates. Deliveries
+it saved keep their usual reminder interval.
+
 **After a clock step.** If the server's clock is set back (a bad clock at
 boot, then a time correction), the journals can hold lines dated later than
 the time now. The reporter treats a line dated more than two minutes ahead of

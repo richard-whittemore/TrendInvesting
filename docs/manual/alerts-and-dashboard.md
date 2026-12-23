@@ -134,6 +134,13 @@ and its record is `host-gateway-trad-ira.json`. Logout, unreachable-IBKR and
 reset-wait notices share that Gateway's incident; recovery of one Gateway
 cannot resolve the other's page or maintenance hold.
 
+If the reporter cannot save the Gateway state before a page is due, it
+still sends the page under the usual routing rules. The full notice and
+the Pushover page both warn that the save failed. The firing reports the
+write error and the incident stays open. On the next working firing, a
+reminder may repeat or the incident's clocks may restart. Only deliveries
+missing from the saved record can repeat early.
+
 The instance reads its restart times directly from
 `/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without
 replacing Boost's environment settings. A missing file quietly skips that

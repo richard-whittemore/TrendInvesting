@@ -307,6 +307,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	scope := target.scope(host)
 	key := report.GatewayKey(scope)
 	observed, escalation := sent[channelKey("observed", key)], sent[channelKey("escalation", key)]
+	var pruneErr error
 	if pruneReceipts(seen, sent, repeats, now) {
 		// Expiring an earlier receipt cannot erase an open incident's clocks
 		// (ADR 0019; alerts-and-dashboard.md, "Paging invariant").
@@ -318,9 +319,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 				sent[channelKey("escalation", key)] = escalation
 			}
 		}
-		if err := record(); err != nil {
-			return err
-		}
+		pruneErr = record()
 	}
 	// Unless owner intent skips the instance, an open outage is closed only
 	// by a completed login or a restored link
@@ -348,6 +347,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		}
 	}
 	if !out {
+		if pruneErr != nil {
+			return errors.Join(retErr, pruneErr)
+		}
 		// A Gateway that logged in again while a window held its outage is
 		// handled at the window's close, not before. The bookkeeping of that
 		// never stands between an outage and its page: a fault in it is
@@ -382,9 +384,10 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if sent[channelKey("escalation", key)].IsZero() {
 		sent[channelKey("escalation", key)] = *h.Since
 	}
-	if err := record(); err != nil {
-		return errors.Join(retErr, err)
-	}
+	// A failed save fails the firing but cannot withhold a due page
+	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+	saveErr := errors.Join(pruneErr, record())
+	retErr = errors.Join(retErr, saveErr)
 	// A maintenance window records the outage and pages nothing, reminders
 	// included. It does not move the outage's start, so the ten minutes still
 	// count from it: an outage already that old pages at the first firing after
@@ -414,6 +417,13 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		a = report.GatewayResetWaitAlert(host, now, said)
 	}
 	a = target.present(a)
+	if saveErr != nil {
+		// Pushover omits the body and selects its instructions from the
+		// title after the host's colon. Keep that part intact.
+		const warning = "Gateway state could not be saved. A reminder may repeat or clocks may restart."
+		a.Title = warning + " " + a.Title
+		a.Body += " " + warning
+	}
 	// After a reset wait the grace counts from its night's end, the announced
 	// retry (docs/manual/server.md, "The retry is bounded").
 	grace := sched.graceFrom(*h.Since, now)
