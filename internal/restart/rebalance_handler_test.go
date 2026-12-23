@@ -184,6 +184,48 @@ func TestReadEndStateUsesTheLaterAcceptedIRAApproval(t *testing.T) {
 	}
 }
 
+// A run accepts at most one approval (ADR 0027, amended 2026-10-17).
+// A second acceptance cannot erase a halt or a carried rebalance, even
+// when both decisions name the same input.
+func TestRecoveryRefusesASecondIRAAcceptance(t *testing.T) {
+	for _, group := range []string{"same group", "later group"} {
+		t.Run(group, func(t *testing.T) {
+			run, _ := newHandlerRun(t)
+			at := time.Date(2025, time.January, 2, 9, 0, 0, 0, time.UTC)
+			run.apply("first", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, run.hash, at, event.OperatorRunApprovedPayload{
+				AccountID: iraLogAccount, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("b", 64),
+				ApprovedBy: "owner", ApprovedAt: at, Momentum: &event.MomentumStateInForce{RebalanceInProgress: december()},
+				IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false)},
+			})
+			if err := run.errs["first"]; err != nil {
+				t.Fatal(err)
+			}
+			id := "first"
+			if group == "later group" {
+				id = "second"
+				run.approve(id, run.hash, nil)
+			}
+			second := recorded(t, journal.KindDecision, "second-acceptance", event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion,
+				event.RunApprovalAcceptedPayload{AccountID: iraLogAccount, ApprovalID: id, ApprovalSequence: run.sequence})
+			entries := append(run.recorder.Entries(), second)
+			stated := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+			_, readErr := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
+			_, rebalanceErr := restart.RebalanceAtEnd(entries, "run-1.log")
+			for reader, err := range map[string]error{
+				"ReadEndState":             readErr,
+				"RebalanceAtEnd":           rebalanceErr,
+				"CheckRebalanceInProgress": restart.CheckRebalanceInProgress(entries, stated, "run-1.log"),
+				"CheckIncidentInForce":     restart.CheckIncidentInForce(entries, stated, "run-1.log"),
+				"CheckSaleAttempt":         restart.CheckSaleAttempt(entries, stated, "run-1.log"),
+			} {
+				if err == nil || !strings.Contains(err.Error(), "cannot be read back") || !strings.Contains(err.Error(), second.Envelope.ID) {
+					t.Errorf("%s = %v, want a refusal naming the second acceptance", reader, err)
+				}
+			}
+		})
+	}
+}
+
 // The acceptance must identify the input that supplied the incident by
 // both ID and sequence (ADR 0027, note of 2026-10-28).
 func TestAnIRAAcceptanceMustNameItsApprovalInput(t *testing.T) {

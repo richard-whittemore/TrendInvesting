@@ -99,9 +99,12 @@ func logStrategy(entries []journal.Entry, logName string) (string, error) {
 	return kind.StrategyID, nil
 }
 
-// readAcceptance checks the IRA's recorded acceptance against the account
-// in the log's configuration (ADR 0027, note of 2026-10-28; ADR 0015).
-func readAcceptance(env event.Envelope, accountID, logName string) (event.RunApprovalAcceptedPayload, error) {
+// readAcceptance checks that the IRA accepted only once and for the
+// configured account (ADR 0027, amended 2026-10-17 and 2026-10-28; ADR 0015).
+func readAcceptance(env event.Envelope, accountID, logName string, alreadyAccepted bool) (event.RunApprovalAcceptedPayload, error) {
+	if alreadyAccepted {
+		return event.RunApprovalAcceptedPayload{}, cannotReadBack(logName, fmt.Errorf("%s is a second approval acceptance", env.ID))
+	}
 	p, err := event.DecodeRunApprovalAccepted(env.Payload, env.SchemaVersion)
 	if err != nil {
 		return p, cannotReadBack(logName, fmt.Errorf("%s: %w", env.ID, err))
@@ -134,7 +137,7 @@ func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, error)
 		if entry.Kind != journal.KindDecision || env.Type != event.RunApprovalAcceptedEventType {
 			continue
 		}
-		p, err := readAcceptance(env, account, logName)
+		p, err := readAcceptance(env, account, logName, accepted >= 0)
 		if err != nil {
 			return -1, err
 		}
@@ -163,7 +166,7 @@ func cannotReadBack(logName string, err error) error {
 // is the same under any build (ADR 0027 refuses to recompute a run under
 // another build's rules):
 //
-//   - the rebalance the run carried in is the one its last
+//   - the rebalance the run carried in is the one its sole
 //     strategy.run.approval-accepted decision states: the run records one
 //     only for the approval it accepted, so an approval input it refused,
 //     wherever it stands, counts for nothing (the log commits a refused
@@ -215,7 +218,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		if entry.Kind == journal.KindDecision {
 			switch env.Type {
 			case event.RunApprovalAcceptedEventType:
-				p, err := readAcceptance(env, accountID, logName)
+				p, err := readAcceptance(env, accountID, logName, accepted)
 				if err != nil {
 					return nil, "", err
 				}

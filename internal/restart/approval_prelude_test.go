@@ -1,6 +1,8 @@
 package restart_test
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +64,41 @@ func TestARefusedApprovalNeverChangesTheRecoveredState(t *testing.T) {
 	refuses("CheckApprovedLatch", restart.CheckApprovedLatch(entries, stated, "run-1.log"))
 	refuses("CheckIncidentInForce", restart.CheckIncidentInForce(entries, stated, "run-1.log"))
 	refuses("CheckSaleAttempt", restart.CheckSaleAttempt(entries, stated, "run-1.log"))
+}
+
+// A Boost approval for another configuration cannot supply the latch,
+// incident or sale attempt (ADR 0027, amended 2026-10-17; ADR 0019).
+func TestRecoveryRefusesABoostApprovalForAnotherConfiguration(t *testing.T) {
+	raw, err := os.ReadFile("../../cmd/engine/testdata/boost-dry-run.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	run := newConfiguredHandlerRun(t, cfg, true)
+	approval := boostApproval(t, "approval:other-configuration", true, true).Envelope
+	stated, err := event.DecodeRecordedOperatorRunApproved(approval.Payload, approval.SchemaVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.apply(approval.ID, approval.Type, approval.SchemaVersion, "sha256:"+strings.Repeat("a", 64), stated.ApprovedAt, stated)
+	if err := run.errs[approval.ID]; err == nil || !strings.Contains(err.Error(), "another configuration") {
+		t.Fatalf("handler = %v, want a refusal for another configuration", err)
+	}
+	entries := run.recorder.Entries()
+	_, readErr := restart.ReadEndState(entries, cfg.AccountID, "run-1.log")
+	for reader, err := range map[string]error{
+		"ReadEndState":         readErr,
+		"CheckApprovedLatch":   restart.CheckApprovedLatch(entries, stated, "run-1.log"),
+		"CheckIncidentInForce": restart.CheckIncidentInForce(entries, stated, "run-1.log"),
+		"CheckSaleAttempt":     restart.CheckSaleAttempt(entries, stated, "run-1.log"),
+	} {
+		if err == nil || !strings.Contains(err.Error(), approval.ID) || !strings.Contains(err.Error(), "configuration hash") {
+			t.Errorf("%s = %v, want a refusal naming the approval and configuration hash mismatch", reader, err)
+		}
+	}
 }
 
 // A configuration's decisions do not consume input sequence numbers

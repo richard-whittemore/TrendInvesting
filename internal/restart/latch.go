@@ -120,7 +120,8 @@ func firstApproval(entries []journal.Entry) (event.Envelope, bool) {
 }
 
 // soleApproval checks that Boost's only approval, if present, is the engine's
-// second input, following its configuration (ADR 0027, amended 2026-10-17).
+// second input and matches the opening configuration's hash (ADR 0027,
+// amended 2026-10-17).
 // An adapter cannot supply the engine's source (ADR 0025, point 3).
 func soleApproval(entries []journal.Entry, logName string) (int, error) {
 	first, inputs := -1, 0
@@ -139,6 +140,9 @@ func soleApproval(entries []journal.Entry, logName string) (int, error) {
 		if inputs != 2 || !engineInput(entry) || env.Sequence != 2 ||
 			!engineInput(config) || config.Envelope.Type != event.TargetWeightConfigurationEventType || config.Envelope.Sequence != 1 {
 			return -1, fmt.Errorf("engine: %s holds run approval %s at input sequence %d; expected Boost's configuration and approval as the first two inputs from the engine, at sequences 1 and 2 (ADR 0027, amended 2026-10-17)", logName, env.ID, env.Sequence)
+		}
+		if env.ConfigurationHash != config.Envelope.ConfigurationHash {
+			return -1, fmt.Errorf("engine: %s holds run approval %s with a different configuration hash from its configuration input %s (ADR 0027, amended 2026-10-17)", logName, env.ID, config.Envelope.ID)
 		}
 		first = i
 	}
