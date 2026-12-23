@@ -304,6 +304,9 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 	if r.Refusals > 0 {
 		line("  the candidate refused %d input(s); a log does not record a refusal, so each is compared only through the records it changed", r.Refusals)
 	}
+	if n := len(r.RefusedCloses); n > 0 {
+		line("  the candidate refused the close of %d session(s), not compared: %s; investigate each before approving, even on a PASS", n, strings.Join(r.RefusedCloses, ", "))
+	}
 	if r.Stopped != "" {
 		t.failed++
 		line("  stopped: %s", r.Stopped)

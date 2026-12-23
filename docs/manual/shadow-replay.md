@@ -275,8 +275,12 @@ fresh-run approval.
 
 The report has one paragraph per log: the strategy, the account (masked),
 the mode, the rules version its header records, the build that recorded it
-and the candidate re-deciding it, and how many records, inputs, decisions
-and sessions it holds. Then one line per difference:
+and the candidate re-deciding it, and how many records, inputs and
+decisions it holds. Its session count and span (`over N session(s), A to
+B`) cover only the closes the candidate recorded and accepted, not every
+close the log holds. When the candidate refused a close, the paragraph names
+each such date: `the candidate refused the close of 1 session(s), not
+compared: 2026-12-04`. Then one line per difference:
 
 ```text
 difference: account <account …67>, session 2026-12-01, record 4182 (strategy.order.planned order-planned:…): changed, in the group of input session:… (market.session.closed): payload.quantity: recorded 12, candidate 11
@@ -308,7 +312,12 @@ with, before anything else in it is decoded. A session held by two logs is count
 begins with a copy of the log it resumed (ADR 0027 §6).
 A session counts only if the candidate recorded and accepted its close.
 A refused close never counts as a compared session, so a log whose only
-close was refused cannot pass on its own.
+close was refused cannot pass on its own. A refused close's decisions are
+still compared with the log's, so one that changed a decision fails as any
+other difference does. One that decided nothing either side shows no
+difference, and the replay can still PASS on the closes the candidate
+accepted: a PASS whose report names refused closes must be investigated
+before you approve anything on it.
 
 A log holding only its header is reported as `abandoned start, nothing to
 compare`: a start that crashed or was refused before its first record
@@ -320,7 +329,8 @@ The last line is the result:
 - **PASS** means every decision of every session in every log under the
   current rules matched production's, except for differences declared in
   advance, each shown with its declaration. The candidate decides the past
-  as production did. The session count is of distinct account sessions.
+  as production did for every close it accepted. The session count is of
+  distinct account sessions whose close the candidate accepted.
 - **FAIL** means at least one undeclared difference, or a log that could
   not be read or replayed to its end, or an account with no session
   compared under the current rules, or a log under older rules that names no
@@ -454,8 +464,12 @@ A log in which that changed a decision fails until you have looked at it.
 Run it before you approve a fresh run on a new build
 ([durable-log runbook](../runbooks/durable-log.md), "Upgrading the build").
 
-- **PASS, nothing declared:** the new build decides every recorded session
-  exactly as the one it replaces. Approve as usual.
+- **PASS, nothing declared:** every decision the new build re-made matches
+  the one it replaces, and it decided every close it accepted exactly as
+  before. If any log's paragraph says `the candidate refused` an input or
+  names a refused close, investigate each refusal first: a refused close was
+  not re-decided, so the PASS says nothing about it. Approve only once each
+  refusal is explained; with none, approve as usual.
 - **PASS with declared differences:** read each one. Each should be what the
   cited ADR or manual section says the change does, and nothing else.
 - **FAIL:** do not approve the install. Each difference is either a defect

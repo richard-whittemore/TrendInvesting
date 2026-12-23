@@ -76,6 +76,10 @@ type Run struct {
 	// not record a refusal, so a refusal is compared only through the
 	// records it changes.
 	Refusals int
+	// RefusedCloses lists, in log order, the New York dates of session
+	// closes the candidate refused, which are not sessions compared and
+	// which the report names (docs/manual/shadow-replay.md, "Reading the result").
+	RefusedCloses []string
 	// Stopped says why the replay ended before the log's last input.
 	Stopped string
 }
@@ -142,6 +146,9 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 		}
 		if applyErr != nil || committed.Refusal != "" {
 			run.Refusals++
+			if input.Type == event.SessionClosedEventType {
+				run.RefusedCloses = append(run.RefusedCloses, session)
+			}
 		} else if input.Type == event.SessionClosedEventType {
 			run.Sessions = append(run.Sessions, session)
 		}
