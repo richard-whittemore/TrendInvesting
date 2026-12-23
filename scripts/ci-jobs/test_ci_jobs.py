@@ -447,14 +447,26 @@ class DownloadRetryTest(unittest.TestCase):
         lines = [line.strip() for line in workflow.splitlines()]
         # Either would let a failed checksum pass.
         bad += [line for line in lines if re.search(r"continue-on-error|^(- )?shell:|\bset\b.*\+[A-Za-z]*e|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b", line)]
+        # Only the workflow's setup and extraction commands may precede a fetch.
+        # A conditional or here-document could otherwise hide the whole fetch/check pair.
+        setup = {"set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/bin"', 'cd "$RUNNER_TEMP"',
+                 "tar -xJf shellcheck.tar.xz", 'mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/'}
+        start = None
         for number, line in enumerate(lines):
+            if line in ("run: |", "- run: |"):
+                start = number + 1
             if re.match(r"(run: )?(curl|wget) ", line):
                 found += 1
-                fetch = re.match(r"curl --retry 3 --retry-delay 5 --retry-all-errors "
-                                 r"--connect-timeout 30 --max-time 300 -fsSLo (([a-z]+)\.tar\.[a-z]+) ", line)
+                # The URL must end the command. A shell list can return success before sha256sum runs.
+                fetch = re.fullmatch(r"curl --retry 3 --retry-delay 5 --retry-all-errors "
+                                     r"--connect-timeout 30 --max-time 300 -fsSLo (([a-z]+)\.tar\.[a-z]+) "
+                                     r'"https://(?:[\w./-]|\$\{[A-Z_]+\})+"', line)
                 check = fetch and 'echo "${{{}_SHA256}}  {}" | sha256sum -c -'.format(fetch[2].upper(), fetch[1])
-                if not fetch or lines[number + 1] != check:
+                before = {cmd for cmd in lines[start:number] if cmd and not cmd.startswith("#")}
+                verified = fetch and number + 1 < len(lines) and lines[number + 1] == check
+                if start is None or before - setup or not verified:
                     bad.append(line)
+                start = number + 2
         return found, bad
 
     def test_every_workflow_download_retries_and_is_checksummed(self):
@@ -465,6 +477,29 @@ class DownloadRetryTest(unittest.TestCase):
             with self.subTest(file=path.name):
                 self.assertEqual(bad, [])
         self.assertEqual(found, 3)
+
+    def test_a_download_cannot_succeed_before_verification(self):
+        fetch = ('curl --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 '
+                 '-fsSLo example.tar.gz "https://example.com/example.tar.gz"')
+        workflow = """jobs:
+  lint:
+    steps:
+      - name: Install
+        run: |
+          set -euo pipefail
+          %s
+          echo "${EXAMPLE_SHA256}  example.tar.gz" | sha256sum -c -
+""" % fetch
+        self.assertEqual(self.downloads(workflow), (1, []))
+        for changed in (fetch + " && exit 0", fetch + " || true", fetch + "; exit 0",
+                        "exit 0\n          " + fetch):
+            with self.subTest(changed=changed):
+                self.assertTrue(self.downloads(workflow.replace(fetch, changed))[1])
+        for before, after in (("if false; then", "fi"), ("cat <<EOF", "EOF")):
+            with self.subTest(before=before):
+                hidden = workflow.replace(fetch, before + "\n          " + fetch) + "          " + after + "\n"
+                self.assertTrue(self.downloads(hidden)[1])
+        self.assertTrue(self.downloads(workflow.replace("run: |", "run: >"))[1])
 
     def test_an_ignored_checksum_failure_is_found(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -500,13 +535,40 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertRegex(command, r'--retries(", "| )5\b')
                 self.assertIn("--require-hashes", command)
 
+    def has_go_prefetch(self, workflow, job, first_use):
+        """Only a plain, unconditional download step before the first tool invocation counts."""
+        steps = re.split(r"(?m)^      - ", "\n".join(jobs(workflow)[job]))[1:]
+        fetched = False
+        for step in steps:
+            if any(line.endswith(first_use) for line in step.splitlines()):
+                return fetched
+            if re.fullmatch(r"(?:name: .+\n        )?run: \./scripts/go-mod-download\.sh", step.rstrip()):
+                fetched = True
+        return False
+
+    def test_a_conditional_go_prefetch_does_not_count(self):
+        workflow = """name: Tools
+jobs:
+  tools:
+    steps:
+      - name: Fetch modules
+        run: ./scripts/go-mod-download.sh
+      - name: Run tools
+        run: make mutation
+"""
+        self.assertTrue(self.has_go_prefetch(workflow, "tools", "make mutation"))
+        run = "        run: ./scripts/go-mod-download.sh\n"
+        for condition in ("if: false", "if: ${{ false }}", '"if": false', "if : false"):
+            for step in ("        " + condition + "\n" + run, run + "        " + condition + "\n"):
+                with self.subTest(step=step):
+                    self.assertFalse(self.has_go_prefetch(workflow.replace(run, step), "tools", "make mutation"))
+
     def test_the_jobs_that_run_go_tools_fetch_them_first_with_retries(self):
         for workflow, job, first_use in (("ci.yml", "go-amd64", "make check-main"),
                                          ("mutation.yml", "mutation", "make mutation")):
             with self.subTest(workflow=workflow):
-                lines = "\n".join(jobs((ROOT / ".github/workflows" / workflow).read_text())[job])
-                self.assertIn("run: ./scripts/go-mod-download.sh\n", lines)
-                self.assertLess(lines.index("run: ./scripts/go-mod-download.sh\n"), lines.index(first_use + "\n"))
+                text = (ROOT / ".github/workflows" / workflow).read_text()
+                self.assertTrue(self.has_go_prefetch(text, job, first_use))
 
     def download(self, failures, message="dial tcp: i/o timeout", stalls=0):
         """go-mod-download.sh with a stand-in go that fails the first `failures` times: (exit status, tries, waits)."""
@@ -516,7 +578,8 @@ class DownloadRetryTest(unittest.TestCase):
                                       'echo "$MESSAGE" >&2\nexit 1\n'),
                                ("sleep", 'echo "$1" >> "$LOG/sleep.log"\n'),
                                # Ends the first STALLS attempts as timeout(1) ends a command past its deadline.
-                               ("timeout", 'echo "$1" >> "$LOG/timeout.log"\nshift\n'
+                               ("timeout", 'echo "$*" >> "$LOG/timeout.log"\n'
+                                           'if test "$1" = -k; then shift 2; fi\nshift\n'
                                            'test "$(wc -l < "$LOG/timeout.log")" -le "$STALLS" && exit 124\n'
                                            'exec "$@"\n')):
                 Path(folder, name).write_text("#!/bin/sh\n" + body)
@@ -527,6 +590,7 @@ class DownloadRetryTest(unittest.TestCase):
             read = lambda name: Path(folder, name).read_text().split("\n")[:-1] if Path(folder, name).exists() else []
             self.assertLessEqual(set(read("go.log")), {"mod download"}, run.stderr)
             self.deadlines = read("timeout.log")
+            self.stderr = run.stderr
             return run.returncode, len(read("go.log")), read("sleep.log")
 
     def test_a_download_that_fails_is_tried_three_times_with_backoff(self):
@@ -535,17 +599,33 @@ class DownloadRetryTest(unittest.TestCase):
         self.assertEqual(self.download(3), (1, 3, ["5", "10"]))
 
     def test_no_integrity_failure_is_tried_again(self):
-        for message in ("verifying module: checksum mismatch", "zip: checksum error", "SECURITY ERROR",
-                        "verifying github.com/x/y@v1.0.0: bad response", "missing go.sum entry for module",
-                        "malformed go.sum"):
+        for message in ("checksum mismatch", "zip: checksum error", "SECURITY ERROR",
+                        "verifying github.com/x/y@v1.0.0: checksum mismatch",
+                        "verifying module: SECURITY ERROR", "missing go.sum entry for module"):
             with self.subTest(message=message):
                 self.assertEqual(self.download(1, message), (1, 1, []))
 
+    def test_verification_fetch_errors_are_retried(self):
+        for message in ("verifying module: dial tcp: i/o timeout",
+                        "verifying go.mod: reading https://sum.golang.org/lookup/example.com/m@v1.0.0: 502",
+                        "reading go.sum: i/o timeout"):
+            with self.subTest(message=message):
+                self.assertEqual(self.download(1, message), (0, 2, ["5"]))
+
     def test_every_attempt_has_a_deadline_and_a_stalled_one_is_tried_again(self):
+        command = "-k 10 300 go mod download"
         self.assertEqual(self.download(0, stalls=1), (0, 1, ["5"]))
-        self.assertEqual(self.deadlines, ["300", "300"])
+        self.assertEqual(self.deadlines, [command] * 2)
         self.assertEqual(self.download(0, stalls=3), (1, 0, ["5", "10"]))
-        self.assertEqual(self.deadlines, ["300", "300", "300"])
+        self.assertEqual(self.deadlines, [command] * 3)
+
+    def test_only_stalled_attempts_report_the_deadline(self):
+        self.download(1, stalls=2)
+        self.assertEqual(self.stderr.splitlines(), [
+            "go mod download: try 1 timed out after 300 s",
+            "go mod download: try 2 timed out after 300 s",
+            "dial tcp: i/o timeout",
+        ])
 
     def test_a_checksum_mismatch_is_not_tried_again(self):
         self.assertEqual(self.download(1, "verifying module: checksum mismatch\nSECURITY ERROR"), (1, 1, []))

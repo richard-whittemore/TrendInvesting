@@ -22,23 +22,63 @@ def inventory(root):
     return files | {RELEASE + " " + section for section in sections}
 
 
-def assignments(makefile):
-    """Read only direct shell invocations and the grouped unittest commands. Reject any other recipe."""
-    # A conditional can drop or repeat a recipe that this reading would still count once, so none is allowed.
+def shard_rules(makefile):
+    """Read literal, single-target rules only (docs/development.md, "What CI runs").
+
+    A continued comment, a definition or a second rule can hide or replace a recipe.
+    Refuse forms that require Make expansion to decide which commands belong to a shard.
+    """
     if re.search(r"(?m)^[ \t]*(?:ifeq|ifneq|ifdef|ifndef)\b", makefile):
         raise ValueError("conditional directive in the Makefile")
-    makefile = re.sub(r"(?m)^(?: *#.*|[ \t]*)\n", "", makefile)
-    targets = re.findall(r"^(deploy-test(?:-[\w-]+)?):(.*)\n((?:\t.*\n)*)", makefile, re.M)
+    if re.search(r"(?m)^[ \t]*(?:[\w.-]+[ \t]+)*\.IGNORE[ \t]*:", makefile):
+        raise ValueError(".IGNORE can suppress a shard failure")
+    if re.search(r"\\\n(?!\t)|\$[({]\s*eval\b", makefile):
+        raise ValueError("continued directive or eval in the Makefile")
+    targets, phony = [], set()
+    recipe = None
+    for line in makefile.splitlines():
+        if line.startswith("\t"):
+            if recipe is not None:
+                recipe.append(line)
+            continue
+        if line.endswith("\\"):
+            raise ValueError("continued Makefile line " + line)
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        recipe = None
+        variable = re.match(r"(?:export )?(\w+)\s*[:?+]?=", line)
+        if variable:
+            if variable[1] in {"MAKEFLAGS", "GNUMAKEFLAGS", "SHELL"}:
+                raise ValueError("unsupported Makefile setting " + line)
+            continue
+        rule = re.fullmatch(r"(\.PHONY|[\w-]+):([^$]*)", line)
+        if not rule:
+            raise ValueError("unsupported Makefile directive or rule " + line)
+        name, prerequisites = rule.groups()
+        if name == ".PHONY":
+            phony.update(prerequisites.partition("#")[0].split())
+        elif name == "deploy-test" or name.startswith("deploy-test-"):
+            recipe = []
+            targets.append((name, prerequisites, recipe))
+    if not {"deploy-test", "deploy-shards-check", *SHARDS} <= phony:
+        raise ValueError("deploy targets must be phony")
     if sorted(name for name, _, _ in targets) != sorted(("deploy-test", *SHARDS)):
         raise ValueError("unexpected or missing deploy-test target")
-    for name, prerequisites, recipe in targets:
+    return targets
+
+
+def assignments(makefile):
+    """Read only direct shell invocations and the grouped unittest commands. Reject any other recipe."""
+    for name, prerequisites, recipe in shard_rules(makefile):
         if name == "deploy-test":
             if tuple(prerequisites.split()) != SHARDS or recipe:
                 raise ValueError("deploy-test must run exactly the shard targets")
             continue
         if prerequisites != " deploy-shards-check" or not recipe:
             raise ValueError("empty or unchecked shard " + name)
-        for line in recipe.splitlines():
+        for line in recipe:
+            if re.match(r"\t[ \t@+]*-", line):
+                raise ValueError("shard cannot ignore a failed command " + line)
             shell = re.fullmatch(r"\t\./(deploy/[\w./-]+\.sh(?: [\w-]+)?)", line)
             python = re.fullmatch(r"\tcd (deploy/[\w/-]+) && python3 -m unittest((?: test_\w+)+)", line)
             if shell:
@@ -51,6 +91,53 @@ def assignments(makefile):
 
 
 class DeployShardsTest(unittest.TestCase):
+    def test_make_cannot_ignore_a_failed_shard(self):
+        makefile = (ROOT / "Makefile").read_text()
+        for directive in (".IGNORE:", "  .IGNORE : deploy-test-5", "other .IGNORE: deploy-test-1",
+                          "\t.IGNORE: deploy-test-1"):
+            with self.subTest(directive=directive), self.assertRaisesRegex(ValueError, r"\.IGNORE"):
+                list(assignments(makefile + "\n" + directive + "\n"))
+
+    def test_a_shard_recipe_cannot_ignore_a_failed_command(self):
+        makefile = (ROOT / "Makefile").read_text()
+        for command in ("./deploy/rehearsal/test-build.sh", "cd deploy/tailscale && python3 -m unittest"):
+            self.assertIn("\t" + command, makefile)
+            for prefix in ("-", "@-", " -"):
+                with self.subTest(command=command, prefix=prefix), self.assertRaisesRegex(ValueError, "ignore"):
+                    list(assignments(makefile.replace("\t" + command, "\t" + prefix + command)))
+
+    def test_an_ignored_command_on_the_last_line_is_refused(self):
+        makefile = (ROOT / "Makefile").read_text()
+        tail = makefile.index("deploy-test-7: deploy-shards-check")
+        end = makefile.index("\n\n", tail)
+        with self.assertRaises(ValueError):
+            list(assignments(makefile[:end] + "\n\t-./deploy/rehearsal/test-build.sh"))
+
+    def test_each_shard_must_be_phony(self):
+        makefile = (ROOT / "Makefile").read_text()
+        start = ".PHONY: deploy-shards-check "
+        self.assertIn(start + "deploy-test-1 ", makefile)
+        for replacement in (start, start + "# deploy-test-1 "):
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                list(assignments(makefile.replace(start + "deploy-test-1 ", replacement)))
+
+    def test_inventory_refuses_hidden_or_overridden_recipes(self):
+        makefile = (ROOT / "Makefile").read_text()
+        rule = "deploy-test-5: deploy-shards-check\n\t./deploy/rehearsal/test-release.sh classes\n"
+        self.assertEqual(makefile.count(rule), 1)
+        for replacement in ("define unused\n" + rule + "endef\n",
+                            rule.replace("\n\t", "\n# continued comment \\\n\t"),
+                            rule + "deploy-test-5 :\n\ttrue\n",
+                            rule + "other deploy-test-5:\n\ttrue\n",
+                            rule + "include overrides.mk\n",
+                            ".ONESHELL:\n" + rule,
+                            ".RECIPEPREFIX := >\n" + rule,
+                            "MAKEFLAGS += -i\n" + rule,
+                            "MAKEFLAGS:= -i\n" + rule,
+                            rule + "$(eval deploy-test-5: ; true)\n"):
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                list(assignments(makefile.replace(rule, replacement)))
+
     def test_a_conditional_directive_in_the_makefile_is_refused(self):
         makefile = (ROOT / "Makefile").read_text()
         rule = "deploy-test-5: deploy-shards-check\n\t./deploy/rehearsal/test-release.sh classes\n"

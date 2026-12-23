@@ -10,6 +10,22 @@ trap 'rm -rf "$work"' EXIT
 printf 'import os\n\nX = 1\n' > "$work/bad.py"
 printf 'X = 1\n' > "$work/good.py"
 
+# Exercise a cold cache without installing anything (docs/development.md,
+# "Retried downloads"). An unwrapped pip must never reach the network.
+cat > "$work/timeout" <<'EOF'
+#!/bin/sh
+echo "$*" > "$TI_TOOLS_CACHE/command"
+exit 124
+EOF
+printf '#!/bin/sh\nexit 97\n' > "$work/python3"
+chmod +x "$work/timeout" "$work/python3"
+status=0
+PATH="$work:$PATH" TI_TOOLS_CACHE="$work/cache" "$here/ruff.sh" "$work/good.py" || status=$?
+if test "$status" -ne 124 || ! grep -q '^-k 10 300 python3 -m pip install .*--retries 5 .*--require-hashes ' "$work/cache/command"; then
+  echo "test-ruff: expected a bounded pip install and timeout status 124, got $status" >&2
+  exit 1
+fi
+
 if "$here/ruff.sh" "$work/bad.py" > "$work/out" 2>&1; then
   echo "test-ruff: an unused import passed the adapter lint" >&2
   cat "$work/out" >&2
