@@ -72,9 +72,10 @@ class StartTests(unittest.TestCase):
         self.loop = self.site.loop(streams=streams)
         return self.loop
 
-    def waiting(self, entry, committed=False):
+    def waiting(self, entry, committed=False, record_run=True):
         envelope = self.loop._envelope(entry, relay.read_engine_log(self.site.engine_log))
-        self.loop.pending.record_run(entry["id"], relay.run_identity(self.site.engine_log), self.engine.path.name)
+        if record_run:
+            self.loop.pending.record_run(entry["id"], relay.run_identity(self.site.engine_log), self.engine.path.name)
         self.loop.pending.save(envelope)
         if committed:
             self.engine.decide(envelope)
@@ -404,6 +405,13 @@ class StartTests(unittest.TestCase):
                                        "check IBKR for these orders first")
                 self.assertNotIn("unmarked", message)
 
+    def break_record_chain(self, path):
+        data = path.read_text()
+        hashes = [json.loads(line)["record"]["record_hash"] for line in data.splitlines()
+                  if "record" in json.loads(line)]
+        path.write_text(data.replace(hashes[-1], "sha256:" + "a" * 64))
+        self.assertIsNotNone(relay._committed_groups(str(path)).chain_break)
+
     def test_a_log_whose_record_chain_breaks_is_not_read_for_released_orders(self):
         for source in ("current", "earlier"):
             with self.subTest(source=source):
@@ -412,11 +420,7 @@ class StartTests(unittest.TestCase):
                 if source == "earlier":
                     log, self.engine = self.site.fresh_run()
                     self.loop = self.site.loop(engine=self.engine, engine_log=log)
-                data = Path(path).read_text()
-                hashes = [json.loads(line)["record"]["record_hash"] for line in data.splitlines()
-                          if "record" in json.loads(line)]
-                Path(path).write_text(data.replace(hashes[-1], "sha256:" + "a" * 64))
-                self.assertIsNotNone(relay._committed_groups(str(path)).chain_break)
+                self.break_record_chain(path)
                 # The earlier run's own verified walk refuses the broken log before it is read.
                 words = ("its releases are not read",) if source == "current" else ("could not be identified",)
                 message = self.refused("tick", "breaks its record hash chain", *words,
@@ -521,6 +525,61 @@ class StartTests(unittest.TestCase):
         self.assertIn("tick", writer.committed)
         self.assertNotIn("was not found committed", message)
         self.assertIn("absent from the engine log on the first read", message)
+
+    def test_late_commit_without_a_pending_run_record_requires_broker_check(self):
+        self.fresh()
+        envelope = self.waiting(reading(excess=0), record_run=False)
+        writer = fixtures.LoggedEngine(self.site.engine_log, decisions={"tick": [released_order()]})
+        discover = relay.earlier_run
+
+        def commit_after_lookup(pending, path):
+            earlier = discover(pending, path)
+            self.assertFalse(earlier.committed)
+            writer.decide(envelope)
+            return earlier
+
+        with mock.patch.object(relay, "earlier_run", side_effect=commit_after_lookup):
+            message = self.refused("zero rule", "absent from the engine log on the first read",
+                                   "pending input tick: commitment changed during the check; "
+                                   "check IBKR for any order this input released.\n")
+        self.assertNotIn("was not found committed", message)
+
+    def test_broken_chain_on_commitment_recheck_preserves_margin_refusal(self):
+        self.fresh()
+        self.waiting(reading(excess=0), record_run=False)
+        discover = relay.earlier_run
+
+        def break_chain_after_lookup(pending, path):
+            earlier = discover(pending, path)
+            self.break_record_chain(Path(path))
+            return earlier
+
+        with mock.patch.object(relay, "earlier_run", side_effect=break_chain_after_lookup):
+            message = self.refused("Saved margin readings refused at start", "zero rule",
+                                   "pending input tick: commitment could not be rechecked",
+                                   "breaks its record hash chain", "check IBKR for any order this input released.\n")
+        self.assertNotIn("was not found committed", message)
+
+    def test_commit_between_recheck_reads_preserves_margin_refusal(self):
+        loop = self.fresh()
+        envelope = self.waiting(reading(excess=0), record_run=False)
+        earlier = relay.earlier_run(loop.pending, self.site.engine_log)
+        writer = fixtures.LoggedEngine(self.site.engine_log, decisions={"tick": [released_order()]})
+        real = relay.read_engine_log
+
+        def commit_after_recheck_read(path):
+            first = real(path)
+            if read.call_count == 2:
+                writer.decide(envelope)
+            return first
+
+        with mock.patch.object(relay, "earlier_run", return_value=earlier), \
+                mock.patch.object(relay, "read_engine_log", side_effect=commit_after_recheck_read) as read:
+            message = self.refused("Saved margin readings refused at start", "zero rule",
+                                   "pending input tick: commitment could not be rechecked",
+                                   "changed while it was read", "check IBKR for any order this input released.\n")
+        self.assertIn("tick", writer.committed)
+        self.assertNotIn("was not found committed", message)
 
     def test_failed_commitment_recheck_preserves_margin_refusal(self):
         for error in (OSError, relay.ResolveRefused):

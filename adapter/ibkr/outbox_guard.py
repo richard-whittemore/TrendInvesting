@@ -273,18 +273,17 @@ def _handover(pending, path, current, unread=None):
             earlier = relay.earlier_run(pending, path)
         except _MALFORMED_LOG + (OSError,) as err:
             return warning + f"{prefix}: the earlier run could not be identified: {err}; {_CHECK_ANY}"
-        if earlier is None:
-            # earlier_run can see a new commit in this run (ADR 0027 section 4).
+        source = "" if earlier is None else f" from earlier run {earlier.log or earlier.run or 'unknown'}"
+        if earlier is None or not earlier.committed:
+            # This run can commit during or after earlier_run's lookup (ADR 0027 section 4).
             try:
                 latest = _trusted_log(path)
             except (relay.ResolveRefused, OSError) as err:
                 return warning + f"{prefix}: commitment could not be rechecked: {err}; {_CHECK_ANY}"
             if any(i.id == ident for i in latest.inputs):
                 return warning + f"{prefix}: commitment changed during the check; {_CHECK_ANY}"
-        else:
-            prefix += f" from earlier run {earlier.log or earlier.run or 'unknown'}"
-        if earlier is None or not earlier.committed:
-            return warning + prefix + " was not found committed; " + _CHECK_ANY
+            return warning + f"{prefix}{source} was not found committed; {_CHECK_ANY}"
+        prefix += source
         try:
             current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
         except (relay.ResolveRefused, OSError) as err:
