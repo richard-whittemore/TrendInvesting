@@ -31,6 +31,22 @@ if test -n "$(find "$work/cache" -name 'ruff-install.*' -print)"; then
   exit 1
 fi
 
+# Cleanup errors must leave the timeout status intact (docs/development.md,
+# "Retried downloads").
+printf '#!/bin/sh\nexit 1\n' > "$work/rm"
+chmod +x "$work/rm"
+status=0
+PATH="$work:$PATH" TI_TOOLS_CACHE="$work/cache" "$here/ruff.sh" "$work/good.py" 2> "$work/err" || status=$?
+if test "$status" -ne 124; then
+  echo "test-ruff: expected timeout status 124 after cleanup failed, got $status" >&2
+  exit 1
+fi
+if ! grep -Fq "ruff.sh: failed to remove $work/cache/ruff-install." "$work/err"; then
+  echo "test-ruff: missing cleanup diagnostic on stderr" >&2
+  cat "$work/err" >&2
+  exit 1
+fi
+
 if "$here/ruff.sh" "$work/bad.py" > "$work/out" 2>&1; then
   echo "test-ruff: an unused import passed the adapter lint" >&2
   cat "$work/out" >&2

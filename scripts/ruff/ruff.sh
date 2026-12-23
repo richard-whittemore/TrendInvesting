@@ -19,10 +19,19 @@ key=$(cksum < "$requirements" | cut -d' ' -f1)
 cache=${TI_TOOLS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/trendinvesting}
 dir="$cache/ruff-$version-$key"
 
+# Preserve pip and timeout statuses even if cleanup fails
+# (docs/development.md, "Retried downloads").
+cleanup() {
+  if ! rm -rf "$tmp"; then
+    printf 'ruff.sh: failed to remove %s\n' "$tmp" >&2 || :
+  fi
+  exit "$1"
+}
+
 if ! test -x "$dir/bin/ruff"; then
   mkdir -p "$cache"
   tmp=$(mktemp -d "$cache/ruff-install.XXXXXX")
-  trap 'rm -rf "$tmp"' EXIT
+  trap 'cleanup "$?"' EXIT
   timeout -k 10 300 python3 -m pip install --quiet --disable-pip-version-check --no-input --retries 5 \
     --require-hashes --only-binary :all: --no-deps \
     --target "$tmp" -r "$requirements"
