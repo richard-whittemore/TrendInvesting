@@ -999,8 +999,9 @@ says; if unsure, stop, look at IBKR and ask.
 From rules 1.46.0, a refused broker snapshot or reconciliation stops the
 engine. The adapter checks each log at startup and each committed group
 as it follows the running engine. It stops for a person on a marked
-snapshot or reconciliation, or on any refusal mark it cannot fully
-validate against its own group, even on a fill. Leave the log in place.
+snapshot or reconciliation, on any refusal mark it cannot fully
+validate against its own group, even on a fill, or on any committed line
+that repeats a key. Leave the log in place.
 Do not quarantine it.
 [Keep both stopped for investigation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
 

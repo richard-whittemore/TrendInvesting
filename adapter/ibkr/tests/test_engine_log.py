@@ -232,7 +232,45 @@ class EngineLogTests(RefusalChecks):
                 group[1] = group[1].replace(field, repeated)
                 self.path.write_text(chained(prefix + group))
                 self.assertIsNone(engine_log.read(self.path).chain_break)
-                self.assertIn("invalid strategy.input.refused mark", self.assert_mark_stops_readers())
+                self.assertIn("repeats a key", self.assert_mark_stops_readers())
+
+    def test_a_key_repeated_at_any_level_the_scan_reads_stops_the_readers(self):
+        # Every line is one JSON object stating each key once, envelope
+        # included, whatever its last copy says (docs/manual/restart.md).
+        kind, version = relay_module.kinds.BROKER_SNAPSHOT
+        prefix = [log_header()] + log_group(1, [("input", kind, version, {})])
+        fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
+        refused, other = '"type":"strategy.input.refused"', '"type":"risk.order.refused"'
+        not_a_mark = ("decision", "risk.order.refused", 1, refusal("e:2")[3])
+        for name, mark, line, old, new in (
+                ("type repeated, refusal first", not_a_mark, 1, other, refused + "," + other),
+                ("type repeated, refusal last", refusal("e:2"), 1, refused, other + "," + refused),
+                ("second envelope first", refusal("e:2"), 1, '"envelope":{', '"envelope":{},"envelope":{'),
+                ("second record first", refusal("e:2"), 1, '{"record":{', '{"record":{},"record":{'),
+                ("repeated field on a fill", refusal("e:2"), 0, '"source":"ibkr-adapter"',
+                 '"source":"ibkr-adapter","source":"ibkr-adapter"'),
+                ("repeated commit field", refusal("e:2"), 2, '{"commit":{', '{"commit":{"sequence":3,')):
+            with self.subTest(name):
+                group = log_group(2, [fill, mark])
+                changed = group[line].replace(old, new, 1)
+                self.assertNotEqual(changed, group[line])
+                group[line] = changed
+                self.path.write_text(chained(prefix + group))
+                self.assertIsNone(engine_log.read(self.path).chain_break)
+                self.assertIn("repeats a key", self.assert_mark_stops_readers())
+
+    def test_a_line_holding_more_than_one_json_value_is_refused(self):
+        fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
+        for name, extra in (("second object", '{"commit":{"sequence":1,"record_hash":"x"}}'), ("text", " x")):
+            with self.subTest(name):
+                group = log_group(1, [fill, refusal("e:1")])
+                group[1] = group[1].rstrip("\n") + extra + "\n"
+                self.path.write_text(chained([log_header()] + group))
+                path = str(self.path)
+                for read in (FollowedEngineLog(path).read, lambda: read_engine_log(path),
+                             lambda: list(relay_module.run_chain(path)), lambda: journalled_reports(path)):
+                    with self.assertRaises(ResolveRefused):
+                        read()
 
     def test_refusal_causation_must_name_its_groups_input(self):
         fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))

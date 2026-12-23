@@ -69,6 +69,36 @@ of the first committed record whose stored hash is not the one LOG_CHAIN_ALGORIT
 before it, or None when every one's is."""
 
 
+class Repeated(dict):
+    """An envelope whose durable log line states a key twice in the line, its record or commit, or the envelope;
+    why says which. json.loads keeps the last copy, which the chain verifies, so the reader keeps it as read and
+    each start scan stops on it once its group commits (docs/manual/restart.md, ADR 0027)."""
+
+    def __init__(self, envelope, why):
+        super().__init__(envelope)
+        self.why = why
+
+
+class _Pairs(list):
+    """A JSON object as its (key, value) pairs, every copy of a repeated key kept."""
+
+
+def _repeated_key(raw):
+    """Why the line raw states a key twice at a level the start scans read, else None (Repeated)."""
+    def first(pairs, what, within):
+        keys = [key for key, _ in pairs]
+        for key in keys:
+            if keys.count(key) > 1:
+                return "{} states {!r} more than once".format(what, key)
+        for key, value in pairs:
+            if key in within and isinstance(value, _Pairs):
+                why = first(value, key, within[key])
+                if why is not None:
+                    return why
+        return None
+    return first(json.loads(raw, object_pairs_hook=_Pairs), "the line", {"record": {"envelope": {}}, "commit": {}})
+
+
 class LogUnreadable(ValueError):
     """The log at path cannot be read as the engine writes it: at line (None when the file cannot be read), why."""
 
@@ -249,13 +279,18 @@ class _Scan:
                     if chain is None or "sha256:" + chain.hex() != record["record_hash"]:
                         pending_break = record["sequence"]
                 sequence, last_hash = record["sequence"], record["record_hash"]
-                group.append((n, record["kind"], record["envelope"]))
+                why = _repeated_key(raw)
+                group.append((n, record["kind"], record["envelope"] if why is None else Repeated(record["envelope"],
+                                                                                                    why)))
                 pending.append(last_hash)
                 continue
             commit = line["commit"]
             if (not isinstance(commit, dict) or tuple(sorted(commit)) != LOG_COMMIT_FIELDS or not group
                     or commit["sequence"] != sequence or commit["record_hash"] != last_hash):
                 raise LogUnreadable(path, n, "it is not the commit of the group before it")
+            why = _repeated_key(raw)
+            if why is not None and not isinstance(group[-1][2], Repeated):
+                group[-1] = group[-1][:2] + (Repeated(group[-1][2], why),)
             groups.append(group if keep is None else keep(group))
             if hashes is not None:
                 hashes.extend(pending)
@@ -439,13 +474,11 @@ def _payload(path, n, raw, record):
     if start < 0 or not raw.endswith(suffix) or hashlib.sha256(payload).hexdigest() != envelope["payload_hash"]:
         raise LogUnreadable(path, n, "its payload does not match its payload hash")
     if envelope["type"] == "strategy.input.refused" and isinstance(envelope["payload"], dict):
-        # A dict hides repeated fields in either the envelope or its payload.
-        # Keep the payload as pairs for any ambiguous mark so the adapter
-        # refuses it at commit, never in a torn tail (docs/manual/restart.md, ADR 0027).
-        line = dict(json.loads(raw, object_pairs_hook=list))
-        fields = dict(line["record"])["envelope"]
-        pairs = dict(fields)["payload"]
-        if len(fields) != len(envelope) or len(pairs) != len(envelope["payload"]):
+        # A dict hides a repeated payload field. Keep the payload as pairs
+        # so the adapter refuses the mark at commit, never in a torn tail;
+        # the line's other levels are Repeated's (docs/manual/restart.md, ADR 0027).
+        pairs = json.loads(payload, object_pairs_hook=list)
+        if len(pairs) != len(envelope["payload"]):
             envelope["payload"] = pairs
     return payload
 

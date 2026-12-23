@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -284,6 +285,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 		return m
 	}
 	const good = `{"input_id":"fill","input_type":"execution.fill","reason":"bad"}`
+	var checkStopsFor func(t *testing.T, valid bool, path, want string)
 	writeLog := func(t *testing.T, entries ...journal.Entry) string {
 		t.Helper()
 		log := journal.Recovery{Header: logHeader(comp), Entries: append([]journal.Entry{{Kind: journal.KindInput, Envelope: comp.configEnvelope}}, entries...)}
@@ -293,6 +295,10 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 		return rewriteLog(t, "first.log", log, log.Header, nil, nil)
 	}
 	checkStarts := func(t *testing.T, valid bool, path string) {
+		t.Helper()
+		checkStopsFor(t, valid, path, "inspect invalid mark")
+	}
+	checkStopsFor = func(t *testing.T, valid bool, path, want string) {
 		t.Helper()
 		recovered := recoverFile(t, path)
 		dir := filepath.Dir(path)
@@ -307,7 +313,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 				continue
 			}
 			const advice = "Do not start on this log. Do not quarantine the log. See docs/manual/restart.md"
-			if err == nil || !strings.Contains(err.Error(), "stopped for a person") || !strings.Contains(err.Error(), "inspect invalid mark") ||
+			if err == nil || !strings.Contains(err.Error(), "stopped for a person") || !strings.Contains(err.Error(), want) ||
 				!strings.Contains(err.Error(), advice) || strings.Contains(err.Error(), "durable-log.md") ||
 				strings.Contains(err.Error(), "engine.md") {
 				t.Errorf("%s: got %v, want a stop for a person without quarantine", start, err)
@@ -338,9 +344,81 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			checkStarts(t, false, path)
+			checkStopsFor(t, false, path, "inspect ambiguous record mark")
 		})
 	}
+	// Every line is one JSON object stating each key once, at every level
+	// the scan reads, envelope included (docs/manual/restart.md).
+	notAMark := mark(good, "fill", 1)
+	notAMark.Envelope.Type = event.OrderRefusedEventType
+	replace := func(old, with string) func(string) string {
+		return func(line string) string { return strings.Replace(line, old, with, 1) }
+	}
+	for _, test := range []struct {
+		name, line string // line: a text only the line to change holds
+		m          journal.Entry
+		edit       func(string) string
+	}{
+		{"type repeated, refusal first", `"id":"mark"`, notAMark, replace(`"type":"risk.order.refused"`, `"type":"strategy.input.refused","type":"risk.order.refused"`)},
+		{"type repeated, refusal last", `"id":"mark"`, mark(good, "fill", 1), replace(`"type":"strategy.input.refused"`, `"type":"risk.order.refused","type":"strategy.input.refused"`)},
+		{"second envelope after", `"id":"mark"`, mark(good, "fill", 1), func(line string) string {
+			line = strings.Replace(line, `"causation_id":"fill"`, `"causation_id":"obs","causation_id":"fill"`, 1)
+			return strings.Replace(line, `,"record_hash":`, `,"envelope":{},"record_hash":`, 1)
+		}},
+		{"second envelope before", `"id":"mark"`, mark(good, "fill", 1), replace(`"envelope":{`, `"envelope":{},"envelope":{`)},
+		{"second record after", `"id":"mark"`, mark(good, "fill", 1), func(line string) string {
+			line = strings.Replace(line, `"causation_id":"fill"`, `"causation_id":"obs","causation_id":"fill"`, 1)
+			return strings.TrimSuffix(line, "}\n") + `,"record":{"envelope":{}}}` + "\n"
+		}},
+		{"second record before", `"id":"mark"`, mark(good, "fill", 1), replace(`{"record":{`, `{"record":{"envelope":{}},"record":{`)},
+		{"repeated field on a fill", `"id":"fill"`, mark(good, "fill", 1), replace(`"id":"fill"`, `"id":"fill","id":"fill"`)},
+		{"repeated commit field", `{"commit":{"sequence":3,`, mark(good, "fill", 1), replace(`{"commit":{`, `{"commit":{"sequence":3,`)},
+	} {
+		t.Run("repeated key/"+test.name, func(t *testing.T) {
+			path := writeLog(t, fill, test.m)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.SplitAfter(string(raw), "\n")
+			changed := 0
+			for i, line := range lines {
+				if strings.Contains(line, test.line) {
+					lines[i], changed = test.edit(line), changed+1
+				}
+			}
+			if changed != 1 || strings.Join(lines, "") == string(raw) {
+				t.Fatalf("%d lines changed", changed)
+			}
+			if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkStopsFor(t, false, path, "inspect ambiguous record")
+		})
+	}
+	t.Run("a second value after the line's object", func(t *testing.T) {
+		for _, extra := range []string{`{"record":{}}`, ` x`} {
+			path := writeLog(t, fill, mark(good, "fill", 1))
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := bytes.Index(raw, []byte(`"id":"mark"`))
+			end := at + bytes.IndexByte(raw[at:], '\n')
+			changed := string(raw[:end]) + extra + string(raw[end:])
+			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := journal.RecoverLog(file); err == nil || !strings.Contains(err.Error(), "trailing data") {
+				t.Errorf("%q: got %v, want the line refused", extra, err)
+			}
+			_ = file.Close()
+		}
+	})
 	for name, m := range map[string]journal.Entry{
 		"missing causation": mark(good, "", 1),
 		"missing ID":        mark(`{"input_type":"execution.fill","reason":"bad"}`, "fill", 1),

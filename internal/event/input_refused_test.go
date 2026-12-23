@@ -1,7 +1,6 @@
 package event_test
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,26 +13,6 @@ import (
 
 func validInputRefused() event.InputRefusedPayload {
 	return event.InputRefusedPayload{InputID: "fill:1", InputType: event.FillEventType, Reason: "names an order never released"}
-}
-
-func TestRefusalMarkReasonRejectsRepeatedEnvelopeFields(t *testing.T) {
-	in := event.Envelope{ID: "fill", Type: event.FillEventType}
-	for _, fields := range []string{
-		`"causation_id":"obs","causation_id":"fill"`,
-		`"causation_id":"fill","causation_id":"obs"`,
-		`"causation_id":"fill","id":"mark","id":"mark"`,
-	} {
-		raw := `{"type":"strategy.input.refused","schema_version":1,` + fields +
-			`,"payload":{"input_id":"fill","input_type":"execution.fill","reason":"bad"}}`
-		var mark event.Envelope
-		if err := json.Unmarshal([]byte(raw), &mark); err != nil {
-			t.Fatal(err)
-		}
-		mark.RawRefusalEnvelope = []byte(raw)
-		if reason, err := event.RefusalMarkReason(in, mark); err == nil || !strings.Contains(err.Error(), "stated more than once") {
-			t.Errorf("%s: got %q, %v, want a repeated field error", fields, reason, err)
-		}
-	}
 }
 
 // TestAnInputRefusedRecordNamesTheReportAndWhy: the record names a venue

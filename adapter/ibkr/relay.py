@@ -2905,18 +2905,21 @@ def _mark(path, group):
     """Read a committed group's mark as CommittedInput's (refused, damaged).
 
     Check every mark against its own input before discarding decisions.
-    Any invalid mark or marked observation stops the reader immediately
-    (docs/manual/restart.md). For other reports, keep a processing failure
+    Any invalid mark, marked observation or record whose line repeats a key
+    stops the reader immediately (docs/manual/restart.md). For other reports, keep a processing failure
     or conflicting marks as damage (docs/manual/engine.md).
     """
     source = group[0][2]
     marks = []
     for at, kind, envelope in group:
-        if envelope["type"] != REFUSED_TYPE:
+        repeated = isinstance(envelope, engine_log.Repeated)
+        if envelope["type"] != REFUSED_TYPE and not repeated:
             continue
         payload = envelope["payload"]
         failed = envelope["schema_version"] == PROCESSING_FAILED_VERSION
-        if (kind != LOG_DECISION or envelope["schema_version"] not in (REFUSED_VERSION, PROCESSING_FAILED_VERSION)
+        if repeated:
+            detail = "its line repeats a key ({}), so the record it holds is ambiguous".format(envelope.why)
+        elif (kind != LOG_DECISION or envelope["schema_version"] not in (REFUSED_VERSION, PROCESSING_FAILED_VERSION)
                 or envelope.get("causation_id") != source["id"]
                 or not isinstance(payload, dict)
                 or tuple(sorted(payload)) != (PROCESSING_FAILED_FIELDS if failed else REFUSED_FIELDS)

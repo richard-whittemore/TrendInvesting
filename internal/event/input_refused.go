@@ -117,16 +117,19 @@ func (p InputProcessingFailedPayload) Validate() error {
 	return nil
 }
 
+// RefuseDuplicateKeys refuses a JSON object stating any top-level key twice,
+// in any case, as ambiguous evidence (ADR 0015, fail closed). A value that
+// is not an object is left to the caller's decoder.
+func RefuseDuplicateKeys(raw []byte, what string) error {
+	return refuseDuplicateKeys(raw, what)
+}
+
 // RefusalMarkReason checks a refusal or processing failure against its own
 // input before restart (docs/manual/restart.md). Read the exact field names
-// after checking the original bytes for duplicates. Both versions require
-// every field, and none may be supplied by a case-insensitive alias.
+// after checking the payload for duplicates; the durable log's reader checks
+// the envelope (Ambiguity). Both versions require every field, and none may
+// be supplied by a case-insensitive alias.
 func RefusalMarkReason(input, mark Envelope) (string, error) {
-	if mark.RawRefusalEnvelope != nil {
-		if err := refuseDuplicateKeys(mark.RawRefusalEnvelope, "refusal envelope"); err != nil {
-			return "", err
-		}
-	}
 	if err := refuseDuplicateKeys(mark.Payload, "refusal mark"); err != nil {
 		return "", err
 	}
