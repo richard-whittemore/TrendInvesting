@@ -45,7 +45,7 @@ func ReadSettlements(raw []byte, fileName string) ([]event.NeverSentSettlement, 
 // stated twice is refused, never read as its last value: a line naming two
 // runs or two orders names no single release (fail closed, AGENTS.md).
 func readSettlement(line []byte) (event.NeverSentSettlement, error) {
-	if err := statedOnce(json.NewDecoder(bytes.NewReader(line)), ""); err != nil {
+	if err := statedOnce(json.NewDecoder(bytes.NewReader(line)), 0, make([]string, 0, maxSettlementDepth)); err != nil {
 		return event.NeverSentSettlement{}, err
 	}
 	var keys map[string]json.RawMessage
@@ -69,14 +69,22 @@ func readSettlement(line []byte) (event.NeverSentSettlement, error) {
 	return s, nil
 }
 
-// statedOnce reads one JSON value from decoder and refuses an object, at
-// any depth, that states a key twice, prefix naming where it sits. A value
-// that is not JSON refuses too, here or, for a closing token cut short, in
-// the json.Unmarshal after it.
-func statedOnce(decoder *json.Decoder, prefix string) error {
+// A settlement nests only its retirement. One more level lets the reader
+// name a repeated key even in an object inside a misplaced array.
+const maxSettlementDepth = 3
+
+// statedOnce scans one value for duplicate keys and excessive nesting.
+// Evidence must identify one release (ADR 0019, "A sale an ended run never
+// sent"), so ambiguous evidence fails closed (AGENTS.md rule 5).
+// The caller must still validate the whole JSON value with json.Unmarshal.
+// A closing token that is missing or the wrong one is json.Unmarshal's to refuse.
+func statedOnce(decoder *json.Decoder, depth int, path []string) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return err
+	}
+	if depth >= maxSettlementDepth && (token == json.Delim('{') || token == json.Delim('[')) {
+		return fmt.Errorf("settlement nesting exceeds %d levels", maxSettlementDepth)
 	}
 	switch token {
 	case json.Delim('{'):
@@ -88,21 +96,21 @@ func statedOnce(decoder *json.Decoder, prefix string) error {
 			}
 			name, _ := key.(string)
 			if seen[name] {
-				return fmt.Errorf("it states %q twice; a settlement states each key once", prefix+name)
+				return fmt.Errorf("it states %q twice; a settlement states each key once", strings.Join(append(path, name), "."))
 			}
 			seen[name] = true
-			if err := statedOnce(decoder, prefix+name+"."); err != nil {
+			if err := statedOnce(decoder, depth+1, append(path, name)); err != nil {
 				return err
 			}
 		}
-		_, _ = decoder.Token() // a closing token cut short is json.Unmarshal's to refuse
+		_, _ = decoder.Token() // a closing token that is missing or the wrong one is json.Unmarshal's to refuse
 	case json.Delim('['):
 		for decoder.More() {
-			if err := statedOnce(decoder, prefix); err != nil {
+			if err := statedOnce(decoder, depth+1, path); err != nil {
 				return err
 			}
 		}
-		_, _ = decoder.Token() // a closing token cut short is json.Unmarshal's to refuse
+		_, _ = decoder.Token() // a closing token that is missing or the wrong one is json.Unmarshal's to refuse
 	}
 	return nil
 }

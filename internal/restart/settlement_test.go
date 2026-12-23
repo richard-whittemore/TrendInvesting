@@ -254,6 +254,21 @@ func TestReadSettlementsReadsTheAdaptersLinesStrictly(t *testing.T) {
 	}
 }
 
+// TestReadSettlementsRefusesDeepNesting requires a refusal at the first
+// excessive container, before reading its malformed contents (fail closed,
+// AGENTS.md rule 5).
+func TestReadSettlementsRefusesDeepNesting(t *testing.T) {
+	for _, line := range []string{
+		strings.Repeat("[", 10000),
+		`{"retirement":{"side":{"x":{!`,
+	} {
+		got, err := restart.ReadSettlements([]byte(line), "p.never-sent")
+		if got != nil || err == nil || !strings.Contains(err.Error(), "p.never-sent line 1") || !strings.Contains(err.Error(), "nesting exceeds 3 levels") {
+			t.Errorf("ReadSettlements = %v, %v, want a nesting refusal naming p.never-sent line 1", got, err)
+		}
+	}
+}
+
 // approvedRun is endedWithAnUnsentSale as a fresh run: the configuration,
 // then its own run approval, operator-run-approved:run-1, then the run.
 func approvedRun(t *testing.T) []journal.Entry {
