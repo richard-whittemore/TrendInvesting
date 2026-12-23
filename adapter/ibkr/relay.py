@@ -1731,6 +1731,12 @@ def _resolve(pending, client_order_id, decision, reason, today, engine_log_path=
     recorded = {"client_order_id": client_order_id, "decision": decision, "reason": reason,
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "session_date": today.isoformat(),
                 "input_id": awaiting.get("id") if isinstance(awaiting, dict) else None}
+    # A stop after the owner's finding leaves HANDING_OVER until --sent
+    # finishes. No other decision may undo that finding (fail closed, AGENTS.md).
+    if (marks.get(client_order_id) == HANDING_OVER and decision != DECIDE_SENT
+            and _last_decided(pending, client_order_id, DECIDE_SENT, recorded["input_id"])):
+        raise ResolveRefused("order {} was already recorded as sent; run --sent again to finish marking it sent".format(
+            client_order_id))
     if decision == DECIDE_NOT_HANDED_OVER:
         waiting = pending.load()
         if waiting is None:
@@ -1823,7 +1829,15 @@ def _resolve(pending, client_order_id, decision, reason, today, engine_log_path=
         pending.record_decision(recorded)
         pending.mark(client_order_id, RESEND + today.isoformat())
     else:
-        pending.record_decision(recorded)
+        # Withdraw any resend permission durably before recording the
+        # owner's finding. On restart HANDING_OVER stops for a person
+        # unless IBKR shows the order, and never sends it again. A retry
+        # finishes --sent without repeating the finding (ADR 0026, amended
+        # 2026-10-22, "The adapter"; fail closed, AGENTS.md).
+        if mark != HANDING_OVER:
+            pending.mark(client_order_id, HANDING_OVER)
+        if not _last_decided(pending, client_order_id, DECIDE_SENT, recorded["input_id"]):
+            pending.record_decision(recorded)
         pending.mark(client_order_id, SENT)
 
 

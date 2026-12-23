@@ -1348,6 +1348,60 @@ class RelayTests(unittest.TestCase):
         self.relay(Restarts(log, decisions)).exchange(envelope(1))
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "a withdrawn permission sends nothing")
 
+    def stopped_before_sent_mark(self, *, allow_resend):
+        today = date(2026, 10, 16)
+        inp = dict(envelope(0), event_time="2026-10-16T14:00:00Z", recorded_at="2026-10-16T14:00:00Z")
+        decisions = {"session:0": [released("tw-1")]}
+        log = self.stopped_mid_send(inp, decisions)
+        if allow_resend:
+            resolve(self.pending, "tw-1", "resend", "no trace in IBKR today", today=today)
+        mark = self.pending.mark
+
+        def fail_sent(cid, state):
+            if state == relay_module.SENT:
+                raise OSError("sent mark failed")
+            mark(cid, state)
+
+        with mock.patch.object(self.pending, "mark", side_effect=fail_sent):
+            with self.assertRaisesRegex(OSError, "sent mark failed"):
+                resolve(self.pending, "tw-1", "sent", "IBKR shows it cancelled", today=today)
+        self.assertEqual([d["decision"] for d in self.pending.decisions()],
+                         ["resend", "sent"] if allow_resend else ["sent"])
+        return Restarts(log, decisions)
+
+    def test_interrupted_sent_withdraws_permission_before_a_same_day_restart(self):
+        connect = self.stopped_before_sent_mark(allow_resend=True)
+        self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.HANDING_OVER})
+        with self.assertRaises(HandoverUnconfirmed):
+            self.relay(connect).exchange(envelope(1))
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"])
+
+    def test_interrupted_sent_refuses_conflicting_decisions(self):
+        self.stopped_before_sent_mark(allow_resend=True)
+        # A stop before placeOrder can leave this record until the next
+        # send attempt (docs/manual/redelivery.md, "What can go wrong").
+        self.pending.record_not_handed_over("session:0", "tw-1", "socket closed before placeOrder")
+        recorded = self.pending.decisions()
+        for decision in ("not-handed-over", "resend"):
+            with self.subTest(decision=decision), self.assertRaises(ResolveRefused):
+                resolve(self.pending, "tw-1", decision, "no open order", today=date(2026, 10, 16))
+        self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.HANDING_OVER})
+        self.assertEqual(self.pending.decisions(), recorded)
+
+    def test_interrupted_sent_retry_after_resend_permission_keeps_one_finding(self):
+        self.stopped_before_sent_mark(allow_resend=True)
+        self.assert_sent_retry_keeps_finding()
+
+    def test_interrupted_sent_retry_after_stopped_hand_over_keeps_one_finding(self):
+        self.stopped_before_sent_mark(allow_resend=False)
+        self.assert_sent_retry_keeps_finding()
+
+    def assert_sent_retry_keeps_finding(self):
+        recorded = self.pending.decisions()
+        resolve(self.pending, "tw-1", "sent", "checked again", today=date(2026, 10, 17))
+        self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.SENT})
+        self.assertEqual(self.pending.decisions(), recorded)
+
     def test_a_resend_mark_is_read_only_in_the_shape_resolve_writes(self):
         # A date reader that also takes the basic and week-date forms, as
         # Python 3.11 and later do: the record's shape must not depend on it.

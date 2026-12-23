@@ -57,6 +57,11 @@ Re-delivery closes that gap:
   broker when the adapter stopped" and sends nothing more until you have
   looked. The order may have reached IBKR and been cancelled, or never
   arrived, and only you can tell which.
+
+  For a stopped hand-over, `relay.py resolve --sent` withdraws any resend
+  permission before recording your finding. If it stops part way, keep the
+  adapter stopped and run the same `--sent` command again to finish without
+  recording your finding twice.
 - **An order IBKR can never accept is retired, and a retired order is never
   sent.** An order refused before "about to send" for good no longer
   wedges the adapter (the owner's decision of 2026-10-22). One whose day is
