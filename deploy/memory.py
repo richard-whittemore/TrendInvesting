@@ -64,6 +64,8 @@ def cpu_ticks(proc=Path("/proc")):
     if len(fields) < 9 or fields[0] != "cpu" or not all(field.isdecimal() for field in fields[1:9]):
         raise ValueError("/proc/stat: CPU counters unavailable")
     ticks = [int(field) for field in fields[1:9]]
+    if any(tick > 2**64 - 1 for tick in ticks):
+        raise ValueError("/proc/stat: a CPU counter beyond 64 bits")
     return dict(total_ticks=sum(ticks), steal_ticks=ticks[7])
 
 
@@ -126,6 +128,8 @@ def steal(record, *, proc=Path("/proc"), say=print):
     try:
         reading = dict(cpu_ticks(proc), uptime=float((proc / "uptime").read_text().split()[0]),
                        boot=(proc / "sys/kernel/random/boot_id").read_text().strip())
+        if not (math.isfinite(reading["uptime"]) and reading["uptime"] >= 0):
+            raise ValueError("uptime unavailable")
         if not reading["boot"]:
             # A blank identity can't tell a reboot; saving it would make the
             # next run's record corrupt.
@@ -301,6 +305,11 @@ def report(record, week_start):
                     raise ValueError("units or schedule missing")
                 if not all(isinstance(text, str) for text in row["schedule"].values()):
                     raise ValueError("invalid timer schedule")
+                # cpu is null when the sampler could not read /proc/stat.
+                cpu = row.get("cpu")
+                if cpu is not None and not (isinstance(cpu, dict)
+                                            and valid_ticks(cpu.get("total_ticks"), cpu.get("steal_ticks"))):
+                    raise ValueError("invalid CPU counters")
                 for unit in row["units"].values():
                     for key in ("current_bytes", "peak_bytes"):
                         if unit[key] is not None and not valid_bytes(unit[key]):

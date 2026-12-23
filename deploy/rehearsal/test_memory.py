@@ -103,7 +103,8 @@ class MemoryRecordTests(unittest.TestCase):
         self.assertIn("invalid record line 1", result.stderr)
 
     def test_a_wrong_typed_schema_version_or_schedule_refuses_the_report(self):
-        for change in (dict(schema_version=True), dict(schema_version=1.0),
+        for change in (dict(cpu=dict(total_ticks=4, steal_ticks=5)), dict(cpu=[]), dict(cpu=1.5),
+                       dict(schema_version=True), dict(schema_version=1.0),
                        dict(schedule={"ti-memory.timer": None}), dict(schedule={"ti-memory.timer": ["x"]})):
             with self.subTest(change=change):
                 self.samples()
@@ -308,12 +309,12 @@ class CpuStealTests(unittest.TestCase):
                 self.assertEqual([self.read(5) for _ in range(3)], [True, True, False])
 
     def test_a_tick_total_at_the_64_bit_maximum_is_still_a_reading(self):
-        # The total sums eight counters, so it may exceed one counter's range.
-        self.steal_ticks, self.total = 0, 2**64 - 1 - 30000
+        # The largest a single counter holds still round-trips as a reading.
+        self.steal_ticks, self.total = 0, 2**64 - 1 - 60000
         self.read(0)
-        self.assertEqual(json.loads(self.state.read_text())["last"]["total_ticks"], 2**64 - 1)
         self.said.clear()
         self.assertFalse(self.read(0))
+        self.assertEqual(json.loads(self.state.read_text())["last"]["total_ticks"], 2**64 - 1)
         self.assertNotIn("corrupt", self.said[-1])
 
     def test_a_blank_boot_identity_is_an_unreadable_reading(self):
@@ -333,6 +334,23 @@ class CpuStealTests(unittest.TestCase):
         self.write()
         self.assertTrue(self.check(), "an open episode stays open")
         self.assertIn("unknown reading", self.said[-1])
+
+    def test_an_impossible_live_reading_is_unreadable_and_never_saved(self):
+        self.read(58), self.read(58)
+        before = self.state.read_text()
+        user = 2**64  # one /proc counter beyond 64 bits
+        (self.proc / "stat").write_text(f"cpu  {user} 0 0 0 0 0 0 0 0 0\n")
+        with self.assertRaises(ValueError):
+            self.check()
+        self.assertEqual(self.state.read_text(), before)
+        for uptime in ("inf", "nan", "-5"):
+            with self.subTest(uptime=uptime):
+                self.uptime += 300
+                self.write()
+                (self.proc / "uptime").write_text(f"{uptime} 5.0\n")
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.assertEqual(self.state.read_text(), before)
 
     def test_a_record_nested_too_deep_to_decode_is_corrupt(self):
         depth = 10**6
