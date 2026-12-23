@@ -378,12 +378,20 @@ engine prints `listening on <socket>` and waits for the adapter; stop it then.
      name the log. Moving a log loses that history: the engine checks the
      next approval against the latest log left in the folder, and the
      adapter refuses to start while a log its recent run names is missing.
-     Before moving a log, also find every operator inbox file without a
-     `.delivered` marker whose input that log holds (its recording failed
-     part-way): once the log is gone nothing stops the engine applying it
-     again ([operator](operator.md), the inbox markers). Move each such
-     file aside unchanged, and confirm the switch state you intend before
-     the restart. Only where the investigation shows the remaining logs and
+     Before moving a log, move aside, unchanged, every operator inbox file
+     that has neither a `.delivered` nor a `.refused` note, whatever it
+     holds: once the log is gone, nothing stops the engine applying an
+     instruction whose only record was in it, or one whose ID only that log
+     held with other content ([operator](operator.md), the inbox markers).
+     Deliver none of them again until each one's ID has been searched for in
+     the logs left and its intent is settled. A fresh run starts with the
+     kill switch released, and `operator approve` reads only the latest log
+     left in the folder: if the switch should stay engaged, record it again
+     with [the account's command](states-and-kill-switch.md#the-kill-switch)
+     before you start the engine ([operator](operator.md), the fresh-run
+     approval). If the intended switch state cannot be established, keep the
+     account stopped.
+     Only where the investigation shows the remaining logs and
      IBKR's records establish the account's state, move the log, unchanged, into
      the quarantine folder ([durable log runbook](../runbooks/durable-log.md),
      "An unrecoverable log", step 2), reconcile the account with IBKR, and
