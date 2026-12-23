@@ -126,6 +126,13 @@ PY_DO_NOT_MUTATE = [r"^\s*raise\s", r"^\s*(print|log|logger\.\w+|_log\w*)\("]
 PYTEST_ARGS = ["-p", "no:logging"]
 
 GO_SURVIVING = {"LIVED": "lived", "NOT COVERED": "not covered"}
+# gremlins statuses that say nothing about the tests: each such mutant is
+# named in the report so a person can look at it.
+GO_NO_VERDICT = ("TIMED OUT", "RUN TIMED OUT", "ERRORED", "FLAKY")
+# gremlins kinds that are on by default and turned off here, because the
+# baseline was not recorded with them (docs/manual/mutation-testing.md,
+# "Reading the report").
+GO_DISABLED = ["--invert-assignments=false", "--invert-bwassign=false", "--remove-self-assignments=false"]
 PY_SURVIVING = {"survived": "lived", "no tests": "not covered"}
 # mutmut statuses that are neither killed nor survived: counted, and each
 # mutant named in the report so a person can look at it.
@@ -230,6 +237,12 @@ def go_survivors(report, package, source_lines):
     return out
 
 
+def go_no_verdict(report, package):
+    """The mutants of one gremlins JSON report with a status in GO_NO_VERDICT, as (name, status)."""
+    return [("{}/{}:{} {}@{}".format(package, f["file_name"], m["line"], m["type"], m["column"]), m["status"])
+            for f in report.get("files", []) for m in f["mutations"] if m["status"] in GO_NO_VERDICT]
+
+
 def message_only(survivor):
     """A Go arithmetic mutant on a line that builds an error or a message: it changes only wording.
 
@@ -266,16 +279,21 @@ def message_only(survivor):
     return False
 
 
+def go_command(package, excluded, workers, target):
+    """The gremlins command that mutates one package and writes its JSON report to target."""
+    cmd = ["go", "tool", "gremlins", "unleash", "--silent", "--invert-logical"] + GO_DISABLED
+    cmd += ["--workers", str(workers), "--timeout-coefficient", "50", "--output", str(target)]
+    for name in excluded:
+        cmd += ["--exclude-files", re.escape(name) + "$"]
+    return cmd + ["./" + package]
+
+
 def run_go(out, workers, log):
-    survivors, counts = [], {}
+    survivors, counts, others = [], {}, []
     (out / "gremlins.log").write_text("")
     for package, excluded in GO_TARGETS:
         target = out / ("go-" + package.replace("/", "-") + ".json")
-        cmd = ["go", "tool", "gremlins", "unleash", "--silent", "--invert-logical", "--workers", str(workers),
-               "--timeout-coefficient", "50", "--output", str(target)]
-        for name in excluded:
-            cmd += ["--exclude-files", re.escape(name) + "$"]
-        cmd.append("./" + package)
+        cmd = go_command(package, excluded, workers, target)
         log("gremlins: " + package)
         with open(out / "gremlins.log", "a") as output:
             subprocess.run(cmd, cwd=ROOT, check=True, stdout=output, stderr=subprocess.STDOUT)
@@ -284,7 +302,8 @@ def run_go(out, workers, log):
             for m in f["mutations"]:
                 counts[m["status"]] = counts.get(m["status"], 0) + 1
         survivors += go_survivors(report, package, lambda p: (ROOT / p).read_text().splitlines())
-    return survivors, counts
+        others += go_no_verdict(report, package)
+    return survivors, counts, others
 
 
 # ---- Python: mutmut -----------------------------------------------------------
@@ -500,7 +519,7 @@ def render(survivors, new, gone, baseline, counts, elapsed, others=()):
     lines += ["- `{}:{}` {} — `{}`".format(s["path"], s["line"], s["status"], s["key"]) for s in new] or ["None."]
     lines += ["", "## Baseline entries that no longer survive (remove them from the baseline)", ""]
     lines += ["- `{}`".format(k) for k in gone] or ["None."]
-    lines += ["", "## Python mutants that timed out, were suspicious, were skipped or crashed", ""]
+    lines += ["", "## Mutants with no verdict, or suspicious, skipped or crashed", ""]
     lines += ["- `{}`: {}".format(m, status) for m, status in others] or ["None."]
     lines += ["", "## Every survivor, by file and line", ""]
     path = None
@@ -532,12 +551,13 @@ def main(argv=None):
     baseline = read_baseline(BASELINE.read_text())
     survivors, counts, others = [], {}, []
     if args.only in (None, "go"):
-        s, c = run_go(out, args.workers, log)
+        s, c, others = run_go(out, args.workers, log)
         c["survived, message only (kept out of the baseline)"] = sum(1 for x in s if message_only(x))
         survivors += [x for x in s if not message_only(x)]
         counts["gremlins (Go)"] = c
     if args.only in (None, "python"):
-        s, c, others = run_py(out, args.workers, args.python, log)
+        s, c, unsettled = run_py(out, args.workers, args.python, log)
+        others += unsettled
         survivors += s
         counts["mutmut (Python)"] = c
     assign_keys(survivors)

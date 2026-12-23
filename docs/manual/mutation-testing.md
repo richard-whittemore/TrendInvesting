@@ -119,10 +119,16 @@ The run writes `.mutation/report.md` (in CI: the job summary, and the
    that matters each week.
 3. **Baseline entries that no longer survive**: a test now kills them;
    delete those lines from the baseline.
-4. **Python mutants that timed out, were suspicious, were skipped or
-   crashed** (a segfault, or killed by the system, out of memory):
-   counted, not survivors, each named so you can look at it with
-   `mutmut show`.
+4. **Mutants with no verdict, or suspicious, skipped or crashed**: counted,
+   not survivors, each named. For mutmut: timed out, suspicious, skipped,
+   or crashed (a segfault, or killed by the system, out of memory); look at
+   one with `mutmut show <name>`. For gremlins, named as
+   `file:line KIND@column`: `TIMED OUT` (the build ran out of time),
+   `RUN TIMED OUT` (the tests ran past their limit), `ERRORED` (no result:
+   the run could not start, or was killed by a signal) and `FLAKY` (a
+   kill that did not repeat; the run does not ask for repeats today). A
+   mutant listed here was not shown to be killed: if it also appears under
+   "no longer survive", keep its baseline line.
 5. **Every survivor, by file and line**, each with the function, the kind
    of mutation, the line as written (or, for mutmut, as mutated) and the
    baseline's verdict.
@@ -132,13 +138,34 @@ A survivor's status is one of:
 | Status | Meaning |
 | --- | --- |
 | lived | The mutant ran and every test passed. |
-| not covered | gremlins found no test of the package that runs the line, so it did not run the mutant (mutmut: "no tests"). gremlins also reports every mutant in a `case` line of a `switch` this way, even when a test runs it: it reads no coverage for a case's condition. |
+| not covered | gremlins found no test of the package that runs the line, so it did not run the mutant (mutmut: "no tests"). |
 
 For gremlins, the mutation reads `KIND@column`: `CONDITIONALS_BOUNDARY`
 (`<` and `<=` swapped), `CONDITIONALS_NEGATION` (`==` and `!=`, `<` and
 `>=`), `INVERT_LOGICAL` (`&&` and `||`), `ARITHMETIC_BASE` (`+` and `-`,
 `*` and `/`), `INVERT_NEGATIVES` (a minus sign dropped),
-`INCREMENT_DECREMENT` (`++` and `--`). For mutmut, the line shown is the
+`INCREMENT_DECREMENT` (`++` and `--`). gremlins has three more kinds that it turns on by
+default and this run turns off (`GO_DISABLED` in
+`scripts/mutation/run.py`), because the baseline was recorded without them
+and every survivor among them would be reported as new:
+
+| Kind | What it would change | Why it is off |
+| --- | --- | --- |
+| `INVERT_ASSIGNMENTS` | `+=` and `-=`, `*=` and `/=`, swapped | Not in the baseline: none of its mutants has been triaged |
+| `REMOVE_SELF_ASSIGNMENTS` | `+=` and the like replaced by `=` | Not in the baseline: none of its mutants has been triaged |
+| `INVERT_BWASSIGN` (bitwise assignments) | `&=` and `\|=`, and the like, swapped | Not in the baseline: none of its mutants has been triaged |
+
+Turning one on means refreshing the baseline in the same change: remove its
+flag, run `make mutation` and record the new survivors.
+
+`switch` `case` lines cannot be turned off. gremlins 0.6.0 read no coverage
+for a case's condition and reported each such mutant as not covered without
+running it; the baseline lists those as `not-run`. gremlins 0.9.2 runs them
+when a test runs the case. So the first run with 0.9.2 reports each one
+that lives as new, once (triage it as any other survivor), and lists each
+one that is now killed under "no longer survive". 0.9.2 also no longer
+makes some mutants the compiler would reject, and mutates a few
+expressions differently, so other counts may move too. For mutmut, the line shown is the
 mutated one; `cd .mutation/py/ibkr && ../../venv/bin/mutmut show <name>`
 prints the whole change.
 
@@ -159,7 +186,8 @@ survivor look new; changing the line itself does. The verdict is one of:
   every input the code can receive, so no test can kill it. The reason is
   one line.
 - `not-run: <why>`: the tester reported it without running it, for a
-  reason of its own (today: gremlins' `case` lines). It covers only that:
+  reason of its own (the entries recorded for gremlins' `case` lines, from
+  before it could run them). It covers only that:
   if a later run does run the mutant and it lives, it is reported as new.
 
 The first run's survivors were recorded on 2026-12-05: 643 in all. Go: 390
@@ -182,9 +210,8 @@ each survivor:
 2. **If yes, it is an untested check.** Write the test first: a test that
    fails against the mutated code and passes against the real code (AGENTS.md
    rule 1). Run `make mutation` again (or the one package:
-   `go tool gremlins unleash --invert-logical --timeout-coefficient 50 ./internal/<package>`;
-   without `--invert-logical` it never tries swapping `&&` and `||`, so such
-   a survivor would look gone when it is not) and see the survivor gone. No production code changes for a survivor: if the test shows the
+   `go tool gremlins unleash --invert-assignments=false --invert-bwassign=false --remove-self-assignments=false --timeout-coefficient 50 ./internal/<package>`,
+   the same kinds as the run) and see the survivor gone. No production code changes for a survivor: if the test shows the
    real code is wrong, that is a bug, with its own issue.
 3. **If no input can tell the two apart, it is equivalent.** Add its line
    to the baseline with `equivalent:` and the one-line reason (for example:

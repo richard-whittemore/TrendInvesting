@@ -92,6 +92,29 @@ class Go(unittest.TestCase):
                           ("internal/orderplan/sale.go", 3, "not covered", "Plan", "ARITHMETIC_BASE@9")])
 
 
+class GoRun(unittest.TestCase):
+    def test_the_kinds_the_baseline_was_not_recorded_with_are_off(self):
+        cmd = run.go_command("internal/orderplan", [], 4, Path("out.json"))
+        for flag in ("--invert-assignments=false", "--invert-bwassign=false", "--remove-self-assignments=false",
+                     "--invert-logical"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[-1], "./internal/orderplan")
+
+    def test_a_mutant_with_no_verdict_is_named(self):
+        statuses = ["KILLED", "LIVED", "TIMED OUT", "ERRORED", "RUN TIMED OUT", "FLAKY", "NOT VIABLE"]
+        report = {"files": [{"file_name": "a.go", "mutations": [
+            {"status": s, "type": "CONDITIONALS_NEGATION", "line": n, "column": 7}
+            for n, s in enumerate(statuses, 1)]}]}
+        self.assertEqual(run.go_no_verdict(report, "internal/orderplan"),
+                         [("internal/orderplan/a.go:{} CONDITIONALS_NEGATION@7".format(n), statuses[n - 1])
+                          for n in (3, 4, 5, 6)])
+
+    def test_the_report_heads_the_list_of_mutants_with_no_verdict(self):
+        text = run.render([], [], [], {}, {}, 60, [("internal/orderplan/a.go:3 ARITHMETIC_BASE@7", "ERRORED")])
+        self.assertIn("## Mutants with no verdict, or suspicious, skipped or crashed", text)
+        self.assertIn("- `internal/orderplan/a.go:3 ARITHMETIC_BASE@7`: ERRORED", text)
+
+
 class MessageOnly(unittest.TestCase):
     def at(self, text, operator):
         """The gremlins column (1-based) of operator's first occurrence in text."""
