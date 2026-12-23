@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -407,6 +408,49 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // readable.
 var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,8}`)
 
+// maskInWordAccounts merges overlapping matches before replacing them
+// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+// A known number can extend past the eight-digit U match, and a paper
+// match can extend past a known number. Neither may shorten the other.
+func maskInWordAccounts(text string, accounts []string) string {
+	type span struct{ start, end int }
+	var matches []span
+	for _, loc := range inWordAccount.FindAllStringIndex(text, -1) {
+		if accountid.Is(text[loc[0]:loc[1]]) {
+			matches = append(matches, span{loc[0], loc[1]})
+		}
+	}
+	for _, id := range accounts {
+		if !strings.ContainsAny(id, "0123456789") {
+			continue
+		}
+		for offset := 0; ; {
+			i := strings.Index(text[offset:], id)
+			if i < 0 {
+				break
+			}
+			start := offset + i
+			offset = start + len(id)
+			matches = append(matches, span{start, offset})
+		}
+	}
+	if len(matches) == 0 {
+		return text
+	}
+	slices.SortFunc(matches, func(a, b span) int { return a.start - b.start })
+	var masked strings.Builder
+	end := 0
+	for _, m := range matches {
+		if m.start >= end {
+			masked.WriteString(text[end:m.start])
+			masked.WriteString(report.Redacted)
+		}
+		end = max(end, m.end)
+	}
+	masked.WriteString(text[end:])
+	return masked.String()
+}
+
 // phoneCopy masks account numbers in the title, body, public body and account
 // sent to ntfy and Pushover, including whole tokens after Go escapes (ADR 0028,
 // docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
@@ -439,18 +483,7 @@ func phoneCopy(a report.Alert, configured ...string) report.Alert {
 			}
 			return token
 		})
-		text = inWordAccount.ReplaceAllStringFunc(text, func(candidate string) string {
-			if accountid.Is(candidate) {
-				return report.Redacted
-			}
-			return candidate
-		})
-		for _, id := range accounts {
-			if strings.ContainsAny(id, "0123456789") {
-				text = strings.ReplaceAll(text, id, report.Redacted)
-			}
-		}
-		return text
+		return maskInWordAccounts(text, accounts)
 	}
 	field := mask
 	if a.Key != "" && mask(a.Key) != a.Key {

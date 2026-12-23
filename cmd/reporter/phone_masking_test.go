@@ -217,30 +217,47 @@ func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 		{"too_short", "nodeDFABC1east", "nodeDFABC1east"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := report.Alert{
-				Key: "delivery:node1", AccountID: "node1", Kind: report.KindIncompleteReadDelivery,
-				Title: "node1: delivery " + tc.delivery, Body: "Waiting for " + tc.delivery,
-			}
-			r := &relay{sent: map[string][]string{}}
-			client := &http.Client{Transport: r}
-			n := ntfySender{server: "https://ntfy.example", topic: "t", client: client, account: configured}
-			p := &pushoverSender{url: defaultPushoverURL, token: "t", user: "u", client: client, account: configured}
-			if err := n.send(a, 0); err != nil {
-				t.Fatal(err)
-			}
-			if err := p.send(a, 0); err != nil {
-				t.Fatal(err)
-			}
-			title := "node1: delivery " + tc.want
-			if got := r.to("ntfy.example"); len(got) != 1 || got[0] != title+"\nWaiting for "+tc.want {
-				t.Errorf("ntfy: want delivery %q in title and body, got %q", tc.want, got)
-			}
-			form := singlePushoverForm(t, r)
-			message := form.Get("message")
-			if form.Get("title") != title || !strings.HasPrefix(message, title+"\n\n") || !strings.HasSuffix(message, "Alert: delivery:node1 (node1)") {
-				t.Errorf("Pushover: want delivery %q and the node1 label and key, got %q", tc.want, form)
-			}
+			checkPhoneDelivery(t, configured, tc.delivery, tc.want)
 		})
+	}
+}
+
+// Both phone channels must mask the full configured number inside a delivery
+// ID (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneSendersMaskConfiguredNineDigitAccount(t *testing.T) {
+	for _, account := range []string{"DU123456789", "U123456789"} {
+		t.Run(account, func(t *testing.T) {
+			checkPhoneDelivery(t, account, "x"+account+"y", "x[redacted]y")
+		})
+	}
+	// A configured prefix must not shorten the paper match (internal/accountid).
+	checkPhoneDelivery(t, "DU123456789", "xDU123456789Z7y", "x[redacted]y")
+}
+
+func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
+	t.Helper()
+	a := report.Alert{
+		Key: "delivery:node1", AccountID: "node1", Kind: report.KindIncompleteReadDelivery,
+		Title: "node1: delivery " + delivery, Body: "Waiting for " + delivery,
+	}
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	n := ntfySender{server: "https://ntfy.example", topic: "t", client: client, account: configured}
+	p := &pushoverSender{url: defaultPushoverURL, token: "t", user: "u", client: client, account: configured}
+	if err := n.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	title := "node1: delivery " + want
+	if got := r.to("ntfy.example"); len(got) != 1 || got[0] != title+"\nWaiting for "+want {
+		t.Errorf("ntfy: want delivery %q in title and body, got %q", want, got)
+	}
+	form := singlePushoverForm(t, r)
+	message := form.Get("message")
+	if form.Get("title") != title || !strings.HasPrefix(message, title+"\n\n") || !strings.HasSuffix(message, "Alert: delivery:node1 (node1)") {
+		t.Errorf("Pushover: want delivery %q and the node1 label and key, got %q", want, form)
 	}
 }
 
