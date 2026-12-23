@@ -2,9 +2,9 @@
 (docs/manual/shadow-replay.md, "In the release and nightly on main").
 The caller also checks the process exit status. With --none, check instead
 that the text on stdin, the engine's standard error, holds no verdict line.
-Text that is not UTF-8, or that holds any character that is neither
-printable nor a space or tab (the newline that ends a line aside), fails
-either check.
+Text that holds anything but printable ASCII (space to tilde) and tabs (the
+newline that ends a line aside) fails either check, so a non-ASCII character
+anywhere, such as in a declaration's reason or path, fails the replay.
 """
 
 import re
@@ -22,37 +22,27 @@ PASS = re.compile(
 MAX_COUNT = 2**63 - 1
 
 
-def is_verdict(text):
-    """Every line where PASS or FAIL comes before any ASCII letter counts as
-    a verdict, well formed or not, so a malformed earlier verdict cannot hide
-    behind a complete last line. Whatever precedes it is skipped, since a
-    code point Python calls printable can still render blank or as nothing
-    (fail closed, AGENTS.md rule 5)."""
-    return re.match(r"[^A-Za-z]*(?:PASS|FAIL)", text) is not None
-
-
-def is_readable(text):
-    """A character Python does not call printable (a carriage return, a
-    Unicode line separator, a byte-order mark, an escape) can make a verdict
-    after it look like a line of its own, so the whole text is refused (fail
-    closed, AGENTS.md rule 5). Only a tab and the newline that ends the line
-    are allowed."""
-    return all(c == "\t" or c.isprintable() for c in text.removesuffix("\n"))
+# Printable ASCII and tabs, with only the newline that ends the line. Anything
+# else (a carriage return, a terminal code, a character that shows as blank or
+# looks like a letter of PASS or FAIL) can make the reader see a verdict the
+# checks below do not count, so the whole text is refused (fail closed,
+# AGENTS.md rule 5).
+READABLE = re.compile(rb"[\t -~]*\n?")
+# Every line where PASS or FAIL comes before any letter counts as a verdict,
+# well formed or not, so a malformed earlier verdict cannot hide behind a
+# complete last line.
+VERDICT = re.compile(rb"[^A-Za-z]*(?:PASS|FAIL)")
 
 
 def verdict_lines(report):
     """Return the verdict line count and the last line, or None for text
-    that is refused: not UTF-8, or not readable."""
+    that is refused as unreadable."""
     last = b""
     verdicts = 0
     for line in report:
-        try:
-            text = line.decode("utf-8")
-        except UnicodeDecodeError:
+        if READABLE.fullmatch(line) is None:
             return None
-        if not is_readable(text):
-            return None
-        if is_verdict(text):
+        if VERDICT.match(line):
             verdicts += 1
         last = line
     return verdicts, last

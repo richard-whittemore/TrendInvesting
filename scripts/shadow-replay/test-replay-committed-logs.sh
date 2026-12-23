@@ -271,6 +271,17 @@ for blank in 'U+3164 \343\205\244' 'U+115F \341\205\237' 'U+1160 \341\205\240' \
   messages "a FAIL after $name on standard error" "${bytes}FAIL: 1 undeclared difference(s)\n" "$exact\n" FAIL
 done
 result 'a FAIL after punctuation before a PASS' "- FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+# The same code point inside the word, or a look-alike letter, leaves no four
+# ASCII letters to match, so anything but printable ASCII or a tab is refused.
+for hidden in 'U+034F F\315\217AIL' 'U+FE0F F\357\270\217AIL' 'U+0410 F\320\220IL'; do
+  read -r name word <<<"$hidden"
+  result "a FAIL holding $name before a PASS" "${word}: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+  messages "a FAIL holding $name on standard error" "${word}: 1 undeclared difference(s)\n" "$exact\n" FAIL
+done
+result 'a report line with an em dash' "compared \342\200\224 logs\n$exact\n" 0 FAIL
+result 'a report line with an accented letter' "compared r\303\251sum\303\251\n$exact\n" 0 FAIL
+result 'a report line with a delete byte' "compared\177\n$exact\n" 0 FAIL
+messages 'an em dash on standard error' 'reading \342\200\224 logs\n' "$exact\n" FAIL
 # A report refused for text the reader may not see says so.
 summary_result 'an unreadable report' "${bom}stand-in\n$exact\n" 0 FAIL
 grep -qx '(engine exited 0 but the report lacks a single complete final PASS or holds unreadable text)' "$work/summary" || fail "the summary page does not say an unreadable report may be the cause: $(cat "$work/summary")"

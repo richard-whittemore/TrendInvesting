@@ -133,10 +133,10 @@ the full PASS line from `internal/shadow/report.go` (a Go test feeds it this bui
 and log counts, the exact match or count of declared differences, and the
 optional note about logs recorded under older rules; each count must be one
 the engine can print (1 up to 9223372036854775807, with no leading zero). A missing or truncated
-verdict, any other line in which `PASS` or `FAIL` comes before any unaccented letter A to Z (well formed or not, whatever precedes it: spaces, punctuation, or a character that prints but shows as blank), anything after the verdict, a report that is not UTF-8, or one holding any character that is neither printable nor a space or tab, other than the newlines between lines (a carriage return, a Unicode line separator, a byte-order mark, a zero-width space, a terminal colour code or a NUL byte, for example)
+verdict, any other line in which `PASS` or `FAIL` comes before any letter (well formed or not, whatever spaces or punctuation precede it), anything after the verdict, or a report holding anything but printable ASCII (space to tilde) and tabs, other than the newlines between lines (a carriage return, a terminal colour code, a NUL byte, an accented or look-alike letter or a character that shows as blank, for example)
 fails the replay, even if the engine exited 0. The report is read from the
 engine's standard output alone; its standard error is printed as messages
-and fails the replay if any of its lines is a verdict line by the same rule, or if it is not UTF-8 or holds such a character.
+and fails the replay if any of its lines is a verdict line by the same rule, or if it holds such a character. So the report and standard error must be printable ASCII: a non-ASCII character anywhere in them, such as an em dash or an accented letter in a declaration's reason or a path, or the "…" that marks a shortened value or a masked account, fails the replay with the unreadable-text reason.
 
 - **In the release.** The release workflow (`release.yml`) builds the
   programs, then replays the logs with the engine it just built, before it
@@ -574,7 +574,7 @@ cannot be read, and that both workflows replay the program it names; that
 the script runs the named engine on those logs, passes the declarations only when they exist, prints the report
 and writes it to the run's summary page, and preserves a non-zero engine
 status, and that the summary page shows the check's own result. Both scripts reject a missing, incomplete, repeated or contradictory
-verdict (one after Unicode whitespace, punctuation or a character that shows as blank included), a count the engine cannot print, a report that is not UTF-8 or that holds an unprintable character (a tab is allowed) and any line after a PASS, even on exit 0; the replay script also rejects a verdict line, or text that is not UTF-8, on the engine's standard error. The writer records
+verdict (one after punctuation included), a count the engine cannot print, a report holding anything but printable ASCII and tabs, and any line after a PASS, even on exit 0; the replay script also rejects a verdict line, or any such character, on the engine's standard error. The writer records
 `FAIL` in each case and for a difference, an engine that could not run or
 a refused log. The test also checks that the release workflow records the
 replay of the engine it built before attesting it, attests and publishes
