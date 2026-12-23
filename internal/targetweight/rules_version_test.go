@@ -624,3 +624,14 @@ func TestRulesVersionDeclaresContradictorySellListings(t *testing.T) {
 		t.Fatal("want 1.45.0 or later once a broker listing can override a sell's release or end")
 	}
 }
+
+// A snapshot that leaves a balance unread or states it twice is now refused
+// or read as unread where 1.45.0 read it as stated, so a journal holding one
+// need not replay under the earlier rules (ADR 0016).
+func TestRulesVersionDeclaresUnreadableBalances(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.45.0" {
+		t.Fatal("want 1.46.0 or later once an unstated or repeated balance is no longer read as stated")
+	}
+}

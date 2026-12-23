@@ -403,13 +403,27 @@ strategies do. The refusal still reaches the adapter, which still stops.
   counted a report is not known`), and refuses the buys of a Momentum rebalance
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
   at IBKR, and open an issue.
-- [`journal-query fills`](journal-query.md) shows each refused fill with its
-  reason. Match both the client order ID and the execution ID at IBKR.
-  Count only `accepted` rows. If a refusal cannot be paired with its input,
-  unmarked fills show `not recorded`. Every query refuses a version 2 failure.
-- Other journal-query views, the comparison after the close, the daily summary
-  (except for a retirement the engine refused: [alerts and
-  dashboard](alerts-and-dashboard.md), "Reading the figures") and the state page at the reporter's start still show or count a refused
+- [`journal-query fills`](journal-query.md#refused-reports) gives the file
+  line and engine outcome for each fill in a file with a refusal mark.
+  Every view and error withholds recorded values from the entire file.
+  Read the client order ID and execution ID privately at that line and
+  match both at IBKR. Count only `accepted` rows. If a mark cannot be paired,
+  unmarked fills show `not recorded` and every other query refuses the file.
+  A version 2 mark also stops `fills`. An unpaired mark takes precedence
+  over a processing failure.
+- Every `journal-query` report refuses the whole file if a target-weight
+  fill is recorded as a decision or a refusal mark is grouped with any
+  input outside the four report types above. The error gives the fill's
+  line or the lines of the mark and its input, without quoting the records.
+- Journal-query's `totals`, `positions` and `reconcile` count no refused
+  fill, and `reconcile` fails on any selection holding one, even one whose
+  execution was later redelivered and accepted; `orders` lists a refused status or retirement as `engine-refused-...`,
+  not as an end; `operator` lists a refused clearance as `refused, not
+  cleared`; `refusals` lists every refused report (`report-refused`).
+- The comparison after the close, the daily summary (except for a
+  retirement the engine refused: [alerts and
+  dashboard](alerts-and-dashboard.md), "Reading the figures") and the state
+  page at the reporter's start still show or count a refused
   report like any other. The same applies to three of the
   adapter's own checks: which earlier runs' logs it still needs, whether an
   order is still open before planned maintenance, and whether the order named

@@ -14,7 +14,11 @@ import (
 // ordered and the note gives the reason and the shares the rule
 // asked for), the order lifecycle changes it recorded, and the released
 // orders retired without being sent (ADR 0026, point 2, "Boost", amended
-// 2026-10-22), for the records that pass f.
+// 2026-10-22), for the records that pass f. The query never treats a marked
+// status or retirement as ending the order, even under rules 1.43.0, when
+// the engine could have counted it before failing (journal.Refusals).
+// Marked files show only positions and fixed verdicts
+// (docs/manual/journal-query.md, "Refused reports").
 func Orders(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
@@ -29,6 +33,16 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 			var instrument, event, side, note string
 			var quantity, scale int64
 			var price float64
+			if r := it.rejected; r != nil {
+				if (r.lifecycle != nil || r.retired != nil) && f.keep(it, r.instrument()) {
+					event = "engine-refused-lifecycle"
+					if r.retired != nil {
+						event = "engine-refused-retired"
+					}
+					t.addWithheld(it, "event", event)
+				}
+				continue
+			}
 			switch {
 			case it.planned != nil:
 				p := it.planned
@@ -66,6 +80,10 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 			if !f.keep(it, instrument) {
 				continue
 			}
+			if it.line != 0 {
+				t.addWithheld(it, "", "")
+				continue
+			}
 			t.Rows = append(t.Rows, []string{
 				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), dash(it.account), instrument,
 				event, dash(side), eventpkg.FormatQuantity(quantity, scale), money(price), note,
@@ -77,9 +95,10 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 
 // Refusals lists the orders the risk gate refused, the sales back to 98% it
 // withheld (a lapse included), and the engine-state changes (degraded,
-// halted) for the records that pass f. An engine-state
-// change with no instrument scope covers the whole engine, so an instrument
-// filter keeps it.
+// halted) for the records that pass f, and each fill, order status,
+// retirement or clearance the engine marked refused (docs/manual/journal-query.md,
+// "Refused reports"). An instrument filter drops a clearance, which has
+// no instrument, and keeps a state change that covers the whole engine.
 func Refusals(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
@@ -91,32 +110,43 @@ func Refusals(journals []Journal, f Filter) (Table, error) {
 			return Table{}, err
 		}
 		for _, it := range items {
-			var row []string
+			var instrument, event, reason, detail string
 			switch {
 			case it.refused != nil:
 				p := it.refused
 				if !f.keep(it, p.InstrumentID) {
 					continue
 				}
-				row = []string{p.InstrumentID, "refused", p.Reason, p.Detail}
+				instrument, event, reason, detail = p.InstrumentID, "refused", p.Reason, p.Detail
 			case it.withheld != nil:
 				p := it.withheld
 				if !f.keep(it, p.InstrumentID) {
 					continue
 				}
-				row = []string{p.InstrumentID, "sale-withheld", p.Reason, p.Detail}
+				instrument, event, reason, detail = p.InstrumentID, "sale-withheld", p.Reason, p.Detail
+			case it.rejected != nil:
+				r := it.rejected
+				if !f.keep(it, r.instrument()) {
+					continue
+				}
+				event = "report-refused"
 			case it.engine != nil:
 				p := it.engine
 				if !engineInScope(p.ScopeInstrumentIDs, f.Instrument) || !f.keepAccount(it) || !f.keepTime(it.at) {
 					continue
 				}
-				row = []string{dash(strings.Join(p.ScopeInstrumentIDs, ";")), "engine-state", p.State + ":" + p.Reason, p.Detail}
+				instrument, event, reason, detail = dash(strings.Join(p.ScopeInstrumentIDs, ";")), "engine-state", p.State+":"+p.Reason, p.Detail
 			default:
 				continue
 			}
-			t.Rows = append(t.Rows, append([]string{
+			if it.line != 0 {
+				t.addWithheld(it, "event", event)
+				continue
+			}
+			t.Rows = append(t.Rows, []string{
 				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), dash(it.account),
-			}, row...))
+				instrument, event, reason, detail,
+			})
 		}
 	}
 	return t, nil

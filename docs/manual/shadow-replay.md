@@ -485,6 +485,19 @@ program's as larger than expected, or still working after its end
 ([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
 A log in which that changed a decision fails until you have looked at it.
 
+1.46.0 has no file either. It changes a decision only where a reconciliation
+(`account.reconciliation`) left out, or sent as `null`, its total cash; where
+a broker snapshot (`account.broker.snapshot`) did the same with net
+liquidation or excess liquidity, or left net liquidation out beside IBKR's
+figure at the read; or where a record of either kind repeated a top-level
+field ([reconciliation](reconciliation.md), "What the adapter sends"). No
+writer in this project sends such a record. A declaration broad enough to
+cover these would also cover unrelated changes to the same records, so none
+is made: a log under the newest recorded rules for its strategy in which this
+change altered a decision fails until a person has looked at it. A change in
+a log under older rules is reported only (see "Logs recorded under older
+rules" above).
+
 ## At a fresh-run approval
 
 Run it before you approve a fresh run on a new build

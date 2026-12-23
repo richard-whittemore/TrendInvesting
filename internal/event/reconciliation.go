@@ -62,12 +62,21 @@ type ReconciliationPayload struct {
 }
 
 // UnmarshalJSON decodes the observation and requires unreadable to be
-// stated: an observation that omits it would read as complete.
+// stated: an observation that omits it would read as complete. A top-level
+// key stated twice is refused (refuseDuplicateKeys). A total cash left out
+// or null is the cash's unreadable reading, as if the producer had listed it,
+// with no value and no currency; the rest of the observation is kept (ADR
+// 0019, "An unavailable balance is not zero"). The journal keeps the
+// producer's bytes; only the decoded view lists the component.
 func (p *ReconciliationPayload) UnmarshalJSON(raw []byte) error {
+	if err := refuseDuplicateKeys(raw, "reconciliation payload"); err != nil {
+		return err
+	}
 	type plain ReconciliationPayload
 	var stated struct {
 		plain
 		Unreadable *[]string `json:"unreadable"`
+		TotalCash  *float64  `json:"total_cash"`
 	}
 	if err := json.Unmarshal(raw, &stated); err != nil {
 		return err
@@ -77,6 +86,12 @@ func (p *ReconciliationPayload) UnmarshalJSON(raw []byte) error {
 	}
 	*p = ReconciliationPayload(stated.plain)
 	p.Unreadable = *stated.Unreadable
+	if stated.TotalCash != nil {
+		p.TotalCash = *stated.TotalCash
+	} else if p.Readable(ReconciliationComponentCash) {
+		p.Unreadable = withUnstated(p.Unreadable, ReconciliationComponentCash)
+		p.Currency = ""
+	}
 	return nil
 }
 

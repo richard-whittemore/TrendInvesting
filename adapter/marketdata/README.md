@@ -7,7 +7,19 @@ Fetches Massive market data once and records it as the input each engine reads (
 
 Run from `adapter/`.
 
-- **Key:** `MASSIVE_API_KEY` in the environment, else `--secrets-file` (server, mode 600, outside the repository), else the Mac Keychain item `MASSIVE_API_KEY`. Sent only as a bearer header, and only to `https://api.massive.com`: a redirect anywhere else is refused, so the header is never forwarded; never logged, cached or written.
+For [one quarantined grouped file](../../docs/manual/market-data.md#re-fetching-one-grouped-file),
+use `python3 -m marketdata.tidata --data DIR --refetch YYYY-MM-DD --secrets-file FILE`.
+This reads the unit's `MASSIVE_API_KEY=` line. Only a missing grouped file for
+a past NYSE session that no run has published can be recorded: a day on or
+before the newest session of any run's files under `DIR/streams` (always;
+`--streams` is refused with `--refetch`), a missing `DIR/streams`, a stream
+folder or manifest that cannot be read, a manifest entry its file name
+contradicts, a later `grouped_` recording in `DIR`, and a day any
+`retraction_*.json` retracts are refused and stop for a person, checked
+again just before the install.
+`--refetch-kind universe` is refused.
+
+- **Key:** for the `python3 -m marketdata` commands, `MASSIVE_API_KEY` in the environment, else `--secrets-file` (server, mode 600, outside the repository), else the Mac Keychain item `MASSIVE_API_KEY`; `ti-data` (its firings and `--refetch`) reads only the `MASSIVE_API_KEY=` line of its secrets file. Sent only as a bearer header, and only to `https://api.massive.com`: a redirect anywhere else is refused, so the header is never forwarded; never logged, cached or written.
 - **Session:** `--asof` defaults to today's New York date (not the host's). The session is the latest NYSE trading day on or before it, from the committed calendar (`nyse_calendar.py`), never from an empty response. It is refused until its close (4 p.m. New York, 1 p.m. on an early close) plus `--settle-minutes` (default 60), so intraday bars are never recorded as a close.
 - **Fail closed:** a session not yet settled, an empty response on a trading day, an empty ticker list, a missing instrument bar, a repeated pagination cursor, or a repeated 429 raises and writes nothing; the CLI exits 1 for the caller to alert on.
 - **Recording:** `DIR/<kind>_<session>.json` holds the raw rows, source, fetch time and a SHA-256; never overwritten. Installed by hard link, then the directory (and the parent of any directory created) is synced (ADR 0018); a failed sync reports that the file is recorded.

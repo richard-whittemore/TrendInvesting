@@ -21,7 +21,11 @@ import (
 type item struct {
 	journal string
 	seq     uint64
+	line    int // nonzero for every record in a file with a refusal mark
 	at      time.Time
+	// recordedAt is when the record was written, which for a late report
+	// can be long after the time it states.
+	recordedAt time.Time
 	// account is the account the record belongs to: its own, where the
 	// payload names one, otherwise the journal's single account (see
 	// attributeAccounts), otherwise empty.
@@ -29,6 +33,10 @@ type item struct {
 	// recordedScale keeps totals presentation tied to selected declarations,
 	// even when legacy arithmetic is upcast for replay (ADR 0026 D7-F).
 	recordedScale int64
+	// markedRefused is whether the engine's paired mark refuses this
+	// report. fills keeps the report's payload to list it, so rejected
+	// alone does not say it was refused there.
+	markedRefused bool
 
 	fill      *fill
 	planned   *event.OrderPlannedPayload
@@ -55,6 +63,65 @@ type item struct {
 	// fill because its instrument stopped trading (ADR 0009). Exits for any
 	// other reason follow the fill that moved the holding, and are skipped.
 	delisted *event.CampaignExitedPayload
+	// rejected is a report the engine marked refused (refusedReport).
+	rejected *refusedReport
+}
+
+// refusedReport holds a fill, order status, retirement or clearance marked
+// refused at version 1. The query excludes it from figures, order endings
+// and clearances even under rules 1.43.0, which also marked reports counted
+// before a failure (docs/manual/engine.md, "A report counted before the engine failed").
+// Exactly one payload pointer is set.
+type refusedReport struct {
+	fill      *fill
+	lifecycle *lifecycle
+	retired   *event.OrderRetiredPayload
+	cleared   *event.RebalanceClearedPayload
+}
+
+// instrument is the refused report's instrument, empty for a clearance. It
+// selects rows; it is never printed.
+func (r refusedReport) instrument() string {
+	switch {
+	case r.fill != nil:
+		return r.fill.InstrumentID
+	case r.lifecycle != nil:
+		return r.lifecycle.InstrumentID
+	case r.retired != nil:
+		return r.retired.InstrumentID
+	}
+	return ""
+}
+
+// withheld replaces recorded values throughout a file with a refusal mark
+// (docs/manual/journal-query.md, "Refused reports"; ADR 0028).
+const withheld = "(withheld)"
+
+// position locates a record before decoding or filtering it. A marked file
+// uses file lines throughout (docs/manual/journal-query.md, "Refused reports").
+func (j Journal) position(i int) item {
+	it := item{journal: j.Name, seq: j.Records[i].Sequence}
+	if j.markedLines != nil {
+		it.line = j.markedLines[i]
+	}
+	return it
+}
+
+// problem reports only fixed wording and a location for a marked file.
+// Detail may quote any recorded value (docs/manual/journal-query.md, "Refused reports").
+func (it item) problem(summary string, detail error) error {
+	if it.line != 0 {
+		return fmt.Errorf("%s: line %d: %s %s", it.journal, it.line, summary, withheld)
+	}
+	return fmt.Errorf("%s: record %d: %w", it.journal, it.seq, detail)
+}
+
+// asRefused excludes the report from every payload counted as accepted
+// (docs/manual/engine.md, "A venue report the engine refuses").
+func (it item) asRefused() item {
+	it.rejected = &refusedReport{fill: it.fill, lifecycle: it.lifecycle, retired: it.retired, cleared: it.cleared}
+	it.fill, it.lifecycle, it.retired, it.cleared = nil, nil, nil, nil
+	return it
 }
 
 // fill is one execution in either fill version the queries read: a Turtle
@@ -70,7 +137,7 @@ type fill struct {
 	Price         float64
 	Commission    float64
 
-	outcome, reason string
+	outcome string
 
 	turtle *event.FillPayload
 	limit  *event.TargetWeightFillPayload
@@ -95,24 +162,46 @@ type seenFill struct {
 	payload fill
 }
 
-func decode(j Journal) ([]item, error) {
-	return decodeRecords(j, fillEvidence{})
+// misplacedFill identifies a target-weight execution recorded outside an
+// input (docs/manual/engine.md, "A venue report the engine refuses").
+func misplacedFill(r *journal.Record) bool {
+	return r.Kind != journal.KindInput && r.Envelope.Type == event.FillEventType &&
+		slices.Contains(event.TargetWeightFillVersions(), r.Envelope.SchemaVersion)
 }
 
-// For the fills table, keep marked reports apart from the executions the
-// engine accepted. A refusal must never hide a later accepted delivery of
-// the same fill ID. Other views retain their original execution history.
-func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
+// decode reads j for every view but the fills table. A report the engine
+// marked refused is read as a refusedReport, before redeliveries are
+// collapsed, so a refused fill never stands as the first delivery of an
+// execution the engine accepted. A mark that cannot be paired with its report
+// refuses the journal: whether the engine counted a report is then not known
+// (journal.Refusals; fail closed, AGENTS.md).
+func decode(j Journal) ([]item, error) {
+	return decodeRecords(j, false)
+}
+
+// decodeRecords is decode, or with fillsTable the fills table's reading: a
+// marked fill keeps its row, with its outcome, and a mark that cannot be
+// paired leaves every unmarked fill "not recorded" (docs/manual/journal-query.md). A
+// refusal must never hide a later accepted delivery of the same fill ID.
+func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
+	evidence, err := fillOutcomes(j)
+	if err != nil {
+		return nil, err
+	}
 	var items []item
 	fills := map[string]seenFill{}
 	splits := map[string]item{}
 	delistings := map[string]item{}
 	for i, record := range j.Records {
 		env := record.Envelope
-		it := item{journal: j.Name, seq: record.Sequence, at: env.EventTime}
+		it := j.position(i)
+		it.at, it.recordedAt = env.EventTime, env.RecordedAt
 		var err error
 		switch env.Type {
 		case event.FillEventType:
+			if misplacedFill(&record) {
+				return nil, fmt.Errorf("%s: line %d: target-weight fill must be an input", j.Name, it.line)
+			}
 			it.fill, err = readFill(env)
 			if it.fill != nil && it.fill.limit != nil {
 				it.at, it.account = it.fill.limit.FilledAt, it.fill.limit.AccountID
@@ -214,15 +303,24 @@ func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
 				it.account = it.snapshot.AccountID
 			}
 		case event.InputRefusedEventType:
-			if env.SchemaVersion == event.InputRefusedSchemaVersion {
+			// A refusal, or a processing failure, is read with its report
+			// (fillOutcomes); any other version is refused (ADR 0015).
+			if env.SchemaVersion == event.InputRefusedSchemaVersion || env.SchemaVersion == event.InputProcessingFailedVersion {
 				continue
 			}
-			err = processingFailure(env)
+			return nil, fmt.Errorf("%s: line %d: unsupported refusal mark schema version", j.Name, it.line)
 		default:
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s: record %d: %w", j.Name, record.Sequence, err)
+			return nil, it.problem("invalid record payload", err)
+		}
+		if mark, marked := evidence.marks[i]; marked && mark.Damaged == nil {
+			it.markedRefused = true
+			if !fillsTable {
+				items = append(items, it.asRefused())
+				continue
+			}
 		}
 		if it.split != nil {
 			// One corporate action is one fact under its envelope id: a
@@ -235,7 +333,7 @@ func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
 				same := a.EffectiveAt.Equal(b.EffectiveAt)
 				a.EffectiveAt, b.EffectiveAt = time.Time{}, time.Time{}
 				if !same || a != b {
-					return nil, fmt.Errorf("%s: record %d: corporate action %q conflicts with record %d, which used the same id for another split", j.Name, record.Sequence, it.splitID, first.seq)
+					return nil, it.problem("conflicting split", fmt.Errorf("corporate action %q conflicts with record %d, which used the same id for another split", it.splitID, first.seq))
 				}
 				continue
 			}
@@ -250,7 +348,7 @@ func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
 				same := a.ExitedAt.Equal(b.ExitedAt)
 				a.ExitedAt, b.ExitedAt = time.Time{}, time.Time{}
 				if !same || a != b {
-					return nil, fmt.Errorf("%s: record %d: the delisting exit of campaign %q conflicts with record %d, which closed the same campaign differently", j.Name, record.Sequence, it.delisted.CampaignID, first.seq)
+					return nil, it.problem("conflicting delisting exit", fmt.Errorf("the delisting exit of campaign %q conflicts with record %d, which closed the same campaign differently", it.delisted.CampaignID, first.seq))
 				}
 				continue
 			}
@@ -260,12 +358,12 @@ func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
 			it.fill.outcome = "not recorded"
 			if mark, marked := evidence.marks[i]; marked {
 				if mark.Damaged == nil {
-					it.fill.outcome, it.fill.reason = "refused", mark.Reason
+					it.fill.outcome = "refused"
 				}
 				items = append(items, it)
 				continue
 			}
-			if evidence.recorded && record.Kind == journal.KindInput && it.fill.limit != nil {
+			if evidence.recorded && it.fill.limit != nil {
 				it.fill.outcome = "accepted"
 			}
 
@@ -273,13 +371,25 @@ func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
 			// ignores it too); the same id with different content is refused.
 			if first, dup := fills[it.fill.id()]; dup {
 				if !sameFill(first.payload, *it.fill) {
-					return nil, fmt.Errorf("%s: record %d: fill %q conflicts with record %d, which used the same fill id differently", j.Name, record.Sequence, it.fill.id(), first.seq)
+					return nil, it.problem("conflicting fill", fmt.Errorf("fill %q conflicts with record %d, which used the same fill id differently", it.fill.id(), first.seq))
 				}
 				continue
 			}
 			fills[it.fill.id()] = seenFill{seq: record.Sequence, payload: *it.fill}
 		}
 		items = append(items, it)
+	}
+	// A damaged mark outranks a processing failure: with one, whether the
+	// engine counted any report is not known, so nothing says it counted
+	// one (journal.Refusals; fail closed, AGENTS.md).
+	// A processing failure says a person must investigate the log's state
+	// (event.InputProcessingFailedPayload), so fills too refuses a file
+	// holding one beside a damaged mark (fail closed, AGENTS.md).
+	if evidence.unpaired != nil && (!fillsTable || evidence.failureMarked) {
+		return nil, fmt.Errorf("%s: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: %w", j.Name, evidence.unpaired)
+	}
+	if evidence.unpaired == nil && evidence.failed != nil {
+		return nil, fmt.Errorf("%s: %w; its records are not the whole of what the engine held, so no figure is made from them: read the journal's own lines (docs/manual/engine.md, \"A report counted before the engine failed\")", j.Name, evidence.failed)
 	}
 	attributeAccounts(items)
 	return items, nil
@@ -307,11 +417,14 @@ func attributeAccounts(items []item) {
 
 // namedAccounts is the set of accounts the records themselves name. It is the
 // one rule for how many accounts a journal has: attribution and the fill
-// replay both read it.
+// replay both read it. A report the engine refused is left out: the engine
+// refuses one for naming another account (docs/manual/engine.md, "A venue
+// report the engine refuses"), which does not make that account the
+// journal's.
 func namedAccounts(items []item) map[string]bool {
 	seen := map[string]bool{}
 	for _, it := range items {
-		if it.account != "" {
+		if it.account != "" && it.rejected == nil && !it.markedRefused {
 			seen[it.account] = true
 		}
 	}
@@ -457,7 +570,8 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 	decoded := make([][]item, 0, len(journals))
 	scales := map[string]int64{}
 	for _, j := range journals {
-		for _, record := range j.Records {
+		for i, record := range j.Records {
+			it := j.position(i)
 			// Unknown inputs are skipped, but malformed quantity metadata is refused
 			// rather than interpreted as a whole-share declaration (ADR 0015).
 			if trimmed := bytes.TrimLeft(record.Envelope.Payload, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
@@ -468,14 +582,14 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 				QuantityScale int64  `json:"quantity_scale"`
 			}
 			if err := json.Unmarshal(record.Envelope.Payload, &units); err != nil {
-				return nil, fmt.Errorf("%s: record %d: %w", j.Name, record.Sequence, err)
+				return nil, it.problem("invalid quantity metadata", err)
 			}
 			if units.QuantityScale != 0 && units.QuantityScale != event.FractionalQuantityScale {
-				return nil, fmt.Errorf("%s: record %d: account %q: unsupported quantity scale %d", j.Name, record.Sequence, dash(units.AccountID), units.QuantityScale)
+				return nil, it.problem("unsupported quantity scale", fmt.Errorf("account %q: unsupported quantity scale %d", dash(units.AccountID), units.QuantityScale))
 			}
 			// The skipped equity-and-cash schema has no share units (ADR 0015).
 			if record.Envelope.Type == event.AccountSnapshotEventType && record.Envelope.SchemaVersion == event.AccountSnapshotSchemaVersion && units.QuantityScale != 0 {
-				return nil, fmt.Errorf("%s: record %d: %s: quantity_scale is not supported at this version", j.Name, record.Sequence, record.Envelope.Type)
+				return nil, it.problem("unsupported quantity scale", fmt.Errorf("%s: quantity_scale is not supported at this version", record.Envelope.Type))
 			}
 		}
 		items, err := decode(j)
@@ -495,7 +609,7 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 			}
 			it.recordedScale = scale
 			if previous, seen := journalScales[it.account]; seen && previous != scale && previous != 0 {
-				return nil, fmt.Errorf("%s: record %d: account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", j.Name, it.seq, dash(it.account), previous, scale)
+				return nil, it.problem("mixed quantity scales", fmt.Errorf("account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", dash(it.account), previous, scale))
 			}
 			journalScales[it.account] = scale
 			if scale > scales[it.account] {
@@ -508,7 +622,7 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 		for _, it := range items {
 			if it.recordedScale == 0 && scales[it.account] == event.FractionalQuantityScale {
 				if err := it.upcastQuantities(); err != nil {
-					return nil, fmt.Errorf("%s: record %d: account %q: %w", it.journal, it.seq, dash(it.account), err)
+					return nil, it.problem("cannot upcast whole-share quantity", fmt.Errorf("account %q: %w", dash(it.account), err))
 				}
 			}
 		}
@@ -572,20 +686,12 @@ func (it item) quantityScale() (int64, bool) {
 	case it.cashInLieu != nil:
 		// A cash-in-lieu decision counts whole engine shares (ADR 0023).
 		return 0, true
+	case it.rejected != nil:
+		// A refused report is in no figure, but its quantities still
+		// declare its account's scale (ADR 0026, D7-F).
+		r := it.rejected
+		return item{fill: r.fill, lifecycle: r.lifecycle, retired: r.retired}.quantityScale()
 	default:
 		return 0, false
 	}
-}
-
-// processingFailure is why no figure is made from a journal holding env, a
-// mark that is no plain refusal (those are passed over): its engine counted a
-// venue report and then failed, so its records are not the whole of what it
-// held (event.InputProcessingFailedPayload; ADR 0027, note of 2026-12-17). It
-// is never nil (fail closed, AGENTS.md).
-func processingFailure(env event.Envelope) error {
-	var p event.InputProcessingFailedPayload
-	if err := read(env, []uint32{event.InputProcessingFailedVersion}, &p); err != nil {
-		return err
-	}
-	return fmt.Errorf("%w: the engine counted %s %s and then failed: %s; read the journal's own lines (docs/manual/engine.md, \"A report counted before the engine failed\")", journal.ErrProcessingFailed, p.InputType, p.InputID, p.Reason)
 }
