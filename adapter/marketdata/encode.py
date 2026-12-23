@@ -107,9 +107,9 @@ import tempfile
 from . import adjust, fx, history, nyse_calendar, record, sectors, steps
 # The event types, schema versions and source the stream carries: one table
 # with the adapter that delivers it.
-from .engine_log import ENVELOPE_VERSION
+from .engine_log import ENVELOPE_VERSION, TIME, is_time
 from .kinds import BAR, CALENDAR, HISTORY, RETRACTED, SESSION_CLOSED, SOURCE, UNIVERSE
-from .massive import MarketDataError
+from .massive import MarketDataError, _text
 from .steps import MissingData, _now
 
 CALENDAR_SOURCE = "nyse-calendar"
@@ -194,11 +194,15 @@ Exclusion = collections.namedtuple("Exclusion", "first last sessions reason")
 
 
 def _fetched_at(rec, path):
+    """The recording's fetch time, in the one shape the data job writes and
+    the stream reader takes (engine_log.is_time); anything else is Malformed."""
     text = rec.get("fetched_at")
     try:
         dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
     except (TypeError, ValueError):
         raise Malformed("{} has fetch time {!r}".format(path, text)) from None
+    if not is_time(text, TIME):
+        raise Malformed("{} has fetch time {!r}".format(path, text))
     return text
 
 
@@ -289,15 +293,19 @@ def _read_bar_recording(directory, name, listing, kind, day):
     return rec
 
 
+def _check_bar_ticker(path, ticker, seen):
+    """Raise Malformed for a bar row's ticker that is missing, blank (empty or
+    only white space, as the Massive fetch refuses it) or already in seen."""
+    if not _text(ticker) or ticker in seen:
+        raise Malformed("{} holds a missing or repeated ticker {!r}".format(path, ticker))
+    seen.add(ticker)
+
+
 def _check_bar_tickers(path, rec):
-    """Raise Malformed when a bar row of rec has a missing, blank or repeated
-    ticker, as iter_sessions refuses it."""
+    """Raise Malformed when a bar row of rec has a ticker iter_sessions refuses."""
     seen = set()
     for row in rec["bars"]:
-        ticker = row.get("T")
-        if not isinstance(ticker, str) or not ticker or ticker in seen:
-            raise Malformed("{} holds a missing or repeated ticker {!r}".format(path, ticker))
-        seen.add(ticker)
+        _check_bar_ticker(path, row.get("T"), seen)
 
 
 def verify_recordings(directory, first, last):
@@ -305,19 +313,20 @@ def verify_recordings(directory, first, last):
     first..last in ``directory``: each file named for a day in the span is
     read and checked as iter_sessions checks it (digest, kind, session, the
     raw adjusted flag, each bar's New York date, the fetch time, and no bar
-    row with a missing, blank or repeated ticker). A universe file's reference rows,
-    which iter_sessions does not check, are checked by _reference_types
-    (well formed, no ticker listed with two types). The momentum stream's
-    other universe checks (at least one reference ticker, each row's close
-    and volume, sectors) are not made here. A day
-    with both files is checked for
-    agreement, and each NYSE session with neither file and no
-    recorded retraction is named, so an empty or wrong folder fails. It does
-    not check bar values, splits, dividends, sectors or the streams.
+    row with a missing, blank or repeated ticker). A universe file's
+    reference rows, which iter_sessions does not check, are checked by
+    _reference_types (well formed, no ticker listed with two types). The
+    momentum stream's other universe checks (at least one reference ticker,
+    each row's close and volume, sectors) are not made here. A day with both
+    files is checked for agreement, and each NYSE session with neither file
+    and no recorded retraction is named, so an empty or wrong folder fails.
+    It does not check bar values, splits, dividends, sectors or the streams.
     Read-only, and it goes on past a failure so every problem is named at
-    once (manual, Market data, "Checking recordings before an upgrade").
-    A span that holds no NYSE session (first after last, or only closed
-    days) is refused, so a mistyped date cannot pass by checking nothing."""
+    once; only a file that cannot be read, or holds no list of bar rows, is
+    named once with nothing more checked (manual, Market data, "Checking
+    recordings before an upgrade"). A span that holds no NYSE session (first
+    after last, or only closed days) is refused, so a mistyped date cannot
+    pass by checking nothing."""
     span = nyse_calendar.sessions(first, last)
     if not span:
         raise MissingData("{} to {} holds no NYSE session to check".format(first, last))
@@ -348,11 +357,19 @@ def verify_recordings(directory, first, last):
             checked += 1
             path = os.path.join(directory, name)
             try:
-                rec = _read_bar_recording(directory, name, None, kind, day)
-                good[kind] = sorted(map(record.canonical, rec["bars"]))
+                rec = record.read(path)
             except Exception as e:   # any failure is reported; the check never stops at the first
                 failed.append("{}: {}: {}".format(path, type(e).__name__, e))
                 continue
+            try:
+                steps.check_bar_recording(rec, path, kind, day, Gap)
+                good[kind] = sorted(map(record.canonical, rec["bars"]))
+            except Exception as e:
+                failed.append("{}: {}: {}".format(path, type(e).__name__, e))
+                # A file without a list of bar rows has nothing more to check.
+                if not (isinstance(rec, dict) and isinstance(rec.get("bars"), list)
+                        and all(isinstance(row, dict) for row in rec["bars"])):
+                    continue
             # Each further check is reported apart, so one problem in a file
             # does not hide another, nor a bar disagreement between the two.
             checks = [lambda: _check_bar_tickers(path, rec), lambda: _fetched_at(rec, path)]
@@ -401,9 +418,7 @@ def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=No
         bars, seen = {}, set()
         for row in rec["bars"]:
             ticker = row.get("T")
-            if not isinstance(ticker, str) or not ticker or ticker in seen:
-                raise Malformed("{} holds a missing or repeated ticker {!r}".format(path, ticker))
-            seen.add(ticker)
+            _check_bar_ticker(path, ticker, seen)
             if tickers is None or ticker in tickers:
                 bars[ticker] = row
         universe = None if tickers is not None else next((r for kind, _, r in found if kind == "universe"), None)

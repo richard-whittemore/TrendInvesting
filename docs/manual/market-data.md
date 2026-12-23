@@ -2092,8 +2092,12 @@ universe rows). It checks those rows only for the sessions of a file it is
 encoding, not from the base: the new file it is publishing, and a published
 file it checks again (the one requested, one a changed split or dividend
 recording reaches, or one manifest recovery takes in). Such a universe file
-stops a firing that encodes its session. Before
-installing the first build with these checks, and before a later build that
+stops a firing that encodes its session from a file that includes that
+session's universe snapshot. A published file that went out without a
+session's snapshot is checked again without it (manifest recovery reads the
+same omission from the stream itself), so a universe recording made for
+that session later, by another instance, is not read by the job and does
+not stop it; the command below still checks it. Before installing the first build with these checks, and before a later build that
 tightens them, check the recordings with the new build's own command, on the
 server, as the job's user, pointing `PYTHONPATH` at the new build's
 `ti-data` file (copied to the server, not yet installed over
@@ -2118,13 +2122,18 @@ yet recorded is reported as missing.
 
 The command reads every grouped and universe recording named for a day in
 that span and checks its digest, its kind and session against its name, the
-raw `adjusted` flag, each bar's New York date, its fetch time and that no
-bar row has a missing, blank or repeated ticker, that each universe file's reference rows
-are well formed and list no ticker with two reference types, and that a
-day's two files agree. It does not check that a universe file lists at least
-one reference ticker, which the IRA's job requires of a session it encodes. It names each NYSE session with neither file and no recorded
-retraction, so an empty or wrong folder fails. It goes on past a failure so
-every problem is named, and ends with "N recordings checked, M failed". It
+raw `adjusted` flag, each bar's New York date, its fetch time (in the one
+shape the job writes, `YYYY-MM-DDTHH:MM:SSZ`, as the stream reader takes
+it) and that no bar row has a missing, blank (empty or only white space) or
+repeated ticker, that each universe file's reference rows are well formed
+and list no ticker with two reference types, and that a day's two files
+agree. It does not check that a universe file lists at least one reference
+ticker, which the IRA's job requires of a session it encodes. It names each
+NYSE session with neither file and no recorded retraction, so an empty or
+wrong folder fails. It goes on past a failure so every problem is named
+(only a file that cannot be read, or holds no list of bar rows, is named
+once with nothing more checked in it), and ends with "N recordings checked,
+M failed". It
 does not check bar values, splits, dividends, sectors or the written
 streams, so exit 0 means only that these bar checks will not stop the jobs.
 On exit 1, do not install yet: the named files cannot be cleared by the jobs
@@ -2210,7 +2219,7 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   See [Recording](#recording); the table row for these messages, above,
   says what to do (a recording on disk stops the job until a person
   decides).
-- **A bar or row is malformed**: a missing or repeated ticker, a price that is
+- **A bar or row is malformed**: a missing, blank or repeated ticker, a price that is
   not a positive number, a high below the close, a volume below zero. For a
   stock written only as a universe member, or listed only in a universe
   snapshot, a bad bar or row or an adjustment that cannot be done leaves that

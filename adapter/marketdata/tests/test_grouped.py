@@ -88,6 +88,19 @@ class GroupedTest(unittest.TestCase):
                             self.assertIn(name, str(caught.exception))
                             self.assertIn(reason, str(caught.exception))
 
+    def test_the_jobs_refuse_a_blank_ticker_and_a_fetch_time_the_stream_reader_refuses(self):
+        # The pre-upgrade check and the jobs apply one rule (manual, Market
+        # data, "Checking recordings before an upgrade").
+        bars = rows()
+        bars[1]["T"] = "  "
+        for changes, reason in (({"bars": bars}, "missing or repeated ticker"),
+                                ({"fetched_at": "2026-3-27T21:05:00Z"}, "fetch time"),
+                                ({"fetched_at": "2026-03-27T21:05:00z"}, "fetch time")):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as d:
+                record.write(d, dict(recording(), **changes))
+                with self.assertRaisesRegex(encode.Malformed, reason):
+                    encode.load_sessions(d, DAY, DAY)
+
     def test_check_both_files_even_when_bars_agree(self):
         with tempfile.TemporaryDirectory() as d:
             record.write(d, recording())
@@ -206,7 +219,8 @@ class VerifyTest(unittest.TestCase):
         # repeated, so the pre-upgrade check must name it too (manual,
         # Market data, "Checking recordings before an upgrade").
         first = rows()[0]
-        for bad in (dict(first), dict(first, T=""), {k: v for k, v in first.items() if k != "T"}):
+        for bad in (dict(first), dict(first, T=""), dict(first, T="  "), dict(first, T="\t"),
+                    {k: v for k, v in first.items() if k != "T"}):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
                 bars = rows() + [bad]
                 self.write(d, dict(recording(), bars=bars))
@@ -217,7 +231,10 @@ class VerifyTest(unittest.TestCase):
                 self.assertTrue(all("missing or repeated ticker" in f for f in failed), failed)
 
     def test_a_recording_whose_fetch_time_the_jobs_refuse_is_reported(self):
-        for bad in (None, "", "2026-03-10 21:00:00", "yesterday"):
+        # The stream reader takes only the canonical shape, so a time strptime
+        # alone would accept (unpadded fields, a lower-case zone) is refused.
+        for bad in (None, "", "2026-03-10 21:00:00", "yesterday", "2026-3-10T21:00:00Z",
+                    "2026-03-10T21:00:00z", "2026-03-10T21:0:00Z"):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
                 self.write(d, dict(recording(), fetched_at=bad))
                 checked, failed = encode.verify_recordings(d, DAY, DAY)
@@ -235,6 +252,24 @@ class VerifyTest(unittest.TestCase):
             self.assertEqual(len(failed), 2, failed)
             self.assertIn("missing or repeated ticker", failed[0])
             self.assertIn("conflicting reference types for A", failed[1])
+
+    def test_a_failed_bar_check_does_not_hide_other_problems_in_the_same_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, dict(recording("universe"), adjusted=True, fetched_at="yesterday", tickers=[
+                {"ticker": "A", "type": "CS"}, {"ticker": "A", "type": "ETF"}]))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(failed), 3, failed)
+            self.assertIn("adjusted", failed[0])
+            self.assertIn("fetch time", failed[1])
+            self.assertIn("conflicting reference types for A", failed[2])
+
+    def test_a_recording_that_is_not_a_bar_recording_is_named_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, dict(recording(), bars="none"))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual((checked, len(failed)), (1, 1), failed)
+            self.assertIn("list of bars", failed[0])
 
     def test_files_outside_the_span_are_not_read(self):
         before, after = DAY - dt.timedelta(days=1), DAY + dt.timedelta(days=1)
