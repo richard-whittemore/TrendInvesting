@@ -281,6 +281,10 @@ func TestDemoRefusesAConfigurationThatIsNotTheLogsBoostDryRunBeforeConnecting(t 
 			writeHeader(t, demoConfig, func(h *journal.LogHeader) {
 				h.StrategyVersion = event.ComposeStrategyVersion("boost", "0.0.1", "demo-test")
 			}), "strategy version"},
+		{"a log of another strategy at this rules version", demoConfig,
+			writeHeader(t, demoConfig, func(h *journal.LogHeader) {
+				h.StrategyVersion = event.ComposeStrategyVersion("momentum", targetweight.RulesVersion, "demo-test")
+			}), "strategy version"},
 		{"a configuration with a field this build does not know", unknownField, writeHeader(t, demoConfig, keep), "not_a_field"},
 		{"a log header with no format version or chain algorithm", demoConfig,
 			writeHeader(t, demoConfig, func(h *journal.LogHeader) { h.LogVersion, h.ChainAlgorithm = 0, "" }), "durable log"},
