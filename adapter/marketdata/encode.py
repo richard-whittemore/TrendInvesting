@@ -293,10 +293,11 @@ def verify_recordings(directory, first, last):
     """(files checked, [failure]) for the grouped and universe recordings of
     first..last in ``directory``: each file named for a day in the span is
     read and checked as iter_sessions checks it (digest, kind, session, the
-    raw adjusted flag and each bar's New York date, and a universe file's
-    reference rows: well formed, no ticker listed with two types), a day
-    with both files is
-    checked for agreement, and each NYSE session with neither file and no
+    raw adjusted flag and each bar's New York date). A universe file's
+    reference rows, which iter_sessions does not check, are checked by
+    _reference_types, as the momentum stream checks them (well formed, no
+    ticker listed with two types). A day with both files is checked for
+    agreement, and each NYSE session with neither file and no
     recorded retraction is named, so an empty or wrong folder fails. It does
     not check bar values, splits, dividends, sectors or the streams.
     Read-only, and it goes on past a failure so every problem is named at
