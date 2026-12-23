@@ -398,10 +398,11 @@ func withPhoneAccount(senders []sender, account string) {
 // from the account number immediately after it (ADR 0028).
 var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 
-// inWordAccount is the IBKR paper (DU, DF) and live (U) account number
-// shape, matched even inside a word such as a delivery ID, so a number
-// glued to letters fails closed with or without a journal (ADR 0028).
-var inWordAccount = regexp.MustCompile(`D[UF]\d{6,8}|U\d{7,8}`)
+// inWordAccount finds paper (DU, DF) and live (U) account candidates inside
+// words such as delivery IDs, with or without a journal (ADR 0028,
+// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+// Check each match with accountid.Is so words like DUPLICATE stay readable.
+var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]{5,32}|U\d{7,8}`)
 
 // phoneCopy masks account numbers in the title, body, public body and account
 // sent to ntfy and Pushover, including whole tokens after Go escapes (ADR 0028,
@@ -410,8 +411,8 @@ var inWordAccount = regexp.MustCompile(`D[UF]\d{6,8}|U\d{7,8}`)
 // part of a key names nothing. The caller keeps the original key for deliveries,
 // repeats, receipts and acknowledgement on the server.
 func phoneCopy(a report.Alert, configured ...string) report.Alert {
-	// Only known account numbers match inside words. AccountID can also
-	// name a host or an instance, even one with digits (ADR 0028).
+	// AccountID can also name a host or an instance, even one with digits.
+	// Only add it to the known numbers if it looks like an account (ADR 0028).
 	accounts := configured
 	if accountid.Is(a.AccountID) {
 		accounts = append([]string{a.AccountID}, configured...)
@@ -435,7 +436,12 @@ func phoneCopy(a report.Alert, configured ...string) report.Alert {
 			}
 			return token
 		})
-		text = inWordAccount.ReplaceAllString(text, report.Redacted)
+		text = inWordAccount.ReplaceAllStringFunc(text, func(candidate string) string {
+			if accountid.Is(candidate) {
+				return report.Redacted
+			}
+			return candidate
+		})
 		for _, id := range accounts {
 			if strings.ContainsAny(id, "0123456789") {
 				text = strings.ReplaceAll(text, id, report.Redacted)
