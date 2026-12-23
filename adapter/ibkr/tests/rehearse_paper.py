@@ -290,8 +290,13 @@ class Phase:
         return False
 
 
+# The New York date the rehearsal's days are counted back from; None is
+# today. A test pins it to put an early close (nyse_calendar) in the window.
+TODAY = None
+
+
 def rehearse(work, account):
-    today = datetime.now(NEW_YORK).date()
+    today = TODAY or datetime.now(NEW_YORK).date()
     session = today
     while not nyse_calendar.is_trading_day(session):
         session -= dt.timedelta(days=1)
@@ -575,19 +580,20 @@ def rehearse(work, account):
         gateway.executions = []
         calendar["day"] = second
         # The late fills arrive half an hour after the second session's own
-        # close, which is 13:00 New York on an early close (nyse_calendar), so
-        # IBKR's clock never runs back past the evening reading taken after it.
-        late = nyse_calendar.session_close(second).astimezone(NEW_YORK) + dt.timedelta(minutes=30)
-        gateway.server_time = int((late + dt.timedelta(seconds=4)).timestamp())
+        # close: 4 p.m. New York, 1 p.m. on an early close (ADR 0026, amended
+        # 2026-12-05; nyse_calendar). So IBKR's clock never runs back past the
+        # evening reading taken after it.
+        late_at = nyse_calendar.session_close(second).astimezone(NEW_YORK) + dt.timedelta(minutes=30)
+        gateway.server_time = int((late_at + dt.timedelta(seconds=4)).timestamp())
 
         def late_fills():
             first = (quantity - BEFORE_APPROVAL) // 2
             gateway.fill(7, shares=str(first), price=fill_price, exec_id="0001f4e8.rehearsal.01.01",
                          cum_qty=str(BEFORE_APPROVAL + first), commission="1.00",
-                         time="{} {}:01 US/Eastern".format(stamp_day, late.strftime("%H:%M")))
+                         time="{} {}:01 US/Eastern".format(stamp_day, late_at.strftime("%H:%M")))
             gateway.fill(7, shares=str(quantity - BEFORE_APPROVAL - first), price=fill_price,
                          exec_id="0001f4e8.rehearsal.02.01", cum_qty=str(quantity), commission="0.35",
-                         time="{} {}:04 US/Eastern".format(stamp_day, late.strftime("%H:%M")))
+                         time="{} {}:04 US/Eastern".format(stamp_day, late_at.strftime("%H:%M")))
             gateway.positions = [(account, fake_contract(), Decimal(HELD + quantity - BEFORE_APPROVAL), 395.0)]
             evening(second)
             written["second"] = data_job(work, config, run_log, settled(second))
