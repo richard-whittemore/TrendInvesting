@@ -141,6 +141,23 @@ class BrokerSnapshotTests(unittest.TestCase):
                     self.assertEqual(record.payload["excess_liquidity"], 0)
                     self.assertEqual(record.payload["read_net_liquidation"], 1e-307)
 
+    def test_the_log_names_a_non_finite_margin_ratio(self):
+        h = connected()
+        h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-307", "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                          (ACCOUNT, "ExcessLiquidity", "100", "USD")]
+        with self.assertLogs("ibkr", level="WARNING") as log:
+            read_account(h.conn)
+        self.assertIn("excess-liquidity unreadable: its ratio to net liquidation is not finite", " ".join(log.output))
+
+    def test_a_positive_net_too_small_for_the_engine_makes_net_liquidation_unreadable(self):
+        h = connected()
+        h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-400", "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                          (ACCOUNT, "ExcessLiquidity", "1", "USD")]
+        with self.assertLogs("ibkr", level="WARNING") as log:
+            reading = read_account(h.conn)
+        self.assertEqual(reading.unread, {"net-liquidation"})
+        self.assertIn("net-liquidation unreadable: positive but zero in the engine's numbers", " ".join(log.output))
+
     def test_non_positive_net_and_finite_ratios_stay_readable(self):
         for net in ("0", "-12.50", "-1E-307", "1E-305", "1000"):
             with self.subTest(net=net):

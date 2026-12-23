@@ -164,24 +164,38 @@ as unavailable, never as zero, and must not combine a reading with one taken
 before a link change."""
 
 
-def unreadable_margin_balances(balances):
-    """Return the balance tags the engine cannot use for its margin alarm (ADR 0019, amended 2026-10-18).
+def margin_balance_problems(balances):
+    """Return each balance tag the engine cannot use for its margin alarm, with why (ADR 0019, amended 2026-10-18).
 
-    Gate.cushion divides the two transmitted floats only for positive net
-    liquidation. If only the ratio fails, mark Excess Liquidity unavailable.
-    Net liquidation remains independent evidence for sizing (ADR 0019).
+    Decided on the floats the engine receives, as Gate.cushion does: it
+    divides Excess Liquidity by net liquidation only when the transmitted
+    net liquidation is positive. A positive figure that is zero as a float
+    marks net liquidation unavailable; a ratio that is not finite marks
+    Excess Liquidity unavailable. A non-finite balance is unavailable itself.
+    Either way the reading has an unread component, so no caller uses it
+    (ADR 0019: an unavailable balance is not zero).
     """
     tags = (NET_LIQUIDATION, EXCESS_LIQUIDITY)
-    invalid = {tag for tag in tags if tag in balances and not math.isfinite(float(balances[tag].amount))}
-    if invalid or any(tag not in balances or balances[tag].currency != BASE_CURRENCY for tag in tags):
-        return invalid
+    problems = {tag: None for tag in tags if tag in balances and not math.isfinite(float(balances[tag].amount))}
+    if problems or any(tag not in balances or balances[tag].currency != BASE_CURRENCY for tag in tags):
+        return problems
     net, excess = (balances[tag].amount for tag in tags)
+    n, e = float(net), float(excess)
+    if net > 0 and n == 0:
+        problems[NET_LIQUIDATION] = "positive but zero in the engine's numbers"
+        return problems
     try:
-        if net > 0 and not math.isfinite(float(excess) / float(net)):
-            invalid.add(EXCESS_LIQUIDITY)
-    except (OverflowError, ZeroDivisionError):
-        invalid.add(EXCESS_LIQUIDITY)
-    return invalid
+        finite = not n > 0 or math.isfinite(e / n)
+    except OverflowError:
+        finite = False
+    if not finite:
+        problems[EXCESS_LIQUIDITY] = "its ratio to net liquidation is not finite"
+    return problems
+
+
+def unreadable_margin_balances(balances):
+    """The tags of margin_balance_problems: the balances the margin alarm cannot use (ADR 0019)."""
+    return set(margin_balance_problems(balances))
 
 
 def read_account(conn):
@@ -329,9 +343,12 @@ def _summary_outcome(conn, summary, balances, invalid):
                 else "the link to IB Gateway went before it ended")
     else:
         problems = []
+        margin = margin_balance_problems(balances)
         for tag in summary.tags:
             if tag in invalid and tag == TOTAL_CASH and summary.foreign_cash:
                 problems.append("{} unreadable: cash in {}".format(MARKERS[tag], ", ".join(summary.foreign_cash)))
+            elif tag in invalid and margin.get(tag):
+                problems.append("{} unreadable: {}".format(MARKERS[tag], margin[tag]))
             elif tag in invalid:
                 problems.append("{} unreadable".format(MARKERS[tag]))
             elif tag not in balances:

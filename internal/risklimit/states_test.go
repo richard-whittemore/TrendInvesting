@@ -564,9 +564,11 @@ func TestMarginAlarmChangesOnlyOnANewLevel(t *testing.T) {
 	}
 }
 
-// ADR 0019: the adapter marks Excess Liquidity unavailable when the
-// alarm's ratio would overflow, leaving net liquidation readable.
-func TestUnreadableExcessAvoidsAnUnrecordableRatio(t *testing.T) {
+// ADR 0019: the engine's own division is not guarded, so an individually
+// finite pair whose ratio overflows yields an alarm that fails Validate; the
+// refusal is the adapter's alone. With Excess Liquidity marked unreadable,
+// as the adapter marks it, the engine takes no reading from the snapshot.
+func TestAnOverflowingRatioIsRefusedOnlyWhenExcessIsMarkedUnreadable(t *testing.T) {
 	s := broker(14700)
 	s.NetLiquidation, s.ExcessLiquidity = 1e-307, -100
 	g := gate(t, limits(), event.TradingModeDryRun)

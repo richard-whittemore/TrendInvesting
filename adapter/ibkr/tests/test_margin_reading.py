@@ -187,12 +187,14 @@ class ReadingTests(unittest.TestCase):
     # -- what is not -------------------------------------------------------
     def test_a_non_finite_margin_ratio_misses_only_that_tick(self):
         loop = self.started()
-        for n, (net, excess) in enumerate((("1E-307", "-100"), ("1E-307", "100"), ("1E-400", "1"))):
+        for n, (net, excess, why) in enumerate((("1E-307", "-100", "ExcessLiquidity its ratio"),
+                                                 ("1E-307", "100", "ExcessLiquidity its ratio"),
+                                                 ("1E-400", "1", "NetLiquidation positive but zero"))):
             with self.subTest(net=net, excess=excess):
                 self.fake.summary = [(ACCOUNT, "NetLiquidation", net, "USD"), (ACCOUNT, "ExcessLiquidity", excess, "USD")]
                 with self.assertLogs("ibkr", level="WARNING") as log:
                     self.at(loop, 9, 35 + 5 * n)
-                self.assertIn("ratio", " ".join(log.output))
+                self.assertIn(why, " ".join(log.output))
                 self.assertEqual(self.sent(), [])
                 self.assertTrue(loop.ready())
         self.fake.summary = list(SUMMARY)
