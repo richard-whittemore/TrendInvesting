@@ -913,23 +913,28 @@ $busy"
   # with, the rule ti-release follows: a newer operator can write a fresh-run
   # approval at a version an older engine cannot read (docs/manual/server.md,
   # "Installing a build"; ADR 0027 section 6). Decided here, before anything
-  # is copied: a staged engine must be the build in the operator's stamp;
-  # otherwise the installed engine and BUILD must both be that build.
+  # is copied: a staged engine's own stamp and BUILD must both be the build in
+  # the operator's stamp; otherwise the installed engine and BUILD must be.
   local operator_ok=0
   if ! test -e "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && test -f "$dist/operator"; then
-    local op_stamp='' eng_stamp=''
+    local op_stamp='' eng_stamp='' eng_file=$bin/ti-engine build_file=$bin/BUILD build_seen
     op_stamp=$(build_stamp "$dist/operator") || op_stamp=
-    if test -n "$new_build"; then
-      eng_stamp=$new_build
-    elif valid_build_identity "$bin/BUILD" && eng_stamp=$(build_stamp "$bin/ti-engine") && test "$eng_stamp" = "$(cat "$bin/BUILD")"; then
-      :
+    if test -n "$new_build"; then eng_file=$dist/ti-engine build_file=$dist/BUILD; fi
+    eng_stamp=$(build_stamp "$eng_file") || eng_stamp=
+    if ! test -e "$build_file"; then
+      build_seen=missing
+    elif valid_build_identity "$build_file"; then
+      build_seen=$(cat "$build_file")
     else
-      eng_stamp=
+      build_seen=invalid
     fi
-    if test -n "$op_stamp" && test "$op_stamp" = "$eng_stamp"; then
+    if test -n "$op_stamp" && test "$op_stamp" = "$eng_stamp" && test "$eng_stamp" = "$build_seen"; then
       operator_ok=1
     else
-      log "operator in $dist is ${op_stamp:+build }${op_stamp:-no build stamp}, but the engine it would run beside is ${eng_stamp:+build }${eng_stamp:-none}; operator left as it is (docs/manual/server.md, \"Installing a build\")"
+      local eng_desc=none
+      if test -e "$eng_file"; then eng_desc=${eng_stamp:+build }${eng_stamp:-one with no build stamp}; fi
+      if test -e "$eng_file" && test "$eng_stamp" != "$build_seen"; then eng_desc="$eng_desc; $build_file is $build_seen"; fi
+      log "operator in $dist is ${op_stamp:+build }${op_stamp:-no build stamp}, but the engine it would run beside is $eng_desc; operator left as it is (docs/manual/server.md, \"Installing a build\")"
     fi
   fi
   # The reporter unit installed below names the host watch units, and a
@@ -1048,7 +1053,7 @@ CONF
   fi
   for b in $programs; do
     # operator is installed after this loop, once ti-engine is in place.
-    if test "$b" = operator && ! test -e "$current"; then continue; fi
+    if test "$b" = operator; then continue; fi
     if test -f "$dist/$b"; then
       if test "$b" = ti-engine; then
         # Preserve the running inode and a backup before the atomic rename
@@ -1112,6 +1117,14 @@ $busy"
   done
   # Only after ti-engine is installed, so a failed engine install never
   # leaves a newer operator beside the older engine (server.md, Installing a build).
+  # Checked again just before the copy: no release appeared, the staged
+  # operator is still the approved build, and the engine and BUILD now are.
+  local op_now
+  if test "$operator_ok" = 1 && { test -e "$current" || ! op_now=$(build_stamp "$dist/operator") || test "$op_now" != "$op_stamp" ||
+    test "$(build_stamp "$bin/ti-engine")" != "$op_stamp" || ! valid_build_identity "$bin/BUILD" || test "$(cat "$bin/BUILD")" != "$op_stamp"; }; then
+    operator_ok=0
+    log "operator in $dist, the installed engine or $bin/BUILD changed during this run, or a release is now installed; operator left as it is (docs/manual/server.md, \"Installing a build\")"
+  fi
   if test "$operator_ok" = 1; then
     install -m 0755 "$dist/operator" /opt/trend-investing/bin/operator
     log "installed operator from $dist"

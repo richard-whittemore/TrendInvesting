@@ -497,6 +497,7 @@ mv "$work/dist/ti-engine" "$work/staged-engine"
 reset_operator
 printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
 printf 'old-build\n' >"$bin/BUILD"
+printf 'older reporter\n' >"$bin/ti-reporter"
 run_services
 operator_kept 'operator beside an older engine'
 grep -Fq 'operator in '"$work/dist"' is build new-build, but the engine it would run beside is build old-build; operator left as it is (docs/manual/server.md, "Installing a build")' "$work/out" || fail "missing operator-left diagnostic: $(cat "$work/out")"
@@ -512,6 +513,7 @@ reset_operator
 printf 'other-build\n' >"$bin/BUILD"
 run_services
 operator_kept 'operator beside an engine BUILD disagrees with'
+grep -Fq 'the engine it would run beside is build new-build; '"$bin"'/BUILD is other-build; operator left as it is' "$work/out" || fail "missing BUILD-disagreement diagnostic: $(cat "$work/out")"
 mv "$work/staged-engine" "$work/dist/ti-engine"
 # c. Operator staged beside a different engine build.
 reset_operator
@@ -553,6 +555,39 @@ run_services
 operator_kept 'operator with no build stamp'
 grep -Fq 'operator in '"$work/dist"' is no build stamp, but' "$work/out" || fail "missing unstamped-operator diagnostic: $(cat "$work/out")"
 cp "$work/stamped-operator" "$work/dist/operator"
+# g. A staged engine whose own stamp merely contains BUILD is another build:
+# the engine installs as before, operator is left.
+mv "$work/dist/ti-engine" "$work/staged-engine"
+printf '\177ELF\002\001\001' >"$work/dist/ti-engine"
+head -c 11 /dev/zero >>"$work/dist/ti-engine"
+printf '\076\000new-ti-engine\000buildinfo.Version=new-build-2-gabc\000' >>"$work/dist/ti-engine"
+reset_operator
+printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
+printf 'old-build\n' >"$bin/BUILD"
+run_services
+cmp -s "$work/dist/ti-engine" "$bin/ti-engine" || fail 'engine stamped past BUILD was not installed as before'
+operator_kept 'operator beside a staged engine stamped past BUILD'
+grep -Fq 'operator in '"$work/dist"' is build new-build, but the engine it would run beside is build new-build-2-gabc; '"$work/dist"'/BUILD is new-build; operator left as it is' "$work/out" || fail "missing staged-engine-stamp diagnostic: $(cat "$work/out")"
+mv "$work/staged-engine" "$work/dist/ti-engine"
+# h. A staged engine identical to the installed one, beside its operator.
+reset_operator
+cp "$work/dist/ti-engine" "$bin/ti-engine"
+printf 'new-build\n' >"$bin/BUILD"
+run_services
+grep -Fq 'ti-engine already at new-build' "$work/out" || fail "identical engine not reported as already installed: $(cat "$work/out")"
+operator_installed 'operator beside an identical staged engine'
+# i. A re-run after the engine went in but operator was left.
+reset_operator
+mv "$work/dist/ti-engine" "$work/staged-engine"
+run_services
+operator_installed 'operator on a re-run beside its installed engine'
+# j. An installed stamped engine with no BUILD: operator is left.
+reset_operator
+rm "$bin/BUILD"
+run_services
+operator_kept 'operator beside an engine with no BUILD'
+grep -Fq 'operator in '"$work/dist"' is build new-build, but the engine it would run beside is build new-build; '"$bin"'/BUILD is missing; operator left as it is' "$work/out" || fail "missing no-BUILD diagnostic: $(cat "$work/out")"
+mv "$work/staged-engine" "$work/dist/ti-engine"
 
 # Exercise the build entry point with local stand-ins for Go compilation.
 mkdir -p "$work/build-repo/deploy" "$work/build-repo/scripts" "$work/build-tools"
@@ -601,14 +636,14 @@ MAKE
 done
 
 # Run the rehearsal's compilation block without Docker or Go. Its BUILD must
-# match the engine's embedded stamp (docs/manual/server.md, Installing a build).
-python3 - "$here/../rehearse.sh" "$work" <<'PYCODE' || fail 'rehearsal did not publish its engine stamp'
+# match the engine's and operator's embedded stamps (docs/manual/server.md, Installing a build).
+python3 - "$here/../rehearse.sh" "$work" <<'PYCODE' || fail 'rehearsal did not stamp its engine and operator with its BUILD'
 from pathlib import Path
 import subprocess
 import sys
 source = Path(sys.argv[1]).read_text()
 work = Path(sys.argv[2])
-block = source[source.index('(cd "$repo" && GOOS='):source.index('# Compile-time clock injection')]
+block = source[source.index('for tool in engine:ti-engine'):source.index('# Compile-time clock injection')]
 script = r'''
 set -euo pipefail
 repo=$1
@@ -630,6 +665,7 @@ go() {
 test -s "$dist/BUILD"
 printf 'rehearsal\n' | cmp - "$dist/BUILD"
 cmp "$dist/ti-engine" "$dist/BUILD"
+cmp "$dist/operator" "$dist/BUILD"
 '''
 subprocess.run(['bash', '-c', script, 'rehearsal-build', str(work), str(work / 'rehearsal-dist')], check=True)
 PYCODE

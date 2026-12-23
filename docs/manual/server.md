@@ -34,7 +34,7 @@ server, then run
 The services step installs all eight programs from `deploy/build-engine.sh`,
 including `ti-engine`. `operator` goes in only beside the engine build it
 came with, the rule `ti-release` follows: its build stamp must be the staged
-engine's build, or, when no engine is staged, the installed engine's and
+engine's own stamp and the staged `BUILD`, or, when no engine is staged, the installed engine's and
 `bin/BUILD`'s. A newer `operator` could write a fresh-run approval the
 installed engine cannot read. Otherwise the installed `operator` is left as it
 is and the log says so, naming both builds; the other programs still go in.
