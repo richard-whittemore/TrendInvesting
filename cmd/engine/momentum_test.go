@@ -25,7 +25,10 @@ import (
 // 5-close trend, a top 2 of a universe of 5), so one synthetic month
 // decides. It names the placeholder account "trad-ira", as the shipped IRA
 // configuration does; it is a test configuration, never the backtested one.
-const momentumConfigPath = "testdata/momentum-dry-run.json"
+const momentumConfigPath = "testdata/momentum-d7f-dry-run.json"
+
+// The original fixture matches the recorded D7-L months used for replay.
+const momentumMinimumLotConfigPath = "testdata/momentum-dry-run.json"
 
 // momentumMonthPath is the synthetic month the engine replays: the
 // adapter's inputs, without the run's identity and sequence, which the feed
@@ -294,6 +297,24 @@ func momentumOptions(t *testing.T, dir string) options {
 	}
 }
 
+// D7-L is retired for new runs but recorded configurations must still
+// compose for replay (ADR 0026, docs/manual/momentum-minimum-lot.md).
+func TestMinimumLotIsRefusedAtStartButReplays(t *testing.T) {
+	const path = momentumMinimumLotConfigPath
+	asOf := time.Date(2025, time.January, 2, 21, 0, 0, 0, time.UTC)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := composeRecordedTargetWeight(path, raw, "test-build", asOf); err != nil {
+		t.Fatalf("compose recorded D7-L configuration: %v", err)
+	}
+	want := `D7-L (execution.share_quantity "minimum-lot") is retired. Only D7-F ("fractional") is accepted`
+	if _, err := compose(path, "test-build", asOf); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("compose(%s) = %v, want %s", path, err, want)
+	}
+}
+
 // TestAMomentumConfigurationIsComposed: the engine composes a momentum
 // configuration as the target-weight handler for an IRA (ADR 0026, points
 // 1 to 3 and 6), with its own hash, account and mode, never as a Turtle
@@ -503,7 +524,14 @@ func TestEachIRAReadsItsOwnBirthAndHorizon(t *testing.T) {
 			if cfg.AccountID != tc.account || cfg.Glide.Birth != "YYYY-MM" {
 				t.Fatal("shipped account or birth placeholder differs")
 			}
-			cfg.Momentum = boostConfiguration(t, momentumConfigPath).Momentum
+			fixture := boostConfiguration(t, momentumConfigPath)
+			cfg.Momentum = fixture.Momentum
+			// The on-hold Roth template still names D7-L. Use D7-F for
+			// this synthetic run (docs/manual/momentum.md).
+			if tc.account == "roth-ira" {
+				cfg.Execution.ShareQuantity = fixture.Execution.ShareQuantity
+				cfg.Execution.FractionalIncrement = fixture.Execution.FractionalIncrement
+			}
 			cfg.Glide.Birth = tc.birth
 			cfg.Glide.RetirementAgeYears += tc.shift
 			for i := range cfg.Glide.Anchors {

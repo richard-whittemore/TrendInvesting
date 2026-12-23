@@ -41,9 +41,10 @@ account) and the Traditional IRA each have a configuration and run in
 **paper** on the server: the engine decides and records everything, and the
 adapter sends each order to IBKR's paper account (since 2026-11-20 for Boost
 and 2026-11-30 for the IRA; [paper trading](paper-trading.md)). The Roth IRA
-is on hold: its configuration is only a template, with a placeholder for your
-birth month that the engine refuses, and no engine or adapter runs for it. In **dry-run**,
-which the demo uses, the engine marks every order "do not send".
+is on hold. Its template still names the retired D7-L rule and has a
+placeholder for your birth month. Neither an engine nor an adapter runs
+for it. In **dry-run**, which the demo uses, the engine marks every order
+"do not send".
 
 ## What it does, step by step
 
@@ -70,6 +71,9 @@ which the demo uses, the engine marks every order "do not send".
    - the configuration's `strategy_id` names no live strategy: the engine
      runs only the strategies in its one list, today `boost` and
      `momentum`, and has no fallback (ADR 0029, point 2), whatever the mode;
+   - a Momentum file sets `execution.share_quantity` to `"minimum-lot"`.
+     Only D7-F (`"fractional"`) is accepted at start. The engine can still
+     replay [D7-L](momentum-minimum-lot.md) logs.
    - the durable log or the journal it is told to write already exists
      (a run name is never reused);
    - another engine of the instance is running: before it reads your
@@ -792,6 +796,7 @@ it sells again, sized from the 14 shares held.
   `TestTheMakefileStampsTheBuildTheEngineRecords`,
   `TestTheServiceFileStartsTheEngineWithExplicitSettings`, and for the
   IRAs `TestAMomentumConfigurationIsComposed`,
+  `TestMinimumLotIsRefusedAtStartButReplays`,
   `TestADryRunEngineDecidesASyntheticIRAMonthAndStopsCleanly`,
   `TestAMomentumRunInLiveModeIsRefused`,
   `TestTheTradIRAEngineStartsAsItsUnitStartsIt`; in

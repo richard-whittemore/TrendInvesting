@@ -1,17 +1,17 @@
-# Whole shares in the IRAs: the minimum-lot rule (D7-L)
+# The retired minimum-lot rule (D7-L)
 
-*Note: this rule does not run for the Traditional IRA. The owner selected
-fractional shares (D7-F) for the IRAs on 2026-10-29, and since 2026-11-29 the
-Traditional IRA runs that choice with an increment of one share, because IBKR
-refuses fractional orders over its API. So it does buy whole shares only, but
-without the substitution below: a pick worth less than one share is skipped
-(`below-increment`), no other stock takes its place, and its money stays in
-cash for the month. A held stock whose target has fallen below one share is
-not kept specially either: past the 25% band it is trimmed, in whole shares.
-The minimum-lot rule below still exists, for an account configured as D7-L.
-See [momentum](momentum.md) for what the IRA does now.*
+**D7-L is retired** (owner decision 2026-12-17). The engine refuses
+`execution.share_quantity: "minimum-lot"` at start. It keeps the rule
+below only to replay recorded logs (ADR 0026). Leave those logs unchanged.
 
-## What it does and why it exists
+[Momentum](momentum.md) now accepts only D7-F (`"fractional"`). The
+Traditional IRA uses a one-share increment because IBKR refuses fractional
+orders over its API. A buy worth less than one share is skipped
+(`below-increment`). Its money stays in cash and no other stock takes its place.
+If a holding's target falls below one share and outside the rebalance band,
+the engine trims it in whole shares.
+
+## How to read a D7-L decision
 
 Under the whole-share choice (D7-L), an account buys whole shares only. A
 one-share order costs a commission whatever its size. A small account can

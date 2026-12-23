@@ -124,7 +124,7 @@ class RealEngineMonthTests(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(root, True))
         sockets = tempfile.mkdtemp(dir=os.environ.get("TI_TEST_SOCKET_DIR", "/tmp"))
         self.addCleanup(lambda: shutil.rmtree(sockets, True))
-        cfg = json.loads((REPO / "cmd" / "engine" / "testdata" / "momentum-dry-run.json").read_text())
+        cfg = json.loads((REPO / "cmd" / "engine" / "testdata" / "momentum-d7f-dry-run.json").read_text())
         cfg["account_id"] = ACCOUNT
         cfg["momentum"]["universe_input"] = "compact"
         config_path = root / "trad-ira.config"
