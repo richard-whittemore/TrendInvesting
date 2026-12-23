@@ -455,8 +455,8 @@ func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
 }
 
 // configurationFor is a live Boost run's configuration entry naming account,
-// which must be a live number (an IBKR paper number begins DU: ADR 0025,
-// point 3).
+// which must be a live number (an IBKR paper number begins DU: ADR 0027,
+// "Mode binding").
 func configurationFor(t *testing.T, account string) journal.Entry {
 	t.Helper()
 	entry := boostEntries(t, event.TradingModeLive, false)[0]
