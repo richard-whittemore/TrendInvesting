@@ -465,6 +465,88 @@ func TestAUnitCheckThatCannotRunIsAFailureNotASilence(t *testing.T) {
 	}
 }
 
+// unitStateFiring runs one firing for the adapter with the outside heartbeat
+// named, and returns how many pings the heartbeat took and its error.
+func unitStateFiring(t *testing.T, r *relay, dir string, systemd standInSystemd, at time.Time) (int, error) {
+	t.Helper()
+	const hb = "hc.private.test"
+	getenv := func(k string) string {
+		if k == "TI_HEARTBEAT_URL" {
+			return "https://" + hb + "/ping/uuid"
+		}
+		return twoChannels()(k)
+	}
+	before := len(r.to(hb))
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+		"-units", "ti-adapter-boost.service", "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	err := run(args, getenv, func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r})
+	return len(r.to(hb)) - before, err
+}
+
+// A trading unit's ActiveState that is empty or not one systemd defines is
+// unusable evidence: the check failed, so the open unit-failed incident is
+// kept and the outside heartbeat is withheld (ADR 0019, "Alerting": fail
+// closed; docs/manual/alerts-and-dashboard.md). The incident is still there
+// for the first usable sample to resolve.
+func TestAMalformedUnitStateKeepsTheIncidentAndWithholdsTheHeartbeat(t *testing.T) {
+	for name, state := range map[string]string{"empty": "", "unknown": "confused"} {
+		t.Run(name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.fail("ti-adapter-boost.service")
+			dir := t.TempDir()
+			at := func(i int) time.Time { return t0.Add(time.Hour + time.Duration(i)*5*time.Minute) }
+			if _, err := unitStateFiring(t, r, dir, systemd, at(0)); err != nil {
+				t.Fatal(err)
+			}
+			systemd.fail()
+			systemd.state("ti-adapter-boost.service", state)
+			pings, err := unitStateFiring(t, r, dir, systemd, at(1))
+			if err == nil || !strings.Contains(err.Error(), "ActiveState") {
+				t.Errorf("ActiveState=%q: err = %v, want a failed unit check naming ActiveState", state, err)
+			}
+			if pings != 0 {
+				t.Errorf("ActiveState=%q pinged the heartbeat %d times, want 0", state, pings)
+			}
+			if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 0 {
+				t.Errorf("ActiveState=%q resolved the unit-failed incident (%d resolves), want it kept: %v", state, n, r.to(pdHost))
+			}
+			systemd.state("ti-adapter-boost.service", "active")
+			if pings, err := unitStateFiring(t, r, dir, systemd, at(2)); err != nil || pings != 1 {
+				t.Fatalf("recovered sample: err = %v, pings = %d, want nil and 1", err, pings)
+			}
+			if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 1 {
+				t.Errorf("the kept incident was resolved %d times by the recovered sample, want 1", n)
+			}
+		})
+	}
+}
+
+// A transitional ActiveState is a state systemd defines, and a trading unit in
+// one is not failed: as before, its incident resolves and the heartbeat is
+// pinged. Only a failed sample keeps the incident.
+func TestATransitionalOrRecoveredUnitStateResolvesTheIncident(t *testing.T) {
+	for _, state := range []string{"active", "activating", "deactivating", "reloading"} {
+		t.Run(state, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.fail("ti-adapter-boost.service")
+			dir := t.TempDir()
+			if pings, err := unitStateFiring(t, r, dir, systemd, t0.Add(time.Hour)); err != nil || pings != 0 {
+				t.Fatalf("failed sample: err = %v, pings = %d, want nil and 0", err, pings)
+			}
+			systemd.fail()
+			systemd.state("ti-adapter-boost.service", state)
+			if pings, err := unitStateFiring(t, r, dir, systemd, t0.Add(time.Hour+5*time.Minute)); err != nil || pings != 1 {
+				t.Errorf("ActiveState=%s: err = %v, pings = %d, want nil and 1", state, err, pings)
+			}
+			if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 1 {
+				t.Errorf("ActiveState=%s: %d resolves, want 1", state, n)
+			}
+		})
+	}
+}
+
 // TestAReporterFailurePageIsResolvedByTheNextCleanFiring: the reporter cannot
 // see its own unit as failed while it runs, so a firing that finishes without
 // a fault is what resolves the page its failure sent.

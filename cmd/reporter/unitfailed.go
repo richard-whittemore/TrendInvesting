@@ -654,8 +654,9 @@ type unitSample struct {
 
 // sampleUnits asks systemd for the state and invocation of each unit
 // (`systemctl show -p ActiveState -p InvocationID`). A systemctl that cannot
-// be run, or does not answer, is an error, never "none failed": an unchecked
-// unit is not a healthy one.
+// be run, does not answer, or answers an ActiveState systemd does not define
+// (knownActiveStates) is an error, never "none failed": an unchecked unit is
+// not a healthy one.
 func sampleUnits(systemctl string, units []string) (map[string]unitSample, error) {
 	return sampleUnitsFor(systemctl, units, "the trading units were not checked")
 }
@@ -675,6 +676,15 @@ func sampleUnitsFor(systemctl string, units []string, consequence string) (map[s
 		state, answered := props["ActiveState"]
 		if err != nil || !answered {
 			failures = append(failures, fmt.Errorf("reporter: systemctl show %s could not be run: %s", unit, consequence))
+			continue
+		}
+		// An empty or unrecognised ActiveState is unusable evidence, not "not
+		// failed": the check failed, so no incident is resolved and the outside
+		// heartbeat is withheld on its word (ADR 0019, "Alerting": fail closed;
+		// docs/manual/alerts-and-dashboard.md, "The reporter itself", the row
+		// `<host>: <unit> failed`).
+		if !knownActiveStates[state] {
+			failures = append(failures, fmt.Errorf("reporter: systemctl show %s answered ActiveState=%q, which is not a state systemd defines: %s", unit, state, consequence))
 			continue
 		}
 		samples[unit] = unitSample{failed: state == "failed", state: state, invocation: props["InvocationID"]}
