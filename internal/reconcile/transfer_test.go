@@ -127,17 +127,19 @@ func TestTransfersInSumsWhatAWindowHolds(t *testing.T) {
 }
 
 func TestATransferTheBookCannotCountIsUnverifiable(t *testing.T) {
-	obs := observed(512.3, held("SPY", 147), held("TLT", 20))
+	obs := observed(1512.3, held("SPY", 147), held("TLT", 20))
 	// More cents than a book can count, alone and summed.
 	huge := transfer("T7", 1e30, midnight)
-	if r := classify(t, iraBook(), []reconcile.Change{huge}, obs); r.Classification != event.ReconciliationUnverifiable || !strings.Contains(r.Detail, "cash movement ibkr-flex:T7") {
+	if r := classify(t, iraBook(), []reconcile.Change{huge}, obs); r.Classification != event.ReconciliationUnverifiable ||
+		!strings.Contains(r.Detail, "cash movement ibkr-flex:T7") || strings.Contains(r.Detail, "residual") {
 		t.Errorf("an amount with no cent count: %s %q", r.Classification, r.Detail)
 	}
 	if _, _, err := reconcile.TransfersIn([]reconcile.Change{huge}, midnight, morning, nil, "USD"); err == nil {
 		t.Errorf("TransfersIn sums no amount without a cent count")
 	}
 	big := []reconcile.Change{transfer("T8", 9e16, midnight), transfer("T9", 9e16, midnight)}
-	if r := classify(t, iraBook(), big, obs); r.Classification != event.ReconciliationUnverifiable || !strings.Contains(r.Detail, "ibkr-flex:T9: the expected cash") {
+	if r := classify(t, iraBook(), big, obs); r.Classification != event.ReconciliationUnverifiable ||
+		!strings.Contains(r.Detail, "ibkr-flex:T9: the expected cash") || strings.Contains(r.Detail, "residual") {
 		t.Errorf("a sum past an int64: %s %q", r.Classification, r.Detail)
 	}
 	if _, _, err := reconcile.TransfersIn(big, midnight, morning, nil, "USD"); err == nil {
@@ -161,7 +163,8 @@ func TestWhetherABookHoldsItsEveningComesFromTheCalendar(t *testing.T) {
 	}
 	obs := observed(1512.3, held("SPY", 147), held("TLT", 20))
 	obs.AsOf = late.AsOf.Add(time.Hour)
-	if r := classify(t, late, []reconcile.Change{transfer("T1", 1000, late.AsOf.Add(time.Minute))}, obs); r.Classification != event.ReconciliationUnverifiable || !strings.Contains(r.Detail, "is a close is not known") {
+	if r := classify(t, late, []reconcile.Change{transfer("T1", 1000, late.AsOf.Add(time.Minute))}, obs); r.Classification != event.ReconciliationUnverifiable ||
+		!strings.Contains(r.Detail, "is a close is not known") || strings.Contains(r.Detail, "residual") {
 		t.Errorf("got %s %q", r.Classification, r.Detail)
 	}
 }
