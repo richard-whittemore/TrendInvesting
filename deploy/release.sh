@@ -182,18 +182,21 @@ while read -r -a entry; do
 done <<<"$release_programs"
 test -z "$(printf '%s\n' "$programs" | tr ' ' '\n' | sort | uniq -d)" || die "the release program list names a program twice; nothing installed"
 
-# check_tags DIR: DIR/.tags, when there is one, has one well-formed line for
+# check_tags DIR [TAG]: DIR/.tags, when there is one, has one well-formed line for
 # each program DIR/checksums.txt lists and no other: a lost line would
 # otherwise read as a program held back. A line naming this release must
-# carry its own digest (server.md, Installing by class).
+# carry its own digest. In staging the list is required and TAG gives the
+# release name (server.md, Installing by class).
 check_tags() {
-  local own
-  if test ! -e "$1/.tags" && test ! -L "$1/.tags"; then return 0; fi
+  local own=${2:-}
+  if test "$#" = 1; then
+    if test ! -e "$1/.tags" && test ! -L "$1/.tags"; then return 0; fi
+    own=$(basename "$1") || return 1
+  fi
   if test -L "$1/.tags" || test ! -f "$1/.tags"; then
     echo "the tag list $1/.tags must be a regular file, not a link" >&2
     return 1
   fi
-  own=$(basename "$1") || return 1
   awk -v own="$own" 'NR == FNR { want[$2] = $1; next }
     NF != 3 || !($1 in want) || seen[$1]++ || $2 !~ /^[A-Za-z0-9._-]+$/ || ($3 != "none" && ($3 !~ /^[0-9a-f]+$/ || length($3) != 64)) { bad = 1 }
     $2 == own && $3 "" != want[$1] { bad = 1 }
@@ -975,8 +978,11 @@ printf '%s\n' "$$" >"$lock/pid" || die "cannot record the holder of $lock; nothi
 if test -e "$releases/.replaced"; then
   kept=$(kept_tag)
   alert="ALERT: a kept build (tag $kept) was left at $releases/.replaced by an earlier failed save"
-  if test -d "$releases/$kept"; then
-    die "$alert; move it aside to an unused dot-prefixed name (in $releases, for example, sudo mv .replaced .aside-$kept); nothing installed"
+  if ! valid_build_identity "$releases/.replaced/TAG" || [[ $kept != v[0-9]* || $kept == *..* ]]; then
+    kept=unknown
+  fi
+  if test "$kept" = unknown || test -d "$releases/$kept"; then
+    die "$alert; move it aside to an unused dot-prefixed name (in $releases, check that the destination is absent before running e.g. sudo mv .replaced .aside-$kept); nothing installed"
   fi
   die "$alert; move it to $releases/<that tag> (or to a dot-prefixed name such as $releases/.aside-<that tag>) by hand first; nothing installed"
 fi
@@ -1818,7 +1824,7 @@ if test "$mode" = release; then
   # tag is released again) is replaced only now that the release succeeded.
   # If keeping it fails, the old build is put back and nothing is recorded.
   kept=1
-  if ! write_tags "$stage" "$tag"; then
+  if ! write_tags "$stage" "$tag" || ! check_tags "$stage" "$tag"; then
     kept=0
   elif test -d "$releases/$tag"; then
     # Keep the old copy until the replacement and both release pointers

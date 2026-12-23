@@ -1575,9 +1575,18 @@ make_six v1.0.0
 expect "rollback to a six-program build before the failed rollback succeeds" 0 "$(run --rollback)"
 fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal provisioned"
 fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank provisioned"
-fake_program "$TI_PREFIX/releases/v1.1.0/ti-dashboard" "echo BAD"
-(cd "$TI_PREFIX/releases/v1.1.0" && : >checksums.txt && for p in $programs; do printf '%s  %s\n' "$(sha "$p")" "$p" >>checksums.txt; done)
+saved=$TI_PREFIX/releases/v1.1.0
+fake_program "$saved/ti-dashboard" "echo BAD"
+digest=$(sha "$saved/ti-dashboard")
+awk -v digest="$digest" '$2 == "ti-dashboard" { $1 = digest } { print }' "$saved/checksums.txt" >"$work/sums"
+mv "$work/sums" "$saved/checksums.txt"
+awk -v digest="$digest" '$1 == "ti-dashboard" { $3 = digest } { print }' "$saved/.tags" >"$work/tags"
+mv "$work/tags" "$saved/.tags"
+: >"$work/ctl.log"
 expect "a rollback from a six-program build whose dashboard fails is refused" nonzero "$(nonzero "$(run --rollback)")"
+expect "the rollback checks both the failing and restored dashboards" 2 \
+  "$(awk '/^restart ti-dashboard$/ { starts++ } /^is-active --quiet ti-dashboard$/ { checked[starts] = 1 } END { print length(checked) }' "$work/ctl.log")"
+says "the failed rollback" "the programs from the kept build v1.0.0 were put back"
 expect "the failed rollback puts the installed ti-gateway-heal back" "echo ti-gateway-heal provisioned" "$(installed ti-gateway-heal)"
 expect "the failed rollback puts the installed universe-rank back" "echo universe-rank provisioned" "$(installed universe-rank)"
 expect "the failed rollback puts the six-program reporter back" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
@@ -2141,6 +2150,21 @@ old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
 
 if section classes; then
 
+# A held-back program cannot claim the incoming tag with its older digest
+# (server.md, Installing by class).
+fresh_server
+expect "install the weekend programs" 0 "$(run v1.0.0)"
+expect "hold back the weekend programs" 0 "$(run --auto-only v1.1.0)"
+saved=$TI_PREFIX/releases/v1.1.0
+awk '$1 == "ti-gateway-heal" { $2 = "v1.3.0" } { print }' "$saved/.tags" >"$work/relabelled"
+mv "$work/relabelled" "$saved/.tags"
+expect "held-back program claims the incoming tag" 1 "$(run --auto-only v1.3.0)"
+says "held-back program claims the incoming tag" "the tag list $TI_PREFIX/releases/.staging/.tags is damaged"
+test ! -e "$TI_PREFIX/releases/v1.3.0" || fail "published a build with contradictory tags"
+expect "current after refusing contradictory tags" v1.1.0 "$(state current)"
+expect "previous after refusing contradictory tags" v1.0.0 "$(state previous)"
+on "after refusing contradictory tags" v1.1.0 v1.0.0
+
 # A weekday install moves the auto class and leaves the rest; the weekend
 # programs stay due until Saturday's install of the same tag.
 fresh_server
@@ -2689,6 +2713,12 @@ cmp -s "$work/auto-tags" "$TI_PREFIX/releases/.replaced/.tags" || fail "failed f
 expect "retry with both copies of the tag" 1 "$(run v1.0.0)"
 says "retry with both copies of the tag" "mv .replaced .aside-v1.0.0"
 if grep -Fq "move it to $TI_PREFIX/releases/" "$work/out"; then fail "retry suggests moving .replaced into the existing folder"; fi
+rm "$TI_PREFIX/releases/.replaced/TAG"
+expect "retry with both copies but no TAG" 1 "$(run v1.0.0)"
+says "retry without TAG" "tag not recorded"
+says "retry without TAG" "check that the destination is absent"
+says "retry without TAG" "mv .replaced .aside-unknown"
+if grep -Fq "move it to $TI_PREFIX/releases/" "$work/out"; then fail "retry without TAG suggests moving .replaced back"; fi
 
 for what in install rollback put-back; do
   fresh_server
