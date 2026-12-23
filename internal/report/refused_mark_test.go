@@ -998,6 +998,13 @@ func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
 			event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})},
 		"a version 2 mark naming no cause": {mark: uncaused(event.InputProcessingFailedVersion,
 			event.InputProcessingFailedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Outcome: event.OutcomeProcessingFailed, Reason: "r"})},
+		"an unknown version naming no cause": {mark: uncaused(99,
+			event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})},
+		"an unknown version naming another input as its cause": {mark: func(s *stream) {
+			s.add(event.InputRefusedEventType, 99, "input-refused:end", day(2),
+				event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+			s.out[len(s.out)-1].CausationID = "first"
+		}},
 		"a cause naming another input": {mark: func(s *stream) {
 			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2),
 				event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
@@ -1034,5 +1041,20 @@ func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
 				t.Errorf("want no sale verdict and one unreadable-orders warning, got %+v", got)
 			}
 		})
+	}
+}
+
+// TestAMarkBeforeAnyInputThatNamesACauseIsUnplaced: a refusal mark the log
+// holds before any input cannot carry its input's ID as its cause, so one
+// that names a cause refuses the order read (fail closed, AGENTS.md; ADR
+// 0027, note of 2026-12-17).
+func TestAMarkBeforeAnyInputThatNamesACauseIsUnplaced(t *testing.T) {
+	s := newStream(t)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(1),
+		event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+	entries := entriesOf(s)
+	_, _, err := report.OrderLifecycles(entries[len(entries)-1:], event.TargetWeightStrategyBoost)
+	if err == nil || !strings.Contains(err.Error(), "follows no input") {
+		t.Errorf("read %v, want the mark refused as following no input", err)
 	}
 }

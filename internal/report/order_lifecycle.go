@@ -723,11 +723,12 @@ func stateAdvice(state OrderState) string {
 // placementProblem reports the first refusal mark the log cannot place in
 // its own input's group (ADR 0027): a refusal record filed as an input,
 // one whose top-level fields repeat a name ignoring case (the readers
-// could each take a different one), one journalquery.UndeclaredMark does
-// not read strictly (a field its version does not declare, such as a
-// version 1 mark stating an outcome, or an envelope naming no cause or
-// another input than its group's: the engine stamps every mark with its
-// input's ID, replay.Stamp), or one restart.MisplacedRefusalMarks cannot
+// could each take a different one), one of any version whose envelope
+// names no cause or another input than its group's (the engine stamps
+// every mark with its input's ID, replay.Stamp), one
+// journalquery.UndeclaredMark does not read strictly (a field its version
+// does not declare, such as a version 1 mark stating an outcome, or a
+// payload that does not read), or one restart.MisplacedRefusalMarks cannot
 // read or place, whether or not an input carries the ID it names. nil
 // means every mark is placed.
 func placementProblem(entries []journal.Entry) error {
@@ -747,8 +748,18 @@ func placementProblem(entries []journal.Entry) error {
 		if key, repeated := repeatedKey(e.Payload); repeated {
 			return fmt.Errorf("%s %s repeats its field %q, ignoring case", e.Type, e.ID, key)
 		}
+		// The cause is checked whatever the mark's version: UndeclaredMark
+		// leaves a version it does not read to the payload readers, which
+		// never see the envelope's cause.
+		if input == "" {
+			if e.CausationID != "" {
+				return fmt.Errorf("%s %s names a cause but follows no input", e.Type, e.ID)
+			}
+		} else if e.CausationID != input {
+			return fmt.Errorf("%s %s does not name the input %s of its group as its cause", e.Type, e.ID, input)
+		}
 		if why := journalquery.UndeclaredMark(e, input); why != "" {
-			return fmt.Errorf("%s %s in the group of input %s %s", e.Type, e.ID, input, why)
+			return fmt.Errorf("%s %s after input %q %s", e.Type, e.ID, input, why)
 		}
 	}
 	misplaced, unreadableID := restart.MisplacedRefusalMarks(entries)

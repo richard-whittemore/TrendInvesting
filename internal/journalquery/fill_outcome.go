@@ -126,7 +126,10 @@ var markFields = map[uint32][]string{
 // field its version does not declare (in any other case too), a field stated
 // twice, or an envelope naming no causing input or another than the one it
 // follows (the engine stamps the input's ID, replay.Stamp). It quotes none
-// of the mark's text (ADR 0028). The JSON decoders match keys ignoring
+// of the mark's text (ADR 0028). A payload that is not valid JSON is not
+// read strictly either. A version this build does not read returns "" with
+// neither its fields nor its cause checked, so a caller that must place
+// every mark checks the cause itself. The JSON decoders match keys ignoring
 // case and keep the last of two, so any such mark is damaged rather than read as a verdict (fail
 // closed, AGENTS.md; ADR 0027). A version this build does not read, or a
 // payload that is not an object, is left to journal.Refusals, which refuses
@@ -135,6 +138,9 @@ func UndeclaredMark(mark event.Envelope, inputID string) string {
 	declared, known := markFields[mark.SchemaVersion]
 	if !known {
 		return ""
+	}
+	if !json.Valid(mark.Payload) {
+		return "states a payload that does not read"
 	}
 	seen := map[string]bool{}
 	for _, key := range topLevelKeys(mark.Payload) {
@@ -157,7 +163,7 @@ func UndeclaredMark(mark event.Envelope, inputID string) string {
 }
 
 // topLevelKeys is the keys of payload's top-level object, in order, or none
-// when payload is not an object.
+// when payload is not an object. payload must be valid JSON.
 func topLevelKeys(payload []byte) []string {
 	d := json.NewDecoder(bytes.NewReader(payload))
 	if t, _ := d.Token(); t != json.Delim('{') {
@@ -165,7 +171,9 @@ func topLevelKeys(payload []byte) []string {
 	}
 	var keys []string
 	for d.More() {
-		// In valid JSON an object's member is a string key and a value.
+		// In valid JSON an object's member is a string key and a value; the
+		// caller reads only a payload json.Valid accepts, so each step
+		// advances and the walk ends.
 		t, _ := d.Token()
 		key, _ := t.(string)
 		keys = append(keys, key)
