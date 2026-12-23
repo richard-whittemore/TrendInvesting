@@ -64,7 +64,7 @@ func TestAnApprovedLatchIsTheOneTheApprovedLogEndsWith(t *testing.T) {
 		{"undecodable approval", []journal.Entry{brokenApproval}, false, "operator-run-approved:x in run-1.log"},
 	} {
 		approval := event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(c.stated)}}
-		err := restart.CheckApprovedLatch(c.entries, approval, "run-1.log")
+		err := restart.CheckApprovedLatch(started(c.entries...), approval, "run-1.log")
 		switch {
 		case c.refusal == "" && err != nil:
 			t.Errorf("%s: %v", c.name, err)
@@ -98,10 +98,10 @@ func TestAVersion1ApprovalInTheApprovedLogStaysReadable(t *testing.T) {
 	}
 	recorded.Envelope.Payload, recorded.Envelope.SchemaVersion = raw, 1
 	entries := []journal.Entry{recorded}
-	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
+	if err := restart.CheckApprovedLatch(started(entries...), event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
 		t.Fatalf("a version 1 approval in the approved log is read at its version: %v", err)
 	}
-	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "decided nothing") {
+	if err := restart.CheckApprovedLatch(started(entries...), event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "decided nothing") {
 		t.Fatalf("its latch is the one in force: %v", err)
 	}
 }
@@ -120,10 +120,10 @@ func TestTheRestartCheckReadsTheLatchOfTheEnginesWireFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := []journal.Entry{{Kind: journal.KindDecision, Envelope: decided}}
-	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
+	if err := restart.CheckApprovedLatch(started(entries...), event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
 		t.Errorf("an approval stating the latch the fixture holds: %v", err)
 	}
-	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "latched_after true") {
+	if err := restart.CheckApprovedLatch(started(entries...), event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "latched_after true") {
 		t.Errorf("an approval stating no latch = %v, want a refusal saying latched_after true", err)
 	}
 }
@@ -173,10 +173,10 @@ func TestALatchThatCannotBeReadRefusesTheStart(t *testing.T) {
 	} {
 		entries := []journal.Entry{edited(t, decidedEntry(t, true), c.version, c.change)}
 		approval := event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}
-		if err := restart.CheckApprovedLatch(entries, approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), c.refusal) {
+		if err := restart.CheckApprovedLatch(started(entries...), approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), c.refusal) {
 			t.Errorf("%s: CheckApprovedLatch = %v, want a refusal naming %s and saying %q", c.name, err, id, c.refusal)
 		}
-		if _, err := restart.ReadEndState(entries, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), c.refusal) {
+		if _, err := restart.ReadEndState(started(entries...), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), c.refusal) {
 			t.Errorf("%s: ReadEndState = %v, want a refusal naming %s and saying %q", c.name, err, id, c.refusal)
 		}
 	}
@@ -191,7 +191,7 @@ func TestTheLatchIsReadAtEveryVersionARetainedBoostLogHolds(t *testing.T) {
 			continue
 		}
 		entries := []journal.Entry{edited(t, decidedEntry(t, true), version, nil)}
-		if end, err := restart.ReadEndState(entries, "joint", "run-1.log"); err != nil || !end.Latched {
+		if end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log"); err != nil || !end.Latched {
 			t.Errorf("version %d: latched %t, %v; want latched", version, end.Latched, err)
 		}
 	}

@@ -403,7 +403,8 @@ func TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch(t *testing.T
 	approval := recorded(t, journal.KindInput, "operator-run-approved:x", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion,
 		event.OperatorRunApprovedPayload{AccountID: iraLogAccount, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("b", 64),
 			ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 2, 14, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{}})
-	end, err := restart.ReadEndState([]journal.Entry{approval}, iraLogAccount, "run-1.log")
+	approval.Envelope.Source, approval.Envelope.Sequence = "engine", 2
+	end, err := restart.ReadEndState(started(approval), iraLogAccount, "run-1.log")
 	if err != nil || end.Latched || end.Momentum {
 		t.Errorf("a log holding only an IRA approval: %+v, %v", end, err)
 	}
@@ -517,6 +518,9 @@ func TestARefusedApprovalWithNoAcceptanceIsNotReadAsNone(t *testing.T) {
 	}
 	if _, err := restart.RebalanceAtEnd(run.recorder.Entries(), "run-1.log"); err == nil || !strings.Contains(err.Error(), "cannot be read back") || !strings.Contains(err.Error(), "approval:other-configuration") {
 		t.Fatalf("a log whose only approval was refused: %v, want a refusal naming it", err)
+	}
+	if err := restart.CheckIncidentInForce(run.recorder.Entries(), event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "approval:other-configuration") {
+		t.Errorf("CheckIncidentInForce = %v, want a refusal naming the unaccepted approval", err)
 	}
 }
 

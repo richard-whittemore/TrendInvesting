@@ -37,13 +37,17 @@ func CheckApprovedLatch(entries []journal.Entry, approval event.OperatorRunAppro
 // CheckApprovedLatch describes, and the record that states it; found is
 // false for a log with neither a decision nor an approval.
 func latchAtEnd(entries []journal.Entry, logName string) (latched bool, from event.Envelope, found bool, err error) {
+	approval, err := approvalIndex(entries, logName)
+	if err != nil {
+		return false, event.Envelope{}, false, err
+	}
 	for i := len(entries) - 1; i >= 0; i-- {
 		env := entries[i].Envelope
-		switch env.Type {
-		case event.TargetsDecidedEventType:
+		switch {
+		case env.Type == event.TargetsDecidedEventType:
 			latched, err := decidedLatch(env, logName)
 			return latched, env, err == nil, err
-		case event.OperatorRunApprovedEventType:
+		case i == approval:
 			previous, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
 			if err != nil {
 				return false, env, false, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
@@ -78,4 +82,79 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 		return false, fmt.Errorf("engine: %s in %s states no boost latched_after; the latch in force is restored, never assumed (ADR 0026, point 5)", env.ID, logName)
 	}
 	return *stated.Boost.LatchedAfter, nil
+}
+
+// approvalIndex identifies the input that supplied the run's inherited state,
+// or returns -1 for none. Momentum records its acceptance (ADR 0027, note
+// of 2026-10-28). Boost leaves no mark on a refused approval, so an ambiguous
+// log cannot establish the latch (ADR 0026, point 5), incident or sale
+// attempt (ADR 0019, amended 2026-10-15). A log holding an approval whose
+// configuration names neither strategy, or cannot be read, refuses: neither
+// rule can be applied to it (fail closed, AGENTS.md).
+func approvalIndex(entries []journal.Entry, logName string) (int, error) {
+	approval, ok := firstApproval(entries)
+	if !ok {
+		return -1, nil
+	}
+	strategy, err := logStrategy(entries, logName)
+	switch {
+	case err != nil:
+		return -1, fmt.Errorf("engine: %s holds run approval %s but its strategy cannot be read, so neither Boost's nor Momentum's approval rule applies (ADR 0027, amended 2026-10-17): %w", logName, approval.ID, err)
+	case strategy == event.TargetWeightStrategyMomentum:
+		return acceptedApprovalIndex(entries, logName)
+	case strategy == event.TargetWeightStrategyBoost:
+		return soleApproval(entries, logName)
+	default:
+		return -1, fmt.Errorf("engine: %s holds run approval %s in a log of strategy %q, which is neither Boost nor Momentum, so no approval rule applies (ADR 0027, amended 2026-10-17)", logName, approval.ID, strategy)
+	}
+}
+
+// firstApproval returns the log's first run approval, if it holds one.
+func firstApproval(entries []journal.Entry) (event.Envelope, bool) {
+	for _, entry := range entries {
+		if entry.Envelope.Type == event.OperatorRunApprovedEventType {
+			return entry.Envelope, true
+		}
+	}
+	return event.Envelope{}, false
+}
+
+// soleApproval checks that Boost's only approval, if present, is the engine's
+// second input and matches the opening configuration's hash (ADR 0027,
+// amended 2026-10-17).
+// An adapter cannot supply the engine's source (ADR 0025, point 3).
+func soleApproval(entries []journal.Entry, logName string) (int, error) {
+	first, inputs := -1, 0
+	for i, entry := range entries {
+		env := entry.Envelope
+		if entry.Kind == journal.KindInput {
+			inputs++
+		}
+		if env.Type != event.OperatorRunApprovedEventType {
+			continue
+		}
+		if first >= 0 {
+			return -1, fmt.Errorf("engine: %s holds more than one run approval, %s and %s; a run holds at most one, and the log cannot show which took effect (ADR 0027, amended 2026-10-17)", logName, entries[first].Envelope.ID, env.ID)
+		}
+		config := entries[0]
+		if inputs != 2 || !engineInput(entry) || env.Sequence != 2 ||
+			!engineInput(config) || config.Envelope.Type != event.TargetWeightConfigurationEventType || config.Envelope.Sequence != 1 {
+			return -1, fmt.Errorf("engine: %s holds run approval %s at input sequence %d; expected Boost's configuration and approval as the first two inputs from the engine, at sequences 1 and 2 (ADR 0027, amended 2026-10-17)", logName, env.ID, env.Sequence)
+		}
+		if env.ConfigurationHash != config.Envelope.ConfigurationHash {
+			return -1, fmt.Errorf("engine: %s holds run approval %s with a different configuration hash from its configuration input %s (ADR 0027, amended 2026-10-17)", logName, env.ID, config.Envelope.ID)
+		}
+		first = i
+	}
+	return first, nil
+}
+
+// engineSource is the source the engine records its own inputs with, the
+// configuration and the approval; no adapter input carries it (ADR 0025,
+// point 3).
+const engineSource = "engine"
+
+// engineInput reports whether entry is an input the engine recorded itself.
+func engineInput(entry journal.Entry) bool {
+	return entry.Kind == journal.KindInput && entry.Envelope.Source == engineSource
 }

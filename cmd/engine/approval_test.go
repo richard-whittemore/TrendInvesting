@@ -15,6 +15,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // laterAsOf is a fresh run's start after a first run at boostAsOf: a fresh
@@ -1185,6 +1186,36 @@ func writeFirstRunApproval(t *testing.T, account string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// The engine's own startup approval must survive durable recovery as
+// input 2, even though the journal also counts decisions (ADR 0027,
+// amended 2026-10-17; ADR 0025, point 3).
+func TestReadEndStateReadsTheEnginesStartupApproval(t *testing.T) {
+	opts := boostOptions(t, t.TempDir())
+	opts.approvalPath = writeFirstRunApproval(t, "joint")
+	if err := startEngine(t, opts)(); err != nil {
+		t.Fatal(err)
+	}
+	entries := recoverFile(t, opts.logPath).Entries
+	end, err := restart.ReadEndState(entries, "joint", "run.log")
+	if err != nil || end.Momentum || end.Latched {
+		t.Fatalf("ReadEndState = %+v, %v, want the first run's unlatched Boost state", end, err)
+	}
+	for i, entry := range entries {
+		if entry.Envelope.Type != event.OperatorRunApprovedEventType {
+			continue
+		}
+		if entry.Kind != journal.KindInput || entry.Envelope.Source != "engine" || entry.Envelope.Sequence != 2 {
+			t.Fatalf("startup approval is %s from %q at sequence %d", entry.Kind, entry.Envelope.Source, entry.Envelope.Sequence)
+		}
+		entries[i].Envelope.Sequence = 3
+		if _, err := restart.ReadEndState(entries, "joint", "run.log"); err == nil || !strings.Contains(err.Error(), "input sequence 3") {
+			t.Errorf("ReadEndState with a changed approval sequence = %v, want refusal naming input sequence 3", err)
+		}
+		return
+	}
+	t.Fatal("the engine recorded no startup approval")
 }
 
 // TestAFirstPaperRunStartsOnlyWithTheOwnersStartingBook: an account's first
