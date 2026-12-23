@@ -91,6 +91,10 @@ cat >"$work/scenario.sh" <<'SCENARIO'
     command mkdir -p "$(dirname "$dest")"
     if test -d "$dest"; then dest=$dest/$(basename "$src"); fi
     if test "${FAIL_ENGINE_INSTALL:-0}" = 1 && test "$src" = "$work/dist/ti-engine"; then return 1; fi
+    if test "${FAIL_OPERATOR_STAGE:-0}" = 1 && test "$dest" = "$work/root/opt/trend-investing/bin/.operator.new"; then
+      printf partial >"$dest"
+      return 1
+    fi
     # Another build lands in TI_DIST between the operator check and its copy.
     if test "${SWAP_OPERATOR_ON_COPY:-0}" = 1 && test "$src" = "$work/dist/operator"; then
       printf '\000buildinfo.Version=swapped-build\000' >>"$src"
@@ -541,8 +545,10 @@ calls = Path(sys.argv[1]).read_text().splitlines()
 b, d = sys.argv[2], sys.argv[3]
 engine_move = calls.index(f'mv -f {b}/.ti-engine.new {b}/ti-engine')
 op = calls.index(f'install -m 0755 {d}/operator {b}/.operator.new')
+staged_sync = calls.index(f'sync -- {b}/.operator.new')
 published = calls.index(f'mv -f {b}/.operator.new {b}/operator')
-assert engine_move < op < published
+dir_sync = calls.index(f'sync -- {b}', published)
+assert engine_move < op < staged_sync < published < dir_sync
 PYCODE
 # e. A failed engine install leaves operator alone.
 reset_operator
@@ -604,6 +610,16 @@ operator_kept 'operator replaced in TI_DIST after its check'
 test ! -e "$bin/.operator.new" || fail 'a refused operator copy was left in bin'
 grep -Fq 'operator in '"$work/dist"', the installed engine or '"$bin"'/BUILD changed during this run' "$work/out" || fail "missing changed-mid-run diagnostic: $(cat "$work/out")"
 cp "$work/stamped-operator" "$work/dist/operator"
+# l. A failed operator copy stops the run and leaves neither a new operator
+# nor its partial copy in bin.
+reset_operator
+export FAIL_OPERATOR_STAGE=1
+run_scenario
+unset FAIL_OPERATOR_STAGE
+test "$status" != 0 || fail 'a failed operator copy succeeded'
+grep -Fq 'could not stage operator; the other programs are installed, operator unchanged' "$work/out" || fail "missing failed-copy diagnostic: $(cat "$work/out")"
+operator_kept 'operator beside a failed operator copy'
+test ! -e "$bin/.operator.new" || fail 'a failed operator copy was left in bin'
 
 # Exercise the build entry point with local stand-ins for Go compilation.
 mkdir -p "$work/build-repo/deploy" "$work/build-repo/scripts" "$work/build-tools"

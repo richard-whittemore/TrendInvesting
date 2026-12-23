@@ -1119,11 +1119,11 @@ $busy"
   # leaves a newer operator beside the older engine (server.md, Installing a build).
   # The copy is staged beside the installed one and checked again there: no
   # release appeared, the staged bytes are still the approved build, and the
-  # engine and BUILD now are. Only then is it renamed into place, so the bytes
+  # engine and BUILD now are. Only then is it synced and renamed into place, so the bytes
   # published are the bytes checked and an interrupted copy leaves the old one.
   local op_now
   if test "$operator_ok" = 1; then
-    install -m 0755 "$dist/operator" "$bin/.operator.new" || die "could not stage operator; the other programs are installed, operator unchanged"
+    install -m 0755 "$dist/operator" "$bin/.operator.new" || { rm -f "$bin/.operator.new"; die "could not stage operator; the other programs are installed, operator unchanged"; }
     if test -e "$current" || ! op_now=$(build_stamp "$bin/.operator.new") || test "$op_now" != "$op_stamp" ||
       test "$(build_stamp "$bin/ti-engine")" != "$op_stamp" || ! valid_build_identity "$bin/BUILD" || test "$(cat "$bin/BUILD")" != "$op_stamp"; then
       operator_ok=0
@@ -1132,7 +1132,10 @@ $busy"
     fi
   fi
   if test "$operator_ok" = 1; then
-    mv -f "$bin/.operator.new" "$bin/operator" || die "could not replace operator"
+    # Persist the checked bytes before the rename, as for ti-engine above.
+    sync -- "$bin/.operator.new" || { rm -f "$bin/.operator.new"; die "could not sync staged operator; operator unchanged"; }
+    mv -f "$bin/.operator.new" "$bin/operator" || { rm -f "$bin/.operator.new"; die "could not replace operator"; }
+    sync -- "$bin" || die "could not sync installed operator"
     log "installed operator from $dist"
   elif ! test -e "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && ! test -f "$dist/operator"; then
     log "no $dist/operator: operator is not installed (deploy/build-engine.sh builds it)"
