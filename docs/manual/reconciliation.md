@@ -263,9 +263,9 @@ signed residual is IBKR's quantity minus the quantity expected after
 journalled changes. A cash difference includes the parts of the expected
 balance and the limit of comparing one net total.
 
-If the observation predates the book, or a first snapshot is refused before
-any book has been recorded (so there is nothing to compare against), the
-alert shows no residuals. If a
+If the observation predates the book, or no book has been recorded yet (for
+example, the first snapshot was refused because IBKR sent no settled cash),
+there is nothing to compare against and the alert shows no residuals. If a
 fault prevents the engine from applying a journalled change, it leaves out
 the residual for that instrument (for a symbol change, the new symbol's
 too) and the cash difference. For example, if
