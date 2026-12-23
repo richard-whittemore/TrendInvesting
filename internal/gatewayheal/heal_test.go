@@ -58,7 +58,7 @@ func fixture() *rig {
 	at := time.Date(2026, 11, 2, 15, 0, 0, 0, time.UTC)
 	return &rig{at: at, input: Inputs{Schedule: []byte(`{"windows":[]}`), GatewayEnv: []byte("TI_GATEWAY_COLD_RESTART=09:00\n")}, loss: at.Add(-10 * time.Minute),
 		statuses: map[string]Status{AdapterUnits[0]: {Active: "failed", Code: 1, Exit: 3, Invocation: "failed-run", Finished: at.Add(-time.Minute)}, GatewayUnit: {Active: "active", Invocation: "old-login"}},
-		journals: map[string][]string{"failed-run": {Remedy}, "old-login": {"Login has completed"}, "new-login": {"Login has completed"}}, login: true}
+		journals: map[string][]string{"failed-run": {Remedy}, "old-login": {"IBC: Login has completed"}, "new-login": {"IBC: Login has completed"}}, login: true}
 }
 func (r *rig) Now() time.Time { return r.at }
 func (r *rig) Wait(d time.Duration) error {
@@ -200,6 +200,31 @@ func TestLoginCounterOrStoppedRetriesDoesNothing(t *testing.T) {
 	r.journals["old-login"] = append(r.journals["old-login"], "gateway-start: reset wait: login refused")
 	assertRun(t, r, "login-problem")
 }
+func TestLoggedInRequiresIBCCompletion(t *testing.T) {
+	const completed = "IBC: Login has completed"
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		want  bool
+	}{
+		{"quoted", []string{`waiting for "IBC: Login has completed"`}, false},
+		{"negated", []string{"IBC: waiting; Login has completed not seen"}, false},
+		{"other program", []string{"monitor: Login has completed"}, false},
+		{"trailing text", []string{"IBC: Login has completed? no"}, false},
+		{"second factor", []string{"IBC: detected dialog entitled: Second Factor Authentication; event=Opened"}, false},
+		{"completed", []string{completed}, true},
+		{"timestamp and whitespace", []string{"15:00:00 " + completed + " \t\r\n"}, true},
+		{"later logout", []string{completed, "IBC: LoginState is LOGGED_OUT"}, false},
+		{"later refusal", []string{completed, "Unrecognized Username or Password"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LoggedIn(tc.lines); got != tc.want {
+				t.Fatalf("LoggedIn(%q) = %t, want %t", tc.lines, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoggedOutDoesNothing(t *testing.T) {
 	r := fixture()
 	r.journals["old-login"] = append(r.journals["old-login"], "LOGGED_OUT")

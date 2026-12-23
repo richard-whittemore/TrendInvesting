@@ -140,7 +140,7 @@ func TestRunOrdersEveryEffectAndStopsAtEachFailure(t *testing.T) {
 				if action == "restart" {
 					r.at = r.at.Add(time.Minute)
 					r.journals["new-login"] = nil
-					r.onWait = func() { r.journals["new-login"] = []string{"Login has completed"} }
+					r.onWait = func() { r.journals["new-login"] = []string{"IBC: Login has completed"} }
 				}
 			}
 		}, slices.Concat(opening,

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -532,12 +533,21 @@ func loginProblem(lines []string) bool {
 	return false
 }
 
+var completedLogin = regexp.MustCompile(`IBC: Login has completed\s*$`)
+
+// LoginCompleted recognizes IBC's completion line for recovery
+// (docs/manual/server.md, Gateway healer). A second-factor prompt alone
+// can clear the starter's attempt count but cannot authorize recovery.
+func LoginCompleted(line string) bool {
+	return completedLogin.MatchString(line)
+}
+
 // LoggedIn uses ordered evidence from exactly one invocation. A logout or
 // refused login after completion withdraws permission (ADR 0019, Alerting).
 func LoggedIn(lines []string) bool {
 	logged := false
 	for _, line := range lines {
-		if strings.Contains(line, "Login has completed") {
+		if LoginCompleted(line) {
 			logged = true
 		}
 		if strings.Contains(line, "LOGGED_OUT") || strings.Contains(line, "Unrecognized Username or Password") || strings.Contains(line, "gateway-start: starting IBC") || strings.Contains(line, "gateway-start: cannot start IBC") {

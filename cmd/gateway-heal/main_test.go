@@ -344,6 +344,30 @@ func TestCommandDeadlineCapsRecoveryAndUnwinds(t *testing.T) {
 		t.Fatal("expired deadline ran a command", err, calls)
 	}
 }
+func TestJournalReductionIgnoresLoginMentions(t *testing.T) {
+	const completed = "IBC: Login has completed"
+	const logout = "IBC: LoginState is LOGGED_OUT"
+	for _, tc := range []struct {
+		journal string
+		want    string
+	}{
+		{completed + " \t\n" + `waiting for "IBC: Login has completed"`, completed},
+		{completed + "\n" + logout + "\nIBC: waiting; Login has completed not seen\n", logout},
+		{"monitor: Login has completed\n", ""},
+		{"IBC: Login has completed? no\n", ""},
+		{"IBC: detected dialog entitled: Second Factor Authentication; event=Opened\n", ""},
+	} {
+		var reduced journalReduction
+		if _, err := io.WriteString(&reduced, tc.journal); err != nil {
+			t.Fatal(err)
+		}
+		got, _, _ := strings.Cut(string(reduced.result()), "\n")
+		if got != tc.want {
+			t.Errorf("last login transition for %q = %q, want %q", tc.journal, got, tc.want)
+		}
+	}
+}
+
 func TestInvocationStreamRetainsLoginBeyondOrdinaryNoise(t *testing.T) {
 	r := commandRunner{now: time.Now, execute: func(_ context.Context, _ string, _ []string, out io.Writer) error {
 		_, err := io.WriteString(out, "IBC: Login has completed\n"+strings.Repeat("ordinary message\n", 3000))
