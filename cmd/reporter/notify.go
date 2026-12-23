@@ -441,36 +441,29 @@ const spanFiller byte = 0
 
 // accountSpans indexes, by start offset, every span of text the phone copy
 // masks, in the order the manual gives (docs/manual/alerts-and-dashboard.md,
-// "Account numbers on the phone"; internal/accountid). Each occurrence of an
-// extra literal, such as a redacted key, is found first and ends a word, as
-// the redaction marker would. Then come whole-token account numbers, then the
-// account-shaped tail of each Go escape, then paper and live numbers inside
-// words. Each of those passes reads the text with the literal occurrences and
-// the earlier passes' spans blanked, so no in-word match starts inside an
-// escape tail already masked; one can still start in an escape left readable,
-// as without a key. Every occurrence of each configured account is found in
-// the original text. Overlapping spans merge into one redaction, so none cuts
-// another short (ADR 0028). It returns nil when nothing matches. Blanking and
-// merging are linear in the length of text.
+// "Account numbers on the phone"; internal/accountid): whole-token account
+// numbers, then the account-shaped tail of each Go escape, then paper and
+// live numbers inside words (accountPasses). The passes read the original
+// text, so an account that sticks out past an extra literal, such as a
+// redacted key, is still seen whole. When there are extra literals they read
+// the text a second time with every literal occurrence blanked, so each
+// occurrence also ends a word, as the redaction marker would, and an account
+// written right against it is masked. Every occurrence of each configured
+// account and each extra literal is found in the original text. Overlapping
+// spans merge into one redaction, so none cuts another short (ADR 0028). It
+// returns nil when nothing matches. Blanking and merging are linear in the
+// length of text.
 func accountSpans(text string, accounts []string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
 	// matches at every position. Only the longest match at each start matters.
 	var ends []int
-	seen := []byte(text)
 	record := func(start, end int) {
 		if ends == nil {
 			ends = make([]int, len(text))
 		}
 		ends[start] = max(ends[start], end)
 	}
-	// Whole tokens are disjoint, and so are escapes, so blanking them is
-	// linear.
-	blank := func(start, end int) {
-		record(start, end)
-		for i := start; i < end; i++ {
-			seen[i] = spanFiller
-		}
-	}
+	accountPasses([]byte(text), record)
 	// Literal occurrences can overlap, so they are blanked by one sweep of
 	// a running count of the occurrences covering each byte.
 	if len(extra) > 0 {
@@ -484,10 +477,34 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 				})
 			}
 		}
+		bounded := []byte(text)
 		for i, open := 0, 0; i < len(text); i++ {
 			if open += cover[i]; open > 0 {
-				seen[i] = spanFiller
+				bounded[i] = spanFiller
 			}
+		}
+		accountPasses(bounded, record)
+	}
+	for _, id := range accounts {
+		if len(id) <= len(text) && strings.ContainsAny(id, "0123456789") {
+			matchAccountLiteral(text, id, record)
+		}
+	}
+	return ends
+}
+
+// accountPasses records the whole-token, escape-tail and in-word account
+// spans of seen, blanking it in place as it goes: each pass reads seen with
+// the earlier passes' spans blanked, so no in-word match starts inside an
+// escape tail already masked; one can still start in an escape left readable
+// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone";
+// internal/accountid). Whole tokens are disjoint, and so are escapes, so the
+// blanking is linear.
+func accountPasses(seen []byte, record func(start, end int)) {
+	blank := func(start, end int) {
+		record(start, end)
+		for i := start; i < end; i++ {
+			seen[i] = spanFiller
 		}
 	}
 	for _, loc := range accountid.Index(string(seen)) {
@@ -503,12 +520,6 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 			record(loc[0], loc[1])
 		}
 	}
-	for _, id := range accounts {
-		if len(id) <= len(text) && strings.ContainsAny(id, "0123456789") {
-			matchAccountLiteral(text, id, record)
-		}
-	}
-	return ends
 }
 
 // escapedAccountTail returns the offset in token, a backslash and the run of

@@ -329,6 +329,21 @@ func TestRedactedKeyBoundsAdjacentAccount(t *testing.T) {
 	}
 }
 
+// An account that sticks out past a redacted key occurrence is still read
+// whole in the original text, so no fragment of it reaches the phone
+// (internal/accountid; alerts-and-dashboard.md, "Account numbers on the phone").
+func TestRedactedKeyInsideLongerAccount(t *testing.T) {
+	for _, tc := range []struct{ key, body, want string }{
+		{"DU76543", "see DU7654321 x", "see [redacted] x"},
+		{"K-DU12345", "K-DU123456789", "[redacted]"},
+		{"4567-DU55555", "DU1234567-DU55555", "[redacted]"},
+	} {
+		if got := phoneCopy(report.Alert{Key: tc.key, Body: tc.body}).Body; got != tc.want {
+			t.Errorf("key %q, body %q: got %q, want %q", tc.key, tc.body, got, tc.want)
+		}
+	}
+}
+
 func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
 	t.Helper()
 	a := report.Alert{

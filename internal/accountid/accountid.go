@@ -33,10 +33,16 @@ func Is(t string) bool { return number.MatchString(t) && digit.MatchString(t) }
 // each a whole token, in order; the numbers Replace replaces (ADR 0028).
 func Index(s string) [][]int {
 	var found [][]int
-	for _, loc := range token.FindAllStringIndex(s, -1) {
-		if Is(s[loc[0]:loc[1]]) {
-			found = append(found, loc)
+	for at := 0; at < len(s); {
+		loc := token.FindStringIndex(s[at:])
+		if loc == nil {
+			break
 		}
+		start, end := at+loc[0], at+loc[1]
+		if Is(s[start:end]) {
+			found = append(found, []int{start, end})
+		}
+		at = end
 	}
 	return found
 }
