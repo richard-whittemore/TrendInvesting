@@ -62,6 +62,17 @@ class CompactShapeTest(unittest.TestCase):
             with self.subTest(ranker=ranker), self.assertRaisesRegex(encode.Conflict, "ex_dividend_date.*DDD"):
                 run(d, optional=["DDD"], ranker=ranker)
 
+    def test_conflicting_reference_types_refuse_the_compact_stream(self):
+        # The IRA job's path: a ranker makes encode compact (manual, Market data, "Encoding").
+        path = os.path.join(self.tmp.name, "universe_2026-11-30.json")
+        rec = record.read(path)
+        os.remove(path)
+        first = next(t for t in rec["tickers"] if t["ticker"] == "AAA")
+        rec["tickers"].append(dict(first, type="ETF" if first["type"] != "ETF" else "CS"))
+        record.write(self.tmp.name, rec)
+        with self.assertRaisesRegex(encode.Malformed, "conflicting reference types for AAA"):
+            compact(self.tmp.name)
+
     def test_each_session_carries_bars_for_the_named_instruments_only(self):
         stream = compact(self.tmp.name)
         for session in ALL_SESSIONS:
