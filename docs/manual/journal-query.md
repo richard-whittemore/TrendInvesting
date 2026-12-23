@@ -67,6 +67,13 @@ Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `orders`, `fills`, `refusals`, `positions`, `reconcile` and `operator`
 reports show the source journal in the first column; `totals` combines all selected journals.
 
+In the default text table, headers and cells show control and Unicode format
+characters as visible escapes. A tab appears as `\t`, a newline as `\n`, a
+carriage return as `\r` and Escape as `\x1b`. A literal backslash appears as
+`\\`, so you can tell a typed `\n` from a line break. This keeps each record
+on one line even when an operator's detail spans several lines. CSV and JSON
+encode the original cell values using their own quoting rules.
+
 Every view reads both whole-share and fractional journals.
 For `positions`, `totals` and `reconcile`, legacy whole-share records are
 upcast to ticks with overflow checked when that account later declares the
@@ -540,5 +547,7 @@ itself.
   delisting: position 0, the empty snapshot agrees), a redelivery applied
   once, a holding left after a partial stop, the snapshot and trailing
   rules, and each refusal by record.
-- The tool opens journals read-only and its query code receives bytes, never
-  a file handle, so it cannot write.
+- The tool opens each file read-only and closes it before opening the next.
+  It streams durable logs and reads end-of-run journals in full. If the first
+  line exceeds the 64 KiB used to identify the format, it reads the whole
+  file to identify and verify it.

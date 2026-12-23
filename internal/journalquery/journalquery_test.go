@@ -242,6 +242,23 @@ func TestTableFormats(t *testing.T) {
 	}
 }
 
+func TestOnlyTextEscapesControlsAndBackslashesBeforeAlignment(t *testing.T) {
+	tab := journalquery.Table{
+		Columns: []string{"by\t", "detail"},
+		Rows:    [][]string{{"Zoë", "first\nsecond\tcol\r\x1b[31m\\n\u009b\u202e"}},
+	}
+	for _, tc := range []struct{ format, want string }{
+		{"text", `by\t  detail` + "\n" + `Zoë   first\nsecond\tcol\r\x1b[31m\\n\u009b\u202e` + "\n"},
+		{"csv", "by\t,detail\nZoë,\"first\nsecond\tcol\r\x1b[31m\\n\u009b\u202e\"\n"},
+		{"json", `[{"by\t":"Zoë","detail":"first\nsecond\tcol\r\u001b[31m\\n` + "\u009b\u202e\"}]\n"},
+	} {
+		var out bytes.Buffer
+		if err := tab.Write(&out, tc.format); err != nil || out.String() != tc.want {
+			t.Errorf("%s: got %q, %v, want %q", tc.format, out.String(), err, tc.want)
+		}
+	}
+}
+
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
