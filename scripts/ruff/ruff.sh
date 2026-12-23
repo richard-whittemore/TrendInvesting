@@ -6,6 +6,8 @@
 # requirements.txt beside this script with pip --require-hashes, so a
 # download whose SHA-256 is not listed there stops the install
 # (docs/dependency-policy.md, "Ruff"). TI_TOOLS_CACHE moves the cache.
+# TI_WHEEL_DIR, when set, is the only source of the wheel: pip uses no index,
+# and the hash check is the same (docs/development.md, "Python lint").
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,11 +32,16 @@ cleanup() {
 }
 
 if ! test -x "$dir/bin/ruff"; then
+  if test -n "${TI_WHEEL_DIR:-}" && test -z "$(find "$TI_WHEEL_DIR/." -name "ruff-$version-*.whl" 2>/dev/null)"; then
+    echo "ruff.sh: TI_WHEEL_DIR $TI_WHEEL_DIR holds no ruff $version wheel" >&2
+    exit 1
+  fi
   mkdir -p "$cache"
   tmp=$(mktemp -d "$cache/ruff-install.XXXXXX")
   trap 'cleanup "$?"' EXIT
   timeout -k 10 300 python3 -m pip install --quiet --disable-pip-version-check --no-input --retries 5 \
     --require-hashes --only-binary :all: --no-deps \
+    ${TI_WHEEL_DIR:+--no-index --find-links "$TI_WHEEL_DIR"} \
     --target "$tmp" -r "$requirements"
   # A concurrent run may have installed the same pin first: keep its copy
   # and drop this one (mv onto an existing directory would nest inside it).

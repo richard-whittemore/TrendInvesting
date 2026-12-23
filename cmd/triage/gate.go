@@ -36,7 +36,8 @@ import (
 // the shared temporary folders, and every read under /Users but the
 // folders it needs, with an environment the job builds whole: an empty
 // home, the module cache read-only and offline, Go's vulnerability
-// database from a file, and no token of any kind. Each command runs over a
+// database from a file, the pinned Python wheels read-only, and no token of
+// any kind. Each command runs over a
 // fresh copy of one commit (a check's) or of the worktree as the session
 // left it (a session's command, serveTools), which the gate user itself
 // unpacks and makes a repository, so git, run as the gate user, owns what
@@ -89,6 +90,7 @@ type gateBox struct {
 func (g *gateBox) modCache() string { return filepath.Join(g.root, "modcache") }
 func (g *gateBox) vulnDB() string   { return filepath.Join(g.root, "vulndb") }
 func (g *gateBox) runs() string     { return filepath.Join(g.root, "runs") }
+func (g *gateBox) wheels() string   { return filepath.Join(g.root, "wheels") }
 
 // socketDir is runDir's own socket folder, the only place outside runDir
 // its commands may bind or reach a Unix socket: short (tig- and the run's
@@ -552,10 +554,10 @@ func listeningPorts(out string) []int {
 }
 
 // readable are the folders a command may read under /Users: its run folder,
-// the module cache, the vulnerability database, the golden folder and the
-// Go toolchain, when set.
+// the module cache, the vulnerability database, the pinned wheels, the golden
+// folder and the Go toolchain, when set.
 func (g *gateBox) readable(runDir string) []string {
-	out := []string{runDir, g.modCache(), g.vulnDB()}
+	out := []string{runDir, g.modCache(), g.vulnDB(), g.wheels()}
 	for _, d := range []string{g.golden, g.toolchain} {
 		if d != "" {
 			out = append(out, d)
@@ -583,6 +585,7 @@ func (g *gateBox) command(runDir, wd, marker string, argv []string, ports []int)
 		"HOME=" + home, "TMPDIR=" + filepath.Join(home, "tmp"), "PATH=" + g.path, "LANG=en_US.UTF-8",
 		"GOFLAGS=-mod=readonly", "GOPROXY=off", "GOTOOLCHAIN=local", "GOWORK=off",
 		"GOMODCACHE=" + g.modCache(), "GOCACHE=" + gocache, "GOVULNDB=file://" + g.vulnDB(),
+		"TI_WHEEL_DIR=" + g.wheels(),
 		"TI_TEST_SOCKET_DIR=" + sockets,
 	}
 	if g.golden != "" {

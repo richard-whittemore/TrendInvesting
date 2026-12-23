@@ -66,6 +66,53 @@ if status != 124:
     sys.exit(1)
 EOF
 
+# A cold cache with no network: the wheels come from TI_WHEEL_DIR, still
+# hash-checked (docs/development.md, "Python lint"). The wheel and its pin are
+# synthetic, so the case installs with the real pip and no index; the index
+# URL is one nothing answers.
+offline="$work/offline"
+mkdir -p "$offline/scripts/ruff" "$offline/adapter" "$offline/wheels" "$offline/empty"
+cp "$here/ruff.sh" "$offline/scripts/ruff/ruff.sh"
+python3 - "$offline" <<'EOF'
+import hashlib
+import sys
+import zipfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+wheel = root / "wheels/ruff-0.0.1-py3-none-any.whl"
+info = "ruff-0.0.1.dist-info"
+with zipfile.ZipFile(wheel, "w") as z:
+    program = zipfile.ZipInfo("ruff-0.0.1.data/scripts/ruff")
+    program.external_attr = 0o100755 << 16  # executable, as ruff's own wheel has it
+    z.writestr(program, '#!/bin/sh\necho "ruff 0.0.1"\n')
+    z.writestr(info + "/METADATA", "Metadata-Version: 2.1\nName: ruff\nVersion: 0.0.1\n")
+    z.writestr(info + "/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+    z.writestr(info + "/RECORD", "")
+digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+(root / "scripts/ruff/requirements.txt").write_text(f"ruff==0.0.1 \\\n    --hash=sha256:{digest}\n")
+EOF
+offline_ruff() {
+  env PIP_CONFIG_FILE=/dev/null PIP_INDEX_URL=http://127.0.0.1:9/simple PIP_RETRIES=0 PIP_NO_INDEX=0 \
+    TI_TOOLS_CACHE="$offline/$1" TI_WHEEL_DIR="$offline/$2" sh "$offline/scripts/ruff/ruff.sh" > "$work/out" 2>&1
+}
+offline_ruff cache wheels || {
+  echo "test-ruff: a cold cache did not install from TI_WHEEL_DIR without a network" >&2
+  cat "$work/out" >&2
+  exit 1
+}
+if offline_ruff cache-empty empty || ! grep -Fq "holds no ruff 0.0.1 wheel" "$work/out"; then
+  echo "test-ruff: a TI_WHEEL_DIR without the wheel was not refused by name" >&2
+  cat "$work/out" >&2
+  exit 1
+fi
+printf 'tampered' >> "$offline/wheels/ruff-0.0.1-py3-none-any.whl"
+if offline_ruff cache-tampered wheels || ! grep -qi "hash" "$work/out"; then
+  echo "test-ruff: a wheel that does not match its pinned hash was not refused" >&2
+  cat "$work/out" >&2
+  exit 1
+fi
+
 if "$here/ruff.sh" "$work/bad.py" > "$work/out" 2>&1; then
   echo "test-ruff: an unused import passed the adapter lint" >&2
   cat "$work/out" >&2

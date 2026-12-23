@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The gate has no network, so its commands are pointed at the folder of
+// pinned wheels the job filled, which they may read and not write
+// (docs/manual/alerts-and-dashboard.md, "What the session and the gate can
+// and cannot do").
+func TestTheGateCommandReadsThePinnedWheels(t *testing.T) {
+	g := &gateBox{user: "ti-triage-gate", root: "/Users/Shared/ti-triage-gate", path: "/usr/bin:/bin",
+		sudo: "/usr/bin/sudo", sandboxExec: "/usr/bin/sandbox-exec"}
+	run := "/Users/Shared/ti-triage-gate/runs/r1"
+	_, args := g.command(run, "tree", run+"/launched-1", []string{"make", "check"}, nil)
+	if !slices.Contains(args, "TI_WHEEL_DIR=/Users/Shared/ti-triage-gate/wheels") {
+		t.Errorf("no TI_WHEEL_DIR in %q", args)
+	}
+	profile := args[5]
+	if !strings.Contains(profile, `(allow file-read* (subpath "/Users/Shared/ti-triage-gate/wheels"))`) {
+		t.Errorf("the profile does not let the wheels be read:\n%s", profile)
+	}
+	if strings.Contains(profile, `(allow file-write* (subpath "/Users/Shared/ti-triage-gate/wheels")`) {
+		t.Errorf("the profile lets the wheels be written:\n%s", profile)
+	}
+}
+
+// pipStandIn records pip's command and writes the wheel it was asked for.
+type pipStandIn struct {
+	argv []string
+	err  error
+}
+
+func (p *pipStandIn) Run(_ context.Context, _ string, _ []string, name string, args ...string) (string, error) {
+	p.argv = append([]string{name}, args...)
+	if p.err != nil {
+		return "", p.err
+	}
+	dest := args[slices.Index(args, "--dest")+1]
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		return "", err
+	}
+	return "", os.WriteFile(filepath.Join(dest, "new.whl"), []byte("x"), 0o600)
+}
+
+// The job downloads the pinned wheels hash-checked, from main's own
+// requirements, into a folder that replaces the last one, readable by the
+// gate's group.
+func TestTheJobFetchesThePinnedWheelsHashChecked(t *testing.T) {
+	tree, root := t.TempDir(), t.TempDir()
+	for _, name := range toolRequirements {
+		write(t, tree, name, "x==1\n")
+	}
+	write(t, root, "wheels/old.whl", "old")
+	pip := &pipStandIn{}
+	w := &gitWorkspace{run: pip, gate: &gateBox{root: root}}
+	if err := w.fetchWheels(context.Background(), tree); err != nil {
+		t.Fatal(err)
+	}
+	command := strings.Join(pip.argv, " ")
+	for _, want := range []string{"python3 -I -m pip download", "--retries 5", "--require-hashes",
+		"--only-binary :all:", "--no-deps",
+		"-r " + filepath.Join(tree, toolRequirements[0]),
+		"-r " + filepath.Join(tree, toolRequirements[1])} {
+		if !strings.Contains(command, want) {
+			t.Errorf("pip's command lacks %q: %s", want, command)
+		}
+	}
+	info, err := os.Stat(filepath.Join(root, "wheels", "new.whl"))
+	if err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("the wheel: %v %v, want mode 640", info, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "wheels", "old.whl")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an earlier wheel was left: %v", err)
+	}
+}
+
+// A failed download is an error and leaves the folder as it was.
+func TestAFailedWheelDownloadIsAnError(t *testing.T) {
+	tree, root := t.TempDir(), t.TempDir()
+	write(t, tree, toolRequirements[0], "x==1\n")
+	write(t, root, "wheels/old.whl", "old")
+	w := &gitWorkspace{run: &pipStandIn{err: errors.New("no")}, gate: &gateBox{root: root}}
+	if err := w.fetchWheels(context.Background(), tree); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(filepath.Join(root, "wheels", "old.whl")); err != nil {
+		t.Error(err)
+	}
+}
+
+// The requirements the job reads are the installers' own.
+func TestTheToolRequirementsExist(t *testing.T) {
+	for _, name := range toolRequirements {
+		if _, err := os.Stat(filepath.Join("..", "..", name)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// pythonStandIn runs pip's command on the stand-in and every other on inner.
+type pythonStandIn struct {
+	inner runner
+	pip   *pipStandIn
+}
+
+func (p pythonStandIn) Run(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
+	if name == "python3" {
+		return p.pip.Run(ctx, dir, env, name, args...)
+	}
+	return p.inner.Run(ctx, dir, env, name, args...)
+}
+
+// Prepare fills the wheels' folder from the fresh worktree of main, before
+// any session writes in it, and fails when it cannot.
+func TestPrepareFillsTheWheelsFromMain(t *testing.T) {
+	w, r, origin := gitWorld(t)
+	seed := filepath.Join(t.TempDir(), "other")
+	mustGit(t, filepath.Dir(seed), "clone", "--quiet", origin, seed)
+	write(t, seed, toolRequirements[0], "x==1\n")
+	mustGit(t, seed, "add", ".")
+	mustGit(t, seed, "commit", "--quiet", "-m", "requirements")
+	mustGit(t, seed, "push", "--quiet", "origin", "main")
+	pip := &pipStandIn{}
+	w.run = pythonStandIn{inner: r, pip: pip}
+	ctx := context.Background()
+	dir, err := w.Prepare(ctx, "triage/alert-60")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Remove(ctx, dir)
+	if !slices.Contains(pip.argv, filepath.Join(dir, toolRequirements[0])) {
+		t.Errorf("pip was not given the worktree's requirements: %q", pip.argv)
+	}
+	pip.err = errors.New("no")
+	if _, err := w.Prepare(ctx, "triage/alert-61"); err == nil || !strings.Contains(err.Error(), "wheels") {
+		t.Errorf("err %v, want the wheels named", err)
+	}
+}

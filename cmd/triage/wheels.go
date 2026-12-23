@@ -1,0 +1,75 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// toolRequirements are the hash-pinned requirements of the Python tools make
+// check installs on first use (docs/dependency-policy.md, "Ruff" and
+// "ruamel.yaml").
+var toolRequirements = []string{"scripts/ruff/requirements.txt", "scripts/ci-jobs/requirements.txt"}
+
+// wheelTimeout bounds the download of the wheels, as the installers bound
+// theirs (docs/development.md, "Retried downloads").
+const wheelTimeout = 5 * time.Minute
+
+// fetchWheels downloads the pinned wheels into the gate's folder, where the
+// gate's offline commands install them from (TI_WHEEL_DIR). tree must be a
+// checkout of main that no session has written in: its requirements say what
+// is fetched. pip checks every wheel's SHA-256 and takes only wheels, so no
+// package code runs. The folder is replaced only once the download is whole;
+// the gate user may read it, never change it. A tree with no requirements
+// file needs no wheel.
+func (w *gitWorkspace) fetchWheels(ctx context.Context, tree string) error {
+	var requirements []string
+	for _, name := range toolRequirements {
+		path := filepath.Join(tree, name)
+		if _, err := os.Stat(path); err == nil {
+			requirements = append(requirements, "-r", path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return errors.New("a requirements file could not be read")
+		}
+	}
+	if len(requirements) == 0 {
+		return nil
+	}
+	dir := w.gate.wheels()
+	next := dir + ".next"
+	if err := os.RemoveAll(next); err != nil {
+		return errors.New("the wheels' folder could not be cleared")
+	}
+	defer func() { _ = os.RemoveAll(next) }()
+	ctx, cancel := context.WithTimeout(ctx, wheelTimeout)
+	defer cancel()
+	// -I: no module of the folder it runs in is imported.
+	args := append([]string{"-I", "-m", "pip", "download", "--quiet", "--disable-pip-version-check", "--no-input",
+		"--retries", "5", "--require-hashes", "--only-binary", ":all:", "--no-deps", "--dest", next}, requirements...)
+	if _, err := w.run.Run(ctx, w.gate.root, w.env, "python3", args...); err != nil {
+		return errors.New("pip download failed")
+	}
+	entries, err := os.ReadDir(next)
+	if err != nil {
+		return errors.New("the downloaded wheels could not be read")
+	}
+	for _, e := range entries {
+		//nolint:gosec // G302: the gate user, in the gate's group, reads the wheels; no one else can reach the gate's folder (mode 750).
+		if err := os.Chmod(filepath.Join(next, e.Name()), 0o640); err != nil {
+			return errors.New("a wheel's mode could not be set")
+		}
+	}
+	//nolint:gosec // G302: as above.
+	if err := os.Chmod(next, 0o750); err != nil {
+		return errors.New("the wheels' folder's mode could not be set")
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return errors.New("the earlier wheels could not be removed")
+	}
+	if err := os.Rename(next, dir); err != nil {
+		return errors.New("the wheels could not be moved into place")
+	}
+	return nil
+}

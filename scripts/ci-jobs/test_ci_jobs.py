@@ -1,5 +1,6 @@
 """Check CI coverage, the required job and retried downloads (docs/development.md, "What CI runs" and
 "Retried downloads"). Read the Makefile as text and job boundaries from the parsed workflows."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from test_deploy_shards import SHARD_IDS, SHARDS, read_makefile, shard_rules
 
@@ -1075,6 +1077,39 @@ class DownloadRetryTest(unittest.TestCase):
                                  PIP_NO_INDEX="1", PIP_FIND_LINKS=""), capture_output=True, text=True)
             self.assertNotEqual(run.returncode, 0)
             self.assertIn("SHA-256 mismatch", run.stderr)
+
+    def test_a_cold_cache_installs_from_the_wheel_folder_without_a_network(self):
+        # TI_WHEEL_DIR (docs/development.md, "Retried downloads"): a synthetic
+        # wheel and pin, the real pip, and an index URL nothing answers.
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            wheels, empty = Path(folder, "wheels"), Path(folder, "empty")
+            wheels.mkdir()
+            empty.mkdir()
+            wheel = wheels / "ruamel_yaml-0.0.1-py3-none-any.whl"
+            info = "ruamel_yaml-0.0.1.dist-info"
+            with zipfile.ZipFile(wheel, "w") as z:
+                z.writestr("ruamel/yaml/__init__.py", "__version__ = '0.0.1'\n")
+                z.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: ruamel.yaml\nVersion: 0.0.1\n")
+                z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+                z.writestr(f"{info}/RECORD", "")
+            digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+            Path(folder, "requirements.txt").write_text(f"ruamel.yaml==0.0.1 \\\n    --hash=sha256:{digest}\n")
+
+            def run(cache, source):
+                return subprocess.run(["sh", runner], capture_output=True, text=True, env=dict(
+                    os.environ, PIP_CONFIG_FILE=os.devnull, PIP_INDEX_URL="http://127.0.0.1:9/simple",
+                    PIP_RETRIES="0", PIP_NO_INDEX="0", TI_TOOLS_CACHE=str(Path(folder, cache)),
+                    TI_WHEEL_DIR=str(source)))
+
+            done = run("cache", wheels)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            refused = run("cache-empty", empty)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("holds no ruamel.yaml 0.0.1 wheel", refused.stderr)
 
     def test_ci_jobs_requires_the_pinned_parser_even_when_run_directly(self):
         with tempfile.TemporaryDirectory() as folder:
