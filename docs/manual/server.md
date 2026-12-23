@@ -1854,15 +1854,15 @@ once, without the ten-minute wait (a restart window still holds it); so
 does a saved start ahead of the clock after a clock step. With an
 escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
 such an outage waits for the session-near period while saves fail; ntfy
-still pages at every check. If no restart baseline was saved yet, the
-failing-start rule (the restart count) cannot count while saves fail, so
-a Gateway that keeps failing to start is not detected that way until a
-save works; with a saved baseline it still pages, but the failing start
-cannot close, so the page may continue after the loop ends.
-While saves keep failing, the page repeats at every check (each Pushover
-page needs acknowledging by hand). One exception: after a clock step, an
-outage that had already paged gets no reminder while saves fail, until
-the clock passes the stored delivery time plus the reminder interval. Both the full notice and the Pushover
+still pages at every check. Don't rely on the failing-start rule (the
+restart count) while saves fail: its baseline can't move, so it may not
+count a Gateway that keeps failing to start until a save works, and when
+it does page, the page may continue after the loop ends.
+A page sent while saves fail is not recorded, so it repeats at every check
+(each Pushover page needs acknowledging by hand). A delivery saved before
+the saves began failing keeps its usual reminder interval; after a clock
+step, its reminder waits until the clock passes the stored delivery time
+plus that interval. Both the full notice and the Pushover
 page warn you about the failed save; their title starts "State not saved.
 Acknowledge by hand." The check reports the write error and leaves the
 outage open. At the next successful check, a reminder may repeat or
