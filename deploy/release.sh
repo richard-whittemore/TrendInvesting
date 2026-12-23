@@ -213,7 +213,7 @@ check_tags() {
 # after a failed upgrade (the starter installed before it is restored); a
 # deliberate rollback to one is refused. An unknown marker is refused.
 check_dir() {
-  local dir=$1 strict=${2:-} p want got n=0 carried='' may_lack='' marker unknown
+  local dir=$1 strict=${2:-} p want got n=0 carried='' may_lack='' marker='' unknown
   { test ! -L "$dir/checksums.txt" && test -f "$dir/checksums.txt"; } || { echo "no checksums.txt in $dir" >&2; return 1; }
   unknown=$(awk -v known=" $programs " 'NF != 2 || index(known, " " $2 " ") == 0 || seen[$2]++ || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ {
     print ($2 == "" ? "(a line with no name)" : $2)
@@ -233,18 +233,17 @@ check_dir() {
         *) echo "$dir/.programs names '$marker', not a build this ti-release knows" >&2; return 1 ;;
       esac
     fi
-    # Only eight-program installers saved per-program tags or shadow replay
-    # results (server.md, Installing a release). A checksum list alone can
-    # also come from a six-program installer.
-    if test -n "$may_lack"; then
-      local record
-      for record in .tags shadow-replay.txt shadow-replay.sha256; do
-        if test -e "$dir/$record" || test -L "$dir/$record"; then
-          echo "$dir/$record requires an eight-program marker in $dir/.programs" >&2
-          return 1
-        fi
-      done
-    fi
+  fi
+  # Only a saved eight-program release can hold these records. The
+  # hand-installed snapshot (initial) never has them (server.md, Installing a build).
+  if test "$strict" != strict && test "$marker" != eight; then
+    local record
+    for record in .tags shadow-replay.txt shadow-replay.sha256; do
+      if test -e "$dir/$record" || test -L "$dir/$record"; then
+        echo "$dir/$record is only valid in a saved eight-program release" >&2
+        return 1
+      fi
+    done
   fi
   for p in $programs; do
     want=$(awk -v f="$p" '$2 == f { print $1 }' "$dir/checksums.txt") || return 1
@@ -1657,6 +1656,9 @@ if test "$mode" = release; then
   # previous naming the same build the records do not say what is installed.
   if test "$cur" = "$tag" && test "$cur" != "$(read_state previous)" && test "$still_held" = 0 && test ! -e "$releases/installing" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
     || { test "$engine" = 1 && same_engine "$releases/$tag" && cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; then
+    # Matching bytes cannot vouch for the saved generation or finish a
+    # pending engine install on their own (server.md, Installing by class).
+    check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then
       say_engine_left
@@ -1809,8 +1811,8 @@ if test "$mode" = release; then
   if ! write_tags "$stage" "$tag"; then
     kept=0
   elif test -d "$releases/$tag"; then
-    # Even a TERM between the renames must preserve the only saved copy
-    # (server.md, If a release fails part way).
+    # Keep the old copy until the replacement and both release pointers
+    # are on disk (server.md, If a release fails part way).
     keep_replaced=1
     if mv "$releases/$tag" "$releases/.replaced"; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
@@ -1839,11 +1841,11 @@ if test "$mode" = release; then
     put_back "$cur" || true
     die "release $tag not recorded; the previous build ($cur) was put back${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
-  keep_replaced=0
   # previous goes first, as current_build expects.
   if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"
   flush_finished "$tag" || die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
+  keep_replaced=0
   end_moves
   # The copies kept with $cur stay with it while it is the previous build, so a
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the

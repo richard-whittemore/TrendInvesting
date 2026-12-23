@@ -1403,6 +1403,8 @@ grep -q "v1.1.0" "$work/out" || fail "the refusal does not name the current buil
 fresh_server
 expect "install a tagged build" 0 "$(run v1.0.0)"
 saved=$TI_PREFIX/releases/v1.0.0
+initial=$TI_PREFIX/releases/initial
+expect "inventory accepts the hand-installed build" 0 "$(run --programs "$initial")"
 rm "$saved/universe-rank"
 mv "$saved/.tags" "$saved/shadow-replay.txt" "$saved/shadow-replay.sha256" "$work/"
 for record in .tags shadow-replay.txt shadow-replay.sha256; do
@@ -1411,7 +1413,9 @@ for record in .tags shadow-replay.txt shadow-replay.sha256; do
   expect "inventory refuses $record without a marker" nonzero "$(nonzero "$(run --programs "$saved")")"
   echo six >"$saved/.programs"
   expect "inventory refuses $record with a six marker" nonzero "$(nonzero "$(run --programs "$saved")")"
-  rm "$saved/$record"
+  mv "$saved/$record" "$initial/"
+  expect "inventory refuses $record in initial" nonzero "$(nonzero "$(run --programs "$initial")")"
+  rm "$initial/$record"
 done
 
 # A build saved before ti-gateway-start joined the release (five programs, no
@@ -2670,6 +2674,17 @@ export FAKE_SYNC_LOG=$work/sync.log
 synced() { : >"$FAKE_SYNC_LOG"; PATH="$work/shim3:$PATH" run "$@"; }
 flushed() { grep -qxF -- "$2" "$FAKE_SYNC_LOG" || fail "$1: never flushed as '$2'"; }
 marked() { test -e "$TI_PREFIX/releases/installing" && echo marked || echo unmarked; }
+
+# A failed final flush while completing the same tag leaves the saved
+# auto-only build intact (server.md, If a release fails part way).
+fresh_server
+expect "save an auto-only build" 0 "$(run --auto-only v1.0.0)"
+cp "$TI_PREFIX/releases/v1.0.0/.tags" "$work/auto-tags"
+expect "same tag not flushed" 1 "$(FAKE_SYNC_FAIL="releases/current v1.0.0 marked v1.0.0" synced v1.0.0)"
+says "same tag not flushed" "could not be forced to disk"
+expect "the mark after the same tag not flushed" marked "$(marked)"
+cmp -s "$work/auto-tags" "$TI_PREFIX/releases/.replaced/.tags" || fail "failed final flush lost the saved auto-only build"
+
 for what in install rollback put-back; do
   fresh_server
   run v1.0.0 >/dev/null
@@ -2759,6 +2774,8 @@ still_auto() { # DESCRIPTION: --auto-only v1.1.0, not flushed, names itself
   says "$1" "finish it: sudo ti-release --auto-only v1.1.0"
   run --status >/dev/null
   says "status after $1" "until sudo ti-release --auto-only <tag> completes"
+  # Set the old copy aside before each retry (lightsail-deployment.md, Upgrading).
+  mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0-$1"
 }
 fresh_server
 run v1.0.0 >/dev/null
@@ -2850,11 +2867,11 @@ for end in killed unflushed; do
     run --rollback >/dev/null
     if test "$end" = killed; then
       expect "a whole install killed as it writes moved ($next)" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run v1.1.0 2>/dev/null)"
-      # The kept build it was replacing is set aside, as the refusal says.
-      rm -r "$TI_PREFIX/releases/.lock"; mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0"
+      rm -r "$TI_PREFIX/releases/.lock"
     else
       expect "a whole install not flushed at its end ($next)" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
     fi
+    mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0"
     expect "$next put back after an install $end at its end" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard run "$next")"
     says "$next put back after an install $end at its end" "the previous build (v1.1.0) was put back"
     on "$next put back after an install $end at its end" v1.1.0 v1.1.0
@@ -2936,6 +2953,7 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 run --rollback >/dev/null
 expect "a whole install not flushed before its list is kept" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0"
 expect "its list not flushed" 1 "$(FAKE_SYNC_FAIL="releases v1.1.0 marked v1.1.0" synced v1.3.0)"
 says "its list not flushed" "could not keep the list of what the last install replaced; nothing installed"
 on "its list not flushed" v1.1.0 v1.1.0
@@ -2992,6 +3010,19 @@ expect "the engine's mark after the same tag not flushed" pending "$(pending)"
 expect "the same --engine tag" 0 "$(synced --engine v1.0.0)"
 says "the same --engine tag" "nothing to do"
 expect "the engine's mark after the same tag" "done" "$(pending)"
+
+# Matching installed bytes and .tags cannot finish an engine install if
+# the saved generation is inconsistent (server.md, Installing by class).
+for marker in missing six; do
+  fresh_server
+  expect "install the engine before a $marker marker" 0 "$(run --engine v1.0.0)"
+  expect "leave the engine pending" 1 "$(FAKE_SYNC_FAIL="bin/ti-engine v1.2.0 *" synced --engine v1.2.0)"
+  expect "the engine's mark before retry" pending "$(pending)"
+  saved=$TI_PREFIX/releases/v1.0.0
+  if test "$marker" = missing; then rm "$saved/.programs"; else echo six >"$saved/.programs"; fi
+  expect "same --engine tag with a $marker marker" 1 "$(run --engine v1.0.0)"
+  expect "the engine's mark after a $marker marker" pending "$(pending)"
+done
 
 # The copies a put-back needs are on disk before anything is replaced: the
 # hand-installed build and the engine snapshot may have no other copy.
