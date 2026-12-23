@@ -248,6 +248,37 @@ func TestPhoneSendersMaskOverlappingConfiguredAccounts(t *testing.T) {
 	}
 }
 
+// A configured account that overlaps a redacted key occurrence is masked
+// whole on both phone channels, so no digit survives past the key
+// (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneSendersMaskConfiguredAccountOverlappingKey(t *testing.T) {
+	const configured = "U123456789"
+	const text = "refusal:xU123456789y"
+	a := report.Alert{
+		Key: "refusal:xU12345678", AccountID: "node1", Kind: report.KindIncompleteReadDelivery,
+		Title: "node1: " + text, Body: "Waiting for " + text,
+	}
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	n := ntfySender{server: "https://ntfy.example", topic: "t", client: client, account: configured}
+	p := &pushoverSender{url: defaultPushoverURL, token: "t", user: "u", client: client, account: configured}
+	if err := n.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	const title = "node1: [redacted]y"
+	if got := r.to("ntfy.example"); len(got) != 1 || got[0] != title+"\nWaiting for [redacted]y" {
+		t.Errorf("ntfy: want the key and account masked as one, got %q", got)
+	}
+	form := singlePushoverForm(t, r)
+	message := form.Get("message")
+	if form.Get("title") != title || !strings.HasPrefix(message, title+"\n\n") || strings.Contains(message, "9y") {
+		t.Errorf("Pushover: want the key and account masked as one, got %q", form)
+	}
+}
+
 func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
 	t.Helper()
 	a := report.Alert{

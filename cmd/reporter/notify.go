@@ -439,6 +439,14 @@ func matchAccountLiteral(text, id string, match func(start, end int)) {
 // A known number can extend past the eight-digit U match, and a paper
 // match can extend past a known number. Neither may shorten the other.
 func maskInWordAccounts(text string, accounts []string) string {
+	return redactSpans(text, accountSpans(text, accounts), func(gap string) string { return gap })
+}
+
+// accountSpans indexes the in-word and configured account matches in text
+// by start offset, plus every occurrence of each extra literal such as a
+// redacted key, so overlapping matches merge into one redaction (ADR 0028).
+// It returns nil when nothing matches.
+func accountSpans(text string, accounts []string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
 	// matches at every position. Only the longest match at each start matters.
 	var ends []int
@@ -458,8 +466,19 @@ func maskInWordAccounts(text string, accounts []string) string {
 			matchAccountLiteral(text, id, record)
 		}
 	}
+	for _, literal := range extra {
+		if literal != "" && len(literal) <= len(text) {
+			matchAccountLiteral(text, literal, record)
+		}
+	}
+	return ends
+}
+
+// redactSpans replaces each merged span from accountSpans with one
+// redaction and passes the text between spans through gap.
+func redactSpans(text string, ends []int, gap func(string) string) string {
 	if ends == nil {
-		return text
+		return gap(text)
 	}
 	var masked strings.Builder
 	end := 0
@@ -468,12 +487,12 @@ func maskInWordAccounts(text string, accounts []string) string {
 			continue
 		}
 		if start >= end {
-			masked.WriteString(text[end:start])
+			masked.WriteString(gap(text[end:start]))
 			masked.WriteString(report.Redacted)
 		}
 		end = max(end, stop)
 	}
-	masked.WriteString(text[end:])
+	masked.WriteString(gap(text[end:]))
 	return masked.String()
 }
 
@@ -514,12 +533,10 @@ func phoneCopy(a report.Alert, configured ...string) report.Alert {
 	field := mask
 	if a.Key != "" && mask(a.Key) != a.Key {
 		key := a.Key
+		// Key occurrences and account matches are found in the original
+		// text and merged, so a key cannot cut an account short (ADR 0028).
 		field = func(text string) string {
-			parts := strings.Split(text, key)
-			for i := range parts {
-				parts[i] = mask(parts[i])
-			}
-			return strings.Join(parts, report.Redacted)
+			return redactSpans(text, accountSpans(text, accounts, key), mask)
 		}
 		a.Key = report.Redacted
 	}
