@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -9,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -185,6 +188,30 @@ func TestPhoneMasksAccountAfterUnparsableEscapes(t *testing.T) {
 		kept := escape[:strings.LastIndex(escape, `\`)+1]
 		if want := "order " + kept + "[redacted] and " + kept + "[redacted]"; got != want {
 			t.Errorf("%s: got %q, want %q", escape, got, want)
+		}
+	}
+}
+
+// The in-word pattern finds neither a short live number, one behind two
+// capitals nor one behind another letter, so after an escape only the escape
+// rule masks them, whether or not the escape parses (alerts-and-dashboard.md,
+// "Account numbers on the phone", internal/accountid). No account is
+// configured; the numbers are synthetic.
+func TestPhoneMasksOtherAccountShapesAfterEscapes(t *testing.T) {
+	for _, account := range []string{"U0004", "AB00005", "X000000006"} {
+		if !accountid.Is(account) || inWordAccount.MatchString(account) {
+			t.Fatalf("%s: want an account number the in-word pattern does not find", account)
+		}
+		// Each escape maps to the part of it that stays readable: all of a
+		// parsed one, and up to the last backslash of one that cannot be.
+		for escape, kept := range map[string]string{
+			`\n`: `\n`, `\x1f`: `\x1f`, `\u2028`: `\u2028`,
+			`\e`: `\`, `\ud83d\ude00`: `\ud83d\`,
+		} {
+			got := phoneCopy(report.Alert{Body: "order " + escape + account + " refused"}).Body
+			if want := "order " + kept + "[redacted] refused"; got != want {
+				t.Errorf("%s%s: got %q, want %q", escape, account, got, want)
+			}
 		}
 	}
 }
@@ -392,24 +419,50 @@ func TestPhoneKeepsDigitBearingHostAndInstance(t *testing.T) {
 }
 
 // A waiting delivery names the instance, but its order data can still
-// contain the journal's configured account (ADR 0025, ADR 0028).
+// contain the journal's configured account (ADR 0025, ADR 0028). A live
+// number of six digits inside a word is one no pattern finds, so only the
+// account the reporter passes from the journal to both senders masks it: with
+// a journal naming another account it stays readable
+// (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
-	dir := t.TempDir()
-	logPath, record := filepath.Join(dir, "paper.log"), filepath.Join(dir, "episode")
-	writeEntriesLog(t, logPath, paperEntries(t, false)[:1])
-	writeEpisode(t, record, t0, `"xDU1234567y"`)
-	r := &relay{sent: map[string][]string{}}
-	args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-account", "boost", "-incomplete-read", record, "-channel", "ntfy,pushover"}
-	getenv := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_PUSHOVER_APP_TOKEN": "t", "TI_PUSHOVER_USER_KEY": "u", "TI_HEARTBEAT": "off"})
-	if err := run(args, getenv, func() time.Time { return t0.Add(30 * time.Minute) }, io.Discard, &http.Client{Transport: r}); err != nil {
+	const account, delivery = "U000007", "xU000007y"
+	for _, tc := range []struct{ name, configured, want string }{
+		{"configured", account, "x[redacted]y"},
+		{"another_account", "U0000001", delivery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath, record := filepath.Join(dir, "live.log"), filepath.Join(dir, "episode")
+			writeEntriesLog(t, logPath, []journal.Entry{configurationFor(t, tc.configured)})
+			writeEpisode(t, record, t0, `"`+delivery+`"`)
+			r := &relay{sent: map[string][]string{}}
+			args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-account", "boost", "-incomplete-read", record, "-channel", "ntfy,pushover"}
+			getenv := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_PUSHOVER_APP_TOKEN": "t", "TI_PUSHOVER_USER_KEY": "u", "TI_HEARTBEAT": "off"})
+			if err := run(args, getenv, func() time.Time { return t0.Add(30 * time.Minute) }, io.Discard, &http.Client{Transport: r}); err != nil {
+				t.Fatal(err)
+			}
+			form := singlePushoverForm(t, r)
+			for channel, got := range map[string]string{"ntfy": strings.Join(r.to("ntfy.sh"), "\n"), "pushover title": form.Get("title"), "pushover message": form.Get("message")} {
+				if !strings.Contains(got, "boost: delivery "+tc.want) || tc.want != delivery && strings.Contains(got, account) {
+					t.Errorf("%s: want delivery %q on the instance alert, got %q", channel, tc.want, got)
+				}
+			}
+		})
+	}
+}
+
+// configurationFor is a live Boost run's configuration entry naming account,
+// which must be a live number (an IBKR paper number begins DU).
+func configurationFor(t *testing.T, account string) journal.Entry {
+	t.Helper()
+	entry := boostEntries(t, event.TradingModeLive, false)[0]
+	var cfg event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(entry.Envelope.Payload, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	form := singlePushoverForm(t, r)
-	for _, got := range []string{strings.Join(r.to("ntfy.sh"), "\n"), form.Get("title"), form.Get("message")} {
-		if strings.Contains(got, "DU1234567") || !strings.Contains(got, "boost: delivery x[redacted]y") {
-			t.Errorf("want the journal account masked on the instance alert, got %q", got)
-		}
-	}
+	cfg.AccountID = account
+	entry.Envelope = envelope(t, 1, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "cfg", t0.Add(-time.Hour), cfg)
+	return entry
 }
 
 // A known number anywhere in a key hides the entire key, including
