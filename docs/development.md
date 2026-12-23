@@ -301,13 +301,37 @@ does not fail a run. The versions and checksums are unchanged by this.
 
 - The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
   --retry-all-errors --connect-timeout 30 --max-time 300`. Use the default
-  shell and start each download block with `set -euo pipefail`. The checksum
-  check must immediately follow the fetch. The URL ends the curl command so
-  the shell cannot exit successfully between the fetch and the check.
+  shell and start each download block with `set -euo pipefail`; a `shell:`
+  key anywhere in a workflow is refused. The guard scans the full text of
+  every `.yml` and `.yaml` file in `.github/workflows/` for shell overrides,
+  regardless of layout, indentation or comment position. It refuses
+  `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
+  of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
+  a quoted mapping key (`'key':`, `"key":`), or a carriage return or Unicode
+  line break (U+0085, U+2028, U+2029). These patterns apply inside comments
+  and quoted values too. The Go-module prefetch check also refuses a workflow
+  with a line at two spaces that is not a job heading (a lowercase name and a
+  colon), or
+  with any top-level key after `jobs:`. Workflow files are read with their
+  line endings untranslated.
+  To recognise a download, the guard still requires the literal block layout
+  used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
+  six spaces, with no trailing comment. Indent the commands beneath it.
+  The checksum check must immediately follow the fetch.
+  The URL ends the curl command so the shell cannot exit successfully between
+  the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
-  `scripts/go-mod-download.sh` in an unconditional step. It tries
-  `go mod download` up to three times, waiting 5 s and then 10 s.
+  `./scripts/go-mod-download.sh` in an unconditional step. These jobs and
+  their workflows set no `defaults` (the whole-file refusal above applies).
+  Through that step, use block mappings and align each step's keys with its first key after
+  the dash. Only the step's own `run` is a command. Before the fetch, the
+  guard accepts action steps, the pinned shellcheck setup and simple
+  `true`, `echo` or `printf` commands. It reads those `run` blocks as
+  written, so a line starting with `#` inside one is a command, and it
+  refuses a line that leaves a quote open or ends in a backslash. Run all Go commands, all make targets
+  (including `deps`) and repository scripts after the fetch.
+  The script tries `go mod download` up to three times, waiting 5 s and then 10 s.
   It stops immediately on `checksum mismatch`, `checksum error`,
   `SECURITY ERROR`, `missing go.sum entry` or `malformed go.sum`. Go also says
   `verifying` when a checksum database lookup times out or returns a 502.
@@ -441,7 +465,9 @@ session):
 - A command started in a group of its own (`Setpgid`) is ended with
   `procgroup.Kill(pid)` (`internal/procgroup`), which refuses any pid of 1 or
   below, so its target is never -1 (every process) or 0 (the caller's own
-  group). `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
+  group). It also refuses any pid above the largest 32-bit `pid_t`: kill(2)
+  narrows a wider Go `int`, so pid 2^32 + 1 (target -(2^32 + 1)) would reach
+  the kernel as -1, and pid 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
   `WaitGone` uses the same pid guard and only probes with signal 0; its
   polling is bounded and never sends a terminating signal. It treats EPERM
   from the probe as the group being gone: every service runs as one

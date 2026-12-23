@@ -99,6 +99,8 @@ case ${1:-} in
 #!/bin/bash
 # A stand-in for the engine: records what its unit handed it, then waits. On
 # SIGTERM it writes a marker and exits, as the real engine runs its shutdown.
+# It keeps the installed build's stamp, so a later provisioning pass still
+# sees operator beside its engine: buildinfo.Version=rehearsal
 trap 'echo terminated >"$TI_STATE_DIR/term-marker"; exit 0' TERM
 {
   echo "user=$(id -un)"

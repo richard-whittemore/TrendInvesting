@@ -96,7 +96,7 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 			unused = append(unused, d)
 		}
 	}
-	pass, err := shadow.WriteReport(out, build, reports, unused...)
+	pass, err := shadow.WriteReport(shadowReportWriter{ctx, out}, build, reports, unused...)
 	if err != nil {
 		return fmt.Errorf("engine shadow-replay: %w", err)
 	}
@@ -104,6 +104,21 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 		return errors.New("engine shadow-replay: FAIL: this build does not decide every recorded session as production did; see the report above (docs/manual/shadow-replay.md)")
 	}
 	return nil
+}
+
+// shadowReportWriter checks for interruption before the report body and
+// again before the verdict. A blocked body write can outlast the replay's
+// context (docs/manual/shadow-replay.md, "What can go wrong").
+type shadowReportWriter struct {
+	ctx context.Context
+	out io.Writer
+}
+
+func (w shadowReportWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, fmt.Errorf("interrupted before the verdict, so nothing is proved: %w", err)
+	}
+	return w.out.Write(p)
 }
 
 // readShadowDeclarations reads the change's declarations, if any, and
@@ -239,6 +254,19 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	if err != nil {
 		return fail("%v", err)
 	}
+	// The configuration supplies the strategy ID (ADR 0016), even when
+	// this build composes newer rules than the log records.
+	// The composed version is checked before any early stop below, so a
+	// configuration hashed differently cannot skip it (ADR 0016).
+	candidateID, candidateRules, err := shadow.CheckComposedVersion(comp.strategyVersion)
+	if err != nil {
+		report.IdentityRefused = true
+		return fail("%v", err)
+	}
+	if candidateID != id || comp.strategyID != id {
+		report.IdentityRefused = true
+		return fail("the candidate composed strategy_id %q and version %q for a configuration naming strategy_id %q", comp.strategyID, comp.strategyVersion, id)
+	}
 	report.Strategy, report.Account, report.Mode = comp.strategyID, comp.accountID, comp.mode
 	report.CandidateVersion = comp.strategyVersion
 
@@ -246,13 +274,22 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// decision: a build that reads the configuration differently starts a
 	// different run (ADR 0016).
 	var configuration []shadow.Difference
-	composed := comp.configEnvelope
-	composed.StrategyVersion = first.StrategyVersion
-	if detail := shadow.FirstDifference(first, composed); detail != "" {
+	addConfiguration := func(kind, detail string) {
 		configuration = append(configuration, shadow.Difference{
-			Kind: shadow.KindConfiguration, Session: shadow.SessionOf(first.EventTime), Record: 1, Input: first.ID, InputType: first.Type,
+			Kind: kind, Session: shadow.SessionOf(first.EventTime), Record: 1, Input: first.ID, InputType: first.Type,
 			Type: first.Type, ID: first.ID, Detail: detail,
 		})
+	}
+	composed := comp.configEnvelope
+	if detail := shadow.IdentityDifference(candidateID, candidateRules, composed.StrategyVersion); detail != "" {
+		// Approval setup or replay can fail before differences are reported.
+		// The identity still fails even an older log (ADR 0016).
+		report.IdentityRefused = true
+		addConfiguration(shadow.KindIdentity, detail)
+	}
+	composed.StrategyVersion = first.StrategyVersion
+	if detail := shadow.FirstDifference(first, composed); detail != "" {
+		addConfiguration(shadow.KindConfiguration, detail)
 	}
 	// A run is identified by its configuration hash (ADR 0016), so a build
 	// that hashes the recorded configuration differently cannot re-decide
@@ -272,8 +309,9 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 			return fail("%v", err)
 		}
 	}
-	run, err := shadow.Replay(ctx, recovery, shadowCandidate(comp))
+	run, err := shadow.Replay(ctx, recovery, shadowCandidate(comp), comp.strategyVersion)
 	if err != nil {
+		report.IdentityRefused = report.IdentityRefused || errors.Is(err, shadow.ErrComposedIdentity)
 		return fail("%v", err)
 	}
 	run.Differences = append(configuration, run.Differences...)
