@@ -110,10 +110,8 @@ func quantityCents(quantity, scale int64, price float64, up bool) *big.Rat {
 // FormatCents displays whole cents as dollars and cents, with a minus sign
 // below zero and no currency sign or separators. Journalled reconciliation
 // details carry this text and a replay reproduces them byte for byte (ADR
-// 0019), so it must not change. Dollars and cents are split before the sign
-// is taken off, so the lowest int64, which has no positive int64 counterpart,
-// prints as its amount like any other value; every other value prints exactly
-// as before.
+// 0019). Every int64 prints as its amount, the lowest included: dollars and
+// cents are split before the sign is removed, so no negation overflows.
 func FormatCents(cents int64) string {
 	dollars, rest := cents/100, cents%100
 	if cents < 0 {
