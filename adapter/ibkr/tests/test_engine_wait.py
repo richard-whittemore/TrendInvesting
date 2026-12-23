@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from connection import StopRequested
 from engine_client import EngineRejected
 from engine_double import LoggedEngine
 from loop import UNCHECKED, AdapterLoop, CallbacksUnsettled, _AskedOnItsOwnThread
@@ -194,6 +195,37 @@ class BetweenInputsTests(unittest.TestCase):
         self.assertEqual(sent, ["session:a"])
         with self.assertLogs("ibkr", "WARNING"):
             loop.step()
+        self.assertEqual(sent, ["session:a"])
+
+    def _two_inputs(self, loop, after_a):
+        sent = []
+        exchange = loop._exchange
+
+        def exchanged(envelope):
+            sent.append(envelope["id"])
+            reply = exchange(envelope)
+            if envelope["id"] == "session:a":
+                after_a()
+            return reply
+        loop._exchange = exchanged
+        for name in ("session:a", "session:b"):
+            loop.submit("market.session.closed", 1, {"period_end": SESSION_CLOSED, "instrument_ids": ["SPY"]},
+                        SESSION_CLOSED, input_id=name)
+        return sent
+
+    def test_a_stop_asked_during_the_settling_batch_sends_no_next_input(self):
+        loop = self.loop()
+        loop.start()
+
+        loop.conn.stop_event = threading.Event()
+
+        def stop_on_notice(event):
+            if event.name == "error":
+                loop.conn.stop_event.set()
+        sent = self._two_inputs(loop, lambda: (loop.conn.subscribe(stop_on_notice),
+                                               self.fake.callbacks.error(*FARM_OK)))
+        with self.assertRaises(StopRequested):
+            loop._drain()
         self.assertEqual(sent, ["session:a"])
 
 

@@ -2745,6 +2745,9 @@ class AdapterLoop:
                 self.conn._check_stop()
                 if self._callbacks_unsettled and not self._settle_callbacks():
                     return
+                # A stop may come in during the batch; never start another
+                # exchange after it (ADR 0027 section 4).
+                self.conn._check_stop()
                 entries = self.outbox.load()
                 if not entries:
                     return
