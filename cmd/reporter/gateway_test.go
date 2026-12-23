@@ -308,8 +308,38 @@ func TestGatewayPagesAtOnceWhenNoOutageStartCanBeSaved(t *testing.T) {
 	}
 }
 
+// A stored start ahead of the clock moves to the clock at every firing while
+// saves fail, so it counts as never saved and pages at once (docs/manual/
+// server.md, "After a clock step"; ADR 0019, "Alerting").
+func TestGatewayPagesAtOnceWhenAStartAheadOfTheClockCannotBeSaved(t *testing.T) {
+	g := newStandInGateway(t)
+	g.logout()
+	p := &policyRecorder{channel: "pushover"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	now := tuesday(12, 0)
+	ahead := now.Add(6 * time.Hour)
+	raw, err := json.Marshal(hostGateway{Since: &ahead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeErr := errors.New("disk full")
+	failStateWrites(t, writeErr)
+	if err := gatewayNoticeStepError(t, g, path, now, p); !errors.Is(err, writeErr) {
+		t.Fatalf("firing lost the write error: %v", err)
+	}
+	if len(p.alerts) != 1 {
+		t.Fatalf("delivered %d Gateway pages at the first firing, want 1", len(p.alerts))
+	}
+	if !strings.HasPrefix(p.alerts[0].Title, "State not saved. Acknowledge by hand. ") {
+		t.Fatalf("page does not warn of the failed save: %+v", p.alerts[0])
+	}
+}
+
 // The save warning leaves the incident's own title whole within the issue
-// tracker's title limit (alerts-and-dashboard.md, "Paging invariant").
+// tracker's title limit (maxIssueTitle, cmd/reporter/issues.go).
 func TestGatewaySaveWarningKeepsTheTitlesEnd(t *testing.T) {
 	g := newStandInGateway(t)
 	start := tuesday(12, 0)

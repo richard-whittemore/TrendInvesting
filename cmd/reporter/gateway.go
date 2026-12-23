@@ -270,6 +270,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	gkey := report.GatewayKey(target.scope(host))
 	escalationKey := channelKey("escalation", gkey)
 	var startAhead, ahead time.Duration
+	// A start ahead of the clock is moved to the clock below, a start that
+	// was never saved, so it does not count as saved.
+	savedStart := h.Since != nil && !h.Since.After(now)
 	if h.Since != nil && h.Since.After(now) {
 		startAhead = h.Since.Sub(now)
 		if sent[escalationKey].After(now) {
@@ -294,7 +297,6 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		t := now
 		h.Since = &t
 	}
-	savedStart := h.Since != nil
 	record := func() error {
 		raw, err := json.Marshal(hostGateway{delivered: deliveredOf(seen, sent, repeats, nil), Since: h.Since, Resolving: h.Resolving, Restarts: h.Restarts, Baseline: h.Baseline, Quiet: h.Quiet, StartFailing: h.StartFailing, RestartOnly: h.RestartOnly, Held: h.Held, SessionNotifiedThrough: h.SessionNotifiedThrough, SessionNotices: h.SessionNotices})
 		if err != nil {

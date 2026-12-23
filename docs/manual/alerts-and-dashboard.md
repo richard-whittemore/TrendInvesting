@@ -137,7 +137,13 @@ cannot resolve the other's page or maintenance hold.
 If the reporter cannot save the Gateway state before a page is due, it
 still sends the page under the usual routing rules. If no outage start
 was saved yet, the ten minutes cannot be counted, so the page goes out at
-once rather than after them (a restart window still holds it). While saves keep failing, the page repeats
+once rather than after them (a restart window still holds it). A saved
+start ahead of the clock after a clock step counts as not saved. With an
+escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
+such an outage waits for the session-near period while saves fail; ntfy
+still pages at every firing. The failing-start rule (the restart count)
+cannot count while saves fail, so a Gateway that keeps failing to start
+is not detected that way until a save works. While saves keep failing, the page repeats
 at every firing, and each Pushover page must be acknowledged by hand.
 The full notice and the Pushover page both warn that the save failed:
 the title starts "State not saved. Acknowledge by hand.", and the full

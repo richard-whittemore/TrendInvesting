@@ -1850,7 +1850,13 @@ is `host-gateway.json` in `/var/lib/trend-investing/reports/`.
 
 **If the Gateway state could not be saved.** The reporter still sends any
 page due at that check. An outage whose start could not be saved pages at
-once, without the ten-minute wait (a restart window still holds it).
+once, without the ten-minute wait (a restart window still holds it); so
+does a saved start ahead of the clock after a clock step. With an
+escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
+such an outage waits for the session-near period while saves fail; ntfy
+still pages at every check. The failing-start rule (the restart count)
+cannot count while saves fail, so a Gateway that keeps failing to start
+is not detected that way until a save works.
 While saves keep failing, the page repeats at every check (each Pushover
 page needs acknowledging by hand). Both the full notice and the Pushover
 page warn you about the failed save; their title starts "State not saved.
