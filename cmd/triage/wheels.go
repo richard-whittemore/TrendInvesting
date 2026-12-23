@@ -82,10 +82,12 @@ func (w *gitWorkspace) fetchWheels(ctx context.Context, tree string) error {
 	return nil
 }
 
-// gatePython is the python3 the gate's PATH finds, by absolute path, so the
-// interpreter that fetches the wheels is the one the gate installs them with
-// and a platform wheel fits it (a bare name would be looked up on the job's
-// own PATH). None on the gate's PATH is an error: the gate could not install
+// gatePython is the first executable python3 on the gate's PATH, by
+// absolute path, so the interpreter that fetches the wheels is, as far as the
+// job can tell, the one the gate installs them with, and a platform wheel
+// fits it (a bare name would be looked up on the job's own PATH). Should the
+// gate's own lookup differ, its install finds no fitting wheel and fails
+// closed. None on the gate's PATH is an error: the gate could not install
 // them either. With no gate PATH set, python3 by name.
 func (w *gitWorkspace) gatePython() (string, error) {
 	if w.gate.path == "" {

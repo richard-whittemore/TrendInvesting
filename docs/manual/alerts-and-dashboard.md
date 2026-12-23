@@ -1617,8 +1617,8 @@ The gate (the code the session wrote, when the job tests a fix):
   with no index, their hashes still checked; a missing wheel fails the check
   and the log names it), and no token of any kind. The wheels are fetched
   with the gate's own `python3` (the first on its PATH; none fails the
-  preparation), so a platform wheel fits it. Afterwards
-  every process the gate user still runs is ended
+  preparation), so a platform wheel fits it. Afterwards every process the
+  gate user still runs is ended
   (`pkill -KILL -U` with the gate user's own UID, the only target the job
   ever gives it, after `sudo -l` confirms the rule allows exactly that),
   the job checks with `ps` that none is left (a process still listed is

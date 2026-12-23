@@ -70,7 +70,13 @@ func TestTheJobFetchesThePinnedWheelsHashChecked(t *testing.T) {
 	}
 	pip := &pipStandIn{}
 	w := &gitWorkspace{run: pip, env: []string{"HOME=/Users/job", "PATH=/Users/job/bin:/usr/bin"},
-		gate: &gateBox{root: root, path: filepath.Join(bin, "missing") + ":" + bin}}
+		gate: &gateBox{root: root, path: strings.Join([]string{filepath.Join(bin, "missing"),
+			filepath.Join(bin, "unrunnable"), filepath.Join(bin, "folder"), bin}, ":")}}
+	// A python3 that is not an executable file is passed over, as exec does.
+	write(t, bin, "unrunnable/python3", "#!/bin/sh\n")
+	if err := os.MkdirAll(filepath.Join(bin, "folder", "python3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	start := time.Now()
 	if err := w.fetchWheels(context.Background(), tree); err != nil {
 		t.Fatal(err)
