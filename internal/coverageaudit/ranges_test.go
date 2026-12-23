@@ -67,7 +67,7 @@ func (c coverBuilder) indexBody(t *testing.T, fn ast.Node, body *ast.BlockStmt) 
 					// synthetic brace. A slash immediately after else
 					// puts that scan inside a comment our tokens omit.
 					if len(n.List) == 0 && c.text[c.file.Offset(start)] == '/' {
-						return false
+						t.Fatalf("%s:%d: empty else counter starts inside a comment", c.file.Name(), c.file.PositionFor(start, false).Line)
 					}
 				}
 			}

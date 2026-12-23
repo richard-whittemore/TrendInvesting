@@ -405,9 +405,11 @@ The audit reads statement text as Go tokens. It drops comments, leading and trai
 
 The audit indexes every non-test Go source selected for coverage under `internal/`, even if the profile never names the file. It rejects a `//line` directive that changes the reported basename of a function declaration or outermost function literal. Go uses that basename with physical counter coordinates, so matching counters from two files can merge under one name. The audit also rejects profile records for `_test.go` files, which Go skips during instrumentation.
 
+The audit runs `go list` with its own build settings. It rejects selected sources with a `//go:build` or `// +build` constraint and any file listed in `CgoFiles`. Otherwise, a change in build tags (including `race`) or cgo settings could make the inventory differ from the files instrumented for a supplied profile.
+
 Before assigning occurrences, the audit requires exactly one record for every counter Go derives from each audited file's tokens and syntax tree. Both ends must match the same range, even when a shorter span would contain only complete tokens. A missing or repeated counter can shift a later block into another block's exclusion, so the audit reports the file and span and stops.
 
-Go can stop before a header's opening `{` or at the start of the line after the last line of code, even inside a trailing comment. A gap within a statement keeps that statement together. A range with no code can have a zero-width counter, including before a leading nested block. Empty switches and selects have no body counter. The audit keeps raw strings whole and reports the file and span for malformed coordinates or a range mismatch.
+Go can stop before a header's opening `{` or at the start of the line after the last line of code, even inside a trailing comment. A gap within a statement keeps that statement together. A range with no code can have a zero-width counter, including before a leading nested block. Empty switches and selects have no body counter. The audit rejects an empty `else` when a comment immediately follows the keyword without whitespace because Go starts scanning inside the comment. The audit keeps raw strings whole and reports the file and span for malformed coordinates or a range mismatch.
 
 The audit fails in both directions: an unlisted statement that becomes uncovered, and a listed one that becomes covered or no longer exists. It generates its own coverage profile, so `go test ./...` enforces it. Prefer this default whenever inputs have changed.
 

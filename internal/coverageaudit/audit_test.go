@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/scanner"
 	"go/token"
@@ -301,11 +302,19 @@ func checkProfileFreshness(t *testing.T, root, path string) {
 	}
 }
 
-// auditedSources indexes the files selected by Go for the coverage run.
-// A //line directive can merge all of a file's counters into another file
+// auditedSources indexes Go files selected by the audit's build configuration.
+// Build constraints and cgo can change the file set between runs, and a
+// //line directive can merge all of a file's counters into another file
 // (docs/development.md, "The uncovered-branch audit").
 func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 	t.Helper()
+	// Go's test cache cannot see directory reads in the go list subprocess.
+	// Read them here so adding a source file invalidates a cached success.
+	if err := filepath.WalkDir(filepath.Join(root, "internal"), func(_ string, _ fs.DirEntry, err error) error {
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command("go", "list", "-find", "-json=ImportPath,GoFiles,CgoFiles", auditedPackages)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
@@ -326,7 +335,10 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 			t.Fatalf("decode audited sources: %v", err)
 		}
 		dir := strings.TrimPrefix(pkg.ImportPath, modulePath)
-		for _, file := range append(pkg.GoFiles, pkg.CgoFiles...) {
+		if len(pkg.CgoFiles) != 0 {
+			t.Fatalf("%s/%s: cgo can change the set of instrumented files", dir, pkg.CgoFiles[0])
+		}
+		for _, file := range pkg.GoFiles {
 			rel := dir + "/" + file
 			sources[rel] = readSource(t, filepath.Join(root, filepath.FromSlash(rel)))
 		}
@@ -529,9 +541,19 @@ func readSource(t *testing.T, path string) *sourceFile {
 	}
 
 	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, path, text, parser.SkipObjectResolution)
+	parsed, err := parser.ParseFile(fset, path, text, parser.SkipObjectResolution|parser.ParseComments)
 	if err != nil {
 		t.Fatalf("parse %s: %v", path, err)
+	}
+	for _, group := range parsed.Comments {
+		if group.Pos() > parsed.Package {
+			break
+		}
+		for _, comment := range group.List {
+			if constraint.IsGoBuild(comment.Text) || constraint.IsPlusBuild(comment.Text) {
+				t.Fatalf("%s: build constraint can change the set of instrumented files", path)
+			}
+		}
 	}
 	builder := coverBuilder{sourceFile: src, file: fset.File(parsed.Pos())}
 	builder.index(t, parsed)

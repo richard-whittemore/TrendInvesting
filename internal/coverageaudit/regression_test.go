@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+// auditRoot creates a module with an internal package that go list can
+// discover (docs/development.md, "The uncovered-branch audit").
 func auditRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -232,18 +234,24 @@ func TestSignatureCountersCannotShiftOccurrence(t *testing.T) {
 }
 
 // Reject invented zero-width counters in empty switch and select bodies
-// and in a comment glued to else (docs/development.md, "The uncovered-branch audit").
+// (docs/development.md, "The uncovered-branch audit").
 func TestSuppliedProfileRejectsSkippedBodies(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ body, span string }{
 		{"switch x {}", "5.13,5.13"},
 		{"select {}", "5.11,5.11"},
-		{"if x {} else/*note*/{}", "5.16,5.16"},
 	} {
 		t.Run(tt.body, func(t *testing.T) {
 			requireAuditFailure(t, "invalid-span:"+tt.span+" 0 0:"+tt.body, "internal/sample/sample.go:"+tt.span)
 		})
 	}
+}
+
+// TestSuppliedProfileRejectsGluedElseComment supplies every counter except
+// the one starting inside the comment (docs/development.md, "The uncovered-branch audit").
+func TestSuppliedProfileRejectsGluedElseComment(t *testing.T) {
+	t.Parallel()
+	requireAuditFailure(t, "glued-else", "internal/sample/sample.go:5: empty else counter starts inside a comment")
 }
 
 // TestMalformedCoordinatesNameFileAndSpan checks that coordinate errors
@@ -371,6 +379,23 @@ func TestSuppliedProfileIgnoresPackagesOutsideAuditScope(t *testing.T) {
 	}
 }
 
+// TestSuppliedProfileRejectsBuildDependentSources keeps the inventory
+// independent of build tags and cgo (docs/development.md, "The uncovered-branch audit").
+func TestSuppliedProfileRejectsBuildDependentSources(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, source, reason string }{
+		{"go:build", "//go:build race || !race\n\npackage sample\n", "build constraint"},
+		{"+build", "// +build race !race\n\npackage sample\n", "build constraint"},
+		{"cgo", "package sample\nimport \"C\"\n", "cgo"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			requireAuditFailure(t, "build-source:"+tt.source, "internal/sample/sample.go: "+tt.reason)
+		})
+	}
+}
+
+// TestSuppliedProfileRejectsTestFile rejects records for test files because
+// Go skips them during instrumentation (docs/development.md, "The uncovered-branch audit").
 func TestSuppliedProfileRejectsTestFile(t *testing.T) {
 	t.Parallel()
 	requireAuditFailure(t, "test-file", "test file internal/sample/sample_test.go")
@@ -599,6 +624,15 @@ func TestCoverageAuditFailure(t *testing.T) {
 	}
 	if scenario == "truncated-expression" {
 		expressionAndGuard(t, "5.3,5.15")
+		return
+	}
+	if scenario == "glued-else" {
+		profileSpan(t, "if x {} else/*note*/{}", "5.3,5.8", "1 1", "5.9,5.9 0 1")
+		return
+	}
+	if source, ok := strings.CutPrefix(scenario, "build-source:"); ok {
+		t.Setenv("CGO_ENABLED", "1")
+		profileSource(t, source)
 		return
 	}
 	if scenario == "merged-init" {
