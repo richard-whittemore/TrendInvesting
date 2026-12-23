@@ -624,3 +624,13 @@ func TestRulesVersionDeclaresContradictorySellListings(t *testing.T) {
 		t.Fatal("want 1.45.0 or later once a broker listing can override a sell's release or end")
 	}
 }
+
+// Retiring a listed IRA order now leaves a refusal in the journal (ADR
+// 0016 and ADR 0026, point 2, note of 2026-12-18).
+func TestRulesVersionDeclaresMomentumListingRefusal(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.45.0" {
+		t.Fatal("want 1.46.0 or later once an IBKR listing prevents an IRA order's retirement")
+	}
+}

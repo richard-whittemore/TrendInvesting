@@ -50,9 +50,10 @@ type ReportedOrder struct {
 	Filled   int64
 	Terminal bool
 	Fills    map[string]TargetWeightFillPayload // its fills read, by fill id
-	// Venue is set once a lifecycle report or a fill on it is read, or one
-	// the run refused names it (Refused): the venue received it, or may
-	// have, so it can no longer be retired as never sent.
+	// Venue is set once a lifecycle report or a fill on it is read, one
+	// the run refused names it (Refused), or IBKR lists it among open orders
+	// (ADR 0026, point 2, note of 2026-12-18). It can no longer be retired
+	// as never sent.
 	Venue bool
 }
 
@@ -187,9 +188,9 @@ func (r *OrderReports) Refused(in Envelope, others ...*OrderReports) {
 // send (the owner's decision of 2026-10-22; ADR 0026, point 2, "Boost",
 // amended 2026-10-22). It must name a released order that is not terminal,
 // describe it as released (OrderRetiredPayload's Describes), and name one no
-// venue has reported on: a lifecycle report or a fill shows the venue
-// received it, so it was sent, and one the run refused that it may have been
-// (Refused). Once read the order is terminal with nothing
+// venue has named (Venue). A listing, lifecycle report or fill shows the
+// venue received it, and a refused report means it may have (Refused).
+// Once read the order is terminal with nothing
 // filled, so a later venue report on it is refused as on any terminal order.
 func (r *OrderReports) Retire(p OrderRetiredPayload) (*ReportedOrder, error) {
 	o, err := r.CheckRetire(p)

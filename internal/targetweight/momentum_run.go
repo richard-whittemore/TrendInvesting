@@ -1258,15 +1258,26 @@ func (r *momentumRun) applyLifecycle(in event.Envelope) ([]event.Envelope, error
 	return nil, nil
 }
 
+// learnListings marks each IRA release IBKR lists by client order ID and
+// instrument. A later snapshot without it cannot undo the evidence that
+// IBKR received it (ADR 0026, point 2, note of 2026-12-18).
+func (r *momentumRun) learnListings(listed []event.BrokerOrder) {
+	for _, l := range listed {
+		if o, ok := r.orders.Order(l.ClientOrderID); ok && l.ClientOrderID != "" && o.Released.InstrumentID == l.InstrumentID {
+			o.Venue = true
+		}
+	}
+}
+
 // applyRetired reads the retirement of an order the adapter never sent
 // (execution.order.retired): its session ended before the adapter could
 // send it, or the owner retired an order the adapter can never send (the
 // owner's decision of 2026-10-22; ADR 0026, point 2, "Boost", amended
 // 2026-10-22, read alike here). By the shared report rule
 // (event.OrderReports' Retire) it must name an order this run released, as
-// released, that no venue has reported on, in a report this run read or
-// refused (refusedReport), and that is not terminal; it then
-// ends the order with nothing filled, as a venue's cancellation of an
+// released, that no venue has named in a listing (learnListings) or a
+// report this run read or refused (refusedReport), and that is not terminal.
+// It ends the order with nothing filled, as a venue's cancellation of an
 // unfilled order would: the gate no longer counts a sell as pending, a buy
 // commits nothing more, a retired sell means the rebalance's buy phase is
 // never started, and once the rebalance's orders are all terminal the next

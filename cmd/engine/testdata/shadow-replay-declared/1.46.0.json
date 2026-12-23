@@ -1,0 +1,3 @@
+{"declarations": [
+  {"reference": "docs/manual/momentum.md#an-ira-order-ibkr-listed", "reason": "an IRA order IBKR listed reached the venue, so retiring it as never sent now records a refusal", "strategy": "momentum", "record_type": "strategy.input.refused", "kind": "new", "record_id": "input-refused:order-retired:*"}
+]}

@@ -253,8 +253,12 @@ again it goes on. You then get the same routine "order … retired (owner
 retired)" message; the same sell-ended page follows for a momentum sell
 retired with shares unsold.
 
-Either way, in every strategy, the engine reads the retirement as an order
-that ended with nothing filled. Boost no longer waits for IBKR's word on it,
+If IBKR has listed the order as open under its client order ID and
+instrument, the engine refuses either kind of retirement. This applies to
+Boost and, from rules version 1.46.0, to the [Traditional IRA](momentum.md#an-ira-order-ibkr-listed).
+
+When the engine accepts a retirement, the order ends with nothing filled.
+Boost no longer waits for IBKR's word on it,
 no longer counts a retired sell as shares being sold, and plans the
 difference to its target again at its next decision (recorded as a re-plan
 for an `unfilled` order, [boost](boost.md)). The sale back to 98% is read the

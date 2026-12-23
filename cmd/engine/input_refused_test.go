@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,7 +12,70 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
+
+// Under 1.45.0 the IRA could retire an order IBKR had listed. Replaying
+// that retirement adds one refusal (ADR 0026, point 2, note of 2026-12-18).
+func TestShadowReplayDeclaresListedIRARetirement(t *testing.T) {
+	run := newReleasingRun(t, event.TargetWeightStrategyMomentum, t.TempDir())
+	stop := startEngine(t, run.opts)
+	client, next, o, at := run.release(run.opts.socketPath)
+	send := func(kind string, version uint32, id string, payload any) error {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := client.Decide(context.Background(), event.Envelope{
+			ID: id, Type: kind, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version,
+			EventTime: at, RecordedAt: at, Sequence: next, Source: feedSource(t, kind),
+			StrategyVersion: run.version, ConfigurationHash: run.hash, PayloadHash: event.HashPayload(raw), Payload: raw,
+		})
+		next = reply.Sequence + 1
+		return err
+	}
+	err := send(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:listed", event.BrokerSnapshotPayload{
+		AccountID: o.AccountID, AsOf: at, NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{},
+		OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-1", ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID,
+			Side: o.Side, RemainingQuantity: o.Quantity, Status: event.BrokerOrderWorking}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "order-retired:" + o.ClientOrderID
+	err = send(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, id, event.OrderRetiredPayload{
+		AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+		Quantity: o.Quantity, LimitPrice: o.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over",
+		RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at,
+	})
+	if err == nil || !strings.Contains(err.Error(), "a venue record names") {
+		t.Fatalf("retirement of the listed order: %v", err)
+	}
+	_ = client.Close()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	r := recoverFile(t, run.opts.logPath)
+	end, err := restart.ReadEndState(r.Entries, o.AccountID, "run.log")
+	if err != nil || end.Rebalance == nil || !slices.Contains(end.Rebalance.ClientOrderIDs, o.ClientOrderID) {
+		t.Fatalf("restart lost the listed order: %+v, %v", end.Rebalance, err)
+	}
+
+	// The old engine accepted the retirement and emitted nothing for it.
+	r.Entries = slices.DeleteFunc(r.Entries, func(e journal.Entry) bool { return e.Envelope.ID == "input-refused:"+id })
+	before := rewriteLog(t, "before.log", r, underRules(t, r.Header, "1.45.0"), nil, nil)
+	repo := filepath.Join("..", "..")
+	report, err := shadowReplayOf(t, "-repo", repo, before)
+	if err == nil || !strings.Contains(report, "FAIL: 1 undeclared difference(s)") || !strings.Contains(report, "input-refused:"+id) {
+		t.Fatalf("undeclared: %v\n%s", err, report)
+	}
+	expected := filepath.Join("testdata", "shadow-replay-declared", "1.46.0.json")
+	report, err = shadowReplayOf(t, "-repo", repo, "-expected", expected, before)
+	if err != nil || !strings.Contains(report, "1 declared difference(s)") {
+		t.Fatalf("declared: %v\n%s", err, report)
+	}
+}
 
 // refusedReportsExpected declares, for the server's logs recorded under
 // rules before 1.43.0, the one record each refused venue report gains

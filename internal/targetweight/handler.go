@@ -408,7 +408,10 @@ import (
 //     still working than the release, fills, earlier listings or end allow
 //     (ADR 0026, points 2.5 and 4). Under 1.44.0 the earlier facts could
 //     leave more shares free, changing an exit or the sale back to 98%.
-const RulesVersion = "1.45.0"
+//   - 1.46.0 refuses to retire an IRA order as never sent once IBKR lists
+//     it (ADR 0026, point 2, note of 2026-12-18). Where 1.45.0 ended
+//     the order, this records a refusal and leaves the rebalance open.
+const RulesVersion = "1.46.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -1566,7 +1569,11 @@ func (h *Handler) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, erro
 	if err != nil {
 		return nil, fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
-	h.learnListings(p.OpenOrders)
+	if h.momentum != nil {
+		h.momentum.learnListings(p.OpenOrders)
+	} else {
+		h.learnListings(p.OpenOrders)
+	}
 	return h.observed(in, p.AsOf, obs)
 }
 

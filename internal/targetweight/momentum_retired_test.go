@@ -60,6 +60,51 @@ func TestRetiredOrdersEndARebalanceInProgress(t *testing.T) {
 	}
 }
 
+// A listing alone proves the IRA order reached IBKR, even after it drops
+// off the next snapshot. Only that order keeps the rebalance open (ADR
+// 0026, point 2, note of 2026-12-18).
+func TestMomentumRetirementAfterIBKRListing(t *testing.T) {
+	orders := januaryReleases(t)
+	first := orders[0]
+	for _, tc := range []struct {
+		name, listed, february string
+	}{
+		{"listed", first.ClientOrderID, "withheld:rebalance-in-progress"},
+		{"unlisted", "another-order", "decided:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusals := map[string]string{}
+			if tc.listed == first.ClientOrderID {
+				refusals["order-retired:"+first.ClientOrderID] = "a venue record names"
+			}
+			r := simulateMomentum(t, momentumOptions{silentVenue: true, refusals: refusals, beforeClose: func(s *stream, session string) []event.Envelope {
+				open := []event.BrokerOrder{}
+				switch session {
+				case "2025-02-26":
+					open = append(open, event.BrokerOrder{BrokerOrderID: "ib-1", ClientOrderID: tc.listed,
+						InstrumentID: first.InstrumentID, Side: first.Side, RemainingQuantity: first.Quantity, Status: event.BrokerOrderWorking})
+				case "2025-02-27":
+				case "2025-02-28":
+					var out []event.Envelope
+					for _, o := range orders {
+						out = append(out, retiredAt(t, s, "order-retired:"+o.ClientOrderID, session, o))
+					}
+					return out
+				default:
+					return nil
+				}
+				at := closeOf(session)
+				return []event.Envelope{s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:"+session, at,
+					event.BrokerSnapshotPayload{AccountID: iraAccount, AsOf: at, NetLiquidation: 10000, ExcessLiquidity: 10000,
+						Positions: []event.BrokerPosition{}, OpenOrders: open})}
+			}})
+			if got := withheldReasons(t, r); !equalStrings(got, []string{"decided:", tc.february}) {
+				t.Errorf("decisions %v, want February %s", got, tc.february)
+			}
+		})
+	}
+}
+
 // TestAMomentumRetirementMustNameAnOrderNoVenueReceived: a retirement is
 // refused, and the hold stands, unless it is for this account and names an
 // order the run released, as released, that is not terminal; a dry-run,

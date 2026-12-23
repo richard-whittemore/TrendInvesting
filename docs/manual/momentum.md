@@ -257,6 +257,19 @@ reports the order finished or you clear it
 (`docs/runbooks/missed-rebalance.md`; [operator](operator.md), "A
 rebalance clearance").
 
+### An IRA order IBKR listed
+
+If IBKR ever lists an IRA order as open under its client order ID and
+instrument, the order reached IBKR. From rules version 1.46.0, the engine
+refuses to retire it as never sent, even if no fill or status report arrived
+and the order has since disappeared from the list. This applies to both
+the adapter's automatic retirement and your `relay.py retire` command
+(ADR 0026, point 2, note of 2026-12-18).
+
+The engine records the refusal and leaves the order open. Check the order
+and any fills at IBKR before following the [restart procedure](restart.md).
+Other orders that never went out can still be retired.
+
 ## The hard limits in plain words
 
 Every planned order, Boost's and the IRAs', goes through the risk gate

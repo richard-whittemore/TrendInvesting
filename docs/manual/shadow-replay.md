@@ -446,6 +446,12 @@ program's as larger than expected, or still working after its end
 ([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
 A log in which that changed a decision fails until you have looked at it.
 
+`1.46.0.json` declares only a new Momentum refusal record for a retirement
+(`input-refused:order-retired:*`). Earlier rules could retire an
+[IRA order IBKR listed](momentum.md#an-ira-order-ibkr-listed) as never
+sent. Check that each declared refusal is for such an order. Any later
+change to a rebalance still fails the replay and needs investigation.
+
 ## At a fresh-run approval
 
 Run it before you approve a fresh run on a new build
