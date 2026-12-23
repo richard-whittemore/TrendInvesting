@@ -181,7 +181,9 @@ class GatewayLoginTests(unittest.TestCase):
         marker = "synthetic-marker-XYZ"
         for line, reason in ((marker, "not a KEY=value assignment"),
                              (f"{marker}=fixture", "unknown key"),
-                             ("TWS_PASSWORD", "not a KEY=value assignment")):
+                             ("TWS_PASSWORD", "not a KEY=value assignment"),
+                             (f"TWS_PASSWORD={marker}\x00", "NUL byte"),
+                             (f"# {marker}\x00", "NUL byte")):
             with self.subTest(line=line):
                 selected = self.login()
                 selected.write_text(f"# login\n\n{line}\n" + selected.read_text())

@@ -90,8 +90,9 @@ and reason without quoting the line, for example
 Count from 1, including empty lines and comments. Correct that line with
 `sudo ti-secrets edit ibkr-login-joint.env` for `joint`, substituting the
 filename from the journal for any other selection. NUL bytes are forbidden
-anywhere in the file. The renderer checks before parsing and reports only
-`NUL byte` (exit 64) if it finds one.
+anywhere in the file, comments included. Staging names the first line holding
+one, for example `... (joint): line 3: NUL byte`, and the renderer, which checks
+again before parsing, reports only `NUL byte` (exit 64).
 
 Show or switch the selection without editing any secret:
 

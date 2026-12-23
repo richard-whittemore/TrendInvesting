@@ -85,6 +85,10 @@ try:
     selected_login = f"{login_name} selected by {selector} ({selection})"
     fields = {}
     for line_number, line in enumerate(content.split(b"\n"), start=1):
+        # A NUL byte is forbidden on every line, comments included, and is
+        # named for what it is (docs/runbooks/gateway-login.md).
+        if b"\x00" in line:
+            refuse(f"{selected_login}: line {line_number}: NUL byte")
         if not line or line.startswith(b"#"):
             continue
         key, separator, value = line.partition(b"=")
