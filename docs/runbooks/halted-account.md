@@ -50,7 +50,7 @@ approve.
 | `broker-holding`, `sell-exceeds-holding` (Degraded) | a sell larger than the holding: a hand trade, a corporate action, or a fill the journal has not seen | IBKR's positions against `journal-query positions` |
 | `order-size`, `order-count`, `margin-exposure`, `ira-exposure`, `insufficient-cash` (Degraded) | an order outside a hard limit (ADR 0026, point 3) | the decision and the account snapshot it was sized from |
 | `price-band`, `unvalued-holding` (Degraded) | a price the gate cannot trust: a gap, a stale or missing mark | the bar and mark for that session |
-| `missing-mark` | For an IRA buy, the missing mark alone withholds only that pick. The gate still checks the other limits. Another breach can degrade the account (ADR 0026, amendment of 2026-10-29, `internal/risklimit/risklimit.go`). | Check the session's mark. Look for the corresponding `engine-state` row in `journal-query refusals` before concluding the account went Degraded. |
+| `missing-mark` (Degraded, except an IRA buy) | a price the gate cannot trust. Boost, and any IRA order other than a buy: the order is refused and the account goes Degraded, as for `price-band`. An IRA buy: the missing mark alone withholds only that pick, and the gate still checks the other limits, so another breach can still degrade the account (ADR 0026, amendment of 2026-10-29, `internal/risklimit/risklimit.go`) | Check the session's mark. Look for the corresponding `engine-state` row in `journal-query refusals` before concluding the account went Degraded. |
 | `reconciliation-unexplained`, `reconciliation-unverifiable` (an `engine-state` row) | IBKR's positions or cash differ from the journal, or could not be compared | `reconciliation.md`, *Find the cause* |
 
 ## Recover
