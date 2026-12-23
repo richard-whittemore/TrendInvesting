@@ -95,11 +95,9 @@ func run(args []string, out io.Writer) error {
 		journals = append(journals, j)
 	}
 	table, buildErr := build(journals, filter)
-	// A reconciliation that finds disagreements or fills no snapshot has covered returns its full table with
-	// the error: print the rows, then fail, so nothing is hidden.
-	var disagreement *journalquery.DisagreementError
-	var trailing *journalquery.TrailingFillsError
-	if buildErr != nil && !errors.As(buildErr, &disagreement) && !errors.As(buildErr, &trailing) {
+	// A reconciliation that finds disagreements, refused fills or fills no snapshot has covered returns its
+	// full table with the error: print the rows, then fail, so nothing is hidden.
+	if buildErr != nil && !journalquery.KeepsTable(buildErr) {
 		return buildErr
 	}
 	if err := table.Write(out, *format); err != nil {
