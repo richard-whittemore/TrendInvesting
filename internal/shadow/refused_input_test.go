@@ -74,9 +74,22 @@ func TestARefusedInputWithNoDecisionFailsItsLog(t *testing.T) {
 		t.Errorf("unmatched inputs = %+v, want %+v", log.Run.UnmatchedRefusedInputs, want)
 	}
 	report := refusalReport(t, false, log)
-	if len(log.Run.Differences) != 0 || !strings.Contains(report, "record 2 (market.mark.recorded mark:a)") ||
+	if len(log.Run.Differences) != 0 || !strings.Contains(report, `record 2 ("market.mark.recorded" "mark:a"): "stale"`) ||
 		!strings.Contains(report, "FAIL: 1 log(s) lack sufficient evidence for a candidate refusal. Do not approve installing this build. Repair the defect or obtain complete, valid evidence. (docs/manual/shadow-replay.md)") {
 		t.Fatalf("want only the refusal to fail the log, with repair advice:\n%s", report)
+	}
+}
+
+func TestRefusedInputListingQuotesAndMasksEachField(t *testing.T) {
+	in := markInput(t)
+	in.Type = "market.\x1b[31m"
+	in.ID = "mark:a\nPASS: forged"
+	log := replayRefusal(t, in, nil, nil, "stale\r\nDU1234567\x1b[0m")
+	report := refusalReport(t, false, log)
+	const want = `record 2 ("market.\x1b[31m" "mark:a\nPASS: forged"): "stale\r\n<account …67>\x1b[0m"`
+	if !strings.Contains(report, want) || strings.ContainsAny(report, "\r\x1b") ||
+		strings.Contains(report, "\nPASS:") || strings.Contains(report, "DU1234567") {
+		t.Fatalf("want one escaped, masked refusal on a single line:\n%s", report)
 	}
 }
 
@@ -111,7 +124,7 @@ func TestAnInputRefusedWithAnEmptyReasonFails(t *testing.T) {
 			}
 			report := refusalReport(t, false, log)
 			if len(log.Run.Differences) != 1 || log.Run.Differences[0].Kind != KindMissing ||
-				strings.Contains(log.Run.Differences[0].Detail, "refused") || !strings.Contains(report, "record 2 ("+in.Type+" "+in.ID+")") {
+				strings.Contains(log.Run.Differences[0].Detail, "refused") || !strings.Contains(report, `record 2 ("`+in.Type+`" "`+in.ID+`"): "apply event `) {
 				t.Fatalf("want a separate refusal and a missing decision with no refusal suffix:\n%s", report)
 			}
 		})
@@ -159,6 +172,9 @@ func TestAVenueReportRefusalEvidencedInItsRecordsIsJudgedByThem(t *testing.T) {
 	v2 := envelope(t, "input-processing-failed:"+in.ID, event.InputRefusedEventType, in.EventTime, 0,
 		event.InputProcessingFailedPayload{InputID: in.ID, InputType: in.Type, Outcome: event.OutcomeProcessingFailed, Reason: reason})
 	v2.SchemaVersion = event.InputProcessingFailedVersion
+	conflicting := v2
+	conflicting.Payload = bytes.Replace(v2.Payload, []byte(`"input_id":`), []byte(`"input_id":"fill:b","input_id":`), 1)
+	conflicting.PayloadHash = event.HashPayload(conflicting.Payload)
 	invalid := v1
 	invalid.ID, invalid.SchemaVersion = v2.ID, event.InputProcessingFailedVersion
 	other := in
@@ -180,10 +196,11 @@ func TestAVenueReportRefusalEvidencedInItsRecordsIsJudgedByThem(t *testing.T) {
 		{"same reason without mark", one(v1), nil, reason, true, []string{KindMissing}},
 		{"different reason without mark", one(v1), nil, "other reason", true, []string{KindMissing}},
 		{"new v1", nil, one(v1), reason, false, []string{KindNew}},
-		{"new v2", nil, one(v2), reason, false, []string{KindNew}},
-		{"v1 to v2", one(v1), one(v2), reason, false, []string{KindMissing, KindNew}},
+		{"new v2", nil, one(v2), reason, true, []string{KindNew}},
+		{"conflicting v2 input IDs", nil, one(conflicting), reason, true, []string{KindNew}},
+		{"v1 to v2", one(v1), one(v2), reason, true, []string{KindMissing, KindNew}},
 		{"v2 to v1", one(v2), one(v1), reason, false, []string{KindMissing, KindNew}},
-		{"same v2", one(v2), one(v2), reason, false, nil},
+		{"same v2", one(v2), one(v2), reason, true, nil},
 		{"lost v2", one(v2), nil, reason, true, []string{KindMissing}},
 		{"damaged production", both, one(v1), reason, false, []string{KindMissing}},
 		{"repeated damage", one(bad), one(bad), reason, true, nil},
@@ -259,7 +276,7 @@ func TestARefusalWithDifferingDecisionsKeepsEveryDifferenceAndFails(t *testing.T
 			}
 			Declare("boost", &log.Run, declarations, map[int]bool{})
 			report := refusalReport(t, false, log)
-			if !strings.Contains(report, "record 2 (market.mark.recorded mark:a)") ||
+			if !strings.Contains(report, `record 2 ("market.mark.recorded" "mark:a"): "stale"`) ||
 				strings.Count(report, "difference: account") != len(tc.kinds) ||
 				strings.Contains(report, "undeclared difference") != slices.Contains(tc.kinds, KindIdentity) {
 				t.Fatalf("want the refusal and every difference, only identity undeclared:\n%s", report)
@@ -284,7 +301,12 @@ func TestRefusedInputsAreListedEachAndClosesByDateOnce(t *testing.T) {
 	copyLog := log
 	copyLog.Name = "resumed.log"
 	report := refusalReport(t, false, log, copyLog)
-	for _, want := range []string{"the candidate refused 4 input(s)", "record 2 (market.mark.recorded mark:a), record 3 (market.mark.recorded mark:b)", "2026-01-06"} {
+	for _, want := range []string{
+		"the candidate refused 4 input(s)",
+		`record 2 ("market.mark.recorded" "mark:a"): "refused by the candidate", ` +
+			`record 3 ("market.mark.recorded" "mark:b"): "refused by the candidate"`,
+		"2026-01-06",
+	} {
 		if strings.Count(report, want) != 2 {
 			t.Errorf("want %q once per log:\n%s", want, report)
 		}
@@ -304,7 +326,7 @@ func TestARefusedInputUnderOlderRulesIsReportedOnly(t *testing.T) {
 	logs = append(logs, current)
 	ClassifyRules(logs)
 	report := refusalReport(t, true, logs...)
-	if !strings.Contains(report, "reported for investigation") || !strings.Contains(report, "record 2 (market.mark.recorded mark:a)") || strings.Contains(report, "so this log fails") {
+	if !strings.Contains(report, "reported for investigation") || !strings.Contains(report, `record 2 ("market.mark.recorded" "mark:a"): "stale"`) || strings.Contains(report, "so this log fails") {
 		t.Fatalf("want the older refusal reported only:\n%s", report)
 	}
 	logs[0].Run.Differences = []Difference{{Kind: KindIdentity}}

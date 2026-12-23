@@ -210,9 +210,10 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 }
 
 // refusalEvidenced checks the evidence required for this input type
-// (docs/manual/shadow-replay.md, "Reading the result"). Only the candidate's
-// own group can establish a venue refusal or a recorded processing failure
-// (ADR 0027). Production's mark cannot replace a missing candidate mark.
+// (docs/manual/shadow-replay.md, "Reading the result"). A venue refusal needs
+// one readable version 1 mark in the candidate's own group. Version 2 means
+// the engine counted the report and then failed, which blocks restart
+// (ADR 0027, "Note (2026-12-17): a report counted before the engine failed is not a refusal").
 func refusalEvidenced(committed journal.Committed, marks map[int]journal.Refusal, position int, reason string) bool {
 	if !event.RecordsRefusal(committed.Input.Type) {
 		return sameRecordedRefusal(marks, position, reason)
@@ -223,7 +224,7 @@ func refusalEvidenced(committed journal.Committed, marks map[int]journal.Refusal
 		entries = append(entries, journal.Entry{Kind: journal.KindDecision, Envelope: decision})
 	}
 	mark, ok := journal.Refusals(entries)[0]
-	return ok && (mark.Damaged == nil || errors.Is(mark.Damaged, journal.ErrProcessingFailed))
+	return ok && mark.Damaged == nil
 }
 
 // sameRecordedRefusal reports whether production's log records the input at

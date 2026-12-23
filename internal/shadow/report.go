@@ -408,7 +408,9 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 	if n := len(r.UnmatchedRefusedInputs); n > 0 {
 		inputs := make([]string, 0, n)
 		for _, d := range r.UnmatchedRefusedInputs {
-			name := fmt.Sprintf("record %d (%s %s)", d.Record, d.InputType, d.Input)
+			// Mask before quoting so an escape such as \n cannot join an
+			// account number to a word (docs/manual/shadow-replay.md, "What it never prints").
+			name := fmt.Sprintf("record %d (%q %q): %q", d.Record, Mask(d.InputType), Mask(d.Input), Mask(d.Detail))
 			if event.RecordsRefusal(d.InputType) {
 				name += " [no single readable candidate mark]"
 			}

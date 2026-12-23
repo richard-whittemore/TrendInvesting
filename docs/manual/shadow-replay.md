@@ -344,24 +344,26 @@ This holds even if every decision matches or every difference is declared.
 The replay still compares all decisions and continues to the next input.
 
 - **Fills, order lifecycle reports, retirements and clearances** require
-  exactly one readable `strategy.input.refused` mark in the **candidate's
-  own committed group** for that input. The mark must name its ID and type.
-  A version 1 refusal or a fully valid version 2 processing failure counts
+  exactly one readable version 1 `strategy.input.refused` mark in the
+  **candidate's own committed group** for that input. The mark must name
+  its ID and type. A missing, unreadable, misplaced or duplicate mark fails
+  the check even if production recorded the same reason. With a valid
+  mark, ordinary decision comparison judges any change to the record.
+  A version 2 processing failure means the engine counted the report
+  before it failed, which blocks restart
   ([engine](engine.md#a-report-counted-before-the-engine-failed), ADR 0027).
-  A processing failure still blocks restart. A missing, unreadable,
-  misplaced or duplicate mark fails the check even if production recorded
-  the same reason. With a valid mark, ordinary decision comparison judges
-  any change to the record.
+  Under current rules this fails the log even if production recorded the
+  same failure or a declaration covers the new mark.
 - **Every other input, including a session close**, requires a readable
   refusal in production's log for that input with the same non-empty reason.
   Today the engine records refusal marks only for the four venue reports
   above, so a candidate refusal of any other input fails the check.
 
 The report names each refused close once per New York date. It lists
-other refusals that failed the check individually by record, input type
-and ID, for example `record 12 (market.mark.recorded mark:a)`. The label
-`[no single readable candidate mark]` identifies a venue report whose
-candidate evidence failed. The final line counts each affected log once,
+other refusals that failed the check individually by record, input type,
+ID and reason, for example `record 12 ("market.mark.recorded" "mark:a"): "stale"`.
+The label `[no single readable candidate mark]` identifies a venue report
+that failed the version 1 check. The final line counts each affected log once,
 even if it contains both kinds of refusal. A copied prefix counts in each
 log that holds it. Under older rules both lists are for investigation
 only and consume no declarations.
@@ -393,7 +395,8 @@ installing this build.` It includes each instruction that applies.
 
 | Cause | Instruction on the FAIL line |
 | --- | --- |
-| A log cannot be replayed to its end, any input failed the refusal check under current rules, an older log names no account, the replay found a `strategy identity` difference, or the candidate's strategy identity was refused | `Repair the defect or obtain complete, valid evidence.` |
+| A log cannot be replayed to its end, an older log names no account, the replay found a `strategy identity` difference, or the candidate's strategy identity was refused | `Repair the defect or obtain complete, valid evidence.` |
+| An input failed the refusal check under current rules | `Repair the defect or obtain complete, valid evidence.` If production refused the same input too, [take the result to the owner](#at-a-fresh-run-approval) before any install. |
 | An undeclared difference that a declaration can cover | `Fix unintended differences. Declare only reviewed, intentional changes.` |
 | A log is missing (when named or when opened), no log holds a run, or an account lacks a compared session | `Copy the complete running logs and re-run.` |
 
@@ -574,7 +577,10 @@ without failing the replay. Under current rules even a refusal that
 production made too can block installation. For example, given the same
 initial state and rules, the candidate may refuse a kill switch older
 than the one in force. Production recorded the input but has no mark to
-prove it refused it. Keep the log intact and investigate.
+prove it refused it. If production made the same refusal, there is
+nothing to repair in the candidate. The log cannot vouch for it. Keep
+the log intact, investigate the refusal and take the result to the owner
+before any install.
 
 - **PASS, nothing declared:** the candidate's decision records match
   production's in every log under the current rules. The candidate accepted
@@ -736,7 +742,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `input not recorded` and `stopped:` | The candidate could not apply or finish recording an input production read, so the rest of that log is not compared. In a log under the current rules this fails the replay; in a log under older rules it is reported and does not decide the result, though that log's account still needs a session compared under the current rules ("Logs recorded under older rules" above) | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |
 | `the candidate refused the close of N session(s) production's log does not record as refused the same way, so this log fails` | In a log under the current rules, fails the replay, whatever is declared: the candidate never re-decided those sessions. In a log under older rules the line ends `reported for investigation, and the refused close itself does not decide the result` and does not decide the result | Find why the candidate refuses that close (often a defect or an input version it no longer reads, ADR 0015), fix it, and replay again |
 | `the candidate refused N input(s) without sufficient evidence` | Lists each affected input. Under current rules the log fails even when all decision differences are declared. Under older rules the line says `reported for investigation` | Check each record and input ID. For a venue report, inspect the candidate's mark. For other inputs, investigate why the candidate refused them. Preserve the original logs |
-| `N log(s) lack sufficient evidence for a candidate refusal` and `FAIL` | Counts each affected current log once, including refused closes | Do not approve the install. Repair the defect or obtain complete, valid evidence and replay again |
+| `N log(s) lack sufficient evidence for a candidate refusal` and `FAIL` | Counts each affected current log once, including refused closes | Do not approve the install. If production made the same refusal, [investigate and take the result to the owner](#at-a-fresh-run-approval). Otherwise repair the defect or obtain complete, valid evidence and replay again |
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
