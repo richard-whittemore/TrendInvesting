@@ -10,6 +10,31 @@ provisioner and units: [mac-mini](mac-mini.md) says what differs there.*
 
 ## Installing a build
 
+**Deploy order** — From the updated checkout, run
+`sudo deploy/release.sh --install` to reinstall `ti-release` before running
+the new `sudo deploy/provision.sh services` or `all`. An older `ti-release`
+can report a live provisioner's lock as stale.
+
+`provision.sh services` and `ti-release` share the lock at
+`/opt/trend-investing/releases/.lock`. If either is installing programs,
+a second install refuses immediately and tells you to check the lock with
+`sudo ti-release --status`. Each installer leaves the lock in place if
+its `pid` file no longer identifies that installer. If the PID is unknown
+or either installer may still be running, leave the lock alone and follow
+[Upgrading](../runbooks/lightsail-deployment.md#upgrading-tag-release-ti-release).
+
+The supervisor runs installs one at a time under this shared lock. Leave
+the staged build alone until the install finishes. Services reads helpers
+one at a time, so replacing the build mid-read can mix programs from
+different builds. Taking over a stale lock is a manual runbook step.
+A paused installer could still publish files if it resumes after a takeover.
+
+Services stops before installing files if a release or rollback is unfinished,
+the release pointers are unreadable or inconsistent, or the saved build
+fails verification. Check `sudo ti-release --status` and resolve the release
+first. A first install requires an empty releases directory apart from the
+lock. Never remove `current` to force a services install.
+
 On a ti-release-managed server, where
 `/opt/trend-investing/releases/current` exists, use `ti-release` to install
 builds. `bin/BUILD` records the installed engine build; `releases/current`
@@ -22,7 +47,14 @@ installed release does not carry (a release saved by the six-program
 from the staged build as before. A program counts as carried only when the
 release's `checksums.txt` lists it and its file is in the release's folder:
 the six-program `ti-release` kept a newer release's whole `checksums.txt` but
-only its own six programs. It never installs a program of the engine class
+only its own six programs. Services asks `ti-release --programs DIR` to
+verify the saved directory against its checksums and generation marker
+before deciding which programs it lacks. A saved `.tags` must be a regular
+file and cannot be a symlink. If the folder holds `.tags` or either
+shadow-replay file, `.programs` must say `eight`. The hand-installed snapshot
+(`initial`) may lack programs, but it must never contain `.tags`,
+`shadow-replay.txt` or `shadow-replay.sha256`. Any one of them stops verification.
+Services never installs a program of the engine class
 (`ti-release --programs` prints each program's class), whatever its name, and
 refuses a class it does not know. It still provisions
 units, libexec scripts, settings and configuration stubs. The data step is
@@ -38,19 +70,28 @@ engine's own stamp and the staged `BUILD`, or, when no engine is staged, the ins
 `bin/BUILD`'s. A newer `operator` could write a fresh-run approval the
 installed engine cannot read. Otherwise the installed `operator` is left as it
 is and the log says so, naming both builds; the other programs still go in.
-The step decides this before copying anything, and installs `operator` only
-after `ti-engine`, so a failed engine install never leaves a newer `operator`.
-It copies `operator` in beside the installed one, checks that copy, the
-installed engine and `BUILD` again, and that no release was installed
-meanwhile (if any changed, the log says so and `operator` is left as it is),
-and only then syncs and renames it into place: the
-bytes installed are the bytes checked, and an interrupted copy leaves the old
-`operator`.
-It also installs `ti-data` from that same directory.
+
+Finish copying the build before running services. Under the lock, services
+copies `BUILD` first, calculates the selected files' SHA-256 checksums in
+memory and verifies the private copies against them. It also compares the
+copies with the source files, checking `BUILD` last. A difference or failed
+read stops the install. All later checks and installs use the private copy.
+
+Services installs `operator` only after `ti-engine` and checks the installed
+engine and `BUILD` again before publishing `operator`. It stages each helper,
+`operator` and `ti-data` beside its destination at the reserved name
+`.<program>.services`, compares every byte with the private copy, syncs the
+file, renames it into place and syncs the directory. An interrupted copy
+leaves the old executable intact. The next attempt to install that program
+reuses the reserved path. If a step fails, programs already renamed stay in
+place. Check the log before retrying.
+
+By default `ti-data` comes from the same build directory.
 `TI_DATA_BUILD` can select a different data-job file. With `TI_DIST` unset,
 the build directory defaults to `dist/` beside `deploy/`.
 
-When the build directory contains `ti-engine`, it must also contain `BUILD`.
+Whenever services selects any staged Go program, the build directory must
+contain a valid `BUILD`, even for helpers alone.
 `deploy/build-engine.sh` writes the build stamp of a clean, committed tree
 there. A dirty tree is refused, by `scripts/build-stamp.sh --require-clean`,
 which `deploy/build-data.sh` uses too. `TI_ALLOW_DIRTY=1` is for local experiments
@@ -256,15 +297,15 @@ The `ti-release` before this change moved `operator` with every release. Install
 
 **Installing by class.** `sudo ti-release --auto-only vX.Y.Z` is an ordinary install that moves only the `auto` programs. The `weekend` programs stay on the build they are on, the engine and `operator` are treated as in any run without `--engine`, and the output names each program it left. Run `sudo ti-release vX.Y.Z` with the same tag later to move the rest. It cannot be combined with `--engine` or `--rollback`.
 
-So programs can be on different releases. `ti-release --installed` prints each program and its release tag, and `--status` shows the same list under `tag of each program:`. The installed file decides: a tag is printed only when the program's SHA-256 is the one recorded for that tag, or the one in a kept release's checksums. Otherwise it says `unknown`: a hand-built program, one replaced by hand, or one an install had replaced when it was cut short. `unknown` is never a guess, and the automatic-install decision refuses everything while an `auto` or `weekend` program is `unknown`; an ordinary `sudo ti-release <tag>` puts that right, with a newer tag or the current one. The current tag is skipped as `already installed; nothing to do` only while every `auto` and `weekend` program it would install is, by its SHA-256, the one that build recorded, so it also replaces a program you put in by hand, and one that build has no record of (a build saved by an older `ti-release` may lack some). If the current build's folder or its `checksums.txt` is gone, a run with anything to install refuses, changing nothing. The hand-built engine and `operator` say `unknown` until the first `--engine` install, which stops nothing.
+So programs can be on different releases. `ti-release --installed` prints each program and its release tag, and `--status` shows the same list under `tag of each program:`. The installed file decides: a tag is printed only when the program's SHA-256 is the one recorded for that tag, or the one in a kept release's checksums. Otherwise it says `unknown`: a hand-built program, one replaced by hand, or one an install had replaced when it was cut short. `unknown` is never a guess, and the automatic-install decision refuses everything while an `auto` or `weekend` program is `unknown`; an ordinary `sudo ti-release <tag>` puts that right, with a newer tag or the current one. Before reporting `already installed; nothing to do` for the current tag, `ti-release` verifies the saved build, including its checksums and generation marker. Each line in `.tags` that names the saved build's own tag must match the SHA-256 for that program in `checksums.txt`. If a digest disagrees, or if `.tags` is present and `.programs` is missing or says `six`, `ti-release` refuses even when the installed files match. An `--engine` retry leaves `.engine-before/pending` in place in either case. It skips the install only while every `auto` and `weekend` program it would install is, by its SHA-256, the one that build recorded, so it also replaces a program you put in by hand, and one that build has no record of (a build saved by an older `ti-release` may lack some). If the current build's folder or its `checksums.txt` is gone, a run with anything to install refuses, changing nothing. The hand-built engine and `operator` say `unknown` until the first `--engine` install, which stops nothing.
 
-The record is a file, `.tags`, in each kept build's folder: one `program tag sha256` line for every program as it was when that install finished. A server from before this file needs no step: its programs are recognised from the kept release's checksums, and the file is written at the next install. A damaged file refuses the next install or rollback, changing nothing (`the tag list ... is damaged`).
+The record is a file, `.tags`, in each kept build's folder: one `program tag sha256` line for every program as it was when that install finished. A server from before this file needs no step: its programs are recognised from the kept release's checksums, and the file is written at the next install. If the saved file is damaged, `ti-release` refuses the next install or rollback without changing anything (`the tag list ... is damaged`). Before saving a new build, `ti-release` also checks the new `.tags` against the incoming tag and its `checksums.txt`. If a held-back program claims that tag with an older digest, the error names `.staging/.tags`. The installer puts back the programs it moved and exits with status 1 without saving the new build. Before retrying, compare the held-back program's installed SHA-256 with the checksum published for the tag that the current build's `.tags` names.
 
 To clear a damaged `.tags`, see which build's folder the message names. If it is the previous build's, only `--rollback` is refused, until you install a newer tag. If it is the current build's, run `ti-release --installed` and note what it says, move the file out of the folder (`sudo mv /opt/trend-investing/releases/<tag>/.tags /root/`), and run `sudo ti-release <newer tag>` without `--auto-only`. If that build was installed whole, nothing is lost. If it was installed with `--auto-only`, the build now reads as carrying its own `weekend` programs, which were never installed: should the new install fail, or should you roll back from it, the `weekend` programs go to that build's release instead of the older one they were on. Do that one at a weekend.
 
 `--rollback` undoes the last install: it puts back the programs that install moved, which it reads from `releases/moved` (a list that is damaged or cut short is refused, changing nothing: install a newer tag), and touches no other, even one you replaced by hand before or since. So after an `--auto-only` install it puts back the `auto` programs only. After an ordinary install over an `--auto-only` one, it puts the `weekend` programs back on the older release they were on, from a copy kept with the previous build; if that copy is missing it refuses, changing nothing. A failed install puts back only what it moved.
 
-**After an install or rollback that died** (a power cut, a kill), `releases/installing` stays, and `--status` says `programs install: UNFINISHED`. The same holds for one that ends saying the programs `could not be forced to disk`: check the disk first, then go on as here (that run has already cleared its lock). Programs may then be from two builds, so `--rollback` refuses, and `--auto-only` refuses too if the dead run could have moved a `weekend` program. Clear the lock as the runbook says, then run the command that `--status` or the message gives, `sudo ti-release <tag>`, or `sudo ti-release --auto-only <tag>` when the run left the `weekend` programs alone (without the flag it would move them too): a newer tag, the same one again, or the current one to go back to it whole (the hand-installed build has no tag, so from it use a release's). After that `--rollback` works again. A run that died between recording the previous build and the current one needs no extra step: its programs were already in and checked, so `--status` names that build as `current:`, and the next `ti-release` run records it before it does anything else and says so. The install still counts as unfinished until you finish it. If `--status` ever shows the same tag as `current:` and `previous:`, the records can't say which build is installed: install that tag again. It is installed, not skipped as already there, and it leaves no previous build, so `--rollback` refuses until the next install. The same goes for an install that starts from such records: it removes the `previous:` name first, so if it fails, `--status` shows none. If it was an `--engine` run whose engine was put back but `could not be forced to disk`, `--status` says `engine install: UNFINISHED` and the engine snapshot is kept: check the disk, then run `sudo ti-release --engine <tag>` at the approved fresh run. After an `--engine --rollback` whose last flush fails, the printed `--engine` command also moves the `weekend` programs, because `--engine` and `--auto-only` cannot be combined.
+**After an install or rollback that died** (a power cut, a kill), `releases/installing` stays, and `--status` says `programs install: UNFINISHED`. The same holds for one that ends saying the programs `could not be forced to disk`: check the disk first, then check `ti-release --status`. That run has already cleared its lock. If it left `.replaced`, follow “If a release fails part way” below before retrying. Programs may then be from two builds, so `--rollback` refuses, and `--auto-only` refuses too if the dead run could have moved a `weekend` program. Clear the lock as the runbook says, then run the command that `--status` or the message gives, `sudo ti-release <tag>`, or `sudo ti-release --auto-only <tag>` when the run left the `weekend` programs alone (without the flag it would move them too): a newer tag, the same one again, or the current one to go back to it whole (the hand-installed build has no tag, so from it use a release's). After that `--rollback` works again. A run that died between recording the previous build and the current one needs no extra step: its programs were already in and checked, so `--status` names that build as `current:`, and the next `ti-release` run records it before it does anything else and says so. The install still counts as unfinished until you finish it. If `--status` ever shows the same tag as `current:` and `previous:`, the records can't say which build is installed: install that tag again. It is installed, not skipped as already there, and it leaves no previous build, so `--rollback` refuses until the next install. The same goes for an install that starts from such records: it removes the `previous:` name first, so if it fails, `--status` shows none. If it was an `--engine` run whose engine was put back but `could not be forced to disk`, `--status` says `engine install: UNFINISHED` and the engine snapshot is kept: check the disk, then run `sudo ti-release --engine <tag>` at the approved fresh run. After an `--engine --rollback` whose last flush fails, the printed `--engine` command also moves the `weekend` programs, because `--engine` and `--auto-only` cannot be combined.
 
 **Deploy order:** a `ti-release` from before this change does not know about `.tags` and would treat an `--auto-only` build as a whole one. Install the new one with `sudo deploy/release.sh --install`, and do not go back to the older script after an `--auto-only` install.
 
@@ -315,7 +356,7 @@ Two things it never does. It never stops or starts an engine. And nothing is eve
 
 `ti-release` checks, before it installs anything, that each program matches the release's checksums, that each is a Linux program for this server, and that GitHub's build attestation says it was built by this repository's release workflow from exactly the commit the tag names, so an older release cannot be passed off under a newer tag. That check needs `gh`, which the first install puts on the server; without `gh`, `ti-release` refuses and installs nothing. It also refuses while any engine unit is starting or stopping (it asks again just before it swaps the programs), and treats a dashboard that comes up and then stops within a few seconds as not come back. If any step of the install fails, it puts the build that was current back and records nothing.
 
-**If a release fails part way.** `ti-release` normally puts the previous build back by itself and says so. In the rare case it cannot, it leaves a copy of a build in the releases folder under a name starting with a dot. Only `.replaced` stops `ti-release`: it holds a build that could not be kept after a release, and while it is there `ti-release` prints an ALERT naming the build's tag and installs nothing. `.rescue-<tag>` holds a build that could not be moved back into its own folder; its ALERT names it, it is the only copy so nothing deletes it, and it never blocks a run. `.engine-before/` deliberately keeps the engine, its `operator` and BUILD from before the last `--engine` install; it is often the only previous engine on disk, is used for failed-install recovery, and never blocks a run. Its `pending` file marks an unfinished engine install: a retry keeps that original snapshot and says so. The marker is removed only when the engine install or engine recovery completes; the snapshot itself stays. While it is there, `ti-release --status` says `engine install: UNFINISHED`, and the `operator:` line warns if the engine, `operator` or BUILD was already replaced (BUILD is replaced last, so `engine:` can still name the old build). To finish: if the run died, clear its `.lock` (and `.replaced`, if it is there) as the runbook's "Upgrading" section says; then, with every engine instance stopped for the approved fresh run, run `sudo ti-release --engine <tag>` again, with the same tag or another one whose shadow replay passed. Running `ti-release` without `--engine` does not finish it. Recovery restores the engine, `operator` and BUILD first, even when the saved folder for the other programs is unavailable, and reports the engine and programs outcomes separately. To see which build is installed and whether anything is kept, run `ti-release --status`: it prints the current and previous tags for the other programs, the tag each program is on ("Installing by class", above), the engine build separately (`engine:`), the saved engine (`engine before last --engine:`), an unfinished engine install (`engine install:`), whether `operator` is shown to match the engine (`operator:`), and any kept copy, and changes nothing. To clear a copy, follow the ALERT's tag and the runbook's "Upgrading" section, which shows how to move it back by hand or aside. Once `.replaced` is clear, `ti-release` runs again, and `sudo ti-release --rollback` is available to put the previous build back.
+**If a release fails part way.** `ti-release` normally puts the previous build back by itself and says so. In the rare case it cannot, it leaves a copy of a build in the releases folder under a name starting with a dot. When replacing a saved build of the same tag, `ti-release` keeps the old copy in `.replaced` until it has forced the replacement and the `current` and `previous` pointers to disk. If that fails, the old copy stays there even if the new folder already exists. While `.replaced` is present, `ti-release` prints an ALERT and installs nothing. If the tag's folder already exists or the `TAG` note is missing or invalid, the ALERT tells you only to move `.replaced` aside under an unused dot-prefixed name. Check that the destination is absent first. A probable tag in `--status` is only a clue. `.rescue-<tag>` holds a build that could not be moved back into its own folder; its ALERT names it, it is the only copy so nothing deletes it, and it never blocks a run. `.engine-before/` deliberately keeps the engine, its `operator` and BUILD from before the last `--engine` install; it is often the only previous engine on disk, is used for failed-install recovery, and never blocks a run. Its `pending` file marks an unfinished engine install: a retry keeps that original snapshot and says so. The marker is removed only when the engine install or engine recovery completes; the snapshot itself stays. While it is there, `ti-release --status` says `engine install: UNFINISHED`, and the `operator:` line warns if the engine, `operator` or BUILD was already replaced (BUILD is replaced last, so `engine:` can still name the old build). To finish: if the run died, clear its `.lock` (and `.replaced`, if it is there) as the runbook's "Upgrading" section says; then, with every engine instance stopped for the approved fresh run, run `sudo ti-release --engine <tag>` again, with the same tag or another one whose shadow replay passed. Running `ti-release` without `--engine` does not finish it. Recovery restores the engine, `operator` and BUILD first, even when the saved folder for the other programs is unavailable, and reports the engine and programs outcomes separately. To see which build is installed and whether anything is kept, run `ti-release --status`: it prints the current and previous tags for the other programs, the tag each program is on ("Installing by class", above), the engine build separately (`engine:`), the saved engine (`engine before last --engine:`), an unfinished engine install (`engine install:`), whether `operator` is shown to match the engine (`operator:`), and any kept copy, and changes nothing. To clear a copy, follow the ALERT's tag and the runbook's "Upgrading" section, which shows how to move it back by hand or aside. Once `.replaced` is clear, finish any unfinished install as described under “Installing by class” before using `sudo ti-release --rollback`.
 
 ## Where the configuration lives
 

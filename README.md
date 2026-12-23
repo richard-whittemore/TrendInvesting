@@ -248,6 +248,12 @@ class: `auto` (reporter, dashboard, journal-query, universe-rank),
 operator). The
 Python adapters and the data jobs still install with `provision.sh`
 (`docs/manual/server.md`, "Upgrading the programs").
+`provision.sh services` and `ti-release` share an installation lock.
+Services requires a valid `BUILD` for any staged Go programs it selects,
+even when installing only helpers.
+Before using the new services step, reinstall `ti-release` from the same
+checkout with `sudo deploy/release.sh --install`
+([Installing a build](docs/manual/server.md#installing-a-build)).
 
 ## Quick start
 

@@ -31,7 +31,7 @@
 #   sudo ti-release --engine --rollback install the previous programs release's
 #                              engine and operator too, only when its shadow replay says PASS
 #                              (the hand-installed build has none and needs none)
-#   ti-release --programs      print the programs a release carries and
+#   ti-release --programs [DIR] print all release programs or those verified in DIR and
 #                              each one's install class; read-only
 #   ti-release --installed     print each program and the release tag it is
 #                              shown to be on, or unknown; read-only
@@ -162,7 +162,7 @@ lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
 log() { printf 'ti-release: %s\n' "$*"; }
-usage() { echo "usage: ti-release [--engine | [--auto-only] [--confirm PROGRAM]] <tag> | [--engine] --rollback | --status | --installed | --programs | --install" >&2; exit 1; }
+usage() { echo "usage: ti-release [--engine | [--auto-only] [--confirm PROGRAM]] <tag> | [--engine] --rollback | --status | --installed | --programs [DIR] | --install" >&2; exit 1; }
 
 sha() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -182,10 +182,115 @@ while read -r -a entry; do
 done <<<"$release_programs"
 test -z "$(printf '%s\n' "$programs" | tr ' ' '\n' | sort | uniq -d)" || die "the release program list names a program twice; nothing installed"
 
-# --programs: print the list, one "program class" line each; read-only, needs
-# nothing installed.
-if test "$#" -eq 1 && test "$1" = --programs; then
-  printf '%s\n' "$release_programs"
+# check_tags DIR [TAG]: DIR/.tags, when there is one, has one well-formed line for
+# each program DIR/checksums.txt lists and no other: a lost line would
+# otherwise read as a program held back. A line naming this release must
+# carry its own digest. In staging the list is required and TAG gives the
+# release name (server.md, Installing by class).
+check_tags() {
+  local own=${2:-}
+  if test "$#" = 1; then
+    if test ! -e "$1/.tags" && test ! -L "$1/.tags"; then return 0; fi
+    own=$(basename "$1") || return 1
+  fi
+  if test -L "$1/.tags" || test ! -f "$1/.tags"; then
+    echo "the tag list $1/.tags must be a regular file, not a link" >&2
+    return 1
+  fi
+  awk -v own="$own" 'NR == FNR { want[$2] = $1; next }
+    NF != 3 || !($1 in want) || seen[$1]++ || $2 !~ /^[A-Za-z0-9._-]+$/ || ($3 != "none" && ($3 !~ /^[0-9a-f]+$/ || length($3) != 64)) { bad = 1 }
+    $2 == own && $3 "" != want[$1] { bad = 1 }
+    END { for (p in want) if (!(p in seen)) bad = 1; exit bad }' "$1/checksums.txt" "$1/.tags" && return 0
+  echo "the tag list $1/.tags is damaged" >&2
+  return 1
+}
+
+# check_dir DIR [strict|inventory]: every program DIR/checksums.txt lists is a known
+# program, present and matching, and all are listed; only the hand-installed
+# build (initial) may lack one, so a lost line cannot mix two builds. A build
+# saved by an older ti-release (its .programs marker: none for five programs,
+# "six" for six) is still valid when it is not "strict" and lacks only the
+# programs that release did not carry (lacks_five, lacks_six), whether or not
+# its checksums.txt lists them: the six-program ti-release kept an
+# eight-program release's whole checksums.txt but only its own six files, so
+# such a program whose file is absent is not carried. Every program it holds
+# is still checked. A freshly fetched release ("strict") must list
+# every program, and is saved with the marker "eight", so a full build that
+# loses a line is damaged, not old. A five-program build is put back only
+# after a failed upgrade (the starter installed before it is restored); a
+# deliberate rollback to one is refused. An unknown marker is refused.
+check_dir() {
+  local dir=$1 strict=${2:-} p want got n=0 carried='' may_lack='' marker='' unknown
+  { test ! -L "$dir/checksums.txt" && test -f "$dir/checksums.txt"; } || { echo "no checksums.txt in $dir" >&2; return 1; }
+  unknown=$(awk -v known=" $programs " 'NF != 2 || index(known, " " $2 " ") == 0 || seen[$2]++ || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ {
+    print ($2 == "" ? "(a line with no name)" : $2)
+  }' "$dir/checksums.txt") || return 1
+  test -z "$unknown" || { echo "checksums.txt in $dir has an invalid entry for $unknown" >&2; return 1; }
+  if test "$strict" != strict && test "$(basename "$dir")" != initial; then
+    test ! -L "$dir/.programs" || return 1
+    if test ! -e "$dir/.programs"; then
+      may_lack=$lacks_five
+    else
+      test -f "$dir/.programs" || return 1
+      marker=$(cat "$dir/.programs") || return 1
+      printf '%s\n' "$marker" | cmp -s - "$dir/.programs" || return 1
+      case $marker in
+        six) may_lack=$lacks_six ;;
+        eight) ;;
+        *) echo "$dir/.programs names '$marker', not a build this ti-release knows" >&2; return 1 ;;
+      esac
+    fi
+  fi
+  # Only a saved eight-program release can hold these records. The
+  # hand-installed snapshot (initial) never has them (server.md, Installing a build).
+  if test "$strict" != strict && test "$marker" != eight; then
+    local record
+    for record in .tags shadow-replay.txt shadow-replay.sha256; do
+      if test -e "$dir/$record" || test -L "$dir/$record"; then
+        echo "$dir/$record is only valid in a saved eight-program release" >&2
+        return 1
+      fi
+    done
+  fi
+  for p in $programs; do
+    want=$(awk -v f="$p" '$2 == f { print $1 }' "$dir/checksums.txt") || return 1
+    test ! -L "$dir/$p" || return 1
+    if test -z "$want"; then
+      if test "$strict" = inventory && test -e "$dir/$p"; then echo "$p has no checksum" >&2; return 1; fi
+      test "$(basename "$dir")" != initial || continue
+      case " $may_lack " in *" $p "*) continue ;; esac
+      echo "$p is not listed in checksums.txt" >&2
+      return 1
+    fi
+    if test ! -f "$dir/$p"; then
+      test ! -e "$dir/$p" || return 1
+      case " $may_lack " in *" $p "*) continue ;; esac
+      echo "$p is missing" >&2
+      return 1
+    fi
+    got=$(sha "$dir/$p") || return 1
+    test "$want" = "$got" || { echo "$p does not match its checksum" >&2; return 1; }
+    n=$((n + 1))
+    carried="$carried $p"
+  done
+  test "$n" -gt 0 || { echo "checksums.txt in $dir lists no program" >&2; return 1; }
+  check_tags "$dir" || return 1
+  if test "$strict" = inventory; then
+    local class
+    while read -r p class; do
+      case "$carried " in *" $p "*) printf '%s %s\n' "$p" "$class" || return 1 ;; esac
+    done <<<"$release_programs"
+  fi
+}
+
+# With a kept directory, report only verified programs. Provisioning must
+# hold the shared lock throughout selection (server.md, Installing a build).
+if test "${1:-}" = --programs; then
+  case $# in
+    1) printf '%s\n' "$release_programs" ;;
+    2) check_dir "$2" inventory || die "cannot verify the programs in $2" ;;
+    *) usage ;;
+  esac
   exit 0
 fi
 
@@ -383,7 +488,10 @@ operator_state() {
 # DIR says nothing of PROGRAM or says it twice.
 recorded() {
   local name=${1##*/}
+  # Status and same-tag installs can ask before check_dir (server.md, Installing by class).
+  test ! -L "$1/.tags" || return 0
   if test -e "$1/.tags"; then
+    test -f "$1/.tags" || return 0
     awk -v f="$2" '$1 == f { n++; line = $2 " " $3 } END { if (n == 1) print line }' "$1/.tags" 2>/dev/null || true
     return 0
   fi
@@ -528,7 +636,8 @@ if test "$mode" = status; then
       # The release runs as root, so a plain user cannot signal it (kill -0
       # would fail): look at the process table instead, and at what the pid
       # runs, since a dead release's pid may have been given to another program.
-      # argv[0] names the release, or, when it is a shell, the first word after
+      # Either installer can hold the lock (server.md, Installing a build).
+      # argv[0] names the installer, or, when it is a shell, the first word after
       # the shell's options does: -o, -O (also +o, +O, and a short-option
       # cluster ending in o or O such as -euo), --rcfile and --init-file take
       # the next word as their argument, -c runs a command string (no script), and
@@ -539,7 +648,7 @@ if test "$mode" = status; then
       {
         IFS= read -r -d '' a0 || true
         case ${a0##*/} in
-          ti-release | release.sh) rel=1 ;;
+          ti-release | release.sh | provision.sh) rel=1 ;;
           bash | sh | dash)
             w=""
             skip=0
@@ -551,7 +660,7 @@ if test "$mode" = status; then
                 -c | -[a-zA-Z]*c) break ;;
                 -*) ;;
                 *)
-                  case ${w##*/} in ti-release | release.sh) rel=1 ;; esac
+                  case ${w##*/} in ti-release | release.sh | provision.sh) rel=1 ;; esac
                   break
                   ;;
               esac
@@ -832,22 +941,53 @@ sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {
 if test "$asks" = 2; then check_confirm; fi
 refuse_if_engine_busy
 
-# The lock comes first, so a second run during another run's legitimate swap
-# (which holds the old build at .replaced for a moment) is told another release
-# is running, not given a false ALERT. Until the full trap exists, only the lock
-# is removed on exit.
+# Shared scratch is safe to remove only while the pid still names this
+# installer (server.md, Installing a build). Drop the lock last.
+cleanup_release() {
+  require_install_lock || return 1
+  if test "${1:-}" = full; then
+    rm -rf "$releases/.staging"
+    if test "$keep_replaced" != 1; then
+      require_install_lock || return 1
+      rm -rf "$releases/.replaced"
+    fi
+  fi
+  require_install_lock || return 1
+  rm -f "$lock/pid" && rmdir "$lock"
+}
+
+# Check before touching scratch and again before unlinking the pid. A
+# manual takeover can happen during cleanup (server.md, Installing a build).
+require_install_lock() {
+  if test -L "$lock" || test ! -f "$lock/pid" || test -L "$lock/pid" || ! printf '%s\n' "$$" | cmp -s - "$lock/pid"; then
+    log "ALERT: cannot confirm ownership of $lock; leaving it in place. Check both installers with sudo ti-release --status"
+    return 1
+  fi
+}
+
+# Check .replaced only after taking the lock, so a running swap cannot
+# cause a false alert (server.md, If a release fails part way).
 install -d -m 0755 "$releases"
 lock=$releases/.lock
-mkdir "$lock" 2>/dev/null || die "another ti-release is running (or died: run sudo ti-release --status, check pgrep -af ti-release shows nothing, then sudo rm -r $lock)"
-trap 'rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true' EXIT
-printf '%s\n' "$$" >"$lock/pid" || true
-# A build kept at .replaced by an earlier failed save is the only copy: refuse,
-# before the full exit trap (which clears .replaced) exists, until it is moved.
+mkdir "$lock" 2>/dev/null || die "another ti-release is running or provision.sh holds $lock; run sudo ti-release --status and check both before clearing a stale lock (docs/runbooks/lightsail-deployment.md, Upgrading)"
+trap cleanup_release EXIT
+printf '%s\n' "$$" >"$lock/pid" || die "cannot record the holder of $lock; nothing installed"
+# Refuse before the full exit trap can clear .replaced. Moving it back
+# into an existing folder would nest the old copy inside the new one
+# (docs/runbooks/lightsail-deployment.md, If a release fails part way).
 if test -e "$releases/.replaced"; then
-  die "ALERT: a kept build (tag $(kept_tag)) was left at $releases/.replaced by an earlier failed save; move it to $releases/<that tag> (or to a dot-prefixed name such as $releases/.aside-<that tag>) by hand first; nothing installed"
+  kept=$(kept_tag)
+  alert="ALERT: a kept build (tag $kept) was left at $releases/.replaced by an earlier failed save"
+  if ! valid_build_identity "$releases/.replaced/TAG" || [[ $kept != v[0-9]* || $kept == *..* ]]; then
+    kept=unknown
+  fi
+  if test "$kept" = unknown || test -d "$releases/$kept"; then
+    die "$alert; move it aside to an unused dot-prefixed name (in $releases, check that the destination is absent before running e.g. sudo mv .replaced .aside-$kept); nothing installed"
+  fi
+  die "$alert; move it to $releases/<that tag> (or to a dot-prefixed name such as $releases/.aside-<that tag>) by hand first; nothing installed"
 fi
 keep_replaced=0
-trap 'close_window; rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true; rm -rf "$releases/.staging"; test "$keep_replaced" = 1 || rm -rf "$releases/.replaced"' EXIT
+trap 'close_window; cleanup_release full' EXIT
 
 read_state() { cat "$releases/$1" 2>/dev/null || true; }
 write_state() { printf '%s\n' "$2" >"$releases/$1.new" && mv "$releases/$1.new" "$releases/$1"; }
@@ -941,18 +1081,6 @@ write_tags() {
   mv -f "$1/.tags.new" "$1/.tags"
 }
 
-# check_tags DIR: DIR/.tags, when there is one, has one well-formed line for
-# each program DIR/checksums.txt lists and no other: a lost line would
-# otherwise read as a program held back.
-check_tags() {
-  test -e "$1/.tags" || return 0
-  awk 'NR == FNR { want[$2] = 1; next }
-    NF != 3 || !($1 in want) || seen[$1]++ || $2 !~ /^[A-Za-z0-9._-]+$/ || ($3 != "none" && ($3 !~ /^[0-9a-f]+$/ || length($3) != 64)) { bad = 1 }
-    END { for (p in want) if (!(p in seen)) bad = 1; exit bad }' "$1/checksums.txt" "$1/.tags" && return 0
-  echo "the tag list $1/.tags is damaged" >&2
-  return 1
-}
-
 # listed DIR: the programs DIR carries, in install order (see lists).
 listed() {
   local p
@@ -973,58 +1101,6 @@ lists() { holds "$1" "$2" && ! held_back "$1" "$2"; }
 # under pipefail that SIGPIPE reads as "not listed" whenever PROGRAM is not
 # the last one.
 holds() { awk -v f="$2" '$2 == f { found = 1 } END { exit !found }' "$1/checksums.txt" && test -f "$1/$2"; }
-
-# check_dir DIR [strict]: every program DIR/checksums.txt lists is a known
-# program, present and matching, and all are listed; only the hand-installed
-# build (initial) may lack one, so a lost line cannot mix two builds. A build
-# saved by an older ti-release (its .programs marker: none for five programs,
-# "six" for six) is still valid when it is not "strict" and lacks only the
-# programs that release did not carry (lacks_five, lacks_six), whether or not
-# its checksums.txt lists them: the six-program ti-release kept an
-# eight-program release's whole checksums.txt but only its own six files, so
-# such a program whose file is absent is not carried. Every program it holds
-# is still checked. A freshly fetched release ("strict") must list
-# every program, and is saved with the marker "eight", so a full build that
-# loses a line is damaged, not old. A five-program build is put back only
-# after a failed upgrade (the starter installed before it is restored); a
-# deliberate rollback to one is refused. An unknown marker is refused.
-check_dir() {
-  local dir=$1 strict=${2:-} p want got n=0 may_lack='' marker unknown
-  test -f "$dir/checksums.txt" || { echo "no checksums.txt in $dir" >&2; return 1; }
-  unknown=$(awk -v known=" $programs " 'index(known, " " $2 " ") == 0 { print ($2 == "" ? "(a line with no name)" : $2) }' "$dir/checksums.txt" | head -1)
-  test -z "$unknown" || { echo "checksums.txt in $dir lists $unknown, which is not a release program" >&2; return 1; }
-  if test "$strict" != strict && test "$(basename "$dir")" != initial; then
-    if test ! -f "$dir/.programs"; then
-      may_lack=$lacks_five
-    else
-      marker=$(cat "$dir/.programs")
-      case $marker in
-        six) may_lack=$lacks_six ;;
-        eight) ;;
-        *) echo "$dir/.programs names '$marker', not a build this ti-release knows" >&2; return 1 ;;
-      esac
-    fi
-  fi
-  for p in $programs; do
-    want=$(awk -v f="$p" '$2 == f { print $1 }' "$dir/checksums.txt")
-    if test -z "$want"; then
-      test "$(basename "$dir")" != initial || continue
-      case " $may_lack " in *" $p "*) continue ;; esac
-      echo "$p is not listed in checksums.txt" >&2
-      return 1
-    fi
-    if test ! -f "$dir/$p"; then
-      case " $may_lack " in *" $p "*) continue ;; esac
-      echo "$p is missing" >&2
-      return 1
-    fi
-    got=$(sha "$dir/$p")
-    test "$want" = "$got" || { echo "$p does not match its checksum" >&2; return 1; }
-    n=$((n + 1))
-  done
-  test "$n" -gt 0 || { echo "checksums.txt in $dir lists no program" >&2; return 1; }
-  check_tags "$dir"
-}
 
 # elf_machine FILE: FILE's ELF e_machine (62 x86-64, 183 AArch64), the two
 # little-endian bytes at offset 18; empty if FILE is not an ELF file.
@@ -1596,6 +1672,9 @@ if test "$mode" = release; then
   # previous naming the same build the records do not say what is installed.
   if test "$cur" = "$tag" && test "$cur" != "$(read_state previous)" && test "$still_held" = 0 && test ! -e "$releases/installing" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
     || { test "$engine" = 1 && same_engine "$releases/$tag" && cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; then
+    # Matching bytes cannot vouch for the saved generation or finish a
+    # pending engine install on their own (server.md, Installing by class).
+    check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then
       say_engine_left
@@ -1745,9 +1824,12 @@ if test "$mode" = release; then
   # tag is released again) is replaced only now that the release succeeded.
   # If keeping it fails, the old build is put back and nothing is recorded.
   kept=1
-  if ! write_tags "$stage" "$tag"; then
+  if ! write_tags "$stage" "$tag" || ! check_tags "$stage" "$tag"; then
     kept=0
   elif test -d "$releases/$tag"; then
+    # Keep the old copy until the replacement and both release pointers
+    # are on disk (server.md, If a release fails part way).
+    keep_replaced=1
     if mv "$releases/$tag" "$releases/.replaced"; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
     else
@@ -1758,17 +1840,15 @@ if test "$mode" = release; then
     kept=0
     if test -d "$releases/.replaced" && ! mv "$releases/.replaced" "$releases/$tag"; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
-      # The kept build could not be moved back: it is the only copy, so the
-      # exit trap must not delete it.
-      keep_replaced=1
       kept_at=$releases/.replaced
       rescue=$releases/.rescue-$tag
       n=0
       while test -e "$rescue"; do n=$((n + 1)); rescue=$releases/.rescue-$tag.$n; done
-      if mv "$releases/.replaced" "$rescue"; then kept_at=$rescue; keep_replaced=0; fi
+      if mv "$releases/.replaced" "$rescue"; then kept_at=$rescue; fi
       log "ALERT: the kept build $tag could not be moved back; its only copy is $kept_at (state still names it as previous); move it to $releases/$tag by hand"
     else
       # Moved back: the note no longer applies there; a failed removal changes nothing.
+      keep_replaced=0
       rm -f "$releases/$tag/TAG" || true
     fi
   fi
@@ -1780,7 +1860,14 @@ if test "$mode" = release; then
   # previous goes first, as current_build expects.
   if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"
-  flush_finished "$tag" || die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
+  if ! flush_finished "$tag"; then
+    recovery="Check the disk, then"
+    if test -d "$releases/.replaced"; then
+      recovery="Check the disk. To retry, first move $releases/.replaced aside (docs/runbooks/lightsail-deployment.md, If a release fails part way), then"
+    fi
+    die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. $recovery finish it: sudo ti-release$(finish_flag) $tag"
+  fi
+  keep_replaced=0
   end_moves
   # The copies kept with $cur stay with it while it is the previous build, so a
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the

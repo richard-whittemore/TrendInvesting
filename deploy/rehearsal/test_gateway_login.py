@@ -677,10 +677,15 @@ cmd_diff ibkr-login.env
 
     def test_provision_refusal_before_any_install(self):
         source = (DEPLOY / "provision.sh").read_text()
-        start = source.index("step_services() {")
-        function = source[start:source.index("\n}", start) + 2]
+        start = source.index("cleanup_services() {")
+        function = source[start:source.index("\n}", source.index("step_services() {")) + 2]
+        function = function.replace("/opt/", str(self.root / "opt") + "/")
         harness = r'''set -e
 here=$1
+unset TI_DATA_BUILD
+TI_DIST=$TMPDIR
+releases=$TMPDIR/releases
+etc=$TMPDIR
 rehearsal=1
 log() { echo "$*"; }
 die() { echo "$*" >&2; exit 1; }
