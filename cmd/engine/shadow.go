@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,24 +96,29 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 			unused = append(unused, d)
 		}
 	}
-	var report bytes.Buffer
-	pass, err := shadow.WriteReport(&report, build, reports, unused...)
+	pass, err := shadow.WriteReport(shadowReportWriter{ctx, out}, build, reports, unused...)
 	if err != nil {
-		return fmt.Errorf("engine shadow-replay: %w", err)
-	}
-	// An interrupted replay proves nothing, whichever step it stopped in, so
-	// it is checked just before the verdict is published and never reaches
-	// one (docs/manual/shadow-replay.md, "Reading the result").
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("engine shadow-replay: interrupted before the verdict, so nothing is proved: %w", err)
-	}
-	if _, err := io.Copy(out, &report); err != nil {
 		return fmt.Errorf("engine shadow-replay: %w", err)
 	}
 	if !pass {
 		return errors.New("engine shadow-replay: FAIL: this build does not decide every recorded session as production did; see the report above (docs/manual/shadow-replay.md)")
 	}
 	return nil
+}
+
+// shadowReportWriter checks for interruption before the report body and
+// again before the verdict. A blocked body write can outlast the replay's
+// context (docs/manual/shadow-replay.md, "What can go wrong").
+type shadowReportWriter struct {
+	ctx context.Context
+	out io.Writer
+}
+
+func (w shadowReportWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, fmt.Errorf("interrupted before the verdict, so nothing is proved: %w", err)
+	}
+	return w.out.Write(p)
 }
 
 // readShadowDeclarations reads the change's declarations, if any, and
@@ -254,14 +258,10 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// this build composes newer rules than the log records.
 	// The composed version is checked before any early stop below, so a
 	// configuration hashed differently cannot skip it (ADR 0016).
-	if err := shadow.CheckComposedVersion(comp.strategyVersion); err != nil {
-		report.IdentityRefused = true
-		return fail("%v", err)
-	}
-	candidateID, candidateRules, _, err := event.DecomposeStrategyVersion(comp.strategyVersion)
+	candidateID, candidateRules, err := shadow.CheckComposedVersion(comp.strategyVersion)
 	if err != nil {
 		report.IdentityRefused = true
-		return fail("the candidate's composed strategy version cannot be read: %v", err)
+		return fail("%v", err)
 	}
 	if candidateID != id || comp.strategyID != id {
 		report.IdentityRefused = true
@@ -282,6 +282,9 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	}
 	composed := comp.configEnvelope
 	if detail := shadow.IdentityDifference(candidateID, candidateRules, composed.StrategyVersion); detail != "" {
+		// Approval setup or replay can fail before differences are reported.
+		// The identity still fails even an older log (ADR 0016).
+		report.IdentityRefused = true
 		addConfiguration(shadow.KindIdentity, detail)
 	}
 	composed.StrategyVersion = first.StrategyVersion
@@ -308,7 +311,7 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	}
 	run, err := shadow.Replay(ctx, recovery, shadowCandidate(comp), comp.strategyVersion)
 	if err != nil {
-		report.IdentityRefused = errors.Is(err, shadow.ErrComposedIdentity)
+		report.IdentityRefused = report.IdentityRefused || errors.Is(err, shadow.ErrComposedIdentity)
 		return fail("%v", err)
 	}
 	run.Differences = append(configuration, run.Differences...)

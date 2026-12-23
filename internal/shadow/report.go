@@ -32,8 +32,8 @@ type LogReport struct {
 	// the result (docs/manual/shadow-replay.md, "Logs recorded under older
 	// rules").
 	OlderRules bool
-	// IdentityRefused is set when the candidate's composed strategy identity
-	// for the log was refused before replay (ErrComposedIdentity). No rules
+	// IdentityRefused records a refused candidate identity, including a
+	// configuration input that contradicts the composed version. No rules
 	// change explains that, so it fails the replay even in a log under older
 	// rules (ADR 0016; docs/manual/shadow-replay.md, "Logs recorded under
 	// older rules").
@@ -171,6 +171,9 @@ type tally struct {
 // no rules change explains (ADR 0016). Only a valid
 // abandoned start has nothing to compare. Declarations that covered no
 // difference are listed, and do not fail it.
+//
+// The verdict must be a separate write so the command can withhold it if
+// interrupted during output (docs/manual/shadow-replay.md, "What can go wrong").
 func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declaration) (bool, error) {
 	var b strings.Builder
 	line := func(format string, args ...any) {
@@ -260,7 +263,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	// docs/manual/shadow-replay.md, "Logs recorded under older rules").
 	olderIdentity := false
 	if older > 0 {
-		line("Logs recorded under older rules: reported, and they do not decide the result, except for an account with no session compared, a log naming no account, or a strategy identity difference (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
+		line("Logs recorded under older rules: these logs do not decide the result unless an account has no session compared, a log names no account, a log holds a strategy identity difference, or the candidate's strategy identity was refused (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
 		var ignored tally
 		for _, l := range logs {
 			if l.OlderRules && !l.Abandoned {
@@ -284,6 +287,8 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	if older > 0 {
 		olderNote = fmt.Sprintf("; %d log(s) recorded under older rules are reported above", older)
 	}
+	body := b.String()
+	b.Reset()
 	switch {
 	case pass && t.declared > 0:
 		line("PASS: every decision of %d session(s) in %d log(s) matched production's, but for %d declared difference(s) shown above%s", total, gating, t.declared, olderNote)
@@ -324,8 +329,10 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		}
 		line("FAIL: %s. %s (docs/manual/shadow-replay.md)", strings.Join(why, "; "), advice)
 	}
-	if _, err := io.WriteString(w, b.String()); err != nil {
-		return false, fmt.Errorf("shadow: write the report: %w", err)
+	for _, part := range []string{body, b.String()} {
+		if _, err := strings.NewReader(part).WriteTo(w); err != nil {
+			return false, fmt.Errorf("shadow: write the report: %w", err)
+		}
 	}
 	return pass, nil
 }

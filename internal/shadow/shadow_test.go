@@ -554,6 +554,21 @@ func TestRefusalDoesNotHideDecisionIdentity(t *testing.T) {
 	}
 }
 
+// The configuration and decision checks use the same validated strategy
+// and rules, excluding the build (ADR 0016).
+func TestCheckComposedVersionReturnsIdentity(t *testing.T) {
+	id, rules, err := CheckComposedVersion(composedVersion + "/other+stamp")
+	if err != nil || id != "boost" || rules != "1.2.0" {
+		t.Fatalf("got strategy %q, rules %q, err %v", id, rules, err)
+	}
+	for _, version := range []string{"garbage", "boost/1.x+candidate"} {
+		id, rules, err := CheckComposedVersion(version)
+		if !errors.Is(err, ErrComposedIdentity) || id != "" || rules != "" {
+			t.Errorf("want no identity for %q, got %q, %q, %v", version, id, rules, err)
+		}
+	}
+}
+
 func TestReplayRefusesNonNumericComposedRules(t *testing.T) {
 	recovery := recorded(t, echo{version: testVersion}, sessionInputs(t))
 	candidate := echo{version: "boost/1.x+candidate"}

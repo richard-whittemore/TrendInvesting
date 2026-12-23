@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -964,13 +965,20 @@ func TestAHeaderOnlyLogWithAnUnreadableVersionIsNoRun(t *testing.T) {
 // changeShadowComposition alters the candidate after composition from a synthetic log (ADR 0016).
 func changeShadowComposition(t *testing.T, change func(*composition)) {
 	t.Helper()
+	changeShadowCompositionForLog(t, "", change)
+}
+
+// changeShadowCompositionForLog changes the candidate for one log, or all
+// logs when onlyPath is empty.
+func changeShadowCompositionForLog(t *testing.T, onlyPath string, change func(*composition)) {
+	t.Helper()
 	original := liveStrategies
 	t.Cleanup(func() { liveStrategies = original })
 	liveStrategies = append([]liveStrategy(nil), original...)
 	for i, strategy := range original {
 		liveStrategies[i].composeRecorded = func(path string, raw []byte, build string, asOf time.Time) (composition, error) {
 			c, err := strategy.composeRecorded(path, raw, build, asOf)
-			if err == nil {
+			if err == nil && (onlyPath == "" || path == onlyPath) {
 				change(&c)
 			}
 			return c, err
@@ -999,6 +1007,9 @@ func TestShadowRefusesInvalidCompositionBeforeReplay(t *testing.T) {
 				})
 			})
 			r := shadowLog(t.Context(), log, candidateBuild)
+			if (version == "" || version == "v") && !strings.Contains(r.Failure, "cannot read the candidate's composed strategy version") {
+				t.Errorf("missing the unreadable version diagnostic in %q", r.Failure)
+			}
 			if applied || r.Failure == "" || !strings.Contains(r.Failure, "candidate") ||
 				(version != "" && !strings.Contains(r.Failure, version)) {
 				t.Fatalf("want refusal before replay, applied = %v, failure = %q", applied, r.Failure)
@@ -1131,6 +1142,39 @@ func TestShadowIdentityAcrossRulesChanges(t *testing.T) {
 	}
 }
 
+// A configuration identity difference fails even an older log when approval
+// setup or replay stops before it can report the differences (ADR 0016,
+// docs/manual/shadow-replay.md, "Logs recorded under older rules").
+func TestShadowConfigurationIdentitySurvivesEarlyFailure(t *testing.T) {
+	current := boostPaperLog(t, "DU1234567")
+	recovery := recoverFile(t, current)
+	header := underRules(t, recovery.Header, "1.20.0")
+	older := rewriteLog(t, "older.log", recovery, header, nil, nil)
+	changeShadowCompositionForLog(t, older, func(c *composition) {
+		c.configEnvelope.StrategyVersion = header.StrategyVersion
+	})
+	t.Run("approval setup", func(t *testing.T) {
+		changeShadowCompositionForLog(t, older, func(c *composition) {
+			c.handler = replay.HandlerFunc(c.handler.Apply) // No AwaitApproval.
+		})
+		report, err := shadowReplayOf(t, current, older)
+		if !strings.Contains(report, "30 session(s) compared") || !strings.Contains(report, "an approval is required") {
+			t.Fatalf("want a matching current log and failed approval setup for the older log, got %v\n%s", err, report)
+		}
+		if err == nil || strings.Contains(report, "PASS:") || !strings.Contains(report, "\nFAIL: a log recorded under older rules holds a strategy identity difference") {
+			t.Fatalf("want the configuration identity difference to fail the replay, got %v\n%s", err, report)
+		}
+	})
+	t.Run("replay error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		r := shadowLog(ctx, older, candidateBuild)
+		if r.Failure != context.Canceled.Error() || !r.IdentityRefused {
+			t.Fatalf("want cancellation to preserve the identity refusal, got failure %q, refused %v", r.Failure, r.IdentityRefused)
+		}
+	})
+}
+
 // TestShadowRefusedIdentityInAnOlderLogFails checks that a candidate whose
 // composed strategy identity is refused fails the replay even when only a log
 // under older rules shows it: no rules change explains it (ADR 0016;
@@ -1149,24 +1193,20 @@ func TestShadowRefusedIdentityInAnOlderLogFails(t *testing.T) {
 		{"composed rules not numbers, configuration hashed differently", "boost/1.x+candidate-build", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			original := liveStrategies
-			t.Cleanup(func() { liveStrategies = original })
-			liveStrategies = append([]liveStrategy(nil), original...)
-			for i, strategy := range original {
-				liveStrategies[i].composeRecorded = func(path string, raw []byte, build string, asOf time.Time) (composition, error) {
-					c, err := strategy.composeRecorded(path, raw, build, asOf)
-					if err == nil && filepath.Base(path) == "older.log" {
-						c.strategyVersion = tc.version
-						if tc.rehash {
-							c.configEnvelope.StrategyVersion = tc.version
-							c.configurationHash = "another-hash"
-						}
-					}
-					return c, err
+			changeShadowCompositionForLog(t, older, func(c *composition) {
+				c.strategyVersion = tc.version
+				if tc.rehash {
+					c.configEnvelope.StrategyVersion = tc.version
+					c.configurationHash = "another-hash"
 				}
-			}
+			})
 			report, err := shadowReplayOf(t, current, older)
-			if err == nil || strings.Contains(report, "PASS:") || !strings.Contains(report, "the candidate's strategy identity was refused") || !strings.Contains(report, "Repair the defect") {
+			_, section, found := strings.Cut(report, "\nLogs recorded under older rules:")
+			heading, details, _ := strings.Cut(section, "\n")
+			if !found || !strings.Contains(heading, "the candidate's strategy identity was refused") {
+				t.Errorf("older-rules heading omits refused identities: %q", heading)
+			}
+			if err == nil || strings.Contains(report, "PASS:") || !strings.Contains(details, "\n  the candidate's strategy identity was refused") || !strings.Contains(report, "Repair the defect") {
 				t.Fatalf("want a refused identity in an older log to fail the replay, got %v\n%s", err, report)
 			}
 		})
@@ -1175,7 +1215,7 @@ func TestShadowRefusedIdentityInAnOlderLogFails(t *testing.T) {
 
 // TestShadowInterruptedReplayFails checks that a replay interrupted while
 // re-deciding a log under older rules never reports PASS: an unfinished
-// replay proves nothing (docs/manual/shadow-replay.md, "Reading the result").
+// replay proves nothing (docs/manual/shadow-replay.md, "What can go wrong").
 func TestShadowInterruptedReplayFails(t *testing.T) {
 	current := boostDryRunLog(t)
 	recovery := recoverFile(t, current)
@@ -1198,7 +1238,51 @@ func TestShadowInterruptedReplayFails(t *testing.T) {
 	// The command masks its error text (account names), so the cause is read
 	// from the text.
 	if err == nil || !strings.Contains(err.Error(), "interrupted before the verdict, so nothing is proved: "+context.Canceled.Error()) ||
-		strings.Contains(out.String(), "PASS:") || strings.Contains(out.String(), "FAIL:") {
-		t.Fatalf("want an interrupted replay to stop before any verdict, got %v\n%s", err, out.String())
+		out.Len() != 0 {
+		t.Fatalf("want an interrupted replay to withhold the whole report, got %v\n%s", err, out.String())
+	}
+}
+
+type shadowWriteFunc func([]byte) (int, error)
+
+func (write shadowWriteFunc) Write(p []byte) (int, error) { return write(p) }
+
+// Cancellation during output must withhold the verdict even when the body
+// has reached the reader (docs/manual/shadow-replay.md, "What can go wrong").
+func TestShadowReportOutput(t *testing.T) {
+	args := []string{"shadow-replay", boostDryRunLog(t)}
+	t.Run("cancel during body", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var out bytes.Buffer
+		write := shadowWriteFunc(func(p []byte) (int, error) {
+			n, err := out.Write(p)
+			if n > 0 {
+				cancel()
+			}
+			return n, err
+		})
+		err := parseAndRunWithBuild(ctx, args, write, candidateBuild)
+		if err == nil || !strings.Contains(err.Error(), "interrupted before the verdict") ||
+			!strings.Contains(out.String(), "30 session(s) compared") ||
+			strings.Contains(out.String(), "PASS:") || strings.Contains(out.String(), "FAIL:") {
+			t.Fatalf("want the body but no verdict after cancellation, got %v\n%s", err, out.String())
+		}
+	})
+	for _, part := range []string{"body", "verdict"} {
+		t.Run(part+" write error", func(t *testing.T) {
+			var out bytes.Buffer
+			write := shadowWriteFunc(func(p []byte) (int, error) {
+				if len(p) > 0 && (part == "body" || bytes.HasPrefix(p, []byte("PASS:"))) {
+					return 0, io.ErrClosedPipe
+				}
+				return out.Write(p)
+			})
+			err := parseAndRunWithBuild(t.Context(), args, write, candidateBuild)
+			if err == nil || !strings.Contains(err.Error(), io.ErrClosedPipe.Error()) ||
+				(out.Len() == 0) != (part == "body") || strings.Contains(out.String(), "PASS:") {
+				t.Fatalf("want a failed %s write to stop the command, got %v\n%s", part, err, out.String())
+			}
+		})
 	}
 }
