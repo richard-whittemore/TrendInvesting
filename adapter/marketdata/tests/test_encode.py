@@ -187,6 +187,38 @@ class ViewsTest(unittest.TestCase):
 
 
 class UniverseTest(unittest.TestCase):
+    def rows_with_reference_types(self, *types):
+        with tempfile.TemporaryDirectory() as d:
+            build(d)
+            rec = record.read(os.path.join(d, "universe_2026-11-30.json"))
+            rec["tickers"] = [{"ticker": "AAA", "type": kind} for kind in types]
+            rows, _ = encode._universe_rows(d, LAST, rec, max_age_days=7, named=set())
+            return rows
+
+    def test_conflicting_reference_types_refuse_the_universe_in_either_order(self):
+        for types in (("CS", "ETF"), ("ETF", "CS")):
+            with self.subTest(types=types):
+                with self.assertRaisesRegex(encode.Malformed, "AAA") as error:
+                    self.rows_with_reference_types(*types)
+                for detail in (LAST.isoformat(), "CS", "ETF"):
+                    self.assertIn(detail, str(error.exception))
+
+    def test_conflicting_reference_types_refuse_the_whole_stream(self):
+        with tempfile.TemporaryDirectory() as d:
+            build(d)
+            path = os.path.join(d, "universe_2026-11-30.json")
+            rec = record.read(path)
+            os.remove(path)
+            first = next(t for t in rec["tickers"] if t["ticker"] == "AAA")
+            rec["tickers"].append(dict(first, type="ETF" if first["type"] != "ETF" else "CS"))
+            record.write(d, rec)
+            with self.assertRaisesRegex(encode.Malformed, "conflicting reference types for AAA"):
+                run(d)
+
+    def test_identical_reference_rows_count_once(self):
+        rows = self.rows_with_reference_types("CS", "CS")
+        self.assertEqual([(r["instrument_id"], r["type"]) for r in rows], [("AAA", "CS")])
+
     def test_rows_are_the_common_stocks_with_a_bar_unadjusted_with_their_sector_and_source(self):
         with tempfile.TemporaryDirectory() as d:
             build(d)
