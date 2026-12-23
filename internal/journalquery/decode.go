@@ -67,11 +67,12 @@ type item struct {
 	rejected *refusedReport
 }
 
-// refusedReport holds a fill, order status, retirement or clearance marked
-// refused at version 1. The query excludes it from figures, order endings
+// refusedReport records a version 1 refusal (docs/manual/journal-query.md).
+// The query excludes it from figures, order endings
 // and clearances even under rules 1.43.0, which also marked reports counted
 // before a failure (docs/manual/engine.md, "A report counted before the engine failed").
-// Exactly one payload pointer is set.
+// A refused broker snapshot or reconciliation carries no payload here.
+// Every other refusal sets exactly one payload pointer.
 type refusedReport struct {
 	fill      *fill
 	lifecycle *lifecycle
@@ -309,7 +310,10 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 				continue
 			}
 			return nil, fmt.Errorf("%s: line %d: unsupported refusal mark schema version", j.Name, it.line)
-		case event.BrokerSnapshotEventType, event.ReconciliationEventType: // Only the paired mark below is read.
+		case event.BrokerSnapshotEventType, event.ReconciliationEventType:
+			if mark, marked := evidence.marks[i]; fillsTable || !marked || mark.Damaged != nil {
+				continue
+			}
 		default:
 			continue
 		}

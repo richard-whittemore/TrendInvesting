@@ -32,7 +32,8 @@ type InputRefusedPayload struct {
 }
 
 // RecordsRefusal reports whether a run records its refusal of an input of
-// this type (ADR 0027 and docs/manual/engine.md, "A venue report the engine refuses").
+// this type (docs/manual/engine.md, "A venue report the engine refuses",
+// and docs/manual/restart.md, "When the engine refuses a broker snapshot or reconciliation").
 func RecordsRefusal(inputType string) bool {
 	switch inputType {
 	case FillEventType, OrderLifecycleEventType, OrderRetiredEventType, RebalanceClearedEventType:

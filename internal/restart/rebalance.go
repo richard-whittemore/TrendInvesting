@@ -213,7 +213,15 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		env := entry.Envelope
 		refusal, marked := refusals[i]
 		if refusal.Damaged != nil {
-			return nil, "", cannotReadBack(logName, refusal.Damaged)
+			// A counted paired reading supplies no cash. The approval's
+			// book replaces it without changing the orders (docs/manual/restart.md).
+			if paired, _ := pairedReconciliation(entries); i != paired {
+				return nil, "", cannotReadBack(logName, refusal.Damaged)
+			}
+			if err := checkReconciliationMark(entries, i, refusal, logName); err != nil {
+				return nil, "", err
+			}
+			continue
 		}
 		if entry.Kind == journal.KindDecision {
 			switch env.Type {

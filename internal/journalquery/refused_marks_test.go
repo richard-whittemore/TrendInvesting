@@ -3,6 +3,7 @@ package journalquery_test
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,38 @@ func columnOf(t journalquery.Table, column string) []string {
 		out = append(out, cell(t, row, column))
 	}
 	return out
+}
+
+func TestUnmarkedObservationsAddNoRows(t *testing.T) {
+	const version = "boost/1.46.0+test"
+	observations := []rec{
+		{journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, wireAt, json.RawMessage(`{"open_orders":[]}`)},
+		{journal.KindInput, event.ReconciliationEventType, event.ReconciliationSchemaVersion, wireAt, json.RawMessage(`{"total_cash":123}`)},
+	}
+	skipped := rec{journal.KindInput, event.SessionClosedEventType, 1, wireAt, json.RawMessage(`{}`)}
+	journals := func(records ...rec) []journalquery.Journal {
+		return []journalquery.Journal{load(t, "log", buildLogVersion(t, version, false, records...))}
+	}
+	baseline, observed := journals(skipped, skipped), journals(observations...)
+	for name, view := range allViews {
+		t.Run(name, func(t *testing.T) {
+			want, wantErr := view(baseline, journalquery.Filter{})
+			got, err := view(observed, journalquery.Filter{})
+			if !reflect.DeepEqual(got.Rows, want.Rows) || !reflect.DeepEqual(err, wantErr) {
+				t.Errorf("got %v, %v, want unchanged rows %v, %v", got.Rows, err, want.Rows, wantErr)
+			}
+			// Both decoder paths must skip the records entirely. An empty
+			// item costs space even when the view discards it before printing.
+			if name == "fills" || name == "refusals" {
+				allocs := func(js []journalquery.Journal) float64 {
+					return testing.AllocsPerRun(10, func() { _, _ = view(js, journalquery.Filter{}) })
+				}
+				if got, want := allocs(observed), allocs(baseline); got > want {
+					t.Errorf("unmarked observations allocated %g times, skipped inputs %g", got, want)
+				}
+			}
+		})
+	}
 }
 
 func TestRefusalsListsUnreadableObservations(t *testing.T) {

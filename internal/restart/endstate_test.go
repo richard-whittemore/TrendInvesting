@@ -877,6 +877,7 @@ func TestRefusedReconciliationIsNeverCashEvidence(t *testing.T) {
 		event.ReconciliationPayload{AccountID: "other", Unreadable: []string{}, TotalCash: 100})
 	mark := recorded(t, journal.KindDecision, "mark", event.InputRefusedEventType, event.InputRefusedSchemaVersion,
 		event.InputRefusedPayload{InputID: reading.Envelope.ID, InputType: reading.Envelope.Type, Reason: "wrong account"})
+	mark.Envelope.CausationID = reading.Envelope.ID
 	end, err := restart.ReadEndState(started(snapshot, reading, mark), "joint", "run.log")
 	if err != nil || !end.LatestSnapshotMissingCash {
 		t.Errorf("missing cash = %v, err = %v, want a stated book required", end.LatestSnapshotMissingCash, err)
@@ -892,8 +893,94 @@ func TestRefusedReconciliationIsNeverCashEvidence(t *testing.T) {
 	if err := restart.CheckPendingCash(started(snapshot, reading, mark), approval, "run.log"); err != nil {
 		t.Errorf("a stated book supersedes refused cash: %v", err)
 	}
+	if err := restart.CheckPendingCash(started(reading, mark, snapshot, refusalMark(t, snapshot)), approval, "run.log"); err != nil {
+		t.Errorf("the next input's mark is outside the paired reading's group: %v", err)
+	}
 	if err := restart.CheckPendingCash(started(snapshot, reading, atVersion(mark, 99)), approval, "run.log"); err == nil {
 		t.Error("a stated book bypassed a damaged mark")
+	}
+}
+
+func TestDamagedReconciliationMarkRequiresQuarantine(t *testing.T) {
+	const id = "a:account.reconciliation"
+	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
+		map[string]string{"account_id": "joint"})
+	reading := recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion,
+		event.ReconciliationPayload{AccountID: "joint", Unreadable: []string{}, TotalCash: 100})
+	const refused = `{"input_id":"a:account.reconciliation","input_type":"account.reconciliation","reason":"refused"}`
+	failed := `{"outcome":"processing_failed",` + refused[1:]
+	approval := event.OperatorRunApprovedPayload{AccountID: "joint", StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}}
+	for _, tc := range []struct {
+		name           string
+		version        uint32
+		cause, payload string
+	}{
+		{"duplicate input", 1, id, `{"input_id":"other",` + refused[1:]},
+		{"wrong case", 1, id, strings.Replace(refused, "reason", "Reason", 1)},
+		{"undeclared outcome", 1, id, failed},
+		{"wrong cause", 1, "other", refused},
+		{"missing cause", 1, "", refused},
+		{"malformed", 1, id, `{}`},
+		{"wrong input", 1, id, strings.Replace(refused, id, "other", 1)},
+		{"duplicate outcome", 2, id, `{"outcome":"refused",` + failed[1:]},
+		{"wrong failure cause", 2, "other", failed},
+		{"missing outcome", 2, id, refused},
+		{"unknown version", 99, id, refused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mark := recorded(t, journal.KindDecision, "mark", event.InputRefusedEventType, tc.version, json.RawMessage(tc.payload))
+			mark.Envelope.CausationID = tc.cause
+			entries := started(snapshot, reading, mark)
+			_, operator := restart.ReadEndState(entries, "joint", "run.log")
+			manual := restart.CheckPendingCash(entries, approval, "run.log")
+			ira := recordedLog(t, snapshot, reading, mark)
+			_, iraOperator := restart.ReadEndState(ira, iraLogAccount, "run.log")
+			for path, err := range map[string]error{"operator": operator, "hand-written": manual, "IRA operator": iraOperator} {
+				if err == nil || !strings.Contains(err.Error(), "run.log") || !strings.Contains(err.Error(), "quarantine") || !strings.Contains(err.Error(), "docs/runbooks/durable-log.md") {
+					t.Errorf("%s: %v, want quarantine instructions naming the log and runbook", path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCountedReconciliationNeedsStartingBook(t *testing.T) {
+	for _, account := range []string{"joint", iraLogAccount} {
+		t.Run(account, func(t *testing.T) {
+			snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
+				map[string]string{"account_id": account})
+			reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
+				event.ReconciliationPayload{AccountID: account, Unreadable: []string{}, TotalCash: 100})
+			mark := recorded(t, journal.KindDecision, "mark", event.InputRefusedEventType, event.InputProcessingFailedVersion,
+				event.InputProcessingFailedPayload{InputID: reading.Envelope.ID, InputType: reading.Envelope.Type, Outcome: event.OutcomeProcessingFailed, Reason: "decision failed"})
+			mark.Envelope.CausationID = reading.Envelope.ID
+			result := resultEntry(t, "result", reading.Envelope.ID, event.ReconciliationExplained)
+			entries := started(snapshot, reading, result, mark)
+			approval := event.OperatorRunApprovedPayload{AccountID: account}
+			if account == iraLogAccount {
+				entries = recordedLog(t, snapshot, reading, mark)
+				approval.Momentum = &event.MomentumStateInForce{}
+			}
+			end, err := restart.ReadEndState(entries, account, "run.log")
+			if err != nil || !end.LatestSnapshotMissingCash {
+				t.Errorf("operator: missing cash = %v, err = %v, want a stated book required", end.LatestSnapshotMissingCash, err)
+			}
+			if err := restart.CheckPendingCash(entries, approval, "run.log"); err == nil || !strings.Contains(err.Error(), "starting book") {
+				t.Errorf("without a book: %v, want a request for the starting book", err)
+			}
+			approval.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+			if account == iraLogAccount {
+				if err := restart.CheckRebalanceInProgress(entries, approval, "run.log"); err != nil {
+					t.Errorf("rebalance with a book: %v", err)
+				}
+				if _, err := restart.RebalanceAtEnd(recordedLog(t, reading, mark), "run.log"); !errors.Is(err, journal.ErrProcessingFailed) {
+					t.Errorf("unpaired failure = %v, want the rebalance check to refuse it", err)
+				}
+			}
+			if err := restart.CheckPendingCash(entries, approval, "run.log"); err != nil {
+				t.Errorf("with a book: %v", err)
+			}
+		})
 	}
 }
 
@@ -1116,9 +1203,13 @@ func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
 	}
 }
 
-// An unreadable listing may name any order already released, as a venue
-// report can (event.VenueReportNames, ADR 0019, one attempt per incident).
-func TestUnreadableEvidenceCannotRetireAReleasedSale(t *testing.T) {
+// TestARecordTheReporterCannotDecodeNamesNoOrder: a release or a listing that
+// does not decode changes nothing SaleRetirements holds, where the
+// approval's own reading refuses the log over it. A release it cannot read
+// leaves the order's retirement not applied, and so does a venue's report or
+// execution it cannot read, which may be about any order released, as the
+// engine reads it (event.VenueReportNames; fail closed, AGENTS.md).
+func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 	const sale = "joint-sale-1"
 	var p event.OrderRetiredPayload
 	if err := json.Unmarshal(retiredEntry(t, sale).Envelope.Payload, &p); err != nil {
@@ -1134,15 +1225,15 @@ func TestUnreadableEvidenceCannotRetireAReleasedSale(t *testing.T) {
 	if r.Retire("retired:1", p) {
 		t.Error("a retirement of an order whose release does not decode was applied")
 	}
-	listing := saleListed(t, sale).Envelope
-	listing.Payload = append(listing.Payload[:len(listing.Payload)-1], `,"open_orders":[]}`...)
-	for name, record := range map[string]event.Envelope{
-		"report": broken(saleReported(t, sale)), "execution": broken(fillOf(t, sale, "joint")),
-		"listing": broken(saleListed(t, sale)), "duplicate listing": listing,
-	} {
+	r.Observe(saleReleased(t, sale).Envelope)
+	r.Observe(broken(saleListed(t, sale)))
+	if !r.Retire("retired:2", p) {
+		t.Error("a retirement of a released order no readable record names was not applied")
+	}
+	for name, record := range map[string]journal.Entry{"report": saleReported(t, sale), "execution": fillOf(t, sale, "joint")} {
 		r := restart.NewSaleRetirements("joint")
 		r.Observe(saleReleased(t, sale).Envelope)
-		r.Observe(record)
+		r.Observe(broken(record))
 		if r.Retire("retired:3", p) {
 			t.Errorf("a retirement after a venue's %s that does not decode was applied", name)
 		}
