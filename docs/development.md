@@ -350,16 +350,22 @@ does not fail a run. The versions and checksums are unchanged by this.
   `#` comments and `${{ }}` expressions, any `'`, `"`, `{` or `[` on a
   line refuses the whole file, with a message naming the line. No
   quoted or flow value is read, so none can supply or hide a job or
-  step boundary. Write a list as a block sequence (`- item` lines), a
-  command that needs quotes as a block scalar, and a condition with
-  quotes inside `${{ }}`. Write a string that would read as a number
-  (a version such as `3.10`) as a `>-` block scalar or `${{ '3.10' }}`.
-  An expression that holds `: `, ` #` or an unbalanced quote, or is
-  followed directly by `#`, also refuses the file; the guard strips
-  comments first, then reads each expression as one plain word.
-  The file must have exactly one `jobs` line,
-  written `jobs:` with nothing after it, and no line starting with `{`,
-  `[`, `---` or `...`. Other workflows are not read by this guard.
+  step boundary. A key may not contain `#`. Write a list as a block
+  sequence (`- item` lines) and a command that needs quotes as a block
+  scalar. Put the `|` or `>` and any modifiers on the same line as the
+  key or list dash. A header on its own could continue a plain value.
+  For `- |` or `- >`, indent the contents past the header character.
+
+  Write a condition that needs quotes inside `${{ }}`. The guard strips
+  comments first, then reads each expression as one plain word. An expression
+  may not contain `{` or `}` between its delimiters, even in a string,
+  so `${{ format('{0}', github.run_id) }}` refuses the file. An expression
+  that holds `: `, ` #` or an unbalanced quote, or is followed directly
+  by `#`, also refuses the file.
+
+  The file must have exactly one `jobs` line, written `jobs:` with
+  nothing after it, and no line starting with `{`, `[`, `---` or `...`.
+  Other workflows are not read by this guard.
 
   The guard refuses `container` on the checked job because a container
   can change `PATH` before the fetch.
@@ -389,6 +395,10 @@ does not fail a run. The versions and checksums are unchanged by this.
     The only allowed actions and their optional `with` keys are
     `actions/checkout` (`persist-credentials`), `actions/setup-go`
     (`go-version-file`, `cache`) and `actions/setup-python` (`python-version`).
+    For `python-version`, use a full version with a patch number
+    (`python-version: 3.12.8`) or another one-line plain literal that
+    YAML will not read as a number. Neither a `>-` block nor an
+    expression works here.
   - A `run` step with optional `name`, `id` and `if` and no other keys.
     Use simple `true`, `echo` or `printf` commands. The guard refuses a first
     `printf` argument starting with `-v` after shell quote removal, a line

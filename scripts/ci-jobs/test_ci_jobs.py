@@ -554,7 +554,8 @@ def plain_form_refusal(workflow):
 
     Outside block scalars, comments and ${{ }} expressions, a quote, '{' or '[' anywhere refuses the whole file:
     quoted and flow values are the forms a line scanner could misread as job or step boundaries. An expression
-    holding a key separator, a comment start or an unbalanced quote, or followed directly by #, refuses it too.
+    holding a brace, a key separator, a comment start or an unbalanced quote, or followed directly by #, refuses
+    it too. A key cannot contain # and a block header must follow a key or list dash on the same line.
     """
     # The jobs section must start at its one plain key, or quoted text could hold a second jobs: line.
     if re.findall(r"(?m)^jobs\b.*$", workflow) != ["jobs:"] or re.search(r"(?m)^(?:[{\[]|---|\.\.\.)", workflow):
@@ -574,7 +575,7 @@ def plain_form_refusal(workflow):
         # YAML starts a comment only at a # after whitespace; strip it before reading expressions.
         text = re.sub(r"[ \t]#.*$", "", text)
         expressions = EXPRESSION.findall(text)
-        hidden = "}}#" in text or any(re.search(r":[ \t]|[ \t]#", e) or e.count("'") % 2 or e.count('"') % 2
+        hidden = "}}#" in text or any(re.search(r":[ \t]", e) or e.count("'") % 2 or e.count('"') % 2
                                       for e in expressions)
         # A placeholder keeps the expression's place, so text around it is read as it stands.
         text = EXPRESSION.sub("x", text)
@@ -584,10 +585,15 @@ def plain_form_refusal(workflow):
         if item:
             text = text[item.end():]
             indent += item.end()
-        field = re.match(r"[^#]*?:[ \t]+", text)
+        field = re.match(r".*?:(?:[ \t]+|$)", text)
         if field:
+            if "#" in field[0]:
+                return f"line {number}: a key in jobs: may not contain '#'"
             text = text[field.end():]
         if re.fullmatch(r"[|>](?:[+-]?[1-9]?|[1-9][+-])", text.rstrip()):
+            # A header on its own could be a continuation of a plain value.
+            if not (field or item):
+                return f"line {number}: a block scalar must follow a key or dash on the same line"
             block_indent = indent
     return None
 
@@ -1107,6 +1113,15 @@ jobs:
                 self.assertEqual(refused(changed), [])
                 self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
 
+    def test_setup_python_version_before_the_fetch_must_be_a_one_line_literal(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for value, accepted in (("3.12.8", True), (">-\n            3.10", False), ("${{ '3.10' }}", False)):
+            with self.subTest(value=value):
+                changed, count = re.subn(r"(?m)^          python-version: .*",
+                                         f"          python-version: {value}", workflow)
+                self.assertEqual(count, 1)
+                self.assertEqual(self.has_go_prefetch(changed, "mutation", "make mutation"), accepted)
+
     def test_go_prefetch_requires_plain_steps_through_first_use(self):
         flow = "      - {name: Ready, run: echo ready}\n"
         use = "      - run: make mutation\n"
@@ -1231,7 +1246,7 @@ jobs:
             with self.subTest(rule=rule), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 (root / "Makefile").write_text(rule + "\n")
-                with patch(__name__ + ".ROOT", root):
+                with patch.dict(globals(), ROOT=root):
                     self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
 
     def test_go_prefetch_reads_step_dashes_aligned_with_steps(self):
@@ -1286,13 +1301,28 @@ jobs:
                               ('      - name: done\n        env:\n          NOTE: "{"\n', 3),
                               ("      - name: done\n        env:\n          it's#C: done\n", 3),
                               ("      - {name: done, run: make mutation}\n", 1),
-                              # An expression cannot hide a quote behind #, or hold a key separator.
+                              # Each expression restriction must also hold on its own.
+                              ("      - run: ${{ github.run_id }}#text\n", 1),
+                              ("      - run: ${{ x: y }}\n", 1),
+                              ("      - run: ${{ github.ref == 'main }}\n", 1),
+                              ('      - run: ${{ github.ref == "main }}\n', 1),
+                              ("      - run: ${{ x # text }}\n", 1),
+                              ("      - name: ${{ format('Report {0}', github.run_id) }}\n        run: echo done\n", 1),
                               ('      - name: done\n        env:\n          NOTE ${{ github.run_id }}#: "y\n', 3),
                               ('      - run: ${{ x: "y }}\n', 1)):
             with self.subTest(added=added):
                 changed = workflow + added
                 self.assertEqual(plain_form_refusal(changed), f"line {lines + offset}: a quote, '{{' or '[' outside "
                                  "a block scalar in jobs: refuses the file")
+                self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_a_hash_in_a_plain_key_refuses_the_file_naming_the_key_line(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        line = workflow.count("\n") + 3
+        for value in (" done", " |\n            it's fine", "\n            nested: value"):
+            with self.subTest(value=value):
+                changed = workflow + f"      - run: echo done\n        env:\n          A#B:{value}\n"
+                self.assertEqual(plain_form_refusal(changed), f"line {line}: a key in jobs: may not contain '#'")
                 self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
     def test_only_one_plain_jobs_line_can_start_the_jobs_section(self):
@@ -1313,6 +1343,8 @@ jobs:
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
         for added in ("      # it's {a} [b]\n",
                       "      - run: echo done # it's [b]\n",
+                      "      - run: echo a#b\n",
+                      "      - |\n          it's [a] {b}\n",
                       "      - run: echo ${{ github.run_id }}\n",
                       "      - run: |\n          echo \"{it's}\" [b]\n"):
             with self.subTest(added=added):
@@ -1327,6 +1359,20 @@ jobs:
         for value in (r'name: "Report\"', "- 'it''", '"name": "Report', "'Report"):
             with self.subTest(value=value):
                 changed = workflow + f"  other:\n    {value}\n      done{value[-1]}\n"
+                self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_a_standalone_block_header_cannot_hide_a_plain_continuation(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        line = workflow.count("\n") + 2
+        for header in ("|", ">", "|2-", ">+2 # folded"):
+            with self.subTest(header=header):
+                changed = workflow + f"""      - name: Report
+          {header}
+            "hidden" [array] {{here}}
+        run: echo done
+"""
+                self.assertEqual(plain_form_refusal(changed),
+                                 f"line {line}: a block scalar must follow a key or dash on the same line")
                 self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
     def test_go_prefetch_ignores_quotes_inside_block_scalars_and_comments(self):
@@ -1360,7 +1406,17 @@ jobs:
                                          ("mutation.yml", "mutation", "make mutation")):
             with self.subTest(workflow=workflow):
                 text = read_workflow(ROOT / ".github/workflows" / workflow)
-                self.assertTrue(self.has_go_prefetch(text, job, first_use))
+                if not self.has_go_prefetch(text, job, first_use):
+                    self.fail(plain_form_refusal(text) or f"{job} must fetch Go modules before {first_use}")
+
+    def test_the_go_prefetch_workflow_failure_names_the_refused_line(self):
+        read = read_workflow
+        workflow = read(ROOT / ".github/workflows/mutation.yml")
+        changed = workflow + '      - name: "Report"\n        run: echo done\n'
+        line = workflow.count("\n") + 1
+        with patch.dict(globals(), read_workflow=lambda path: changed if path.name == "mutation.yml" else read(path)):
+            with self.assertRaisesRegex(AssertionError, f"line {line}: a quote"):
+                DownloadRetryTest().test_the_jobs_that_run_go_tools_fetch_them_first_with_retries()
 
     def download(self, failures, message="dial tcp: i/o timeout", stalls=0, stall_status=124):
         """go-mod-download.sh with a stand-in go that fails the first `failures` times: (exit status, tries, waits)."""
