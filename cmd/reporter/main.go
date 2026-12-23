@@ -1018,7 +1018,7 @@ func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 		// pruning a receipt forgets its key, so a send time under one would
 		// outlive it and be refused at the next firing
 		// (alerts-and-dashboard.md, "The delivery rules").
-		if strings.HasPrefix(channel, "receipt:") || strings.HasPrefix(channel, "cancel:") {
+		if keysOnlyChannel(channel) {
 			return delivered{}, errors.New("send time for a receipt or cancellation")
 		}
 		// Paging, maintenance and failed-unit bookkeeping can precede a
@@ -1032,14 +1032,28 @@ func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 		}
 	}
 	for key, count := range d.Repeats {
-		if deliveryChannel(key) == "" {
+		channel := deliveryChannel(key)
+		if channel == "" {
 			return delivered{}, errors.New("invalid repeat count key")
+		}
+		// A repeat count under a receipt would outlive the pruned receipt
+		// and keep its credential (alerts-and-dashboard.md, "The delivery
+		// rules").
+		if keysOnlyChannel(channel) {
+			return delivered{}, errors.New("repeat count for a receipt or cancellation")
 		}
 		if count < 0 || count == math.MaxInt {
 			return delivered{}, errors.New("repeat count out of range")
 		}
 	}
 	return d, nil
+}
+
+// keysOnlyChannel reports a Pushover emergency receipt or its pending
+// cancellation, which the state keeps in keys only
+// (alerts-and-dashboard.md, "The delivery rules").
+func keysOnlyChannel(channel string) bool {
+	return strings.HasPrefix(channel, "receipt:") || strings.HasPrefix(channel, "cancel:")
 }
 
 func unreadableState(path string, cause error) error {

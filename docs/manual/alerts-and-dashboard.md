@@ -793,7 +793,7 @@ The delivery rules:
   Bookkeeping times such as observations and escalation deadlines can
   stand alone. A Pushover emergency receipt (`receipt:...`) or its pending
   cancellation (`cancel:...`) is kept in `keys` only, never with a send
-  time. Repeat counts must be zero or positive and leave room for one
+  time or a repeat count. Repeat counts must be zero or positive and leave room for one
   more repeat. A channel start time later than the clock is not refused
   and is kept as it is. A future escalation deadline is valid.
 

@@ -45,6 +45,8 @@ func TestUnreadableDeliveryStateStopsTheFiring(t *testing.T) {
 		"send without delivery":     `{"keys":[],"sent":{"ntfy|refusal:refuse":"2024-01-02T21:00:00Z"},"baselines":{"ntfy":"2024-01-02T20:00:00Z"}}`,
 		"receipt send time":         `{"keys":["receipt:pushover:fixture:1|old"],"sent":{"receipt:pushover:fixture:1|old":"2024-01-02T21:00:00Z"}}`,
 		"cancellation send time":    `{"keys":["cancel:receipt:pushover:fixture:1|old"],"sent":{"cancel:receipt:pushover:fixture:1|old":"2024-01-02T21:00:00Z"}}`,
+		"receipt repeat count":      `{"keys":["receipt:pushover:fixture:1|old"],"repeats":{"receipt:pushover:fixture:1|old":1}}`,
+		"cancellation repeat count": `{"keys":["cancel:receipt:pushover:fixture:1|old"],"repeats":{"cancel:receipt:pushover:fixture:1|old":1}}`,
 		"wrong channel":             `{"keys":["ntfy|old"],"sent":{"pagerduty|old":"2024-01-02T21:00:00Z"}}`,
 		"null map":                  `{"keys":[],"sent":null}`,
 		"null send time":            `{"keys":[],"sent":{"ntfy|old":null}}`,
