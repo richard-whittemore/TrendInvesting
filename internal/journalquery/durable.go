@@ -72,8 +72,9 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 }
 
 // faultReader passes reads through and keeps the first read error other
-// than io.EOF, so a refusal can tell a failing file from a damaged log: only
-// a log that was read whole can be judged damaged (ADR 0027;
+// than io.EOF, so a refusal can tell a failing file from a damaged log: an
+// observed read fault is reported as a read fault, never as a log that does
+// not verify (ADR 0027;
 // docs/manual/journal-query.md, "What can go wrong, and what the tool does").
 type faultReader struct {
 	r     io.Reader
