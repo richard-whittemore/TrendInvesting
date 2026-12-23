@@ -184,10 +184,13 @@ section 5; ADR 0026, point 2):
    plan decision D5). Buys spend settled and unsettled cash plus the
    rebalance's realised sale proceeds net of commission, after the sells
    finish, so the account stays invested as in the backtest. The 1% cash
-   buffer still applies. Under No Borrow Margin, IBKR's acceptance of a buy
-   funded by unsettled proceeds is shown by paper trading; a refusal is an
-   order refused (two in a row stop the month's buys), never a borrowing
+   buffer still applies. The IRA never borrows: if IBKR refuses a buy
+   funded by unsettled proceeds, that is an order refused (two in a row
+   stop the month's buys), never a borrowing
    (ADR 0026, point 2, "Budget" and "Carried forward", and point 3).
+   Before live trading, the owner must confirm with IBKR whether the real
+   Traditional IRA may spend unsettled sale proceeds (plan decision D5).
+   A paper fill cannot answer that question.
    Anything a newer account snapshot shows has gone is subtracted; a later
    cash increase does not enlarge this rebalance's budget. Cash already in
    the account that no recorded transfer or fill explains yet is left out
@@ -432,8 +435,11 @@ Follow [Rehearsing a month](../runbooks/missed-rebalance.md#rehearsing-a-month)
 and record both halves in the [IRA drill checklist](../runbooks/ira-drill-checklist.md).
 Each account paper-trades on its own paper login (2026-11-03, superseding the
 2026-10-29 sequencing on one paper account).
-The real IRA is No Borrow Margin with fractional trading enabled, and the
-shipped IRA configuration uses D7-F with an increment of one share (ADR 0026, D7-F amendment and
+The owner recorded the real Traditional IRA as a **Cash** account with
+fractional trading enabled ([drill checklist](../runbooks/ira-drill-checklist-trad-ira.md),
+correction of 2026-11-29). The shipped planner uses `total-cash` for buys
+(`deploy/etc/engines/trad-ira.config`, ADR 0026, point 2, "Budget").
+It uses D7-F with an increment of one share (ADR 0026, D7-F amendment and
 amendment of 2026-11-29). Only D7-F is accepted at start. The engine
 refuses `"minimum-lot"` (D7-L) and keeps that rule only to replay
 [recorded logs](momentum-minimum-lot.md).

@@ -511,8 +511,13 @@ sudo systemctl stop "ti-adapter@$ira.service" "ti-data@$ira.timer"
 sudo systemctl stop "ti-engine@$ira.service"
 ```
 
-Do not change their mode or start a paper adapter. The real account remains No
-Borrow Margin and needs fractional trading enabled before M6b/paper.
+Do not change their mode or start a paper adapter. The owner recorded the
+real Traditional IRA as a **Cash** account in the [drill checklist](ira-drill-checklist-trad-ira.md)
+on 2026-11-29. The shipped planner uses `total-cash` for buys, including
+unsettled sale proceeds (`deploy/etc/engines/trad-ira.config`,
+`internal/targetweight/momentum_run.go`, ADR 0026, point 2, "Budget").
+Before live trading, confirm with IBKR whether the real account may spend
+those proceeds before settlement.
 
 From the installed repository checkout containing the synthetic fixture,
 run this exact command on the server. The driver requires root only to run
