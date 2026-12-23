@@ -406,7 +406,7 @@ class StartTests(unittest.TestCase):
     def test_a_log_whose_record_chain_breaks_is_not_read_for_released_orders(self):
         for source in ("current", "earlier"):
             with self.subTest(source=source):
-                loop = self.released()
+                self.released()
                 path = self.engine.path
                 if source == "earlier":
                     log, self.engine = self.site.fresh_run()
@@ -423,20 +423,72 @@ class StartTests(unittest.TestCase):
                 self.assertNotIn("check IBKR for these orders first", message)
                 self.assertNotIn("released no orders", message)
 
+    def test_changed_content_with_unchanged_input_ids_and_sequences_is_refused(self):
+        for change in ("no release", "send false", "send numeric", "input payload"):
+            with self.subTest(change=change):
+                loop = self.fresh()
+                order = released_order()
+                self.engine.decisions["tick"] = [order]
+                self.waiting(reading(excess=0), committed=True)
+                loop.pending.mark(order["payload"]["client_order_id"], relay.SENT)
+                first = relay.read_engine_log(self.site.engine_log)
+                if change == "no release":
+                    first = first._replace(released=())
+                elif change == "input payload":
+                    first.inputs[-1].payload["excess_liquidity"] = 40
+                else:
+                    first.released[0].payload["send"] = False if change == "send false" else 1
+                with mock.patch.object(relay, "read_engine_log", return_value=first):
+                    message = self.refused("tick", "changed while it was read",
+                                           "check IBKR for any order this input released")
+                self.assertNotIn("released no orders", message)
+                self.assertNotIn("check IBKR for these orders first", message)
+
+    def test_pending_input_committed_between_reads_is_refused(self):
+        for releases in (False, True):
+            with self.subTest(releases=releases):
+                self.fresh()
+                envelope = self.waiting(reading(excess=0))
+                writer = fixtures.LoggedEngine(self.site.engine_log)
+                if releases:
+                    writer.decisions["tick"] = [released_order()]
+                real = relay.read_engine_log
+
+                def read_then_commit(path):
+                    first = real(path)
+                    if not writer.received:
+                        writer.decide(envelope)
+                    return first
+
+                with mock.patch.object(relay, "read_engine_log", side_effect=read_then_commit):
+                    message = self.refused("tick", "changed while it was read",
+                                           "check IBKR for any order this input released")
+                self.assertNotIn("was not found committed", message)
+
     def test_a_log_that_changes_between_its_two_reads_is_not_read_for_released_orders(self):
-        self.released()
-        path = str(self.engine.path)
         real = relay.read_engine_log
 
         def grown(log):
-            # This reading holds one more input than the chain the guard verifies after it.
             found = real(log)
+            if log != path:
+                return found
             extra = found.inputs[-1]._replace(id="later", sequence=found.next_sequence)
-            return found._replace(inputs=found.inputs + (extra,)) if log == path else found
-        with mock.patch.object(relay, "read_engine_log", side_effect=grown):
-            message = self.refused("tick", "changed while it was read", "its releases are not read",
-                                   "check IBKR for any order this input released")
-        self.assertNotIn("check IBKR for these orders first", message)
+            return found._replace(inputs=found.inputs + (extra,))
+
+        for source in ("current", "earlier"):
+            with self.subTest(source=source):
+                self.released()
+                path = str(self.engine.path)
+                if source == "earlier":
+                    log, self.engine = self.site.fresh_run()
+                    self.loop = self.site.loop(engine=self.engine, engine_log=log)
+                with mock.patch.object(relay, "read_engine_log", side_effect=grown):
+                    message = self.refused("tick", "changed while it was read", "its releases are not read",
+                                           "check IBKR for any order this input released")
+                self.assertNotIn("check IBKR for these orders first", message)
+                if source == "earlier":
+                    self.assertIn("from earlier run engine.log: its log could not be read for released orders:", message)
+                    self.assertNotIn("could not be identified", message)
 
     def test_earlier_run_cannot_be_identified(self):
         loop = self.fresh()

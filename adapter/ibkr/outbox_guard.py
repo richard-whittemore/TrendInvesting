@@ -182,23 +182,48 @@ def _order_state(pending, cid, ident, marks):
 _CHECK_ANY = "check IBKR for any order this input released."
 
 
-def _trusted_log(path):
-    """The engine log at path as read_engine_log gives it, or ResolveRefused when its record hash chain breaks.
+def _same_committed_log(path, log, found):
+    """Compare everything relay.read_engine_log retains from the committed groups (ADR 0027 section 4).
 
-    A log whose chain breaks is not the engine's committed history, so its
-    releases are never reported (ADR 0027). The condition is the one
-    relay.run_chain's reader applies. The log is read first and verified
-    after: the verified reading must begin with every input the first one
-    holds, so no group is reported that the verified chain does not cover.
+    Compare one record at a time as JSON. Python equality alone would let
+    a numeric 1 stand for true in a release's send field.
     """
+    if (len(log.inputs) != len(found.groups)
+            or log.configuration_hash != found.header["configuration_hash"]
+            or log.strategy_version != found.header["strategy_version"]):
+        return False
+    releases = iter(log.released)
+    last = 0
+    for saved, group in zip(log.inputs, found.groups):
+        envelope = group[0][2]
+        sequence = envelope["sequence"]
+        last = max(last, sequence)
+        committed = relay.CommittedInput(envelope["id"], envelope["type"], envelope["schema_version"],
+                                         sequence, envelope["payload"], *relay._mark(path, group))
+        if relay._canonical(saved) != relay._canonical(committed):
+            return False
+        for _, kind, decision in group:
+            if kind == relay.LOG_DECISION and decision["type"] == relay.RELEASED:
+                released = relay.ReleasedOutput(sequence, decision["payload"])
+                if relay._canonical(next(releases, None)) != relay._canonical(released):
+                    return False
+    return next(releases, None) is None and log.next_sequence == last + 1
+
+
+def _trusted_log(path):
+    """Only report a reading that agrees in full with the verified chain, including any new commits (ADR 0027)."""
     log = relay.read_engine_log(path)
     found = relay._committed_groups(path)
     if found.chain_break is not None and found.chain_break <= len(found.record_hashes):
         raise relay.ResolveRefused(
             "the engine's durable log {} breaks its record hash chain at sequence {}: its releases are not "
             "read (docs/runbooks/durable-log.md)".format(path, found.chain_break))
-    verified = [(group[0][2]["id"], group[0][2]["sequence"]) for group in found.groups]
-    if verified[:len(log.inputs)] != [(i.id, i.sequence) for i in log.inputs]:
+    try:
+        same = _same_committed_log(path, log, found)
+    except (ValueError, RecursionError):
+        # Fail closed if a payload cannot be compared as JSON (AGENTS.md).
+        same = False
+    if not same:
         raise relay.ResolveRefused(
             "the engine's durable log {} changed while it was read: its releases are not read "
             "(docs/runbooks/durable-log.md)".format(path))
@@ -233,14 +258,17 @@ def _handover(pending, path, current, unread=None):
     if not any(i.id == ident for i in current.inputs):
         try:
             earlier = relay.earlier_run(pending, path)
-            if earlier is not None:
-                prefix += f" from earlier run {earlier.log or earlier.run or 'unknown'}"
-                if earlier.committed:
-                    # EarlierRun.unsent omits sent and broker-confirmed orders.
-                    # Read the entire group for the same report as this run's.
-                    current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
         except (relay.ResolveRefused, relay.HandoverRecordInvalid, OSError) as err:
             return warning + f"{prefix}: the earlier run could not be identified: {err}; {_CHECK_ANY}"
+        if earlier is not None:
+            prefix += f" from earlier run {earlier.log or earlier.run or 'unknown'}"
+            if earlier.committed:
+                # EarlierRun.unsent omits sent and broker-confirmed orders.
+                # Read the entire group for the same report as this run's.
+                try:
+                    current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
+                except (relay.ResolveRefused, OSError) as err:
+                    return warning + f"{prefix}: its log could not be read for released orders: {err}; {_CHECK_ANY}"
 
     sequence = next((i.sequence for i in current.inputs if i.id == ident), None)
     if sequence is None:
