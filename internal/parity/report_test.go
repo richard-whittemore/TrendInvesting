@@ -116,15 +116,18 @@ func TestAReportOfNoChecksFails(t *testing.T) {
 		t.Errorf("an empty report's page does not say FAIL and why:\n%s", page)
 	}
 	passing := parity.Report{Checks: []parity.Check{{Run: "B", Name: parity.CheckBoostRSI, Compared: 3}}}
-	for name, m := range map[string]parity.Report{
-		"empty first": parity.Merge(parity.Report{}, passing),
-		"empty last":  parity.Merge(passing, parity.Report{}),
+	for name, c := range map[string]struct {
+		m    parity.Report
+		want string
+	}{
+		"empty first": {parity.Merge(parity.Report{}, passing), "| report 1 of 2 | no-checks |"},
+		"empty last":  {parity.Merge(passing, parity.Report{}), "| report 2 of 2 | no-checks |"},
 	} {
-		if m.Pass() {
+		if c.m.Pass() {
 			t.Errorf("%s: a merge holding an empty report passed", name)
 		}
-		if !strings.Contains(m.Markdown(), "no checks") {
-			t.Errorf("%s: the merged page does not name the empty report:\n%s", name, m.Markdown())
+		if page := c.m.Markdown(); !strings.Contains(page, c.want) || !strings.Contains(page, "no checks") {
+			t.Errorf("%s: the merged page does not name the empty report as %q:\n%s", name, c.want, page)
 		}
 	}
 	empty := parity.Report{Checks: []parity.Check{{Run: "FU", Name: parity.CheckDifferences, MayBeEmpty: true}}}
