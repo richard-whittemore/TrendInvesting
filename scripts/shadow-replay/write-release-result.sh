@@ -33,7 +33,7 @@ status=0
 verdict=FAIL
 if test "$status" -eq 0 && python3 "$here/verdict.py" <"$report"; then verdict=PASS; fi
 
-{ cat "$checks" "$report"; printf '\nreplay exit status %s\n%s\n' "$status" "$verdict"; } >"$out/shadow-replay.txt"
+{ printf '== replay checks and messages ==\n'; cat "$checks"; printf '== engine report ==\n'; cat "$report"; printf '\nreplay exit status %s\n%s\n' "$status" "$verdict"; } >"$out/shadow-replay.txt"
 if command -v sha256sum >/dev/null 2>&1; then sum=(sha256sum); else sum=(shasum -a 256); fi
 (cd "$out" && "${sum[@]}" shadow-replay.txt >shadow-replay.sha256)
 cat "$out/shadow-replay.txt"

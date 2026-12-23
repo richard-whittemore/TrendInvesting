@@ -138,8 +138,9 @@ fails the replay, even if the engine exited 0.
 - **In the release.** The release workflow (`release.yml`) builds the
   programs, then replays the logs with the engine it just built, before it
   attests or publishes anything, and publishes the result with the release:
-  `shadow-replay.txt`, the report followed by one last line, `PASS` or
-  `FAIL`, and its checksum, `shadow-replay.sha256`
+  `shadow-replay.txt` (the replay's checks and messages, then the
+  engine's report, each under its own heading, then one last line, `PASS`
+  or `FAIL`) and its checksum, `shadow-replay.sha256`
   (`scripts/shadow-replay/write-release-result.sh`). The attestation covers
   both. The writer checks the engine's report again, the same text the
   nightly run checks (not the checksum lines printed before it, which it

@@ -237,6 +237,8 @@ rm -rf "$work/result" && mkdir "$work/result"
 "$fake/scripts/shadow-replay/write-release-result.sh" "$work/ti-engine" "$work/result" >"$work/out" 2>&1 || fail "recording a log named FAILOVER-1.0.0.log failed: $(cat "$work/out")"
 test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = PASS || fail "a log named FAILOVER-1.0.0.log is recorded as a FAIL"
 grep -q 'FAILOVER-1.0.0.log: OK' "$work/result/shadow-replay.txt" 2>/dev/null || fail "the result does not hold the checksum check"
+grep -qx '== replay checks and messages ==' "$work/result/shadow-replay.txt" 2>/dev/null || fail "the result does not head the checks"
+grep -qx '== engine report ==' "$work/result/shadow-replay.txt" 2>/dev/null || fail "the result does not head the engine report"
 mv "$flogs/FAILOVER-1.0.0.log" "$flogs/a-1.0.0.log"
 printf '%s\n' "$good_sums" >"$flogs/SHA256SUMS"
 # A replay script that exits 0 with an incomplete report must still leave
