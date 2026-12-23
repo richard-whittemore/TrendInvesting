@@ -279,6 +279,29 @@ class ExtraSnapshotTests(unittest.TestCase):
         self.assertEqual(loop.outbox.load(), [])
         self.assertTrue(loop.ready())
 
+    def test_a_stray_end_during_the_first_read_alone_reads_again_within_the_waits(self):
+        # ADR 0019 (a list not read in full is unread): the next ask pumps the link quiet, so the later lists are
+        # clean and agree; only the stray count since the attempt's first read shows the first read was touched,
+        # and the next attempt, untouched, is sent.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref="", total_quantity=Decimal(100)),
+                SimpleNamespace(status="Submitted"))
+        loop = self.started()
+        self.withheld_only(loop)
+        self.fake.open_orders = [sell]
+        ask, asked = self.fake.req_all_open_orders, []
+
+        def stray_once():
+            ask()
+            if not asked:
+                asked.append(True)
+                self.fake.callbacks.open_order_end()
+
+        with mock.patch.object(self.fake, "req_all_open_orders", stray_once), \
+                self.assertLogs("ibkr", "WARNING") as logged:
+            loop.step()
+        self.assertIn("with no list outstanding", "\n".join(logged.output))
+        self.assertEqual(len(self.full()), 1)
+
     def test_a_row_naming_no_account_stops_the_adapter_and_sends_no_snapshot(self):
         # ADR 0025 point 5: unlike a read that fails, it is an order or trade nobody can place in an account.
         working = (7, contract(), order(account=""), SimpleNamespace(status="Submitted"))

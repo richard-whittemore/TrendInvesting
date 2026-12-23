@@ -1653,6 +1653,59 @@ class PostCloseTests(unittest.TestCase):
         self.assertTrue(loop.ready())
         self.assertIn("open-order list", self.episode()["reason"])
 
+    def test_a_stray_end_during_the_first_read_alone_withholds_the_snapshot(self):
+        # ADR 0019 (a list not read in full is unread): the next ask pumps the link quiet, so the later lists are
+        # clean and agree; only the stray count since the attempt's first read shows the first read was touched.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.open_orders = [sell]
+        ask, asked = self.fake.req_all_open_orders, []
+
+        def stray_once():
+            ask()
+            if not asked:
+                asked.append(True)
+                self.fake.callbacks.open_order_end()
+
+        with mock.patch.object(self.fake, "req_all_open_orders", stray_once):
+            loop.step()
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+        self.assertEqual(loop.outbox.load(), [])
+        self.assertTrue(loop.ready())
+        self.assertIn("with no list outstanding", self.episode()["reason"])
+
+    def test_an_unnamed_working_status_in_every_second_read_refuses_the_snapshot_after_its_attempts(self):
+        # ADR 0019 (an unavailable balance is not zero): a second read with its open orders unread is read again
+        # within the attempts, never judged against the last list, and refused after the last attempt.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.open_orders = [sell]
+        ask, marks, armed = self.fake.req_all_open_orders, loop_module.read_marks, []
+
+        def marked(*args):
+            armed.append(True)
+            return marks(*args)
+
+        def unnamed_status():
+            if armed:
+                armed.clear()
+                self.fake.callbacks.order_status(99, "Submitted", Decimal(0), Decimal(10), 0.0, 9099, 0, 0.0, 12,
+                                                 "", 0.0)
+            ask()
+
+        with mock.patch.object(self.fake, "req_all_open_orders", unnamed_status), \
+                mock.patch.object(loop_module, "read_marks", marked), \
+                self.assertRaises(SnapshotRefused) as refused:
+            loop.step()
+        self.assertIn("open-orders could not be read", str(refused.exception))
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(loop.outbox.load(), [])
+
     def test_an_order_status_contradicting_an_account_read_withholds_the_snapshot(self):
         sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
         loop = self.loop()

@@ -2074,7 +2074,7 @@ class AdapterLoop:
             # IBKR's open orders and executions, read last and inside the
             # same cutoff: the open-order list checked is the last one IBKR
             # returned, and an execution arriving during it reads again.
-            broker = self._broker_lists(confirm, strays) if confirm is not None else "unread"
+            broker = self._broker_lists(confirm, strays) if confirm is not None and not confirm.unread else "unread"
             if broker is None:
                 # _broker_lists says how it was cut off. A list withheld on a
                 # link still up is not read again here: the file waits for a
@@ -2191,8 +2191,8 @@ class AdapterLoop:
         ended (no request ID, so drop the link first, during an upstream
         outage too: Connection.drop waits for the restoration). Rule: ADR
         0019 (one cutoff). _retry_same_link is true only for the
-        contradiction or disagreement on a link still up: a read a few
-        seconds later may agree. "unread" when only the executions were
+        contradiction, the disagreement or a stray on a link still up: a
+        read a few seconds later may agree. "unread" when only the executions were
         incomplete and the list agreed.
         """
         self._cut_off = "the link to IB Gateway went"
