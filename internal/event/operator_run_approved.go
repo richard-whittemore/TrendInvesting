@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -593,6 +594,11 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil {
 		return OperatorRunApprovedPayload{}, fmt.Errorf("decode the approval: it must be one JSON value, an object: %w", err)
+	}
+	// The presence checks below read keys as spelt; checkExactKeys makes the
+	// struct decoder read those same keys.
+	if err := checkExactKeys(raw, reflect.TypeFor[OperatorRunApprovedPayload]()); err != nil {
+		return OperatorRunApprovedPayload{}, err
 	}
 	var missing []string
 	for _, key := range approvalKeys {
