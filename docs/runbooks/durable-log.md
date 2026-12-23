@@ -67,8 +67,10 @@ procedure. An upgrade is always a new run.
    approval of the latest log ("Start a fresh run after an earlier one"),
    and try again after a later session.
    - **Still no undecided pending cash difference.** Run the same check as
-     at step 2 again on the stopped log. If it now prints a pending line,
-     hold the install. The run is stopped, so the only start is a fresh run
+     at step 2 again on the stopped log. Go on only if it prints `nothing
+     pending` and exits 0. An error or no output: hold the install, state
+     no book, and treat the log as unread ("A log that cannot be read",
+     below). If it prints a pending line, hold the install. The run is stopped, so the only start is a fresh run
      on the old build with a stated book (`reconciliation.md`, *Recover*,
      steps 4 and 5), and only once the difference is explained at IBKR.
      Never go on to the install or a first run with it unexplained.
