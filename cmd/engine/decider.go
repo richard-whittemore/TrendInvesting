@@ -326,11 +326,21 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, reco
 	stopDelivery := func(sequence uint64, failed error) (uint64, error) {
 		// Even a failed delivery may have committed an input. Report
 		// the last committed sequence and keep both causes (ADR 0027).
-		// When nothing was recorded the refusal carries no sequence.
+		// When nothing was confirmed the refusal carries no sequence. A
+		// record that could not be made durable may still have been
+		// written completely before its flush failed, and recovery may
+		// then find its commit (ADR 0027 §§4-5), so the text names the
+		// last confirmed sequence rather than claiming nothing was
+		// recorded.
 		cause := errors.Join(failed, ctx.Err())
-		if sequence != sent {
+		var durability *journal.DurabilityError
+		switch {
+		case sequence != sent:
 			cause = deliveredThrough(cause, sequence, input.ID)
-		} else if hasBefore {
+		case !hasBefore:
+		case errors.As(failed, &durability):
+			cause = fmt.Errorf("%w (the log's last confirmed sequence is %d; the record given sequence %d could not be made durable, but it may have been written completely before its flush failed, so recovering the log may also find the record at sequence %d)", cause, before-1, before, before)
+		default:
 			cause = fmt.Errorf("%w (nothing was recorded in this exchange, so the log ends at sequence %d)", cause, before-1)
 		}
 		return sequence, g.stopWith(cause)
