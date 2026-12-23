@@ -524,8 +524,13 @@ for again too.
 Both jobs refuse every firing while a `retraction_<date>.json` with a bad
 fetch time is in the data folder, so neither account gets a new file.
 
-If the file was good once and has been damaged since, restore the good file,
-unchanged, from the backup.
+If the file was good once and has been damaged since, put back only that one
+file, unchanged, from a separate copy of it. Never restore the server
+snapshot to do it: that rolls back both accounts' durable state, and
+anything recorded since is lost. Nothing makes such a copy of one file
+today: the only backup is Lightsail's daily snapshot of the whole server
+([server](server.md#backups)). Without a separate copy of the good file,
+this is the stop-for-a-person case below.
 
 Otherwise, this is a stop-for-a-person case. Keep the IRA's job stopped and
 leave every file where it is. Do not record the closure again:

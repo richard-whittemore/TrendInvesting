@@ -320,7 +320,7 @@ def _check_bar_ticker(path, ticker, seen):
     seen.add(ticker)
 
 
-def _check_bar_tickers(path, rec):
+def check_bar_tickers(path, rec):
     """Raise Malformed when a bar row of rec has a ticker iter_sessions refuses."""
     seen = set()
     for row in rec["bars"]:
@@ -392,7 +392,7 @@ def verify_recordings(directory, first, last):
             # does not hide another, nor a bar disagreement between the two:
             # any file holding bar rows is compared, whether or not it passed.
             good[kind] = sorted(map(record.canonical, rec["bars"]))
-            checks = [lambda: _check_bar_tickers(path, rec), lambda: _fetched_at(rec, path)]
+            checks = [lambda: check_bar_tickers(path, rec), lambda: _fetched_at(rec, path)]
             if kind == "universe":
                 checks.append(lambda: _reference_types(day, rec))
             for check in checks:

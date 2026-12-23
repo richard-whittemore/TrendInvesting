@@ -124,6 +124,22 @@ class GroupedTest(unittest.TestCase):
                 tidata._record_universe(client, d, DAY, lambda: NOW, steps.SETTLE, None)
             self.assertEqual(os.listdir(d), ["grouped_2026-03-10.json"])
 
+    def test_a_grouped_ticker_the_jobs_refuse_is_never_copied_into_a_universe(self):
+        # A universe is never replaced, so a bar row iter_sessions refuses must
+        # not reach one; the grouped file alone stays to be re-fetched (manual,
+        # Market data, "Re-fetching one grouped file").
+        for bad in ("", "  ", None, "A"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                bars = rows()
+                bars[1]["T"] = bad
+                record.write(d, dict(recording(), bars=bars))
+                client = Mock()
+                client.tickers.return_value = [{"status": "OK", "results": [ticker("A")]}]
+                with self.assertRaisesRegex(encode.Malformed, "grouped_2026-03-10.json.*missing or repeated ticker"):
+                    tidata._record_universe(client, d, DAY, lambda: NOW, steps.SETTLE, None)
+                self.assertEqual(os.listdir(d), ["grouped_2026-03-10.json"])
+                client.tickers.assert_not_called()
+
     def test_new_york_midnight_on_either_side_of_spring_forward(self):
         for day, hour in ((dt.date(2026, 3, 6), 5), (dt.date(2026, 3, 9), 4)):
             midnight = int(dt.datetime.combine(day, dt.time(hour), dt.timezone.utc).timestamp()) * 1000
