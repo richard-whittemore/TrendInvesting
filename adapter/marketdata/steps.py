@@ -158,6 +158,15 @@ def _bar_day(row):
     return dt.datetime.fromtimestamp(row["t"] / 1000, NEW_YORK).date()
 
 
+@contextlib.contextmanager
+def fetch_context(label):
+    """Name the configured instrument or session without logging request data (manual, Market data, Recording)."""
+    try:
+        yield
+    except MarketDataError as e:
+        raise type(e)("{}: {}".format(label, e), status=e.status) from None
+
+
 def fetch_bars(client, instruments, session, lookback_days=400, now=_now):
     """Daily bars for ``instruments`` ending at ``session``: raw, split-adjusted
     and dividend events. Every instrument must have the session's bar in both
@@ -168,9 +177,12 @@ def fetch_bars(client, instruments, session, lookback_days=400, now=_now):
     out = {}
     for sym in instruments:
         path = massive.daily_path(sym, first, session)
-        raw = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=False), adjusted=False)
-        split = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=True), adjusted=True)
-        divs = massive.page_rows(massive.DIVIDENDS, client.dividends(sym, first, session))
+        with fetch_context("{} raw daily bars".format(sym)):
+            raw = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=False), adjusted=False)
+        with fetch_context("{} split-adjusted daily bars".format(sym)):
+            split = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=True), adjusted=True)
+        with fetch_context("{} dividends".format(sym)):
+            divs = massive.page_rows(massive.DIVIDENDS, client.dividends(sym, first, session))
         for row in divs:
             invalid = massive.invalid_action_field("dividends", row)
             if invalid:

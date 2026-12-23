@@ -479,6 +479,36 @@ class MomentumJobTest(unittest.TestCase):
         snapshots = [e for e in job.envelopes(D(2026, 11, 27)) if e["type"] == "market.universe.snapshot"]
         self.assertEqual([e["payload"]["session"] for e in snapshots], ["2026-11-27"])
 
+    def test_sector_directory_sync_failure_propagates_after_installation(self):
+        day = D(2026, 11, 27)
+        with mock.patch.object(record, "_sync_dir", side_effect=OSError("sync failed")):
+            with self.assertRaises(record.NotDurable) as caught:
+                tidata._record_sectors(str(self.data), day, sector_pages, lambda: after_settle(day),
+                                       tidata.steps.SETTLE, mock.Mock())
+        self.assertEqual(Path(caught.exception.path), self.data / "sectors-iwv_2026-11-27.json")
+        self.assertEqual(record.read(caught.exception.path)["session"], str(day))
+
+    def test_sector_directory_sync_failure_stops_the_firing_before_a_new_stream(self):
+        day = D(2026, 11, 27)
+        job = MomentumJob(self.tmp.name, data=self.data, client=FakeMassive({day: bars_for(day)}), ranker=FakeRanker())
+        installed = self.data / "sectors-iwv_2026-11-27.json"
+        sync_dir = record._sync_dir
+
+        def fail_sector_sync(path):
+            if Path(path) == self.data and installed.exists():
+                sync.side_effect = sync_dir
+                raise OSError("sync failed")
+            sync_dir(path)
+
+        last_firing = dt.datetime(2026, 11, 30, 8, 15, tzinfo=nyse_calendar.NEW_YORK)
+        with mock.patch.object(record, "_sync_dir", side_effect=fail_sector_sync) as sync:
+            status, _, err = job.main(last_firing, "--backfill-from", "2026-11-23")
+        self.assertEqual(status, 1, err)
+        self.assertIn("NotDurable", err)
+        self.assertIn(str(installed), err)
+        self.assertEqual(record.read(str(installed))["session"], str(day))
+        self.assertFalse(job.path(day).exists())
+
     def test_a_session_with_no_labels_within_a_week_gets_no_universe_and_the_next_morning_carries_on(self):
         # The sector sources are down at 11-27 and no labels are recorded within the week before it: the
         # universe of 11-27 is not recorded (a universe the encoder can never label would refuse every later

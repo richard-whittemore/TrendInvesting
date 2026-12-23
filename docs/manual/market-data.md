@@ -1174,9 +1174,11 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    first run before its first reading holds nothing. A snapshot, fill or
    approval of another version, or a log whose record hash chain is broken
    (changed after the engine wrote it), stops the job, naming the log.
-   A malformed position also stops the job. The message gives the log line
-   and the field, such as `positions[1].instrument_id` for the second
-   position, without printing the position's contents.
+   Positions that are not a list, or a position without a non-empty text
+   `instrument_id`, also stop the job (its quantity is not read here). The
+   message gives the log line and the field, such as
+   `positions[1].instrument_id` for the second position, without printing
+   the position's contents.
    The log is read a line at a time, keeping a few fields of each input, so
    the memory it needs is its longest line (a day's universe snapshot, under
    1 MB) and a few hundred bytes an input, not the log: a test reads a year of

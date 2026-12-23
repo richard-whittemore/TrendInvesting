@@ -1092,6 +1092,8 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             return
         except record.AlreadyRecorded:
             continue
+        except record.NotDurable:
+            raise
         except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
             warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
             return

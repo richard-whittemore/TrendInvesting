@@ -6,11 +6,6 @@ never overwritten (a replay must read what the live run read). The
 `market.universe.snapshot` envelope encoding is a separate layer that reads
 these files; it is not built here.
 
-Before the first run, ti-data with ``--run-env`` waits when run.env is
-missing or blank and the engine has neither a run log nor a run stream
-folder. It exits 0 without calling this writer (manual, Market data,
-"The daily data job").
-
 Installation follows ADR 0018: the hard link is the commit point, and the
 name is durable only once its directory is synced, so after the link the
 destination directory and the parent of every directory created to reach it

@@ -1,5 +1,6 @@
 """Tests for the market-data step. Every response is synthetic; no network."""
 import datetime as dt
+import gc
 import hashlib
 import http.client
 import io
@@ -11,6 +12,7 @@ import unittest
 from unittest import mock
 import urllib.error
 import urllib.request
+import warnings
 import zoneinfo
 
 from marketdata import history, massive, record, steps
@@ -96,6 +98,49 @@ def daily(day, close, adjusted):
 
 
 class ClientTest(unittest.TestCase):
+    def test_http_errors_close_before_retry_and_raise_without_sensitive_warnings(self):
+        bodies = [io.BytesIO(), io.BytesIO()]
+        responses = iter(zip((429, 403), bodies))
+        at_sleep = []
+
+        def opener(req, timeout):
+            code, body = next(responses)
+            raise urllib.error.HTTPError(req.full_url, code, "refused " + KEY, {}, body)
+
+        client = massive.Client(KEY, opener=opener, min_interval=0,
+                                sleep=lambda delay: at_sleep.append(bodies[0].closed))
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always", ResourceWarning)
+            with self.assertLogs("marketdata"), self.assertRaises(massive.MarketDataError) as caught:
+                client.get_url(massive.BASE + massive.DAILY + "private?cursor=" + KEY)
+            self.assertEqual(caught.exception.status, 403)
+            at_raise = bodies[1].closed
+            del caught
+            gc.collect()
+        with self.subTest("before retry"):
+            self.assertEqual(at_sleep, [True])
+        with self.subTest("before raising"):
+            self.assertTrue(at_raise)
+        with self.subTest("cleanup warnings"):
+            for warning in seen:
+                self.assertNotIn(KEY, str(warning.message))
+
+    def test_http_error_close_failure_keeps_the_sanitized_error(self):
+        class BrokenClose(io.BytesIO):
+            def close(self):
+                if not self.closed:
+                    super().close()
+                    raise OSError(KEY)
+
+        body = BrokenClose()
+        error = urllib.error.HTTPError(massive.BASE, 403, KEY, {}, body)
+        client = massive.Client(KEY, opener=mock.Mock(side_effect=error))
+        with self.assertRaises(massive.MarketDataError) as caught:
+            client.grouped(DAY)
+        self.assertTrue(body.closed)
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(str(caught.exception), "HTTP 403 from grouped bars")
+
     def test_retry_and_http_error_log_only_the_endpoint(self):
         client, _, _ = make_client(429, 403)
         url = massive.BASE + massive.DAILY + "private-path?cursor=private-query&apiKey=" + KEY
@@ -435,6 +480,21 @@ class SettleTest(unittest.TestCase):
 
 
 class BarsTest(unittest.TestCase):
+    def test_request_and_page_errors_name_the_instrument_and_view(self):
+        raw, split = [daily(DAY, 1, False)], [daily(DAY, 1, True)]
+        for index, view in enumerate(("raw daily bars", "split-adjusted daily bars", "dividends")):
+            for failure, status, detail in ((massive.MarketDataError("refused", status=403), 403, "refused"),
+                                            ([], None, "missing pages")):
+                with self.subTest(view=view, detail=detail):
+                    client = mock.Mock()
+                    client.daily_bars.side_effect = [raw, split][:index] + [failure]
+                    client.dividends.side_effect = [failure]
+                    with self.assertRaises(massive.MarketDataError) as caught:
+                        steps.fetch_bars(client, ["AAA"], DAY)
+                    self.assertTrue(str(caught.exception).startswith("AAA {}: {}".format(view, detail)), caught.exception)
+                    self.assertEqual(caught.exception.status, status)
+                    self.assertTrue(caught.exception.__suppress_context__)
+
     def test_records_raw_split_adjusted_and_dividends_per_instrument(self):
         client, opener, _ = make_client(
             daily(DAY, 100.0, adjusted=False),                 # SPY raw
@@ -634,6 +694,18 @@ class ResponseTest(unittest.TestCase):
 
     empty = {"status": "OK", "count": 0, "results": []}
     next_page = massive.BASE + "/v3/reference/tickers?cursor="
+
+    def test_grouped_errors_name_the_session_and_keep_status_and_type(self):
+        for response, error, status, detail in ((403, massive.MarketDataError, 403, "HTTP 403 from grouped bars"),
+                                                (grouped(), steps.MissingData, None, "Massive grouped response")):
+            with self.subTest(detail=detail):
+                client, _, _ = make_client(response)
+                with self.assertRaises(error) as caught:
+                    history.fetch_grouped(client, DAY, lambda: NOW, steps.SETTLE)
+                self.assertTrue(str(caught.exception).startswith("grouped bars for {}: {}".format(DAY, detail)),
+                                caught.exception)
+                self.assertEqual(caught.exception.status, status)
+                self.assertTrue(caught.exception.__suppress_context__)
 
     def test_duplicate_fields_cannot_replace_results_or_a_failure_status(self):
         for body in (b'{"status":"OK","results":[{}],"results":[]}',

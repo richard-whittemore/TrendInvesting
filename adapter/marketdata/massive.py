@@ -8,6 +8,7 @@ followed only to Massive itself over HTTPS: urllib copies the Authorization
 header onto a redirected request, so a redirect anywhere else would hand
 the key to that host.
 """
+import contextlib
 import datetime as dt
 import http.client
 import json
@@ -302,11 +303,15 @@ class Client:
                     body = json.loads(raw.decode(), object_pairs_hook=_unique_fields)
                 break
             except urllib.error.HTTPError as e:
-                if e.code == 429 and attempt < self.max_attempts:
+                status = e.code
+                # Implicit cleanup can expose the reason in a warning (manual, Market data, Recording).
+                with contextlib.suppress(Exception):
+                    e.close()
+                if status == 429 and attempt < self.max_attempts:
                     log.warning("429 from %s; waiting %ss", endpoint, self.retry_wait)
                     self._sleep(self.retry_wait)
                     continue
-                raise MarketDataError("HTTP {} from {}".format(e.code, endpoint), status=e.code) from None
+                raise MarketDataError("HTTP {} from {}".format(status, endpoint), status=status) from None
             except (http.client.HTTPException, urllib.error.URLError, OSError, ValueError) as e:
                 raise MarketDataError("request to {} failed: {}".format(endpoint, type(e).__name__)) from None
         if check_page(parts.path, body) is not None:
