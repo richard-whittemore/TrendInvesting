@@ -196,10 +196,16 @@ func TestRecordingFailureDoesNotCountDelivery(t *testing.T) {
 type failingRecordingLog struct {
 	memoryLog
 	fail bool
+	// passes is how many flushes still succeed once fail is set.
+	passes int
 }
 
 func (l *failingRecordingLog) Sync() error {
 	if l.fail {
+		if l.passes > 0 {
+			l.passes--
+			return nil
+		}
 		return errors.New("flush failed")
 	}
 	return nil
@@ -549,15 +555,120 @@ func TestAFirstPendingRecordWhoseFlushFailsStatesTheLastConfirmedSequence(t *tes
 				t.Errorf("reply error carries sequence %d, want none since nothing was confirmed in this exchange", seq.Sequence)
 			}
 			for name, got := range map[string]error{"reply error": refusal, "stop cause": stop} {
-				text := got.Error()
-				if strings.Contains(text, "nothing was recorded") {
-					t.Errorf("%s = %v, want it not to claim nothing was recorded", name, got)
+				statesUnconfirmed(t, name, got, 3, 4)
+			}
+		})
+	}
+}
+
+// statesUnconfirmed asserts that err, the refusal or stop cause of an
+// exchange whose record at failedAt could not be made durable, names the
+// last confirmed sequence and says the failed record may or may not be in
+// the log, without asserting where the log ends.
+func statesUnconfirmed(t *testing.T, name string, err error, confirmed, failedAt uint64) {
+	t.Helper()
+	text := err.Error()
+	for _, claim := range []string{"nothing was recorded", "log ends at", "was not recorded", "recorded through"} {
+		if strings.Contains(text, claim) {
+			t.Errorf("%s = %v, want no definite claim %q", name, err, claim)
+		}
+	}
+	for _, want := range []string{
+		fmt.Sprintf("last confirmed sequence is %d", confirmed),
+		fmt.Sprintf("record given sequence %d", failedAt),
+		"may or may not be in the log",
+		"recover the log",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%s = %v, want it to state %q", name, err, want)
+		}
+	}
+}
+
+// A later record whose flush fails after an earlier one in the exchange
+// committed, or the adapter's own input whose flush fails, is not confirmed
+// durable, yet a complete commit may survive and be recovered (ADR 0027
+// §§4-5). The refusal and the cause the run stops with name the last
+// confirmed sequence and say the failed record may or may not be in the
+// log; a refusal after a committed record carries that sequence, and the
+// run stops (ADR 0027).
+func TestALaterRecordWhoseFlushFailsStatesTheLastConfirmedSequence(t *testing.T) {
+	at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"operator", "flex", "adapter", "adapter-after-operator"} {
+		t.Run(kind, func(t *testing.T) {
+			logPath, ledgerPath := instanceDirs(t, "joint")
+			disk := &failingRecordingLog{}
+			log, err := journal.CreateLog(disk, journal.NewLogHeader(flexHash, "test"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, nil
+			}), log, journal.DefaultMaxRecords)
+			engine, err := replay.New(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, id := range []string{"adapter:1", "adapter:2", "adapter:3"} {
+				if _, err := engine.Apply(t.Context(), adapterInput(t, id, uint64(i+1), flexHash)); err != nil {
+					t.Fatal(err)
 				}
-				for _, want := range []string{"last confirmed sequence is 3", "may also find the record at sequence 4"} {
-					if !strings.Contains(text, want) {
-						t.Errorf("%s = %v, want it to state %q", name, got, want)
-					}
+			}
+			inbox := directInbox(t, r, flexHash)
+			guard := &wireGuard{}
+			confirmed, failedAt := uint64(4), uint64(5)
+			switch kind {
+			case "operator":
+				writeOperatorRecord(t, inbox.dir, at)
+				writeOperatorRecord(t, inbox.dir, at.Add(time.Minute))
+				disk.passes = 1
+			case "flex":
+				writeOperatorRecord(t, inbox.dir, at)
+				writeFile(t, ledgerPath, ledgerRecord("T1"))
+				ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
+				if err != nil {
+					t.Fatal(err)
 				}
+				ledger.recorder = r
+				guard.ledger = ledger
+				disk.passes = 1
+			case "adapter":
+				confirmed, failedAt = 3, 4
+			case "adapter-after-operator":
+				writeOperatorRecord(t, inbox.dir, at)
+				disk.passes = 1
+			}
+			disk.fail = true
+			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
+			_, refusal := decide(t.Context(), adapterInput(t, "adapter:4", 4, flexHash))
+			guard.awaitIdle()
+			stop := guard.failure()
+			if refusal == nil || stop == nil {
+				t.Fatalf("refusal=%v, stop=%v", refusal, stop)
+			}
+			var durability *journal.DurabilityError
+			if !errors.As(stop, &durability) {
+				t.Errorf("the run stops with %v, want the recorder's durability failure", stop)
+			}
+			recovered, err := journal.RecoverLog(bytes.NewReader(disk.Bytes()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var last uint64
+			for _, e := range recovered.Entries {
+				if e.Kind == journal.KindInput {
+					last = e.Envelope.Sequence
+				}
+			}
+			if last != failedAt {
+				t.Fatalf("the recovered log ends at sequence %d, want %d (the complete commit whose flush failed)", last, failedAt)
+			}
+			var seq *transport.SequencedError
+			if got := errors.As(refusal, &seq); got != (confirmed > 3) || got && seq.Sequence != confirmed {
+				t.Errorf("reply error = %v, want sequence %d only when this exchange confirmed a record", refusal, confirmed)
+			}
+			for name, got := range map[string]error{"reply error": refusal, "stop cause": stop} {
+				statesUnconfirmed(t, name, got, confirmed, failedAt)
 			}
 		})
 	}

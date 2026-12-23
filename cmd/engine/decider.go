@@ -226,9 +226,16 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	// refused as non-contiguous (a duplicated or stale one) leaves it where
 	// it was and spends nothing, so that refusal alone never stops the run.
 	if next, _ := engine.Next(); recorder.Failed() || mismatch || next > before || at != input.Sequence {
-		err = g.stopWith(fmt.Errorf("%w (%s was given sequence %d and not recorded; the run stops, so its log ends at sequence %d)", err, input.ID, at, at-1))
-		if at != input.Sequence {
-			err = deliveredThrough(err, at, input.ID)
+		if durability := new(journal.DurabilityError); errors.As(err, &durability) {
+			err = g.stopWith(unconfirmed(err, at))
+			if at != input.Sequence {
+				err = &transport.SequencedError{Sequence: at - 1, Err: err}
+			}
+		} else {
+			err = g.stopWith(fmt.Errorf("%w (%s was given sequence %d and not recorded; the run stops, so its log ends at sequence %d)", err, input.ID, at, at-1))
+			if at != input.Sequence {
+				err = deliveredThrough(err, at, input.ID)
+			}
 		}
 	}
 	return journal.Committed{}, false, false, err
@@ -275,6 +282,15 @@ func deliveredThrough(cause error, at uint64, inputID string) error {
 		Sequence: at - 1,
 		Err:      fmt.Errorf("%w (operator or Flex inputs were recorded through sequence %d, so %s was not recorded)", cause, at-1, inputID),
 	}
+}
+
+// unconfirmed is cause for an exchange whose record given sequence at could
+// not be made durable (journal.DurabilityError). Such a record may have been
+// written completely before its flush failed, so recovery may find its
+// commit (ADR 0027 §§4-5), or it may never have been written; the text
+// names the last confirmed sequence and asserts no end for the log.
+func unconfirmed(cause error, at uint64) error {
+	return fmt.Errorf("%w (the run stops; the log's last confirmed sequence is %d, and the record given sequence %d could not be made durable and may or may not be in the log, so recover the log to see where it ends)", cause, at-1, at)
 }
 
 // sentWith reports whether sequence is one the input committed as committed
@@ -327,19 +343,18 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, reco
 		// Even a failed delivery may have committed an input. Report
 		// the last committed sequence and keep both causes (ADR 0027).
 		// When nothing was confirmed the refusal carries no sequence. A
-		// record that could not be made durable may still have been
-		// written completely before its flush failed, and recovery may
-		// then find its commit (ADR 0027 §§4-5), so the text names the
-		// last confirmed sequence rather than claiming nothing was
-		// recorded.
+		// record that could not be made durable may or may not be in the
+		// log (unconfirmed), so its text asserts no end for the log.
 		cause := errors.Join(failed, ctx.Err())
 		var durability *journal.DurabilityError
 		switch {
+		case sequence != sent && errors.As(failed, &durability):
+			cause = &transport.SequencedError{Sequence: sequence - 1, Err: unconfirmed(cause, sequence)}
 		case sequence != sent:
 			cause = deliveredThrough(cause, sequence, input.ID)
 		case !hasBefore:
 		case errors.As(failed, &durability):
-			cause = fmt.Errorf("%w (the log's last confirmed sequence is %d; the record given sequence %d could not be made durable, but it may have been written completely before its flush failed, so recovering the log may also find the record at sequence %d)", cause, before-1, before, before)
+			cause = unconfirmed(cause, before)
 		default:
 			cause = fmt.Errorf("%w (nothing was recorded in this exchange, so the log ends at sequence %d)", cause, before-1)
 		}
