@@ -153,8 +153,9 @@ book can support a comparison before the gate has a snapshot.
    cash rule, available total and settled figures (absent stays absent),
    holdings after sales, proceeds credited, commitments and balance.
    Keep the figures before the first buy of a reply as well as the
-   result, so the adapter can check each buy in turn (ADR 0026 points
-   2–3 and the note of 2026-12-12).
+   result, so each step in the engine's calculation can be checked
+   (ADR 0026 points 2–3). The adapter calculates its own budget (§5,
+   reader 12).
 
 For both comparisons take fills committed after the basis and executed
 at or after its cutoff and before the new reading, to the second. Keep
@@ -272,12 +273,17 @@ the new writer or rely on them for rollback.
 ### 5. Who reads the state
 
 Each reader below takes the verified history of §4 up to the point it
-needs. Share one Go reader of the replacements. Give Python the same
-checked results, for example through a read-only Go helper, including
-the run identity and the last commit it read. Check that the result covers
-the requested input in the right log. A missing record, bad payload,
-unknown version, broken link or processing failure has the consequence
-given below. No reader falls back to deciding from raw reports.
+needs. Share one Go reader of the replacements. A missing record, bad
+payload, unknown version, broken link or processing failure has the
+consequence given below. No reader falls back to deciding from raw reports.
+
+Give Python the same checked results, for example through a read-only
+Go helper. Pin the helper to the engine build that wrote each log. Set
+a timeout on every call. Return the run identity and last commit read
+and check that the result covers the requested input in the right log.
+On any error, including a build mismatch, an unverifiable build or a
+timeout, fail closed. Raise `ResolveRefused` in Python. Never treat a
+failed call as an empty result or proceed with a send or acknowledgement.
 
 #### Restart and approval
 
@@ -402,6 +408,13 @@ Files here are in `adapter/ibkr/` unless stated otherwise.
     fill history needed when an outbox fill changes the rounding.
     Invalidate the old cache. Refuse an unverifiable basis
     (`ResolveRefused`), never substituting a broker balance.
+
+    Boost's version 3 account snapshots state no cash. Without a later
+    starting book, the search for the cumulative cash basis goes back
+    to the first run's starting book. A migrated reader would fail closed
+    at every close because the pre-upgrade logs on that path have no
+    state records (§4). Keep today's reader until the transition supplies
+    a verified new cash basis for both comparisons (§7, question 2).
 11. **After-close comparison.** `loop.py`, `AdapterLoop._since_previous_close`
     and `_transfers`, combine those bases with committed and queued
     executions and the Flex ledger. Use the recorded committed side,
@@ -411,17 +424,23 @@ Files here are in `adapter/ibkr/` unless stated otherwise.
     currency, transfer, cash bound and Flex checks. Unresolved trades
     or unreadable state cannot establish the close or a verified book.
 12. **Independent limits.** `limits.py`, `LimitCheck.__call__`,
-    `account_from_inputs` and `decision_account`, reconstruct the account
-    through the releasing input and credit unique sell fills. Use that
-    group's decision snapshot, fills, order ends and budget, never the
-    latest group's. Independently check the configuration hash, prices,
+    `account_from_inputs` and `decision_account`, must keep rebuilding
+    the decision snapshot, sell fills, order ends and buy budget from
+    journalled inputs through and including the input that released the
+    order (ADR 0026 point 3 and the note of 2026-12-12). Count each
+    execution once. Independently check the configuration hash, prices,
     age, session, holdings, scale, proceeds, prior buys and limits. Keep
     `released_quantities`, `first_releases` and `_lifecycle_quantities`
     as independent bounds. A refused cancellation leaves the sell open.
     A refused sell fill, a fill after rejection or retirement even if
     refused, or ambiguous evidence still blocks the buys (ADR 0026,
-    last note of 2026-12-17). Keep `adapter-limit:sell-fills`. No order
-    goes on an unreadable state.
+    last note of 2026-12-17). Keep `adapter-limit:sell-fills`.
+
+    The adapter may only compare its own result with the state recorded
+    for the releasing input. Compare like quantities, such as the shares
+    sold. The adapter's cash ceiling can be higher than the engine's
+    budget. Never take a figure for the check from the state record.
+    On disagreement or unreadable state, stop for a person before sending.
 13. **Report lookup.** `relay.py`, `read_engine_log`, `_mark`,
     `_refusal_reason`, `_records_refusals`, `journalled_reports` and
     `journalled_fills`, attach refusals, separate unmarked and refused
@@ -474,16 +493,22 @@ Files here are in `adapter/ibkr/` unless stated otherwise.
     job on doubt. A missing record cannot make a bar optional.
 20. **Whether the engine holds a book.** `delivery.py`,
     `Deliverer._holds_book`, looks for any committed account snapshot
-    to order a batch in `_entries`. `loop.py`, `AdapterLoop._reconcile`,
-    makes the same test to decide whether reconciliation is due.
-    Read the gate's own book ID in each. Keep `AdapterLoop._last_stamp`'s
+    in this run to order a batch in `_entries`. `loop.py`,
+    `AdapterLoop._reconcile`, makes the same test to decide whether
+    reconciliation is due. Keep that test in both places unless the
+    record proves the same fact. Even if the gate's book ID is null or
+    names an older snapshot, reconcile against the existing book before
+    the new snapshot replaces it. Keep `AdapterLoop._last_stamp`'s
     independent time bound over committed snapshots. Refuse delivery or
     reconnect on unreadable state. Never treat doubt as a first reading.
 
-The engine's own checks remain independent. For example
-`internal/reconcile/open_orders.go`, `OpenOrders` and `expectedOrders`,
-work on supplied order histories and a broker observation, with no log
-reader in that package. They must still compare the two. Likewise
+The library function `OpenOrders` in `internal/reconcile/open_orders.go`
+uses `expectedOrders` to compare supplied order histories with a broker
+observation. No production code calls `OpenOrders`. The gate records
+the sells IBKR lists through `Gate.recordBroker` and
+`sellLedger.listOpenOrders` in `internal/risklimit/pending.go`. Keep
+that independent reading of the broker snapshot.
+
 `adapter/ibkr/flex.py`, `read_chain`, reads the first approval time and
 snapshot values, and `probe.py`, `check_engine_log`, checks recorded
 inputs and releases. Neither decides whether a fill counted.
@@ -520,7 +545,7 @@ v1 or make a field optional to land a slice.
 | 9. Journal query | `TestFillOutcomePrecedesFilteringAndRedelivery` | Keep the refusal and one counted execution. |
 | 10. Book basis | `test_late_fill_replaces_booked_cents_across_the_cutoff` | The earlier execution still affects commission rounding. |
 | 11. After-close check | `test_an_outbox_copy_moves_the_book_once` | No duplicate shares or commission, no lost execution evidence. |
-| 12. Limits | `test_refused_cancel_leaves_sell_open_but_refused_fill_blocks_buys` | Check through the trigger, including its own fill. |
+| 12. Limits | `test_refused_cancel_leaves_sell_open_but_refused_fill_blocks_buys` | Check through the trigger, including its own fill. A redelivered sell fill adds no cash even if the engine credits it twice. |
 | 13. Report lookup | `test_refused_end_cannot_authorise_late_fill_acknowledgement` | No acknowledgement on a false end. |
 | 14. Log selection | `test_an_unconfirmed_end_keeps_the_earlier_run` | A needed release stays in reach. |
 | 15. Settlement | `test_a_named_order_cannot_be_settled_as_never_sent` | A refused report can still veto settlement. |
@@ -529,7 +554,7 @@ v1 or make a field optional to land a slice.
 | 18. Urgent snapshot | `test_only_a_qualifying_read_answers_the_waiting_sale` | A stale reading cannot discharge the wait. |
 | 18. Margin reading | `test_unverified_snapshot_holds_the_margin_reading` | No reading on a guessed basis. |
 | 19. Data job | `test_uncertain_fill_never_makes_a_held_bar_optional` | A possible holding keeps its required bar. |
-| 20. Batch order | `test_delivery_uses_the_gates_book_before_replacing_it` | An existing book requires reconciliation first. |
+| 20. Batch order | `test_any_committed_account_snapshot_requires_reconciliation_first` | A committed snapshot requires reconciliation first even when the gate's book ID is null or names an older snapshot. |
 | 20. Reconnect reconciliation | `test_an_unreadable_book_never_skips_reconciliation` | Never infer a first reading from unreadable state. |
 
 In the first slice also start red on
@@ -565,7 +590,9 @@ This proposal changes recorded evidence. **No strategy rule changes**
 change of sizing, order eligibility or cash policy, relaxation of a
 limit, reconciliation, approval, replay or alert check, or permission
 to trade live. The broker remains authoritative for what happened
-(ADR 0025). The engine is authoritative for what it counted.
+(ADR 0025). The engine is authoritative for what it counted. The adapter
+still makes its independent limit check from journalled inputs. The
+state record can stop a send on disagreement, never authorise one.
 
 ## 7. Open questions for the supervisor and owner
 
@@ -579,14 +606,20 @@ to trade live. The broker remains authoritative for what happened
    prescribed sources in ADR 0026 §5 before implementation.
 2. **Owner.** How should the first new run prove the old run's closing
    state and any earlier cash or order history it still needs? A starting
-   book alone proves no latch, attempt or open order. Agree the evidence,
+   book alone proves no latch, attempt or open order. Boost's cumulative
+   cash comparison can reach back to the first run, before state records
+   existed. The transition must supply a verified new cash basis for
+   both comparisons. Should the owner confirm holdings and cash in a new
+   starting book in the first approval after the upgrade? Agree the evidence,
    approval and rollback procedure before switching builds. No automatic
    conversion, rewriting or bypass is proposed.
 3. **Supervisor.** Is the cost of a record on every input after
-   configuration acceptable? Confirm the size measurements, the Python
-   access path, the shadow declarations and how to prevent an older
-   reader from silently skipping the new decision before rollout.
+   configuration acceptable? Confirm the size measurements, how Python
+   will read the state under §5, the shadow declarations and how to
+   prevent an older reader from silently skipping the new decision
+   before rollout.
 4. **Owner.** Should journal queries offer separate counted totals and
    positions alongside today's recorded reports? Keep the two meanings
    distinct pending that decision. Changing the adapter's independent
-   limits is outside this proposal.
+   limit check or its sources is outside this proposal (ADR 0026 point 3
+   and the note of 2026-12-12).
