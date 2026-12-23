@@ -3,6 +3,7 @@ package orderplan
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"slices"
@@ -72,8 +73,8 @@ type IRAPlan struct {
 // amended 2026-10-18). A kept name the snapshot does not hold contradicts
 // the decision and is an error.
 // A decision that is not a decided momentum decision, a snapshot of another
-// account, a short holding or an instrument without a positive reference
-// price is a defect in the caller and an error.
+// account, a short holding, a negative working sell or an instrument without
+// a positive reference price is a defect in the caller and an error.
 func PlanIRA(in IRAInput) (IRAPlan, error) {
 	d := in.Decision
 	if err := d.Validate(); err != nil {
@@ -103,6 +104,11 @@ func PlanIRA(in IRAInput) (IRAPlan, error) {
 	}
 	if in.QuantityScale == 0 && in.FractionalIncrement != "" {
 		return IRAPlan{}, errors.New("orderplan: whole shares carry no fractional increment")
+	}
+	for _, id := range slices.Sorted(maps.Keys(in.WorkingSells)) {
+		if in.WorkingSells[id] < 0 {
+			return IRAPlan{}, fmt.Errorf("orderplan: working sells of %s must not be negative", id)
+		}
 	}
 	kept := map[string]bool{}
 	for _, n := range d.Momentum.Names {
@@ -498,9 +504,6 @@ func planFractionalIRA(in IRAInput, targets map[string]float64, union []string) 
 	}
 	var plan IRAPlan
 	for _, id := range union {
-		if in.WorkingSells[id] < 0 {
-			return IRAPlan{}, fmt.Errorf("orderplan: working sells of %s must not be negative", id)
-		}
 		price := in.ReferencePrices[id]
 		if !(price > 0) || math.IsInf(price, 0) {
 			return IRAPlan{}, fmt.Errorf("orderplan: %s has no finite, positive reference price", id)
