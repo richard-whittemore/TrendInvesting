@@ -525,9 +525,13 @@ the right engine's inbox, so choosing the right instance is still yours. A
 key with no `@` names no account, so the tool cannot check it; the engine
 still refuses one recorded for another account than it decides. This check
 is in the operator built from this repository; the server's `operator`
-stays on its hand-installed build until the next engine install (see the
-"Built today and not built yet" table), and until then a mismatched
-acknowledgement is recorded and then refused by the engine, as before.
+stays on its hand-installed build until the first `sudo ti-release --engine`
+install (a hand-copied engine leaves `operator` where it is; see the "Built
+today and not built yet" table). Until then a mismatched acknowledgement is
+recorded as before. If its `-account` is not the account that engine decides,
+the engine refuses it. If `-account` is that engine's account but the key
+ends with another account, the engine takes it, yet it matches no alert, so
+the alert keeps repeating with no refusal note: check the key's ending.
 
 Put the key in single quotes: it can hold `|` and other characters your
 shell would otherwise read. `-detail` is optional here; `-at` works as for
