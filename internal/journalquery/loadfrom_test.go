@@ -113,6 +113,8 @@ func TestLoadFromKeepsReadContextItCannotShorten(t *testing.T) {
 			"run.log: read: disk fault"},
 		{"single join", errors.Join(&fs.PathError{Op: "read", Path: "run.log", Err: fault}),
 			"run.log: read: disk fault"},
+		{"other operation", &fs.PathError{Op: "seek", Path: "run.log", Err: fault},
+			"run.log: read: seek run.log: disk fault"},
 		{"other path", &fs.PathError{Op: "read", Path: "/mnt/other.log", Err: fault},
 			"run.log: read: read /mnt/other.log: disk fault"},
 	} {

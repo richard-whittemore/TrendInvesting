@@ -149,17 +149,18 @@ func LoadFrom(name string, r io.Reader) (Journal, error) {
 	return Load(name, data)
 }
 
-// readCause shortens a read error whose whole message is a path error naming
-// the file being read, so the refusal names the path once; an error that
-// adds context of its own (a wrapper with text, a join of several) or names
-// another path is kept whole. The original error stays
+// readCause shortens a read error whose whole message is a read path error
+// naming the file being read, so the refusal names the path once; an error that
+// adds context of its own (a wrapper with text, a join of several), states
+// another operation or names another path is kept whole. The original error stays
 // reachable through errors.Is and errors.As (docs/manual/journal-query.md,
 // "What can go wrong, and what the tool does").
 func readCause(name string, err error) error {
 	var pathErr *fs.PathError
 	// The messages match only when err adds no text of its own to the path
-	// error, so nothing but the repeated operation and path is dropped.
-	if !errors.As(err, &pathErr) || pathErr.Path != name || pathErr.Err == nil || err.Error() != pathErr.Error() {
+	// error, and the operation is the read the refusal already names, so
+	// nothing but the repeated operation and path is dropped.
+	if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != name || pathErr.Err == nil || err.Error() != pathErr.Error() {
 		return err
 	}
 	return withheldError{pathErr.Err.Error(), err}
