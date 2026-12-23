@@ -446,7 +446,7 @@ class DownloadRetryTest(unittest.TestCase):
         found, bad = 0, []
         lines = [line.strip() for line in workflow.splitlines()]
         # Either would let a failed checksum pass.
-        bad += [line for line in lines if re.search(r"continue-on-error|\bset \+(e\b|o errexit)", line)]
+        bad += [line for line in lines if re.search(r"continue-on-error|^shell:|\bset\b.*\+[a-z]*e|\bset\b.*\+o errexit", line)]
         for number, line in enumerate(lines):
             if re.match(r"(run: )?(curl|wget) ", line):
                 found += 1
@@ -477,6 +477,10 @@ class DownloadRetryTest(unittest.TestCase):
                          (check, check.replace("actionlint.tar.gz", "other.tar.gz")),
                          (check, "set +e\n          " + check),
                          (check, "set +o errexit\n          " + check),
+                         (check, "set +eu\n          " + check),
+                         (check, "set +ex\n          " + check),
+                         (check, "set -u +e\n          " + check),
+                         (step, step + "        shell: bash {0}\n"),
                          (step, step + "        continue-on-error: true\n")):
             with self.subTest(new=new):
                 self.assertIn(old, workflow)
