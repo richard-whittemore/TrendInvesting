@@ -979,6 +979,8 @@ func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
 	}{
 		"an absent input beside a cased ID": {mark: marked(`{"input_id":"ghost","INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
 		"a cased ID":                        {mark: marked(`{"INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a cased alias before the ID":       {mark: marked(`{"INPUT_ID":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a repeated ID":                     {mark: marked(`{"input_id":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
 		"a mark filed as an input": {mark: func(s *stream) {
 			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:first", day(2),
 				event.InputRefusedPayload{InputID: "first", InputType: event.FillEventType, Reason: markedReason})

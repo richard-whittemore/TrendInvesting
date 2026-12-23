@@ -458,9 +458,12 @@ input and all later reports in doubt. A mark the reader cannot place in its
 own input's group makes the orders unreadable, with no verdict kept: one
 that names an input in another group or one no record carries, one whose
 ID or type it cannot read (even one written with differently cased field
-names), and a refusal record filed as an input. The reporter then refuses
-the log, `operator approve` asks you to check IBKR and state the book first
-(see [operator](operator.md)), and the dashboard shows the urgent
+names), one that repeats a field name, and a refusal record filed as an
+input. The reporter then refuses the log. `operator approve` either stops
+earlier because the restart state cannot be read back (see
+[restart](restart.md); a stated book does not clear that), or asks you to
+check IBKR and state the book first (see [operator](operator.md)). The
+dashboard shows the urgent
 "orders in the journal cannot be read" warning naming each unresolved
 sale, so no sale outcome is left out without a warning. After a damaged
 mark, a disputed late fill cannot turn a verified cancellation into a

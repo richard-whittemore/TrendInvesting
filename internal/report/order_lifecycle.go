@@ -1,6 +1,8 @@
 package report
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -143,7 +145,10 @@ type Order struct {
 // nothing and is returned as unread when it names a released order, whatever
 // that order's state, as in a momentum run; the order itself still alerts as
 // unacknowledged when it is due. One refused execution is returned once
-// however often the log holds it (docs/manual/order-lifecycle.md).
+// however often the log holds it (docs/manual/order-lifecycle.md). A
+// damaged refusal mark, or one the log cannot place in its own input's
+// group (placementProblem), refuses the whole reading (ADR 0027; fail
+// closed, AGENTS.md; docs/manual/alerts-and-dashboard.md).
 func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []UnreadReport, error) {
 	return orderLifecycles(entries, strategyID, nil)
 }
@@ -714,13 +719,22 @@ func stateAdvice(state OrderState) string {
 }
 
 // placementProblem reports the first refusal mark the log cannot place in
-// its own input's group (ADR 0027): one restart.MisplacedRefusalMarks
-// cannot read or place, whether or not an input carries the ID it names,
-// or a refusal record filed as an input. nil means every mark is placed.
+// its own input's group (ADR 0027): a refusal record filed as an input,
+// one whose top-level fields repeat a name ignoring case (the readers
+// could each take a different one), or one restart.MisplacedRefusalMarks
+// cannot read or place, whether or not an input carries the ID it names.
+// nil means every mark is placed.
 func placementProblem(entries []journal.Entry) error {
 	for _, entry := range entries {
-		if entry.Kind == journal.KindInput && entry.Envelope.Type == event.InputRefusedEventType {
-			return fmt.Errorf("%s %s is recorded as an input", entry.Envelope.Type, entry.Envelope.ID)
+		e := entry.Envelope
+		if e.Type != event.InputRefusedEventType {
+			continue
+		}
+		if entry.Kind == journal.KindInput {
+			return fmt.Errorf("%s %s is recorded as an input", e.Type, e.ID)
+		}
+		if key := repeatedKey(e.Payload); key != "" {
+			return fmt.Errorf("%s %s repeats its field %q, ignoring case", e.Type, e.ID, key)
 		}
 	}
 	misplaced, unreadableID := restart.MisplacedRefusalMarks(entries)
@@ -731,4 +745,29 @@ func placementProblem(entries []journal.Entry) error {
 		return misplaced[id]
 	}
 	return nil
+}
+
+// repeatedKey returns a top-level field name payload repeats, ignoring
+// case, or "" if none does or payload is no JSON object: an object that
+// does not decode is left to the mark readers, which refuse it.
+func repeatedKey(payload json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(payload, &fields) != nil {
+		return ""
+	}
+	// payload decoded as an object, so its tokens read without error.
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	_, _ = dec.Token() // the object's opening brace
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, _ := dec.Token()
+		key := strings.ToLower(tok.(string))
+		if seen[key] {
+			return tok.(string)
+		}
+		seen[key] = true
+		var skip json.RawMessage
+		_ = dec.Decode(&skip)
+	}
+	return ""
 }
