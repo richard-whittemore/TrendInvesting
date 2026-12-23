@@ -962,28 +962,42 @@ func TestAMarkTheCheckCannotPlaceLeavesTheOrdersUnreadable(t *testing.T) {
 }
 
 // Every placement problem refuses the order read, through the exported
-// reader too: a mark naming an input no record carries, a refusal record
-// filed as an input, and the cased fields above (fail closed, AGENTS.md;
-// ADR 0027, note of 2026-12-17).
+// reader too: a mark naming an input no record carries, cased, repeated or
+// folded field names, a field its version does not declare, a record naming
+// no cause or another input as its cause (in either mark version), and a
+// refusal record filed as an input (fail closed, AGENTS.md; ADR 0027, note
+// of 2026-12-17).
 func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
 	marked := func(raw string) func(*stream) {
 		return func(s *stream) {
 			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2), nil)
 			s.out[len(s.out)-1].Payload = json.RawMessage(raw)
 			s.out[len(s.out)-1].PayloadHash = event.HashPayload(json.RawMessage(raw))
+			s.out[len(s.out)-1].CausationID = "end"
+		}
+	}
+	uncaused := func(version uint32, payload any) func(*stream) {
+		return func(s *stream) {
+			s.add(event.InputRefusedEventType, version, "input-refused:end", day(2), payload)
+			s.out[len(s.out)-1].CausationID = ""
 		}
 	}
 	cases := map[string]struct {
 		mark  func(*stream)
 		input bool // the mark is filed as an input
 	}{
-		"an absent input beside a cased ID": {mark: marked(`{"input_id":"ghost","INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
-		"a cased ID":                        {mark: marked(`{"INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
-		"a cased alias before the ID":       {mark: marked(`{"INPUT_ID":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
-		"a repeated ID":                     {mark: marked(`{"input_id":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
-		"a repeated type":                   {mark: marked(`{"input_id":"end","input_type":"` + event.FillEventType + `","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
-		"a repeated empty name first":       {mark: marked(`{"":0,"":1,"input_id":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
-		"a folded alias of a name":          {mark: marked(`{"input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r","rea\u017fon":"s"}`)},
+		"an absent input beside a cased ID":               {mark: marked(`{"input_id":"ghost","INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a cased ID":                                      {mark: marked(`{"INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a cased alias before the ID":                     {mark: marked(`{"INPUT_ID":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a repeated ID":                                   {mark: marked(`{"input_id":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a repeated type":                                 {mark: marked(`{"input_id":"end","input_type":"` + event.FillEventType + `","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a repeated empty name first":                     {mark: marked(`{"":0,"":1,"input_id":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a folded alias of a name":                        {mark: marked(`{"input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r","rea\u017fon":"s"}`)},
+		"a version 1 mark declaring a processing failure": {mark: marked(`{"input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","outcome":"` + event.OutcomeProcessingFailed + `","reason":"r"}`)},
+		"a version 1 mark naming no cause": {mark: uncaused(event.InputRefusedSchemaVersion,
+			event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})},
+		"a version 2 mark naming no cause": {mark: uncaused(event.InputProcessingFailedVersion,
+			event.InputProcessingFailedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Outcome: event.OutcomeProcessingFailed, Reason: "r"})},
 		"a cause naming another input": {mark: func(s *stream) {
 			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2),
 				event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})

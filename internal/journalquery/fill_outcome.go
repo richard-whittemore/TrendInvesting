@@ -90,7 +90,7 @@ func fillOutcomes(j Journal) (fillEvidence, error) {
 		default:
 			cause := j.markedLines[input]
 			mark := evidence.marks[input]
-			if why := undeclared(entry.Envelope, entries[input].Envelope.ID); why != "" {
+			if why := UndeclaredMark(entry.Envelope, entries[input].Envelope.ID); why != "" {
 				damage = fmt.Errorf("line %d: the refusal mark after input line %d %s", line, cause, why)
 				evidence.marks[input] = journal.Refusal{Damaged: damage}
 			} else if mark.Damaged != nil {
@@ -122,7 +122,7 @@ var markFields = map[uint32][]string{
 	event.InputProcessingFailedVersion: {"input_id", "input_type", "outcome", "reason"},
 }
 
-// undeclared is why mark, a refusal mark, is not read strictly, or "": a
+// UndeclaredMark is why mark, a refusal mark, is not read strictly, or "": a
 // field its version does not declare (in any other case too), a field stated
 // twice, or an envelope naming no causing input or another than the one it
 // follows (the engine stamps the input's ID, replay.Stamp). It quotes none
@@ -131,7 +131,7 @@ var markFields = map[uint32][]string{
 // closed, AGENTS.md; ADR 0027). A version this build does not read, or a
 // payload that is not an object, is left to journal.Refusals, which refuses
 // it.
-func undeclared(mark event.Envelope, inputID string) string {
+func UndeclaredMark(mark event.Envelope, inputID string) string {
 	declared, known := markFields[mark.SchemaVersion]
 	if !known {
 		return ""

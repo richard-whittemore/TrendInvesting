@@ -458,8 +458,10 @@ input and all later reports in doubt. A mark the reader cannot place in its
 own input's group makes the orders unreadable, with no verdict kept: one
 that names an input in another group or one no record carries, one whose
 ID or type it cannot read (even one written with differently cased field
-names), one that repeats a field name, and a refusal record filed as an
-input. The reporter then refuses the log. `operator approve` either stops
+names), one that repeats a field name, one stating a field its version
+does not declare (such as a refusal that also states an outcome), one
+whose record names no input or another input as its cause, and a refusal
+record filed as an input. The reporter then refuses the log. `operator approve` either stops
 earlier because the restart state cannot be read back (see
 [restart](restart.md); a stated book does not clear that), or asks you to
 check IBKR and state the book first (see [operator](operator.md)). The

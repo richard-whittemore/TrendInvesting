@@ -13,6 +13,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
@@ -722,9 +723,13 @@ func stateAdvice(state OrderState) string {
 // placementProblem reports the first refusal mark the log cannot place in
 // its own input's group (ADR 0027): a refusal record filed as an input,
 // one whose top-level fields repeat a name ignoring case (the readers
-// could each take a different one), or one restart.MisplacedRefusalMarks
-// cannot read or place, whether or not an input carries the ID it names.
-// nil means every mark is placed.
+// could each take a different one), one journalquery.UndeclaredMark does
+// not read strictly (a field its version does not declare, such as a
+// version 1 mark stating an outcome, or an envelope naming no cause or
+// another input than its group's: the engine stamps every mark with its
+// input's ID, replay.Stamp), or one restart.MisplacedRefusalMarks cannot
+// read or place, whether or not an input carries the ID it names. nil
+// means every mark is placed.
 func placementProblem(entries []journal.Entry) error {
 	var input string // the ID of the input whose group the entry is in
 	for _, entry := range entries {
@@ -742,8 +747,8 @@ func placementProblem(entries []journal.Entry) error {
 		if key, repeated := repeatedKey(e.Payload); repeated {
 			return fmt.Errorf("%s %s repeats its field %q, ignoring case", e.Type, e.ID, key)
 		}
-		if e.CausationID != "" && e.CausationID != input {
-			return fmt.Errorf("%s %s names its cause %s, but is in the group of input %s", e.Type, e.ID, e.CausationID, input)
+		if why := journalquery.UndeclaredMark(e, input); why != "" {
+			return fmt.Errorf("%s %s in the group of input %s %s", e.Type, e.ID, input, why)
 		}
 	}
 	misplaced, unreadableID := restart.MisplacedRefusalMarks(entries)
