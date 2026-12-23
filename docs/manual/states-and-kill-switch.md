@@ -620,6 +620,23 @@ time the market was closed. The alarm is urgent for `no-reading` only if
 at least 30 minutes have elapsed and the snapshot reports the market open.
 Otherwise the level stands.
 
+**A ratio the engine cannot hold is no reading, or a refusal.** Two figures
+that are each a valid number can still divide to infinity: a positive net
+liquidation too small to divide by (around 1e-307 dollars), for example.
+A positive net liquidation can also be too small for the engine's numbers
+and round to zero. The adapter marks the figure it cannot state unreadable
+(Excess Liquidity for the ratio, net liquidation for the rounding), so the
+snapshot is no reading and the 30-minute clock above runs; no margin reading
+is sent that tick ([IBKR adapter](ibkr-adapter.md), "The margin ratio").
+A joint-account snapshot or margin reading that states both figures
+readable while their ratio is not finite, from an older outbox or typed in
+by hand, is refused by the engine like any other record it cannot read,
+rather than judged (ADR 0019, amended 2026-10-18: an unavailable balance is
+not zero). An IRA has no margin alarm, so its snapshots are not checked
+this way. IBKR's two-decimal figures should never cause either. The
+engine's refusal takes effect once an engine built from 2026-12-23 on is
+installed by hand ([engine](engine.md)).
+
 **The adapter sends the margin readings** to a Boost engine on rules version
 1.36.0 or later ([when, and when not](ibkr-adapter.md#the-margin-reading-during-the-day)).
 With an older engine or an older adapter there are none: the only Excess

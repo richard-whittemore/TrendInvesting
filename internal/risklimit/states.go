@@ -299,13 +299,22 @@ func (g *Gate) BrokerFires(id string, s event.BrokerSnapshotPayload) (urgent, re
 }
 
 // checkBroker is every refusal of broker snapshot s with envelope ID id
-// that ObserveBroker makes before it changes anything.
+// that ObserveBroker makes before it changes anything. A margin account's
+// snapshot whose readable balances give no finite ratio is refused, not
+// read (event.BrokerSnapshotPayload.ValidateMarginRatio; ADR 0019, amended
+// 2026-10-18; fail closed, AGENTS.md); an IRA's has no margin alarm (ADR
+// 0026, point 6), so its ratio is never taken.
 func (g *Gate) checkBroker(id string, s event.BrokerSnapshotPayload) error {
 	if err := g.checkQuantityScale(s.QuantityScale); err != nil {
 		return err
 	}
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("risklimit: %w", err)
+	}
+	if !g.ira {
+		if err := s.ValidateMarginRatio(); err != nil {
+			return fmt.Errorf("risklimit: %w", err)
+		}
 	}
 	if id == "" {
 		return errors.New("risklimit: a broker snapshot needs its envelope ID")
