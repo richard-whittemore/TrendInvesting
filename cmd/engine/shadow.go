@@ -41,7 +41,7 @@ var shadowCandidate = func(c composition) replay.Handler { return c.handler }
 // recorded under the newest rules version a copied log of their strategy
 // records decide the result; one recorded under older rules is replayed and
 // reported (docs/manual/shadow-replay.md, "Logs recorded under older
-// rules"), and a log holding its header alone is reported as an abandoned
+// rules"), and a log holding only a valid header is reported as an abandoned
 // start, with nothing to compare. It needs no broker, socket or market data, and
 // writes nothing: the logs are only read. Everything it prints or returns is
 // masked, since production logs name the broker accounts
@@ -144,7 +144,7 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 	for _, arg := range args {
 		info, err := os.Stat(arg)
 		if err != nil {
-			failures = append(failures, shadow.LogReport{Name: arg, Failure: fmt.Sprintf("the log cannot be read: %v", err)})
+			failures = append(failures, shadow.LogReport{Name: arg, Missing: os.IsNotExist(err), Failure: fmt.Sprintf("the log cannot be read: %v", err)})
 			continue
 		}
 		if !info.IsDir() {
@@ -158,7 +158,7 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 		}
 		sort.Strings(matches)
 		if len(matches) == 0 {
-			failures = append(failures, shadow.LogReport{Name: arg, Failure: "the folder holds no durable log (*.log)"})
+			failures = append(failures, shadow.LogReport{Name: arg, Missing: true, Failure: "the folder holds no durable log (*.log)"})
 		}
 		paths = append(paths, matches...)
 	}
@@ -174,6 +174,9 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	}
 	recovery, err := readShadowLog(path)
 	if err != nil {
+		// A log gone when it is opened, such as a dangling link, is
+		// missing evidence, as when the path itself is absent.
+		report.Missing = errors.Is(err, os.ErrNotExist)
 		return fail("%v", err)
 	}
 	// A torn tail is what a crash, or a copy taken while the engine runs,
@@ -184,6 +187,9 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// The header names the rules the run was recorded under (ADR 0016), the
 	// rules a log is classified by (shadow.ClassifyRules).
 	report.RecordedVersion = recovery.Header.StrategyVersion
+	// Whether the log holds a run is known before its header is judged: a
+	// header-only log that fails below is still no log holding a run.
+	report.Abandoned = len(recovery.Entries) == 0
 	strategy, rules, _, err := event.DecomposeStrategyVersion(recovery.Header.StrategyVersion)
 	if err != nil {
 		return fail("its header's strategy version cannot be read: %v", err)
@@ -194,8 +200,7 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// the restart model; approval.go): it decided nothing, so there is
 	// nothing to compare, and it is reported as such. A log that is empty,
 	// or cut inside its header, was refused above.
-	if len(recovery.Entries) == 0 {
-		report.Abandoned = true
+	if report.Abandoned {
 		return report
 	}
 	first := recovery.Entries[0].Envelope

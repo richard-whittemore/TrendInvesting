@@ -347,10 +347,12 @@ a refused close is reported and, like that log's differences, does not decide
 the result: its line ends `reported for investigation, and this log does not
 decide the result`, and you investigate it before approving.
 
-A log holding only its header is reported as `abandoned start, nothing to
+A log holding only a valid header is reported as `abandoned start, nothing to
 compare`: a start that crashed or was refused before its first record
 leaves one, kept as evidence ([restart](restart.md)). It decided nothing, so
-it neither fails the replay nor counts as a log compared.
+it neither fails the replay nor counts as a log compared. If the rules
+version is not dot-separated numbers, the report names the log and the
+invalid version, and the replay fails even if another run matches.
 
 The last line is the result:
 
@@ -365,6 +367,15 @@ The last line is the result:
   compared under the current rules, or a log under older rules that names no
   account, or no log holding a run at all. A
   missing or damaged log is never read as "no sessions": it fails.
+
+The single final `FAIL: ` line lists the causes and says `Do not approve
+installing this build.` It includes each instruction that applies.
+
+| Cause | Instruction on the FAIL line |
+| --- | --- |
+| A log cannot be replayed to its end, a close failed the refusal check, or an older log names no account | `Repair the defect or obtain complete, valid evidence.` |
+| An undeclared difference that a declaration can cover | `Fix unintended differences. Declare only reviewed, intentional changes.` |
+| A log is missing (when named or when opened), no log holds a run, or an account lacks a compared session | `Copy the complete running logs and re-run.` |
 
 ## Logs recorded under older rules
 
@@ -539,9 +550,10 @@ failing the replay.
   accepted it or refused it.
 - **PASS with declared differences:** read each one. Each should be what the
   cited ADR or manual section says the change does, and nothing else.
-- **FAIL:** do not approve the install. Each difference is either a defect
-  in the new build, to be fixed, or an intended change that was not
-  declared, to be declared in its PR and the replay run again.
+- **FAIL:** do not approve the install. Follow each instruction on the
+  [final line](#reading-the-result) and run the replay again. Review each
+  difference and declare only intentional changes in their PR. A declaration
+  cannot repair a defect or supply missing evidence.
 
 ## What it never prints
 
@@ -588,7 +600,7 @@ report names its account, session and record; the same change declared in
 advance passes with its declaration shown; a missing, empty, cut-short or
 hash-chain-broken log, a folder with no log, and naming nothing all fail,
 while a log with a torn tail is replayed to its last commit, and a log
-holding its header alone is reported as an abandoned start; a log under
+holding a valid header alone is reported as an abandoned start; a log under
 older rules, a changed recorded decision or configuration hash included, is
 reported without failing, and fails when it is its strategy's newest; an
 older-rules log this build cannot replay does not fail beside a current log
@@ -613,9 +625,15 @@ load-time default applied (a Momentum configuration with no cash buffer
 keeps none, while the load path gives it the default; the test checks
 target-weight configurations, so a strategy with another configuration type
 must extend its decode and its absent-field check). `internal/shadow/shadow_test.go`
-covers the pairing of records, an input recorded twice, the declarations
-file, the masking (masked whole before a long value is shortened) and the
-rules classification.
+covers the pairing of records and the declarations file, and
+`internal/shadow/mask_table_test.go` the masking of account IDs in the
+report. `internal/shadow/rules_test.go` covers a long value masked whole
+before it is shortened (`TestShowMasksTheWholeValueBeforeItShortensIt`), an
+input recorded twice, the rules classification, valid and
+malformed abandoned starts beside a matching run, and a malformed one alone;
+`cmd/engine/shadow_test.go` covers a header-only log whose strategy version
+cannot be read, alone. `internal/shadow/edges_test.go`
+checks the final instruction for each cause and for combined failures.
 
 `cmd/engine/shadow_fixtures_test.go` replays the committed synthetic logs
 with the build under test, and fails when a live strategy has no committed
