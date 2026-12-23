@@ -134,7 +134,7 @@ type hostGateway struct {
 	Baseline     *int `json:"baseline,omitempty"`      // NRestarts when the unit was last seen quiet twice in a row
 	Quiet        int  `json:"quiet,omitempty"`         // consecutive good quiet firings
 	StartFailing bool `json:"start_failing,omitempty"` // a failing start is open, until it closes
-	RestartOnly  bool `json:"restart_only,omitempty"`  // only the restart rule has established the outage
+	RestartOnly  bool `json:"restart_only,omitempty"`  // the start loop alone explains the outage and no refusal has been due
 	// Held is the end of the maintenance window that held this outage's page:
 	// a record only, that the outage was seen and not paged inside it
 	// (maintenance.go).
@@ -401,10 +401,10 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Past a window an outage not yet ten minutes old keeps its hold: if it
 	// logs in before it pages, the window's hold is handled and said then.
 	a := report.GatewayLoggedOutAlert(host, *h.Since, now, said)
-	// A current start failure can explain the first page or a standalone
-	// start loop. Once a journal outage has paged, only IBC can supersede
-	// a restart refusal (server.md, "The Gateway is logged out").
-	startRemedy := restartOut && sampleErr == nil && (h.RestartOnly || !paged)
+	// A failing start gives the restart remedy only with a current sample
+	// and only while it alone explains the outage. Journal evidence takes
+	// precedence even on the first page (server.md, "The Gateway is logged out").
+	startRemedy := restartOut && sampleErr == nil && h.RestartOnly
 	switch {
 	case startRemedy || (ev.ibcOut && paged):
 		// An IBC logout on a reminder can be newer than the shared
@@ -463,21 +463,15 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		forgetAlert(key, keep, seen, sent, repeats)
 		h.Resolving = false
 	}
-	// If a standalone start loop pages as unknown, a later sample must
-	// neither reverse that refusal nor resolve it on quiet alone. Only a
-	// delivered notice counts (server.md, "The Gateway is logged out").
-	recordPage := func() error {
-		if h.RestartOnly && !startRemedy {
-			for _, s := range senders {
-				if sent[channelKey(s.name(), key)].Equal(now) {
-					h.RestartOnly = false
-					break
-				}
-			}
-		}
-		return record()
+	// Save a start loop's refusal before delivery so a lost receipt cannot
+	// let a later sample reverse it or quiet alone close the incident.
+	// A failed save must still let the page through
+	// (server.md, "The Gateway is logged out").
+	if h.RestartOnly && !startRemedy {
+		h.RestartOnly = false
+		retErr = errors.Join(retErr, record())
 	}
-	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, recordPage, policy)
+	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, record, policy)
 	return errors.Join(retErr, err, record())
 }
 

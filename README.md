@@ -153,9 +153,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Read that Gateway's healer journal, wait for the healer during a scheduled
   window and otherwise stop and tell the developer. Only an IBC logout or
   refused login can change that advice while the incident stays open.
-  A standalone start failure gets the logged-out remedy only with a current
-  systemd sample. The reminder dates the first observation of the outage,
-  which can precede a logout or start failure.
+  A failing start gets the logged-out remedy only while it alone explains
+  the outage and the systemd sample is current. Once a warning against a
+  hand restart is due, a later sample cannot lift it or close the incident
+  on its own, even if delivery failed. The reminder dates the first
+  observation of the outage, which can precede a logout or start failure.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled

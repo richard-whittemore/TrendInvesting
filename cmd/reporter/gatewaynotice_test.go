@@ -11,6 +11,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -57,7 +58,7 @@ func gatewayNoticeStep(t *testing.T, g standInGateway, path string, at time.Time
 	}
 }
 
-func gatewayNoticeStepError(t *testing.T, g standInGateway, path string, at time.Time, recorder *policyRecorder, adapters ...string) error {
+func gatewayNoticeStepError(t *testing.T, g standInGateway, path string, at time.Time, recorder sender, adapters ...string) error {
 	t.Helper()
 	sched, err := gatewayScheduleFrom(func(string) string { return "" })
 	if err != nil {
@@ -406,18 +407,69 @@ func TestGatewayFailingStartWithLossWithoutTrustedLogin(t *testing.T) {
 			for _, at := range []time.Time{start, start.Add(10 * time.Minute)} {
 				gatewayNoticeStep(t, g, path, at, p, "ti-adapter-boost.service")
 			}
-			if len(p.alerts) != 1 || p.alerts[0].Title != "synthetic: IB Gateway is logged out" {
-				t.Fatalf("expected a failing-start page, got %+v", p.alerts)
+			if len(p.alerts) != 1 {
+				t.Fatalf("expected one link outage page, got %+v", p.alerts)
 			}
 			a := p.alerts[0]
-			for _, want := range []string{"keeps failing to start", "no trustworthy IBC login evidence", loss, "sudo systemctl restart ti-gateway"} {
+			checkUnknownGatewayNotice(t, a)
+			for _, want := range []string{"keeps failing to start", "no trustworthy IBC login evidence", loss} {
 				if !strings.Contains(a.Body, want) {
-					t.Errorf("missing %q in failing-start page: %s", want, a.Body)
+					t.Errorf("missing %q in check evidence: %s", want, a.Body)
 				}
 			}
-			if strings.Contains(a.Body+pushoverMessage(a), "unreachable") {
-				t.Errorf("failing start conflicts with an unreachable diagnosis: %s", a.Body)
+		})
+	}
+}
+
+func TestGatewayFailingStartWithLinkLossWithoutReceipt(t *testing.T) {
+	const title = "synthetic: IB Gateway is logged in but IBKR's servers are unreachable"
+	for _, name := range []string{"first page", "lost receipt"} {
+		t.Run(name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			start := tuesday(12, 0)
+			g.login(start.Add(-5 * time.Hour))
+			g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			p := &policyRecorder{channel: "ntfy"}
+			step := func(minutes int) {
+				t.Helper()
+				gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p, "ti-adapter-boost.service")
 			}
+			step(-5)
+			if name == "lost receipt" {
+				step(0)
+				step(10)
+				if len(p.alerts) != 1 {
+					t.Fatalf("expected one link outage page, got %+v", p.alerts)
+				}
+				checkGatewayRefusal(t, p.alerts[0], title)
+				// Simulate a stop after ntfy accepted the page but before the
+				// receipt was saved. Keep the outage and its clocks intact.
+				h, err := loadHostGateway(path)
+				key := channelKey(p.name(), p.alerts[0].Key)
+				if err != nil || len(h.Keys) != 1 || h.Keys[0] != key || h.Sent[key].IsZero() {
+					t.Fatalf("missing delivery receipt: %+v, %v", h, err)
+				}
+				h.Keys = nil
+				delete(h.Sent, key)
+				raw, err := json.Marshal(h)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := writeAtomic(path, raw); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				g.unit(3, "activating", "start")
+				step(0)
+			}
+			before := len(p.alerts)
+			g.unit(3, "activating", "start")
+			step(15)
+			if len(p.alerts) != before+1 || !strings.Contains(p.alerts[before].Body, "keeps failing to start") {
+				t.Fatalf("expected a page with current start evidence, got %+v", p.alerts)
+			}
+			checkGatewayRefusal(t, p.alerts[before], title)
 		})
 	}
 }
@@ -468,6 +520,47 @@ func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
 			t.Errorf("wrong start or link evidence at minute %d: %s", minute, evidence)
 		}
 	}
+}
+
+type gatewayNoticeSend func(report.Alert) error
+
+func (gatewayNoticeSend) name() string                          { return "ntfy" }
+func (send gatewayNoticeSend) send(a report.Alert, _ int) error { return send(a) }
+
+func TestGatewayStartLoopRefusalBeforeDelivery(t *testing.T) {
+	g := newStandInGateway(t)
+	g.ibc()
+	start := tuesday(12, 0)
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	p := &policyRecorder{channel: "ntfy"}
+	gatewayNoticeStep(t, g, path, start.Add(-5*time.Minute), p)
+	g.unit(3, "activating", "start")
+	gatewayNoticeStep(t, g, path, start, p)
+	gatewayNoticeStep(t, g, path, start.Add(10*time.Minute), p)
+	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Body, "sudo systemctl restart ti-gateway") {
+		t.Fatalf("expected a standalone start failure, got %+v", p.alerts)
+	}
+
+	g.flag("systemctl-fail", true)
+	failed := errors.New("delivery failed")
+	send := gatewayNoticeSend(func(a report.Alert) error {
+		h, err := loadHostGateway(path)
+		if err != nil || h.Since == nil || !h.Since.Equal(start) || h.RestartOnly {
+			t.Errorf("refusal not saved before delivery: %+v, %v", h, err)
+		}
+		checkUnknownGatewayNotice(t, a)
+		return failed
+	})
+	err := gatewayNoticeStepError(t, g, path, start.Add(70*time.Minute), send)
+	if !errors.Is(err, failed) || !strings.Contains(err.Error(), "could not ask systemd") {
+		t.Fatalf("expected both delivery and sample failures, got %v", err)
+	}
+	g.flag("systemctl-fail", false)
+	gatewayNoticeStep(t, g, path, start.Add(75*time.Minute), p)
+	if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key || !strings.Contains(p.alerts[1].Body, "keeps failing to start") {
+		t.Fatalf("expected a retry with current start evidence, got %+v", p.alerts)
+	}
+	checkUnknownGatewayNotice(t, p.alerts[1])
 }
 
 func TestGatewaySavedFailingStartWithoutSystemctl(t *testing.T) {

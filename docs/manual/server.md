@@ -1785,18 +1785,21 @@ the shared IBKR schedule holds Pushover through its window; a duration setting
 counts its delay from the window's end, while `session` waits for session-near.
 
 An IBC logout or refused login gives the logged-out title and remedy regardless
-of what the adapters report. A failing start can also give that remedy on
-the first page, even with simultaneous link loss, or on reminders while the
-start loop alone accounts for the outage. This requires a current systemd
-sample. If `systemctl` fails, the check identifies the last sample as old.
+of what the adapters report. A failing start gives that remedy only while
+the start loop alone explains the outage and the systemd sample is current.
+When the journals show a link outage without an IBC logout or refused login,
+the first page and every reminder warn against a hand restart even if the
+Gateway is also failing to start.
+If `systemctl` fails, the check identifies the last sample as old.
 The timestamp on a start failure or a logout reminder dates the reporter's
 first observation of the outage. The Gateway may still have been logged in
 then. The check gives the later login evidence separately.
 
 Otherwise the reporter chooses between two titles for the same incident.
-Once either notice has gone out, only an IBC logout or refused login can
-switch the open incident to the logged-out remedy. A failing start appears
-only in the check evidence, even after the reporter reloads its state.
+Once either notice is due, only an IBC logout or refused login can switch
+the open incident to the logged-out remedy. A failing start appears only
+in the check evidence, even if delivery failed or the reporter stopped
+before saving a receipt.
 The key, detection grace and routing stay the same.
 
 - **“IB Gateway is logged in but IBKR's servers are unreachable”** means
@@ -2069,15 +2072,16 @@ are capped at 60 seconds, which keeps the worst cycle under six minutes. A fall 
 by hand, `reset-failed`) re-bases and counts as neither. The usual 10 minutes
 outside the restart windows then page you. Two good firings in a row with
 the unit active and no new restarts end the failing-start diagnosis. A firing
-where systemd could not be asked breaks the streak. Two quiet firings close
-an outage that the start loop alone explains, though they prove only that
-the loop has ended. If a missing systemd sample led to a “login status
-unknown” page, quiet alone no longer closes the incident. It needs a
-completed login or restored link at least as new as the outage.
+where systemd could not be asked breaks the streak. Two quiet firings also
+close the incident if the start loop alone explains it and no “login status
+unknown” warning has been due. Once that warning is due, a current sample
+cannot restore the restart remedy and quiet alone cannot close the incident.
+Without adapter recovery evidence, reminders continue until the loop ends
+and IBC records a completed login newer than the outage's start.
 If a login dated ahead of the clock keeps the incident open, the reminder
 says “login status unknown” and warns you against a hand restart.
-An outage the journal evidences (a refused login, a login screen, a lost
-link) is never closed that way. It needs a completed login or a restored
+Two quiet firings never close an outage established by the journals (a refused
+login, a login screen, a lost link). It needs a completed login or a restored
 link newer than its start, and an outage the
 restart rule opened that later gains journal evidence is the journal's from
 then on. This does not depend on the journal, so the 10-minute promise holds

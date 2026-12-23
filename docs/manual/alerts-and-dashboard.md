@@ -100,15 +100,17 @@ only a continuous loss of at least three hours without restoration or successful
 reconciliation counts as a Gateway outage. Plain API reconnects do not restore
 the link. The reporter also detects a failing start when systemd counts
 three or more restarts since the Gateway was last quiet (active, with no
-new restart, at two firings in a row). A current sample can give the first
-page or a standalone start failure the logged-out title and remedy. A saved
-sample alone cannot. On reminders the timestamp marks the first observation
-of the Gateway outage, which can precede a start failure or an IBC logout.
+new restart, at two firings in a row). A failing start gives the logged-out
+title and remedy only while the start loop alone explains the outage and
+the systemd sample is current. A simultaneous link outage keeps its warning
+against a hand restart from the first page onward. On reminders the timestamp
+marks the first observation of the Gateway outage, which can precede a start
+failure or an IBC logout.
 
 A loss strictly older than that Gateway's newest completed login no
 longer counts; a stopped adapter then keeps only its own failed-unit page
 ([The Gateway is logged out](server.md#the-gateway-is-logged-out)). When
-qualifying link loss alone establishes the outage and IBC's newest login
+qualifying link loss establishes the outage and IBC's newest login
 event is a completed login no more than two minutes ahead of the clock, the
 title is “IB Gateway is logged in but IBKR's servers are unreachable”.
 A future-dated adapter loss can block recovery without changing that title.
@@ -125,9 +127,11 @@ happen on the first page when IBC has no login event or its completed login
 is more than two minutes ahead of the clock, or on a reminder
 after a logout line rotates away or an adapter start clears earlier loss
 evidence. Both titles carry the same warning on the full message and the
-Pushover page. Once either notice goes out, a failing start appears only
-in the check evidence. Only an IBC logout or refused login can switch that
-open incident to the logged-out remedy. The Gateway healer may restart the
+Pushover page. Once either notice is due, a failing start appears only
+in the check evidence, even if delivery fails. A later systemd sample
+cannot lift the warning or close the incident on its own. Only an IBC
+logout or refused login can switch that open incident to the logged-out
+remedy. The Gateway healer may restart the
 service after the window only if an adapter exits at the window's end with
 code 3 and the restart remedy and the safety gates pass.
 Do not restart the Gateway or start the adapters yourself. The healer may
