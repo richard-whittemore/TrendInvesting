@@ -1,6 +1,7 @@
 package journalquery
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -31,13 +32,18 @@ type fillEvidence struct {
 	marks    map[int]journal.Refusal
 	recorded bool
 	// unpaired is why a mark cannot be paired with the report it refuses,
-	// naming the first such record, or nil.
+	// naming the first such record, or nil. It outranks failed: a journal
+	// holding both cannot say whether the engine counted a report.
 	unpaired error
+	// failed is the first mark under journal.ErrProcessingFailed, a single
+	// processing failure paired with its own report, or nil.
+	failed error
 }
 
 // fillOutcomes pairs marks before filtering or collapsing redeliveries.
 // If a mark names the wrong input, even the unmarked report it names may
 // have been refused. No unmarked fill in that file can prove acceptance.
+// Account numbers in either verdict are masked (ADR 0028).
 func fillOutcomes(j Journal) fillEvidence {
 	var entries []journal.Entry
 	version := j.Header.StrategyVersion
@@ -50,16 +56,33 @@ func fillOutcomes(j Journal) fillEvidence {
 			entries[i] = journal.Entry{Kind: r.Kind, Envelope: r.Envelope}
 		}
 	}
-	marks := journal.Refusals(entries)
+	evidence := fillEvidence{marks: journal.Refusals(entries)}
 	// Refusals reads only decisions. A mark filed as an input cannot
 	// establish which report was refused (ADR 0027).
 	for i, entry := range entries {
+		var damage error
 		if entry.Kind != journal.KindDecision && entry.Envelope.Type == event.InputRefusedEventType {
-			return fillEvidence{marks: marks, unpaired: fmt.Errorf("record %d: %s %s is recorded as an input, so which report it refuses is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)}
+			damage = fmt.Errorf("record %d: %s %s is recorded as an input, so which report it refuses is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)
+		} else if mark, marked := evidence.marks[i]; marked && mark.Damaged != nil {
+			damage = fmt.Errorf("record %d: %w", j.Records[i].Sequence, mark.Damaged)
 		}
-		if mark, marked := marks[i]; marked && mark.Damaged != nil {
-			return fillEvidence{marks: marks, unpaired: fmt.Errorf("record %d: %w", j.Records[i].Sequence, mark.Damaged)}
+		switch {
+		case damage == nil:
+		case errors.Is(damage, journal.ErrProcessingFailed):
+			if evidence.failed == nil {
+				evidence.failed = masked{damage}
+			}
+		case evidence.unpaired == nil:
+			evidence.unpaired = masked{damage}
 		}
 	}
-	return fillEvidence{marks: marks, recorded: recordsRefusals(version)}
+	evidence.recorded = evidence.unpaired == nil && evidence.failed == nil && recordsRefusals(version)
+	return evidence
 }
+
+// masked is err with every account number in its text masked; errors.Is and
+// errors.As still see err (ADR 0028).
+type masked struct{ err error }
+
+func (m masked) Error() string { return maskAccounts(m.err.Error()) }
+func (m masked) Unwrap() error { return m.err }

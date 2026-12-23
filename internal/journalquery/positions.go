@@ -140,6 +140,13 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 			s := step{it, it.fill.InstrumentID, it.fill.Kind, it.fill.QuantityScale, change, book[it.fill.InstrumentID]}
 			steps = append(steps, s)
 			pending[it.account] = append(pending[it.account], s)
+		case it.rejected != nil && it.rejected.fill != nil:
+			// A fill the engine refused moves no book, but IBKR may still
+			// have made the trade, so until a snapshot covers it it is
+			// unchecked, as any fill is (docs/manual/journal-query.md; fail
+			// closed, AGENTS.md).
+			r := it.rejected.fill
+			pending[it.account] = append(pending[it.account], step{it, r.InstrumentID, "refused", r.QuantityScale, 0, books[it.account][r.InstrumentID]})
 		case it.renamed != nil:
 			// The holding continues under the new id without a fill (ADR
 			// 0024), in every account that holds it.
@@ -310,10 +317,15 @@ func (e *DisagreementError) Error() string {
 // TrailingFillsError reports fills recorded after the last snapshot of their
 // account. Reconcile returns it together with the full table: what was
 // compared agrees, but a pass would cover fills no snapshot has checked.
-type TrailingFillsError struct{ Count int }
+// Refused counts those the engine refused, which IBKR may still have made.
+type TrailingFillsError struct{ Count, Refused int }
 
 func (e *TrailingFillsError) Error() string {
-	return fmt.Sprintf("%d fills not yet covered by a snapshot: the comparisons above agree, but those fills have not been checked against the broker's positions (use -allow-trailing-fills to accept this)", e.Count)
+	refused := ""
+	if e.Refused > 0 {
+		refused = fmt.Sprintf(" (%d of them refused by the engine, which IBKR may still have made)", e.Refused)
+	}
+	return fmt.Sprintf("%d fills not yet covered by a snapshot%s: the comparisons above agree, but those fills have not been checked against the broker's positions (use -allow-trailing-fills to accept this)", e.Count, refused)
 }
 
 // Reconcile compares, at every account snapshot after the account's first,
@@ -330,7 +342,7 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 		return Table{}, err
 	}
 	t := Table{Columns: []string{"journal", "seq", "time", "account", "instrument", "fills", "snapshot", "status"}}
-	disagreements, trailing := 0, 0
+	disagreements, trailing, refused := 0, 0, 0
 	for _, j := range journals {
 		if why := j.Incomplete(); why != "" {
 			return Table{}, fmt.Errorf("reconcile refused: %s", why)
@@ -367,6 +379,9 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 		for _, s := range tail {
 			if f.keep(s.it, s.instrument) {
 				trailing++
+				if s.kind == "refused" {
+					refused++
+				}
 			}
 		}
 	}
@@ -377,7 +392,7 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 		return t, &DisagreementError{Count: disagreements, Trailing: trailing}
 	}
 	if trailing > 0 {
-		return t, &TrailingFillsError{Count: trailing}
+		return t, &TrailingFillsError{Count: trailing, Refused: refused}
 	}
 	return t, nil
 }

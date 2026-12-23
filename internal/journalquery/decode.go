@@ -114,6 +114,17 @@ func (it item) asRefused(inputType, reason string) item {
 	return it
 }
 
+// accountColumn is the account a row prints for it. A report the engine
+// refused can name another account than the journal's, so its account is
+// masked as its reason is (docs/manual/engine.md, "A venue report the engine
+// refuses"; ADR 0028).
+func (it item) accountColumn() string {
+	if it.rejected != nil {
+		return maskAccounts(dash(it.account))
+	}
+	return dash(it.account)
+}
+
 // maskAccounts masks every IBKR account number in a recorded refusal's
 // reason, keeping its last two characters so two accounts can still be told
 // apart: a reason can name another account's number
@@ -172,7 +183,7 @@ func decode(j Journal) ([]item, error) {
 
 // decodeRecords is decode, or with fillsTable the fills table's reading: a
 // marked fill keeps its row, with its outcome, and a mark that cannot be
-// paired leaves every fill "not recorded" (docs/manual/journal-query.md). A
+// paired leaves every unmarked fill "not recorded" (docs/manual/journal-query.md). A
 // refusal must never hide a later accepted delivery of the same fill ID.
 func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 	evidence := fillOutcomes(j)
@@ -287,10 +298,12 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 				it.account = it.snapshot.AccountID
 			}
 		case event.InputRefusedEventType:
-			if env.SchemaVersion == event.InputRefusedSchemaVersion {
+			// A refusal, or a processing failure, is read with its report
+			// (fillOutcomes); any other version is refused (ADR 0015).
+			if env.SchemaVersion == event.InputRefusedSchemaVersion || env.SchemaVersion == event.InputProcessingFailedVersion {
 				continue
 			}
-			err = processingFailure(env)
+			err = fmt.Errorf("%s at schema version %d, which this build does not read (it reads %v)", env.Type, env.SchemaVersion, []uint32{event.InputRefusedSchemaVersion, event.InputProcessingFailedVersion})
 		default:
 			continue
 		}
@@ -358,8 +371,14 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 		}
 		items = append(items, it)
 	}
+	// A damaged mark outranks a processing failure: with one, whether the
+	// engine counted any report is not known, so nothing says it counted
+	// one (journal.Refusals; fail closed, AGENTS.md).
 	if !fillsTable && evidence.unpaired != nil {
 		return nil, fmt.Errorf("%s: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: %w", j.Name, evidence.unpaired)
+	}
+	if evidence.unpaired == nil && evidence.failed != nil {
+		return nil, fmt.Errorf("%s: %w; its records are not the whole of what the engine held, so no figure is made from them: read the journal's own lines (docs/manual/engine.md, \"A report counted before the engine failed\")", j.Name, evidence.failed)
 	}
 	attributeAccounts(items)
 	return items, nil
@@ -655,17 +674,4 @@ func (it item) quantityScale() (int64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-// processingFailure is why no figure is made from a journal holding env, a
-// mark that is no plain refusal (those are passed over): its engine counted a
-// venue report and then failed, so its records are not the whole of what it
-// held (event.InputProcessingFailedPayload; ADR 0027, note of 2026-12-17). It
-// is never nil (fail closed, AGENTS.md).
-func processingFailure(env event.Envelope) error {
-	var p event.InputProcessingFailedPayload
-	if err := read(env, []uint32{event.InputProcessingFailedVersion}, &p); err != nil {
-		return err
-	}
-	return fmt.Errorf("%w: the engine counted %s %s and then failed: %s; read the journal's own lines (docs/manual/engine.md, \"A report counted before the engine failed\")", journal.ErrProcessingFailed, p.InputType, p.InputID, p.Reason)
 }

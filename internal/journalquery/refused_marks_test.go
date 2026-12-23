@@ -99,7 +99,7 @@ func TestARefusedFillIsInNoFigure(t *testing.T) {
 	}
 }
 
-// TestARefusedEndReportIsNoEnd: an order stays working after a cancellation
+// TestARefusedEndReportIsNoEnd: an order keeps its state after a cancellation
 // or a retirement the engine refused (docs/manual/engine.md, "A venue report
 // the engine refuses"), so orders lists neither as an end report.
 func TestARefusedEndReportIsNoEnd(t *testing.T) {
@@ -191,5 +191,154 @@ func TestADamagedMarkIsRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// failureOf is the engine's mark that it counted input number n (its
+// envelope ID e<n>) of inputType and then failed, with a reason that names
+// an account.
+func failureOf(n, inputType string) rec {
+	return dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt, event.InputProcessingFailedPayload{
+		InputID: n, InputType: inputType, Outcome: event.OutcomeProcessingFailed, Reason: "the count for account DU1234567 is broken"})
+}
+
+// TestAGroupedDamageVerdictOutranksAProcessingFailure: only a single
+// processing failure paired with its own report says the engine counted it
+// (journal.Refusals). One beside a refusal of the same report, or naming
+// another report, leaves whether the engine counted anything unknown, so
+// every report but fills refuses with the damage verdict, never claiming a
+// count, and fills shows every fill "not recorded"; account numbers stay
+// masked in either verdict (fail closed, AGENTS.md; ADR 0028).
+func TestAGroupedDamageVerdictOutranksAProcessingFailure(t *testing.T) {
+	d := at(time.March, 2)
+	first := limitFill("one", "buy", 3, 0, d)
+	for name, c := range map[string]struct {
+		recs    []rec
+		counted bool
+	}{
+		"refusal then failure":  {[]rec{first, markOf("e1", event.FillEventType), failureOf("e1", event.FillEventType)}, false},
+		"failure then refusal":  {[]rec{first, failureOf("e1", event.FillEventType), markOf("e1", event.FillEventType)}, false},
+		"failure misplaced":     {[]rec{first, failureOf("clear:DU1234567:d1", event.FillEventType)}, false},
+		"failure, paired alone": {[]rec{first, failureOf("e1", event.FillEventType)}, true},
+	} {
+		for format, js := range inBothFormats(t, c.recs...) {
+			t.Run(name+"/"+format, func(t *testing.T) {
+				for report, query := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
+					"orders": journalquery.Orders, "refusals": journalquery.Refusals, "totals": journalquery.Totals,
+					"positions": journalquery.Positions, "reconcile": journalquery.Reconcile, "operator": journalquery.Operator,
+				} {
+					_, err := query(js, journalquery.Filter{})
+					if err == nil || errors.Is(err, journal.ErrProcessingFailed) != c.counted || strings.Contains(err.Error(), "DU1234567") {
+						t.Errorf("%s: %v, want counted %t, masked", report, err, c.counted)
+					}
+					if !c.counted && !strings.Contains(err.Error(), "refusal mark") {
+						t.Errorf("%s: %v, want the damage verdict", report, err)
+					}
+				}
+				fills, err := journalquery.Fills(js, journalquery.Filter{})
+				if c.counted {
+					if err == nil || !errors.Is(err, journal.ErrProcessingFailed) || strings.Contains(err.Error(), "DU1234567") {
+						t.Errorf("fills: %v, want the processing failure, masked", err)
+					}
+					return
+				}
+				if err != nil || len(fills.Rows) != 1 || cell(fills, 0, "engine") != "not recorded" {
+					t.Errorf("fills = %v %v, want the fill not recorded", fills.Rows, err)
+				}
+			})
+		}
+	}
+}
+
+// TestALaterRefusedDeliveryLeavesTheAcceptedExecution: the engine accepted
+// a fill and then refused a redelivery of its fill ID stating another
+// execution (docs/manual/engine.md, "A venue report the engine refuses"), so
+// the accepted execution is counted once and the refused delivery is a row
+// of its own.
+func TestALaterRefusedDeliveryLeavesTheAcceptedExecution(t *testing.T) {
+	d := at(time.March, 2)
+	recs := []rec{
+		cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		limitFill("one", "buy", 3, 0.2, d),
+		limitFill("one", "buy", 7, 0.5, d), markOf("e3", event.FillEventType),
+		limitFill("one", "buy", 3, 0.2, d),
+		cashSnap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 13}),
+	}
+	for name, js := range inBothFormats(t, recs...) {
+		t.Run(name, func(t *testing.T) {
+			totals, err := journalquery.Totals(js, journalquery.Filter{})
+			if last := len(totals.Rows) - 1; err != nil || last < 0 || cell(totals, last, "fills") != "1" || cell(totals, last, "bought") != "3" || cell(totals, last, "commission") != "0.20" {
+				t.Errorf("totals = %v %v, want one fill of 3 shares", totals.Rows, err)
+			}
+			positions, err := journalquery.Positions(js, journalquery.Filter{})
+			if err != nil || len(positions.Rows) != 1 || cell(positions, 0, "position") != "13" {
+				t.Errorf("positions = %v %v, want 13", positions.Rows, err)
+			}
+			if _, err := journalquery.Reconcile(js, journalquery.Filter{}); err != nil {
+				t.Errorf("reconcile: %v", err)
+			}
+			refusals, err := journalquery.Refusals(js, journalquery.Filter{})
+			if err != nil || strings.Join(columnOf(refusals, "seq"), ",") != "3" {
+				t.Errorf("refusals = %v %v, want the refused delivery", refusals.Rows, err)
+			}
+		})
+	}
+}
+
+// TestARefusedFillAfterTheLastSnapshotIsUnchecked: IBKR may still have made
+// a trade the engine refused (docs/manual/journal-query.md), so a refused
+// fill no snapshot has covered leaves reconcile unfinished, as an unchecked
+// fill does (fail closed, AGENTS.md).
+func TestARefusedFillAfterTheLastSnapshotIsUnchecked(t *testing.T) {
+	d := at(time.March, 2)
+	recs := []rec{
+		cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		cashSnap(at(time.March, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		limitFill("one", "sell", 10, 0, d), markOf("e3", event.FillEventType),
+	}
+	for name, js := range inBothFormats(t, recs...) {
+		t.Run(name, func(t *testing.T) {
+			_, err := journalquery.Reconcile(js, journalquery.Filter{})
+			var trailing *journalquery.TrailingFillsError
+			if !errors.As(err, &trailing) || trailing.Count != 1 || !strings.Contains(err.Error(), "refused") {
+				t.Errorf("reconcile: %v, want the refused fill unchecked", err)
+			}
+			if _, err := journalquery.Reconcile(js, journalquery.Filter{AllowTrailingFills: true}); err != nil {
+				t.Errorf("reconcile allowing trailing fills: %v", err)
+			}
+		})
+	}
+}
+
+// TestARefusedReportsAccountIsMasked: a report the engine refused can name
+// another account (docs/manual/engine.md, "A venue report the engine
+// refuses"), so its account column is masked as its reason is (ADR 0028),
+// and the account and date filters apply to it.
+func TestARefusedReportsAccountIsMasked(t *testing.T) {
+	d := at(time.March, 2)
+	foreign := limitFill("one", "buy", 3, 0, d)
+	p := foreign.payload.(event.TargetWeightFillPayload)
+	p.AccountID = "DU7654321"
+	foreign.payload = p
+	for name, js := range inBothFormats(t, foreign, markOf("e1", event.FillEventType)) {
+		t.Run(name, func(t *testing.T) {
+			refusals, err := journalquery.Refusals(js, journalquery.Filter{})
+			if err != nil || len(refusals.Rows) != 1 || cell(refusals, 0, "account") != "<account …21>" {
+				t.Errorf("refusals = %v %v, want the account masked", refusals.Rows, err)
+			}
+			if refusals, err := journalquery.Refusals(js, journalquery.Filter{Account: "I"}); err != nil || len(refusals.Rows) != 0 {
+				t.Errorf("refusals of account I = %v %v, want none", refusals.Rows, err)
+			}
+			if refusals, err := journalquery.Refusals(js, journalquery.Filter{Account: "DU7654321"}); err != nil || len(refusals.Rows) != 1 {
+				t.Errorf("refusals of its own account = %v %v, want it", refusals.Rows, err)
+			}
+			later, err := journalquery.NewFilter("", "", "2026-03-03", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if refusals, err := journalquery.Refusals(js, later); err != nil || len(refusals.Rows) != 0 {
+				t.Errorf("refusals from March 3 = %v %v, want none", refusals.Rows, err)
+			}
+		})
 	}
 }
