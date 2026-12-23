@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
 // quiet decides nothing for any input, as a close with nothing to do does,
@@ -155,9 +156,14 @@ func TestEachLogNamesTheClosesTheCandidateRefused(t *testing.T) {
 	if _, err := WriteReport(&out, "c", logs); err != nil {
 		t.Fatal(err)
 	}
-	want := "the candidate refused the close of 2 session(s), not compared: 2026-01-06, 2026-01-07"
+	want := "the candidate refused the close of 2 session(s) production's log does not record as refused the same way, so this log fails: 2026-01-06, 2026-01-07"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("report does not name the refused closes (%q):\n%s", want, out.String())
+	}
+	// Each close is named once, and a close that fails its log is never
+	// described as something a PASS could hold.
+	if n := strings.Count(out.String(), "2026-01-06"); n != 1 || strings.Contains(out.String(), "even on a PASS") {
+		t.Fatalf("report names 2026-01-06 %d time(s), or says \"even on a PASS\", want once and never:\n%s", n, out.String())
 	}
 }
 
@@ -327,8 +333,9 @@ func TestARefusedCloseInALogUnderOlderRulesIsReportedOnly(t *testing.T) {
 	ClassifyRules(logs)
 	var out bytes.Buffer
 	pass, err := WriteReport(&out, "c", logs)
-	if err != nil || !pass || !strings.Contains(out.String(), "so this log fails: 2026-01-06") {
-		t.Fatalf("WriteReport = %v, %v, want a PASS naming old.log's refused close:\n%s", pass, err, out.String())
+	want := "the candidate refused the close of 1 session(s) production's log does not record as refused the same way; reported for investigation, and this log does not decide the result: 2026-01-06"
+	if err != nil || !pass || !strings.Contains(out.String(), want) || strings.Contains(out.String(), "so this log fails") {
+		t.Fatalf("WriteReport = %v, %v, want a PASS naming old.log's refused close as reported only (%q):\n%s", pass, err, want, out.String())
 	}
 }
 
@@ -353,5 +360,77 @@ func TestARefusedCloseFailsTheLogWhatEverIsDeclared(t *testing.T) {
 	pass, err := WriteReport(&out, "c", logs)
 	if err != nil || pass {
 		t.Fatalf("WriteReport = %v, %v, want a FAIL:\n%s", pass, err, out.String())
+	}
+}
+
+// TestSameRecordedRefusal: a refused close is exempt only when production's
+// log marks that very input as refused, readably, with the same non-empty
+// reason (fail closed, AGENTS.md; docs/manual/shadow-replay.md, "Reading the
+// result"). The marks are journal.Refusals' own, read from a log whose fill
+// at position 1 carries a mark, so the position convention is the one Replay
+// is given.
+func TestSameRecordedRefusal(t *testing.T) {
+	at := sessionInputs(t)[0]
+	fill := at
+	fill.ID, fill.Type = "fill:1", event.FillEventType
+	const reason = "refused by production"
+	mark := func(id, inputType, why string) journal.Entry {
+		raw, _ := json.Marshal(event.InputRefusedPayload{InputID: id, InputType: inputType, Reason: why})
+		return journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{
+			ID: "refused:" + id, Type: event.InputRefusedEventType, SchemaVersion: event.InputRefusedSchemaVersion, Payload: raw,
+		}}
+	}
+	readable := journal.Refusals([]journal.Entry{
+		{Kind: journal.KindInput, Envelope: at},
+		{Kind: journal.KindInput, Envelope: fill},
+		mark(fill.ID, fill.Type, reason),
+	})
+	damaged := journal.Refusals([]journal.Entry{
+		{Kind: journal.KindInput, Envelope: fill},
+		mark("another", fill.Type, reason),
+	})
+	if readable[1].Damaged != nil || damaged[0].Damaged == nil {
+		t.Fatalf("fixture marks = %+v and %+v, want one readable at 1 and one damaged at 0", readable, damaged)
+	}
+	for _, tc := range []struct {
+		name     string
+		marks    map[int]journal.Refusal
+		position int
+		reason   string
+		want     bool
+	}{
+		{"the same reason at the input's own position", readable, 1, reason, true},
+		{"another position", readable, 0, reason, false},
+		{"a position past the log", readable, 2, reason, false},
+		{"another reason", readable, 1, "refused by the candidate", false},
+		{"an empty reason", readable, 1, "", false},
+		{"a damaged mark", damaged, 0, reason, false},
+		{"no mark at all", map[int]journal.Refusal{}, 1, reason, false},
+		{"a mark with an empty reason", map[int]journal.Refusal{1: {}}, 1, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sameRecordedRefusal(tc.marks, tc.position, tc.reason); got != tc.want {
+				t.Fatalf("sameRecordedRefusal = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestARefusedCloseProductionRefusedTheSameWayIsNamedAndDoesNotFail: a close
+// production's log records as refused with the same reason is not a session
+// compared and does not fail its log; the paragraph names it once for
+// investigation (docs/manual/shadow-replay.md, "Reading the result").
+func TestARefusedCloseProductionRefusedTheSameWayIsNamedAndDoesNotFail(t *testing.T) {
+	run := Run{
+		Records: 2, Inputs: 2, Refusals: 1,
+		Sessions:      []string{"2026-01-05"},
+		RefusedCloses: []string{"2026-01-06"},
+	}
+	logs := []LogReport{{Name: "run.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: run}}
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", logs)
+	want := "the candidate refused the close of 1 session(s) production's log records as refused the same way, not compared: 2026-01-06"
+	if err != nil || !pass || !strings.Contains(out.String(), want) || strings.Count(out.String(), "2026-01-06") != 1 {
+		t.Fatalf("WriteReport = %v, %v, want a PASS naming 2026-01-06 once (%q):\n%s", pass, err, want, out.String())
 	}
 }

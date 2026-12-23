@@ -72,9 +72,10 @@ type Run struct {
 	// candidate recorded and accepted (docs/manual/shadow-replay.md, "Reading the result").
 	Sessions    []string
 	Differences []Difference
-	// Refusals counts inputs the candidate's handler refused. A log does
-	// not record a refusal, so a refusal is compared only through the
-	// records it changes.
+	// Refusals counts inputs the candidate's handler refused. A log records
+	// a refusal only of the input types event.RecordsRefusal names, so a
+	// refusal is compared through the records it changes, and a refused
+	// close is also judged on its own (UnmatchedRefusedCloses).
 	Refusals int
 	// RefusedCloses lists, in log order, the New York dates of session
 	// closes the candidate refused, which are not sessions compared and

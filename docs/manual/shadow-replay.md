@@ -279,8 +279,7 @@ and the candidate re-deciding it, and how many records, inputs and
 decisions it holds. Its session count and span (`over N session(s), A to
 B`) cover only the closes the candidate recorded and accepted, not every
 close the log holds. When the candidate refused a close, the paragraph names
-each such date: `the candidate refused the close of 1 session(s), not
-compared: 2026-12-04`. Then one line per difference:
+each such date once (below). Then one line per difference:
 
 ```text
 difference: account <account …67>, session 2026-12-01, record 4182 (strategy.order.planned order-planned:…): changed, in the group of input session:… (market.session.closed): payload.quantity: recorded 12, candidate 11
@@ -323,7 +322,8 @@ fills, order reports, retirements and clearances, never for a close, so
 today every close the candidate refuses fails its log. A refused close's
 decisions are still compared with the log's too. In a log under older rules
 a refused close is reported and, like that log's differences, does not decide
-the result.
+the result: its line ends `reported for investigation, and this log does not
+decide the result`, and you investigate it before approving.
 
 A log holding only its header is reported as `abandoned start, nothing to
 compare`: a start that crashed or was refused before its first record
@@ -496,9 +496,12 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
 
 ## What it does not check
 
-- **Refusals.** The log records what an input decided, not whether the
-  engine refused it, so a refusal is compared only through the records it
-  changed. If the candidate refused any inputs, the report prints
+- **Refusals, beyond closes.** A log records a refusal only of a fill, an
+  order report, a retirement or a clearance, as a `strategy.input.refused`
+  record ([engine](engine.md), "A venue report the engine refuses"), so a
+  refusal is compared through the records it changed. The one refusal the
+  replay judges on its own is a refused close, which fails its log ("Reading
+  the result"). If the candidate refused any inputs, the report prints
   `the candidate refused N input(s)` with the count. It omits that line
   when the count is zero (`internal/shadow/report.go`).
 - **Who sent an input.** A serving engine refuses any adapter but its own
@@ -617,7 +620,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `its configuration's strategy_id "…" is not a live strategy` | Fails the replay: the log names a strategy this build's registry does not hold (ADR 0029, point 2), so there is nothing to re-decide it with; there is no fallback strategy | Check the log came from this system's engine; a strategy removed from the build cannot be shadow-replayed by it |
 | `difference: …` and `FAIL` | Fails the replay; lists every difference | Do not approve the install; fix the build, or declare an intended change in its PR and run again |
 | `input not recorded` and `stopped:` | Fails the replay: the candidate refused an input production read, so the rest of that log is not compared | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |
-| `the candidate refused the close of N session(s) production's log does not record as refused the same way, so this log fails` | Fails the replay, whatever is declared: the candidate never re-decided those sessions | Find why the candidate refuses that close (often a defect or an input version it no longer reads, ADR 0015), fix it, and replay again |
+| `the candidate refused the close of N session(s) production's log does not record as refused the same way, so this log fails` | In a log under the current rules, fails the replay, whatever is declared: the candidate never re-decided those sessions. In a log under older rules the line ends `reported for investigation, and this log does not decide the result` and does not decide the result | Find why the candidate refuses that close (often a defect or an input version it no longer reads, ADR 0015), fix it, and replay again |
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
