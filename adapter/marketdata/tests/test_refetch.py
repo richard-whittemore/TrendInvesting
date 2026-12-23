@@ -132,7 +132,8 @@ class RefetchTest(unittest.TestCase):
                       ["--run-env", str(self.job.root / "run.env")],
                       ["--config", str(self.job.root / "c.json")], ["--engine-log", str(self.job.root / "r.log")],
                       ["--settle-minutes", "5"], ["--settle-minutes=5"],
-                      ["--streams", str(self.job.streams)], ["--streams=" + str(self.job.root)]):
+                      ["--streams", str(self.job.streams)], ["--streams=" + str(self.job.root)], ["--streams="],
+                      ["--streams", ""]):
             with self.subTest(extra=extra):
                 before = self.snapshot()
                 status, _, err = self.refetch(DAY, *extra)
@@ -243,6 +244,19 @@ class RefetchTest(unittest.TestCase):
         path = encode.record_retraction(self.data, DAY, "synthetic closure", now=lambda: self.now)
         os.rename(path, self.data / "retraction_copy.json")
         self.refused("retracted")
+
+    def test_misnamed_retraction_is_refused_when_the_encoder_glob_sees_nothing(self):
+        # glob swallows listing errors and reads metacharacters in the folder's path: the strict listing
+        # reads every retraction_*.json itself.
+        path = encode.record_retraction(self.data, DAY, "synthetic closure", now=lambda: self.now)
+        os.rename(path, self.data / "retraction_copy.json")
+        with mock.patch.object(encode.glob, "glob", lambda pattern: []):
+            self.refused("retracted")
+
+    def test_a_later_universe_recording_is_refused(self):
+        # The encoder reads a universe file as that session's bars, so it is a later recording too.
+        (self.data / "universe_2026-03-11.json").write_text("{}")
+        self.refused("later")
 
     def test_unreadable_published_state_is_refused(self):
         status, _, err = self.job.main(self.now, "--backfill-from", str(BASE))

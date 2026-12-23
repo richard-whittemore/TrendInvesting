@@ -2193,8 +2193,10 @@ Recover the original listing from evidence.
    run's engine may already have read the day's bars. It refuses too when
    `$data/streams` is missing, when a stream folder or manifest cannot be
    read, when a manifest entry's span or last session disagrees with the
-   session in its file name, and when any `grouped_` recording in `$data`
-   is for a session later than `D` (the case this serves is a bad recording
+   session in its file name, when any `grouped_` or `universe_` recording
+   in `$data` is for a session later than `D` or has a name that gives no
+   session, and when any `retraction_*.json` in `$data` (whatever its name)
+   retracts `D` (the case this serves is a bad recording
    of the newest session, so a later one means a run may have gone past the
    day even if its stream file is gone). These checks, the retraction, the
    published streams and the later recordings, are made before the request

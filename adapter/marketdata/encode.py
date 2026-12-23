@@ -220,16 +220,26 @@ def load_retractions(directory):
     """{day: recording} for every recorded retraction."""
     out = {}
     for path in sorted(glob.glob(os.path.join(directory, "retraction_*.json"))):
-        rec = record.read(path)
-        try:
-            day = dt.date.fromisoformat(rec.get("session"))
-        except (TypeError, ValueError):
-            raise Malformed("{} names session {!r}".format(path, rec.get("session"))) from None
-        if not nyse_calendar.is_trading_day(day) or not rec.get("reason"):
-            raise Malformed("{} retracts {} with reason {!r}".format(path, day, rec.get("reason")))
-        _fetched_at(rec, path)
+        day, rec = _read_retraction(path)
         out[day] = rec
     return out
+
+
+def load_retraction(path):
+    """The session one retraction file retracts, checked as load_retractions checks it."""
+    return _read_retraction(path)[0]
+
+
+def _read_retraction(path):
+    rec = record.read(path)
+    try:
+        day = dt.date.fromisoformat(rec.get("session"))
+    except (TypeError, ValueError):
+        raise Malformed("{} names session {!r}".format(path, rec.get("session"))) from None
+    if not nyse_calendar.is_trading_day(day) or not rec.get("reason"):
+        raise Malformed("{} retracts {} with reason {!r}".format(path, day, rec.get("reason")))
+    _fetched_at(rec, path)
+    return day, rec
 
 
 def load_sessions(directory, first, last, retracted=(), tickers=None):

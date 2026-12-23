@@ -1759,7 +1759,8 @@ def _refuse_retracted(data, day):
         raise Refused("{} is retracted (a retraction_*.json in {} records it)".format(day, data))
 
 
-GROUPED_NAME = re.compile(r"grouped_(\d{4}-\d{2}-\d{2})\.json")
+# A universe file is read as its session's bars too (encode.load_sessions).
+RECORDING_NAME = re.compile(r"(?:grouped|universe)_(\d{4}-\d{2}-\d{2})\.json")
 
 
 def _refuse_later_recording(data, day):
@@ -1775,9 +1776,14 @@ def _refuse_later_recording(data, day):
         raise Refused("{} cannot be listed ({}), so a re-fetch cannot show that no later session is recorded ({})"
                       .format(data, e, REFETCH_PERSON)) from None
     for name in names:
-        if not (name.startswith("grouped_") and name.endswith(".json")):
+        if name.startswith("retraction_") and name.endswith(".json"):
+            # Read here as well as by encode.load_retractions, whose glob swallows listing errors.
+            if encode.load_retraction(os.path.join(data, name)) == day:
+                raise Refused("{} is retracted ({})".format(day, os.path.join(data, name)))
             continue
-        m = GROUPED_NAME.fullmatch(name)
+        if not (name.startswith(("grouped_", "universe_")) and name.endswith(".json")):
+            continue
+        m = RECORDING_NAME.fullmatch(name)
         try:
             session = dt.date.fromisoformat(m.group(1))
         except (AttributeError, ValueError):
@@ -1854,7 +1860,7 @@ def parse(argv):
                          "recordings reach, however many (a morning firing checks at most {})".format(MAX_REENCODED))
     args = ap.parse_args(argv)
     if args.refetch:
-        if (args.session or args.backfill_from or args.run_env or args.engine != ENGINE or args.streams
+        if (args.session or args.backfill_from or args.run_env or args.engine != ENGINE or args.streams is not None
                 or args.config or args.engine_log or "--settle-minutes" in argv
                 or any(a.startswith("--settle-minutes=") for a in argv)):
             ap.error("--refetch cannot be combined with a firing, warm-up or its options, or with --streams "
