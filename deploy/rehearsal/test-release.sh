@@ -2004,7 +2004,7 @@ for known in none ti-cpu-steal ti-network-watchdog both; do
   # With no current build recorded, the refusal names no tag to go back to.
   rm "$TI_PREFIX/releases/current"
   expect "a rollback with no current build" 1 "$(run --rollback)"
-  grep -q "current build's folder is missing" "$work/out" || fail "the refusal with no current build does not say so: $(cat "$work/out")"
+  says "a rollback with no current build" "current is missing but previous exists"
 done
 # Installing a tag by name has the same check, made before anything changes: an
 # older tag is refused, also as a server's first release, and a newer one that
@@ -2378,6 +2378,54 @@ done
 fi
 
 if section state; then
+
+# A bad record must never turn an upgrade into a first install or cost a
+# rollback build (docs/manual/server.md, "Release state"). Compare names,
+# inodes and contents so even replacing a record with the same text shows up.
+server_files() {
+  (cd "$TI_PREFIX" && { find . -exec ls -di {} +; find . -type f -exec cksum {} +; } | sort)
+}
+fresh_server
+expect "prepare release state" 0 "$(run v1.0.0)"
+release_dir=$TI_PREFIX/releases
+cp -R "$work/rel/v1.1.0" "$release_dir/v1.1.0"
+mkdir "$release_dir/.staging"
+echo unfinished >"$release_dir/.staging/note"
+cp -R "$TI_PREFIX" "$work/saved-server"
+for bad in directory garbage two-lines extra-newline empty symlink dangling dots overlong nul previous rollback missing; do
+  fresh_server
+  cp -R "$work/saved-server/." "$TI_PREFIX"
+  what="release state: $bad"
+  arg=v1.3.0
+  reason="malformed $release_dir/current"
+  case $bad in
+    directory) rm "$release_dir/current"; mkdir "$release_dir/current" ;;
+    garbage) echo nonsense >"$release_dir/current" ;;
+    two-lines) printf 'v1.0.0\nv1.1.0\n' >"$release_dir/current" ;;
+    extra-newline) printf 'v1.0.0\n\n' >"$release_dir/current" ;;
+    empty) : >"$release_dir/current" ;;
+    symlink) mv "$release_dir/current" "$release_dir/tag"; ln -s tag "$release_dir/current" ;;
+    dangling) rm "$release_dir/current"; ln -s missing "$release_dir/current" ;;
+    dots) echo v1..0 >"$release_dir/current" ;;
+    overlong) printf 'v%064d\n' 1 >"$release_dir/current" ;;
+    nul) printf 'v1.0.0\000\n' >"$release_dir/current" ;;
+    previous | rollback)
+      reason="malformed $release_dir/previous"
+      printf 'initial\n\n' >"$release_dir/previous"
+      if test "$bad" = rollback; then arg=--rollback; fi ;;
+    missing) rm "$release_dir/current"; reason="current is missing but previous exists" ;;
+  esac
+  server_files >"$work/before"
+  expect "$what: refusal" nonzero "$(nonzero "$(run "$arg")")"
+  says "$what" "$reason"
+  says "$what" "nothing changed"
+  says "$what" "Check"
+  expect "$what: --status" 0 "$(run --status)"
+  server_files >"$work/after"
+  cmp -s "$work/before" "$work/after" || fail "$what: installed programs, kept builds or records changed"
+  test ! -s "$work/curl.log" || fail "$what: started a download"
+  if grep -Eq '^(restart|MAINT)' "$work/ctl.log"; then fail "$what: restarted a unit or used maintenance"; fi
+done
 
 # A run killed at any of its state writes never leaves current naming a build
 # that is not the one installed once the next run has looked: --status says
