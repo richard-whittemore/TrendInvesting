@@ -55,6 +55,15 @@ def _weekdays_back(asof):
         day -= dt.timedelta(days=1)
 
 
+def fetch_grouped(client, day, now, settle):
+    """Fetch and check one settled session before recording it (manual, Market data, Recording)."""
+    require_settled(day, now, settle)
+    body = client.grouped(day)
+    bars = grouped_bars(body, day)
+    return {"kind": "grouped", "source": SOURCE, "session": day.isoformat(),
+            "fetched_at": _stamp(now), "adjusted": body["adjusted"], "bars": bars}
+
+
 def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, settle=SETTLE, retracted=()):
     """Records the grouped bars of the last ``sessions`` sessions on or before
     ``asof``, skipping any day already on disk. A ``retracted`` day (one the
@@ -74,12 +83,9 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
             read_grouped(path, day)
             have += 1
             continue
-        require_settled(day, now, settle)
-        body = client.grouped(day)
-        bars = grouped_bars(body, day)
+        rec = fetch_grouped(client, day, now, settle)
         try:
-            record.write(directory, {"kind": "grouped", "source": SOURCE, "session": day.isoformat(),
-                                     "fetched_at": _stamp(now), "adjusted": body["adjusted"], "bars": bars})
+            record.write(directory, rec)
         except record.AlreadyRecorded:
             # Another job (Boost's and the IRAs' data jobs may run at once)
             # recorded the session between the check above and this write: a
