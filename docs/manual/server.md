@@ -10,10 +10,24 @@ provisioner and units: [mac-mini](mac-mini.md) says what differs there.*
 
 ## Installing a build
 
+**Deploy order** — From the updated checkout, run
+`sudo deploy/release.sh --install` to reinstall `ti-release` before running
+the new `sudo deploy/provision.sh services` or `all`. An older `ti-release`
+can report a live provisioner's lock as stale.
+
 `provision.sh services` and `ti-release` share the lock at
 `/opt/trend-investing/releases/.lock`. If either is installing programs,
 a second install refuses immediately and tells you to check the lock with
-`sudo ti-release --status`.
+`sudo ti-release --status`. Each installer leaves the lock in place if
+its `pid` file no longer identifies that installer. If the PID is unknown
+or either installer may still be running, leave the lock alone and follow
+[Upgrading](../runbooks/lightsail-deployment.md#upgrading-tag-release-ti-release).
+
+Services stops before installing files if a release or rollback is unfinished,
+the release pointers are unreadable or inconsistent, or the saved build
+fails verification. Check `sudo ti-release --status` and resolve the release
+first. A first install requires an empty releases directory apart from the
+lock. Never remove `current` to force a services install.
 
 On a ti-release-managed server, where
 `/opt/trend-investing/releases/current` exists, use `ti-release` to install
@@ -27,7 +41,9 @@ installed release does not carry (a release saved by the six-program
 from the staged build as before. A program counts as carried only when the
 release's `checksums.txt` lists it and its file is in the release's folder:
 the six-program `ti-release` kept a newer release's whole `checksums.txt` but
-only its own six programs. It never installs a program of the engine class
+only its own six programs. Services asks `ti-release --programs DIR` to
+verify the saved directory against its checksums and generation marker
+before deciding which programs it lacks. Services never installs a program of the engine class
 (`ti-release --programs` prints each program's class), whatever its name, and
 refuses a class it does not know. It still provisions
 units, libexec scripts, settings and configuration stubs. The data step is
@@ -43,16 +59,23 @@ engine's own stamp and the staged `BUILD`, or, when no engine is staged, the ins
 `bin/BUILD`'s. A newer `operator` could write a fresh-run approval the
 installed engine cannot read. Otherwise the installed `operator` is left as it
 is and the log says so, naming both builds; the other programs still go in.
-The step checks and installs from a private copy of the staged build.
-It decides whether the builds match before installing anything and installs `operator` only
-after `ti-engine`, so a failed engine install never leaves a newer `operator`.
-It copies `operator` in beside the installed one, checks that copy, the
-installed engine and `BUILD` again, and that no release was installed
-meanwhile (if any changed, the log says so and `operator` is left as it is),
-and only then syncs and renames it into place: the
-bytes installed are the bytes checked, and an interrupted copy leaves the old
-`operator`.
-It also installs `ti-data` from that same directory.
+
+Finish copying the build before running services. Under the lock, services
+copies `BUILD` first, calculates the selected files' SHA-256 checksums in
+memory and verifies the private copies against them. It also compares the
+copies with the source files, checking `BUILD` last. A difference or failed
+read stops the install. All later checks and installs use the private copy.
+
+Services installs `operator` only after `ti-engine` and checks the installed
+engine and `BUILD` again before publishing `operator`. It stages each helper,
+`operator` and `ti-data` beside its destination at the reserved name
+`.<program>.services`, compares every byte with the private copy, syncs the
+file, renames it into place and syncs the directory. An interrupted copy
+leaves the old executable intact. The next attempt to install that program
+reuses the reserved path. If a step fails, programs already renamed stay in
+place. Check the log before retrying.
+
+By default `ti-data` comes from the same build directory.
 `TI_DATA_BUILD` can select a different data-job file. With `TI_DIST` unset,
 the build directory defaults to `dist/` beside `deploy/`.
 

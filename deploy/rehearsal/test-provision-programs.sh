@@ -58,6 +58,7 @@ printf 'new-build\n' >"$work/dist/BUILD"
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 export work
+export TI_UNIT_DIR=$work/root/etc/systemd/system TI_LINK_DIR=$work/root/usr/local/bin TI_PROC=$work/proc
 cat >"$work/scenario.sh" <<'SCENARIO'
   # shellcheck source=/dev/null
   . "$work/source/deploy/provision.sh"
@@ -66,6 +67,10 @@ cat >"$work/scenario.sh" <<'SCENARIO'
   rehearsal=0
   uname() { echo x86_64; }
   secrets_migrate() {
+    if test "${LOSE_LOCK:-}" = migration; then
+      printf '999999\n' >"$lock/pid"
+      exit 1
+    fi
     # Rewrite the build after validation but before any program install
     # (docs/manual/server.md, Installing a build).
     if test "${REWRITE_DIST:-0}" = 1; then
@@ -110,6 +115,10 @@ cat >"$work/scenario.sh" <<'SCENARIO'
     fi
     command mkdir -p "$(dirname "$dest")"
     if test -d "$dest"; then dest=$dest/$(basename "$src"); fi
+    if test -n "${PARTIAL:-}" && test "$src" = "$snapshot/$PARTIAL"; then
+      printf partial >"$dest"
+      return 1
+    fi
     if test "${FAIL_ENGINE_INSTALL:-0}" = 1 && test "$dest" = "$bin/.ti-engine.new"; then return 1; fi
     if test "${FAIL_OPERATOR_STAGE:-0}" = 1 && [[ $dest = "$bin"/.operator.* ]]; then
       printf partial >"$dest"
@@ -119,7 +128,9 @@ cat >"$work/scenario.sh" <<'SCENARIO'
     command cp "$src" "$dest"
     if [[ $dest = "$bin"/.operator.* ]]; then
       echo "$dest" >"$work/staged-path"
-      if test "${CORRUPT_OPERATOR_STAGE:-0}" = 1; then
+      if test "${CORRUPT_OPERATOR_STAGE:-0}" = header; then
+        printf X | command dd of="$dest" conv=notrunc 2>/dev/null
+      elif test "${CORRUPT_OPERATOR_STAGE:-0}" = 1; then
         printf '\000buildinfo.Version=swapped-build\000' >>"$dest"
       fi
     fi
@@ -158,8 +169,25 @@ cat >"$work/scenario.sh" <<'SCENARIO'
       return 1
     fi
     command cp "$@"
+    if test "${SWAP_HELPER:-0}" = copied && test "$1" = "$work/dist/ti-reporter"; then
+      printf 'replacement' >>"$1"
+      echo swapped >"$work/swap"
+    fi
+    if test "${SWAP_HELPER:-0}" = next && test "$1" = "$work/dist/ti-engine"; then
+      printf replacement >>"$work/dist/ti-reporter"
+      echo swapped >"$work/swap"
+    fi
+    if test "${PUBLISH_BUILD:-0}" = 1 && test "$1" = "$work/dist/ti-dashboard"; then
+      printf 'new-build\n' >"$work/dist/BUILD"
+    fi
   }
-  rm() { guard "$@"; command rm "$@"; }
+  rm() {
+    guard "$@"
+    command rm "$@"
+    if test "${LOSE_LOCK:-}" = cleanup && test "${*: -1}" = "$snapshot"; then
+      printf '999999\n' >"$lock/pid"
+    fi
+  }
   ln() { record ln "$@"; }
   runuser() { record runuser "$@"; }
   nft() { record nft "$@"; }
@@ -222,6 +250,25 @@ check_units() {
 }
 
 export TI_DIST=$work/dist
+# The first services run must leave the programs reachable even for an
+# owner with umask 077 (server.md, Installing a build).
+rmdir "$bin" "${bin%/bin}"
+(umask 077; run_scenario; exit "$status") || fail 'fresh install with umask 077 failed'
+python3 - "${bin%/bin}" "$releases" <<'PYCODE' || fail 'restrictive umask blocked service users'
+from pathlib import Path
+import sys
+for path in sys.argv[1:]:
+    assert Path(path).stat().st_mode & 0o777 == 0o755, path
+PYCODE
+rm -rf "$bin"
+mkdir "$bin"
+for when in migration cleanup; do
+  LOSE_LOCK=$when run_scenario
+  test "$status" != 0 || fail "lock takeover during $when succeeded"
+  grep -qx 999999 "$lock/pid" || fail "cleanup removed another installer's lock during $when"
+  rm -rf "$lock" "$bin"
+  mkdir "$bin"
+done
 # A release-managed installation keeps every release program while provisioning services
 # and the data step (docs/manual/server.md, Installing a build).
 while IFS= read -r program; do
@@ -246,11 +293,13 @@ printf '/bin/bash\0deploy/provision.sh\0services\0' >"$work/proc/123/cmdline"
 TI_PREFIX="${bin%/bin}" TI_PROC="$work/proc" "$work/source/deploy/release.sh" --status >"$work/status"
 grep -q 'pid 123 is running' "$work/status" || fail 'ti-release treats live provisioning as a stale lock'
 rm -rf "$lock" "$bin"; cp -R "$work/managed-bin" "$bin"
-mkdir -p "$work/root/opt/trend-investing/releases/v1.2.3"
+rel=$releases/v1.2.3
+mkdir -p "$rel"
+printf 'eight\n' >"$rel/.programs"
 while IFS= read -r program; do
-  printf '0  %s\n' "$program"
-  printf 'kept %s\n' "$program" >"$work/root/opt/trend-investing/releases/v1.2.3/$program"
-done <"$work/release-programs" >"$work/root/opt/trend-investing/releases/v1.2.3/checksums.txt"
+  printf 'kept %s\n' "$program" >"$rel/$program"
+  (cd "$rel" && shasum -a 256 "$program")
+done <"$work/release-programs" >"$rel/checksums.txt"
 # A release that finishes just before mkdir owns the programs already.
 FIRST_RELEASE=1 run_services
 cmp -s "$work/managed-bin/ti-engine" "$bin/ti-engine" || fail 'services chose programs before locking'
@@ -295,12 +344,72 @@ for program in ti-gateway-heal universe-rank; do
   cmp -s "$work/managed-bin/$program" "$bin/$program" || fail "managed installation installed $program"
   mv "$work/saved-program" "$work/dist/$program"
 done
-# A release saved by the six-program ti-release carries neither
-# ti-gateway-heal nor universe-rank: services installs those two from TI_DIST
-# (never the engine), so their units do not point at missing programs.
-sums=$work/root/opt/trend-investing/releases/v1.2.3/checksums.txt
+sums=$rel/checksums.txt
 cp "$sums" "$work/full-sums"
+refuse_unchanged() {
+  rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+  run_scenario
+  test "$status" != 0 || fail "services accepted $1"
+  if grep -q '^install ' "$work/calls"; then fail "installed files with $1"; fi
+  diff -qr "$work/managed-bin" "$bin" || fail "$1 changed programs"
+  test ! -e "$lock" || fail "$1 left the lock held"
+}
+# A read error is never proof that a release lacks a program (server.md,
+# Installing a release). Fail only the requested file, including in subprocesses.
+mkdir "$work/read-error"
+for reader in cat awk; do
+  cat >"$work/read-error/$reader" <<'STUB'
+#!/bin/bash
+for arg; do
+  if test "$arg" = "$FAIL_READ"; then
+    echo failed >"$work/read-failed"
+    if test "${0##*/}" = cat; then "$REAL_READER" "$@"; fi
+    exit 2
+  fi
+done
+exec "$REAL_READER" "$@"
+STUB
+  chmod +x "$work/read-error/$reader"
+  if test "$reader" = cat; then file=$releases/current; else file=$sums; fi
+  REAL_READER=$(command -v "$reader") FAIL_READ=$file PATH="$work/read-error:$PATH" refuse_unchanged "failed $reader on $file"
+  test -f "$work/read-failed" || fail "did not exercise failed $reader"
+  rm -f "$work/read-failed" "$work/read-error/$reader"
+done
+printf 'v1.2.3\n\n' >"$releases/current"
+refuse_unchanged 'malformed current'
+rm "$releases/current"
+ln -s missing "$releases/current"
+refuse_unchanged 'dangling current'
+rm "$releases/current"
+refuse_unchanged 'missing current with a saved release'
+printf 'v1.2.3\n' >"$releases/previous"
+refuse_unchanged 'previous without current'
+cp "$releases/previous" "$releases/current"
+refuse_unchanged 'identical release pointers'
+rm "$releases/previous"
+printf 'unknown\n' >"$rel/.programs"
+refuse_unchanged 'unknown generation'
+printf 'eight\n' >"$rel/.programs"
+printf 'changed' >>"$rel/ti-dashboard"
+refuse_unchanged 'bad checksum'
+printf 'kept ti-dashboard\n' >"$rel/ti-dashboard"
 grep -v -e ti-gateway-heal -e universe-rank "$work/full-sums" >"$sums"
+refuse_unchanged 'truncated eight-program manifest'
+# A six-program release lacks ti-gateway-heal and universe-rank. Only a
+# completed install allows services to supply them (server.md, Installing a build).
+printf 'six\n' >"$rel/.programs"
+mv "$rel/ti-gateway-heal" "$work/kept-heal"; mv "$rel/universe-rank" "$work/kept-rank"
+# A crash after previous but before current leaves both pointing at the
+# old six-program build (server.md, Installing by class).
+cp "$releases/current" "$releases/previous"
+printf 'v1.2.3 v1.2.4\nuniverse-rank\nti-gateway-heal\n' >"$releases/installing"
+refuse_unchanged 'unfinished upgrade to eight programs'
+rm "$releases/previous"
+refuse_unchanged 'unfinished release before either pointer moved'
+rm "$releases/installing"
+mv "$work/dist/BUILD" "$work/publishing"
+refuse_unchanged 'unpublished helpers beside a six-program release'
+mv "$work/publishing" "$work/dist/BUILD"
 rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 run_services
 grep -Fq "except universe-rank ti-gateway-heal, which that release does not carry" "$work/out" || fail 'missing six-program release diagnostic'
@@ -319,8 +428,6 @@ mv "$work/saved-program" "$work/dist/universe-rank"
 # checksums.txt but only its own six programs: a listed program whose file is
 # not in the release folder is not carried, so services installs it.
 cp "$work/full-sums" "$sums"
-rel=$work/root/opt/trend-investing/releases/v1.2.3
-mv "$rel/ti-gateway-heal" "$work/kept-heal"; mv "$rel/universe-rank" "$work/kept-rank"
 rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 run_services
 for program in ti-gateway-heal universe-rank; do
@@ -331,7 +438,7 @@ cmp -s "$work/managed-bin/ti-reporter" "$bin/ti-reporter" || fail 'services chan
 # unknown class is refused (ADR 0027 section 6).
 release_sh=$work/source/deploy/release.sh
 cp "$release_sh" "$work/saved-release.sh"
-{ printf '#!/bin/bash\ncat <<LIST\n'; "$work/saved-release.sh" --programs | sed 's/^universe-rank .*/universe-rank engine/'; printf 'LIST\n'; } >"$release_sh"
+sed 's/^universe-rank auto$/universe-rank engine/' "$work/saved-release.sh" >"$release_sh"
 rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 run_services
 cmp -s "$work/managed-bin/universe-rank" "$bin/universe-rank" || fail 'services installed an engine-class program'
@@ -362,7 +469,24 @@ rm "$sums"
 run_scenario
 test "$status" != 0 || fail 'services accepted a current release with no checksums'
 cp "$work/full-sums" "$sums"
-rm "$work/root/opt/trend-investing/releases/current"
+mv "$releases" "$work/saved-releases"
+mkdir "$releases"
+for swap in next copied; do
+  cp "$work/dist/ti-reporter" "$work/saved-program"
+  SWAP_HELPER=$swap refuse_unchanged "replacement of $swap helper between snapshot copies"
+  test -e "$work/swap" || fail "did not swap $swap helper during copy"
+  rm -f "$work/swap"
+  mv "$work/saved-program" "$work/dist/ti-reporter"
+done
+rm "$work/dist/BUILD"
+PUBLISH_BUILD=1 refuse_unchanged 'BUILD published part way through snapshot'
+printf 'new-build\n' >"$work/dist/BUILD"
+for job in ti-reporter ti-data; do
+  PARTIAL=$job run_scenario
+  test "$status" != 0 || fail "partial $job write succeeded"
+  cmp -s "$bin/$job" "$work/managed-bin/$job" || fail "partial write destroyed $job"
+  rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+done
 # Engine transitions and a failed query preserve the installed engine and BUILD
 # (docs/manual/server.md, Installing a build).
 for state in activating deactivating reloading query-failed; do
@@ -514,7 +638,13 @@ build_move = calls.index(f'mv -f {b}/.BUILD.new {b}/BUILD')
 backup_move = calls.index(f'mv -f {b}/.ti-engine.bak.new {b}/ti-engine.keep-build.20261115T120000Z.bak')
 assert calls[backup].endswith(b + '/.ti-engine.bak.new')
 backup_sync = calls.index(f'sync -- {b}/ti-engine.keep-build.20261115T120000Z.bak {b}')
-directory_sync = calls.index(f'sync -- {b}')
+directory_sync = calls.index(f'sync -- {b}', build_move)
+for name in ('ti-reporter', 'ti-data'):
+    move = next(c for c in calls if c.startswith("mv -f ") and c.endswith(f" {b}/{name}"))
+    stage = move.split()[-2]
+    assert Path(stage).parent == Path(b)
+    written = next(i for i,c in enumerate(calls) if c.startswith("install ") and c.endswith(" " + stage))
+    assert written < calls.index(f"sync -- {stage}") < calls.index(move) < calls.index(f"sync -- {b}", calls.index(move))
 assert engine_stage < build_stage < backup < backup_move < backup_sync < engine_move < build_move < directory_sync
 assert Path(b + '/BUILD').read_bytes() == b'new-build\n'
 PYCODE
@@ -664,13 +794,17 @@ mv "$work/staged-engine" "$work/dist/ti-engine"
 # k. Corruption during staging must still be caught on the copy in bin.
 reset_operator
 printf 'new-build\n' >"$bin/BUILD"
-export CORRUPT_OPERATOR_STAGE=1
-run_services
-unset CORRUPT_OPERATOR_STAGE
+CORRUPT_OPERATOR_STAGE=1 run_scenario
+test "$status" != 0 || fail 'operator stamp corruption succeeded'
 operator_kept 'operator corrupted during staging'
 test ! -e "$(cat "$work/staged-path")" || fail 'a refused operator copy was left in bin'
-grep -Fq 'operator in '"$work/dist"', the installed engine or '"$bin"'/BUILD changed during this run' "$work/out" || fail "missing changed-mid-run diagnostic: $(cat "$work/out")"
+grep -Fq 'staged operator differs from the private copy' "$work/out" || fail "missing changed-mid-run diagnostic: $(cat "$work/out")"
 cp "$work/stamped-operator" "$work/dist/operator"
+reset_operator
+CORRUPT_OPERATOR_STAGE=header run_scenario
+test "$status" != 0 || fail 'operator header corruption succeeded'
+operator_kept 'operator with corrupted ELF header and intact stamp'
+test ! -e "$(cat "$work/staged-path")" || fail 'corrupt operator stage left behind'
 # l. A failed operator copy stops the run and leaves neither a new operator
 # nor its partial copy in bin.
 reset_operator
@@ -678,18 +812,24 @@ export FAIL_OPERATOR_STAGE=1
 run_scenario
 unset FAIL_OPERATOR_STAGE
 test "$status" != 0 || fail 'a failed operator copy succeeded'
-grep -Fq 'could not stage operator; the other programs are installed, operator unchanged' "$work/out" || fail "missing failed-copy diagnostic: $(cat "$work/out")"
+grep -Fq 'could not stage operator; operator unchanged' "$work/out" || fail "missing failed-copy diagnostic: $(cat "$work/out")"
 operator_kept 'operator beside a failed operator copy'
 if compgen -G "$bin/.operator.*" >/dev/null; then fail 'a failed operator copy was left in bin'; fi
 
-# The release lock covers the operator rename. Each run owns only its own
-# staged file, even on failure (docs/manual/server.md, Installing a build).
+# The lock covers the operator rename and protects the reserved staging
+# name through cleanup (docs/manual/server.md, Installing a build).
 TRY_RELEASE=1 run_services
 grep -Fq "$lock" "$work/release-out" || fail 'ti-release did not refuse on the services lock'
 grep -Fq "$lock" "$work/overlap-out" || fail 'a second services run did not refuse on the same lock'
 first_stage=$(cat "$work/staged-path")
+# A power cut can leave a partial file at this exact path. No other file
+# beside it belongs to the retry (server.md, Installing a build).
+printf partial >"$first_stage"
+printf unrelated >"$bin/.operator.other"
 run_services
-test "$first_stage" != "$(cat "$work/staged-path")" || fail 'two services runs used the same staged name'
+test ! -e "$first_stage" || fail 'retry leaked interrupted operator stage'
+grep -qx unrelated "$bin/.operator.other" || fail 'retry disturbed an unrelated file'
+rm -f "$first_stage" "$bin/.operator.other"
 for failure in sync rename; do
   reset_operator
   printf 'unrelated\n' >"$bin/.operator.new"

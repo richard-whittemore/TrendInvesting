@@ -679,8 +679,10 @@ cmd_diff ibkr-login.env
         source = (DEPLOY / "provision.sh").read_text()
         start = source.index("cleanup_services() {")
         function = source[start:source.index("\n}", source.index("step_services() {")) + 2]
+        function = function.replace("/opt/", str(self.root / "opt") + "/")
         harness = r'''set -e
 here=$1
+unset TI_DATA_BUILD
 TI_DIST=$TMPDIR
 releases=$TMPDIR/releases
 etc=$TMPDIR

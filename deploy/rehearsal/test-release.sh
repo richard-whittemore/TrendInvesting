@@ -30,6 +30,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 unset TI_RELEASE_URL TI_RELEASE_API TI_PREFIX TI_LINK_DIR TI_SYSTEMCTL TI_GH TI_RELEASE_MAX_BYTES TI_RELEASE_SETTLE TI_REHEARSAL
 
+export TI_UNIT_DIR=$work/no-units TI_PROC=$work/proc
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 expect() { # description expected actual
@@ -777,6 +778,32 @@ fi
 
 if section verification; then
 
+# Losing the shared lock must leave the new owner's pid in place, both
+# before and after the .replaced check (server.md, Installing a build).
+mkdir "$work/takeover"
+cat >"$work/takeover/cat" <<'STUB'
+#!/bin/bash
+lock=$TI_PREFIX/releases/.lock
+if test "${1:-}" = "$TI_PREFIX/releases/$TAKEOVER_AT" && test -f "$lock/pid"; then
+  echo 999999 >"$lock/pid"
+fi
+exec /bin/cat "$@"
+STUB
+cat >"$work/takeover/rm" <<'STUB'
+#!/bin/bash
+if test "$TAKEOVER_AT" = cleanup && test "${*: -1}" = "$TI_PREFIX/releases/.staging"; then
+  echo 999999 >"$TI_PREFIX/releases/.lock/pid"
+fi
+exec /bin/rm "$@"
+STUB
+chmod +x "$work/takeover/cat" "$work/takeover/rm"
+for takeover in .replaced/TAG current cleanup; do
+  fresh_server
+  if test "$takeover" = .replaced/TAG; then mkdir -p "$TI_PREFIX/releases/.replaced"; fi
+  expect "rollback without a previous release" nonzero "$(nonzero "$(PATH=$work/takeover:$PATH TAKEOVER_AT=$takeover run --rollback)")"
+  grep -qx 999999 "$TI_PREFIX/releases/.lock/pid" || fail "release cleanup removed another installer's lock at $takeover"
+done
+
 # The shadow-replay result blocks the engine and nothing else
 # (docs/manual/shadow-replay.md, "In the release and nightly on main"): --engine
 # installs only when the release's result is there, matches its checksum, is
@@ -1094,7 +1121,6 @@ mkdir "$TI_PREFIX/releases/.lock"
 echo 999999 >"$TI_PREFIX/releases/.lock/pid"
 # A stand-in /proc: a plain user cannot signal a root release, so liveness is
 # the pid's entry here and what its command line is.
-export TI_PROC=$work/proc
 rm -rf "$TI_PROC"; mkdir -p "$TI_PROC"
 expect "--status with a lock held" 0 "$(run --status)"
 grep -q "lock: held at $TI_PREFIX/releases/.lock" "$work/out" || fail "--status does not report the lock: $(cat "$work/out")"
@@ -1181,7 +1207,6 @@ done
 expect "--status with an unreadable command line" 0 "$(run --status)"
 grep -q "its command line cannot be read" "$work/out" || fail "--status does not say the command line cannot be read: $(cat "$work/out")"
 grep -q "belongs to the running release" "$work/out" || fail "--status calls a lock with an unreadable command line stale: $(cat "$work/out")"
-unset TI_PROC
 rm -rf "$TI_PREFIX/releases/.lock"
 expect "--status with no lock" 0 "$(run --status)"
 grep -q "lock: none" "$work/out" || fail "--status does not say the lock is clear: $(cat "$work/out")"
@@ -2038,7 +2063,7 @@ fresh_server
 expect "a first release" 0 "$(run --engine v1.0.0)"
 expect "a second release" 0 "$(run --engine v1.1.0)"
 expect "a rollback with the older reporter unit" 0 "$(run --rollback)"
-unset TI_UNIT_DIR
+export TI_UNIT_DIR=$work/no-units
 
 fi
 
