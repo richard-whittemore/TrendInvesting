@@ -72,8 +72,12 @@ not printable (control and Unicode format characters among them) and any
 invalid UTF-8 as visible escapes. A tab appears as `\t`, a newline as `\n`, a
 carriage return as `\r` and Escape as `\x1b`. A literal backslash appears as
 `\\`, so you can tell a typed `\n` from a line break. This keeps each record
-on one line even when an operator's detail spans several lines. CSV and JSON
-encode the original cell values using their own quoting rules.
+on one line even when an operator's detail spans several lines.
+
+The text table aligns each column up to 64 characters wide after escaping.
+A longer value overflows its column in full, with two spaces before the next
+column. CSV and JSON encode the original cell values using their own quoting
+rules.
 
 Every view reads both whole-share and fractional journals.
 For `positions`, `totals` and `reconcile`, legacy whole-share records are

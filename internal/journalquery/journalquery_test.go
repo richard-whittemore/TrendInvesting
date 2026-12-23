@@ -259,6 +259,30 @@ func TestOnlyTextEscapesControlsAndBackslashesBeforeAlignment(t *testing.T) {
 	}
 }
 
+func TestWriteTextBoundsPaddingWithoutCuttingLongValues(t *testing.T) {
+	const shortRows = 100
+	tab := journalquery.Table{Columns: []string{"id", "status"}}
+	for range shortRows {
+		tab.Rows = append(tab.Rows, []string{"x", "ok"})
+	}
+	tab.Rows = append(tab.Rows, []string{strings.Repeat("\n", 1024), "filled"})
+
+	var out bytes.Buffer
+	if err := tab.WriteText(&out); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(out.String(), "\n")
+	if len(lines) != shortRows+3 || lines[shortRows+1] != strings.Repeat(`\n`, 1024)+"  filled" {
+		t.Fatal("expected the complete escaped value and its status on one line")
+	}
+	want := "x" + strings.Repeat(" ", 64-1+2) + "ok"
+	for i, line := range lines[1 : shortRows+1] {
+		if line != want {
+			t.Fatalf("short row %d has length %d, want %d with alignment capped at 64", i, len(line), len(want))
+		}
+	}
+}
+
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }

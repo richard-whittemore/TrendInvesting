@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -136,16 +137,27 @@ func LoadFrom(name string, r io.Reader) (Journal, error) {
 	br := bufio.NewReaderSize(r, headerPeek)
 	head, err := br.Peek(headerPeek)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return Journal{}, fmt.Errorf("%s: read: %w", name, err)
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(err))
 	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
 		return loadDurableLogFrom(name, br)
 	}
 	data, err := io.ReadAll(br)
 	if err != nil {
-		return Journal{}, fmt.Errorf("%s: read: %w", name, err)
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(err))
 	}
 	return Load(name, data)
+}
+
+// readCause omits the path and operation already supplied by the caller
+// while preserving the original error for errors.Is and errors.As
+// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
+func readCause(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return withheldError{pathErr.Err.Error(), err}
+	}
+	return err
 }
 
 // distinct refuses journals that hold one run's history twice, which a

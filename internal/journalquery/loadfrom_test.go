@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"reflect"
 	"strings"
 	"testing"
@@ -59,6 +60,33 @@ func TestLoadFromRefusesAFileThatCannotBeRead(t *testing.T) {
 			reader := ioMultiFault(r.data, fault)
 			if _, err := journalquery.LoadFrom("run.log", reader); !errors.Is(err, fault) {
 				t.Fatalf("LoadFrom of a failing reader = %v, want the read fault", err)
+			}
+		})
+	}
+}
+
+func TestLoadFromNamesThePathOnceOnReadFailure(t *testing.T) {
+	fault := errors.New("disk fault")
+	pathErr := &fs.PathError{Op: "read", Path: "run.log", Err: fault}
+	// Cross the header peek during a read of either kind of file.
+	long := bytes.Repeat([]byte("x"), 70<<10)
+	for _, tc := range []struct {
+		name   string
+		prefix []byte
+		want   string
+	}{
+		{"peek", nil, "run.log: read: disk fault"},
+		{"whole file", long, "run.log: read: disk fault"},
+		{"durable log", append(buildLog(t, false), long...), "run.log: refused, the durable log cannot be read: disk fault"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := journalquery.LoadFrom(pathErr.Path, ioMultiFault(tc.prefix, pathErr))
+			var got *fs.PathError
+			if !errors.Is(err, fault) || !errors.As(err, &got) || got != pathErr {
+				t.Fatalf("LoadFrom lost the path error or its cause: %v", err)
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("LoadFrom error = %q, want %q", err, tc.want)
 			}
 		})
 	}
