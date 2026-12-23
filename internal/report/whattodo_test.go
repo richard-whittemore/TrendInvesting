@@ -356,7 +356,7 @@ func TestTheUnreachablePageChecksTheHealerBeforeAnyRestart(t *testing.T) {
 		if restart < 0 {
 			t.Fatalf("%q: %q lacks the restart of %s", c.title, got, c.unit)
 		}
-		for _, first := range []string{c.journal, "newest row for this outage", "order-busy", "guard-unreadable", "login-problem", "owner-stopped", "do not restart", "whatever the hand-over check shows", "with any other row or no row for this outage", "no row for this outage", "kept stopped", "healer finished or vetoed", "hand-over check", "nothing outstanding", "RelayCloseTimeout", "if any cannot be established, do not restart"} {
+		for _, first := range []string{c.journal, "newest row for this outage", "order-busy", "guard-unreadable", "login-problem", "owner-stopped", "do not restart", "whatever the hand-over check shows", "with any other row or no row for this outage", "no row for this outage", "kept stopped", "the healer inactive or failed", "hand-over check", "nothing outstanding", "RelayCloseTimeout", "if any cannot be established, do not restart", "check IBKR's system status"} {
 			if i := strings.Index(got, first); i < 0 || i > restart {
 				t.Errorf("%q: %q does not give %q before the restart command", c.title, got, first)
 			}
@@ -366,12 +366,46 @@ func TestTheUnreachablePageChecksTheHealerBeforeAnyRestart(t *testing.T) {
 		if strings.Contains(got, "with or without a healer row") || strings.Contains(got, "heal@*") {
 			t.Errorf("%q: %q lets a stand-down row reach the restart or reads every Gateway's healer", c.title, got)
 		}
-		stopped, healer, check := strings.Index(got, "kept stopped"), strings.Index(got, "healer finished or vetoed"), strings.Index(got, "hand-over check showing")
-		if stopped < 0 || healer < stopped || check < healer {
-			t.Errorf("%q: %q does not order adapters stopped, healer finished, hand-over check", c.title, got)
+		stopped, healer, reread, check := strings.Index(got, "kept stopped"), strings.Index(got, "the healer inactive or failed"), strings.Index(got, "its newest row re-read"), strings.Index(got, "hand-over check showing")
+		if stopped < 0 || healer < stopped || reread < healer || check < reread {
+			t.Errorf("%q: %q does not order adapters stopped, healer finished, its row re-read, hand-over check", c.title, got)
+		}
+		if status := strings.Index(got, "check IBKR's system status"); status < check {
+			t.Errorf("%q: %q does not check IBKR's system status after the hand-over check and before the restart", c.title, got)
 		}
 		if outside, check := strings.Index(got, "Outside one"), strings.Index(got, "hand-over check showing"); outside < 0 || check < outside {
 			t.Errorf("%q: %q does not put the hand-over check on the restart path outside a window", c.title, got)
+		}
+	}
+}
+
+// TestTheUnreachablePageRefusesARestartAroundTheHealer: the page never has
+// the owner veto a running healer (a reset after its last check cannot cancel
+// its adapter start, and the reset itself makes it write owner-stopped), so it
+// fails closed instead: no restart while the healer runs, and none once it has
+// finished if its newest row, read again, is a stand-down row or its adapter
+// start, or if any adapter is no longer stopped (server.md, "Gateway healer").
+func TestTheUnreachablePageRefusesARestartAroundTheHealer(t *testing.T) {
+	for _, title := range []string{
+		"host: IB Gateway is logged in but IBKR's servers are unreachable",
+		"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable",
+	} {
+		got := WhatToDo(title)
+		restart := strings.Index(got, "Then check IBKR's system status")
+		for _, c := range []struct{ refused, says string }{
+			{"the healer still running", "not while it runs"},
+			{"the healer having started an adapter", "no adapter-start step"},
+			{"a stand-down row written after the first read", "no stand-down row"},
+			{"an adapter no longer stopped", "every adapter still stopped"},
+		} {
+			if i := strings.Index(got, c.says); i < 0 || restart < 0 || i > restart {
+				t.Errorf("%q: %q does not refuse a restart on %s (%q) before the restart", title, got, c.refused, c.says)
+			}
+		}
+		for _, veto := range []string{"vetoed", "reset-failed"} {
+			if strings.Contains(got, veto) {
+				t.Errorf("%q: %q still has the owner veto a running healer (%q)", title, got, veto)
+			}
 		}
 	}
 }

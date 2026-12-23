@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
@@ -140,7 +141,7 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 				if restart < 0 {
 					t.Fatalf("%s gives no restart %q: %s", c.name, c.restart, c.message)
 				}
-				for _, first := range []string{c.journal, "newest row for this outage", "login-problem", "order-busy", "guard-unreadable", "owner-stopped", "do not restart", "whatever the hand-over check shows", "with any other row or no row for this outage", "no row for this outage", "kept stopped", "healer finished or vetoed", "hand-over check", "nothing outstanding", "RelayCloseTimeout", "if any cannot be established, do not restart"} {
+				for _, first := range []string{c.journal, "newest row for this outage", "login-problem", "order-busy", "guard-unreadable", "owner-stopped", "do not restart", "whatever the hand-over check shows", "with any other row or no row for this outage", "no row for this outage", "kept stopped", "the healer inactive or failed", "not while it runs", "its newest row re-read", "no stand-down row", "no adapter-start step", "every adapter still stopped", "hand-over check", "nothing outstanding", "RelayCloseTimeout", "if any cannot be established, do not restart", "check IBKR's system status"} {
 					if i := strings.Index(c.message, first); i < 0 || i > restart {
 						t.Errorf("%s does not give %q before the restart: %s", c.name, first, c.message)
 					}
@@ -150,6 +151,21 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 				}
 				if outside, check := strings.Index(c.message, "Outside "), strings.Index(c.message, "hand-over check showing"); outside < 0 || check < outside {
 					t.Errorf("%s does not put the hand-over check on the restart path outside a window: %s", c.name, c.message)
+				}
+				// No veto of a running healer: a reset after its last check
+				// cannot cancel its adapter start, and the reset makes it write
+				// owner-stopped; the restart waits for it and re-reads instead
+				// (server.md, "Gateway healer").
+				for _, veto := range []string{"vetoed", "reset-failed"} {
+					if strings.Contains(c.message, veto) {
+						t.Errorf("%s still has the owner veto a running healer (%q): %s", c.name, veto, c.message)
+					}
+				}
+				if status, check := strings.Index(c.message, "check IBKR's system status"), strings.Index(c.message, "hand-over check showing"); status < check {
+					t.Errorf("%s does not check IBKR's system status after the hand-over check: %s", c.name, c.message)
+				}
+				if n := utf8.RuneCountInString(c.message); strings.Contains(c.name, "Pushover") && n > pushoverMessageLimit {
+					t.Errorf("%s is %d characters, over Pushover's %d", c.name, n, pushoverMessageLimit)
 				}
 			}
 			for _, text := range []string{"check the paper login", "login-failures", "let the scheduled window finish", "restarts the Gateway automatically", "has been logged out"} {
