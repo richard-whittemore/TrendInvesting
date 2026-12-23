@@ -298,9 +298,10 @@ The entire parsed `go` job and deploy summary must match their
 expected definitions, including the shell commands. Make reads its flags
 and extra makefiles from environment variables (`MAKEFLAGS`,
 `GNUMAKEFLAGS`, `MFLAGS`, `MAKEFILES` and others), so any name starting
-`MAKE` followed by a capital or underscore, or `MFLAGS`, anywhere in
-`ci.yml`, even in a value, an action input or a comment, counts as no
-check run.
+`MAKE` followed by a capital or underscore, `MFLAGS`, or `GITHUB_ENV`
+(through which a step sets variables for later steps, whatever the shell
+builds), anywhere in `ci.yml`, in the raw text or in a value as decoded,
+an action input or a comment, counts as no check run.
 
 Separate layout checks use the parser's boundaries to compare the required
 job, deploy summary and deploy test step line by line, ignoring blank lines

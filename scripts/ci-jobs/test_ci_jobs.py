@@ -149,7 +149,17 @@ def deploy_targets(found):
     return set(SHARDS)
 
 
-MAKE_VARIABLE = re.compile(r"MAKE[A-Z_]|MFLAGS")
+# Make's flag and makefile variables, and the file a step writes to set any variable for later steps.
+MAKE_VARIABLE = re.compile(r"MAKE[A-Z_]|MFLAGS|GITHUB_ENV")
+
+
+def names_make_variable(node):
+    """Whether any parsed key or scalar, as decoded, matches MAKE_VARIABLE (docs/development.md, "What CI runs")."""
+    if isinstance(node, dict):
+        return any(names_make_variable(key) or names_make_variable(value) for key, value in node.items())
+    if isinstance(node, list):
+        return any(names_make_variable(item) for item in node)
+    return isinstance(node, str) and bool(MAKE_VARIABLE.search(node))
 
 
 def unrun(makefile, workflow):
@@ -158,10 +168,11 @@ def unrun(makefile, workflow):
     found = document["jobs"]
     required = dependencies(found)
     run = set()
-    # Make reads its flags and extra makefiles from several variables; any of their names anywhere in the
-    # workflow, even in a value or a comment, counts as no check run (docs/development.md, "What CI runs").
+    # Make reads its flags and extra makefiles from several variables, and a step can set any variable for
+    # later steps through GITHUB_ENV; any of these names in the raw text or in a decoded value counts as no
+    # check run (docs/development.md, "What CI runs").
     if ("defaults" not in document and not unsafe_make_scope(document)
-            and not MAKE_VARIABLE.search(workflow)):
+            and not MAKE_VARIABLE.search(workflow) and not names_make_variable(document)):
         for name in required:
             run.update(targets_run(found[name]))
         if "deploy-amd64" in required:
@@ -476,6 +487,10 @@ class CIJobsTest(unittest.TestCase):
                          (step, step + "        env:\n          MFLAGS: -i\n"),
                          (step, step + "        env:\n          MAKEFILES: /tmp/override.mk\n"),
                          (step, "      - uses: ./example\n        with:\n          flags: GNUMAKEFLAGS=-i\n" + step),
+                         (step, '      - env:\n          FLAGS: "MAK\\\n            EFLAGS=-i"\n'
+                                '        run: echo "$FLAGS" >> "$GITHUB_ENV"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$GITHUB_ENV"\n' + step),
+                         (job, job + '    env:\n      "GNUMAKE\\x46LAGS": -i\n'),
                          ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
             with self.subTest(new=new):
                 missing = unrun(self.makefile, self.changed(self.workflow, old, new))
