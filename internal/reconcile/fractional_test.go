@@ -1,6 +1,7 @@
 package reconcile_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +36,44 @@ func TestFractionalPositionsAndFillReconcileExactly(t *testing.T) {
 	r = classify(t, &b, []reconcile.Change{c}, obs)
 	if r.Classification != event.ReconciliationUnexplained || component(t, r, "AAA").Residual != 1 {
 		t.Fatalf("one ten-thousandth difference: %+v", r)
+	}
+}
+
+func TestUnverifiableDetailShowsFractionalSharesAndSignedResiduals(t *testing.T) {
+	book := iraBook()
+	book.QuantityScale = event.FractionalQuantityScale
+	book.Positions = map[string]int64{"SPY": 123456, "TLT": 200000}
+	obs := observed(0, held("SPY", 123455), held("TLT", 200001))
+	obs.QuantityScale = book.QuantityScale
+	obs.Unreadable, obs.Currency = []string{event.ReconciliationComponentCash}, ""
+
+	r := classify(t, book, nil, obs)
+	const want = "unverifiable: the broker's total cash could not be read" +
+		"; SPY: book 12.3456, expected 12.3456, broker 12.3455 (residual -0.0001)" +
+		"; TLT: book 20, expected 20, broker 20.0001 (residual +0.0001)"
+	if r.Detail != want {
+		t.Errorf("detail %q, want %q", r.Detail, want)
+	}
+}
+
+// An unexplained result keeps the detail form already recorded in journals:
+// shadow replay compares it byte for byte under one rules version (ADR 0016),
+// so only the unverifiable detail shows quantities as shares.
+func TestUnexplainedFractionalDetailKeepsItsRecordedForm(t *testing.T) {
+	book := iraBook()
+	book.QuantityScale = event.FractionalQuantityScale
+	book.Positions = map[string]int64{"SPY": 123456}
+	obs := observed(512.3, held("SPY", 123455))
+	obs.QuantityScale = book.QuantityScale
+	obs.Currency = book.Currency
+
+	r := classify(t, book, nil, obs)
+	if r.Classification != event.ReconciliationUnexplained {
+		t.Fatalf("classification %s, want unexplained (detail %q)", r.Classification, r.Detail)
+	}
+	const want = "SPY: book 123456, expected 123456, broker 123455 (residual -1)"
+	if !strings.Contains(r.Detail, want) {
+		t.Errorf("detail %q, want it to contain %q", r.Detail, want)
 	}
 }
 
