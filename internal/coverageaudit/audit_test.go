@@ -1,6 +1,7 @@
 package coverageaudit
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -300,6 +301,39 @@ func checkProfileFreshness(t *testing.T, root, path string) {
 	}
 }
 
+// auditedSources indexes the files selected by Go for the coverage run.
+// A //line directive can merge all of a file's counters into another file
+// (docs/development.md, "The uncovered-branch audit").
+func auditedSources(t *testing.T, root string) map[string]*sourceFile {
+	t.Helper()
+	cmd := exec.Command("go", "list", "-find", "-json=ImportPath,GoFiles,CgoFiles", auditedPackages)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("list audited sources: %v\n%s", err, &stderr)
+	}
+	sources := make(map[string]*sourceFile)
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	for decoder.More() {
+		var pkg struct {
+			ImportPath        string
+			GoFiles, CgoFiles []string
+		}
+		if err := decoder.Decode(&pkg); err != nil {
+			t.Fatalf("decode audited sources: %v", err)
+		}
+		dir := strings.TrimPrefix(pkg.ImportPath, modulePath)
+		for _, file := range append(pkg.GoFiles, pkg.CgoFiles...) {
+			rel := dir + "/" + file
+			sources[rel] = readSource(t, filepath.Join(root, filepath.FromSlash(rel)))
+		}
+	}
+	return sources
+}
+
 // uncoveredBlocks parses a coverage profile and returns every block with a
 // zero execution count, keyed by file, enclosing function, source text and
 // occurrence among all matching blocks, including those executed by tests.
@@ -317,7 +351,7 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 		t.Fatalf("%s: invalid coverage mode header %q", path, lines[0])
 	}
 
-	sources := map[string]*sourceFile{}
+	sources := auditedSources(t, root)
 	type profileBlock struct {
 		block
 		start   int
@@ -359,13 +393,15 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 		if clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel))); clean != rel || rel == "" || strings.HasPrefix(clean, "../") || filepath.IsAbs(clean) {
 			t.Fatalf("coverage profile line %q names %s, which is not a canonical module-relative path", line, name)
 		}
+		if strings.HasSuffix(rel, "_test.go") {
+			t.Fatalf("coverage profile line %q names test file %s, which Go does not instrument", line, rel)
+		}
 		if !strings.HasPrefix(rel, "internal/") {
 			continue
 		}
 		src, ok := sources[rel]
 		if !ok {
-			src = readSource(t, filepath.Join(root, filepath.FromSlash(rel)))
-			sources[rel] = src
+			t.Fatalf("coverage profile line %q names %s, which is not an instrumented source", line, rel)
 		}
 		startLine, startCol, endLine, endCol := parseSpan(t, rel, span)
 		counter, ok := src.spanOffsets(startLine, startCol, endLine, endCol)
@@ -391,6 +427,20 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 			start:   counter.start,
 			covered: count > 0,
 		})
+	}
+	// A missing covered counter can shift an identical block into another
+	// occurrence's exclusion (docs/development.md, "The uncovered-branch audit").
+	var missing []string
+	for rel, src := range sources {
+		for span, available := range src.spans {
+			if available {
+				missing = append(missing, rel+":"+src.position(span.start)+","+src.position(span.end))
+			}
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Fatalf("%s: missing coverage span %s; regenerate the profile", path, missing[0])
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].File != all[j].File {
@@ -524,6 +574,13 @@ func (s *sourceFile) lineEnd(line int) int {
 		return s.lineStarts[line] - 1
 	}
 	return len(s.text)
+}
+
+// position formats a physical offset in Go coverage profile coordinates
+// (docs/development.md, "The uncovered-branch audit").
+func (s *sourceFile) position(offset int) string {
+	line := sort.Search(len(s.lineStarts), func(i int) bool { return s.lineStarts[i] > offset })
+	return fmt.Sprintf("%d.%d", line, offset-s.lineStarts[line-1]+1)
 }
 
 // offset converts a 1-based line and byte column into a byte offset, and

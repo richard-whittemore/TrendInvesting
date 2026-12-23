@@ -11,6 +11,14 @@ import (
 	"time"
 )
 
+func auditRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeAuditFixture(t, root, "go.mod", "module "+strings.TrimSuffix(modulePath, "/")+"\n")
+	writeAuditFixture(t, root, "internal/sample/doc.go", "package sample\n")
+	return root
+}
+
 func writeAuditFixture(t *testing.T, root, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(root, name)
@@ -25,7 +33,7 @@ func writeAuditFixture(t *testing.T, root, name, contents string) string {
 
 func sampleProfile(t *testing.T, header, counts string) []block {
 	t.Helper()
-	root := t.TempDir()
+	root := auditRoot(t)
 	writeAuditFixture(t, root, "internal/sample/sample.go", "package sample\nfunc f() { return }\n")
 	path := writeAuditFixture(t, root, "coverage.out", header+"\n"+modulePath+"internal/sample/sample.go:2.12,2.20 "+counts+"\n")
 	return uncoveredBlocks(t, root, path)
@@ -83,11 +91,16 @@ func TestASetModeProfileCountsOnlyZeroOrOne(t *testing.T) {
 	}
 }
 
-// profileSpan runs the audit on one synthetic block under a supplied
-// profile line (docs/development.md, "The uncovered-branch audit").
-func profileSpan(t *testing.T, body, span, counts string) []block {
+// profileSpan supplies the counter under test with the other counters
+// covered (docs/development.md, "The uncovered-branch audit").
+func profileSpan(t *testing.T, body, span, counts string, covered ...string) []block {
 	t.Helper()
-	return profileBlocks(t, body, span+" "+counts)
+	fallback := 7 + strings.Count(body, "\n")
+	lines := []string{span + " " + counts, fmt.Sprintf("%d.2,%d.14 1 1", fallback, fallback)}
+	if span != "4.2,4.7" {
+		lines = append(lines, "4.2,4.7 1 1")
+	}
+	return profileBlocks(t, body, append(lines, covered...)...)
 }
 
 // profileBlocks audits supplied counters for a guard body followed by
@@ -101,7 +114,7 @@ func profileBlocks(t *testing.T, body string, lines ...string) []block {
 // (docs/development.md, "The uncovered-branch audit").
 func profileSource(t *testing.T, source string, lines ...string) []block {
 	t.Helper()
-	root := t.TempDir()
+	root := auditRoot(t)
 	const file = "internal/sample/sample.go"
 	writeAuditFixture(t, root, file, source)
 	profile := "mode: count\n"
@@ -120,12 +133,8 @@ func TestSuppliedProfileRejectsPartialTokens(t *testing.T) {
 		name, body, span string
 	}{
 		{"inside comment", "return false /* why */ || true", "5.3,5.19"},
-		{"start in comment", "/* return false */ return true", "5.6,5.33"},
-		{"start in literal", `println("return false"); return true`, "5.12,5.39"},
 		{"end in literal", `println("return false"); return true`, "5.3,5.22"},
-		{"start in identifier", "return true", "5.4,5.14"},
 		{"end in identifier", "return true", "5.3,5.13"},
-		{"start in whitespace", "return true", "5.2,5.14"},
 		{"end in whitespace", "return   true", "5.3,5.10"},
 		{"later comment newline", "return true /* first\nsecond\nthird */", "5.3,7.1"},
 		{"omitted return", "println(x) /* first\n second */ return true", "5.3,6.1"},
@@ -137,7 +146,27 @@ func TestSuppliedProfileRejectsPartialTokens(t *testing.T) {
 		{"condition after semicolon", "if y := x; /* first\nsecond\nthird */ y { return true }", "5.3,6.1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			requireAuditFailure(t, "invalid-span:"+tt.span+":"+tt.body, "internal/sample/sample.go:"+tt.span)
+			requireAuditFailure(t, "invalid-span:"+tt.span+" 1 0:"+tt.body, "internal/sample/sample.go:"+tt.span)
+		})
+	}
+}
+
+// Keep the end at Go's line cut so only the start can invalidate the span
+// (docs/development.md, "The uncovered-branch audit").
+func TestSuppliedProfileRejectsMalformedStarts(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, body, valid, invalid, counts string
+	}{
+		{"start in comment", "/* return false */ return true", "5.22", "5.6", "1 0"},
+		{"start in literal", `println("return false"); return true`, "5.3", "5.12", "2 0"},
+		{"start in identifier", "return true", "5.3", "5.4", "1 0"},
+		{"start in whitespace", "return true", "5.3", "5.2", "1 0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			profileSpan(t, tt.body, tt.valid+",6.1", tt.counts)
+			span := tt.invalid + ",6.1"
+			requireAuditFailure(t, "invalid-span:"+span+" "+tt.counts+":"+tt.body, "internal/sample/sample.go:"+span)
 		})
 	}
 }
@@ -158,6 +187,13 @@ func TestSuppliedProfileRejectsRedirectedCounters(t *testing.T) {
 			requireAuditFailure(t, "redirected:"+tt.span+":"+tt.function, "sample.go:3: cmd/cover reports counters under other.go")
 		})
 	}
+}
+
+// cmd/cover's postFunc can put both init functions under b.go, where
+// internal/coverage/cformat.AddUnit merges their matching counters.
+func TestSuppliedProfileRejectsMergedInitCounters(t *testing.T) {
+	t.Parallel()
+	requireAuditFailure(t, "merged-init", "a.go:3: cmd/cover reports counters under b.go")
 }
 
 const signatureSource = `package sample
@@ -205,7 +241,7 @@ func TestSuppliedProfileRejectsSkippedBodies(t *testing.T) {
 		{"if x {} else/*note*/{}", "5.16,5.16"},
 	} {
 		t.Run(tt.body, func(t *testing.T) {
-			requireAuditFailure(t, "empty-span:"+tt.span+":"+tt.body, "internal/sample/sample.go:"+tt.span)
+			requireAuditFailure(t, "invalid-span:"+tt.span+" 0 0:"+tt.body, "internal/sample/sample.go:"+tt.span)
 		})
 	}
 }
@@ -216,7 +252,7 @@ func TestMalformedCoordinatesNameFileAndSpan(t *testing.T) {
 	t.Parallel()
 	for _, span := range []string{"5.x,6.1", "5.3", "5.3,6", "x.3,6.1"} {
 		t.Run(span, func(t *testing.T) {
-			requireAuditFailure(t, "invalid-span:"+span+":return true", "internal/sample/sample.go:"+span)
+			requireAuditFailure(t, "invalid-span:"+span+" 1 0:return true", "internal/sample/sample.go:"+span)
 		})
 	}
 }
@@ -236,7 +272,7 @@ func TestTruncatedExpressionCannotShiftOccurrence(t *testing.T) {
 // return matching its prefix (docs/development.md, "The uncovered-branch audit").
 func expressionAndGuard(t *testing.T, span string) []block {
 	t.Helper()
-	return profileBlocks(t, "return false /* why */ || true", span+" 1 1", "7.2,7.14 1 0")
+	return profileBlocks(t, "return false /* why */ || true", "4.2,4.7 1 1", span+" 1 1", "7.2,7.14 1 0")
 }
 
 // TestABlockGoEndsInsideATrailingCommentIsRead: Go's cover tool ends a block
@@ -258,33 +294,34 @@ func TestSuppliedProfileAcceptsGoBlockEnds(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name, body, span, counts, want string
+		covered                        []string
 	}{
-		{"if header", "return true", "4.2,4.7", "1 0", "if x"},
-		{"empty body", "// nothing", "4.8,4.8", "0 0", ""},
-		{"empty case", "switch x {\ncase true:\n}", "6.11,6.11", "0 0", ""},
-		{"empty select clause", "select { default: }", "5.20,5.20", "0 0", ""},
-		{"empty else", "if x {} else {}", "5.16,5.16", "0 0", ""},
-		{"empty else after comment", "if x {} else /*note*/{}", "5.16,5.16", "0 0", ""},
-		{"else if header", "if x {} else /* else */ if !x {}", "5.27,5.33", "1 0", "if !x"},
-		{"leading nested block", "{ println(1) }", "4.7,4.7", "0 0", ""},
-		{"before label", "println(x)\nagain:\n\tif x { goto again }", "5.3,6.1", "1 0", "println(x)"},
-		{"labeled loop", "println(x)\nagain:\n\tfor x { break again }", "5.3,7.8", "2 0", "println(x) again: for x"},
-		{"before loop brace", "for /* first\n second */ { break }", "5.3,6.1", "1 0", "for"},
-		{"literal in condition", "if func() bool { return x }() { return true }", "5.3,5.18", "1 0", "if func() bool"},
-		{"condition after semicolon", "if y := x; /* first\nsecond\nthird */ y { return true }", "5.3,7.12", "1 0", "if y := x; y"},
-		{"assignment after brace", "s := []int{\n\t1,\n}; _ = s", "5.3,8.1", "2 0", "s := []int{ 1, }; _ = s"},
-		{"return after commented brace", "var _ = []bool{\ntrue, /* first\n second */ }; return true", "5.3,8.1", "2 0", "var _ = []bool{ true, }; return true"},
-		{"code after comment", "println(x) /* first\n second */ return true", "5.3,7.1", "2 0", "println(x) return true"},
-		{"comment gap", "println(x) /* first\n second\n third */ return true", "5.3,6.1", "1 0", "println(x)"},
-		{"closing brace on its own line", "var _ = []bool{\ntrue,\n}", "5.3,7.1", "1 0", "var _ = []bool{ true,"},
-		{"range header", "for range []bool{\ntrue,\n} { return true }", "5.3,7.1", "1 0", "for range []bool{ true,"},
-		{"multiline literal", "var _ = `a\r\nb`", "5.3,7.1", "1 0", "var _ = `a\r\nb`"},
+		{"if header", "return true", "4.2,4.7", "1 0", "if x", []string{"5.3,6.1 1 1"}},
+		{"empty body", "// nothing", "4.8,4.8", "0 0", "", nil},
+		{"empty case", "switch x {\ncase true:\n}", "6.11,6.11", "0 0", "", []string{"5.3,5.12 1 1"}},
+		{"empty select clause", "select { default: }", "5.20,5.20", "0 0", "", []string{"5.3,5.10 1 1"}},
+		{"empty else", "if x {} else {}", "5.16,5.16", "0 0", "", []string{"5.3,5.8 1 1", "5.9,5.9 0 1"}},
+		{"empty else after comment", "if x {} else /*note*/{}", "5.16,5.16", "0 0", "", []string{"5.3,5.8 1 1", "5.9,5.9 0 1"}},
+		{"else if header", "if x {} else /* else */ if !x {}", "5.27,5.33", "1 0", "if !x", []string{"5.3,5.8 1 1", "5.9,5.9 0 1", "5.34,5.34 0 1"}},
+		{"leading nested block", "{ println(1) }", "4.7,4.7", "0 0", "", []string{"5.5,5.17 1 1"}},
+		{"before label", "println(x)\nagain:\n\tif x { goto again }", "5.3,6.1", "1 0", "println(x)", []string{"7.2,7.7 1 1", "7.9,7.19 1 1"}},
+		{"labeled loop", "println(x)\nagain:\n\tfor x { break again }", "5.3,7.8", "2 0", "println(x) again: for x", []string{"7.10,7.21 1 1"}},
+		{"before loop brace", "for /* first\n second */ { break }", "5.3,6.1", "1 0", "for", []string{"6.14,6.19 1 1"}},
+		{"literal in condition", "if func() bool { return x }() { return true }", "5.3,5.18", "1 0", "if func() bool", []string{"5.20,5.30 1 1", "5.35,5.48 1 1"}},
+		{"condition after semicolon", "if y := x; /* first\nsecond\nthird */ y { return true }", "5.3,7.12", "1 0", "if y := x; y", []string{"7.14,7.27 1 1"}},
+		{"assignment after brace", "s := []int{\n\t1,\n}; _ = s", "5.3,8.1", "2 0", "s := []int{ 1, }; _ = s", nil},
+		{"return after commented brace", "var _ = []bool{\ntrue, /* first\n second */ }; return true", "5.3,8.1", "2 0", "var _ = []bool{ true, }; return true", nil},
+		{"code after comment", "println(x) /* first\n second */ return true", "5.3,7.1", "2 0", "println(x) return true", nil},
+		{"comment gap", "println(x) /* first\n second\n third */ return true", "5.3,6.1", "1 0", "println(x)", []string{"7.11,8.1 1 1"}},
+		{"closing brace on its own line", "var _ = []bool{\ntrue,\n}", "5.3,7.1", "1 0", "var _ = []bool{ true,", nil},
+		{"range header", "for range []bool{\ntrue,\n} { return true }", "5.3,7.1", "1 0", "for range []bool{ true,", []string{"7.5,7.18 1 1"}},
+		{"multiline literal", "var _ = `a\r\nb`", "5.3,7.1", "1 0", "var _ = `a\r\nb`", nil},
 		// cmd/cover's codeRanges counts the scanned literal without CRs.
 		// Two missing bytes put its last code line before the closing quote.
-		{"shortened raw literal", "var _ = `a\r\nb\r\n`", "5.3,7.1", "1 0", "var _ = `a\r\nb\r\n`"},
+		{"shortened raw literal", "var _ = `a\r\nb\r\n`", "5.3,7.1", "1 0", "var _ = `a\r\nb\r\n`", nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := profileSpan(t, tt.body, tt.span, tt.counts)
+			got := profileSpan(t, tt.body, tt.span, tt.counts, tt.covered...)
 			if len(got) != 1 || got[0].Statement != tt.want {
 				t.Fatalf("uncovered blocks = %+v, want %q", got, tt.want)
 			}
@@ -318,7 +355,10 @@ func TestNormaliseStatementText(t *testing.T) {
 
 func TestSuppliedProfileIgnoresPackagesOutsideAuditScope(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := auditRoot(t)
+	const redirected = "package sample\n//line sample.go:3\nfunc init() { return }\n"
+	writeAuditFixture(t, root, "internal/sample/other_test.go", redirected)
+	writeAuditFixture(t, root, "internal/sample/ignored.go", "//go:build ignore\n\n"+redirected)
 	writeAuditFixture(t, root, "internal/sample/sample.go", "package sample\nfunc f() {\n panic(\"unreachable\")\n}\n")
 	path := writeAuditFixture(t, root, "coverage.out", "mode: atomic\n"+
 		modulePath+"internal/sample/sample.go:3.2,3.22 1 0\n"+
@@ -329,6 +369,11 @@ func TestSuppliedProfileIgnoresPackagesOutsideAuditScope(t *testing.T) {
 	if len(got) != 1 || got[0].File != "internal/sample/sample.go" || got[0].Statement != `panic("unreachable")` {
 		t.Fatalf("uncovered blocks = %+v, want only internal/sample/sample.go's panic", got)
 	}
+}
+
+func TestSuppliedProfileRejectsTestFile(t *testing.T) {
+	t.Parallel()
+	requireAuditFailure(t, "test-file", "test file internal/sample/sample_test.go")
 }
 
 func TestSuppliedProfileRejectsPathsOutsideModule(t *testing.T) {
@@ -391,18 +436,16 @@ func freshnessFixture(t *testing.T, name string, newer bool) (root, path string)
 
 func identicalGuards(t *testing.T, counts ...int) []block {
 	t.Helper()
-	root := t.TempDir()
-	source := "package sample\nfunc f(guard bool) error {\n"
-	profile := "mode: count\n"
-	for i, count := range counts {
-		source += " if guard { return nil }\n"
-		// Reverse profile order to require source-order ordinals.
-		profile = strings.Replace(profile, "mode: count\n", fmt.Sprintf("mode: count\n%sinternal/sample/sample.go:%d.13,%d.25 1 %d\n", modulePath, i+3, i+3, count), 1)
+	source := "package sample\nfunc f(guard bool) error {\n" +
+		strings.Repeat(" if guard { return nil }\n", len(counts)) + " return nil\n}\n"
+	fallback := len(counts) + 3
+	lines := []string{fmt.Sprintf("%d.2,%d.12 1 1", fallback, fallback)}
+	// Reverse profile order to require source-order ordinals.
+	for i := len(counts) - 1; i >= 0; i-- {
+		line := i + 3
+		lines = append(lines, fmt.Sprintf("%d.13,%d.25 1 %d", line, line, counts[i]), fmt.Sprintf("%d.2,%d.11 1 1", line, line))
 	}
-	source += " return nil\n}\n"
-	writeAuditFixture(t, root, "internal/sample/sample.go", source)
-	path := writeAuditFixture(t, root, "coverage.out", profile)
-	return uncoveredBlocks(t, root, path)
+	return profileSource(t, source, lines...)
 }
 
 func TestIdenticalGuardsCannotExchangeCoverage(t *testing.T) {
@@ -415,29 +458,26 @@ func TestDuplicateCounterCannotShiftOccurrence(t *testing.T) {
 	requireAuditFailure(t, "duplicate-counter", "duplicate coverage span internal/sample/sample.go:3.13,3.25")
 }
 
+// Dropping the first covered guard would give the uncovered third guard
+// the second guard's exclusion (docs/development.md, "The uncovered-branch audit").
+func TestMissingCounterCannotShiftOccurrence(t *testing.T) {
+	requireAuditFailure(t, "missing-counter", "missing coverage span internal/sample/sample.go:3.13,3.25")
+}
+
 func TestEditsAboveExcludedGuardPreserveExclusion(t *testing.T) {
-	for _, edit := range []struct {
-		name, beforeFunction, beforeGuard string
-	}{
-		{name: "outside_function", beforeFunction: "// An unrelated comment.\n\nfunc other() { return }\n"},
+	const guard = " panic(\"unreachable\")\n}\n"
+	listed := profileSource(t, "package sample\nfunc f() {\n"+guard, "3.2,3.22 1 0")
+	listed[0].Category = "unreachable-by-invariant"
+	listed[0].Reason = "synthetic guard invariant"
+	t.Run("outside_function", func(t *testing.T) {
+		checkExclusions(t, profileSource(t, "package sample\n// An unrelated comment.\n\nfunc other() { return }\nfunc f() {\n"+guard,
+			"4.16,4.24 1 1", "6.2,6.22 1 0"), listed)
+	})
+	t.Run("inside_function", func(t *testing.T) {
 		// A blank line keeps the added statement in a separate coverage range.
-		{name: "inside_function", beforeGuard: "// An unrelated comment.\n _ = 1\n\n"},
-	} {
-		t.Run(edit.name, func(t *testing.T) {
-			root := t.TempDir()
-			blocks := func(beforeFunction, beforeGuard string) []block {
-				source := "package sample\n" + beforeFunction + "func f() {\n" + beforeGuard + " panic(\"unreachable\")\n}\n"
-				writeAuditFixture(t, root, "internal/sample/sample.go", source)
-				line := 3 + strings.Count(beforeFunction+beforeGuard, "\n")
-				path := writeAuditFixture(t, root, "coverage.out", fmt.Sprintf("mode: count\n%sinternal/sample/sample.go:%d.2,%d.22 1 0\n", modulePath, line, line))
-				return uncoveredBlocks(t, root, path)
-			}
-			listed := blocks("", "")
-			listed[0].Category = "unreachable-by-invariant"
-			listed[0].Reason = "synthetic guard invariant"
-			checkExclusions(t, blocks(edit.beforeFunction, edit.beforeGuard), listed)
-		})
-	}
+		checkExclusions(t, profileSource(t, "package sample\nfunc f() {\n// An unrelated comment.\n _ = 1\n\n"+guard,
+			"4.2,5.1 1 1", "6.2,6.22 1 0"), listed)
+	})
 }
 
 func TestGroupedExclusionCountIsRejected(t *testing.T) {
@@ -532,6 +572,17 @@ func TestCoverageAuditFailure(t *testing.T) {
 		checkExclusions(t, identicalGuards(t, 0, 1, 0), listed)
 		return
 	}
+	if scenario == "missing-counter" {
+		uncovered := profileSource(t, "package sample\nfunc f(guard bool) error {\n"+
+			strings.Repeat(" if guard { return nil }\n", 3)+" return nil\n}\n",
+			"3.2,3.11 1 1", "4.2,4.11 1 1", "4.13,4.25 1 1",
+			"5.2,5.11 1 1", "5.13,5.25 1 0", "6.2,6.12 1 1")
+		checkExclusions(t, uncovered, []block{{
+			File: "internal/sample/sample.go", Function: "f", Statement: "return nil", Occurrence: 2,
+			Category: "unreachable-by-invariant", Reason: "synthetic second guard invariant",
+		}})
+		return
+	}
 	if scenario == "duplicate-counter" {
 		profileSource(t, "package sample\nfunc f(guard bool) error {\n"+
 			strings.Repeat(" if guard { return nil }\n", 3)+" return nil\n}\n",
@@ -550,6 +601,15 @@ func TestCoverageAuditFailure(t *testing.T) {
 		expressionAndGuard(t, "5.3,5.15")
 		return
 	}
+	if scenario == "merged-init" {
+		root := auditRoot(t)
+		writeAuditFixture(t, root, "internal/sample/a.go", "package sample\n//line b.go:3\nfunc init() { if 1 == 2 { return } }\n")
+		writeAuditFixture(t, root, "internal/sample/b.go", "package sample\n\nfunc init() { if 1 == 1 { return } }\n")
+		const file = modulePath + "internal/sample/b.go:"
+		path := writeAuditFixture(t, root, "coverage.out", "mode: count\n"+file+"3.15,3.25 1 2\n"+file+"3.27,3.35 1 1\n")
+		uncoveredBlocks(t, root, path)
+		return
+	}
 	if input, ok := strings.CutPrefix(scenario, "redirected:"); ok {
 		span, function, _ := strings.Cut(input, ":")
 		profileSource(t, "package sample\n//line other.go:1\n"+function+"\n", span+" 1 0")
@@ -559,14 +619,10 @@ func TestCoverageAuditFailure(t *testing.T) {
 		profileSource(t, signatureSource, span+" 1 1", "2.51,2.59 1 0", "3.57,3.65 1 0")
 		return
 	}
-	if input, ok := strings.CutPrefix(scenario, "empty-span:"); ok {
-		span, body, _ := strings.Cut(input, ":")
-		profileSpan(t, body, span, "0 0")
-		return
-	}
 	if input, ok := strings.CutPrefix(scenario, "invalid-span:"); ok {
-		span, body, _ := strings.Cut(input, ":")
-		profileSpan(t, body, span, "1 0")
+		line, body, _ := strings.Cut(input, ":")
+		span, counts, _ := strings.Cut(line, " ")
+		profileSpan(t, body, span, counts)
 		return
 	}
 	if counts, ok := strings.CutPrefix(scenario, "invalid-counts:"); ok {
@@ -579,14 +635,22 @@ func TestCoverageAuditFailure(t *testing.T) {
 		profile(t, root)
 		return
 	}
+	if scenario == "test-file" {
+		root := auditRoot(t)
+		const file = "internal/sample/sample_test.go"
+		writeAuditFixture(t, root, file, "package sample\nfunc f() { return }\n")
+		path := writeAuditFixture(t, root, "coverage.out", "mode: count\n"+modulePath+file+":2.12,2.20 1 1\n")
+		uncoveredBlocks(t, root, path)
+		return
+	}
 	if rel, ok := strings.CutPrefix(scenario, "noncanonical-profile:"); ok {
-		root := t.TempDir()
+		root := auditRoot(t)
 		path := writeAuditFixture(t, root, "coverage.out", "mode: atomic\n"+modulePath+rel+":1.1,1.2 1 0\n")
 		uncoveredBlocks(t, root, path)
 		return
 	}
 	if count, ok := strings.CutPrefix(scenario, "foreign-profile-"); ok {
-		root := t.TempDir()
+		root := auditRoot(t)
 		path := writeAuditFixture(t, root, "coverage.out", fmt.Sprintf("mode: count\nexample.com/foreign/internal/file.go:1.1,1.2 1 %s\n", count))
 		uncoveredBlocks(t, root, path)
 		return
