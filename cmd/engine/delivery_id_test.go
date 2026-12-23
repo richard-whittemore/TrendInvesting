@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -504,7 +505,8 @@ func TestFlexConflictKeepsEarlierRecords(t *testing.T) {
 
 // A resumed log naming two different inputs under one ID is refused
 // whatever their sources, and whether or not a delivery flag is set
-// (ADR 0027). Identical copies are not a conflict.
+// (ADR 0027). One log never holds two groups for an ID, so an identical
+// copy within it is refused too: the resume would apply it twice.
 func TestRecoveredInputsConflictAcrossSources(t *testing.T) {
 	adapter := adapterInput(t, "shared", 2, flexHash)
 	flex := adapter
@@ -514,9 +516,8 @@ func TestRecoveredInputsConflictAcrossSources(t *testing.T) {
 	entry := func(in event.Envelope) journal.Entry { return journal.Entry{Kind: journal.KindInput, Envelope: in} }
 	err := checkRecoveredInputs("run-1.log", []journal.Entry{entry(adapter), entry(flex)})
 	requireText(t, err, "shared", "run-1.log", "sequence 2", "sequence 3")
-	if err := checkRecoveredInputs("run-1.log", []journal.Entry{entry(adapter), entry(copied)}); err != nil {
-		t.Errorf("an identical copy was refused: %v", err)
-	}
+	err = checkRecoveredInputs("run-1.log", []journal.Entry{entry(adapter), entry(copied)})
+	requireText(t, err, "shared", "run-1.log", "sequence 3", "repeats")
 }
 
 // The resume refuses the contradictory log before it creates anything,
@@ -542,6 +543,87 @@ func TestAResumeRefusesContradictoryInputsWithoutDeliveryFlags(t *testing.T) {
 	resumed.logPath, resumed.outPath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal")
 	resumed.resumePath = crashed.logPath
 	refuse(t, "a contradictory resumed log", resumed, on.ID)
+	if _, err := os.Stat(resumed.logPath); !os.IsNotExist(err) {
+		t.Error("the refused resume left a durable log behind")
+	}
+}
+
+// A record under an ID the run already holds that this build cannot decode
+// stops the run with no note at its turn: whether it is a copy cannot be
+// established, so it may not settle and let later records run (ADR 0027,
+// AGENTS.md rule 5).
+func TestUndecodableRecordUnderDeliveredIDStops(t *testing.T) {
+	on, _ := switchPair(t)
+	later := operatorRecord(t, on.At.Add(time.Hour))
+	d := startDeliveryRun(t, deliveryOptions(t))
+	writeFile(t, filepath.Join(d.inbox.dir, "0.json"), string(on.Encode()))
+	d.exchange(t, "first", on.ID, "first")
+	var fields map[string]any
+	if err := json.Unmarshal(on.Encode(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["schema_version"] = 99
+	changed, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(d.inbox.dir, "a.json"), string(changed))
+	writeFile(t, filepath.Join(d.inbox.dir, "b.json"), string(later.Encode()))
+	d.exchange(t, "next")
+	requireText(t, d.guard.failure(), "a.json", on.ID)
+	d.checkNotes(t, "a.json", false)
+	d.checkNotes(t, "b.json", false)
+}
+
+// A record that cannot be read stops the run at its turn, so records
+// before it are delivered and a conflict before it is reported first
+// (ADR 0027, "re-delivery on request").
+func TestUnreadableRecordStopsAtItsTurn(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	old := operatorRecord(t, time.Date(2024, time.January, 2, 15, 0, 0, 0, time.UTC))
+	on, _ := switchPair(t)
+	d := startDeliveryRun(t, deliveryOptions(t))
+	writeFile(t, filepath.Join(d.inbox.dir, "0.json"), string(old.Encode()))
+	d.exchange(t, "first", old.ID, "first")
+	oldOff, err := operator.KillSwitch(event.KillSwitchPayload{AccountID: "joint", AsOf: old.At, Engaged: false, Operator: "owner", Detail: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(d.inbox.dir, "a.json"), string(on.Encode()))
+	writeFile(t, filepath.Join(d.inbox.dir, "b.json"), string(oldOff.Encode()))
+	unreadable := filepath.Join(d.inbox.dir, "c.json")
+	writeFile(t, unreadable, string(old.Encode()))
+	if err := os.Chmod(unreadable, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o600) })
+	d.exchange(t, "next", on.ID)
+	requireText(t, d.guard.failure(), "b.json", old.ID)
+	d.checkNotes(t, "a.json", true)
+	d.checkNotes(t, "b.json", false)
+	d.checkNotes(t, "c.json", false)
+}
+
+// The resume refuses a log repeating one input under its ID before it
+// creates anything: applying both copies would count it twice (ADR 0027).
+func TestAResumeRefusesARepeatedInput(t *testing.T) {
+	dir := t.TempDir()
+	crashed := boostOptions(t, dir)
+	crashed.logPath = filepath.Join(dir, "run-1.log")
+	on, _ := switchPair(t)
+	recordedLog(t, crashed.logPath, crashed,
+		func(comp composition, _ time.Time) event.Envelope {
+			return on.Envelope(2, comp.strategyVersion, comp.configurationHash)
+		},
+		func(comp composition, _ time.Time) event.Envelope {
+			return on.Envelope(3, comp.strategyVersion, comp.configurationHash)
+		})
+	resumed := boostOptions(t, dir)
+	resumed.logPath, resumed.outPath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal")
+	resumed.resumePath = crashed.logPath
+	refuse(t, "a resumed log repeating an input", resumed, "repeats")
 	if _, err := os.Stat(resumed.logPath); !os.IsNotExist(err) {
 		t.Error("the refused resume left a durable log behind")
 	}

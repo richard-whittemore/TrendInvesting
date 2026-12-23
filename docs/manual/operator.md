@@ -192,7 +192,12 @@ it. The engine refuses it. Record it again with the current time. Up to five min
 engine may run on machines whose clocks differ by that much.
 
 A file the engine cannot read (hand-edited, damaged, or holding more than
-one record) is never used.
+one record) is never used. If such a file claims an ID the engine already
+holds (under `id` in any capitalization), whether it is a copy cannot be
+told, so the engine treats it as a conflict: it stops at that file with no
+note, as for two files that disagree. A file the system will not let the
+engine open (its permissions, say) stops the engine at its turn in name
+order, after the files before it are delivered.
 The engine refuses a record file without recording it if a field name
 appears twice or uses the wrong capitalization, even inside the payload.
 One the engine refuses (for another account, backdated before a later kill

@@ -303,17 +303,36 @@ log locations and sequence numbers. That happens in two ways:
 - Two logs in the engine's log folder hold different operator inputs under
   one ID (checked on every start with `-operator`, fresh or resumed).
 - The log being resumed holds two different inputs under one ID, whatever
-  their sources, and whether or not `-operator` or `-cash-ledger` is set. The
-  message starts `-resume <log>:` and ends `so the run cannot start`.
+  their sources, and whether or not `-operator` or `-cash-ledger` is set, or
+  holds the same input twice: one log holds one entry per input ID, and a
+  resume would apply both. The message starts `-resume <log>:` and ends
+  `so the run cannot start`.
 
-A log an older build wrote can already hold such a contradiction, so moving
-an inbox file aside does not clear either refusal. The same input copied
-into a resumed log is not a contradiction: an original log and its resumed
-copy start normally. Shadow replay checks each log alone, so it does not
-find a disagreement between two logs. To check a log folder before
-installing a build, start that build against a copy of the folder in a
-scratch directory, with the account's `-operator` inbox copied beside it, in
-dry-run, and look for this refusal.
+Moving an inbox file aside clears neither refusal. In the two-logs case, a
+log an older build wrote can already hold the contradiction. A resume never
+reads another build's log: a resume across builds is refused before this
+check. The same input in an original log and in the run that resumed it is
+not a contradiction: they start normally. Shadow replay checks each log
+alone, so it does not find a disagreement between two logs.
+
+To check a log folder for the two-logs case before installing a build, start
+that build against a copy of the folder in a scratch directory, with the
+account's `-operator` inbox copied beside it. The engine checks the logs
+only after its earlier startup checks pass, so set the copy up to pass them:
+
+- a copy of the account's configuration with its mode set to dry-run, run
+  with `-mode dry-run` (the installed configurations are paper, and the
+  engine refuses dry-run against them);
+- an `-approval` for a fresh run that names the copy's latest log, as
+  [restart](restart.md#starting-a-fresh-run) says, since a fresh start in a
+  folder that holds logs is refused without one;
+- the copied inbox and its files owned by a user other than the one running
+  the check, and not root, with the mode the
+  [inbox steps](operator.md#the-operator-inbox) give.
+
+Any other refusal, from the mode, the approval or the inbox, means the check
+did not run and says nothing about the logs. The check passed only when the
+engine prints `listening on <socket>` and waits for the adapter; stop it then.
 
 1. Stop the adapter. Preserve its [pending file and outbox](redelivery.md),
    the service output, the logs and the files named in the error. Open an
@@ -332,20 +351,36 @@ dry-run, and look for this refusal.
    will be out of order. Leave the adapter stopped for investigation.
 4. End the stop the way its case needs, once the investigation says which
    input is right:
-   - **An inbox file or a Flex record in a running run:** for an
-     instruction, move the conflicting file out of the inbox, unchanged (the
-     [inbox steps](operator.md#the-operator-inbox)). A Flex record cannot be
-     moved aside, and a resume of the same run reads the same index, so it
-     stops again: start a fresh run once the reader's files are reconciled
-     with IBKR's statement ([restart](restart.md)). A fresh run starts with
-     an empty Flex index.
-   - **Two logs that disagree at startup:** move the log holding the input
-     you do not want, unchanged, into the quarantine folder
-     ([durable log runbook](../runbooks/durable-log.md), "An unrecoverable
-     log", step 2), then start a fresh run. Never edit or delete a log.
-   - **A resumed log that contradicts itself:** it cannot be resumed. Keep
-     it, move it unchanged into the quarantine folder as above, and start a
-     fresh run as [restart](restart.md) says.
+   - **An operator file in a running run:** move the conflicting file out
+     of the inbox, unchanged (the
+     [inbox steps](operator.md#the-operator-inbox)).
+   - **A Flex record in a running run:** a Flex record cannot be moved
+     aside, and a resume of the same run reads the same index, so it stops
+     again. If the reader's files now hold one record for the ID and the
+     conflict is only with the previous run's index, a fresh run clears it:
+     it starts with an empty Flex index ([restart](restart.md)). If the
+     reader's files still hold both records under the ID (a transfer and a
+     cost, say), a fresh run reads both again and stops again. Leave the
+     account stopped and open an issue for a reader or data correction that
+     keeps the evidence. Approve another run only once a search of both
+     files for the ID finds one record.
+   - **Two logs that disagree at startup, or a resumed log that
+     contradicts itself:** a log is evidence of a run's state, not only of
+     the conflicting input, and a log that contradicts itself cannot be
+     resumed. Before moving any log, go through the history of every
+     affected run: outstanding orders, any incident left in force (a Halted
+     account), any sale it attempted, and which later runs and approvals
+     name the log. Moving a log loses that history: the engine checks the
+     next approval against the latest log left in the folder, and the
+     adapter refuses to start while a log its recent run names is missing.
+     Only where the investigation shows the remaining logs and IBKR's
+     records establish the account's state, move the log, unchanged, into
+     the quarantine folder ([durable log runbook](../runbooks/durable-log.md),
+     "An unrecoverable log", step 2), reconcile the account with IBKR, and
+     start a fresh run from a starting book you have checked, as
+     [restart](restart.md) says. Never edit or delete a log. If the
+     remaining evidence cannot establish a safe restart, keep the account
+     stopped for the owner.
 
 ## What can go wrong, and what the program does then
 

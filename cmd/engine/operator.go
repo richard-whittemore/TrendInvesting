@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -155,12 +157,19 @@ type inboxRecord struct {
 	// undecodable is why the file is not a record; it is refused at its
 	// turn.
 	undecodable error
+	// claimed are the IDs an undecodable file names, under any casing of
+	// "id": one the run already holds stops the run at its turn.
+	claimed []string
+	// unreadable is why the file could not be read; it stops the run at
+	// its turn.
+	unreadable error
 }
 
 // pending returns the files not yet settled, in file-name order, each
 // with its record or why it cannot be decoded; deliver settles each at its
-// turn, so a stop leaves every later file unsettled. A listing or a record
-// that cannot be read is an error, which stops the run.
+// turn, so a stop leaves every later file unsettled. A listing that
+// cannot be read is an error, which stops the run; a record that cannot be
+// read stops it at its turn.
 func (b *operatorInbox) pending() ([]inboxRecord, error) {
 	noted, err := os.ReadDir(b.notes)
 	if err != nil {
@@ -200,12 +209,13 @@ func (b *operatorInbox) pending() ([]inboxRecord, error) {
 				if errors.Is(err, fs.ErrNotExist) {
 					continue
 				}
-				return nil, fmt.Errorf("engine: read the operator record %s, which could be a kill switch, so the run cannot decide with it unread: %w", name, err)
+				records = append(records, inboxRecord{name: name, unreadable: fmt.Errorf("engine: read the operator record %s, which could be a kill switch, so the run cannot decide with it unread: %w", name, err)})
+				continue
 			}
 			var decodeErr error
 			if r, decodeErr = operator.Decode(raw); decodeErr != nil {
 				// Refused at its turn, so a stop before it leaves it unsettled.
-				records = append(records, inboxRecord{name: name, undecodable: decodeErr})
+				records = append(records, inboxRecord{name: name, undecodable: decodeErr, claimed: claimedIDs(raw)})
 				continue
 			}
 			b.decoded[name] = r
@@ -247,7 +257,15 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 			return next, nil
 		default:
 		}
+		if r.unreadable != nil {
+			return next, r.unreadable
+		}
 		if r.undecodable != nil {
+			if id, held := b.holds(r.claimed); held {
+				// Whether it is a copy cannot be established, so it is
+				// neither noted nor passed (ADR 0027; AGENTS.md rule 5).
+				return next, fmt.Errorf("engine: operator record %s claims %s, which the run already holds, but cannot be decoded (%w), so it is not settled and the run stops for a person to investigate", r.name, id, r.undecodable)
+			}
 			b.refuse(r.name, r.undecodable)
 			continue
 		}
@@ -270,6 +288,49 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 		next = after
 	}
 	return next, nil
+}
+
+// holds returns the first of ids that an earlier log or this run holds.
+func (b *operatorInbox) holds(ids []string) (string, bool) {
+	for _, id := range ids {
+		if _, ok := b.delivered[id]; ok {
+			return id, true
+		}
+		if b.recorder != nil {
+			if _, ok := b.recorder.Committed(id); ok {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
+// claimedIDs returns every string value of a top-level key matching "id"
+// in any casing, as encoding/json would match it, repeats included, so a
+// file claiming a held ID under any of them is caught. A file that is not
+// a JSON object claims none.
+func claimedIDs(raw []byte) []string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil
+	}
+	var ids []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return ids
+		}
+		key, _ := tok.(string)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return ids
+		}
+		var id string
+		if strings.EqualFold(key, "id") && json.Unmarshal(value, &id) == nil && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // skipCopy settles only an identical copy. Neither kind of note may

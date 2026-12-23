@@ -86,7 +86,9 @@ func (d deliveredInputs) lookup(in event.Envelope, recorder *journal.Recorder, l
 // flags this run sets: the resume applies every recovered group, and the
 // recorder indexes only the first, so the second would be history no
 // delivery check saw (ADR 0027, amendment "re-delivery on request").
-// Identical copies pass.
+// An identical copy is refused too: one log commits one group per input
+// ID, so a copy within it would be applied twice. Copies are legitimate
+// only across logs (deliveredInputs.restore).
 func checkRecoveredInputs(log string, entries []journal.Entry) error {
 	seen := deliveredInputs{}
 	for _, entry := range entries {
@@ -98,7 +100,7 @@ func checkRecoveredInputs(log string, entries []journal.Entry) error {
 			if err := original.check(in); err != nil {
 				return fmt.Errorf("engine: -resume %s: %s input at sequence %d: %w, so the run cannot start", log, in.Source, in.Sequence, err)
 			}
-			continue
+			return fmt.Errorf("engine: -resume %s: %s input %s at sequence %d repeats the input at sequence %d; one log holds one group per input ID, and the resume would apply both, so the run cannot start", log, in.Source, in.ID, in.Sequence, original.input.Sequence)
 		}
 		seen[in.ID] = loggedInput{input: in, log: log}
 	}

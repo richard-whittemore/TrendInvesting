@@ -565,8 +565,8 @@ func TestARecordAnEarlierLayoutDeliveredIsNotRecordedTwice(t *testing.T) {
 
 // TestARecordUnreadableAtRunTimeStopsTheDelivery: a record that cannot be
 // read after the start-up check (one placed by hand with another mode) may
-// be a kill switch, so the delivery stops with an error rather than deciding
-// with it unread (fail closed, ADR 0019).
+// be a kill switch, so the delivery stops with an error at its turn rather
+// than deciding with it unread (fail closed, ADR 0019).
 func TestARecordUnreadableAtRunTimeStopsTheDelivery(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any file")
@@ -583,8 +583,9 @@ func TestARecordUnreadableAtRunTimeStopsTheDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(record, 0o600) })
-	if _, err := inbox.pending(); err == nil || !strings.Contains(err.Error(), r.FileName()) {
-		t.Errorf("pending() = %v, want an error naming the unreadable record", err)
+	records, err := inbox.pending()
+	if err != nil || len(records) != 1 || records[0].unreadable == nil || !strings.Contains(records[0].unreadable.Error(), r.FileName()) {
+		t.Errorf("pending() = %+v, %v, want the record held with an error naming it", records, err)
 	}
 }
 
