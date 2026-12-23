@@ -386,10 +386,11 @@ once through the end of the journal the reporter read. A fill recorded
 after delivery can make that count stale. A channel that already received
 the page does not get a revised copy.
 
-If a fill cannot be read, or its client order ID names no order the log
-planned or a sale not yet released (a damaged ID may hide a sale's), check
-the executions at IBKR for **every sale back to 98% already released in
-that log**. Each affected cancellation or
+If a fill cannot be read or names no order this log released, check the
+executions at IBKR for **every sale back to 98% already released in
+that log**. A damaged ID may hide a sale's ID, even if it matches a
+planned buy that was never released. The exception is an ordinary order
+the approval carries over from the previous run. Each affected cancellation or
 failure page warns that the quantities cannot be reconciled and gives no
 remaining quantity. The same warning applies to an individual sale if a
 fill uses different quantity units, exceeds the shares left or reuses a
@@ -406,11 +407,13 @@ A fill the engine refused that names a released sale, or a fill naming
 another account, is evidence those shares may have sold even though the log
 counts none of them: the page warns that the quantities cannot be reconciled
 and gives no remaining quantity. A fill ID belongs to the account, not to one
-order, so a fill ID already counted for one order and reported again under
-another puts the sales of both in doubt the same way, and counts nothing
-more. A fill of an order the fresh run's approval carries over from the run
-before names no sale of this log and puts none in doubt, except a fill of the
-incident's own sale back to 98%: that puts every sale of this log in doubt,
+order. If the engine counted a fill or its verdict is unknown, a later
+report of that fill ID under another order puts both sales in doubt and
+adds no shares to the count. This applies even if the first fill was
+marked as refused in a log read without the journal's verdicts.
+
+The carry-over exception excludes the incident's own sale back to
+98%. A fill of that sale puts every sale already released in this log in doubt
 and sends no "sale back to 98% filled" message of its own, so after a restart
 check IBKR's executions of that sale before any hand sale, since the earlier
 run's failed-sale page counted none of them. A terminal report the engine

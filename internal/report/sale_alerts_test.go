@@ -244,6 +244,51 @@ func TestFillIDReusedAcrossSalesDoubtsBoth(t *testing.T) {
 	}
 }
 
+// A mark cannot prove the engine left the account's fill ID unused
+// (risklimit.CheckFill, manual, "What triggers an alert").
+func TestEnvelopeReaderDoubtsReuseOfMarkedFillID(t *testing.T) {
+	for _, first := range []string{"sale-a", "carried", "unknown"} {
+		t.Run(first, func(t *testing.T) {
+			s := newStream(t)
+			if first == "carried" {
+				s.approveIncidentAt(0, 7, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{first}, nil)
+			}
+			if first == "sale-a" {
+				s.salePlanned(0, first)
+				s.saleReleased(0, first, true)
+			}
+			s.twFill(1, "f1", first, 5)
+			s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-failed:f1", day(1),
+				event.InputProcessingFailedPayload{InputID: "f1", InputType: event.FillEventType, Outcome: event.OutcomeProcessingFailed, Reason: "failed"})
+			s.salePlanned(2, "sale-b")
+			s.saleReleased(2, "sale-b", true)
+			s.add(event.FillEventType, event.FillTargetWeightVersion, "reused", day(2),
+				event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "sale-b", FillID: "f1", InstrumentID: "SPY",
+					Side: event.OrderSideSell, Quantity: 20, Price: 97, Commission: 1, FilledAt: day(2)})
+			s.lifecycle(3, "end:sale-b", "sale-b", event.OrderLifecycleStatusCanceled)
+			want := 1
+			if first == "sale-a" {
+				s.lifecycle(3, "end:sale-a", first, event.OrderLifecycleStatusCanceled)
+				want++
+			}
+			got, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fills := ofKind(got, report.KindSaleFilled); len(fills) != 0 {
+				t.Errorf("counted a disputed fill: %s", fills[0].Body)
+			}
+			failed := ofKind(got, report.KindSaleFailed)
+			if len(failed) != want {
+				t.Fatalf("got %d cancellations, want %d", len(failed), want)
+			}
+			for _, a := range failed {
+				checkUnreconciledSale(t, a, "0 of 20 filled", "20 unfilled")
+			}
+		})
+	}
+}
+
 // The sale-filled notice states a firm remainder only while the order may
 // still fill and the count is reconciled (docs/manual/alerts-and-dashboard.md,
 // "What triggers an alert").
@@ -338,10 +383,10 @@ func TestDisputedCountNeverReadsComplete(t *testing.T) {
 	checkUnreconciledSale(t, a, "20 of 20 filled", "0 unfilled")
 }
 
-// A readable fill for a planned order that is not a sale (an ordinary
+// A readable fill for a released order that is not a sale (an ordinary
 // buy) says nothing about any sale, so a failed sale keeps its definite
 // remainder (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
-func TestFailedSaleIgnoresFillOfAnotherPlannedOrder(t *testing.T) {
+func TestFailedSaleIgnoresFillOfAnotherReleasedOrder(t *testing.T) {
 	s := newStream(t)
 	s.salePlanned(0, "sale")
 	s.saleReleased(0, "sale", true)
@@ -468,6 +513,7 @@ func TestUnmatchedFillWarnsEveryReleasedSale(t *testing.T) {
 		{"whitespace", " ", false},
 		{"unknown", "another", false},
 		{"planned only", "future", false},
+		{"unreleased buy", "buy", false},
 		{"unknown version without ID", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -480,6 +526,11 @@ func TestUnmatchedFillWarnsEveryReleasedSale(t *testing.T) {
 			}
 			s.salePlanned(1, "future")
 			switch {
+			case tc.client == "buy":
+				s.planned(1, "buy", 15)
+				s.add(event.FillEventType, event.FillTargetWeightVersion, "late", day(1),
+					event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "buy", FillID: "late", InstrumentID: "SPY",
+						Side: event.OrderSideBuy, Quantity: 15, Price: 100, Commission: 1, FilledAt: day(1)})
 			case tc.client == "":
 				s.add(event.FillEventType, 99, "late", day(1), map[string]int{"quantity": 15})
 			case tc.unreadable:

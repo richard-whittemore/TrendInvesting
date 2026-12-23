@@ -73,9 +73,9 @@ type sale struct {
 	// disputed: the count itself may be wrong (no verdict, a conflicting
 	// resend), so a full count is no evidence the sale is complete.
 	disputed bool
-	// markedEnd: a terminal report on the sale came in a log with a refusal
-	// mark the envelope-only reader cannot place, so the engine may have
-	// refused it and the sale may still be working or be made again.
+	// markedEnd: a refusal mark names a terminal report on the sale,
+	// directly or because it puts every input in doubt (refusalMarks).
+	// The sale may still be working or be made again.
 	markedEnd bool
 }
 
@@ -149,22 +149,26 @@ func (sl *sale) completeOutcome() string {
 // remainder uncertain without adding shares (ADR 0019, "Alerting"), and so
 // does a refused fill that names a released sale, or one naming another
 // account: the log then holds evidence those shares may have sold. A fill ID
-// is the account's, not one order's (risklimit.CheckFill), so counted holds
-// every accepted fill's ID with its order, and one reported again under
-// another order puts every sale of both in doubt and counts nothing.
+// is the account's, not one order's (risklimit.CheckFill), so fillOrders
+// remembers the order for each accepted or undecided fill. Reuse under
+// another order puts both sales in doubt and counts nothing.
 // The envelope-only path uses boostRejections.readsFill and passes a fill
 // the log marks refused as undecided. An unreadable fill or one with no
 // exact match puts every sale released so far in doubt
 // (docs/manual/alerts-and-dashboard.md, "What triggers an alert"). Never
-// trust a partially decoded order ID. A readable fill for a planned order
-// that is not a sale (in planned) says nothing about any sale.
-func (s sales) fill(account string, e event.Envelope, accepted, decided bool, planned map[string]bool, counted map[string]string) (func() Alert, bool) {
+// trust a partially decoded order ID. An ordinary order matches only if
+// this log released it or the approval carries it over.
+func (s sales) fill(account string, e event.Envelope, accepted, decided bool, releasedOrCarried map[string]bool, fillOrders map[string]string) (func() Alert, bool) {
 	var p event.TargetWeightFillPayload
 	err := read(e, targetWeightFillVersions, &p)
 	sl := s[p.ClientOrderID]
-	if err == nil && sl == nil && planned[p.ClientOrderID] {
-		if !s.reused(counted, p) && decided && accepted && p.AccountID == account {
-			counted[p.FillID] = p.ClientOrderID
+	reused := err == nil && s.reused(fillOrders, p)
+	if err == nil && !reused && !decided {
+		fillOrders[p.FillID] = p.ClientOrderID
+	}
+	if err == nil && sl == nil && releasedOrCarried[p.ClientOrderID] {
+		if !reused && decided && accepted && p.AccountID == account {
+			fillOrders[p.FillID] = p.ClientOrderID
 		}
 		return nil, false
 	}
@@ -177,7 +181,7 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 		}
 		return nil, false
 	}
-	if s.reused(counted, p) {
+	if reused {
 		return nil, false
 	}
 	if !decided {
@@ -205,7 +209,7 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 		sl.unreconciled = true
 		return nil, false
 	}
-	counted[p.FillID] = p.ClientOrderID
+	fillOrders[p.FillID] = p.ClientOrderID
 	sl.fills[p.FillID] = p
 	sl.filled += p.Quantity
 	want, got := sl.released.Quantity, sl.filled
@@ -239,11 +243,11 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 	}, true
 }
 
-// reused reports whether p's fill ID was counted for another order, and if
-// so puts the sales of both orders in doubt (risklimit.CheckFill: a fill ID
-// is the account's; fail closed, AGENTS.md).
-func (s sales) reused(counted map[string]string, p event.TargetWeightFillPayload) bool {
-	order, ok := counted[p.FillID]
+// reused reports whether the engine counted or may have counted p's fill
+// ID for another order. If so, both sales are in doubt (risklimit.CheckFill,
+// fail closed, AGENTS.md).
+func (s sales) reused(fillOrders map[string]string, p event.TargetWeightFillPayload) bool {
+	order, ok := fillOrders[p.FillID]
 	if !ok || order == p.ClientOrderID {
 		return false
 	}

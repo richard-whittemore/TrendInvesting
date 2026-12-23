@@ -317,18 +317,18 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
 	pending := sales{}
-	// Every planned order's client order ID, sale or not, and every order
-	// the run's approval carries in force from the run before: a fill
-	// naming none of them may carry a damaged sale ID (sales.fill).
-	plannedIDs := map[string]bool{}
+	// A fill can name an order this log released or an ordinary order
+	// the approval carries over. A plan alone leaves the ID in doubt
+	// (sales.fill).
+	releasedOrCarried := map[string]bool{}
 	// releasedIDs holds every order this log released, sale or not: a
 	// terminal report naming none of them, an order the approval carries
 	// included (it may never have been released), may be a released sale's
 	// under a damaged ID.
 	releasedIDs := map[string]bool{}
-	// countedFills holds each accepted fill's ID with its order: a fill ID
-	// is the account's (risklimit.CheckFill, sales.reused).
-	countedFills := map[string]string{}
+	// A fill ID belongs to the account. Remember the order for accepted
+	// and undecided fills (risklimit.CheckFill, sales.reused).
+	fillOrders := map[string]string{}
 	// Only envelope-only callers lack the journal's verdict for each report
 	// (orderLifecycles) and must judge fills here by the gate's rule. A fill
 	// the log marks refused is undecided there, so that path never counts
@@ -388,10 +388,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		if engine != nil {
 			decided = !marks.names(e.ID)
 			if e.Type == event.FillEventType && !decided {
-				// A fill the log marks refused, or may, applies nothing to the
-				// simulated gate and reserves no fill ID, but still names its
-				// order (refusedReport); the sale stays in doubt (fill,
-				// undecided).
+				// A marked fill names its order but adds nothing to the
+				// simulated gate. sales.fill still remembers its fill ID
+				// because the engine may have counted it (refusalMarks).
 				engine.refusedReport(e)
 				engineReads = false
 			} else {
@@ -440,7 +439,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				// puts this log's sales in doubt (sales.fill).
 				for _, id := range in.ScopeOrderIDs {
 					if id != "" && id != in.SaleClientOrderID {
-						plannedIDs[id] = true
+						releasedOrCarried[id] = true
 					}
 				}
 				ordersUnknown = in.State == event.EngineStateDegraded && e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion
@@ -563,7 +562,6 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if err := read(e, plannedVersions, &p); err != nil {
 				return nil, err
 			}
-			plannedIDs[p.ClientOrderID] = true
 			pending.plan(p)
 			incident.planned(p)
 			if sell, ok := plannedHeldBack(p); ok && isMomentum(strategy) {
@@ -590,22 +588,24 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				return nil, err
 			}
 			releasedIDs[p.ClientOrderID] = true
+			releasedOrCarried[p.ClientOrderID] = true
 			if a, ok := pending.release(account, e, p); ok {
 				out = append(out, a)
 			}
 		case event.FillEventType:
 			// An unread fill raises no sale alert. UnreadReportAlerts
 			// pages it (ADR 0019, "Alerting").
-			if write, ok := pending.fill(account, e, engineReads, decided, plannedIDs, countedFills); ok {
+			if write, ok := pending.fill(account, e, engineReads, decided, releasedOrCarried, fillOrders); ok {
 				text[len(out)] = write
 				out = append(out, Alert{})
 			}
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
-			// A report that does not read may have ended any released sale,
-			// and one the engine refused (or the log marks refused) ends
-			// nothing but may have ended the sale it names: either leaves
-			// that sale in doubt, so no notice states a firm remainder
+			// An unreadable report may have ended any released sale. A
+			// terminal report the journal says the engine refused ends
+			// nothing here but leaves the sale it names in doubt. The
+			// envelope-only reader still pages a marked cancellation
+			// without a firm remainder
 			// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
 			if read(e, lifecycleVersions, &p) != nil {
 				for _, sl := range pending {
