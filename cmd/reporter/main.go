@@ -868,6 +868,11 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 	return journal.RecoverLog(pathlessReader{f})
 }
 
+// errNoStatedCause stands in for a path error that names no cause, so a
+// failed read is never reduced to nil or to a claim that the file ended early
+// (docs/manual/alerts-and-dashboard.md, "What they read").
+var errNoStatedCause = errors.New("read failed with no stated cause")
+
 // withoutPath strips host paths from an alert (docs/manual/alerts-and-dashboard.md,
 // "What they read"). It keeps the causes of a joined failure but not the text
 // of any error that wraps the path error or the join. A fault is never reduced
@@ -886,7 +891,10 @@ func withoutPath(err error) error {
 		if joinedErr := errors.Join(causes...); joinedErr != nil {
 			return joinedErr
 		}
-		return io.ErrUnexpectedEOF
+		return errNoStatedCause
+	}
+	if pathErr.Err == nil {
+		return errNoStatedCause
 	}
 	if errors.Is(pathErr.Err, io.EOF) {
 		return io.ErrUnexpectedEOF

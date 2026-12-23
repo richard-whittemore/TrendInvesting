@@ -237,13 +237,21 @@ func (emptyJoin) Unwrap() []error { return nil }
 
 func TestStrippingAPathKeepsAFaultWithNoCauses(t *testing.T) {
 	const path = "/var/lib/host-only/joint.log"
-	fault := &fs.PathError{Op: "read", Path: path, Err: emptyJoin{}}
-	if err := withoutPath(fault); err == nil || strings.Contains(err.Error(), path) {
-		t.Fatalf("withoutPath(%v) = %v, want a non-nil path-free fault", fault, err)
-	}
-	read := &faultRecorder{r: pathlessReader{&failingRead{fault}}}
-	if _, err := read.Read(make([]byte, 1)); err == nil || read.fault == nil {
-		t.Fatalf("Read = %v, recorded %v, want a read fault", err, read.fault)
+	for name, fault := range map[string]error{
+		"empty multi-error": &fs.PathError{Op: "read", Path: path, Err: emptyJoin{}},
+		"no cause":          &fs.PathError{Op: "read", Path: path, Err: nil},
+	} {
+		err := withoutPath(fault)
+		if err == nil || strings.Contains(err.Error(), path) {
+			t.Fatalf("%s: withoutPath = %v, want a non-nil path-free fault", name, err)
+		}
+		if !errors.Is(err, errNoStatedCause) {
+			t.Errorf("%s: withoutPath = %v, want it to say the read failed with no stated cause", name, err)
+		}
+		read := &faultRecorder{r: pathlessReader{&failingRead{fault}}}
+		if _, err := read.Read(make([]byte, 1)); err == nil || read.fault == nil {
+			t.Fatalf("%s: Read = %v, recorded %v, want a read fault", name, err, read.fault)
+		}
 	}
 }
 
