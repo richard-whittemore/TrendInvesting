@@ -254,7 +254,8 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		line("account %s (%s): %d session(s) compared, the first %s, the last %s", r.account, r.strategy, len(days), days[0], days[len(days)-1])
 	}
 	// olderIdentity is set when a log under older rules holds a strategy
-	// identity difference: no rules change explains one, so it fails the
+	// identity difference, or the candidate's identity was refused for one
+	// (IdentityRefused): no rules change explains either, so it fails the
 	// replay like a log under the current rules (ADR 0016;
 	// docs/manual/shadow-replay.md, "Logs recorded under older rules").
 	olderIdentity := false

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,12 +81,6 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 	for _, path := range paths {
 		reports = append(reports, shadowLog(ctx, path, build))
 	}
-	// An interrupted replay proves nothing, whichever log it stopped in, so
-	// it never reaches a verdict (docs/manual/shadow-replay.md, "Reading the
-	// result").
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("engine shadow-replay: interrupted before every log was replayed, so nothing is proved: %w", err)
-	}
 	// Only logs recorded under the current rules decide the result, so only
 	// their differences are declared (docs/manual/shadow-replay.md, "Logs
 	// recorded under older rules").
@@ -102,8 +97,18 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 			unused = append(unused, d)
 		}
 	}
-	pass, err := shadow.WriteReport(out, build, reports, unused...)
+	var report bytes.Buffer
+	pass, err := shadow.WriteReport(&report, build, reports, unused...)
 	if err != nil {
+		return fmt.Errorf("engine shadow-replay: %w", err)
+	}
+	// An interrupted replay proves nothing, whichever step it stopped in, so
+	// it is checked just before the verdict is published and never reaches
+	// one (docs/manual/shadow-replay.md, "Reading the result").
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("engine shadow-replay: interrupted before the verdict, so nothing is proved: %w", err)
+	}
+	if _, err := io.Copy(out, &report); err != nil {
 		return fmt.Errorf("engine shadow-replay: %w", err)
 	}
 	if !pass {
@@ -247,6 +252,12 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	}
 	// The configuration supplies the strategy ID (ADR 0016), even when
 	// this build composes newer rules than the log records.
+	// The composed version is checked before any early stop below, so a
+	// configuration hashed differently cannot skip it (ADR 0016).
+	if err := shadow.CheckComposedVersion(comp.strategyVersion); err != nil {
+		report.IdentityRefused = true
+		return fail("%v", err)
+	}
 	candidateID, candidateRules, _, err := event.DecomposeStrategyVersion(comp.strategyVersion)
 	if err != nil {
 		report.IdentityRefused = true

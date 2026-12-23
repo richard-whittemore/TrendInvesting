@@ -345,9 +345,10 @@ read, or names another reason, is not that. A run records that mark only for
 fills, order reports, retirements and clearances, never for a close, so
 today every close the candidate refuses fails its log. A refused close's
 decisions are still compared with the log's too. In a log under older rules
-a refused close is reported and, like that log's differences, does not decide
-the result: its line ends `reported for investigation, and this log does not
-decide the result`, and you investigate it before approving.
+a refused close is reported and, like that log's differences other than a
+strategy identity difference, does not decide the result: its line ends
+`reported for investigation, and the refused close itself does not decide the
+result`, and you investigate it before approving.
 
 A log holding only a valid header is reported as `abandoned start, nothing to
 compare`: a start that crashed or was refused before its first record
@@ -596,8 +597,10 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
   more ("Logs under a former account name", above).
 - **Sessions recorded under older rules, as a gate.** Those logs are
   re-decided and their differences printed, but they do not fail the
-  replay, except for a strategy identity difference or an account left with
-  no session compared (see "Logs recorded under older rules"). Only sessions recorded under the current rules version are
+  replay, except for a strategy identity difference, a refused candidate
+  identity, a log naming no readable account, or an account left with no
+  session compared (the full list is under "Logs recorded under older
+  rules"). Only sessions recorded under the current rules version are
   proved; the per-account line names the first of them.
 
 ## Where it is tested
@@ -717,7 +720,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `… log(s) recorded under older rules name no account` and `FAIL` | Fails the replay: those logs cannot be replayed and the account cannot be read from the configuration they open with, so an account with no session compared may be missed. Each such log's own line says `names no account that can be read` | Find which account's folder it came from and copy it again. If the server's copy is the same, copying cannot help: the log is in a format that records no `account_id` where this build reads it. Check in that engine's installed configuration which account it runs, and that the report compares a session for that account and strategy up to the most recent close; only then leave that one log out of the copy and run again, keeping the original. If you cannot tell whose log it is, do not approve the install, and report it as a defect |
 | `a log recorded under older rules holds a strategy identity difference` and `FAIL` | Fails the replay: no rules change explains a candidate decision carrying another strategy ID or rules version than it was composed under | Do not approve the install; fix the candidate so every decision carries the composed identity (ADR 0016) |
 | `the candidate's strategy identity was refused, which no rules change explains, so this log fails the replay` | In a log under older rules, the candidate's composed strategy ID or rules version was refused before replay; fails the replay as it does for a log under the current rules | Do not approve the install; fix the candidate's composition (ADR 0016) |
-| `interrupted before every log was replayed, so nothing is proved` | The replay was stopped (a signal) before its end; no verdict is printed and it fails | Run it again to its end |
+| `interrupted before the verdict, so nothing is proved` | The replay was stopped (a signal) before its verdict was printed; no verdict is printed and it fails | Run it again to its end |
 | `Logs recorded under older rules` | Reports those logs and their differences; they do not decide the result, except as the `no session compared`, `name no account` and `strategy identity difference` rows say | Read them; each difference should be what a rules change since explains |
 | `declared but not seen` | Lists the declaration; does not fail the replay. For the committed logs' `expected.json`, `make check` fails on it | Check the change does what its declaration says; for the committed logs, remove the entry |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |

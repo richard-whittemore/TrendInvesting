@@ -1139,10 +1139,14 @@ func TestShadowRefusedIdentityInAnOlderLogFails(t *testing.T) {
 	current := boostDryRunLog(t)
 	recovery := recoverFile(t, current)
 	older := rewriteLog(t, "older.log", recovery, underRules(t, recovery.Header, "1.20.0"), nil, nil)
-	for _, tc := range []struct{ name, version string }{
-		{"wrong composed strategy", "momentum/1.46.0+candidate-build"},
-		{"unreadable composed version", "garbage"},
-		{"composed rules not numbers", "boost/1.x+candidate-build"},
+	for _, tc := range []struct {
+		name, version string
+		rehash        bool
+	}{
+		{"wrong composed strategy", "momentum/1.46.0+candidate-build", false},
+		{"unreadable composed version", "garbage", false},
+		{"composed rules not numbers", "boost/1.x+candidate-build", false},
+		{"composed rules not numbers, configuration hashed differently", "boost/1.x+candidate-build", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := liveStrategies
@@ -1153,6 +1157,10 @@ func TestShadowRefusedIdentityInAnOlderLogFails(t *testing.T) {
 					c, err := strategy.composeRecorded(path, raw, build, asOf)
 					if err == nil && filepath.Base(path) == "older.log" {
 						c.strategyVersion = tc.version
+						if tc.rehash {
+							c.configEnvelope.StrategyVersion = tc.version
+							c.configurationHash = "another-hash"
+						}
 					}
 					return c, err
 				}
@@ -1187,7 +1195,10 @@ func TestShadowInterruptedReplayFails(t *testing.T) {
 	}
 	var out bytes.Buffer
 	err := parseAndRunWithBuild(ctx, []string{"shadow-replay", current, older}, &out, candidateBuild)
-	if err == nil || strings.Contains(out.String(), "PASS:") {
-		t.Fatalf("want an interrupted replay to fail, got %v\n%s", err, out.String())
+	// The command masks its error text (account names), so the cause is read
+	// from the text.
+	if err == nil || !strings.Contains(err.Error(), "interrupted before the verdict, so nothing is proved: "+context.Canceled.Error()) ||
+		strings.Contains(out.String(), "PASS:") || strings.Contains(out.String(), "FAIL:") {
+		t.Fatalf("want an interrupted replay to stop before any verdict, got %v\n%s", err, out.String())
 	}
 }

@@ -104,7 +104,22 @@ type group struct {
 // cannot be read, or whose rules version is not dot-separated numbers: a
 // defect of the candidate's identity (ADR 0016), never explained by a rules
 // change.
-var ErrComposedIdentity = errors.New("shadow: the candidate's composed strategy identity is refused")
+var ErrComposedIdentity = errors.New("the candidate's composed strategy identity is refused")
+
+// CheckComposedVersion refuses a composed strategy version that cannot be
+// read or whose rules version is not dot-separated numbers, wrapping
+// ErrComposedIdentity (ADR 0016). It runs before anything else is compared,
+// so no early stop of a log can skip it.
+func CheckComposedVersion(composedVersion string) error {
+	_, rules, _, err := event.DecomposeStrategyVersion(composedVersion)
+	if err != nil {
+		return fmt.Errorf("shadow: cannot read the candidate's composed strategy version: %w (%w)", err, ErrComposedIdentity)
+	}
+	if _, ok := rulesNumbers(rules); !ok {
+		return fmt.Errorf("shadow: the candidate's composed rules version %q is not dot-separated numbers (%w)", rules, ErrComposedIdentity)
+	}
+	return nil
+}
 
 // Replay applies every input of recovery to candidate, composed exactly as
 // the engine composes its handler (a journal.Recorder behind a
@@ -119,13 +134,11 @@ var ErrComposedIdentity = errors.New("shadow: the candidate's composed strategy 
 // A log that commits nothing, or opens with a decision, is refused: it is
 // not a run, and is never read as one with no sessions.
 func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Handler, composedVersion string) (Run, error) {
-	strategy, rules, _, err := event.DecomposeStrategyVersion(composedVersion)
-	if err != nil {
-		return Run{}, fmt.Errorf("%w: shadow: cannot read the candidate's composed strategy version: %w", ErrComposedIdentity, err)
+	if err := CheckComposedVersion(composedVersion); err != nil {
+		return Run{}, err
 	}
-	if _, ok := rulesNumbers(rules); !ok {
-		return Run{}, fmt.Errorf("%w: shadow: the candidate's composed rules version %q is not dot-separated numbers", ErrComposedIdentity, rules)
-	}
+	// CheckComposedVersion has just read the version, so this cannot fail.
+	strategy, rules, _, _ := event.DecomposeStrategyVersion(composedVersion)
 	groups, err := groupsOf(recovery.Entries)
 	if err != nil {
 		return Run{}, err
