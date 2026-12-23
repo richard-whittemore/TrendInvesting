@@ -500,8 +500,10 @@ with: the part **after the last `@`** in the full key (on paper it begins
 must match the [installed account](#reading-the-account). Paste the whole
 key, including that ending, and let the shell take the account from it
 (`${key##*@}` is everything after the last `@`) rather than typing the
-number. For Boost, after defining `engine_account` above (for the IRA use
-`instance=trad-ira`):
+number. The snippet below takes the installed account from the engine's
+configuration (`engine_account`) and checks the key's ending against it
+before anything is written. For Boost, after defining `engine_account` above
+(for the IRA use `instance=trad-ira`):
 
 ```sh
 instance=boost
@@ -514,12 +516,18 @@ sudo -u ti-operator operator acknowledge -inbox "/var/lib/trend-investing/engine
 
 If the key's account is not the installed one, the `[ ... ]` test stops the
 line and nothing is written: check the key and the instance. `operator
-acknowledge` checks the same thing itself: when the key holds an `@` and
+acknowledge` makes a narrower check of its own: it compares `-account` with
+the key, not with the installed account. When the key holds an `@` and
 `-account` is not exactly the part after its last `@`, it refuses at once,
 exits non-zero and writes nothing (the error says `-account "..." is not the
-account the alert key ends with "..."`). A key with no `@` names no account,
-so the tool cannot check it; the engine still refuses one recorded for
-another account than it decides.
+account the alert key ends with "..."`). It cannot tell whether `-inbox` is
+the right engine's inbox, so choosing the right instance is still yours. A
+key with no `@` names no account, so the tool cannot check it; the engine
+still refuses one recorded for another account than it decides. This check
+is in the operator built from this repository; the server's `operator`
+stays on its hand-installed build until the next engine install (see the
+"Built today and not built yet" table), and until then a mismatched
+acknowledgement is recorded and then refused by the engine, as before.
 
 Put the key in single quotes: it can hold `|` and other characters your
 shell would otherwise read. `-detail` is optional here; `-at` works as for

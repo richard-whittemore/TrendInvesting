@@ -191,8 +191,8 @@ func acknowledge(args []string, out io.Writer) error {
 	key = &trimmed
 	// A key that names an account ends with "@" and its IBKR account ID, and
 	// the engine journals and refuses an acknowledgement for another account
-	// than it decides, leaving the alert repeating (docs/manual/operator.md,
-	// "Acknowledging an alert"). A mismatch is refused here, before anything
+	// than it decides, leaving the alert repeating (ADR 0019, "Alerting";
+	// docs/manual/operator.md, "Acknowledging an alert"). A mismatch is refused here, before anything
 	// is written. A key with no "@" names no account and is recorded as
 	// before; an empty -account is left to the payload's own refusal.
 	if i := strings.LastIndex(*key, "@"); i >= 0 && *c.account != "" && (*key)[i+1:] != *c.account {

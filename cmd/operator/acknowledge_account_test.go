@@ -49,7 +49,8 @@ func TestAnAcknowledgementForAnotherAccountThanItsKeyIsRefusedAtOnce(t *testing.
 
 // TestAnAcknowledgementMatchingItsKeysAccountIsRecorded: -account equal to
 // the part after the key's last "@" is recorded, an "@" earlier in the key
-// (an order and its instrument in an engine-state scope) included.
+// (an order and its instrument in an engine-state scope) included
+// (docs/manual/operator.md, "Acknowledging an alert").
 func TestAnAcknowledgementMatchingItsKeysAccountIsRecorded(t *testing.T) {
 	for _, key := range []string{
 		"reconciliation:recon-1@DU0000000",
@@ -71,7 +72,8 @@ func TestAnAcknowledgementMatchingItsKeysAccountIsRecorded(t *testing.T) {
 // TestAnAcknowledgementOfAKeyWithNoAccountIsCheckedAsBefore: a key with no
 // "@" names no account (a Gateway's logged-out key names its host), so the
 // tool cannot check -account against it and records it as before; an empty
-// -account is still refused as the payload refuses it.
+// -account is still refused as the payload refuses it
+// (docs/manual/operator.md, "Acknowledging an alert").
 func TestAnAcknowledgementOfAKeyWithNoAccountIsCheckedAsBefore(t *testing.T) {
 	inbox := t.TempDir()
 	if _, err := invoke(t, "acknowledge", "-inbox", inbox, "-account", "joint", "-alert", "gateway-logged-out:ti-gateway", "-by", "owner", "-at", at); err != nil {
