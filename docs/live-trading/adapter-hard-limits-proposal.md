@@ -3,7 +3,11 @@
 ## Purpose and status
 
 **Proposal only. Nothing changes on either paper account.** The owner
-decision of 2026-12-17 sets the direction. Go still decides whether to
+approved this direction on 2026-12-17 (the architecture plan of that day,
+decision C, recorded on the issue tracker); it is not yet in ADR 0026,
+whose 2026-12-17 notes still describe the mirrored check. Nothing here is
+decided until the owner answers "What the owner must decide" below and the
+amendment is accepted. Go still decides whether to
 release an order. Python would stop rebuilding Go's verdict. Before each
 send it would check the order against its own reading of IBKR.
 
@@ -11,7 +15,8 @@ send it would check the order against its own reading of IBKR.
 point 3, “Hard limits are checked outside the strategy, in Go, and again in
 the adapter”, still requires the same checks from the same hashed
 configuration. Its note “how the adapter's check is built” describes today's
-scope. Step 2 would draft the amendment. Step 3 would build it. The engine's
+scope. After the owner's answers, the amendment is drafted, then the new
+checks are built and run beside the old ones ("Migration" below). The engine's
 gate stays unchanged throughout.
 
 ## Today's check
@@ -202,7 +207,10 @@ if cash is short or uncertain.
 For the joint account use `limits.max_exposure = 1.5`. Add the absolute
 value of each holding, all outstanding buys and the proposed buy.
 Use each contract's fresh IBKR last trade. Include manual and unconfirmed
-buys once each until filled shares appear or the order ends unfilled.
+buys once each. Count a buy's filled shares once they appear in the
+holdings, and keep its unfilled balance counted until that balance can no
+longer fill (as the IRA cash rule does); a cancellation request alone frees
+nothing.
 Give no credit for unfilled sells.
 The sum must be at most **150% of IBKR net liquidation**. This is a
 pre-trade test. A move above the cap alone never orders a sale or
@@ -234,7 +242,13 @@ These suggestions use the approximate starting sizes in
 `docs/live-trading/plan.md`, “What runs where”, `limits.max_order_fraction`
 and the buy limit premium from `limits.price_band`. Check them against
 the intended paper funding before adoption. Review them when capital
-changes. They are **not configured limits**.
+changes. They are **not configured limits**. ADR 0026 point 3 treats a
+limit that refuses an order the backtest made as a configuration error.
+A fixed dollar ceiling or daily cap can do exactly that after the account
+grows, so the amendment must say these two limits are exempt from that
+rule (a refusal stops and pages, and the owner raises the value). Every
+change of either value is a change of the hashed configuration, so it
+needs a fresh approved run (ADR 0026 point 6).
 
 This replaces `MAX_ORDER_FRACTION`. After a withdrawal or a loss, a buy
 under the dollar ceiling could exceed the old fraction of V. After
