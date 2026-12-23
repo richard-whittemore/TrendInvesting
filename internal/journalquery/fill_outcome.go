@@ -1,6 +1,7 @@
 package journalquery
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,9 @@ func recordsRefusals(version string) bool {
 type fillEvidence struct {
 	marks    map[int]journal.Refusal
 	recorded bool
+	// unpaired is why a mark cannot be paired with the report it refuses,
+	// naming the first such record, or nil.
+	unpaired error
 }
 
 // fillOutcomes pairs marks before filtering or collapsing redeliveries.
@@ -49,14 +53,12 @@ func fillOutcomes(j Journal) fillEvidence {
 	marks := journal.Refusals(entries)
 	// Refusals reads only decisions. A mark filed as an input cannot
 	// establish which report was refused (ADR 0027).
-	for _, entry := range entries {
+	for i, entry := range entries {
 		if entry.Kind != journal.KindDecision && entry.Envelope.Type == event.InputRefusedEventType {
-			return fillEvidence{marks: marks}
+			return fillEvidence{marks: marks, unpaired: fmt.Errorf("record %d: %s %s is recorded as an input, so which report it refuses is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)}
 		}
-	}
-	for _, mark := range marks {
-		if mark.Damaged != nil {
-			return fillEvidence{marks: marks}
+		if mark, marked := marks[i]; marked && mark.Damaged != nil {
+			return fillEvidence{marks: marks, unpaired: fmt.Errorf("record %d: %w", j.Records[i].Sequence, mark.Damaged)}
 		}
 	}
 	return fillEvidence{marks: marks, recorded: recordsRefusals(version)}

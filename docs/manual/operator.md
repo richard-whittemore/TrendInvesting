@@ -301,7 +301,7 @@ checks. The **last accepted switch** gives the state now, `engaged` or
 `released`.
 
 `journal-query operator` prints what you asked for, including requests
-journalled and then refused. It gives no verdict or current switch state. `journal-query
+journalled and then refused. A rebalance clearance the engine marked refused reads `refused, not cleared`; beyond that it gives no verdict or current switch state. `journal-query
 refusals` can show an **order** refused by the switch, never the refusal
 of the switch instruction. If the evidence is missing or unclear, follow
 the stop procedure above.

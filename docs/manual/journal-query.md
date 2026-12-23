@@ -53,11 +53,11 @@ Reports:
 | --- | --- |
 | `orders` | orders planned, released and refused, trades skipped (sized but not ordered), order lifecycle changes, and orders retired without being sent |
 | `fills` | fill reports with quantity (negative for a sell), price, commission, client order ID, execution ID, engine response and refusal reason |
-| `refusals` | refused orders, withheld sales back to 98% and engine-state changes (degraded, halted) |
+| `refusals` | refused orders, withheld sales back to 98%, engine-state changes (degraded, halted), and each fill, order status, retirement or clearance the engine refused (`report-refused`) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
 | `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, a split and its cash in lieu move it as the engine does, and a Turtle delisting closes it (below) |
 | `reconcile` | whether the fills agree with the account snapshots recorded in the journal; it fails, rather than report a clean result, when the log is empty or has a torn (uncommitted) tail, any journal compared nothing, or fills came after an account's last snapshot (`-allow-trailing-fills` accepts those). This is not the engine's morning reconciliation; the [glossary](glossary.md) ("Reconciled, reconciliation") tells the three apart |
-| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. It shows requested actions, including refused instructions. It gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
+| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. It shows requested actions, including refused instructions. A clearance the engine marked refused (from rules 1.43.0) reads `refused, not cleared`, with the engine's reason; beyond that it gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
 
 Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `-to 2026-12-31` (UTC dates, both ends inclusive of the whole day) and
@@ -126,8 +126,8 @@ and check IBKR's open orders. Read the `engine` column.
 - `accepted` means the engine accepted the report. Count each execution ID
   once for that order. A repeated accepted report appears once.
 - `refused` means the engine marked this report as refused. The `reason`
-  column gives its words. Keep the log private. The reason can name an
-  account. A refused report has its own row even if the same execution
+  column gives its words, with any account number masked to its last two
+  characters (`<account …67>`). Keep the log private. A refused report has its own row even if the same execution
   arrived again. IBKR may have made the trade. Rules 1.43.0 also used this
   mark when the engine counted a report and then failed
   ([engine](engine.md#a-report-counted-before-the-engine-failed)).
@@ -138,8 +138,21 @@ and check IBKR's open orders. Read the `engine` column.
   client order ID (`-`) and no recorded outcome.
 
 Only count `accepted` rows. Never clear an order while either ID or any
-execution is in doubt. `totals`, `positions` and `reconcile` still use
-the recorded fills, including refused reports. They cannot settle that question.
+execution is in doubt. `totals`, `positions` and `reconcile` leave out every
+fill the engine marked refused, as the engine's own book does, and count a
+later valid delivery of the same execution once; IBKR may still have made a
+refused trade, so `reconcile` can then show the account differing by its
+shares. On logs before rules 1.43.0, which mark nothing, they count every
+recorded fill. They cannot settle that question either.
+
+Every report but `fills` refuses a file holding a refusal mark it cannot pair
+with its report (`the engine's refusal mark cannot be paired with its report`):
+a mark naming another input, two marks on one input, a mark with no reason, or
+one recorded as an input. Whether the engine counted that report is not known.
+`fills` still lists the file, with every unmarked fill `not recorded`.
+
+Each report the engine refused is listed by `refusals` as `report-refused`,
+with the engine's reason (masked) and, in `detail`, the report's type and IDs.
 
 Why was an order not sent, and did the engine change state?
 
@@ -162,11 +175,16 @@ a dry-run engine's own report on an order it never sent
 (`synthetic-lifecycle-canceled`, below), each order retired without being
 sent (`retired`, below), and each trade the program sized
 but did not order (`skipped`, below). It prints no `working` or `pending` value, and it never shows an order you
-placed by hand. A released sell has ended in the log when the engine
-accepted a `lifecycle-canceled`, `lifecycle-invalid` or `retired` report,
-or the accepted executions for that ID cover the full quantity. Check
-[the log for a refusal](engine.md#a-venue-report-the-engine-refuses) before
-relying on an end report. `lifecycle-cancel-pending` may still fill. And with the adapter
+placed by hand. A released sell has ended in the log when it shows a
+`lifecycle-canceled`, `lifecycle-invalid` or `retired` row, or the
+`accepted` executions in `fills` for that ID cover the full quantity. A
+status or retirement the engine refused shows as
+`engine-refused-lifecycle-canceled`, `engine-refused-retired` and so on, with
+`refused by the engine:` and its reason at the end of the note: it did not
+end the order, which stays working for the engine
+([engine](engine.md#a-venue-report-the-engine-refuses)). On logs before rules
+1.43.0 nothing is marked, so an end row there is what was recorded, not
+proof the engine accepted it. `lifecycle-cancel-pending` may still fill. And with the adapter
 stopped, nothing IBKR does reaches the journal. So the check before any sale
 by hand is IBKR's own list of open orders, in its app; use `orders` to see
 which sells the program released and what IBKR last said of them
@@ -359,7 +377,7 @@ reports disagreements or fills no snapshot covers yet.
 
 ## What it reads, and what it does not
 
-The `fills` table reads `strategy.input.refused` version 1 beside its input.
+Every report reads `strategy.input.refused` version 1 beside its input.
 Version 2 means the engine counted a report and then failed. Every query
 refuses that file ([engine](engine.md#a-report-counted-before-the-engine-failed)).
 

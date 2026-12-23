@@ -404,11 +404,17 @@ strategies do. The refusal still reaches the adapter, which still stops.
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
   at IBKR, and open an issue.
 - [`journal-query fills`](journal-query.md) shows each refused fill with its
-  reason. Match both the client order ID and the execution ID at IBKR.
-  Count only `accepted` rows. If a refusal cannot be paired with its input,
-  unmarked fills show `not recorded`. Every query refuses a version 2 failure.
-- Other journal-query views, the comparison after the close, the daily summary
-  and the state page at the reporter's start still show or count a refused
+  reason, account numbers masked. Match both the client order ID and the
+  execution ID at IBKR. Count only `accepted` rows. If a refusal cannot be
+  paired with its input, unmarked fills show `not recorded`, and every other
+  journal-query report refuses the file. Every query refuses a version 2
+  failure.
+- Journal-query's `totals`, `positions` and `reconcile` count no refused
+  fill; `orders` lists a refused status or retirement as `engine-refused-...`,
+  not as an end; `operator` lists a refused clearance as `refused, not
+  cleared`; `refusals` lists every refused report (`report-refused`).
+- The comparison after the close, the daily summary and the state page at
+  the reporter's start still show or count a refused
   report like any other. The same applies to three of the
   adapter's own checks: which earlier runs' logs it still needs, whether an
   order is still open before planned maintenance, and whether the order named

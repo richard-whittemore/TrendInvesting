@@ -7,8 +7,10 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
@@ -55,6 +57,69 @@ type item struct {
 	// fill because its instrument stopped trading (ADR 0009). Exits for any
 	// other reason follow the fill that moved the holding, and are skipped.
 	delisted *event.CampaignExitedPayload
+	// rejected is a report the engine marked refused (refusedReport).
+	rejected *refusedReport
+}
+
+// refusedReport is a fill, an order status, a retirement or a clearance the
+// engine marked refused (strategy.input.refused version 1): it counted
+// nothing from it, so it is in no figure, never ends an order and clears
+// nothing (docs/manual/engine.md, "A venue report the engine refuses").
+// Exactly one payload pointer is set; reason is the engine's, masked.
+type refusedReport struct {
+	inputType, reason string
+	fill              *fill
+	lifecycle         *lifecycle
+	retired           *event.OrderRetiredPayload
+	cleared           *event.RebalanceClearedPayload
+}
+
+// instrument is the refused report's instrument, empty for a clearance.
+func (r refusedReport) instrument() string {
+	switch {
+	case r.fill != nil:
+		return r.fill.InstrumentID
+	case r.lifecycle != nil:
+		return r.lifecycle.InstrumentID
+	case r.retired != nil:
+		return r.retired.InstrumentID
+	}
+	return ""
+}
+
+// detail names the refused report: its type and the IDs it carries.
+func (r refusedReport) detail() string {
+	switch {
+	case r.fill != nil:
+		orderID := "-"
+		if r.fill.limit != nil {
+			orderID = r.fill.limit.ClientOrderID
+		}
+		return fmt.Sprintf("%s: %s %s, fill_id=%s, client_order_id=%s", r.inputType, r.fill.Kind, event.FormatQuantity(r.fill.Quantity, r.fill.QuantityScale), r.fill.id(), orderID)
+	case r.lifecycle != nil:
+		return fmt.Sprintf("%s: %s, %s", r.inputType, r.lifecycle.Status, r.lifecycle.Note)
+	case r.retired != nil:
+		return fmt.Sprintf("%s: %s", r.inputType, r.retired.ClientOrderID)
+	default:
+		// A clearance: the one payload left.
+		return fmt.Sprintf("%s: %s: %s", r.inputType, r.cleared.DecisionID, strings.Join(r.cleared.ClientOrderIDs, ";"))
+	}
+}
+
+// asRefused is it, a report the engine marked refused for reason, moved out
+// of every payload a view counts or lists as accepted.
+func (it item) asRefused(inputType, reason string) item {
+	it.rejected = &refusedReport{inputType: inputType, reason: reason, fill: it.fill, lifecycle: it.lifecycle, retired: it.retired, cleared: it.cleared}
+	it.fill, it.lifecycle, it.retired, it.cleared = nil, nil, nil, nil
+	return it
+}
+
+// maskAccounts masks every IBKR account number in a recorded refusal's
+// reason, keeping its last two characters so two accounts can still be told
+// apart: a reason can name another account's number
+// (docs/live-trading/lessons-2026-10.md L12; ADR 0028).
+func maskAccounts(s string) string {
+	return accountid.Replace(s, func(id string) string { return "<account …" + id[len(id)-2:] + ">" })
 }
 
 // fill is one execution in either fill version the queries read: a Turtle
@@ -95,14 +160,22 @@ type seenFill struct {
 	payload fill
 }
 
+// decode reads j for every view but the fills table. A report the engine
+// marked refused is read as a refusedReport, before redeliveries are
+// collapsed, so a refused fill never stands as the first delivery of an
+// execution the engine accepted. A mark that cannot be paired with its report
+// refuses the journal: whether the engine counted a report is then not known
+// (journal.Refusals; fail closed, AGENTS.md).
 func decode(j Journal) ([]item, error) {
-	return decodeRecords(j, fillEvidence{})
+	return decodeRecords(j, false)
 }
 
-// For the fills table, keep marked reports apart from the executions the
-// engine accepted. A refusal must never hide a later accepted delivery of
-// the same fill ID. Other views retain their original execution history.
-func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
+// decodeRecords is decode, or with fillsTable the fills table's reading: a
+// marked fill keeps its row, with its outcome, and a mark that cannot be
+// paired leaves every fill "not recorded" (docs/manual/journal-query.md). A
+// refusal must never hide a later accepted delivery of the same fill ID.
+func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
+	evidence := fillOutcomes(j)
 	var items []item
 	fills := map[string]seenFill{}
 	splits := map[string]item{}
@@ -224,6 +297,10 @@ func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: record %d: %w", j.Name, record.Sequence, err)
 		}
+		if mark, marked := evidence.marks[i]; marked && !fillsTable && mark.Damaged == nil {
+			items = append(items, it.asRefused(env.Type, maskAccounts(mark.Reason)))
+			continue
+		}
 		if it.split != nil {
 			// One corporate action is one fact under its envelope id: a
 			// redelivery is applied once, and the id stating another fact
@@ -260,7 +337,7 @@ func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
 			it.fill.outcome = "not recorded"
 			if mark, marked := evidence.marks[i]; marked {
 				if mark.Damaged == nil {
-					it.fill.outcome, it.fill.reason = "refused", mark.Reason
+					it.fill.outcome, it.fill.reason = "refused", maskAccounts(mark.Reason)
 				}
 				items = append(items, it)
 				continue
@@ -280,6 +357,9 @@ func decodeRecords(j Journal, evidence fillEvidence) ([]item, error) {
 			fills[it.fill.id()] = seenFill{seq: record.Sequence, payload: *it.fill}
 		}
 		items = append(items, it)
+	}
+	if !fillsTable && evidence.unpaired != nil {
+		return nil, fmt.Errorf("%s: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: %w", j.Name, evidence.unpaired)
 	}
 	attributeAccounts(items)
 	return items, nil

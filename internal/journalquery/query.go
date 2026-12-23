@@ -121,7 +121,7 @@ func Fills(journals []Journal, f Filter) (Table, error) {
 	}
 	t := Table{Columns: []string{"journal", "seq", "time", "instrument", "kind", "quantity", "price", "commission", "client_order_id", "fill_id", "engine", "reason"}}
 	for _, j := range journals {
-		items, err := decodeRecords(j, fillOutcomes(j))
+		items, err := decodeRecords(j, true)
 		if err != nil {
 			return Table{}, err
 		}
