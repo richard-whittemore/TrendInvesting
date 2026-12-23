@@ -1,6 +1,7 @@
 """Tests for the market-data step. Every response is synthetic; no network."""
 import datetime as dt
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -95,6 +96,60 @@ def daily(day, close, adjusted):
 
 
 class ClientTest(unittest.TestCase):
+    def test_retry_and_http_error_log_only_the_endpoint(self):
+        client, _, _ = make_client(429, 403)
+        url = massive.BASE + massive.DAILY + "private-path?cursor=private-query&apiKey=" + KEY
+        with self.assertLogs("marketdata", level="DEBUG") as logs, self.assertRaises(massive.MarketDataError) as caught:
+            client.get_url(url)
+        self.assertEqual(caught.exception.status, 403)
+        messages = "\n".join(logs.output + [str(caught.exception)])
+        for secret in ("private-path", "private-query", KEY, massive.DAILY):
+            self.assertNotIn(secret, messages)
+        self.assertIn("GET daily bars attempt 1", messages)
+        self.assertIn("429 from daily bars", messages)
+        self.assertIn("HTTP 403 from daily bars", messages)
+
+    def test_bad_pages_and_pagination_never_name_the_request_path(self):
+        path = massive.DAILY + "synthetic-secret-path"
+        page = dict(daily(DAY, 1, False), next_url=massive.BASE + path + "?cursor=private-query")
+        for pages, reason in (([{}], "unusable response"), ([dict(page, next_url="bad")], "invalid next_url"),
+                              ([page, page], "repeated a cursor")):
+            with self.subTest(reason=reason):
+                client, _, _ = make_client(*pages)
+                with self.assertRaisesRegex(massive.MarketDataError, reason) as caught:
+                    client.pages(path, {})
+                self.assertIn("daily bars", str(caught.exception))
+                self.assertNotIn(path, str(caught.exception))
+                self.assertNotIn("private-query", str(caught.exception))
+        with self.assertRaises(massive.MarketDataError) as caught:
+            massive.page_rows(path, [])
+        self.assertEqual(str(caught.exception), "missing pages from daily bars")
+
+    def test_rejected_urls_do_not_echo_the_authority(self):
+        client, opener, _ = make_client()
+        for url in ("https://" + KEY + "@invalid.example/", "https://[" + KEY + "]/"):
+            with self.subTest(url=url):
+                with self.assertRaises(massive.MarketDataError) as caught:
+                    client.get_url(url)
+                self.assertNotIn(KEY, str(caught.exception))
+        self.assertEqual(opener.requests, [])
+
+    def test_cli_does_not_print_a_transport_error_url_or_an_echoed_key(self):
+        from marketdata import __main__ as cli
+        url = massive.BASE + "/private-path?cursor=private-query&apiKey=" + KEY
+        for response, expected in ((http.client.BadStatusLine(url), "grouped bars"),
+                                   (FakeResponse(dict(grouped(bar("AAA")), adjusted=KEY)), "adjusted=false")):
+            client = massive.Client(KEY, opener=mock.Mock(side_effect=[response]))
+            with (self.subTest(expected=expected), tempfile.TemporaryDirectory() as d,
+                  mock.patch.object(massive, "load_key", return_value=KEY),
+                  mock.patch.object(massive, "Client", return_value=client),
+                  mock.patch.object(logging, "basicConfig"),
+                  mock.patch("sys.stderr", io.StringIO()) as err):
+                self.assertEqual(cli.main(["bars", "--out", d, "--asof", str(DAY)]), 1)
+                for secret in ("private-path", "private-query", KEY):
+                    self.assertNotIn(secret, err.getvalue())
+                self.assertIn(expected, err.getvalue())
+
     def test_key_goes_in_a_header_never_in_the_url(self):
         client, opener, _ = make_client(grouped(bar("AAA")))
         client.grouped(DAY)
@@ -184,7 +239,7 @@ class ClientTest(unittest.TestCase):
                                  "next_url": massive.BASE + massive.TICKERS + "?cursor=" + str(requests)})
 
         client = massive.Client(KEY, min_interval=0, opener=endless)
-        with self.assertRaisesRegex(massive.MarketDataError, "pagination of /v3/reference/tickers exceeded 300 pages"):
+        with self.assertRaisesRegex(massive.MarketDataError, "pagination of tickers exceeded 300 pages"):
             client.tickers(DAY, "CS")
         self.assertEqual(requests, 300)
 

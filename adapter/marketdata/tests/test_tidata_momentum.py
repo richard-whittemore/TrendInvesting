@@ -372,6 +372,15 @@ class MomentumHoldingsTest(unittest.TestCase):
             tidata.read_engine_log(str(log), engine="momentum")
         self.assertIn("positions", str(caught.exception))
 
+    def test_bad_position_reports_only_its_location_and_field(self):
+        marker = "synthetic-private-position"
+        positions = [{"instrument_id": "AAA"}, {"instrument_id": None, "note": marker}]
+        job = MomentumJob(self.tmp.name, inputs=[SNAPSHOT + ({"positions": positions},)])
+        status, _, err = job.main(after_settle(D(2026, 11, 30)))
+        self.assertEqual(status, 1)
+        self.assertNotIn(marker, err)
+        self.assertIn("line 4: cannot read holdings: invalid positions[1].instrument_id", err)
+
     def test_there_is_no_flag_for_the_holdings(self):
         job = MomentumJob(self.tmp.name, data=self.data)
         with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):

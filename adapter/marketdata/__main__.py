@@ -4,8 +4,10 @@
 --asof defaults to today's New York date. A session is refused (exit 1,
 nothing written) until its close plus the settle delay.
 
-Exit status 1 with a message on stderr when data is missing (nothing is
-written), for the caller to alert on. The Massive key comes from
+Failures exit 1 with a message on stderr. A failure before the hard link
+installs no new file at that name. Earlier files stay in place, as does
+the complete file if its directory sync fails after the link (ADR 0018).
+The Massive key comes from
 MASSIVE_API_KEY, --secrets-file, or the Mac Keychain, and is never printed;
 ``sectors`` and ``fx`` need no key, and ``encode`` reads only the recordings in DIR,
 never the network, and writes the engines' input stream to --stream.
@@ -65,6 +67,7 @@ def main(argv):
     settle = dt.timedelta(minutes=args.settle_minutes)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     split = lambda text: [s for s in text.split(",") if s]   # noqa: E731
+    key = None
     try:
         if args.what == "encode":
             if not args.stream or not args.first:
@@ -104,7 +107,8 @@ def main(argv):
             day = nyse_calendar.on_or_before(args.asof)
             print("\n".join(sectors.record_sectors(args.out, day, settle=settle)))
             return 0
-        client = massive.Client(massive.load_key(secrets_file=args.secrets_file))
+        key = massive.load_key(secrets_file=args.secrets_file)
+        client = massive.Client(key)
         if args.what == "backfill":
             print(history.backfill(client, args.out, args.asof, args.sessions, settle=settle))
             return 0
@@ -119,7 +123,8 @@ def main(argv):
             path = steps.run_bars(client, split(args.instruments), session,
                                   args.out, args.lookback_days, settle=settle)
     except Exception as e:   # includes MissingData, MarketDataError, AlreadyRecorded, CannotAdjust
-        print("marketdata failed: {}: {}".format(type(e).__name__, e), file=sys.stderr)
+        message = "marketdata failed: {}: {}".format(type(e).__name__, e)
+        print(message.replace(key, "[MASSIVE_API_KEY]") if key else message, file=sys.stderr)
         return 1
     print(path)
     return 0

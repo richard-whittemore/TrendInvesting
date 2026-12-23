@@ -2,7 +2,12 @@
 one shared data step records each day's market data once, and each engine
 reads the recordings as its input stream).
 
-For both engines, every run first verifies the durable log's entire
+With ``--run-env``, a missing or blank run.env and no run log or run
+stream folder for this engine mean the first run has yet to start.
+The job prints a waiting line, writes nothing and exits 0 before reading
+the key (docs/manual/market-data.md, "The daily data job").
+
+For both engines, a firing that proceeds verifies the durable log's entire
 committed record hash chain (docs/manual/market-data.md, "A crash resume").
 For the Boost engine, each run then:
 
@@ -62,10 +67,11 @@ Fail closed (AGENTS.md rule 5): a missing key, an unsettled session, an
 unreadable engine log, a configuration the log does not hold, a missing
 recording, an empty answer on a trading day, a gap the encoder finds, a
 history too short, or an earlier stream that no longer re-encodes is refused
-with exit status 1 and a message, and no stream is written
-(encode.write_stream installs the file whole or not at all). Recordings
-already made are kept: they are immutable inputs (record.py) and the next
-run reuses them. The key and an unsettled session are checked before
+with exit status 1 and a message before installing a new stream. Recordings
+already made are kept and the next run reuses them. After a hard link
+installs a recording or stream, a directory sync failure also exits 1
+but leaves the complete file in place (NotDurable, ADR 0018).
+The key and an unsettled session are checked before
 anything is written. The key is never printed: main replaces it in every
 message it prints.
 
@@ -404,11 +410,10 @@ def _positions(path, n, positions):
     if not isinstance(positions, list):
         raise _log_error(path, n, "cannot read holdings: its positions are not a list")
     out = set()
-    for p in positions:
+    for index, p in enumerate(positions):
         ticker = p.get("instrument_id") if isinstance(p, dict) else None
         if not isinstance(ticker, str) or not ticker:
-            raise _log_error(path, n, "cannot read holdings: its positions name a holding without an instrument: "
-                                      "{!r}".format(p))
+            raise _log_error(path, n, "cannot read holdings: invalid positions[{}].instrument_id".format(index))
         out.add(ticker)
     return out
 
@@ -1830,8 +1835,9 @@ def refetch_grouped(data, streams, day, client, now):
 def parse(argv):
     ap = argparse.ArgumentParser(prog="ti-data", allow_abbrev=False, description=(
         "The daily data job: record SPY's settled session from Massive and write the Boost engine's stream "
-        "to STREAMS/boost/<run>/boost-<session>.jsonl. Exit 1, with nothing written for the session, on any "
-        "refusal."))
+        "to STREAMS/boost/<run>/boost-<session>.jsonl. Refusals exit 1. A failure before the hard link "
+        "leaves the final name unchanged. If the directory sync fails after the link, the complete file "
+        "is already installed. Verify that it reads and keep it in place."))
     ap.add_argument("--version", action="version", version="ti-data " + STAMP)
     ap.add_argument("--data", default=os.environ.get("TI_DATA_DIR"), help="the recordings folder (TI_DATA_DIR)")
     ap.add_argument("--streams", help="the streams folder (default DATA/streams); not with --refetch, which always "
@@ -1842,9 +1848,10 @@ def parse(argv):
                     help="record one missing grouped file for a past session without writing a stream")
     ap.add_argument("--refetch-kind", choices=("grouped", "universe"),
                     help="only grouped (the default) can be re-fetched")
-    ap.add_argument("--run-env", help="the engine's run.env: while it is missing or empty and the engine's folder holds no "
-                                      "run log, no run has been started, and the job prints one waiting line and exits "
-                                      "0, writing nothing; with a run log, a missing or unreadable run.env is refused")
+    ap.add_argument("--run-env", help="if run.env is missing or blank and this engine has neither a .log entry "
+                                      "beside run.env nor a run stream folder, the job prints a waiting line, "
+                                      "writes nothing and exits 0. Either sign of a run makes missing or blank "
+                                      "settings a refusal. Unreadable settings are always refused.")
     credentials = os.environ.get("CREDENTIALS_DIRECTORY")
     ap.add_argument("--secrets-file", default=os.path.join(credentials, "secrets") if credentials else None,
                     help="KEY=VALUE secrets holding MASSIVE_API_KEY (default $CREDENTIALS_DIRECTORY/secrets)")

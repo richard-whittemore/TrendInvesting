@@ -42,8 +42,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   brokerage through IB Gateway (ADR 0025). The [data job](docs/manual/market-data.md#recording)
   checks every page of Massive's bars, ticker listings, splits and dividends
   before recording them. A malformed page or a request that needs more
-  than 300 pages leaves the session or action window open for retry. The
-  job checks individual splits and dividends when it reads the recorded
+  than 300 pages leaves the session or action window open for retry.
+  Request diagnostics identify the endpoint without printing URLs or query
+  strings. If a directory sync fails after installation, the complete file
+  is already in place. Check that it reads before retrying.
+  The job checks individual splits and dividends when it reads the recorded
   windows for the requested tickers. At fetch and replay it checks the raw
   adjustment flag and each bar's New York date. After quarantine,
   [`ti-data --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
