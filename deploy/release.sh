@@ -186,7 +186,11 @@ test -z "$(printf '%s\n' "$programs" | tr ' ' '\n' | sort | uniq -d)" || die "th
 # each program DIR/checksums.txt lists and no other: a lost line would
 # otherwise read as a program held back.
 check_tags() {
-  test -e "$1/.tags" || return 0
+  if test ! -e "$1/.tags" && test ! -L "$1/.tags"; then return 0; fi
+  if test -L "$1/.tags" || test ! -f "$1/.tags"; then
+    echo "the tag list $1/.tags must be a regular file, not a link" >&2
+    return 1
+  fi
   awk 'NR == FNR { want[$2] = 1; next }
     NF != 3 || !($1 in want) || seen[$1]++ || $2 !~ /^[A-Za-z0-9._-]+$/ || ($3 != "none" && ($3 !~ /^[0-9a-f]+$/ || length($3) != 64)) { bad = 1 }
     END { for (p in want) if (!(p in seen)) bad = 1; exit bad }' "$1/checksums.txt" "$1/.tags" && return 0
@@ -228,6 +232,18 @@ check_dir() {
         eight) ;;
         *) echo "$dir/.programs names '$marker', not a build this ti-release knows" >&2; return 1 ;;
       esac
+    fi
+    # Only eight-program installers saved per-program tags or shadow replay
+    # results (server.md, Installing a release). A checksum list alone can
+    # also come from a six-program installer.
+    if test -n "$may_lack"; then
+      local record
+      for record in .tags shadow-replay.txt shadow-replay.sha256; do
+        if test -e "$dir/$record" || test -L "$dir/$record"; then
+          echo "$dir/$record requires an eight-program marker in $dir/.programs" >&2
+          return 1
+        fi
+      done
     fi
   fi
   for p in $programs; do
@@ -466,7 +482,10 @@ operator_state() {
 # DIR says nothing of PROGRAM or says it twice.
 recorded() {
   local name=${1##*/}
+  # Status and same-tag installs can ask before check_dir (server.md, Installing by class).
+  test ! -L "$1/.tags" || return 0
   if test -e "$1/.tags"; then
+    test -f "$1/.tags" || return 0
     awk -v f="$2" '$1 == f { n++; line = $2 " " $3 } END { if (n == 1) print line }' "$1/.tags" 2>/dev/null || true
     return 0
   fi
@@ -922,7 +941,10 @@ cleanup_release() {
   require_install_lock || return 1
   if test "${1:-}" = full; then
     rm -rf "$releases/.staging"
-    if test "$keep_replaced" != 1; then rm -rf "$releases/.replaced"; fi
+    if test "$keep_replaced" != 1; then
+      require_install_lock || return 1
+      rm -rf "$releases/.replaced"
+    fi
   fi
   require_install_lock || return 1
   rm -f "$lock/pid" && rmdir "$lock"
@@ -1787,6 +1809,9 @@ if test "$mode" = release; then
   if ! write_tags "$stage" "$tag"; then
     kept=0
   elif test -d "$releases/$tag"; then
+    # Even a TERM between the renames must preserve the only saved copy
+    # (server.md, If a release fails part way).
+    keep_replaced=1
     if mv "$releases/$tag" "$releases/.replaced"; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
     else
@@ -1797,17 +1822,15 @@ if test "$mode" = release; then
     kept=0
     if test -d "$releases/.replaced" && ! mv "$releases/.replaced" "$releases/$tag"; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
-      # The kept build could not be moved back: it is the only copy, so the
-      # exit trap must not delete it.
-      keep_replaced=1
       kept_at=$releases/.replaced
       rescue=$releases/.rescue-$tag
       n=0
       while test -e "$rescue"; do n=$((n + 1)); rescue=$releases/.rescue-$tag.$n; done
-      if mv "$releases/.replaced" "$rescue"; then kept_at=$rescue; keep_replaced=0; fi
+      if mv "$releases/.replaced" "$rescue"; then kept_at=$rescue; fi
       log "ALERT: the kept build $tag could not be moved back; its only copy is $kept_at (state still names it as previous); move it to $releases/$tag by hand"
     else
       # Moved back: the note no longer applies there; a failed removal changes nothing.
+      keep_replaced=0
       rm -f "$releases/$tag/TAG" || true
     fi
   fi
@@ -1816,6 +1839,7 @@ if test "$mode" = release; then
     put_back "$cur" || true
     die "release $tag not recorded; the previous build ($cur) was put back${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
+  keep_replaced=0
   # previous goes first, as current_build expects.
   if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"

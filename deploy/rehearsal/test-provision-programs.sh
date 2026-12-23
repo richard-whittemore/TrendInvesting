@@ -140,8 +140,11 @@ cat >"$work/scenario.sh" <<'SCENARIO'
     record sync "$@"
     case ${FAIL_SYNC:-} in
       operator) [[ ${*: -1} != "$bin"/.operator.* ]] ;;
-      backup) test "$#" != 3 ;;
-      directory) test "$#" != 2 ;;
+      backup)
+        if [[ $# == 3 && $1 == -- && $2 == "$bin/ti-engine.sync-build.bak" && $3 == "$bin" ]]; then return 1; fi ;;
+      directory)
+        if [[ $# == 2 && $1 == -- && $2 == "$bin" ]] &&
+          grep -Fxq "mv -f $bin/.BUILD.new $bin/BUILD" "$work/calls"; then return 1; fi ;;
     esac
   }
   date() { echo 20261115T120000Z; }
@@ -373,8 +376,22 @@ STUB
   if test "$reader" = cat; then file=$releases/current; else file=$sums; fi
   REAL_READER=$(command -v "$reader") FAIL_READ=$file PATH="$work/read-error:$PATH" refuse_unchanged "failed $reader on $file"
   test -f "$work/read-failed" || fail "did not exercise failed $reader"
-  rm -f "$work/read-failed" "$work/read-error/$reader"
+  rm -f "$work/read-failed"
+  if test "$reader" = awk; then
+    # Catch an attempted FIFO read without blocking the installer (server.md, Installing a build).
+    mkfifo "$rel/.tags"
+    REAL_READER=$(command -v awk) FAIL_READ=$rel/.tags PATH="$work/read-error:$PATH" refuse_unchanged 'FIFO tag list'
+    test ! -e "$work/read-failed" || fail 'inventory tried to read the FIFO tag list'
+    REAL_READER=$(command -v awk) FAIL_READ=$rel/.tags PATH="$work/read-error:$PATH" TI_PREFIX="${bin%/bin}" \
+      "$work/source/deploy/release.sh" --installed >/dev/null
+    test ! -e "$work/read-failed" || fail 'installed tag lookup tried to read the FIFO tag list'
+    rm "$rel/.tags"
+  fi
+  rm -f "$work/read-error/$reader"
 done
+ln -s missing "$rel/.tags"
+refuse_unchanged 'dangling tag list'
+rm "$rel/.tags"
 printf 'v1.2.3\n\n' >"$releases/current"
 refuse_unchanged 'malformed current'
 rm "$releases/current"
@@ -408,7 +425,10 @@ rm "$releases/previous"
 refuse_unchanged 'unfinished release before either pointer moved'
 rm "$releases/installing"
 mv "$work/dist/BUILD" "$work/publishing"
+mv "$work/dist/ti-engine" "$work/staged-engine"
 refuse_unchanged 'unpublished helpers beside a six-program release'
+grep -Fq "no valid BUILD in $work/dist for universe-rank ti-gateway-heal; deploy/build-engine.sh writes it" "$work/out" || fail 'missing unpublished helpers diagnostic'
+mv "$work/staged-engine" "$work/dist/ti-engine"
 mv "$work/publishing" "$work/dist/BUILD"
 rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 run_services
@@ -579,7 +599,7 @@ for identity in missing '' 'bad/build' "$(printf '%065d' 0)"; do
   if test "$identity" = missing; then rm "$work/dist/BUILD"; fi
   run_scenario
   test "$status" != 0 || fail "accepted incoming BUILD: $identity"
-  grep -Fq "ti-engine in $work/dist has no valid BUILD; deploy/build-engine.sh writes it" "$work/out" || fail 'missing identity diagnostic'
+  grep -Fq "no valid BUILD in $work/dist for $(paste -sd ' ' "$work/release-programs"); deploy/build-engine.sh writes it" "$work/out" || fail 'missing identity diagnostic'
   grep -qx 'keep engine' "$bin/ti-engine" || fail 'invalid identity replaced engine'
   grep -qx 'keep-build' "$bin/BUILD" || fail 'invalid identity changed BUILD'
   if grep -q '^install ' "$work/calls"; then fail 'invalid identity installed files'; fi
@@ -657,8 +677,14 @@ for sync_target in backup directory; do
   run_scenario
   test "$status" != 0 || fail "failed $sync_target sync succeeded"
   if test "$sync_target" = backup; then
+    grep -Fxq "sync -- $bin/ti-engine.sync-build.bak $bin" "$work/calls" || fail 'backup sync not reached'
+    grep -Fq 'could not sync ti-engine backup' "$work/out" || fail 'missing backup sync diagnostic'
     grep -qx 'sync engine' "$bin/ti-engine" || fail 'failed backup sync replaced engine'
     grep -qx 'sync-build' "$bin/BUILD" || fail 'failed backup sync replaced BUILD'
+  else
+    awk -v b="$bin" '$0 == "mv -f " b "/.BUILD.new " b "/BUILD" { moved=1 }
+      moved && $0 == "sync -- " b { synced=1 } END { exit !synced }' "$work/calls" || fail 'engine directory sync not reached after BUILD rename'
+    grep -Fq 'could not sync installed ti-engine and BUILD' "$work/out" || fail 'missing engine directory sync diagnostic'
   fi
   if grep -q '^systemctl restart ti-dashboard.service$' "$work/calls"; then fail 'failed sync continued provisioning'; fi
   unset FAIL_SYNC

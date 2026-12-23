@@ -23,6 +23,12 @@ its `pid` file no longer identifies that installer. If the PID is unknown
 or either installer may still be running, leave the lock alone and follow
 [Upgrading](../runbooks/lightsail-deployment.md#upgrading-tag-release-ti-release).
 
+The supervisor runs installs one at a time under this shared lock. Leave
+the staged build alone until the install finishes. Services reads helpers
+one at a time, so replacing the build mid-read can mix programs from
+different builds. Taking over a stale lock is a manual runbook step.
+A paused installer could still publish files if it resumes after a takeover.
+
 Services stops before installing files if a release or rollback is unfinished,
 the release pointers are unreadable or inconsistent, or the saved build
 fails verification. Check `sudo ti-release --status` and resolve the release
@@ -43,7 +49,10 @@ release's `checksums.txt` lists it and its file is in the release's folder:
 the six-program `ti-release` kept a newer release's whole `checksums.txt` but
 only its own six programs. Services asks `ti-release --programs DIR` to
 verify the saved directory against its checksums and generation marker
-before deciding which programs it lacks. Services never installs a program of the engine class
+before deciding which programs it lacks. A saved `.tags` must be a regular
+file and cannot be a symlink. If the folder holds `.tags` or either
+shadow-replay file, `.programs` must say `eight`.
+Services never installs a program of the engine class
 (`ti-release --programs` prints each program's class), whatever its name, and
 refuses a class it does not know. It still provisions
 units, libexec scripts, settings and configuration stubs. The data step is
@@ -79,7 +88,8 @@ By default `ti-data` comes from the same build directory.
 `TI_DATA_BUILD` can select a different data-job file. With `TI_DIST` unset,
 the build directory defaults to `dist/` beside `deploy/`.
 
-When the build directory contains `ti-engine`, it must also contain `BUILD`.
+Whenever services selects any staged Go program, the build directory must
+contain a valid `BUILD`, even for helpers alone.
 `deploy/build-engine.sh` writes the build stamp of a clean, committed tree
 there. A dirty tree is refused, by `scripts/build-stamp.sh --require-clean`,
 which `deploy/build-data.sh` uses too. `TI_ALLOW_DIRTY=1` is for local experiments

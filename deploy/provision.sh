@@ -1007,7 +1007,7 @@ $busy"
   for b in $programs; do
     if test -f "$dist/$b"; then inputs+=("$b"); fi
   done
-  local selected_go=${inputs[0]:-}
+  local selected_go="${inputs[*]:-}"
   if test "$data_job" = "$dist/ti-data" && test -f "$data_job"; then inputs+=(ti-data); fi
   if test -n "${inputs[0]:-}"; then
     before=$(cd -- "$dist" && sha256sum "${inputs[@]}") || die "cannot checksum $dist; nothing installed"
@@ -1028,8 +1028,8 @@ $busy"
     check_build_copy "$dist/BUILD" "$snapshot/BUILD"
     require_native_programs "$snapshot" "$programs" "$dist"
   fi
-  if test -f "$snapshot/ti-engine" || { test -n "$selected_go" && test -f "$dist/ti-engine"; }; then
-    valid_build_identity "$snapshot/BUILD" || die "ti-engine in $dist has no valid BUILD; deploy/build-engine.sh writes it"
+  if test -n "$selected_go"; then
+    valid_build_identity "$snapshot/BUILD" || die "no valid BUILD in $dist for $selected_go; deploy/build-engine.sh writes it"
   fi
   # Validate identities before installation (docs/manual/server.md, Installing a build).
   local old_build=none new_build=

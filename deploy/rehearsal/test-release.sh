@@ -168,7 +168,8 @@ STUB
 # path in FAKE_MV_FAIL; every rename onto a path starting with FAKE_MV_FAIL2
 # fails. One that would rename onto the path in FAKE_MV_KILL kills the
 # ti-release that called it instead (only that one process, checked by name),
-# as a power cut would; with FAKE_MV_KILL_SECOND set, the second such rename does.
+# as a power cut would (FAKE_MV_SIGNAL=TERM for an orderly stop). With
+# FAKE_MV_KILL_SECOND set, the second such rename does.
 real_curl=$(command -v curl)
 real_mv=$(command -v mv)
 mkdir -p "$work/path"
@@ -185,7 +186,7 @@ if test -n "\${FAKE_MV_KILL:-}" && test "\$last" = "\$FAKE_MV_KILL"; then
     : >"\$FAKE_CTL_LOG.renamed"
     exec "$real_mv" "\$@"
   fi
-  case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -9 "\$PPID" ;; esac
+  case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -"\${FAKE_MV_SIGNAL:-9}" "\$PPID" ;; esac
   exit 1
 fi
 if test -n "\${FAKE_MV_FAIL2:-}" && [[ "\$last" == "\$FAKE_MV_FAIL2"* ]]; then
@@ -310,7 +311,7 @@ make_six() { # TAG: the saved build as the six-program ti-release kept it
   rm -f "$d/ti-gateway-heal" "$d/universe-rank"
   grep -v -e ti-gateway-heal -e universe-rank "$d/checksums.txt" >"$work/six" && mv "$work/six" "$d/checksums.txt"
   printf 'six\n' >"$d/.programs"
-  rm -f "$d/.tags"
+  rm -f "$d/.tags" "$d/shadow-replay.txt" "$d/shadow-replay.sha256"
 }
 
 # The six-program ti-release, installing a release built from the eight-name
@@ -322,7 +323,7 @@ make_six_full_sums() { # TAG: the saved build with all eight checksum lines
   local d=$TI_PREFIX/releases/$1
   rm -f "$d/ti-gateway-heal" "$d/universe-rank"
   printf 'six\n' >"$d/.programs"
-  rm -f "$d/.tags"
+  rm -f "$d/.tags" "$d/shadow-replay.txt" "$d/shadow-replay.sha256"
 }
 
 if section engine; then
@@ -793,6 +794,7 @@ cat >"$work/takeover/rm" <<'STUB'
 #!/bin/bash
 if test "$TAKEOVER_AT" = cleanup && test "${*: -1}" = "$TI_PREFIX/releases/.staging"; then
   echo 999999 >"$TI_PREFIX/releases/.lock/pid"
+  cp -R "$TI_PREFIX/bin" "$TI_PREFIX/releases/.replaced"
 fi
 exec /bin/rm "$@"
 STUB
@@ -802,7 +804,19 @@ for takeover in .replaced/TAG current cleanup; do
   if test "$takeover" = .replaced/TAG; then mkdir -p "$TI_PREFIX/releases/.replaced"; fi
   expect "rollback without a previous release" nonzero "$(nonzero "$(PATH=$work/takeover:$PATH TAKEOVER_AT=$takeover run --rollback)")"
   grep -qx 999999 "$TI_PREFIX/releases/.lock/pid" || fail "release cleanup removed another installer's lock at $takeover"
+  if test "$takeover" = cleanup; then
+    diff -qr "$TI_PREFIX/bin" "$TI_PREFIX/releases/.replaced" || fail "release cleanup lost the new owner's saved build"
+  fi
 done
+
+# TERM while completing the same tag must leave the only saved build intact
+# (server.md, If a release fails part way).
+fresh_server
+expect "save an auto-only release" 0 "$(run --auto-only v1.0.0)"
+cp "$TI_PREFIX/releases/v1.0.0/.tags" "$work/auto-tags"
+expect "TERM between saved build renames" 143 "$(FAKE_MV_KILL=$TI_PREFIX/releases/v1.0.0 FAKE_MV_SIGNAL=TERM run v1.0.0 2>/dev/null)"
+cmp -s "$work/auto-tags" "$TI_PREFIX/releases/.replaced/.tags" || fail "TERM lost the saved auto-only build"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM skipped release cleanup"
 
 # The shadow-replay result blocks the engine and nothing else
 # (docs/manual/shadow-replay.md, "In the release and nightly on main"): --engine
@@ -1384,13 +1398,30 @@ all_are "bin untouched over a damaged current build" v1.1.0
 if grep -q '^restart' "$work/ctl.log"; then fail "rollback restarted the dashboard over a damaged current build"; fi
 grep -q "v1.1.0" "$work/out" || fail "the refusal does not name the current build: $(cat "$work/out")"
 
+# A tagged build cannot claim the older releases' missing-program exceptions
+# (server.md, Installing a release).
+fresh_server
+expect "install a tagged build" 0 "$(run v1.0.0)"
+saved=$TI_PREFIX/releases/v1.0.0
+rm "$saved/universe-rank"
+mv "$saved/.tags" "$saved/shadow-replay.txt" "$saved/shadow-replay.sha256" "$work/"
+for record in .tags shadow-replay.txt shadow-replay.sha256; do
+  mv "$work/$record" "$saved/"
+  rm "$saved/.programs"
+  expect "inventory refuses $record without a marker" nonzero "$(nonzero "$(run --programs "$saved")")"
+  echo six >"$saved/.programs"
+  expect "inventory refuses $record with a six marker" nonzero "$(nonzero "$(run --programs "$saved")")"
+  rm "$saved/$record"
+done
+
 # A build saved before ti-gateway-start joined the release (five programs, no
 # marker) is still valid for an upgrade, but it is not rolled back to: its
 # ti-reporter does not know the flags the installed reporter unit passes. A
 # build saved with the sixth program carries a marker, so one that loses the
 # starter's checksum line is damaged, not old.
 make_five() { # TAG: the saved build as an older ti-release kept it
-  rm -f "$TI_PREFIX/releases/$1/ti-gateway-start" "$TI_PREFIX/releases/$1/.programs" "$TI_PREFIX/releases/$1/.tags"
+  local d=$TI_PREFIX/releases/$1
+  rm -f "$d/ti-gateway-start" "$d/.programs" "$d/.tags" "$d/shadow-replay.txt" "$d/shadow-replay.sha256"
   grep -v ti-gateway-start "$TI_PREFIX/releases/$1/checksums.txt" >"$work/five" && mv "$work/five" "$TI_PREFIX/releases/$1/checksums.txt"
 }
 fresh_server
