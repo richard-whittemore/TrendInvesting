@@ -218,6 +218,27 @@ class GoReport(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "go-internal-x.json.*line 9"):
                 run.run_go(Path(tmp), 1, lambda m: None, held)
 
+    def test_the_run_reads_each_source_once_so_verdicts_use_the_checked_lines(self):
+        report = dict(self.good, files=[{"file_name": "a.go", "mutations": [
+            {"status": "LIVED", "type": "X", "line": 2, "column": 1}]}])
+        def fake(cmd, **kwargs):
+            Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(report))
+        real = run.go_source_lines
+        reads = []
+        def shrinking(root, name, path):
+            reads.append(path)
+            if len(reads) > 1:
+                (root / path).write_text("a\n")
+            return real(root, name, path)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "GO_TARGETS", [("internal/x", [])]), \
+                mock.patch.object(run, "ROOT", Path(tmp)), mock.patch.object(run.subprocess, "run", fake), \
+                mock.patch.object(run, "go_source_lines", shrinking):
+            (Path(tmp) / "internal" / "x").mkdir(parents=True)
+            (Path(tmp) / "internal" / "x" / "a.go").write_text("a\nb\n")
+            survivors, _, _ = run.run_go(Path(tmp), 1, lambda m: None, {})
+        self.assertEqual(reads, ["internal/x/a.go"])
+        self.assertEqual([s["text"] for s in survivors], ["b"])
+
     def test_a_package_with_no_mutants_does_not_empty_its_baseline(self):
         def gremlins(files):
             def fake(cmd, **kwargs):

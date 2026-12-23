@@ -243,7 +243,11 @@ def line_text(lines, line):
     return lines[line - 1]
 
 def go_survivors(report, package, source_lines):
-    """Survivors from one gremlins JSON report: source_lines(file) gives a file's lines."""
+    """Survivors from one gremlins JSON report: source_lines(file) gives a file's lines.
+
+    The caller must have run check_go_positions on the report with the same
+    source_lines, so every mutant's line is in its file.
+    """
     out = []
     for f in report.get("files", []):
         path = "{}/{}".format(package, f["file_name"])
@@ -259,7 +263,11 @@ def go_survivors(report, package, source_lines):
 
 
 def go_no_verdict(report, package, source_lines):
-    """The mutants of one gremlins JSON report with a status in GO_NO_VERDICT, as (name, status, key)."""
+    """The mutants of one gremlins JSON report with a status in GO_NO_VERDICT, as (name, status, key).
+
+    The caller must have run check_go_positions on the report with the same
+    source_lines, so every mutant's line is in its file.
+    """
     out = []
     for f in report.get("files", []):
         path = "{}/{}".format(package, f["file_name"])
@@ -409,8 +417,14 @@ def run_go(out, workers, log, baseline):
         with open(out / "gremlins.log", "a") as output:
             subprocess.run(cmd, cwd=ROOT, check=True, stdout=output, stderr=subprocess.STDOUT)
         report = json.loads(target.read_text())
-        def source_lines(p, name=target.name):
-            return go_source_lines(ROOT, name, p)
+        # One read per file: the position check and the verdicts must see the
+        # same lines, so a file changed mid-run cannot pass the check and then
+        # be read past its end.
+        read = {}
+        def source_lines(p, name=target.name, read=read):
+            if p not in read:
+                read[p] = go_source_lines(ROOT, name, p)
+            return read[p]
 
         check_go_report(report, target.name)
         check_go_positions(report, target.name, package, source_lines)
