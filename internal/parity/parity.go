@@ -221,7 +221,9 @@ func (r Report) Pass() bool {
 const noChecks = "the report has no checks: nothing was compared"
 
 // Merge joins reports in order. A report of no checks joins as one failing
-// check named CheckNoChecks, so the merge fails as that report does.
+// check named CheckNoChecks, so the merge fails as that report does (fail
+// closed, AGENTS.md; docs/manual/parity.md, "What can go wrong, and what
+// the program does then").
 func Merge(reports ...Report) Report {
 	var out Report
 	for _, r := range reports {

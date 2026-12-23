@@ -580,8 +580,8 @@ outside the check with how it was identified, and the price-band information.
 It exits 0 only when every order but the carriers and those outside the check
 was released, 1 when any was refused or not evaluated or none was released,
 and 2 when an input cannot be read: no configuration or an invalid one, an unknown strategy, a missing
-file, a file with no export in it, or another kind of run's export, which it
-names.
+file, a file with no export in it, another kind of run's export, which it
+names, or an order ID two months' exports both record as placed.
 
 **The result on the kept exports (2026-12-15): it does not pass.** Run by
 hand against the shipped limits:
@@ -667,7 +667,7 @@ pass what matches and fail each kind of alteration.
   `TestAnRSIOutsideItsRangeFailsTheExport` and
   `TestABoostExportThatStartsLateOrCountsOtherwiseFails`.
 - `internal/parity/report_test.go`: `TestACheckThatComparedNothingFails`,
-  `TestThresholdsAreTheSpecifications` and
+  `TestAReportOfNoChecksFails`, `TestThresholdsAreTheSpecifications` and
   `TestTheReportListsEveryCheckWithItsThresholdAndResult`.
 - `internal/parity/momentum_internal_test.go`:
   `TestALiveBookTheListedRulesExplainIsNoDeparture`,
@@ -682,7 +682,8 @@ pass what matches and fail each kind of alteration.
   `TestAnOrderNotShownToBeOutsideThePlanStaysAFailure`,
   `TestAMonthSizedOtherwiseThanTheConfigurationIsNotEvaluated`,
   `TestAWholeShareConfigurationRefusesAFractionalMonthAndABuffer`,
-  `TestAnOrderTheCheckCannotEvaluateFails`, `TestAnUnfilledSellStaysHeld`,
+  `TestAnOrderTheCheckCannotEvaluateFails`,
+  `TestAPlacedOrderIsMatchedInItsOwnMonth`, `TestAnUnfilledSellStaysHeld`,
   `TestTheLimitsCheckRefusesWhatProvesNothing`,
   `TestBoostOrdersAreNotEvaluatedWithoutNetLiquidation` and
   `TestABoostExportWithNetLiquidationIsStillNotEvaluated`; and

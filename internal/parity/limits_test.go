@@ -593,6 +593,9 @@ func TestAPlacedOrderIsMatchedInItsOwnMonth(t *testing.T) {
 		if r.Pass() || !found {
 			t.Errorf("pass %v, unevaluated %+v; want order %d of %s failing as a carrier", r.Pass(), r.Unevaluated, carrier, ms[0].Month)
 		}
+		if r.Carriers != 0 {
+			t.Errorf("order %d is counted as a carrier too (%d carriers): each order read is counted once", carrier, r.Carriers)
+		}
 	})
 	t.Run("another month's order", func(t *testing.T) {
 		ms, orders := limitsRun()

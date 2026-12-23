@@ -273,8 +273,12 @@ func CheckIRALimits(cfg event.TargetWeightConfigurationPayload, run string, mont
 		case why == "" && !exported[month]:
 			why = "no export for the month it was placed in"
 		case why == carrierOrder:
+			// A carrier a month's export records as placed fails there,
+			// below, and is not also counted as a carrier.
 			listedAs[o.ID] = carrierOrder
-			r.Carriers++
+			if _, placed := owner[o.ID]; !placed {
+				r.Carriers++
+			}
 			continue
 		}
 		if why != "" {
