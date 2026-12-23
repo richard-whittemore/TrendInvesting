@@ -425,6 +425,52 @@ func TestSuppliedProfileRejectsBuildDependentSources(t *testing.T) {
 	}
 }
 
+// TestAuditSkipsNonPackageDirectories distinguishes trees outside the Go
+// wildcard from build-dependent packages (docs/development.md, "The uncovered-branch audit").
+func TestAuditSkipsNonPackageDirectories(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"testdata", "_skip", ".hidden", "nested"} {
+		t.Run(dir, func(t *testing.T) {
+			root := auditRoot(t)
+			base := "internal/x/" + dir + "/"
+			if dir == "nested" {
+				writeAuditFixture(t, root, base+"go.mod", "module example.com/nested\n")
+			}
+			writeAuditFixture(t, root, base+"golden.go", "package fixture\nfunc f() { return }\n")
+			sources := auditedSources(t, root)
+			if len(sources) != 1 || sources["internal/sample/doc.go"] == nil {
+				t.Fatalf("audited sources = %v, want only internal/sample/doc.go", sources)
+			}
+		})
+	}
+}
+
+// TestIgnoredSourceScenariosIgnoreUserSettings exercises both paths with a
+// foreign workspace and flags in the format saved by go env -w
+// (docs/development.md, "The uncovered-branch audit").
+func TestIgnoredSourceScenariosIgnoreUserSettings(t *testing.T) {
+	root := auditRoot(t)
+	t.Setenv("GOENV", writeAuditFixture(t, root, "goenv", "GOFLAGS=-tags=race\n"))
+	t.Setenv("GOFLAGS", "-tags=race")
+	t.Setenv("GOWORK", writeAuditFixture(t, root, "go.work", "go 1.22\nuse .\n"))
+	t.Run("environment", func(t *testing.T) {
+		setIgnoredSourceEnv(t)
+		for key, want := range map[string]string{"GOENV": "off", "GOWORK": "off", "GOFLAGS": "", "CGO_ENABLED": "0"} {
+			if got := os.Getenv(key); got != want {
+				t.Errorf("%s = %q, want %q", key, got, want)
+			}
+		}
+	})
+	t.Run("inherited workspace", func(t *testing.T) {
+		requireAuditFailure(t, "ignored-source:internal/raceonly/only.go://go:build race\n\npackage raceonly\n",
+			"internal/raceonly: omitted by go list")
+	})
+	t.Run("saved flags", func(t *testing.T) {
+		t.Setenv("GOWORK", "off")
+		requireAuditFailure(t, "race-merged-init", "internal/sample/a.go: ignored by go list")
+	})
+}
+
 // TestSuppliedProfileRejectsIgnoredGoFiles rejects non-test sources that
 // go list skips, even when it omits the entire package
 // (docs/development.md, "The uncovered-branch audit").
@@ -479,6 +525,42 @@ func TestSuppliedProfileRejectsNonCanonicalPaths(t *testing.T) {
 			t.Parallel()
 			requireAuditFailure(t, "noncanonical-profile:"+p, "not a canonical module-relative path")
 		})
+	}
+}
+
+// TestGeneratedProfileRegistersCacheInputs checks the parent test's action
+// log, since the nested go test's reads are invisible to the parent cache
+// (docs/development.md, "The uncovered-branch audit").
+func TestGeneratedProfileRegistersCacheInputs(t *testing.T) {
+	const fixtureEnv = "COVERAGE_AUDIT_CACHE_FIXTURE"
+	if root := os.Getenv(fixtureEnv); root != "" {
+		profile(t, root)
+		return
+	}
+
+	root := auditRoot(t)
+	writeAuditFixture(t, root, "go.sum", "")
+	writeAuditFixture(t, root, "cmd/sample/testdata/input.json", "{}")
+	writeAuditFixture(t, root, "docs/manual/sample.md", "sample")
+	log := filepath.Join(t.TempDir(), "inputs.log")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "-test.run=^TestGeneratedProfileRegistersCacheInputs$", "-test.testlogfile="+log)
+	cmd.Env = append(os.Environ(), fixtureEnv+"="+root, profileEnv+"=", "GOENV=off", "GOWORK=off", "GOFLAGS=-p=2")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate fixture profile: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"go.mod", "go.sum", "cmd/sample/testdata/input.json", "docs/manual/sample.md"} {
+		path := filepath.Join(root, name) + "\n"
+		if !strings.Contains(string(raw), "stat "+path) && !strings.Contains(string(raw), "open "+path) {
+			t.Errorf("parent test did not register %s with Go's test cache", name)
+		}
 	}
 }
 
@@ -629,6 +711,17 @@ func requireAuditFailure(t *testing.T, scenario, want string) {
 	t.Logf("expected audit failure:\n%s", out)
 }
 
+// setIgnoredSourceEnv keeps the fixture module independent of the caller's
+// workspace and build tags. An empty GOFLAGS alone falls back to go env -w
+// (docs/development.md, "The uncovered-branch audit").
+func setIgnoredSourceEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("CGO_ENABLED", "0")
+}
+
 func TestCoverageAuditFailure(t *testing.T) {
 	scenario := os.Getenv("COVERAGE_AUDIT_FAILURE")
 	if scenario == "" {
@@ -698,8 +791,7 @@ func TestCoverageAuditFailure(t *testing.T) {
 		return
 	}
 	if input, ok := strings.CutPrefix(scenario, "ignored-source:"); ok {
-		t.Setenv("GOFLAGS", "")
-		t.Setenv("CGO_ENABLED", "0")
+		setIgnoredSourceEnv(t)
 		file, source, _ := strings.Cut(input, ":")
 		root := auditRoot(t)
 		writeAuditFixture(t, root, file, source)
@@ -710,8 +802,7 @@ func TestCoverageAuditFailure(t *testing.T) {
 		root := auditRoot(t)
 		tag := ""
 		if scenario == "race-merged-init" {
-			t.Setenv("GOFLAGS", "")
-			t.Setenv("CGO_ENABLED", "0")
+			setIgnoredSourceEnv(t)
 			tag = "//go:build race"
 		}
 		writeAuditFixture(t, root, "internal/sample/a.go", tag+"\n\npackage sample\n//line b.go:5\nfunc init() { if 1 == 2 { return } }\n")

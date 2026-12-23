@@ -3,6 +3,7 @@ package coverageaudit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
@@ -250,6 +251,7 @@ func profile(t *testing.T, root string) string {
 		checkProfileFreshness(t, root, path)
 		return path
 	}
+	registerProfileInputs(t, root)
 	path := filepath.Join(t.TempDir(), "audit.out")
 	cmd := exec.Command("go", "test", "-covermode=count", "-coverprofile="+path, auditedPackages)
 	cmd.Dir = root
@@ -258,6 +260,29 @@ func profile(t *testing.T, root string) string {
 		t.Fatalf("generating a coverage profile failed; the audit cannot run without one:\n%s\n%v", out, err)
 	}
 	return path
+}
+
+// registerProfileInputs makes the nested run's repository inputs visible to
+// Go's test cache (docs/development.md, "The uncovered-branch audit"). Tests
+// under internal/ also read adapter fixtures, deployment files and manuals.
+// WalkDir registers directory listings for additions and removals, and Stat
+// registers edits to existing files, including go.mod and go.sum.
+func registerProfileInputs(t *testing.T, root string) {
+	t.Helper()
+	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Name() == ".git" && entry.IsDir() {
+			return filepath.SkipDir
+		}
+		if !entry.IsDir() {
+			_, err = os.Stat(path)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("register coverage inputs: %v", err)
+	}
 }
 
 // checkProfileFreshness rejects repository inputs newer than a reused profile.
@@ -350,7 +375,24 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 		if err != nil {
 			return err
 		}
-		if !entry.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+		if entry.IsDir() {
+			// Match cmd/go/internal/modload's wildcard traversal. Only a
+			// go.mod file marks a module boundary. Other stat errors must
+			// not hide a package (docs/development.md, "The uncovered-branch audit").
+			name := entry.Name()
+			if name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
+			info, err := os.Stat(filepath.Join(path, "go.mod"))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err == nil && !info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
 			if dir := filepath.Dir(path); !listed[dir] {
 				t.Fatalf("%s: omitted by go list despite containing %s", filepath.ToSlash(dir), entry.Name())
 			}
