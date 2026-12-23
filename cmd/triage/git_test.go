@@ -620,7 +620,9 @@ func TestThePrePushCheckReadsFileNamesAndRefusesBinaries(t *testing.T) {
 	defer w.Remove(ctx, dir)
 	write(t, dir, "internal/x/x.go", fixedCode)
 	write(t, dir, "internal/x/x_test.go", fixedTest)
-	write(t, dir, "internal/x/testdata/DU1234567.json", "{}\n")
+	// Empty, so the diff has no "+++" header naming it: only the path list
+	// can carry the name to the check.
+	write(t, dir, "internal/x/testdata/DU1234567.json", "")
 	if err := w.Gate(ctx, dir, []string{"internal/x/x_test.go", "internal/x/testdata/DU1234567.json"}, []string{"internal/x/x.go"}, "t"); err != nil {
 		t.Fatal(err)
 	}
