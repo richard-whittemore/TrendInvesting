@@ -16,6 +16,11 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
+const (
+	testVersion     = "boost/1.0.0+recorded"
+	composedVersion = "boost/1.2.0+candidate"
+)
+
 // envelope is a valid envelope of type eventType carrying payload.
 func envelope(t *testing.T, id, eventType string, at time.Time, sequence uint64, payload any) event.Envelope {
 	t.Helper()
@@ -26,7 +31,7 @@ func envelope(t *testing.T, id, eventType string, at time.Time, sequence uint64,
 	return event.Envelope{
 		ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: 1,
 		EventTime: at, RecordedAt: at, Sequence: sequence, Source: "test",
-		StrategyVersion: "boost/1.0.0+recorded", ConfigurationHash: "sha256:test",
+		StrategyVersion: testVersion, ConfigurationHash: "sha256:test",
 		PayloadHash: event.HashPayload(raw), Payload: raw,
 	}
 }
@@ -67,7 +72,7 @@ func recorded(t *testing.T, handler replay.Handler, inputs []event.Envelope) jou
 	for _, in := range inputs {
 		_, _ = engine.Apply(context.Background(), in)
 	}
-	return journal.Recovery{Header: journal.NewLogHeader("sha256:test", "boost/1.0.0+recorded"), Entries: recorder.Entries()}
+	return journal.Recovery{Header: journal.NewLogHeader("sha256:test", testVersion), Entries: recorder.Entries()}
 }
 
 func sessionInputs(t *testing.T) []event.Envelope {
@@ -82,8 +87,9 @@ func sessionInputs(t *testing.T) []event.Envelope {
 }
 
 func TestAnIdenticalCandidateMatchesEveryRecord(t *testing.T) {
-	recovery := recorded(t, echo{version: "boost/1.0.0+recorded"}, sessionInputs(t))
-	run, err := Replay(context.Background(), recovery, echo{version: "boost/1.0.0+candidate"})
+	recovery := recorded(t, echo{version: testVersion}, sessionInputs(t))
+	candidate := echo{version: "boost/1.0.0+candidate"}
+	run, err := Replay(context.Background(), recovery, candidate, candidate.version)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,16 +100,16 @@ func TestAnIdenticalCandidateMatchesEveryRecord(t *testing.T) {
 
 func TestAChangedDecisionIsNamedBySessionAndRecord(t *testing.T) {
 	inputs := sessionInputs(t)
-	recovery := recorded(t, echo{version: "v"}, inputs)
-	changed := echo{version: "v", build: func(in event.Envelope) []event.Envelope {
-		out, _ := echo{version: "v"}.Apply(context.Background(), in)
+	recovery := recorded(t, echo{version: testVersion}, inputs)
+	changed := echo{version: testVersion, build: func(in event.Envelope) []event.Envelope {
+		out, _ := echo{version: testVersion}.Apply(context.Background(), in)
 		if in.ID == inputs[1].ID {
 			raw := []byte(`{"input":"` + in.ID + `","weight":0.25}`)
 			out[0].Payload, out[0].PayloadHash = raw, event.HashPayload(raw)
 		}
 		return out
 	}}
-	run, err := Replay(context.Background(), recovery, changed)
+	run, err := Replay(context.Background(), recovery, changed, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,13 +128,13 @@ func TestAMissingANewAndAReorderedDecisionAreEachNamed(t *testing.T) {
 	two := func(in event.Envelope, ids ...string) []event.Envelope {
 		var out []event.Envelope
 		for _, id := range ids {
-			d, _ := echo{version: "v"}.Apply(context.Background(), in)
+			d, _ := echo{version: testVersion}.Apply(context.Background(), in)
 			d[0].ID = id + ":" + in.ID
 			out = append(out, d[0])
 		}
 		return out
 	}
-	recovery := recorded(t, echo{version: "v", build: func(in event.Envelope) []event.Envelope { return two(in, "a", "b") }}, inputs)
+	recovery := recorded(t, echo{version: testVersion, build: func(in event.Envelope) []event.Envelope { return two(in, "a", "b") }}, inputs)
 	for _, tc := range []struct {
 		name string
 		ids  []string
@@ -139,13 +145,13 @@ func TestAMissingANewAndAReorderedDecisionAreEachNamed(t *testing.T) {
 		{"reordered", []string{"b", "a"}, KindReordered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			candidate := echo{version: "v", build: func(in event.Envelope) []event.Envelope {
+			candidate := echo{version: testVersion, build: func(in event.Envelope) []event.Envelope {
 				if in.ID == inputs[0].ID {
 					return two(in, tc.ids...)
 				}
 				return two(in, "a", "b")
 			}}
-			run, err := Replay(context.Background(), recovery, candidate)
+			run, err := Replay(context.Background(), recovery, candidate, testVersion)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,8 +164,8 @@ func TestAMissingANewAndAReorderedDecisionAreEachNamed(t *testing.T) {
 
 func TestAnInputTheCandidateRefusesIsCountedAndItsMissingDecisionNamed(t *testing.T) {
 	inputs := sessionInputs(t)
-	recovery := recorded(t, echo{version: "v"}, inputs)
-	run, err := Replay(context.Background(), recovery, echo{version: "v", refuse: inputs[2].ID})
+	recovery := recorded(t, echo{version: testVersion}, inputs)
+	run, err := Replay(context.Background(), recovery, echo{version: testVersion, refuse: inputs[2].ID}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,11 +177,11 @@ func TestAnInputTheCandidateRefusesIsCountedAndItsMissingDecisionNamed(t *testin
 
 func TestAnInputTheCandidateCannotRecordStopsTheLog(t *testing.T) {
 	inputs := sessionInputs(t)
-	recovery := recorded(t, echo{version: "v"}, inputs)
+	recovery := recorded(t, echo{version: testVersion}, inputs)
 	// A gap in the recorded inputs: the candidate's engine refuses it before
 	// the handler sees it, so nothing after it can be compared.
 	recovery.Entries = append(recovery.Entries[:2:2], recovery.Entries[4:]...)
-	run, err := Replay(context.Background(), recovery, echo{version: "v"})
+	run, err := Replay(context.Background(), recovery, echo{version: testVersion}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,12 +191,12 @@ func TestAnInputTheCandidateCannotRecordStopsTheLog(t *testing.T) {
 }
 
 func TestADecisionBeforeAnyInputIsRefused(t *testing.T) {
-	recovery := recorded(t, echo{version: "v"}, sessionInputs(t))
+	recovery := recorded(t, echo{version: testVersion}, sessionInputs(t))
 	recovery.Entries = recovery.Entries[1:]
-	if _, err := Replay(context.Background(), recovery, echo{version: "v"}); err == nil {
+	if _, err := Replay(context.Background(), recovery, echo{version: testVersion}, testVersion); err == nil {
 		t.Fatal("a log whose first record is a decision replayed")
 	}
-	if _, err := Replay(context.Background(), journal.Recovery{}, echo{version: "v"}); err == nil {
+	if _, err := Replay(context.Background(), journal.Recovery{}, echo{version: testVersion}, testVersion); err == nil {
 		t.Fatal("a log with no record replayed")
 	}
 }
@@ -317,12 +323,12 @@ func TestAChangeDeclarationNeverCoversAStoppedOrder(t *testing.T) {
 	}
 	inputs := sessionInputs(t)
 	planned := func(in event.Envelope) []event.Envelope {
-		d, _ := echo{version: "v"}.Apply(context.Background(), in)
+		d, _ := echo{version: testVersion}.Apply(context.Background(), in)
 		d[0].Type = event.OrderPlannedEventType
 		return d
 	}
-	recovery := recorded(t, echo{version: "v", build: planned}, inputs)
-	run, err := Replay(context.Background(), recovery, echo{version: "v", build: func(event.Envelope) []event.Envelope { return nil }})
+	recovery := recorded(t, echo{version: testVersion, build: planned}, inputs)
+	run, err := Replay(context.Background(), recovery, echo{version: testVersion, build: func(event.Envelope) []event.Envelope { return nil }}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +348,7 @@ func TestADeclaredChangeDoesNotHideAReorder(t *testing.T) {
 	pair := func(in event.Envelope, changeA bool, ids ...string) []event.Envelope {
 		var out []event.Envelope
 		for _, id := range ids {
-			d, _ := echo{version: "v"}.Apply(context.Background(), in)
+			d, _ := echo{version: testVersion}.Apply(context.Background(), in)
 			d[0].ID = id + ":" + in.ID
 			if changeA && id == "a" {
 				raw := []byte(`{"changed":true}`)
@@ -352,14 +358,14 @@ func TestADeclaredChangeDoesNotHideAReorder(t *testing.T) {
 		}
 		return out
 	}
-	recovery := recorded(t, echo{version: "v", build: func(in event.Envelope) []event.Envelope { return pair(in, false, "a", "b") }}, inputs)
-	candidate := echo{version: "v", build: func(in event.Envelope) []event.Envelope {
+	recovery := recorded(t, echo{version: testVersion, build: func(in event.Envelope) []event.Envelope { return pair(in, false, "a", "b") }}, inputs)
+	candidate := echo{version: testVersion, build: func(in event.Envelope) []event.Envelope {
 		if in.ID == inputs[0].ID {
 			return pair(in, true, "b", "a")
 		}
 		return pair(in, false, "a", "b")
 	}}
-	run, err := Replay(context.Background(), recovery, candidate)
+	run, err := Replay(context.Background(), recovery, candidate, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,17 +400,165 @@ func TestSectionsAreTheHeadingsAnchorsAsGitHubWritesThem(t *testing.T) {
 
 func TestRecordingFailureStopsShadowEvenWithMatchingPrefix(t *testing.T) {
 	inputs := sessionInputs(t)
-	base := echo{version: "v"}
+	base := echo{version: testVersion}
 	recovery := recorded(t, base, inputs)
 	candidate := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 		out, err := base.Apply(ctx, in)
 		if in.Sequence == 2 {
-			out = append(out, event.Envelope{})
+			invalid := out[0]
+			invalid.StrategyVersion = ""
+			out = append(out, invalid)
 		}
 		return out, err
 	})
-	run, err := Replay(t.Context(), recovery, candidate)
+	run, err := Replay(t.Context(), recovery, candidate, testVersion)
 	if err != nil || run.Stopped == "" || run.Inputs != 2 || run.Refusals != 0 || len(run.Differences) != 1 || run.Differences[0].Kind != KindNotRecorded || run.Differences[0].Record != 3 {
 		t.Fatalf("shadow run = %+v, err=%v", run, err)
+	}
+}
+
+func TestDecisionIdentityUsesComposedRules(t *testing.T) {
+	inputs := sessionInputs(t)
+	recordedVersion := inputs[0].StrategyVersion
+	recovery := recorded(t, echo{version: recordedVersion}, inputs)
+	for _, version := range []string{
+		"boost/1.2.0+other/build+stamp", "momentum/1.2.0+candidate", recordedVersion,
+		"boost/1.2+candidate", "momentum/2+other", "v", "boost/1+", "../1+x", "boost/1/2+x",
+	} {
+		t.Run(version, func(t *testing.T) {
+			candidate := echo{build: func(in event.Envelope) []event.Envelope {
+				if in.StrategyVersion != recordedVersion {
+					t.Fatalf("input version changed to %q", in.StrategyVersion)
+				}
+				out, _ := echo{version: version}.Apply(t.Context(), in)
+				return out
+			}}
+			run, err := Replay(t.Context(), recovery, candidate, composedVersion)
+			if err != nil || run.Inputs != 3 || run.Decisions != 3 || run.Stopped != "" {
+				t.Fatalf("run = %+v, err = %v", run, err)
+			}
+			if version == "boost/1.2.0+other/build+stamp" {
+				if len(run.Differences) != 0 {
+					t.Fatalf("build or rules transition alone differed: %+v", run.Differences)
+				}
+				return
+			}
+			if len(run.Differences) != len(inputs) {
+				t.Fatalf("want one identity difference per decision, got %+v", run.Differences)
+			}
+			id, rules, _, parseErr := event.DecomposeStrategyVersion(version)
+			actual := "candidate emitted " + id + "/" + rules
+			if parseErr != nil {
+				actual = parseErr.Error()
+			}
+			for i, d := range run.Differences {
+				in := inputs[i]
+				if d.Kind != KindIdentity || d.Record != 2*i+2 || d.Session != SessionOf(in.EventTime) ||
+					d.Input != in.ID || d.InputType != in.Type || d.ID != "decided:"+in.ID || d.Type != event.TargetsDecidedEventType ||
+					!strings.Contains(d.Detail, "boost/1.2.0") || !strings.Contains(d.Detail, actual) {
+					t.Errorf("wrong identity finding: %+v", d)
+				}
+			}
+		})
+	}
+}
+
+func TestIdentityIsIndependentOfOtherDecisionDifferences(t *testing.T) {
+	inputs := sessionInputs(t)[:1]
+	type finding struct {
+		kind, id string
+		record   int
+	}
+	for _, tc := range []struct {
+		name, recordedIDs, candidateIDs string
+		badIndex                        int
+		want                            []finding
+	}{
+		{"later", "ab", "ab", 1, []finding{{KindIdentity, "b", 3}}},
+		{"both", "ab", "ab", -1, []finding{{KindIdentity, "a", 2}, {KindIdentity, "b", 3}}},
+		{"missing", "ab", "b", 0, []finding{{KindMissing, "a", 2}, {KindIdentity, "b", 3}}},
+		{"extra", "", "c", 0, []finding{{KindNew, "c", 1}, {KindIdentity, "c", 1}}},
+		{"duplicate", "a", "aa", 1, []finding{{KindNew, "a", 2}, {KindIdentity, "a", 2}}},
+		{"replacement", "a", "c", 0, []finding{{KindMissing, "a", 2}, {KindNew, "c", 2}, {KindIdentity, "c", 2}}},
+		{"reorder", "ab", "ba", 0, []finding{{KindReordered, "a", 2}, {KindIdentity, "b", 3}}},
+		{"changed", "a", "a", 0, []finding{{KindChanged, "a", 2}, {KindIdentity, "a", 2}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decisions := func(ids string, candidate bool) echo {
+				return echo{build: func(in event.Envelope) []event.Envelope {
+					var out []event.Envelope
+					for i, id := range ids {
+						e := envelope(t, string(id), event.TargetsDecidedEventType, in.EventTime, 0, map[string]bool{"changed": candidate && tc.name == "changed"})
+						if candidate {
+							e.StrategyVersion = composedVersion
+							if tc.badIndex == -1 || tc.badIndex == i {
+								e.StrategyVersion = "v"
+							}
+						}
+						out = append(out, e)
+					}
+					return out
+				}}
+			}
+			recovery := recorded(t, decisions(tc.recordedIDs, false), inputs)
+			run, err := Replay(t.Context(), recovery, decisions(tc.candidateIDs, true), composedVersion)
+			if err != nil || run.Decisions != len(tc.recordedIDs) || len(run.Differences) != len(tc.want) {
+				t.Fatalf("want %v, got %+v, err = %v", tc.want, run, err)
+			}
+			var declarations []Declaration
+			for _, want := range tc.want {
+				declarations = append(declarations, Declaration{Strategy: "boost", Kind: want.kind, RecordType: event.TargetsDecidedEventType, Session: "2026-01-05", RecordID: want.id})
+			}
+			used := map[int]bool{}
+			Declare("boost", &run, declarations, used)
+			got := map[finding]bool{}
+			for _, d := range run.Differences {
+				got[finding{d.Kind, d.ID, d.Record}] = d.Declared != nil
+			}
+			for i, want := range tc.want {
+				shouldDeclare := want.kind != KindIdentity
+				if declared, ok := got[want]; !ok || declared != shouldDeclare || used[i] != shouldDeclare {
+					t.Errorf("want %v declared=%v, got %+v, used %v", want, shouldDeclare, run.Differences, used)
+				}
+			}
+		})
+	}
+}
+
+func TestIdentityCannotBeDeclared(t *testing.T) {
+	raw := `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"strategy identity"}]}`
+	if _, err := ReadDeclarations(strings.NewReader(raw)); err == nil {
+		t.Error("accepted a strategy identity declaration")
+	}
+	diff := Difference{Kind: KindIdentity, Type: "t", ID: "decision", Session: "2026-01-05"}
+	for _, id := range []string{"decision", "dec*", ""} {
+		d := Declaration{Kind: diff.Kind, RecordType: diff.Type, Strategy: "boost", Session: diff.Session, RecordID: id}
+		if d.Matches("boost", diff) {
+			t.Errorf("matched an identity difference with %+v", d)
+		}
+	}
+}
+
+func TestRefusalDoesNotHideDecisionIdentity(t *testing.T) {
+	inputs := sessionInputs(t)[:1]
+	recovery := recorded(t, echo{version: inputs[0].StrategyVersion}, inputs)
+	run, err := Replay(t.Context(), recovery, partialRefusal{echo{version: "DU1234567/1+build"}}, composedVersion)
+	if err != nil || run.Refusals != 1 || len(run.UnmatchedRefusedCloses) != 1 || len(run.Sessions) != 0 ||
+		len(run.Differences) != 1 || run.Differences[0].Kind != KindIdentity {
+		t.Fatalf("run = %+v, err = %v", run, err)
+	}
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "build", []LogReport{{Strategy: "boost", Account: "joint", Run: run}})
+	if err != nil || pass || !strings.Contains(out.String(), "1 undeclared difference") || strings.Contains(out.String(), "DU1234567") || strings.Contains(out.String(), "Declare only") {
+		t.Fatalf("report = %s, err = %v", out.String(), err)
+	}
+}
+
+func TestReplayRefusesUnreadableCompositionWithoutDecisions(t *testing.T) {
+	recovery := recorded(t, quiet{}, sessionInputs(t))
+	for _, version := range []string{"", "v", "boost/1+"} {
+		if _, err := Replay(t.Context(), recovery, quiet{}, version); err == nil {
+			t.Errorf("accepted unreadable composed version %q", version)
+		}
 	}
 }

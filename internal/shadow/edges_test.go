@@ -14,10 +14,10 @@ import (
 )
 
 func TestACancelledReplayStops(t *testing.T) {
-	recovery := recorded(t, echo{version: "v"}, sessionInputs(t))
+	recovery := recorded(t, echo{version: testVersion}, sessionInputs(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Replay(ctx, recovery, echo{version: "v"}); !errors.Is(err, context.Canceled) {
+	if _, err := Replay(ctx, recovery, echo{version: testVersion}, testVersion); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Replay = %v, want the cancellation", err)
 	}
 }
@@ -174,6 +174,8 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 	unrecorded := current
 	unrecorded.Run.Stopped = "input not recorded"
 	unrecorded.Run.Differences = []Difference{{Kind: KindNotRecorded}}
+	identity := current
+	identity.Run.Differences = []Difference{{Kind: KindIdentity}}
 	rehashed := empty
 	rehashed.Undeclarable = true
 	rehashed.Run.Stopped = "configuration hash mismatch"
@@ -193,6 +195,7 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 		{"refused close with declared difference", []LogReport{refused}, repair},
 		{"older log missing account", []LogReport{current, unnamed}, repair},
 		{"input not recorded", []LogReport{unrecorded}, repair},
+		{"wrong strategy identity", []LogReport{identity}, repair},
 		{"configuration hash mismatch", []LogReport{rehashed}, repair + " " + copyLogs},
 		{"undeclared difference", []LogReport{changed}, review},
 		{"multiple causes", []LogReport{changed, unreadable, missing}, repair + " " + review + " " + copyLogs},

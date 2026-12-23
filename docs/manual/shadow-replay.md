@@ -22,11 +22,12 @@ record it makes is compared with the record production wrote:
   alert record.
 
 Every record the engine writes as a decision is compared, field by field.
-Two things are left out on purpose: the build's name inside each record's
-strategy version (it is the one thing a new build always changes, ADR
-0016), and each record's running number, which only moves because an
-earlier record changed, so one change is reported once and not again in
-every record after it.
+The candidate must use the strategy ID from the recorded configuration.
+Its configuration input and every decision must carry that ID and the
+exact rules version the candidate was composed under (ADR 0016), even
+when the log records older rules. The replay ignores the build's name
+and each decision's running number so one change is reported once, even
+if it shifts every later decision.
 
 This replaces a second "UAT" server. IBKR allows one session per login, a
 second server would split the free market-data allowance and cost money
@@ -318,6 +319,7 @@ it, and the first field that differs. The kinds are:
 | new | the candidate made a record production did not |
 | reordered | the same records, in another order |
 | configuration | the candidate reads the run's configuration input differently, under the same configuration hash |
+| strategy identity | the candidate's configuration input or decision has an unreadable strategy version or names the wrong strategy or rules. This difference cannot be declared |
 | input not recorded | the candidate could not apply the input or record all its decisions. Comparison stops at that input if any decision is invalid or the candidate exceeds the per-input limit, even if earlier decisions match |
 
 After the logs, one line per account and strategy: how many sessions were compared for

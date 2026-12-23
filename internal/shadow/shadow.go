@@ -39,6 +39,9 @@ const (
 	// KindConfiguration is a configuration input the candidate composes
 	// differently from the one the log opens with.
 	KindConfiguration = "configuration"
+	// KindIdentity is a candidate record that cannot show it belongs to
+	// the composed strategy and rules (ADR 0016). It is never declarable.
+	KindIdentity = "strategy identity"
 	// KindNotRecorded is a recorded input the candidate's engine refused
 	// before its handler read it, after which nothing can be compared. It is
 	// never declarable: it is a replay that could not be made.
@@ -101,14 +104,19 @@ type group struct {
 // the engine composes its handler (a journal.Recorder behind a
 // replay.Engine, cmd/engine's run), and compares the group each input
 // commits with the group the log holds for it. Records are paired by ID
-// within the group; the strategy version, which names the build (ADR 0016),
-// and the output sequence, which follows from the records before, are not
-// compared, so one difference is named once and not again in every record
-// after it.
+// within the group. Each decision must name the strategy and rules of
+// composedVersion (ADR 0016), even on a log recorded under older rules
+// (docs/manual/shadow-replay.md, "Logs recorded under older rules").
+// The build and the output sequence are ignored so an earlier change
+// does not cause a difference in every record after it.
 //
 // A log that commits nothing, or opens with a decision, is refused: it is
 // not a run, and is never read as one with no sessions.
-func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Handler) (Run, error) {
+func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Handler, composedVersion string) (Run, error) {
+	strategy, rules, _, err := event.DecomposeStrategyVersion(composedVersion)
+	if err != nil {
+		return Run{}, fmt.Errorf("shadow: cannot read the candidate's composed strategy version: %w", err)
+	}
 	groups, err := groupsOf(recovery.Entries)
 	if err != nil {
 		return Run{}, err
@@ -168,7 +176,7 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 		} else if input.Type == event.SessionClosedEventType {
 			run.Sessions = append(run.Sessions, session)
 		}
-		run.Differences = append(run.Differences, compareGroup(g, committed.Decisions, committed.Refusal, session)...)
+		run.Differences = append(run.Differences, compareGroup(g, committed.Decisions, committed.Refusal, session, strategy, rules)...)
 	}
 	return run, nil
 }
@@ -205,9 +213,22 @@ func groupsOf(entries []journal.Entry) ([]group, error) {
 	return groups, nil
 }
 
+// IdentityDifference checks a candidate envelope's version against the
+// strategy and rules from composition, ignoring only the build (ADR 0016).
+func IdentityDifference(strategy, rules, version string) string {
+	id, actualRules, _, err := event.DecomposeStrategyVersion(version)
+	if err != nil {
+		return fmt.Sprintf("expected %s/%s, cannot read the candidate's strategy version: %v", strategy, rules, err)
+	}
+	if id != strategy || actualRules != rules {
+		return fmt.Sprintf("expected %s/%s, candidate emitted %s/%s", strategy, rules, id, actualRules)
+	}
+	return ""
+}
+
 // compareGroup names every difference between the decisions a log recorded
 // for one input and the ones the candidate made for it.
-func compareGroup(g group, candidate []event.Envelope, refusal, session string) []Difference {
+func compareGroup(g group, candidate []event.Envelope, refusal, session, strategy, rules string) []Difference {
 	input := g.entries[0].Envelope
 	refused := ""
 	if refusal != "" {
@@ -217,6 +238,11 @@ func compareGroup(g group, candidate []event.Envelope, refusal, session string) 
 		return Difference{Kind: kind, Session: session, Record: record, Input: input.ID, InputType: input.Type, Type: e.Type, ID: e.ID, Detail: detail}
 	}
 	var out []Difference
+	checkIdentity := func(record int, got event.Envelope) {
+		if detail := IdentityDifference(strategy, rules, got.StrategyVersion); detail != "" {
+			out = append(out, at(KindIdentity, record, got, detail))
+		}
+	}
 	used := make([]bool, len(candidate))
 	var order []int
 	for i, entry := range g.entries[1:] {
@@ -235,6 +261,7 @@ func compareGroup(g group, candidate []event.Envelope, refusal, session string) 
 		used[match] = true
 		order = append(order, match)
 		got := candidate[match]
+		checkIdentity(record, got)
 		got.StrategyVersion, got.Sequence = want.StrategyVersion, want.Sequence
 		if detail := FirstDifference(want, got); detail != "" {
 			out = append(out, at(KindChanged, record, want, detail))
@@ -243,6 +270,7 @@ func compareGroup(g group, candidate []event.Envelope, refusal, session string) 
 	last := g.start + len(g.entries)
 	for j, got := range candidate {
 		if !used[j] {
+			checkIdentity(last, got)
 			out = append(out, at(KindNew, last, got, fmt.Sprintf("the candidate decided it after record %d and the log does not record it%s", last, refused)))
 		}
 	}

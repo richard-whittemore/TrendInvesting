@@ -239,6 +239,15 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	if err != nil {
 		return fail("%v", err)
 	}
+	// The configuration supplies the strategy ID (ADR 0016), even when
+	// this build composes newer rules than the log records.
+	candidateID, candidateRules, _, err := event.DecomposeStrategyVersion(comp.strategyVersion)
+	if err != nil {
+		return fail("the candidate's composed strategy version cannot be read: %v", err)
+	}
+	if candidateID != id {
+		return fail("the candidate composed %q for a configuration naming strategy_id %q", comp.strategyVersion, id)
+	}
 	report.Strategy, report.Account, report.Mode = comp.strategyID, comp.accountID, comp.mode
 	report.CandidateVersion = comp.strategyVersion
 
@@ -246,13 +255,19 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// decision: a build that reads the configuration differently starts a
 	// different run (ADR 0016).
 	var configuration []shadow.Difference
-	composed := comp.configEnvelope
-	composed.StrategyVersion = first.StrategyVersion
-	if detail := shadow.FirstDifference(first, composed); detail != "" {
+	addConfiguration := func(kind, detail string) {
 		configuration = append(configuration, shadow.Difference{
-			Kind: shadow.KindConfiguration, Session: shadow.SessionOf(first.EventTime), Record: 1, Input: first.ID, InputType: first.Type,
+			Kind: kind, Session: shadow.SessionOf(first.EventTime), Record: 1, Input: first.ID, InputType: first.Type,
 			Type: first.Type, ID: first.ID, Detail: detail,
 		})
+	}
+	composed := comp.configEnvelope
+	if detail := shadow.IdentityDifference(candidateID, candidateRules, composed.StrategyVersion); detail != "" {
+		addConfiguration(shadow.KindIdentity, detail)
+	}
+	composed.StrategyVersion = first.StrategyVersion
+	if detail := shadow.FirstDifference(first, composed); detail != "" {
+		addConfiguration(shadow.KindConfiguration, detail)
 	}
 	// A run is identified by its configuration hash (ADR 0016), so a build
 	// that hashes the recorded configuration differently cannot re-decide
@@ -272,7 +287,7 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 			return fail("%v", err)
 		}
 	}
-	run, err := shadow.Replay(ctx, recovery, shadowCandidate(comp))
+	run, err := shadow.Replay(ctx, recovery, shadowCandidate(comp), comp.strategyVersion)
 	if err != nil {
 		return fail("%v", err)
 	}

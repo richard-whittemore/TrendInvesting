@@ -89,12 +89,20 @@ func (d Declaration) validate() error {
 	}
 	// The kind is required, so a declaration of changed records never
 	// covers records the candidate stops making, or the reverse.
-	switch d.Kind {
-	case KindChanged, KindMissing, KindNew, KindReordered, KindConfiguration:
-	default:
+	if !declarable(d.Kind) {
 		errs = append(errs, fmt.Errorf("kind %q must be one a declaration can cover: %q, %q, %q, %q or %q", d.Kind, KindChanged, KindMissing, KindNew, KindReordered, KindConfiguration))
 	}
 	return errors.Join(errs...)
+}
+
+// declarable limits both file and in-memory declarations to the kinds in
+// docs/manual/shadow-replay.md, "Declaring an expected difference".
+func declarable(kind string) bool {
+	switch kind {
+	case KindChanged, KindMissing, KindNew, KindReordered, KindConfiguration:
+		return true
+	}
+	return false
 }
 
 // File is the ADR or manual chapter the declaration cites.
@@ -169,10 +177,10 @@ func slug(text string) string {
 }
 
 // Matches reports whether the declaration covers a difference found in a
-// run of strategy. An input the candidate could not record is never
-// covered.
+// run of strategy. An unrecorded input or wrong strategy identity is
+// never covered (docs/manual/shadow-replay.md, "Reading the result").
 func (d Declaration) Matches(strategy string, diff Difference) bool {
-	if diff.Kind == KindNotRecorded || strategy != d.Strategy || diff.Type != d.RecordType {
+	if !declarable(diff.Kind) || strategy != d.Strategy || diff.Type != d.RecordType {
 		return false
 	}
 	if d.Kind != diff.Kind {

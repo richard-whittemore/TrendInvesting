@@ -141,7 +141,8 @@ type tally struct {
 	// canDeclare is set when an undeclared difference is one a declaration
 	// may cover (docs/manual/shadow-replay.md, "Declaring an expected
 	// difference").
-	canDeclare bool
+	canDeclare  bool
+	badIdentity bool
 	// refusedCloses counts logs holding a close the candidate refused that
 	// production's log does not record as refused the same way.
 	refusedCloses int
@@ -289,7 +290,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			why = append(why, fmt.Sprintf("%d log(s) recorded under older rules name no account, so an account with no session compared may be missed", unnamed))
 		}
 		advice := "Do not approve installing this build."
-		if t.failed > t.missing || t.refusedCloses > 0 || unnamed > 0 {
+		if t.failed > t.missing || t.refusedCloses > 0 || unnamed > 0 || t.badIdentity {
 			advice += " Repair the defect or obtain complete, valid evidence."
 		}
 		if t.canDeclare {
@@ -383,10 +384,10 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 			t.declared++
 		} else {
 			t.undeclared++
-			// A changed configuration hash or an unrecorded input cannot
-			// be declared (docs/manual/shadow-replay.md, "Declaring an
-			// expected difference").
-			if !l.Undeclarable && d.Kind != KindNotRecorded {
+			if d.Kind == KindIdentity {
+				t.badIdentity = true
+			}
+			if !l.Undeclarable && declarable(d.Kind) {
 				t.canDeclare = true
 			}
 		}
