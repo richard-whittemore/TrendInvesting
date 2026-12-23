@@ -327,6 +327,17 @@ func TestWorkingSellsAboveTheHoldingNeedContainment(t *testing.T) {
 	if got := r.Findings[0].WorkingSells; got != math.MaxInt64 {
 		t.Errorf("working sells %d", got)
 	}
+	ours := openSPY()
+	obs := seen(ours, hand(math.MaxInt64-ours.RemainingQuantity, event.BrokerOrderWorking))
+	obs.Holdings["SPY"] = math.MaxInt64
+	wantKinds(t, reconcile.OpenOrders(spyWorking(), obs), "unknown-order SPY")
+	obs.Orders[1].Quantity++
+	obs.Orders[1].RemainingQuantity++
+	r = reconcile.OpenOrders(spyWorking(), obs)
+	wantKinds(t, r, "containment-required SPY", "unknown-order SPY")
+	if f := r.Findings[0]; f.Holding != math.MaxInt64 || f.WorkingSells != math.MaxInt64 || !strings.Contains(f.Detail, "largest representable quantity") {
+		t.Errorf("overflow containment %+v", f)
+	}
 	// A buy opens no short.
 	buy := hand(1000, event.BrokerOrderWorking)
 	buy.Side = event.OrderSideBuy

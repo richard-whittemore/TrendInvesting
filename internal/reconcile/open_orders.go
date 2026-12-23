@@ -583,23 +583,36 @@ func containment(observed OpenOrdersObservation) []OrderFinding {
 		return nil
 	}
 	sells := map[string]int64{}
+	overflow := map[string]bool{}
 	for _, o := range observed.Orders {
 		if o.Side != event.OrderSideSell || o.InstrumentID == "" || o.RemainingQuantity <= 0 {
 			continue
 		}
-		// The sum stops at the largest int64 rather than wrapping.
-		sells[o.InstrumentID] += min(o.RemainingQuantity, math.MaxInt64-sells[o.InstrumentID])
+		id := o.InstrumentID
+		if o.RemainingQuantity > math.MaxInt64-sells[id] {
+			overflow[id] = true
+			sells[id] = math.MaxInt64
+		} else {
+			sells[id] += o.RemainingQuantity
+		}
 	}
 	var findings []OrderFinding
 	for _, id := range slices.Sorted(maps.Keys(sells)) {
 		holding := observed.Holdings[id]
-		if sells[id] <= holding {
+		if !overflow[id] && sells[id] <= holding {
 			continue
+		}
+		held := event.FormatQuantity(holding, observed.QuantityScale)
+		var detail string
+		if overflow[id] {
+			detail = fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s exceed the largest representable quantity, so they could open a short even with %s held", id, held)
+		} else {
+			detail = fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s %s exceed the %s held, so they could open a short",
+				event.FormatQuantity(sells[id], observed.QuantityScale), id, held)
 		}
 		findings = append(findings, OrderFinding{
 			Kind: OrderContainment, InstrumentIDs: []string{id}, Holding: holding, WorkingSells: sells[id],
-			Detail: fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s %s exceed the %s held, so they could open a short",
-				event.FormatQuantity(sells[id], observed.QuantityScale), id, event.FormatQuantity(holding, observed.QuantityScale)),
+			Detail: detail,
 		})
 	}
 	return findings

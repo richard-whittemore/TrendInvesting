@@ -486,6 +486,8 @@ the IRA has traded on paper since 2026-11-30 without it.
   rounded to the record's shares, failing `ira-plan` once per order, and a
   held or working count too large to convert to ticks fails `ira-export`,
   naming the first such held name in order, then the first working one.
+  A working count is a magnitude: a negative one, in either sizing mode,
+  is refused by the planner and fails `ira-export` for that month.
   Whole-share records are
   compared as before. Tests: in `internal/parity`, the `TestAD7F...` tests,
   `TestARunOfMixedSizingFailsTheExport`, `TestARunNamedD7FMustBeD7F`,

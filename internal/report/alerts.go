@@ -1,6 +1,7 @@
 package report
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -316,11 +317,22 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
 	pending := sales{}
+	// A fill or terminal report naming no order this log released may
+	// hide a sale under a damaged ID, even if an approval names that ID
+	// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+	releasedIDs := map[string]bool{}
+	// A fill ID belongs to the account. Remember the order for accepted
+	// and undecided fills (risklimit.CheckFill, sales.reused).
+	fillOrders := map[string]string{}
 	// Only envelope-only callers lack the journal's verdict for each report
-	// (orderLifecycles) and must judge fills here by the gate's rule.
+	// (orderLifecycles) and must judge fills here by the gate's rule. A fill
+	// the log marks refused is undecided there, so that path never counts
+	// it (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
 	var engine *boostRejections
+	var marks refusalMarks
 	if reports.accepted == nil {
 		engine = newBoostRejections(account, strategy)
+		marks = refusalMarksOf(envelopes)
 	}
 	// paged holds the by-hand, withheld-pick and held-back pages already
 	// raised: a sale withheld again for values that are not positive is the
@@ -330,9 +342,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// (ADR 0026, amendment of 2026-10-29). Earlier journals without the pick
 	// evidence retain their refusal alerts.
 	withheldPicks := map[[2]string]bool{}
-	// A held-back page's remedy rests on the engine state at the journal's
-	// end, which a later record may still set, so its text is written once
-	// every record is read: text[i] writes out[i].
+	// A held-back page needs the final engine state and a failed sale
+	// needs late fills (docs/manual/order-lifecycle.md, "What it does").
+	// After the last record, text[i] writes out[i] without moving the
+	// original alert.
 	text := map[int]func() Alert{}
 	heldBack := func(e event.Envelope, sell heldBackSell) {
 		if key := sell.key(account); !paged[key] {
@@ -366,9 +379,18 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	for i, e := range envelopes {
 		out = readings.settle(out, &e)
 		incident.retirements.Observe(e)
-		engineReads := reports.accepted[i]
+		engineReads, decided := reports.accepted[i]
 		if engine != nil {
-			engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
+			decided = !marks.names(e.ID)
+			if e.Type == event.FillEventType && !decided {
+				// A marked fill names its order but adds nothing to the
+				// simulated gate. sales.fill still remembers its fill ID
+				// because the engine may have counted it (refusalMarks).
+				engine.refusedReport(e)
+				engineReads = false
+			} else {
+				engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
+			}
 		}
 		switch e.Type {
 		case event.AccountSnapshotEventType:
@@ -556,28 +578,65 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if err := read(e, releasedVersions, &p); err != nil {
 				return nil, err
 			}
+			releasedIDs[p.ClientOrderID] = true
 			if a, ok := pending.release(account, e, p); ok {
 				out = append(out, a)
 			}
 		case event.FillEventType:
-			// A venue's report is an input the log keeps even when the
-			// engine refused it, so one the engine did not read raises no
-			// sale alert; UnreadReportAlerts pages it (ADR 0019,
-			// "Alerting").
-			var p event.TargetWeightFillPayload
-			if !engineReads || read(e, targetWeightFillVersions, &p) != nil || p.AccountID != account {
-				continue
-			}
-			if a, ok := pending.fill(account, e, p); ok {
-				out = append(out, a)
+			// An unread fill raises no sale alert. UnreadReportAlerts
+			// pages it (ADR 0019, "Alerting").
+			if write, ok := pending.fill(account, e, engineReads, decided, releasedIDs, fillOrders); ok {
+				text[len(out)] = write
+				out = append(out, Alert{})
 			}
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
-			if !engineReads || read(e, lifecycleVersions, &p) != nil {
+			// An unreadable report may have ended any released sale. A
+			// terminal report the journal says the engine refused ends
+			// nothing here but leaves the sale it names in doubt. The
+			// envelope-only reader still pages a marked cancellation
+			// without a firm remainder
+			// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+			if read(e, lifecycleVersions, &p) != nil {
+				for _, sl := range pending {
+					if sl.released != nil {
+						sl.unreconciled = true
+					}
+				}
 				continue
 			}
-			if a, ok := pending.lifecycle(account, instance, e, p, &incident); ok {
-				out = append(out, a)
+			// A terminal report naming no released order of the log, a plan
+			// never released included, may be a released sale's under a
+			// damaged ID (event.VenueReportNames; ADR 0026, point 2, "Boost",
+			// clarified 2026-12-16), so every released sale is in doubt,
+			// whatever its verdict.
+			if p.Terminal() && !releasedIDs[p.ClientOrderID] {
+				for _, sl := range pending {
+					if sl.released != nil {
+						sl.unreconciled = true
+					}
+				}
+			}
+			if !engineReads {
+				if sl := pending[p.ClientOrderID]; sl != nil && sl.released != nil && p.Terminal() {
+					sl.unreconciled = true
+				}
+				continue
+			}
+			// The envelope-only reader trusts no mark on a report: whatever
+			// a mark says, the engine may have refused or counted the report
+			// and the sale may have ended, so the failure still pages, with no
+			// firm figure and no promise that the sale is over (fail closed,
+			// AGENTS.md).
+			if engine != nil && marks.names(e.ID) {
+				if sl := pending[p.ClientOrderID]; sl != nil && sl.released != nil && p.Terminal() {
+					sl.unreconciled, sl.markedEnd = true, true
+				}
+			}
+			if sl := pending.lifecycle(p); sl != nil {
+				attempt := incident.adviceFor(sl.planned.Tag)
+				text[len(out)] = func() Alert { return sl.failureAlert(account, instance, e, p, attempt) }
+				out = append(out, Alert{})
 			}
 		case event.EngineStateEventType:
 			var p event.EngineStatePayload
@@ -1649,4 +1708,80 @@ func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSel
 		Body: fmt.Sprintf("The month-end rebalance for the session ending %s decided to sell %s, but %s of the %s shares held are counted as already being sold%s, though no order of this run is known to be working. %s The count is either a sell placed by hand that IBKR lists as open, or a sell you cleared with operator rebalance-cleared that IBKR never reported ended. This alone does not degrade the account%s Check IBKR: is a sell of %s open from any client, cancel-pending included, and how many shares are held? If a sell placed by hand is open, let it fill or cancel it; it stops being counted once IBKR's snapshot no longer lists it. If none is open, the count is a cleared sell; if the sell ended, start a fresh run to release it, approved as step (4) says: until then the count stays and holds back every later month's sell too. To release it, or to sell the shares now: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, cancel-pending included. Then check executions and the actual position. (3) If you want to sell now, use the IRA rule in docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5, for how many, never more than IBKR shows held now. This page counts shares already being sold and shares held: neither is a number to sell. Wait until your order has filled or been cancelled. (4) %s; resuming the stopped run keeps the count.%s",
 			e.EventTime.UTC().Format(time.DateOnly), s.instrumentID, counted, held, rounded, done, effect, s.instrumentID, stop, approve, acknowledgeLine(key)),
 	}
+}
+
+// refusalMarks are the inputs the log's input-refused and
+// input-processing-failed records name, for the envelope-only path, which
+// cannot read the journal's verdicts: a mark that does not read names every
+// input (fail closed, AGENTS.md). A mark only puts its input in doubt: the
+// reader never takes one as proof the engine counted nothing.
+type refusalMarks struct {
+	ids map[string]bool
+	all bool
+}
+
+func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
+	m := refusalMarks{ids: map[string]bool{}}
+	types := map[string]string{}
+	at := map[string]int{}
+	for i, e := range envelopes {
+		types[e.ID] = e.Type
+		at[e.ID] = i
+	}
+	for i, e := range envelopes {
+		if e.Type != event.InputRefusedEventType {
+			continue
+		}
+		// Only a mark at a version this build reads, valid, naming an input
+		// of the log of the type it states, and the input it was caused by
+		// when it says, is trusted (ADR 0015; journal.Refusals reads it so).
+		var id, inputType string
+		var err error
+		switch e.SchemaVersion {
+		case event.InputRefusedSchemaVersion:
+			var p event.InputRefusedPayload
+			if err = json.Unmarshal(e.Payload, &p); err == nil {
+				err = p.Validate()
+			}
+			id, inputType = p.InputID, p.InputType
+		case event.InputProcessingFailedVersion:
+			var p event.InputProcessingFailedPayload
+			if err = event.DecodeStrict(e.Payload, &p); err == nil {
+				err = p.Validate()
+			}
+			id, inputType = p.InputID, p.InputType
+		default:
+			err = fmt.Errorf("schema version %d", e.SchemaVersion)
+		}
+		if err != nil || types[id] != inputType || (e.CausationID != "" && e.CausationID != id) || markOutsideGroup(envelopes, at[id], i) {
+			m.all = true
+			continue
+		}
+		m.ids[id] = true
+	}
+	return m
+}
+
+// markOutsideGroup rejects a mark unless its input comes first and only
+// known decisions intervene. Every input starts a group, even when the
+// engine never marks its refusal (ADR 0027, note of 2026-12-17).
+func markOutsideGroup(envelopes []event.Envelope, from, to int) bool {
+	if from >= to {
+		return true
+	}
+	for _, e := range envelopes[from+1 : to] {
+		switch e.Type {
+		case event.OrderPlannedEventType, event.OrderReleasedEventType, event.OrderRefusedEventType,
+			event.OrderSkippedEventType, event.InputRefusedEventType:
+			continue
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// names reports whether a mark names input id.
+func (m refusalMarks) names(id string) bool {
+	return m.all || m.ids[id]
 }
