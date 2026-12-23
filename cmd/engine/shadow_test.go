@@ -940,3 +940,19 @@ func TestTheShadowReplayComposesThroughTheRegistry(t *testing.T) {
 		t.Fatalf("the registry composed %v, want %v", calls, want)
 	}
 }
+
+// TestAHeaderOnlyLogWithAnUnreadableVersionIsNoRun: a header-only log whose
+// strategy version cannot be read fails, and alone it is still no log
+// holding a run, so the report asks for the running logs too
+// (docs/manual/shadow-replay.md, "Reading the result").
+func TestAHeaderOnlyLogWithAnUnreadableVersionIsNoRun(t *testing.T) {
+	recovery := recoverFile(t, boostDryRunLog(t))
+	header := recovery.Header
+	header.StrategyVersion = "boost"
+	headerOnly := rewriteLog(t, "start.log", recovery, header, func(int) bool { return false }, nil)
+	report, err := shadowReplayOf(t, headerOnly)
+	if err == nil || !strings.Contains(report, "strategy version cannot be read") || !strings.Contains(report, "no durable log holding a run was given") ||
+		!strings.Contains(report, "Copy the complete running logs and re-run.") {
+		t.Fatalf("a header-only log with an unreadable version, alone: %v\n%s", err, report)
+	}
+}

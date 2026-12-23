@@ -42,8 +42,9 @@ type LogReport struct {
 	// Failure says why the log could not be replayed; Run is then empty, and
 	// Account is still the one the log names when that can be read.
 	Failure string
-	// Missing distinguishes a missing path or empty log folder from a
-	// failure to replay a log that was supplied.
+	// Missing distinguishes missing evidence (a path absent when named or
+	// when opened, or an empty log folder) from a failure to replay a log
+	// that was supplied.
 	Missing bool
 	// Torn is the torn tail the log ends in, left out of the replay, or nil.
 	Torn *journal.TornTail
@@ -133,8 +134,8 @@ func joinRules(v []int) string {
 // tally is what the logs that decide the result hold.
 type tally struct {
 	failed, undeclared, declared int
-	// missing counts the failed logs that were a missing path or an empty
-	// folder, so it never exceeds failed: failed > missing means some
+	// missing counts the failed logs that were missing evidence (Missing),
+	// so it never exceeds failed: failed > missing means some
 	// supplied log could not be replayed.
 	missing int
 	// canDeclare is set when an undeclared difference is one a declaration
