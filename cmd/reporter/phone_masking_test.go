@@ -257,6 +257,7 @@ func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 		{"DF_four_digits", "xDF1234y", "xDF1234y"},
 		{"U_six_digits", "xU123456y", "xU123456y"},
 		{"U_seven_digits", "xU1234567y", "x[redacted]y"},
+		{"U_eight_digits", "xU12345678y", "x[redacted]y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkPhoneDelivery(t, configured, tc.delivery, tc.want)
