@@ -23,7 +23,7 @@ Commit `go.mod` and `go.sum`. Do not use an unreviewed `replace` or `exclude` di
 
 Go-based tools must be tracked with `tool` directives for the Go version this module currently declares and invoked with `go tool`. Pin released, compatible versions; do not install `@latest` in CI. The tools are:
 
-- Staticcheck (pinned to v0.6.1, unchanged since it only requires `go 1.23` — well under the current floor) for repeatable linting;
+- Staticcheck (pinned to v0.8.2, which requires `go 1.26.0`, under the current floor; it is `honnef.co/go/tools` in `go.mod`, run through the `tool` directive by `make staticcheck`) for repeatable linting;
 - `govulncheck` (pinned to v1.11.0, which requires `go 1.26.0`, under the current floor) for reachable known-vulnerability analysis; and
 - golangci-lint (**pinned to v2.16.0**) for correctness linting and for mechanically enforcing the architectural and determinism rules in `AGENTS.md` — see `.golangci.yml`.
 
