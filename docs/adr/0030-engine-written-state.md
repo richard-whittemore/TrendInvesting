@@ -281,8 +281,10 @@ Give Python the same checked results, for example through a read-only
 Go helper. No log records today which engine build wrote it, so the
 helper is not pinned to a build. It is pinned to versions instead: the
 state record's own schema version (§1), the refusal mark versions, every
-other decision payload's version and the envelope's strategy and
-recording version that §4 requires checking. The helper names every
+other decision payload's version, the schema version of every input
+payload the readers decode (fills, account snapshots and run approvals
+among them) and the envelope's strategy and recording version that §4
+requires checking. The helper names every
 version of each it can read, and it refuses an input carrying any other. One
 helper therefore reads a chain that crosses an upgrade only when it knows
 every such version in that chain; otherwise the reader refuses. Whether
@@ -633,5 +635,5 @@ state record can stop a send on disagreement, never authorise one.
    and the note of 2026-12-12).
 5. **Supervisor.** Should the state record also name the engine build
    that wrote it, so the Python helper (§5) can be pinned to a build as
-   well as to the record's schema version? Until it does, the helper
-   refuses any record version it does not name.
+   well as to the versions §5 lists? Until it does, the helper refuses
+   any input carrying a version it does not name.
