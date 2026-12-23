@@ -1382,7 +1382,9 @@ func TestARefusalThatStopsTheRunReachesTheAdapterFirst(t *testing.T) {
 		t.Fatalf("err = %#v, want the refusal stating sequence 2, the operator input's", err)
 	}
 	select {
-	case <-served:
+	case serveErr := <-served:
+		// Only that serving ended is checked here, not how.
+		_ = serveErr
 	case <-exchange.Done():
 		t.Fatal("serving did not end after the refusal that stops the run")
 	}
@@ -1437,7 +1439,9 @@ func TestARefusalThatStopsTheRunStopsItWhenItsReplyCannotBeWritten(t *testing.T)
 	close(closed)
 
 	select {
-	case <-served:
+	case serveErr := <-served:
+		// Only that serving ended is checked here, not how.
+		_ = serveErr
 	case <-time.After(testWaitBound(t)):
 		t.Fatal("serving did not end after a refusal that stops the run could not be written")
 	}
@@ -1492,7 +1496,9 @@ func TestACauseRecordedAfterItsReplyStillStopsTheRun(t *testing.T) {
 	}
 	<-finished
 	select {
-	case <-served:
+	case serveErr := <-served:
+		// Only that serving ended is checked here, not how.
+		_ = serveErr
 	case <-exchange.Done():
 		t.Fatal("serving did not end after a cause recorded once its reply was written")
 	}

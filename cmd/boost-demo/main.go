@@ -31,6 +31,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
@@ -60,15 +61,25 @@ func syntheticCloses(n int) []float64 {
 	return closes
 }
 
-// sessions returns n weekday session closes from 2025-01-02, 21:00 UTC.
-func sessions(n int) []time.Time {
-	out := make([]time.Time, 0, n)
-	for day := time.Date(2025, time.January, 2, 21, 0, 0, 0, time.UTC); len(out) < n; day = day.AddDate(0, 0, 1) {
-		if day.Weekday() != time.Saturday && day.Weekday() != time.Sunday {
-			out = append(out, day)
+// sessions returns n NYSE closes in UTC from 2025-01-02 (glossary.md, "Session").
+// Validate the whole span before sending any part of the series.
+func sessions(n int) ([]time.Time, error) {
+	var out []time.Time
+	for day := time.Date(2025, time.January, 2, 0, 0, 0, 0, time.UTC); len(out) < n; day = day.AddDate(0, 0, 1) {
+		trading, err := nysecalendar.IsTradingDay(day)
+		if err != nil {
+			return nil, err
 		}
+		if !trading {
+			continue
+		}
+		end, err := nysecalendar.SessionClose(day)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, end.UTC())
 	}
-	return out
+	return out, nil
 }
 
 func run(args []string, out io.Writer) error {
@@ -88,6 +99,10 @@ func run(args []string, out io.Writer) error {
 	if *socket == "" || *logPath == "" || *configPath == "" {
 		return errors.New("boost-demo: -socket, -log and -config are required")
 	}
+	days, err := sessions(*count)
+	if err != nil {
+		return fmt.Errorf("boost-demo: %w", err)
+	}
 	header, err := readLogHeader(*logPath)
 	if err != nil {
 		return err
@@ -105,7 +120,6 @@ func run(args []string, out io.Writer) error {
 		client: client, hash: header.ConfigurationHash, version: header.StrategyVersion, sequence: *first,
 		accountID: cfg.AccountID, instrument: cfg.Boost.InstrumentID, account: startingAccount(),
 	}
-	days := sessions(*count)
 	for i, price := range syntheticCloses(*count) {
 		if err := feed.session(i, days[i], price); err != nil {
 			return err

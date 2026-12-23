@@ -38,7 +38,9 @@ Healthchecks heartbeat is capital-safety and remains outside the reporter.
 Gateway logout, reset waits, data jobs, Flex, memory, CPU steal and the network watchdog. The rule is **a page only when it makes sense**: the orchestrator acts on operational alerts first.
 With `TI_ESCALATE_AFTER` at its default `session`, an operational incident reaches
 Pushover only when a session is near: weekdays 05:30–16:00 ET on an NYSE session
-day. Outside that period it stays on the alerts repository and ntfy. An incident
+day. The period still ends at 16:00 ET on an NYSE early-close day (a 13:00
+close), on purpose: jobs that run after a short day's close still fall inside
+it, so their failures still page. Outside that period it stays on the alerts repository and ntfy. An incident
 still open at the next session-near period pages then, once, followed by the
 hourly reminder for incident kinds that support reminders; timer-job failures do not repeat
 (see the failed-unit row under “What can go wrong”). Weekends and NYSE holidays are skipped. This is both the shipped
@@ -916,9 +918,12 @@ such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
 `bad\nDU0000002` as `bad\n[redacted]`. This check works even without a
 journal read and covers other accounts too.
 
-Inside a longer word, such as a delivery ID, the reporter masks any IBKR
-paper or live account number (`DU`, `DF` or `U` followed by seven or eight
-digits, as in `xDU0000002y`), with or without a journal read. It also masks
+Inside a longer word, such as a delivery ID, the reporter masks paper IDs
+(`DU` followed by four or more digits, or `DU` or `DF` followed by five or
+more characters from A–Z and 0–9 including at least one digit; the whole run of capitals and digits from the
+`DU` or `DF` is masked as one) and live IDs (`U` followed by seven or eight digits).
+For example, it sends `xDUX12345y` as `x[redacted]y` even when the journal
+names a different account or was never read. It also masks
 the alert's account field if that has the shape of an IBKR number, and the
 configured account number if it learned it from the journal on this run.
 Host and instance names such as `node1` stay readable unless they match one

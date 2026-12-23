@@ -548,7 +548,9 @@ func TestAfterReplyRunsOnceTheReplyIsWritten(t *testing.T) {
 		t.Fatalf("err = %#v, want the refusal stating sequence 3", err)
 	}
 	select {
-	case <-served:
+	case serveErr := <-served:
+		// Only that serving ended is checked here, not how.
+		_ = serveErr
 	case <-time.After(testTimeout):
 		t.Fatal("serving did not end after the hook stopped it")
 	}
@@ -589,7 +591,9 @@ func TestAfterReplyRunsWhenTheReplyCannotBeWritten(t *testing.T) {
 	_ = conn.Close()
 	close(closed)
 	select {
-	case <-served:
+	case serveErr := <-served:
+		// Only that serving ended is checked here, not how.
+		_ = serveErr
 	case <-time.After(testTimeout):
 		t.Fatal("serving did not end after a reply that could not be written")
 	}

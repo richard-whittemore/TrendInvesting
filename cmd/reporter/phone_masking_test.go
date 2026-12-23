@@ -197,6 +197,53 @@ func TestPhoneMasksAccountInsideWordsWithoutJournal(t *testing.T) {
 	}
 }
 
+// Both phone senders mask another paper account inside a delivery ID
+// while keeping ordinary host and instance labels (ADR 0028,
+// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
+	const configured = "U0000001"
+	for _, tc := range []struct{ name, delivery, want string }{
+		{"DU", "xDUX12345y", "x[redacted]y"},
+		{"DF_minimum", "aDFABCD7b", "a[redacted]b"},
+		{"mixed_tail", "xDU0000002Z9y", "x[redacted]y"},
+		{"long_DF", "xDF" + strings.Repeat("A", 31) + "1y", "x[redacted]y"},
+		{"past_cap", "xDF" + strings.Repeat("A", 40) + "1y", "x[redacted]y"},
+		{"capitals_then_DU", "x" + strings.Repeat("DURATION", 4) + "DU1234567y", "x[redacted]y"},
+		{"capitals_then_DUX", "x" + strings.Repeat("DURATION", 4) + "DUX123456y", "x[redacted]y"},
+		{"capitals_then_DF", "x" + strings.Repeat("DURATION", 4) + "DF1234567y", "x[redacted]y"},
+		{"instance", "boost2worker", "boost2worker"},
+		{"no_digit", "hostDUPLICATEwest1", "hostDUPLICATEwest1"},
+		{"lowercase", "hostdu12345east", "hostdu12345east"},
+		{"too_short", "nodeDFABC1east", "nodeDFABC1east"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := report.Alert{
+				Key: "delivery:node1", AccountID: "node1", Kind: report.KindIncompleteReadDelivery,
+				Title: "node1: delivery " + tc.delivery, Body: "Waiting for " + tc.delivery,
+			}
+			r := &relay{sent: map[string][]string{}}
+			client := &http.Client{Transport: r}
+			n := ntfySender{server: "https://ntfy.example", topic: "t", client: client, account: configured}
+			p := &pushoverSender{url: defaultPushoverURL, token: "t", user: "u", client: client, account: configured}
+			if err := n.send(a, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.send(a, 0); err != nil {
+				t.Fatal(err)
+			}
+			title := "node1: delivery " + tc.want
+			if got := r.to("ntfy.example"); len(got) != 1 || got[0] != title+"\nWaiting for "+tc.want {
+				t.Errorf("ntfy: want delivery %q in title and body, got %q", tc.want, got)
+			}
+			form := singlePushoverForm(t, r)
+			message := form.Get("message")
+			if form.Get("title") != title || !strings.HasPrefix(message, title+"\n\n") || !strings.HasSuffix(message, "Alert: delivery:node1 (node1)") {
+				t.Errorf("Pushover: want delivery %q and the node1 label and key, got %q", tc.want, form)
+			}
+		})
+	}
+}
+
 // Host and instance labels can contain digits without naming an IBKR
 // account (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneKeepsDigitBearingHostAndInstance(t *testing.T) {
