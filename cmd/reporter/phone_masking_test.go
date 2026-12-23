@@ -234,6 +234,20 @@ func TestPhoneSendersMaskConfiguredNineDigitAccount(t *testing.T) {
 	checkPhoneDelivery(t, "DU123456789", "xDU123456789Z7y", "x[redacted]y")
 }
 
+// Both phone channels mask the union of overlapping occurrences of the
+// configured account (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneSendersMaskOverlappingConfiguredAccounts(t *testing.T) {
+	for _, tc := range []struct{ name, configured, delivery, want string }{
+		{"inside_live_match", "12345671", "xU0123456712345671y", "x[redacted]y"},
+		{"self_overlap", "1212121", "121212121", "[redacted]"},
+		{"adjacent", "12345671", "x1234567112345671y", "x[redacted][redacted]y"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPhoneDelivery(t, tc.configured, tc.delivery, tc.want)
+		})
+	}
+}
+
 func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
 	t.Helper()
 	a := report.Alert{

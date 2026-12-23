@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -408,44 +407,71 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // readable.
 var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,8}`)
 
+// matchAccountLiteral reports every occurrence of a nonempty account ID,
+// including overlaps (ADR 0028). KMP retains the longest matching prefix
+// after each match so even a repetitive delivery ID takes linear time.
+func matchAccountLiteral(text, id string, match func(start, end int)) {
+	prefix := make([]int, len(id))
+	advance := func(matched int, b byte) int {
+		for matched > 0 && id[matched] != b {
+			matched = prefix[matched-1]
+		}
+		if id[matched] == b {
+			matched++
+		}
+		return matched
+	}
+	for i := 1; i < len(id); i++ {
+		prefix[i] = advance(prefix[i-1], id[i])
+	}
+	matched := 0
+	for i := 0; i < len(text); i++ {
+		matched = advance(matched, text[i])
+		if matched == len(id) {
+			match(i+1-len(id), i+1)
+			matched = prefix[matched-1]
+		}
+	}
+}
+
 // maskInWordAccounts merges overlapping matches before replacing them
 // (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 // A known number can extend past the eight-digit U match, and a paper
 // match can extend past a known number. Neither may shorten the other.
 func maskInWordAccounts(text string, accounts []string) string {
-	type span struct{ start, end int }
-	var matches []span
+	// Index by byte offset to merge in linear time even when a literal
+	// matches at every position. Only the longest match at each start matters.
+	var ends []int
+	record := func(start, end int) {
+		if ends == nil {
+			ends = make([]int, len(text))
+		}
+		ends[start] = max(ends[start], end)
+	}
 	for _, loc := range inWordAccount.FindAllStringIndex(text, -1) {
 		if accountid.Is(text[loc[0]:loc[1]]) {
-			matches = append(matches, span{loc[0], loc[1]})
+			record(loc[0], loc[1])
 		}
 	}
 	for _, id := range accounts {
-		if !strings.ContainsAny(id, "0123456789") {
-			continue
-		}
-		for offset := 0; ; {
-			i := strings.Index(text[offset:], id)
-			if i < 0 {
-				break
-			}
-			start := offset + i
-			offset = start + len(id)
-			matches = append(matches, span{start, offset})
+		if len(id) <= len(text) && strings.ContainsAny(id, "0123456789") {
+			matchAccountLiteral(text, id, record)
 		}
 	}
-	if len(matches) == 0 {
+	if ends == nil {
 		return text
 	}
-	slices.SortFunc(matches, func(a, b span) int { return a.start - b.start })
 	var masked strings.Builder
 	end := 0
-	for _, m := range matches {
-		if m.start >= end {
-			masked.WriteString(text[end:m.start])
+	for start, stop := range ends {
+		if stop == 0 {
+			continue
+		}
+		if start >= end {
+			masked.WriteString(text[end:start])
 			masked.WriteString(report.Redacted)
 		}
-		end = max(end, m.end)
+		end = max(end, stop)
 	}
 	masked.WriteString(text[end:])
 	return masked.String()
