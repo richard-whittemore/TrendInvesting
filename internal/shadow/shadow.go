@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -135,7 +136,9 @@ func CheckComposedVersion(composedVersion string) (strategy, rules string, err e
 // does not cause a difference in every record after it.
 //
 // A log that commits nothing, or opens with a decision, is refused: it is
-// not a run, and is never read as one with no sessions.
+// not a run, and is never read as one with no sessions. After the candidate's
+// engine returns event.ProcessingFailedError the replay stops: a driver
+// applies nothing further (ADR 0027, note of 2026-12-17).
 func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Handler, composedVersion string) (Run, error) {
 	strategy, rules, err := CheckComposedVersion(composedVersion)
 	if err != nil {
@@ -190,7 +193,7 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 			if reason == "" && applyErr != nil {
 				reason = applyErr.Error()
 			}
-			evidenced := refusalEvidenced(committed, marks, g.start, reason)
+			evidenced := refusalEvidenced(committed, marks, g.start, reason, g.entries)
 			if input.Type == event.SessionClosedEventType {
 				run.RefusedCloses = append(run.RefusedCloses, session)
 				if !evidenced {
@@ -205,18 +208,26 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 			run.Sessions = append(run.Sessions, session)
 		}
 		run.Differences = append(run.Differences, compareGroup(g, committed.Decisions, committed.Refusal, session, strategy, rules)...)
+		// The candidate's books now hold a report and not what should follow
+		// from it, so it is given nothing further and the log fails (ADR 0027,
+		// note of 2026-12-17).
+		if failed := new(event.ProcessingFailedError); errors.As(applyErr, &failed) {
+			run.Stopped = fmt.Sprintf("the candidate's engine failed processing input %s at record %d, so the %d input(s) after it were not compared", input.ID, g.start+1, len(groups)-i-1)
+			return run, nil
+		}
 	}
 	return run, nil
 }
 
 // refusalEvidenced checks the evidence required for this input type
 // (docs/manual/shadow-replay.md, "Reading the result"). A venue refusal needs
-// one readable version 1 mark in the candidate's own group. Version 2 means
+// one readable version 1 mark in the candidate's own group, read strictly
+// (strictMarks). Version 2 means
 // the engine counted the report and then failed, which blocks restart
 // (ADR 0027, "Note (2026-12-17): a report counted before the engine failed is not a refusal").
-func refusalEvidenced(committed journal.Committed, marks map[int]journal.Refusal, position int, reason string) bool {
+func refusalEvidenced(committed journal.Committed, marks map[int]journal.Refusal, position int, reason string, recorded []journal.Entry) bool {
 	if !event.RecordsRefusal(committed.Input.Type) {
-		return sameRecordedRefusal(marks, position, reason)
+		return sameRecordedRefusal(marks, position, reason, recorded)
 	}
 	entries := make([]journal.Entry, 1, 1+len(committed.Decisions))
 	entries[0] = journal.Entry{Kind: journal.KindInput, Envelope: committed.Input}
@@ -224,19 +235,69 @@ func refusalEvidenced(committed journal.Committed, marks map[int]journal.Refusal
 		entries = append(entries, journal.Entry{Kind: journal.KindDecision, Envelope: decision})
 	}
 	mark, ok := journal.Refusals(entries)[0]
-	return ok && mark.Damaged == nil
+	return ok && mark.Damaged == nil && strictMarks(entries)
+}
+
+// strictMarks reports whether every version 1 refusal mark among entries
+// decodes strictly, stating no field twice: journal.Refusals reads a mark
+// leniently, keeping the last copy of a duplicated field, so a mark naming
+// another input first could pass as its own. Such a mark is ambiguous and
+// never evidence (ADR 0015; fail closed, AGENTS.md).
+func strictMarks(entries []journal.Entry) bool {
+	for _, entry := range entries {
+		e := entry.Envelope
+		if entry.Kind != journal.KindDecision || e.Type != event.InputRefusedEventType || e.SchemaVersion != event.InputRefusedSchemaVersion {
+			continue
+		}
+		var p event.InputRefusedPayload
+		if event.DecodeStrict(e.Payload, &p) != nil || statesAKeyTwice(e.Payload) {
+			return false
+		}
+	}
+	return true
+}
+
+// statesAKeyTwice reports whether raw, a JSON object, states a top-level key
+// twice, matched as encoding/json matches keys (case-insensitively), or
+// cannot be scanned. DecodeStrict keeps the last copy of a duplicated key, so
+// it does not refuse one itself.
+func statesAKeyTwice(raw []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return true
+	}
+	var seen []string
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return true
+		}
+		key, _ := token.(string)
+		for _, earlier := range seen {
+			if strings.EqualFold(earlier, key) {
+				return true
+			}
+		}
+		seen = append(seen, key)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // sameRecordedRefusal reports whether production's log records the input at
-// position as refused with reason, read as journal.Refusals reads a mark. A
-// mark it cannot read, or one with another reason, is not the same refusal
-// (fail closed, AGENTS.md). A run records a refusal only for the input types
+// position as refused with reason, read as journal.Refusals reads a mark and
+// then strictly (strictMarks) from recorded, that input's group. A mark it
+// cannot read, or one with another reason, is not the same refusal (fail
+// closed, AGENTS.md). A run records a refusal only for the input types
 // event.RecordsRefusal names, and a session close is not one, so no close in
 // a log written today is recorded as refused, and every close the candidate
 // refuses fails its log (docs/manual/shadow-replay.md, "Reading the result").
-func sameRecordedRefusal(marks map[int]journal.Refusal, position int, reason string) bool {
+func sameRecordedRefusal(marks map[int]journal.Refusal, position int, reason string, recorded []journal.Entry) bool {
 	m, ok := marks[position]
-	return ok && m.Damaged == nil && reason != "" && m.Reason == reason
+	return ok && m.Damaged == nil && reason != "" && m.Reason == reason && strictMarks(recorded)
 }
 
 // groupsOf splits a log's committed entries into its groups.

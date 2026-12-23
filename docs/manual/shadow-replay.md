@@ -341,19 +341,27 @@ N input(s)` counts each refused input once, even if the error message was
 empty. It appears only when the count is positive. Under the current rules,
 a refusal without the evidence required for its input type fails the log.
 This holds even if every decision matches or every difference is declared.
-The replay still compares all decisions and continues to the next input.
+The replay still compares all decisions of the refused input and continues
+to the next input, except after a processing failure (below).
 
 - **Fills, order lifecycle reports, retirements and clearances** require
   exactly one readable version 1 `strategy.input.refused` mark in the
   **candidate's own committed group** for that input. The mark must name
   its ID and type. A missing, unreadable, misplaced or duplicate mark fails
-  the check even if production recorded the same reason. With a valid
+  the check even if production recorded the same reason, and so does a
+  mark that states a field twice (two `input_id`s, say), which is read as
+  unreadable. With a valid
   mark, ordinary decision comparison judges any change to the record.
   A version 2 processing failure means the engine counted the report
   before it failed, which blocks restart
   ([engine](engine.md#a-report-counted-before-the-engine-failed), ADR 0027).
   Under current rules this fails the log even if production recorded the
-  same failure or a declaration covers the new mark.
+  same failure or a declaration covers the new mark. The candidate's books
+  then hold the report and not what follows from it, so, as the engine
+  does, the replay applies nothing further: it compares that input's
+  records, then stops with `the candidate's engine failed processing input
+  …`, and no later input or session close of that log is compared
+  (ADR 0027, note of 2026-12-17).
 - **Every other input, including a session close**, requires a readable
   refusal in production's log for that input with the same non-empty reason.
   Today the engine records refusal marks only for the four venue reports
@@ -600,7 +608,8 @@ Production logs name the broker accounts. The replay masks every IBKR
 account ID in everything it prints and in its error messages (`DU`, `DF` or
 `U` followed by the ID's digits, or any of the other shapes the alerts and
 the adapter mask, by the one shared pattern in `internal/accountid`, keeping
-the last two characters: `<account …67>`), and every `account_id` value in a record it quotes
+the last two characters: `<account …67>`), including one written right after
+an escape such as `\n` in a reason a handler quoted, and every `account_id` value in a record it quotes
 (`docs/live-trading/lessons-2026-10.md`, L12). The copied logs themselves
 still hold the IDs: keep them out of the repository, issues and iCloud.
 
@@ -745,6 +754,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `N log(s) lack sufficient evidence for a candidate refusal` and `FAIL` | Counts each affected current log once, including refused closes | Do not approve the install. If production made the same refusal, [investigate and take the result to the owner](#at-a-fresh-run-approval). Otherwise repair the defect or obtain complete, valid evidence and replay again |
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
+| `the candidate's engine failed processing input …` and `stopped:` | The candidate counted a venue report and then failed (a version 2 processing failure), so its books are unfinished and the rest of that log is not compared. In a log under the current rules this fails the replay | Treat it as a defect in the candidate ([engine](engine.md#a-report-counted-before-the-engine-failed)) |
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
 | `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | For an account an engine still runs, copy its logs that hold a session; after an upgrade with no session closed yet, wait for one close. Never leave its logs out. For a name no engine runs any more, follow "Logs under a former account name", above |
 | `… log(s) recorded under older rules name no account` and `FAIL` | Fails the replay: those logs cannot be replayed and the account cannot be read from the configuration they open with, so an account with no session compared may be missed. Each such log's own line says `names no account that can be read` | Find which account's folder it came from and copy it again. If the server's copy is the same, copying cannot help: the log is in a format that records no `account_id` where this build reads it. Check in that engine's installed configuration which account it runs, and that the report compares a session for that account and strategy up to the most recent close; only then leave that one log out of the copy and run again, keeping the original. If you cannot tell whose log it is, do not approve the install, and report it as a defect |

@@ -462,7 +462,8 @@ func TestSameRecordedRefusal(t *testing.T) {
 		{"a mark with an empty reason", map[int]journal.Refusal{1: {}}, 1, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := sameRecordedRefusal(tc.marks, tc.position, tc.reason); got != tc.want {
+			group := []journal.Entry{{Kind: journal.KindInput, Envelope: fill}, mark(fill.ID, fill.Type, reason)}
+			if got := sameRecordedRefusal(tc.marks, tc.position, tc.reason, group); got != tc.want {
 				t.Fatalf("sameRecordedRefusal = %v, want %v", got, tc.want)
 			}
 		})
