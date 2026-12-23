@@ -62,6 +62,7 @@ export STANDIN_REPORT="stand-in report\n$exact\n"
 cat >"$work/ti-engine" <<'STANDIN'
 #!/bin/bash
 printf '%s\n' "$@" >"$STANDIN_ARGS"
+printf '%b' "${STANDIN_MESSAGES:-}" >&2
 printf '%b' "$STANDIN_REPORT"
 exit "${STANDIN_EXIT:-0}"
 STANDIN
@@ -154,6 +155,40 @@ for code in 0 1; do
   grep -q 'stand-in report' "$work/summary" 2>/dev/null || fail "the report (exit $code) is not on the summary page"
 done
 
+# The summary page shows this check's own result, not only the report: a
+# complete PASS with a failing exit status, or a malformed report on exit
+# 0, is shown as a FAIL there.
+summary_result() {
+  local what=$1 want=$4
+  rm -f "$work/summary"
+  GITHUB_STEP_SUMMARY=$work/summary STANDIN_REPORT=$2 STANDIN_EXIT=$3 "$script" "$work/ti-engine" >/dev/null 2>&1 || true
+  grep -qx "Result of this check: $want" "$work/summary" 2>/dev/null || fail "the summary page for $what does not show the result $want: $(cat "$work/summary" 2>/dev/null)"
+}
+summary_result 'a passing replay' "$exact\n" 0 PASS
+summary_result 'a PASS with a failing exit status' "$exact\n" 1 FAIL
+summary_result 'a malformed report on exit 0' 'PASS: every decision\n' 0 FAIL
+
+# The engine's standard error is kept apart from its report: a diagnostic
+# with no newline cannot join a FAIL line on standard output, a verdict line
+# on standard error fails the replay, and an ordinary message does not.
+messages() {
+  local what=$1 want=$4
+  local -x STANDIN_MESSAGES=$2 STANDIN_REPORT=$3 STANDIN_EXIT=0
+  s=0
+  "$script" "$work/ti-engine" >"$work/out" 2>"$work/err" || s=$?
+  if test "$want" = PASS; then
+    test "$s" = 0 || fail "$what exited $s: $(cat "$work/err")"
+  else
+    test "$s" != 0 || fail "$what passed"
+  fi
+}
+messages 'an unterminated diagnostic before a FAIL' 'warning' "FAIL: 1 undeclared difference(s)\n$exact\n" FAIL
+messages 'a FAIL on standard error' 'FAIL: 1 undeclared difference(s)\n' "$exact\n" FAIL
+messages 'a second PASS on standard error' "$exact\n" "$exact\n" FAIL
+messages 'an ordinary message on standard error' 'reading logs\n' "$exact\n" PASS
+grep -q 'reading logs' "$work/out" && fail "the engine's standard error is printed on standard output"
+grep -q 'reading logs' "$work/err" || fail "the engine's standard error is not printed"
+
 # No engine, or one that cannot run, fails before anything runs.
 rm -f "$work/args"
 s=0
@@ -209,6 +244,19 @@ result 'two PASS lines' "$exact\n$exact\n" 0 FAIL
 result 'a malformed FAIL before a PASS' "FAIL : 1 undeclared difference(s)\n$exact\n" 0 FAIL
 result 'a malformed PASS before a PASS' "PASS truncated\n$exact\n" 0 FAIL
 result 'an indented FAILED before a PASS' "  FAILED one\n$exact\n" 0 FAIL
+nbsp=$(printf '\302\240') emsp=$(printf '\342\200\203')
+result 'a FAIL indented with a no-break space before a PASS' "${nbsp}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'a FAIL indented with an em space before a PASS' "${emsp}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'a report that is not UTF-8' "\377\n$exact\n" 0 FAIL
+big=9223372036854775807 over=9223372036854775808
+result 'the largest session count' "PASS: every decision of $big session(s) in 1 log(s) matched production's exactly\n" 0 PASS
+result 'a session count beyond the engine' "PASS: every decision of $over session(s) in 1 log(s) matched production's exactly\n" 0 FAIL
+result 'a log count beyond the engine' "PASS: every decision of 1 session(s) in $over log(s) matched production's exactly\n" 0 FAIL
+result 'a declared count beyond the engine' "PASS: every decision of 1 session(s) in 1 log(s) matched production's, but for $over declared difference(s) shown above\n" 0 FAIL
+result 'an older-rules count beyond the engine' "$exact; $over log(s) recorded under older rules are reported above\n" 0 FAIL
+result 'a twenty-digit session count' "PASS: every decision of 10000000000000000000 session(s) in 1 log(s) matched production's exactly\n" 0 FAIL
+result 'a zero session count' "PASS: every decision of 0 session(s) in 1 log(s) matched production's exactly\n" 0 FAIL
+result 'a session count with a leading zero' "PASS: every decision of 01 session(s) in 1 log(s) matched production's exactly\n" 0 FAIL
 result 'a FAIL line with a passing exit status' "$exact\nFAIL: two\n" 0 FAIL
 result 'a report that goes on after its PASS line' "$exact\nmore\n" 0 FAIL
 result 'an exact match with older logs' "$exact$older\n" 0 PASS
@@ -249,6 +297,13 @@ rm -rf "$work/result" && mkdir "$work/result"
 STANDIN_REPORT='PASS: every decision\n' STANDIN_EXIT=0 \
   "$fake/scripts/shadow-replay/write-release-result.sh" "$work/ti-engine" "$work/result" >"$work/out" 2>&1 || fail "recording an incomplete report failed"
 test "$(tail -n 1 "$work/result/shadow-replay.txt")" = FAIL || fail "the writer trusted a truncated PASS from a successful replay script"
+for bad in "FAIL: 1 undeclared difference(s)\n$exact\n" "$exact\n$exact\n"; do
+  rm -rf "$work/result" && mkdir "$work/result"
+  STANDIN_REPORT=$bad STANDIN_EXIT=0 \
+    "$fake/scripts/shadow-replay/write-release-result.sh" "$work/ti-engine" "$work/result" >"$work/out" 2>&1 || fail "recording a contradictory or repeated verdict failed"
+  test "$(tail -n 1 "$work/result/shadow-replay.txt")" = FAIL || fail "the writer trusted a contradictory or repeated verdict from a successful replay script: $bad"
+  (cd "$work/result" && { sha256sum -c shadow-replay.sha256 2>/dev/null || shasum -a 256 -c shadow-replay.sha256; }) >/dev/null || fail "the FAIL for a contradictory or repeated verdict has no matching checksum"
+done
 rm -rf "$work/result" && mkdir "$work/result"
 s=0
 "$writer" "$work/missing" "$work/result" >"$work/out" 2>&1 || s=$?

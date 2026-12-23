@@ -25,15 +25,14 @@ out=$2
 
 # Keep the replay's exit status. Its standard output is the engine's report
 # alone; its checks and messages go to standard error.
-report=$(mktemp)
-checks=$(mktemp)
-trap 'rm -f "$report" "$checks"' EXIT
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 status=0
-"$here/replay-committed-logs.sh" "$engine" >"$report" 2>"$checks" || status=$?
+"$here/replay-committed-logs.sh" "$engine" >"$tmp/report" 2>"$tmp/checks" || status=$?
 verdict=FAIL
-if test "$status" -eq 0 && python3 "$here/verdict.py" <"$report"; then verdict=PASS; fi
+if test "$status" -eq 0 && python3 "$here/verdict.py" <"$tmp/report"; then verdict=PASS; fi
 
-{ printf '== replay checks and messages ==\n'; cat "$checks"; printf '== engine report ==\n'; cat "$report"; printf '\nreplay exit status %s\n%s\n' "$status" "$verdict"; } >"$out/shadow-replay.txt"
+{ printf '== replay checks and messages ==\n'; cat "$tmp/checks"; printf '== engine report ==\n'; cat "$tmp/report"; printf '\nreplay exit status %s\n%s\n' "$status" "$verdict"; } >"$out/shadow-replay.txt"
 if command -v sha256sum >/dev/null 2>&1; then sum=(sha256sum); else sum=(shasum -a 256); fi
 (cd "$out" && "${sum[@]}" shadow-replay.txt >shadow-replay.sha256)
 cat "$out/shadow-replay.txt"

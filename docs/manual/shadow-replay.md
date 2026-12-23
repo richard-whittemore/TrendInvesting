@@ -131,9 +131,12 @@ Both runs require the engine to exit 0 and print **exactly one verdict**
 as the last line of its report. `scripts/shadow-replay/verdict.py` checks
 the full PASS line from `internal/shadow/report.go` (a Go test feeds it this build's own report, so the two cannot drift apart unseen), including the session
 and log counts, the exact match or count of declared differences, and the
-optional note about logs recorded under older rules. A missing or truncated
-verdict, any other line that, after any leading spaces, starts with `PASS` or `FAIL` (well formed or not), or anything after the verdict
-fails the replay, even if the engine exited 0.
+optional note about logs recorded under older rules; each count must be one
+the engine can print (1 up to 9223372036854775807, with no leading zero). A missing or truncated
+verdict, any other line that, after any leading whitespace (Unicode spaces such as a no-break space included), starts with `PASS` or `FAIL` (well formed or not), anything after the verdict, or a report that is not UTF-8
+fails the replay, even if the engine exited 0. The report is read from the
+engine's standard output alone; its standard error is printed as messages
+and fails the replay if any of its lines is a verdict line by the same rule.
 
 - **In the release.** The release workflow (`release.yml`) builds the
   programs, then replays the logs with the engine it just built, before it
@@ -196,7 +199,10 @@ fails the replay, even if the engine exited 0.
   build under test (`TestTheCommittedShadowLogsPassOnThisBuild`), so the
   change that breaks them fails in its own pull request first.
 
-The report is in each run's log and its summary page.
+The report is in each run's log and its summary page, followed there by
+the check's own result (`Result of this check: PASS` or `FAIL`, with the
+reason for a FAIL), so a report that ends in PASS but was rejected shows as
+a FAIL.
 
 **The logs it replays are synthetic, not the server's.** The server's logs
 name the real accounts and hold real prices, which never go into the
@@ -567,8 +573,8 @@ and refuses a list without it, with it twice or in another class, or that
 cannot be read, and that both workflows replay the program it names; that
 the script runs the named engine on those logs, passes the declarations only when they exist, prints the report
 and writes it to the run's summary page, and preserves a non-zero engine
-status. Both scripts reject a missing, incomplete, repeated or contradictory
-verdict and any line after a PASS, even on exit 0. The writer records
+status, and that the summary page shows the check's own result. Both scripts reject a missing, incomplete, repeated or contradictory
+verdict (one indented with Unicode whitespace included), a count the engine cannot print, a report that is not UTF-8 and any line after a PASS, even on exit 0; the replay script also rejects a verdict line on the engine's standard error. The writer records
 `FAIL` in each case and for a difference, an engine that could not run or
 a refused log. The test also checks that the release workflow records the
 replay of the engine it built before attesting it, attests and publishes
