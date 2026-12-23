@@ -15,9 +15,16 @@ type coverSpan struct {
 	start, end int
 }
 
-// coverBuilder follows Go 1.27's cmd/cover/cover.go, recording the ranges
-// of counters without instrumenting the source. Only the resulting spans
-// survive parsing (docs/development.md, "The uncovered-branch audit").
+// coverCounter tracks the expected statement count and whether the profile
+// supplied this span (docs/development.md, "The uncovered-branch audit").
+type coverCounter struct {
+	statements int
+	seen       bool
+}
+
+// coverBuilder follows Go 1.27's cmd/cover/cover.go, recording counter spans
+// and statement counts without instrumenting the source or retaining the AST
+// (docs/development.md, "The uncovered-branch audit").
 type coverBuilder struct {
 	*sourceFile
 	file *token.File
@@ -27,7 +34,7 @@ type coverBuilder struct {
 // outermost literals, walking only their bodies. Nested literals belong to
 // that walk in full (docs/development.md, "The uncovered-branch audit").
 func (c coverBuilder) index(t *testing.T, parsed *ast.File) {
-	c.spans = make(map[coverSpan]bool)
+	c.spans = make(map[coverSpan]coverCounter)
 	ast.Inspect(parsed, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.FuncDecl:
@@ -206,6 +213,12 @@ func beforeLiteral(end token.Pos, nodes ...ast.Node) token.Pos {
 func (c coverBuilder) codeRanges(start, end token.Pos, list []ast.Stmt) {
 	lo, hi := c.file.Offset(start), c.file.Offset(end)
 	first, lastLine := lo, 0
+	record := func(limit int) {
+		// cmd/cover counts statement starts in the half-open range.
+		// Gaps merged inside a statement contain no other starts.
+		n := statementIndex(c.file.Pos(limit), list) - statementIndex(c.file.Pos(first), list)
+		c.spans[coverSpan{first, limit}] = coverCounter{statements: n}
+	}
 	for _, tok := range c.tokens[c.tokenIndex(lo):c.tokenIndex(hi)] {
 		if tok.kind == token.LBRACE || tok.kind == token.RBRACE {
 			continue
@@ -213,7 +226,7 @@ func (c coverBuilder) codeRanges(start, end token.Pos, list []ast.Stmt) {
 		if lastLine == 0 {
 			first = tok.start
 		} else if tok.line > lastLine+1 && !insideStatement(c.file.Pos(tok.start), list) {
-			c.spans[coverSpan{first, c.lineStarts[lastLine]}] = true
+			record(c.lineStarts[lastLine])
 			first = tok.start
 		}
 		lastLine = max(lastLine, tok.coverLine)
@@ -223,13 +236,19 @@ func (c coverBuilder) codeRanges(start, end token.Pos, list []ast.Stmt) {
 	} else if lastLine < len(c.lineStarts) {
 		hi = min(hi, c.lineStarts[lastLine])
 	}
-	c.spans[coverSpan{first, hi}] = true
+	record(hi)
+}
+
+// statementIndex finds the first statement starting at or after pos, or
+// len(list) if none does (cmd/cover, mergeRangesWithinStatements).
+func statementIndex(pos token.Pos, list []ast.Stmt) int {
+	return sort.Search(len(list), func(i int) bool { return list[i].Pos() >= pos })
 }
 
 // insideStatement reports whether pos lies strictly inside a statement in
 // source order, so a line gap cannot split that statement's counter
 // (docs/development.md, "The uncovered-branch audit").
 func insideStatement(pos token.Pos, list []ast.Stmt) bool {
-	i := sort.Search(len(list), func(i int) bool { return list[i].Pos() >= pos })
+	i := statementIndex(pos, list)
 	return i > 0 && pos < list[i-1].End()
 }

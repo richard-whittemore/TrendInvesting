@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,31 @@ func TestSuppliedProfileRejectsInvalidCounts(t *testing.T) {
 		})
 		t.Run("executions_"+value, func(t *testing.T) {
 			requireAuditFailure(t, "invalid-counts:1 "+value, "invalid execution count")
+		})
+	}
+}
+
+func TestSuppliedProfileRejectsWrongStatementCounts(t *testing.T) {
+	t.Parallel()
+	for _, count := range []string{"0", "999"} {
+		t.Run("single_return_"+count, func(t *testing.T) {
+			requireAuditFailure(t, "invalid-counts:"+count+" 1", "internal/sample/sample.go:2.12,2.20: statement count "+count+", want 1")
+		})
+	}
+	t.Run("two statements", func(t *testing.T) {
+		requireAuditFailure(t, "invalid-span:5.3,7.1 1 0:println(x) /* first\n second */ return true",
+			"internal/sample/sample.go:5.3,7.1: statement count 1, want 2")
+	})
+}
+
+func TestExecutionCountsFitUint32(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"count", "atomic"} {
+		t.Run(mode, func(t *testing.T) {
+			if got := sampleProfile(t, "mode: "+mode, "1 4294967295"); len(got) != 0 {
+				t.Fatalf("uncovered blocks = %+v, want none at the uint32 maximum", got)
+			}
+			requireAuditFailure(t, "overflow:"+mode, "invalid execution count")
 		})
 	}
 }
@@ -195,7 +221,7 @@ func TestSuppliedProfileRejectsRedirectedCounters(t *testing.T) {
 // internal/coverage/cformat.AddUnit merges their matching counters.
 func TestSuppliedProfileRejectsMergedInitCounters(t *testing.T) {
 	t.Parallel()
-	requireAuditFailure(t, "merged-init", "a.go:3: cmd/cover reports counters under b.go")
+	requireAuditFailure(t, "merged-init", "a.go:5: cmd/cover reports counters under b.go")
 }
 
 const signatureSource = `package sample
@@ -366,7 +392,7 @@ func TestSuppliedProfileIgnoresPackagesOutsideAuditScope(t *testing.T) {
 	root := auditRoot(t)
 	const redirected = "package sample\n//line sample.go:3\nfunc init() { return }\n"
 	writeAuditFixture(t, root, "internal/sample/other_test.go", redirected)
-	writeAuditFixture(t, root, "internal/sample/ignored.go", "//go:build ignore\n\n"+redirected)
+	writeAuditFixture(t, root, "internal/sample/ignored_test.go", "//go:build ignore\n\n"+redirected)
 	writeAuditFixture(t, root, "internal/sample/sample.go", "package sample\nfunc f() {\n panic(\"unreachable\")\n}\n")
 	path := writeAuditFixture(t, root, "coverage.out", "mode: atomic\n"+
 		modulePath+"internal/sample/sample.go:3.2,3.22 1 0\n"+
@@ -390,6 +416,26 @@ func TestSuppliedProfileRejectsBuildDependentSources(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			requireAuditFailure(t, "build-source:"+tt.source, "internal/sample/sample.go: "+tt.reason)
+		})
+	}
+}
+
+func TestSuppliedProfileRejectsIgnoredGoFiles(t *testing.T) {
+	t.Parallel()
+	t.Run("race merged init", func(t *testing.T) {
+		requireAuditFailure(t, "race-merged-init", "internal/sample/a.go: ignored by go list")
+	})
+	excluded := "sample_windows.go"
+	if runtime.GOOS == "windows" {
+		excluded = "sample_linux.go"
+	}
+	for _, tt := range []struct{ file, source string }{
+		{excluded, "package sample\n"},
+		{"cgo.go", "package sample\nimport \"C\"\n"},
+		{"ignored.go", "//go:build ignore\n\npackage sample\n"},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			requireAuditFailure(t, "ignored-source:"+tt.file+":"+tt.source, "internal/sample/"+tt.file+": ignored by go list")
 		})
 	}
 }
@@ -618,6 +664,10 @@ func TestCoverageAuditFailure(t *testing.T) {
 		sampleProfile(t, header, "1 0")
 		return
 	}
+	if mode, ok := strings.CutPrefix(scenario, "overflow:"); ok {
+		sampleProfile(t, "mode: "+mode, "1 4294967296")
+		return
+	}
 	if scenario == "set-mode-count" {
 		sampleProfile(t, "mode: set", "1 2")
 		return
@@ -635,12 +685,24 @@ func TestCoverageAuditFailure(t *testing.T) {
 		profileSource(t, source)
 		return
 	}
-	if scenario == "merged-init" {
+	if input, ok := strings.CutPrefix(scenario, "ignored-source:"); ok {
+		t.Setenv("CGO_ENABLED", "0")
+		file, source, _ := strings.Cut(input, ":")
 		root := auditRoot(t)
-		writeAuditFixture(t, root, "internal/sample/a.go", "package sample\n//line b.go:3\nfunc init() { if 1 == 2 { return } }\n")
-		writeAuditFixture(t, root, "internal/sample/b.go", "package sample\n\nfunc init() { if 1 == 1 { return } }\n")
+		writeAuditFixture(t, root, "internal/sample/"+file, source)
+		uncoveredBlocks(t, root, writeAuditFixture(t, root, "coverage.out", "mode: count\n"))
+		return
+	}
+	if scenario == "merged-init" || scenario == "race-merged-init" {
+		root := auditRoot(t)
+		tag := ""
+		if scenario == "race-merged-init" {
+			tag = "//go:build race"
+		}
+		writeAuditFixture(t, root, "internal/sample/a.go", tag+"\n\npackage sample\n//line b.go:5\nfunc init() { if 1 == 2 { return } }\n")
+		writeAuditFixture(t, root, "internal/sample/b.go", "\n\npackage sample\n\nfunc init() { if 1 == 1 { return } }\n")
 		const file = modulePath + "internal/sample/b.go:"
-		path := writeAuditFixture(t, root, "coverage.out", "mode: count\n"+file+"3.15,3.25 1 2\n"+file+"3.27,3.35 1 1\n")
+		path := writeAuditFixture(t, root, "coverage.out", "mode: count\n"+file+"5.15,5.25 1 2\n"+file+"5.27,5.35 1 1\n")
 		uncoveredBlocks(t, root, path)
 		return
 	}

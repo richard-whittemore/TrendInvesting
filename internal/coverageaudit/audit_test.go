@@ -315,7 +315,7 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("go", "list", "-find", "-json=ImportPath,GoFiles,CgoFiles", auditedPackages)
+	cmd := exec.Command("go", "list", "-find", "-json=ImportPath,GoFiles,CgoFiles,IgnoredGoFiles", auditedPackages)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
 	var stderr bytes.Buffer
@@ -330,6 +330,7 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 		var pkg struct {
 			ImportPath        string
 			GoFiles, CgoFiles []string
+			IgnoredGoFiles    []string
 		}
 		if err := decoder.Decode(&pkg); err != nil {
 			t.Fatalf("decode audited sources: %v", err)
@@ -337,6 +338,11 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 		dir := strings.TrimPrefix(pkg.ImportPath, modulePath)
 		if len(pkg.CgoFiles) != 0 {
 			t.Fatalf("%s/%s: cgo can change the set of instrumented files", dir, pkg.CgoFiles[0])
+		}
+		for _, file := range pkg.IgnoredGoFiles {
+			if !strings.HasSuffix(file, "_test.go") {
+				t.Fatalf("%s/%s: ignored by go list; the set of instrumented files can change between builds", dir, file)
+			}
 		}
 		for _, file := range pkg.GoFiles {
 			rel := dir + "/" + file
@@ -375,12 +381,12 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 		if len(fields) != 3 {
 			t.Fatalf("coverage profile line %q has %d fields, want 3", line, len(fields))
 		}
-		// Both fields are unsigned decimal text and must fit in a Go int.
 		statements, err := strconv.ParseUint(fields[1], 10, strconv.IntSize-1)
 		if err != nil {
 			t.Fatalf("coverage profile line %q: invalid statement count: %v", line, err)
 		}
-		count, err := strconv.ParseUint(fields[2], 10, strconv.IntSize-1)
+		// Go's internal/coverage/cformat.Formatter.AddUnit stores uint32 counts.
+		count, err := strconv.ParseUint(fields[2], 10, 32)
 		if err != nil {
 			t.Fatalf("coverage profile line %q: invalid execution count: %v", line, err)
 		}
@@ -417,18 +423,19 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 		}
 		startLine, startCol, endLine, endCol := parseSpan(t, rel, span)
 		counter, ok := src.spanOffsets(startLine, startCol, endLine, endCol)
-		available, indexed := src.spans[counter]
+		expected, indexed := src.spans[counter]
 		if !ok || !indexed {
 			t.Fatalf("%s reports a block at %s:%s outside the file or off Go coverage boundaries; regenerate the profile", path, rel, span)
 		}
-		if !available {
+		if expected.seen {
 			t.Fatalf("%s reports a duplicate coverage span %s:%s; regenerate the profile", path, rel, span)
 		}
-		src.spans[counter] = false
-		tokens := src.blockTokens(counter)
-		if len(tokens) == 0 && statements != 0 {
-			t.Fatalf("%s reports statements in an empty block at %s:%s; regenerate the profile", path, rel, span)
+		if statements != uint64(expected.statements) {
+			t.Fatalf("%s: %s:%s: statement count %d, want %d; regenerate the profile", path, rel, span, statements, expected.statements)
 		}
+		expected.seen = true
+		src.spans[counter] = expected
+		tokens := src.blockTokens(counter)
 		all = append(all, profileBlock{
 			block: block{
 				File:      rel,
@@ -444,8 +451,8 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 	// occurrence's exclusion (docs/development.md, "The uncovered-branch audit").
 	var missing []string
 	for rel, src := range sources {
-		for span, available := range src.spans {
-			if available {
+		for span, expected := range src.spans {
+			if !expected.seen {
 				missing = append(missing, rel+":"+src.position(span.start)+","+src.position(span.end))
 			}
 		}
@@ -480,7 +487,7 @@ type sourceFile struct {
 	lineStarts []int
 	funcs      []funcSpan
 	tokens     []sourceToken
-	spans      map[coverSpan]bool // true until the profile supplies this counter
+	spans      map[coverSpan]coverCounter
 }
 
 // sourceToken is one scanned token: its byte span in the file and the line
