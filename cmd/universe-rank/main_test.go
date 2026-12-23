@@ -81,7 +81,8 @@ func TestRankRefusesWhatTheRunWouldRefuse(t *testing.T) {
 	}
 }
 
-// untouchedReader fails the test on any read: a refused invocation must not consume its input.
+// untouchedReader fails the test on any read: a stray positional argument is
+// refused before any snapshot is read (docs/manual/market-data.md).
 type untouchedReader struct{ t *testing.T }
 
 func (r untouchedReader) Read([]byte) (int, error) {
