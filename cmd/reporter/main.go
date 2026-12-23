@@ -868,9 +868,10 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 	return journal.RecoverLog(pathlessReader{f})
 }
 
-// withoutPath strips host paths from an alert while keeping the other
-// causes of a joined failure (ADR 0019, "Alerting").
-// Only a bare io.EOF may signal the end of a read (io.Reader).
+// withoutPath strips host paths from an alert (docs/manual/alerts-and-dashboard.md,
+// "What they read"). It keeps the causes of a joined failure but not the text
+// of any error that wraps the path error or the join. A fault is never reduced
+// to nil, and only a bare io.EOF may signal the end of a read (io.Reader).
 func withoutPath(err error) error {
 	var pathErr *fs.PathError
 	if !errors.As(err, &pathErr) {
@@ -882,7 +883,10 @@ func withoutPath(err error) error {
 		for _, cause := range joined.Unwrap() {
 			causes = append(causes, withoutPath(cause))
 		}
-		return errors.Join(causes...)
+		if joinedErr := errors.Join(causes...); joinedErr != nil {
+			return joinedErr
+		}
+		return io.ErrUnexpectedEOF
 	}
 	if errors.Is(pathErr.Err, io.EOF) {
 		return io.ErrUnexpectedEOF

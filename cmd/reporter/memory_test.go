@@ -228,6 +228,25 @@ func TestStrippingAPathNeverTurnsAFaultIntoBareEOF(t *testing.T) {
 	}
 }
 
+// emptyJoin is a multi-error with no causes, which Go's error contract
+// allows.
+type emptyJoin struct{}
+
+func (emptyJoin) Error() string   { return "no causes" }
+func (emptyJoin) Unwrap() []error { return nil }
+
+func TestStrippingAPathKeepsAFaultWithNoCauses(t *testing.T) {
+	const path = "/var/lib/host-only/joint.log"
+	fault := &fs.PathError{Op: "read", Path: path, Err: emptyJoin{}}
+	if err := withoutPath(fault); err == nil || strings.Contains(err.Error(), path) {
+		t.Fatalf("withoutPath(%v) = %v, want a non-nil path-free fault", fault, err)
+	}
+	read := &faultRecorder{r: pathlessReader{&failingRead{fault}}}
+	if _, err := read.Read(make([]byte, 1)); err == nil || read.fault == nil {
+		t.Fatalf("Read = %v, recorded %v, want a read fault", err, read.fault)
+	}
+}
+
 // failingRead fails every read with err.
 type failingRead struct{ err error }
 
