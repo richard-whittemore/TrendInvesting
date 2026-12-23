@@ -220,6 +220,8 @@ FILL_TYPE = kinds.TARGET_WEIGHT_FILL[0]
 # up to this late is still recorded before a later session needs it.
 ACTION_OVERLAP = dt.timedelta(days=14)
 KEY_NAME = "MASSIVE_API_KEY"
+REFETCH_REMEDY = ("If re-fetched bars or their new fetch time change a published file's bytes, start a fresh run "
+                  "with its own warm-up (docs/manual/market-data.md, \"A file already written differs\").")
 CONFIGURATION_TYPE = "strategy.target-weight.configuration"
 # The owner's Run approval, which a fresh run after an earlier one records
 # (cmd/engine; ADR 0027, the restart model).
@@ -789,8 +791,7 @@ def _verify(existing, data, cfg, identity, engine_log):
             if f.read() != again:
                 raise Refused("{} differs from the stream its recordings and the engine log {} give now; the "
                               "engine has already read it, so it is not rewritten and nothing more is written "
-                              "for the run: this stops the job for a person (docs/manual/market-data.md, "
-                              "\"A file already written differs\")".format(path, engine_log))
+                              "for the run: this stops the job for a person. {}".format(path, engine_log, REFETCH_REMEDY))
         previous = last
 
 
@@ -989,9 +990,9 @@ def _verify_momentum(files, data, cfg, base, identity, engine_log, ranker, manif
         if _file_digest(path) != again:
             raise Refused("{} differs from the stream its recordings and the engine log {} give now; the "
                           "engine may already have read it, so it is not rewritten and nothing more is written "
-                          "for the run: this stops the job for a person (docs/manual/market-data.md, "
-                          "\"A file already written differs\"). For files published before dividend currency conversion, "
-                          "replace the run with a fresh run after this upgrade (\"Upgrading to dividend currency conversion\")".format(path, engine_log))
+                          "for the run: this stops the job for a person. {} For files published before dividend "
+                          "currency conversion, replace the run with a fresh run after this upgrade "
+                          "(\"Upgrading to dividend currency conversion\")".format(path, engine_log, REFETCH_REMEDY))
 
 
 def _file_digest(path):
@@ -1667,6 +1668,20 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     return path
 
 
+def refetch_grouped(data, day, client, now):
+    """Record one missing past session without touching streams (manual, Market data, Re-fetching one grouped file)."""
+    if day >= steps.new_york_date(now):
+        raise Refused("--refetch needs a session before today in New York")
+    if day in encode.load_retractions(data):
+        raise Refused("{} is retracted".format(day))
+    path = os.path.join(data, "grouped_{}.json".format(day))
+    if os.path.lexists(path):
+        raise Refused("{} already exists; quarantine the bad recording unchanged first".format(path))
+    rec = history.fetch_grouped(client, day, now, steps.SETTLE)
+    encode.check_grouped_replacement(data, day, rec)
+    return record.write(data, rec)
+
+
 def parse(argv):
     ap = argparse.ArgumentParser(prog="ti-data", description=(
         "The daily data job: record SPY's settled session from Massive and write the Boost engine's stream "
@@ -1675,8 +1690,12 @@ def parse(argv):
     ap.add_argument("--version", action="version", version="ti-data " + STAMP)
     ap.add_argument("--data", default=os.environ.get("TI_DATA_DIR"), help="the recordings folder (TI_DATA_DIR)")
     ap.add_argument("--streams", help="the streams folder (default DATA/streams)")
-    ap.add_argument("--config", required=True, help="the Boost engine's configuration")
-    ap.add_argument("--engine-log", required=True, help="the engine's durable log, <run>.log")
+    ap.add_argument("--config", help="the engine's configuration (required for a firing)")
+    ap.add_argument("--engine-log", help="the engine's durable log, <run>.log (required for a firing)")
+    ap.add_argument("--refetch", type=dt.date.fromisoformat, metavar="DATE",
+                    help="record one missing grouped file for a past session without writing a stream")
+    ap.add_argument("--refetch-kind", choices=("grouped", "universe"),
+                    help="only grouped (the default) can be re-fetched")
     ap.add_argument("--run-env", help="the engine's run.env: while it is missing or empty and the engine's folder holds no "
                                       "run log, no run has been started, and the job prints one waiting line and exits "
                                       "0, writing nothing; with a run log, a missing or unreadable run.env is refused")
@@ -1700,6 +1719,13 @@ def parse(argv):
                     help="momentum, by hand: encode again every published file that changed split or dividend "
                          "recordings reach, however many (a morning firing checks at most {})".format(MAX_REENCODED))
     args = ap.parse_args(argv)
+    if args.refetch:
+        if args.session or args.backfill_from or args.run_env or args.engine != ENGINE:
+            ap.error("--refetch cannot be combined with a firing or warm-up")
+    elif args.refetch_kind:
+        ap.error("--refetch-kind requires --refetch")
+    elif not (args.config and args.engine_log):
+        ap.error("a firing requires --config and --engine-log")
     if args.engine == ENGINE and (args.instance or args.ranker or args.reencode_all or args.rebuild_manifest):
         ap.error("--instance, --ranker, --reencode-all and --rebuild-manifest are for --engine momentum")
     if args.engine == MOMENTUM:
@@ -1802,13 +1828,18 @@ def main(argv, now=steps._now, client_factory=massive.Client, ranker=None, secto
     key = None   # held here, so every message printed below can have it replaced
     momentum = args.engine == MOMENTUM
     try:
+        if args.refetch_kind == "universe":
+            raise Refused("cannot re-fetch a past universe: today's reference tickers cannot replace that day's listing")
         if args.run_env and awaiting_first_run(args.run_env, os.path.join(args.streams,
                                                                           args.instance if momentum else ENGINE)):
             print("ti-data: waiting for the account's first run: {} is missing or empty (start the {} engine once)"
                   .format(args.run_env, args.instance if momentum else "Boost"), file=sys.stderr)
             return 0
         key = read_key(args.secrets_file)
-        if momentum:
+        if args.refetch:
+            path = refetch_grouped(args.data, args.refetch, client_factory(key), now)
+            print("ti-data: check every run that published {}. {}".format(args.refetch, REFETCH_REMEDY), file=sys.stderr)
+        elif momentum:
             path = run_momentum(args.data, args.streams, args.config, args.engine_log, key, now,
                                 dt.timedelta(minutes=args.settle_minutes), args.instance,
                                 ranker_bin=args.ranker, ranker=ranker, reencode_all=args.reencode_all,

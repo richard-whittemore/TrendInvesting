@@ -113,10 +113,10 @@ A missing or invalid flag, timestamp or file identity stops the job. The
 message names the response or file and the mismatch. A bad Massive response
 writes nothing, so the next firing retries it. A recording on disk that
 fails is read again at every firing, so waiting does not clear it, and
-neither job fetches again a session older than its run's last written file:
-the job stays stopped until a person decides. Keep the file unchanged and
-never edit it (the row for these messages in "What can go wrong, and what
-the step does", below). Older recordings carry a locally set `adjusted`
+neither job fetches again a session older than its run's last written file.
+Keep the evidence unchanged. For a bad `grouped_` file, follow
+[Re-fetching one grouped file](#re-fetching-one-grouped-file). Leave a bad
+`universe_` file in place for investigation. Older recordings carry a locally set `adjusted`
 flag, so replay cannot prove what Massive originally reported. Check the
 server's recordings before installing a build with these checks
 ("Checking recordings before an upgrade", below).
@@ -947,7 +947,9 @@ carries on from them.
   earlier day is missing: the run names the day. If the exchange was closed
   that day, record the closure ("A session the exchange cancels", above) and
   start the job again. A missing earlier day means
-  a recording was removed; restore it from the backup. Today the only
+  a recording was removed. If you quarantined a bad grouped file, follow
+  [Re-fetching one grouped file](#re-fetching-one-grouped-file). Otherwise
+  restore it from the backup. Today the only
   backup is Lightsail's daily snapshot: up to a day old, and restoring one
   brings back the whole server as it was then, not one file
   ([server](server.md), "Backups"). The same holds wherever this chapter
@@ -961,14 +963,17 @@ carries on from them.
   configuration is never edited after the engine started (an edited
   configuration is a new run).
 - **A file already written differs** from what its recordings now give.
-  Every run checks every earlier file, so this stops the job the day it
-  happens, naming the file. The causes: Massive published a split or
-  dividend late, dated inside a file already written; the engine's log
-  header changed (the engine was restarted under the same run name with
-  another build or configuration); a file was edited or removed; or a new
-  ti-data build encodes an earlier session differently (a change to the
-  encoder, the calendar or the adjustment arithmetic that alters any byte of
-  a session already delivered). The job
+  If you re-fetched grouped bars, their new fetch time alone can change
+  the file. Keep the published file and log unchanged. For each affected
+  account, [start a fresh run after an earlier one](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one)
+  with your approval, a new `TI_RUN` and its own warm-up.
+  Boost checks every earlier file at each firing, so this stops its job
+  immediately, naming the file. Massive may have published a split or
+  dividend late, dated inside a file already written. Check also for an
+  edited or missing file, a changed log header (the engine was restarted
+  under the same run name with another build or configuration), or a new
+  `ti-data` build whose encoder, calendar or adjustment arithmetic changed
+  a byte of an earlier session. The job
   never rewrites a file and writes nothing more for the run, because the
   engine has already read the old one: a vendor's revision after delivery is
   your decision, not the job's. What to do: read the message, and for a late
@@ -2121,9 +2126,67 @@ retraction, so an empty or wrong folder fails. It goes on past a failure so
 every problem is named, and ends with "N recordings checked, M failed". It
 does not check bar values, splits, dividends, sectors or the written
 streams, so exit 0 means only that these bar checks will not stop the jobs.
-On exit 1, do not install yet: the named files cannot be cleared by the jobs
-themselves (the row for these messages under "What can go wrong, and what
-the step does"), so stop and bring the list to a person.
+On exit 1, hold the install. For a bad grouped file, use the procedure
+below with the new build's path and run the check again. Bring any other
+failures to the orchestrator.
+
+## Re-fetching one grouped file
+
+Use this when a bar check identifies a bad `grouped_YYYY-MM-DD.json`.
+If two files disagree and you cannot tell which is wrong, keep both in
+place and investigate first. Installing this command requires only a
+`ti-data` update. The adapter and engine can keep running for the install.
+
+**Decision of 2026-12-23.** Leave a bad past-day `universe_` file in
+place and stop for a person. Today's reference tickers could be recorded
+as that day's listing, changing the shared input the engines read
+([ADR 0026, section 8](../adr/0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md)).
+`--refetch-kind universe` therefore fails without a request or a write.
+Recover the original listing from evidence.
+
+1. Work between firings with both data jobs idle. Set `D` to the date in
+   the refusal. Move only the bad grouped file, unchanged, into a new
+   quarantine folder so earlier evidence stays intact. If the file is
+   already in quarantine, set just `D` and `data`.
+
+   ```sh
+   D=2026-03-10
+   data=/var/lib/trend-investing/data
+   sudo -u ti-trader mkdir -p "$data/quarantine" &&
+     saved=$(sudo -u ti-trader mktemp -d "$data/quarantine/$D.XXXXXXXX") &&
+     sudo -u ti-trader mv "$data/grouped_$D.json" "$saved/"
+   ```
+
+2. With the secrets unlocked, run this in the same shell. The transient
+   unit gets the same data-only credential as the timer jobs. The command
+   reads the `MASSIVE_API_KEY=` line from systemd's `secrets` file.
+
+   ```sh
+   sudo systemd-run --wait --pipe --collect -p User=ti-trader -p Group=ti-trader \
+     -p UMask=0027 -p LoadCredential=secrets:/run/trend-investing/secrets/units/data.env \
+     /opt/trend-investing/bin/ti-data --data "$data" --refetch "$D"
+   ```
+
+   It requests only that day's unadjusted bars. The date must be an
+   unretracted NYSE session before today in New York and the grouped file
+   must be absent. The [recording checks](#recording) apply to every bar,
+   including agreement with any surviving universe bars. A refusal exits
+   non-zero and leaves the recordings unchanged. Keep the quarantined file.
+   Success prints the new path. No stream is written by this command.
+
+3. Check each current run that already published the day. Use that account's
+   warm-up command under [The daily data job](#the-daily-data-job) or
+   [A job for the IRAs](#a-job-for-the-iras) with `--session "$D"` in place
+   of `--backfill-from ...`. Boost checks every published file. The IRA
+   checks the file containing that session, which a routine morning firing
+   can otherwise skip. Check each job's journal for the result.
+
+   The new `fetched_at` becomes `recorded_at` in the stream. Even if the
+   prices match, a different timestamp changes the bytes. If a file differs,
+   follow **A file already written differs** under [The daily data job](#the-daily-data-job)
+   for a fresh run. Never edit a timestamp or replace a published file.
+   Where the check passes or the day was never published, let the next
+   firing proceed. If the first warm-up had failed, repeat that warm-up.
 
 ## Upgrading to dividend currency conversion
 
@@ -2151,16 +2214,16 @@ for the recording and encoding steps.
 | "stale ECB archive" or "incomplete ECB archive" | The firing warns, writes no FX recording and continues with existing recordings, granting no coverage | Let the next firing retry. Required foreign-dividend conversion refuses while coverage is incomplete |
 | "invalid ECB recording <name>: ..." or "unreadable ECB recording" | A recorded ECB file fails the checks when it is loaded, so the run refuses; waiting does not clear it, because the file is already on disk | Restore the named recording from the backup if it was damaged. If it cannot be restored, quarantine the fx recordings as for other recordings and let the next firing bootstrap again. Any IRA run whose files used the old rates then needs a fresh run |
 | The ECB recording is missing or malformed, or converted dividend cash is outside 0 < cash < prior close | Missing or malformed ECB input refuses publication. Invalid converted cash refuses required or held instruments, naming ticker and ex-date. For universe members it removes that date's actions and excludes one session | Check the recorded input and the issuer's dividend notice; preserve the existing recordings |
-| `ti-data refused:` "expected adjusted=false, got ...", "bar N (TICKER) timestamp t=... is <date> in New York, expected <date>", "bar N has invalid timestamp t=...", "expected kind ...", "expected session ..." or "the grouped and universe recordings of <date> hold different bars" ("Recording") | No file is written. A message beginning "Massive grouped response for <date>" is Massive's answer, which is not recorded. One naming a `grouped_` or `universe_` file is a recording on disk: it is read again at every firing, a retraction for its day is refused while it is there, and neither job fetches again a session older than its run's last written file, so waiting, or moving the file aside, does not clear it (moving it leaves "no recording for trading day <date>") | For a Massive response, let the next firing retry it; if it repeats, Massive's feed has changed, so tell the orchestrator. For a named file, leave it in place and unchanged and stop for a person: the paper run waits. There is no documented way yet to fetch one old session again for a running job. `marketdata verify` names every failing file at once ("Checking recordings before an upgrade") |
+| `ti-data refused:` "expected adjusted=false, got ...", "bar N (TICKER) timestamp t=... is <date> in New York, expected <date>", "bar N has invalid timestamp t=...", "expected kind ...", "expected session ..." or "the grouped and universe recordings of <date> hold different bars" ("Recording") | The job rejects the session. Neither job automatically replaces a past recording. Moving the only copy leaves a gap. | For a Massive response, let the next firing retry and report repeated failures. Use `marketdata verify` to identify bad recordings. For a bad grouped file, follow [Re-fetching one grouped file](#re-fetching-one-grouped-file). Leave a bad universe or an unexplained disagreement in place for investigation. |
 | `ti-data refused:` The job reports an unusable Massive response, invalid results, a missing or inconsistent count, bad pagination or "exceeded 300 pages" ("Recording") | The job discards the whole answer, including earlier pages. It writes no partial universe, no new action files for a failed window and no new stream. Earlier recordings remain in place. | Let the next firing retry. If the refusal repeats, give the orchestrator the endpoint and message. Preserve existing recordings. They do not retain the original status, counts or page links. |
 | `Conflict: dividends row with invalid <field> in the window <from> to <to> (ticker <ticker>)` or the same for splits | The job kept the whole-market recording but cannot use the named field for a requested action, or cannot tell which ticker the row belongs to. No new stream is written. | Check the named window and field. Preserve the original recording and follow "Two recordings give different figures for one dividend" to quarantine and fetch the window again once the feed is correct. |
-| `ti-data refused: Malformed: universe <date> has conflicting reference types for <ticker>: '<type>' and '<type>'`, or the same reason inside "the run's file ... cannot be encoded again from its recordings (Malformed: ...)" | No file is written. For the session being published, the universe recording is on disk and is read again at every firing, so the refusal repeats. For an older published file, the job re-checks it only when it is the requested file or a split or dividend recording reaching it changed; that re-check gives the second form and writes nothing more at that firing, but a later firing that does not re-check the file goes on publishing, so the refusal alone does not keep the run stopped. Recordings ask Massive for common stocks only, so this means Massive's feed broke its own filter. `marketdata verify` names such a file before an upgrade ("Checking recordings before an upgrade") | Leave the recording in place and unchanged, and stop for a person: stop the IRA's job (and the adapter if a decision may be affected) yourself, since a later firing may go on. Tell the orchestrator with the date and ticker. For a session not yet published on a run that has a stream, quarantining the recording lets a later firing fetch the listing again; a corrected listing can then be encoded, a conflicting one refuses again, and a month-end decision recovered late, in a catch-up of several sessions, can still be withheld. A first warm-up that refused left no stream, and a warm-up run again reuses the universe recording already on disk, but recordings are shared, so a published file of an earlier run (one this fresh run replaces) or of another instance may need that recording to be encoded again. Check first that no published file, of any run or instance, covers that session: only then quarantine the recording and run the warm-up again by hand ("The one-time warm-up"). If one does, keep the recording in place and tell the orchestrator. For a published session, re-encoding its file needs the recording, so keep it; a fresh run's warm-up reads the same recording and refuses the same way, so a new run alone does not clear it |
+| `ti-data refused: Malformed: universe <date> has conflicting reference types for <ticker>: '<type>' and '<type>'`, or the same reason inside "the run's file ... cannot be encoded again from its recordings (Malformed: ...)" | No file is written. For the session being published, the universe recording is on disk and is read again at every firing, so the refusal repeats. For an older published file, the job re-checks it only when it is the requested file or a split or dividend recording reaching it changed; that re-check gives the second form and writes nothing more at that firing, but a later firing that does not re-check the file goes on publishing, so the refusal alone does not keep the run stopped. Recordings ask Massive for common stocks only, so this means Massive's feed broke its own filter. `marketdata verify` names such a file before an upgrade ("Checking recordings before an upgrade") | Leave the recording in place and unchanged, and stop for a person: stop the IRA's job (and the adapter if a decision may be affected) yourself, since a later firing may go on. Tell the orchestrator with the date and ticker. A fresh warm-up reads the same recording and cannot clear the failure. Preserve it for all runs that share it. [Re-fetching one grouped file](#re-fetching-one-grouped-file) explains why a past universe cannot be replaced with a new listing. |
 | `ti-data refused:` "no secrets file", "cannot read MASSIVE_API_KEY from the secrets file" or "MASSIVE_API_KEY is not set in the secrets file" | No file is written; the unit shows as failed. The key is never printed | Put the key on the `MASSIVE_API_KEY=` line of `secrets.env` (`sudo ti-secrets edit secrets.env`; the file is stored encrypted), then `sudo systemctl start ti-data` ("What can go wrong" under "The daily data job") |
 | `ti-data refused:` "run ... has no stream yet: run the warm-up once first" | No file is written | Run the one-time warm-up with the date it names ("The one-time warm-up") |
 | `ti-data refused:` the engine's durable log "cannot be read", "is not an engine durable log", "holds no committed configuration input: start the engine first", "holds no committed input, so it names no run", or the run's first input "is not its configuration" | No file is written | Start the engine once (so `run.env` and its log exist), check `TI_RUN`, and restore a log that cannot be read from the backup as the engine wrote it; never edit it |
 | `ti-data refused:` "it is not a Boost configuration", "warm_up_start ... is not an NYSE session", "--backfill-from ... is not the configuration's warm_up_start", "session ... precedes the warm-up start", or "the Boost configuration ... is not the one the engine's durable log ... holds" | No file is written | Correct the date or put the configuration back as the engine started with it; an edited configuration is a new run |
 | `ti-data refused:` "the history ... holds N sessions; the indicators need M", or Massive returns nothing for a trading day | No file is written; recordings already made are kept | For a history that is too short, choose an earlier `warm_up_start` (more sessions) inside Massive's two-year window; once the engine has started, a changed `warm_up_start` changes the recorded configuration, so it needs a new run. If Massive returned nothing for a day, let the next firing retry it instead |
-| `ti-data refused:` "... differs from the stream its recordings and the engine log ... give now", or "cannot be encoded again from their recordings" (Boost) or "from its recordings" (the IRA) | Nothing more is written for the run: the engine has already read the old file | If the bracketed reason is `Malformed: universe <date> has conflicting reference types ...`, follow that row above. If the bracketed reason is `Conflict: dividends <id> differs between recordings` (or `splits`), copies with the same Massive id differ in a dividend's ticker, ex-dividend date, cash amount, currency or dividend type, or a split's ticker, execution date, split-from or split-to amounts. Quarantine the wrong recordings ("Two recordings give different figures for one dividend"). Other field revisions, such as the declaration, record or pay date, are recorded and kept but do not stop the job; the first copy read stands. Otherwise "A file already written differs" under "The daily data job": usually a new run with its own warm-up |
+| `ti-data refused:` "... differs from the stream its recordings and the engine log ... give now", or "cannot be encoded again from their recordings" (Boost) or "from its recordings" (the IRA) | Nothing more is written for the run: the engine has already read the old file | For a failed grouped bar check, see [Re-fetching one grouped file](#re-fetching-one-grouped-file). If the bracketed reason is `Malformed: universe <date> has conflicting reference types ...`, follow that row above. If the bracketed reason is `Conflict: dividends <id> differs between recordings` (or `splits`), copies with the same Massive id differ in a dividend's ticker, ex-dividend date, cash amount, currency or dividend type, or a split's ticker, execution date, split-from or split-to amounts. Quarantine the wrong recordings ("Two recordings give different figures for one dividend"). Other field revisions, such as the declaration, record or pay date, are recorded and kept but do not stop the job; the first copy read stands. Otherwise "A file already written differs" under "The daily data job": usually a new run with its own warm-up |
 | `ti-data refused: Conflict: dividends <id> differs between recordings` (or `ti-data refused: Conflict: splits <id> differs between recordings`) | No file is written when copies with the same Massive id differ in a dividend's ticker, ex-dividend date, cash amount, currency or dividend type, or a split's ticker, execution date, split-from or split-to amounts. Other field revisions, such as the declaration, record or pay date, are recorded and kept but do not stop the job; the first copy read stands. Boost checks SPY. Momentum checks required and optional instruments and every listed universe member with a bar during the stream's sessions, including later joiners. | Check the figure against the issuer's notice and quarantine the recordings that hold the wrong one ("Two recordings give different figures for one dividend") |
 | `ti-data refused: Conflict: dividends row without an id in the window <from> to <to> (ticker <ticker>)` (or `splits row without an id ...`) | No file is written when a recorded split or dividend has no usable Massive id, unless a ticker filter is given and the row's ticker is a non-blank string outside that set. A usable id is a string containing at least one non-whitespace character. Without one, the row cannot be told from a second copy of the same action, and a dividend counted twice would give a wrong adjusted history. The message names the kind, ticker and recorded window the row came from. Massive's feed has not done this so far | Look at the named recording (`ti-data` keeps one file per kind and window). Do not edit it: quarantine it as for a wrong figure ("Two recordings give different figures for one dividend") and record the window again once Massive gives ids; if Massive's feed has changed for good, tell the orchestrator |
 | `ti-data refused:` "has more than one stream folder", "cannot be matched to any run", "names this run in its first records but cannot be read", "does not follow its record hash chain", or "a second start of a first run" | No file is written | Restore or move aside as "A crash resume" says; never run a warm-up for a resumed run's new name |
@@ -2201,9 +2264,7 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - **Whole-market bars have the wrong date or adjustment flag, the file name
   disagrees with its contents, or two copies disagree.** The job refuses
   the entire session, even if only one unranked stock has the wrong date.
-  See [Recording](#recording); the table row for these messages, above,
-  says what to do (a recording on disk stops the job until a person
-  decides).
+  See [Recording](#recording) and [Re-fetching one grouped file](#re-fetching-one-grouped-file).
 - **A bar or row is malformed**: a missing or repeated ticker, a price that is
   not a positive number, a high below the close, a volume below zero. For a
   stock written only as a universe member, or listed only in a universe
@@ -2249,6 +2310,8 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - ADR 0026, section 8 (the market-data step), ADR 0018 (durable files),
   ADR 0015 (event and schema versions) and plan.md section 4 (sectors).
 - `adapter/marketdata/README.md` lists the commands and flags.
+- `test_refetch.py` covers quarantine, credential handling, refusals and
+  the byte checks on both engines' published streams.
 - Tests in `adapter/marketdata/tests/`: `test_encode.py` (stream shape,
   adjustment, universe rows, byte-identical replays with the network
   disabled), `test_grouped.py` (raw status, New York dates across daylight

@@ -482,6 +482,11 @@ the module's own rules version and decision corpus (ADR 0016;
 | Three more backtest behaviours of the IRA runs: a buy held back for a newly added stock's first price; a name with no reference price, traded outside the planner; LEAN's own sale of a holding at the stock's delisting | **decided 2026-10-18 by the owner: listed, each only with its recorded evidence and bound.** `price-wait`: a newly added stock bought on the first session it had a price, within five sessions, the wait recorded in the export and verified on the calendar. `unpriced`: only an instrument before its listing date (IEF before July 2002): the export records no price for it that month, and the month comes before the first month any export records a price for it. `liquidated`: LEAN's own "Liquidate from delisting" sale, recorded as such in the orders listing, of a stock Go held (a holding at the last rebalance or a buy it kept). Anything outside those bounds is reported `unexplained` and fails the differences check (`docs/research/parity-2026-10.md`, "Round 4") |
 | Excess Liquidity thresholds: `plan.md` says "their own hash"; this ADR puts them in the account configuration's one hash | corrected in `plan.md` on acceptance (2026-10-16): part of the account configuration's one hash |
 
+**Recording note (2026-12-23).** Section 8's shared input is what the engines
+read for that session. A new reference listing cannot establish which tickers
+the original universe recording held. The [one-day recovery procedure](../manual/market-data.md#re-fetching-one-grouped-file)
+therefore accepts grouped bars only and preserves the original evidence.
+
 ## Alternatives rejected
 
 - **Extend the Turtle reducer.** It would blend source rules with these rules
