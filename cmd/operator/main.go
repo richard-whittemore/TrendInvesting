@@ -189,6 +189,15 @@ func acknowledge(args []string, out io.Writer) error {
 		return fmt.Errorf("operator: -alert must hold no newline: it is one line, the alert key exactly as the alert ends with it, not %q", *key)
 	}
 	key = &trimmed
+	// A key that names an account ends with "@" and its IBKR account ID, and
+	// the engine journals and refuses an acknowledgement for another account
+	// than it decides, leaving the alert repeating (ADR 0019, "Alerting";
+	// docs/manual/operator.md, "Acknowledging an alert"). A mismatch is refused here, before anything
+	// is written. A key with no "@" names no account and is recorded as
+	// before; an empty -account is left to the payload's own refusal.
+	if i := strings.LastIndex(*key, "@"); i >= 0 && *c.account != "" && (*key)[i+1:] != *c.account {
+		return fmt.Errorf("operator: -account %q is not the account the alert key ends with %q (the part after the last @): -account is the IBKR account ID, the installed account, not an instance or strategy name; nothing was written (docs/manual/operator.md, \"Acknowledging an alert\")", *c.account, (*key)[i+1:])
+	}
 	at, err := when(*c.at)
 	if err != nil {
 		return err
@@ -537,6 +546,27 @@ func create(path string, raw []byte) error {
 	return nil
 }
 
+// writeRestartSteps writes the order of a restart mid-rebalance for an engine
+// already stopped, as the runbook's "A restart mid-rebalance" gives it
+// (docs/runbooks/missed-rebalance.md): the fresh run refuses IBKR's report on
+// an order it never released, and the adapter stops.
+func writeRestartSteps(b *strings.Builder, decisionID string, orders []string) {
+	b.WriteString("The fresh run refuses IBKR's report on these orders and the adapter stops, so every order must have ended at IBKR before the adapter starts on the fresh run. " +
+		"The steps below are for an engine that is already stopped. If the engine is still running, do not follow them: see \"If the engine is running the rebalance it released itself\" " +
+		"or \"If the engine is running a fresh run whose approval carried the rebalance in\" in docs/runbooks/missed-rebalance.md, \"A restart mid-rebalance\". " +
+		"If the engine is already stopped, in this order: " +
+		"(1) keep the adapter and the engine stopped, stopping the adapter first; " +
+		"(2) end every order of the program's at IBKR, until none is open or cancel-pending, then wait for the end of the session; " +
+		"(3) check each IBKR execution against `journal-query fills` on the run that released the orders: match the order reference to `client_order_id` and the execution ID to `fill_id`, " +
+		"compare shares for each match, count each execution once and only if `engine` says `accepted`, and check again that IBKR shows no open order; " +
+		"if either ID is uncertain, a row says `refused` or `not recorded`, or either side has an unmatched trade, do not clear or restart: keep the adapter stopped and ask the developer; " +
+		"(4) write the approval, as this command does; every book it states must have been read in IBKR after step 2; " +
+		"if this approval was written before steps 1 to 3 were done, or its stated book was read before step 2 finished, do them, then write a new approval to a new output file, before step 5; " +
+		"(5) start the fresh run's engine with the approval, leaving the adapter stopped (docs/runbooks/durable-log.md, \"Start a fresh run after an earlier one\"); ")
+	fmt.Fprintf(b, "(6) record `operator rebalance-cleared -decision %s -orders %s`, with the inbox and account as in \"A stuck rebalance\"; ", decisionID, strings.Join(orders, ","))
+	b.WriteString("(7) start the adapter\n")
+}
+
 // describe says what the approval states and what the operator does next,
 // after refusedSales, what writeRefusedSaleReports wrote of the log.
 func describe(out io.Writer, name, refusedSales string, end restart.EndState, approval event.OperatorRunApprovedPayload, path string) error {
@@ -548,8 +578,8 @@ func describe(out io.Writer, name, refusedSales string, end restart.EndState, ap
 	case r == nil:
 		fmt.Fprintf(&b, "%s ends with no rebalance in progress", name)
 	default:
-		fmt.Fprintf(&b, "%s ends mid-rebalance: %s, decided at %s, %s, orders %s not terminal; the fresh run sends nothing for it, and decides no later month, until you deal with each order at IBKR and clear it with `operator rebalance-cleared -decision %s -orders %s` (docs/runbooks/missed-rebalance.md)",
-			name, r.DecisionID, r.DecisionTime.UTC().Format(time.RFC3339), r.Phase, strings.Join(r.ClientOrderIDs, ", "), r.DecisionID, strings.Join(r.ClientOrderIDs, ","))
+		fmt.Fprintf(&b, "%s ends mid-rebalance: %s, decided at %s, %s, orders %s not terminal; the fresh run sends nothing for it, and decides no later month, until it is cleared",
+			name, r.DecisionID, r.DecisionTime.UTC().Format(time.RFC3339), r.Phase, strings.Join(r.ClientOrderIDs, ", "))
 	}
 	switch {
 	case approval.IncidentID != "":
@@ -587,11 +617,20 @@ func describe(out io.Writer, name, refusedSales string, end restart.EndState, ap
 		b.WriteString("; it ended normal")
 	}
 	b.WriteString("\n")
+	if end.Momentum && end.Rebalance != nil {
+		writeRestartSteps(&b, end.Rebalance.DecisionID, end.Rebalance.ClientOrderIDs)
+	}
 	if approval.StartingBook != nil {
 		b.WriteString("the fresh run starts from the book you checked in IBKR, not the previous run's last close: ")
 		writeBook(&b, *approval.StartingBook)
 	}
-	fmt.Fprintf(&b, "wrote %s: start the fresh run with -approval %s (docs/runbooks/durable-log.md, \"Restarting an engine\")\n", path, path)
+	if end.Momentum && end.Rebalance != nil {
+		// This approval may have to be replaced (step 4), so its use is not
+		// directed here.
+		fmt.Fprintf(&b, "wrote %s; step 5 uses the approval written after steps 1 to 3, with any stated book read in IBKR after step 2\n", path)
+	} else {
+		fmt.Fprintf(&b, "wrote %s: start the fresh run with -approval %s (docs/runbooks/durable-log.md, \"Restarting an engine\")\n", path, path)
+	}
 	if end.KillSwitchEngaged {
 		b.WriteString("the kill switch was engaged when it ended; a fresh run starts with it released, so record it again with `operator kill-switch -state engaged` before starting the engine\n")
 	}

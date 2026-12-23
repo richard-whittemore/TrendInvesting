@@ -625,12 +625,23 @@ func TestRulesVersionDeclaresContradictorySellListings(t *testing.T) {
 	}
 }
 
+// A snapshot that leaves a balance unread or states it twice is now refused
+// or read as unread where 1.45.0 read it as stated, so a journal holding one
+// need not replay under the earlier rules (ADR 0016).
+func TestRulesVersionDeclaresUnreadableBalances(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.45.0" {
+		t.Fatal("want 1.46.0 or later once an unstated or repeated balance is no longer read as stated")
+	}
+}
+
 // Retiring a listed IRA order now leaves a refusal in the journal (ADR
 // 0016 and ADR 0026, point 2, note of 2026-12-18).
 func TestRulesVersionDeclaresMomentumListingRefusal(t *testing.T) {
 	t.Parallel()
 
-	if targetweight.RulesVersion == "1.45.0" {
-		t.Fatal("want 1.46.0 or later once an IBKR listing prevents an IRA order's retirement")
+	if targetweight.RulesVersion == "1.46.0" {
+		t.Fatal("want 1.47.0 or later once an IBKR listing prevents an IRA order's retirement")
 	}
 }

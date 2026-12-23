@@ -249,28 +249,33 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 ### What CI runs
 
-CI runs all of `make check` on amd64, in three jobs at once so that the merge
-waits for the longest one, not for their sum:
+CI runs the three parts of `make check` in parallel on amd64.
 
 | Job | Runs |
 |---|---|
 | `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
-| `deploy-amd64` | `make deploy-test`: the shell and Python tests of `deploy/` |
+| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once, and refuses a `Makefile` with a conditional directive. |
 | `go-arm64` | the race-enabled Go tests and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
-The three amd64 jobs use the same wrapper and `TMPDIR` rule as a local
+The deploy summary requires a successful matrix result and checks the jobs
+listed by GitHub for this run attempt. Each shard must appear exactly once
+and have succeeded. To retry a failed deploy check, re-run all jobs. A
+partial retry that omits a shard cannot pass the summary.
+
+The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
 then `deploy-test`. The main-branch ruleset requires only the job `go`, which
 needs all six and fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
-job that `go` needs, when a check in the test's own list is gone from
-`check-run`, when a step that runs one has a condition or may fail
-unnoticed, when `adapter-test` no longer runs both adapter suites, when `go`
-differs in any line but a comment from the job the test expects, or when a job
-is missing from its `needs`. So a new check is added to `check-main` and to
+job that `go` needs directly or through the deploy summary, when a check in
+the test's own list is gone from `check-run`, when a step that runs one has
+a condition or may fail unnoticed, when a deploy shard's job has any key or its
+test step any line the test does not expect, when `adapter-test` no longer runs both
+adapter suites, when `go` differs in any line but a comment from the job the
+test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
 The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
@@ -280,6 +285,25 @@ not change it. Make's own overrides do, up or down, for that run only:
 `scripts/check-coverage.sh` has no default of its own and refuses a floor that
 is not a plain number. The same test checks this, and that a run below the
 floor fails.
+
+### Retried downloads
+
+A failed fetch of a pinned linter or tool is tried again, so one network fault
+does not fail a run. The versions and checksums are unchanged by this.
+
+- The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
+  --retry-all-errors --connect-timeout 30 --max-time 300`. The checksum check
+  is a separate command after the fetch, so a mismatch fails the step at once.
+- The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
+  `go-amd64` job and the weekly mutation workflow first run
+  `scripts/go-mod-download.sh`, three tries of `go mod download`, each ended
+  after 300 s. It does not try again after an integrity failure (a checksum
+  mismatch or error, a security error, a failed verification or a `go.sum`
+  problem).
+- Ruff and mutmut: `pip install --retries 5`, which retries failed
+  connections; `--require-hashes` still refuses a mismatched file.
+
+`make ci-jobs-test` checks each of these.
 
 ### Parallel Python suites
 
@@ -541,6 +565,7 @@ Greptile reviews only when asked (owner decision, 2026-12-16: its free plan allo
 - Every finding is addressed or answered, and no review thread is left unresolved.
 - The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`) on every pull request Greptile wasn't asked to review, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not reviewed that head itself. Where Greptile was asked, the gate runs without the waiver, so its review is required; if it answers that its monthly credits are used up, the gate runs with the waiver until they reset. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
 - The gate does not count unresolved threads from a Claude review: it looks only for Greptile's and CodeRabbit's. Whoever merges must confirm separately that the pull request has no unresolved review thread.
+- A Dependabot pull request is never merged as opened. CodeQL runs as GitHub's default setup, which scans pull requests ["excluding pull requests from forks"](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-default-setup). The docs don't name Dependabot there, but GitHub [treats Dependabot's workflow runs like a fork's](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions), and on this repository a Dependabot head gets a neutral `CodeQL` result and no `Analyze (go)` run. `main` requires `Analyze (go)`, so that head can't satisfy it. Instead, carry every pending bump on one normal pull request cut from `main`: pinned and checksummed ([dependency policy](dependency-policy.md)), passing `make check`, with a Claude review of the diff and the changelogs. Once that pull request has merged, close each Dependabot pull request with a link to it: a Dependabot pull request closed earlier is not offered again for that version, so a stalled combined pull request would lose the bump. If Dependabot pull requests should merge directly, the owner can switch CodeQL to [advanced setup](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-advanced-setup): a checked-in workflow that runs on `pull_request` and keeps the required check names. That changes a repository setting, so it is the owner's decision.
 - Push once per review round: batch all fixes for a round into one push, so each head costs one review.
 - Draft pull requests are reviewed and gated like any other. Stacked work stays draft until its base merges.
 - A change to the review brief or the review tooling is safety-relevant: its review is as thorough as a capital-safety path's, by the model the first point names.

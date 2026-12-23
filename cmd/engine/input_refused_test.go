@@ -16,7 +16,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
-// Under 1.45.0 the IRA could retire an order IBKR had listed. Replaying
+// Under 1.46.0 the IRA could retire an order IBKR had listed. Replaying
 // that retirement adds one refusal (ADR 0026, point 2, note of 2026-12-18).
 func TestShadowReplayDeclaresListedIRARetirement(t *testing.T) {
 	run := newReleasingRun(t, event.TargetWeightStrategyMomentum, t.TempDir())
@@ -65,11 +65,11 @@ func TestShadowReplayDeclaresListedIRARetirement(t *testing.T) {
 
 	// The old engine accepted the retirement and emitted nothing for it.
 	r.Entries = slices.DeleteFunc(r.Entries, func(e journal.Entry) bool { return e.Envelope.ID == "input-refused:"+id })
-	before := rewriteLog(t, "before.log", r, underRules(t, r.Header, "1.45.0"), nil, nil)
+	before := rewriteLog(t, "before.log", r, underRules(t, r.Header, "1.46.0"), nil, nil)
 	entries := recoverFile(t, before).Entries
 	old, err := restart.ReadEndState(entries, o.AccountID, "before.log")
 	if err != nil || old.Rebalance == nil || !slices.Equal(old.Rebalance.ClientOrderIDs, end.Rebalance.ClientOrderIDs) {
-		t.Errorf("1.45.0 restart lost the listed order: %+v, %v", old.Rebalance, err)
+		t.Errorf("1.46.0 restart lost the listed order: %+v, %v", old.Rebalance, err)
 	}
 	approval := event.OperatorRunApprovedPayload{AccountID: o.AccountID, Momentum: &event.MomentumStateInForce{RebalanceInProgress: end.Rebalance}}
 	if err := restart.CheckRebalanceInProgress(entries, approval, "before.log"); err != nil {
@@ -85,7 +85,7 @@ func TestShadowReplayDeclaresListedIRARetirement(t *testing.T) {
 	if err != nil || !slices.ContainsFunc(orders, func(order orderreport.Order) bool {
 		return order.ClientOrderID == o.ClientOrderID && order.State == orderreport.LifecycleReleased
 	}) {
-		t.Errorf("1.45.0 report lost the listed release: %v", err)
+		t.Errorf("1.46.0 report lost the listed release: %v", err)
 	}
 
 	repo := filepath.Join("..", "..")
@@ -93,7 +93,7 @@ func TestShadowReplayDeclaresListedIRARetirement(t *testing.T) {
 	if err == nil || !strings.Contains(report, "FAIL: 1 undeclared difference(s)") || !strings.Contains(report, "input-refused:"+id) {
 		t.Fatalf("undeclared: %v\n%s", err, report)
 	}
-	expected := filepath.Join("testdata", "shadow-replay-declared", "1.46.0.json")
+	expected := filepath.Join("testdata", "shadow-replay-declared", "1.47.0.json")
 	report, err = shadowReplayOf(t, "-repo", repo, "-expected", expected, before)
 	if err != nil || !strings.Contains(report, "1 declared difference(s)") {
 		t.Fatalf("declared: %v\n%s", err, report)

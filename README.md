@@ -45,7 +45,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   than 300 pages leaves the session or action window open for retry. The
   job checks individual splits and dividends when it reads the recorded
   windows for the requested tickers. At fetch and replay it checks the raw
-  adjustment flag and each bar's New York date. LEAN, which fed the Turtle
+  adjustment flag and each bar's New York date. After quarantine,
+  [`ti-data --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
+  can restore one past session's grouped bars that no run has published
+  yet; a day any run already published, a missing `DATA/streams`, or a
+  later grouped recording is refused and stops for a person. It leaves universe
+  recordings and published streams untouched. LEAN, which fed the Turtle
   backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live
@@ -73,10 +78,19 @@ each piece does, which decision backs it, and what can go wrong. Its table
   under older rules versions are reported without blocking it, unless one
   names an account with no session compared, or no account at all. Every
   release replays the Linux program it built against committed synthetic
-  logs and publishes the attested result: `ti-release --engine` refuses an
-  engine without a PASS, and the other programs install either way; a
-  nightly run builds `main` the same way and replays it, and a difference
-  fails that run only.
+  logs and publishes the attested result. A nightly run builds and replays
+  `main` the same way. Both require exit 0 and a single complete PASS verdict
+  at the end of the report. An invalid report fails the nightly run. In a
+  release it blocks `ti-release --engine`, and the other programs still
+  install without `--engine`.
+- **A missing balance is unreadable, never zero.** If a reconciliation or
+  broker snapshot leaves its total cash, net liquidation or excess liquidity
+  out, or sends it as `null`, the engine counts that figure as unreadable and
+  uses the rest of the record. It refuses a snapshot that leaves net
+  liquidation out but states IBKR's figure at the read. It also refuses a
+  record of either kind that repeats a top-level field; a field repeated
+  inside a nested row, such as a position, is not yet refused
+  (`docs/manual/reconciliation.md`).
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
@@ -101,7 +115,7 @@ each piece does, which decision backs it, and what can go wrong. Its table
   never sent, until a fresh check passes or the pre-close cut-off retires
   it; a hand-over by which IBKR's answer is more than 2 minutes old sends
   nothing and stops for a person (ADR 0026; `docs/manual/order-lifecycle.md`).
-  From rules 1.46.0, an [IRA order IBKR listed](docs/manual/momentum.md#an-ira-order-ibkr-listed)
+  From rules 1.47.0, an [IRA order IBKR listed](docs/manual/momentum.md#an-ira-order-ibkr-listed)
   cannot be retired as never sent. Fresh-run approval checks listings in
   older logs too; a listing after an accepted retirement stops the run,
   restart and the reporter for a person to reconcile.
@@ -132,8 +146,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   one, it takes its IBKR session back and pages once. Each listens on the
   server's loopback only, behind a port guard (`ti-gateway-guard.service`).
   Each waits out IBKR's nightly reset and scheduled maintenance, and a
-  **healer** restarts it once when IBKR's connection never returns after a
-  scheduled window.
+  **healer** can restart it once after a scheduled window if the connection
+  stays down and its safety checks pass. If IBKR's servers are unreachable
+  from a logged-in Gateway, do not restart it or start its adapter by hand.
+  Read that Gateway's healer journal, wait for the healer during a scheduled
+  window and otherwise stop and tell the developer.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled
@@ -169,19 +186,27 @@ or `DU` or `DF` followed by five or more uppercase letters or digits including
 at least one digit; everything from the `DU` or `DF` to the end of the run of
 capitals and digits is masked), live IDs (`U` followed by
 seven or eight digits) and any account number known from this run's journal.
-It replaces any key containing a detected number with `[redacted]`. For a repeating
-alert, [find the full key on the server](docs/manual/alerts-and-dashboard.md#account-numbers-on-the-phone)
+It replaces any key containing a detected number with `[redacted]`. It may
+also hide surrounding text when keys overlap or an escape sits beside a
+redaction. For a repeating alert,
+[find the full key on the server](docs/manual/alerts-and-dashboard.md#account-numbers-on-the-phone)
 to acknowledge it.
 
 A watchdog that restarts networking when the server's network interface fails
-and a page when CPU steal stays high also await installation. When something
+and a page when CPU steal stays high also await installation, as does the
+reporter and dashboard build that keeps an order "released (send requested)"
+in the daily summary when the log marks its retirement refused, and says
+"Retirements not read" there, on a day the log records a retirement, when a
+mark in the log cannot be read: an order retired that day may then show as
+released or not be listed. When something
 goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
-`.github/workflows/release.yml`). A merge that changes one of them, or
-`go.mod`/`go.sum`, is tagged with the next patch version automatically
+`.github/workflows/release.yml`). A merge that changes one of them,
+`go.mod`/`go.sum`, or the [release replay's logs, declarations or scripts](docs/manual/shadow-replay.md#in-the-release-and-nightly-on-main)
+gets the next patch tag automatically
 (`.github/workflows/release-tag.yml`, which then starts the release build on
-the tag); a docs, tests or Python change is not. The change is read since the
+the tag). Changes only to docs, tests, Python outside the release replay or other scripts get no tag. The change is read since the
 last version tag (a merge with no version tag in its own history is tagged
 whatever it changed, with the usual next patch tag, v0.1.0 if there is none),
 so a merge whose own run was dropped or failed is released by the next one,
@@ -236,9 +261,10 @@ short hash of the worktree's path, emptied at the start and the end of each
 run; the empty folder is kept, so a later run keeps `go test`'s cached
 results. A second `make check` in the same worktree while one is live is
 refused (`docs/development.md`, "Local checks").
-`CONTRIBUTING.md` covers the toolchain. CI runs all of `make check` on
-every pull request, split over three jobs, and `make mutation` once a week
-([mutation testing](docs/manual/mutation-testing.md)).
+`CONTRIBUTING.md` covers the toolchain. CI runs `make check` on every pull
+request and checks that each deploy test belongs to exactly one of seven
+parallel shards.
+CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety
 

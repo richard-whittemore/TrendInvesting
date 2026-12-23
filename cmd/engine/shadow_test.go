@@ -217,6 +217,9 @@ func TestADeclaredDifferencePassesWithItsDeclarationShown(t *testing.T) {
 			t.Errorf("the report does not state %q:\n%s", want, report)
 		}
 	}
+	// The strict verdict check takes this declared-difference PASS too
+	// (docs/manual/shadow-replay.md, "In the release and nightly on main").
+	verdictCheckAccepts(t, report)
 
 	// A declaration for another session covers nothing: the difference
 	// fails the replay, and the unused declaration is listed.
@@ -225,6 +228,49 @@ func TestADeclaredDifferencePassesWithItsDeclarationShown(t *testing.T) {
 	report, err = shadowReplayOf(t, "-expected", expected, "-repo", repo, log)
 	if err == nil || !strings.Contains(report, "declared but not seen: boost") || !strings.Contains(report, "FAIL: 1 undeclared") {
 		t.Fatalf("a declaration for another session covered the difference: %v\n%s", err, report)
+	}
+}
+
+// TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs: two logs holding
+// the same run differ from the candidate at the same session and record ID.
+// One declaration naming that session and record covers exactly one of the
+// two, so the replay fails; listed twice, once per log, it passes
+// (docs/manual/shadow-replay.md, "Declaring an expected difference").
+func TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs(t *testing.T) {
+	log := boostDryRunLog(t)
+	record, session := firstRecordOf(t, log, event.TargetsDecidedEventType)
+	recordID := recoverFile(t, log).Entries[record-1].Envelope.ID
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"run-1.log", "run-2.log"} {
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changeFirstDecision(t, event.TargetsDecidedEventType)
+	entry := `{"reference":"docs/manual/shadow-replay.md#declaring-an-expected-difference","reason":"the test changes the first decision's outcome",` +
+		`"strategy":"boost","record_type":"` + event.TargetsDecidedEventType + `","kind":"changed","session":"` + session + `","record_id":"` + recordID + `"}`
+	expected := filepath.Join(t.TempDir(), "expected.json")
+	declare := func(entries ...string) {
+		t.Helper()
+		if err := os.WriteFile(expected, []byte(`{"declarations":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	declare(entry)
+	report, err := shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), dir)
+	if err == nil || !strings.Contains(report, "FAIL: 1 undeclared difference(s)") {
+		t.Fatalf("one exact declaration covered the same record in two logs: %v\n%s", err, report)
+	}
+
+	declare(entry, entry)
+	report, err = shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), dir)
+	if err != nil || !strings.Contains(report, "but for 2 declared difference(s)") {
+		t.Fatalf("an exact declaration listed once per log did not cover both: %v\n%s", err, report)
 	}
 }
 
@@ -442,6 +488,11 @@ func underRules(t *testing.T, header journal.LogHeader, rules string) journal.Lo
 // changeRecordedDecision alters the outcome of the first decision of
 // eventType in a group, as a log recorded under other rules holds it.
 func changeRecordedDecision(t *testing.T, eventType string) func([]journal.Entry) {
+	return changeRecordedOutcome(t, eventType, "decided-under-older-rules")
+}
+
+// changeRecordedOutcome is changeRecordedDecision with the outcome given.
+func changeRecordedOutcome(t *testing.T, eventType, outcome string) func([]journal.Entry) {
 	changed := false
 	return func(g []journal.Entry) {
 		for i := range g {
@@ -452,7 +503,7 @@ func changeRecordedDecision(t *testing.T, eventType string) func([]journal.Entry
 			if err := json.Unmarshal(g[i].Envelope.Payload, &payload); err != nil {
 				t.Fatal(err)
 			}
-			payload["outcome"] = "decided-under-older-rules"
+			payload["outcome"] = outcome
 			raw, err := json.Marshal(payload)
 			if err != nil {
 				t.Fatal(err)

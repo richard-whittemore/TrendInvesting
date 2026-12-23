@@ -142,11 +142,21 @@ recorded, as of that earlier time.
 The file stays in the inbox afterwards; the durable log, not the inbox, is
 the evidence. Once the engine has flushed an instruction to the log, it
 writes a marker in its notes folder, under the file's name, ending
-`.delivered`, saying where it was recorded. An instruction with that marker, or already recorded in any log
+`.delivered`, saying where it was recorded. An instruction whose recording
+failed part-way ([engine](engine.md), "with incomplete decisions") gets no
+marker, though its input may be in the log. An instruction with that marker, or already recorded in any log
 in the engine's log folder (including the one a crash resume continues), is
 never recorded again, so moving a damaged log into `quarantine`, or
 starting a run with its log in another folder, does not replay old
-instructions. Leave the markers in place.
+instructions that have a marker. An instruction without one (its recording
+failed part-way) is skipped only while a log holding it stays in the
+engine's log folder: quarantine that log, or start in another folder, and it
+can be delivered again, so move or delete its inbox file first. Leave the
+markers in place. A second inbox file holding the same instruction, found
+in the same exchange, or an instruction whose ID the log already holds,
+stops the run before it is recorded again ([engine](engine.md), "which the
+log already holds"); a copy found in a later exchange, or at the next
+start, is marked delivered and skipped.
 
 Your instructions count in the order of the times they state (ADR 0019,
 amendment of 2026-10-17, "operator instructions count in the order of the
@@ -174,12 +184,14 @@ in its notes folder as `<file>.refused`. If that fails, the refusal still
 stands. See [What can go wrong](#what-can-go-wrong) before restarting.
 
 If the engine cannot write an instruction to the durable log (a disk fault
-while it is being flushed, or a log that has reached the most records a run
-holds), it was not recorded: the engine writes no note, stops the run with
-the error on its output, and leaves the file as it was. Resume the run, or
-after a full log start a fresh one (see [restart](restart.md)), and the
-engine records it before the adapter's first input, so a kill switch is
-never lost to a disk fault or a full log.
+while it is being written or flushed, or a log that has reached the most
+records a run holds), the engine writes no note, stops the run with the
+error on its output, and leaves the file as it was, so a kill switch is
+never lost to a disk fault or a full log. A full log does not hold it:
+start a fresh run (see [restart](restart.md)), and the engine records it
+before the adapter's first input. After a disk fault the engine says only
+that recording failed and the run stops: recover the log to see where it
+ends ([restart](restart.md#resuming-after-a-crash)).
 
 The adapter follows the engine's numbering: it reads the next number from
 the engine's durable log before it sends ([IBKR adapter](ibkr-adapter.md)).
@@ -197,8 +209,22 @@ has reached the most records a run holds, or one input deciding more than a
 run takes from one input), the refusal's `sequence` is the number of the
 last instruction that was, says the adapter's input was not recorded, and
 the run stops: a log missing a number could never be resumed, so the run
-stops where its log ends, and resumed, the adapter's next input carries the
-number after it. The same holds with no instruction recorded first: when
+stops where its log ends. The adapter does not renumber its input: it
+retries it with the number it first sent. When an instruction was recorded
+before it, that number is taken, so a resumed engine refuses the retry as
+out of order and the adapter stops for a person ([engine](engine.md), "was given sequence
+N and not recorded"). The refusal's text in the adapter's log says
+`recorded through sequence` and the number. The engine's own stop message
+says it too when the exchange stopped before the adapter's input was
+applied: an instruction or Flex input after yours failed to be delivered;
+your own instruction or a Flex input was recorded with incomplete
+decisions, or your own instruction was recorded and then failed after the
+engine counted it; or a record delivered in that exchange took the adapter's
+input's ID. When only the adapter's own input failed to be recorded, the
+stop message does not say it. When the failure was a disk fault, on any
+record of the exchange, the stop message, and the refusal when it reaches
+the adapter, say only that recording failed, the run stops, and to recover
+the log to see where it ends. The same holds with no instruction recorded first: when
 the engine cannot record the adapter's input for either of those reasons,
 its number is used up, so the refusal says so and the run stops; resumed, the
 adapter's next input carries the input's own number again. (Before this
@@ -269,7 +295,10 @@ account's sale back to 98%.
    in the engine's output. The `<file>.delivered` marker points to that input
    too. Both can appear **before a refusal**. Check the current run's
    durable log with the commands below. Match the account, time, action and
-   detail. The report's `seq` counts all records, including decisions, so it
+   detail. If any refusal mark causes the report to show `(withheld)`,
+   read each indicated file line privately, including earlier requests.
+   Count the header and commit lines as [Refused reports](journal-query.md#refused-reports)
+   explains. The report's `seq` counts all records, including decisions, so it
    can differ from the input number on the marker.
 3. **Accepted.** Check the engine's output through the end of that delivery
    for the same file. There must be **no** `engine: refused operator record
@@ -301,7 +330,7 @@ checks. The **last accepted switch** gives the state now, `engaged` or
 `released`.
 
 `journal-query operator` prints what you asked for, including requests
-journalled and then refused. It gives no verdict or current switch state. `journal-query
+journalled and then refused. A rebalance clearance the engine marked refused reads `refused, not cleared`; beyond that it gives no verdict or current switch state. `journal-query
 refusals` can show an **order** refused by the switch, never the refusal
 of the switch instruction. If the evidence is missing or unclear, follow
 the stop procedure above.
@@ -494,10 +523,16 @@ and at weekends included, until you acknowledge it
 sent once and needs no acknowledgement ("Action needed or for information"
 there). If ntfy or Pushover shows `[redacted]` for the alert key,
 [identify the live incident and its full key on the server](alerts-and-dashboard.md#account-numbers-on-the-phone)
-before acknowledging it. The account is the part **after the last `@`** in
-the full key. It must match the [installed account](#reading-the-account).
-Paste the whole key, including that ending. For Boost, after defining `engine_account`
-above (for the IRA use `instance=trad-ira`):
+before acknowledging it. `-account` is the IBKR account ID the key ends
+with: the part **after the last `@`** in the full key (on paper it begins
+`DU`), never the instance or strategy name (`boost`, `joint`, `trad-ira`). It
+must match the [installed account](#reading-the-account). Paste the whole
+key, including that ending, and let the shell take the account from it
+(`${key##*@}` is everything after the last `@`) rather than typing the
+number. The snippet below takes the installed account from the engine's
+configuration (`engine_account`) and checks the key's ending against it
+before anything is written. For Boost, after defining `engine_account` above
+(for the IRA use `instance=trad-ira`):
 
 ```sh
 instance=boost
@@ -508,7 +543,24 @@ sudo -u ti-operator operator acknowledge -inbox "/var/lib/trend-investing/engine
   -account "$account" -alert "$key" -by owner -detail "seen, reconciling at IBKR"
 ```
 
-If the account differs, the command writes nothing. Check the key and instance.
+If the key's account is not the installed one, the `[ ... ]` test stops the
+line and nothing is written: check the key and the instance. `operator
+acknowledge` makes a narrower check of its own: it compares `-account` with
+the key, not with the installed account. When the key holds an `@` and
+`-account` is not exactly the part after its last `@`, it refuses at once,
+exits non-zero and writes nothing (the error says `-account "..." is not the
+account the alert key ends with "..."`). It cannot tell whether `-inbox` is
+the right engine's inbox, so choosing the right instance is still yours. A
+key with no `@` names no account, so the tool cannot check it; the engine
+still refuses one recorded for another account than it decides. This check
+is in the operator built from this repository; the server's `operator`
+stays on its hand-installed build until the first `sudo ti-release --engine`
+install (a hand-copied engine leaves `operator` where it is; see the "Built
+today and not built yet" table). Until then a mismatched acknowledgement is
+recorded as before. If its `-account` is not the account that engine decides,
+the engine refuses it. If `-account` is that engine's account but the key
+ends with another account, the engine takes it, yet it matches no alert, so
+the alert keeps repeating with no refusal note: check the key's ending.
 
 Put the key in single quotes: it can hold `|` and other characters your
 shell would otherwise read. `-detail` is optional here; `-at` works as for
@@ -583,12 +635,24 @@ ADR 0026, point 5). A restart
 mid-rebalance sends nothing for that decision time until you clear it, so a
 log that ends mid-rebalance prints the rebalance, its phase (`sells-working`:
 its sells were working and its buys never planned; `buys-working`: its buys
-were working) and the clearance to record. End each order at IBKR before the
-fresh run starts, and record the clearance before you start the adapter (the
-runbook's "A restart mid-rebalance" has the steps):
+were working), the clearance to record, and the order to do it in. The fresh
+run refuses IBKR's report on those orders and the adapter stops, so every
+order must have ended at IBKR **before** the adapter starts on the fresh run.
+The message ends its first line with the incident the run ended in, then
+numbers the steps of the runbook's "A restart mid-rebalance" for an engine that
+is already stopped. If the engine is still running, do not follow them: the
+runbook's section says what to do instead, under "If the engine is running the
+rebalance it released itself" or "If the engine is running a fresh run whose
+approval carried the rebalance in". Every book the approval states must have
+been read in IBKR after step 2. If the approval was written before steps 1 to 3
+were done, or its book was read before step 2 finished, do them and write a new
+approval to a new output file before step 5. The last line names the file
+written; step 5 uses the approval that meets both conditions:
 
 ```
-run-2026-10-30.log ends mid-rebalance: targets-decided:<account>:2026-10-30T20:00:00Z, decided at 2026-10-30T20:00:00Z, sells-working, orders <id>, <id> not terminal; the fresh run sends nothing for it, and decides no later month, until you deal with each order at IBKR and clear it with `operator rebalance-cleared -decision targets-decided:<account>:2026-10-30T20:00:00Z -orders <id>,<id>` (docs/runbooks/missed-rebalance.md)
+run-2026-10-30.log ends mid-rebalance: targets-decided:<account>:2026-10-30T20:00:00Z, decided at 2026-10-30T20:00:00Z, sells-working, orders <id>, <id> not terminal; the fresh run sends nothing for it, and decides no later month, until it is cleared; it ended normal
+The fresh run refuses IBKR's report on these orders and the adapter stops, so every order must have ended at IBKR before the adapter starts on the fresh run. The steps below are for an engine that is already stopped. If the engine is still running, do not follow them: see "If the engine is running the rebalance it released itself" or "If the engine is running a fresh run whose approval carried the rebalance in" in docs/runbooks/missed-rebalance.md, "A restart mid-rebalance". If the engine is already stopped, in this order: (1) keep the adapter and the engine stopped, stopping the adapter first; (2) end every order of the program's at IBKR, until none is open or cancel-pending, then wait for the end of the session; (3) check each IBKR execution against `journal-query fills` on the run that released the orders: match the order reference to `client_order_id` and the execution ID to `fill_id`, compare shares for each match, count each execution once and only if `engine` says `accepted`, and check again that IBKR shows no open order; if either ID is uncertain, a row says `refused` or `not recorded`, or either side has an unmatched trade, do not clear or restart: keep the adapter stopped and ask the developer; (4) write the approval, as this command does; every book it states must have been read in IBKR after step 2; if this approval was written before steps 1 to 3 were done, or its stated book was read before step 2 finished, do them, then write a new approval to a new output file, before step 5; (5) start the fresh run's engine with the approval, leaving the adapter stopped (docs/runbooks/durable-log.md, "Start a fresh run after an earlier one"); (6) record `operator rebalance-cleared -decision targets-decided:<account>:2026-10-30T20:00:00Z -orders <id>,<id>`, with the inbox and account as in "A stuck rebalance"; (7) start the adapter
+wrote <file>; step 5 uses the approval written after steps 1 to 3, with any stated book read in IBKR after step 2
 ```
 
 The engine checks the approval's rebalance against the log before it starts
@@ -795,8 +859,12 @@ overwrites anything.
 
 `journal-query operator <log or journal> [...]` lists the kill switches, approvals and clearances
 (not acknowledgements, below): the time to the second, the account, which input, what you asked for, who recorded
-it and why. A row alone says nothing about acceptance. See
-[Checking the switch](#checking-the-switch). For example:
+it and why. A refusal mark anywhere in the file hides these fields for
+every request. Read the indicated lines privately and check acceptance
+separately ([Checking the switch](#checking-the-switch)). Every report
+refuses a file with a target-weight fill recorded as a decision or a
+refusal mark beside an input the engine never marks. For example, an
+unmarked file can show the following rows.
 
 ```
 journal  seq  time                  account  input              action                                     by     detail
@@ -843,6 +911,7 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `operator: invalid kill switch payload: account id is required` (or `operator is required`, `detail is required`) | Nothing written. A value is missing or empty | Check the [installed account](#reading-the-account), `-by` and `-detail`. If you need orders stopped, [stop the adapter first](#checking-the-switch) |
 | `operator: invalid rebalance cleared payload: decision id is required ...`, `client order ids are required ...`, `client order id <n> is empty`, or `client order id must be strictly ascending; "x" follows "x"` | Nothing written: `-decision` or `-orders` missing, an empty name between commas, or an order named twice | Name the decision and each open order once (`journal-query orders`) |
 | `operator: invalid alert acknowledged payload: account id is required` (or `alert key is required`, `acknowledged by is required`) | Nothing written | Add `-account`, `-alert` or `-by` |
+| `operator: -account "..." is not the account the alert key ends with "..." (the part after the last @)` (`acknowledge`) | Nothing written: `-account` is not the IBKR account ID the key ends with (an instance or strategy name such as `joint` or `trad-ira`, say) | [Acknowledge again](#acknowledging-an-alert) with the whole key and `-account` taken from the [installed account](#reading-the-account), which must equal `${key##*@}` |
 | `operator: -alert must hold no newline: ...` | Nothing written (spaces around the key are trimmed, a line break inside it is refused) | Copy the full key again (read on the server when the phone shows `[redacted]`), in single quotes, on one line |
 | `operator: -log is required: the previous run's durable log (or -first-run for an account's first run)` or `operator: -out is required: where to write the approval` (`approve`) | Nothing written | Name the previous run's log with `-log`, or, for the account's first run (no previous log), add `-first-run` with `-positions`, `-cash` and `-currency`; and name where to write the approval with `-out` |
 | `operator: -first-run approves an account's first run, which has no previous log: leave out -log`, `... which has no incident to clear: leave out -clear-incident`, `... which no earlier run left an order for: leave out -never-sent`, or `... which has no incident whose sale to state: leave out -sale-attempted` (`approve`) | Nothing written | Run it again for the first run with only `-account`, `-by`, `-positions`, `-cash`, `-currency` and `-out`, and `-strategy momentum` for an IRA |
@@ -861,7 +930,10 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `operator: no approval is written without a stated book: <log> may hold a sale its last close does not show`, then `CHECK IBKR FIRST: ...` (`approve`) | Nothing written: the engine refused a report from IBKR that is, or may be, about a sale, or the log's order records cannot be read to tell, so a fresh run could sell the same shares again | Find the order in IBKR, cancel what is still working and wait until IBKR shows it filled or cancelled. Then read the holdings and cash and run it again with `-positions`, `-cash` and `-currency`, even if nothing sold. If IBKR shows a fraction of a share, don't round it: stop and raise it. See "A refused report on a sale" above |
 | `restart: the approval is refused` followed, on the next line, by `invalid operator run approved payload: account id is required` (or `approved by is required`, one line each when both are missing); for a first run, one line: `operator: invalid operator run approved payload: account id is required` (or `approved by is required`) (`approve`) | Nothing written: `-account` or `-by` missing | Add `-account` or `-by` |
 | `engine: the sale attempt in <log> cannot be read back` or `<log> marks its retirement as refused` | The incident sale or settlement depends on a damaged mark, or the settlement contradicts a recorded refusal. Approval and start both stop. | Keep the log and settlement file unchanged. Check the order and trades at IBKR and open an issue. See [engine](engine.md), "A report counted before the engine failed". |
-| `restart: the adapter's settlement of order <id> as never sent is refused: <log> does not bear it out: ...`, `restart: the adapter's settlement of order <id> as never sent names input <input>, but in <log> input <other> released it ...`, or `restart: <file> line <n> is not a settlement as the adapter writes one: ...` (`approve -never-sent`) | Nothing written: a settlement retires a sale only when the log bears it out, since a sale that was sent must never be tried again | Do not edit the file. Check IBKR for the order named: if IBKR shows it, it was sent, so, with the adapter stopped, mark it sent (`relay.py resolve PENDING_FILE ID --sent --reason "what IBKR shows"`) and run `settle-ended-run` again, which withdraws its line; otherwise check that `-log` is the run `settle-ended-run` was given, and run that command again. A file with a torn last line is repaired by running `settle-ended-run` again ([re-delivery](redelivery.md)) |
+| `restart: <file> line <n> is not a settlement as the adapter writes one: it states "<key>" twice` (`operator approve -never-sent`) | The tool writes no approval. The repeated key makes the evidence ambiguous, so the sale stays attempted. | Keep the file as it is. Do not edit or delete it or rerun `settle-ended-run`, which can discard one of the values. Investigate the order and executions at IBKR, then approve without `-never-sent`. Open an issue with the file and the log. |
+| `... settlement nesting exceeds 3 levels` (`approve -never-sent`) | The file contains objects or arrays nested more deeply than the adapter writes. The tool writes no approval. | Follow the same steps as for a repeated key above. |
+| `restart: the adapter's settlement of order <id> as never sent is refused: <log> does not bear it out: ...`, `restart: the adapter's settlement of order <id> as never sent names input <input>, but in <log> input <other> released it ...`, or `restart: <file> line <n> is not a settlement as the adapter writes one: ...` for other line errors (`approve -never-sent`) | Nothing written: a settlement retires a sale only when the log bears it out, since a sale that was sent must never be tried again | Do not edit the file. Check IBKR for the order named: if IBKR shows it, it was sent, so, with the adapter stopped, mark it sent (`relay.py resolve PENDING_FILE ID --sent --reason "what IBKR shows"`) and run `settle-ended-run` again, which withdraws its line; otherwise check that `-log` is the run `settle-ended-run` was given, and run that command again. A file with a torn last line is repaired by running `settle-ended-run` again ([re-delivery](redelivery.md)) |
+| `restart: the adapter's settlement of order <id> as never sent names run <run>, but <log> is the log of run <other> ...` (`approve -never-sent`) | Nothing written: the settlement is of another run's release, so it cannot show this log's order was never sent | Do not edit or delete the file: it is evidence. Running `settle-ended-run` again does not repair it, since the command keeps a line the log still bears out without comparing its run. Check that `-log` is the run `settle-ended-run` was given and that the file is the one it wrote for that run; if you gave the wrong one, approve again with the right pair. If they are the right pair and it still refuses, check IBKR for the order named and approve without `-never-sent`: the sale then stays attempted, so the fresh run does not try it again. Open an issue with the file and the log |
 | `engine: decode <id> in <log>: ...`, or `engine: <id> in <log>: ...` naming what is invalid in a decision, reconciliation-result, engine-state, order or withheld-sale record, or saying the last decision `states no boost latched_after` (`approve`; the engine's own check of an approval says the same) | Nothing written: a record the approval depends on cannot be read | Treat the log as damaged: `docs/runbooks/durable-log.md` |
 | `engine: <id> in <log> is at schema version <n>, not one of [...] this build reads (ADR 0015)` (`approve`) | Nothing written: another build recorded a decision, kill switch, reconciliation, engine-state, order or withheld-sale record the approval is read from, and this build cannot know what it states | Use the `operator` of the build that wrote the log, or a newer one. A reconciliation reading (`...:account.reconciliation`) is the adapter's record: if the adapter was newer than the engine, use the `operator` of the engine build that matches that adapter. The engine you start next reads the approval, so it must not be older than the `operator` that wrote it: `ti-release` keeps the two on one build ([server](server.md), "Installing a release") |
 | `engine: the rebalance in progress of <log> cannot be read back: ...` (`approve`, an IRA's log) | Nothing written: a record the IRA's rebalance in progress is read from cannot be read, or the run refused its only approval and accepted none, so the state in force is not that log's | For a refused approval: move the log, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the run before it (the message names it when the refused approval reads as this account's, else the latest run left in the folder), or, after an account's first run, start again with `operator approve -first-run -strategy momentum`. When it says `it ends with orders of two rebalances not terminal`, the log may be sound: first look in the reporter's alerts for a "venue report not read" on the last sale of the earlier rebalance whose reason is that the buys could not be planned. If there is one, the engine counted that sale and then marked it as refused: follow [engine](engine.md), "A report counted before the engine failed". Otherwise treat the log as damaged: `docs/runbooks/durable-log.md` |
@@ -900,7 +972,8 @@ nothing when it refuses.
 | The alert keeps repeating after a delivered acknowledgement with no `.refused` note | The account or key may be wrong | Check the engine output for a refusal and verify the full key against the live incident. If the phone shows `[redacted]`, [find the full key on the server](alerts-and-dashboard.md#account-numbers-on-the-phone). [Acknowledge again](#acknowledging-an-alert) if wrong |
 | `.refused`: `... names orders [...], but the orders not terminal are [...]`, `names <id>, but the rebalance in progress is <id>`, or `no rebalance is in progress ...` | Recorded with no effect | Clear again naming exactly the decision and orders the note lists |
 | `.refused`: `targetweight: clearance <id> names order <id>, which is not an order this run released that the venue has not ruled on; Boost clears only an order the adapter never sent`, or `... which the venue has already named as order <n> ...`, or `... which decision <id> did not release`, or `... is for account "..."` | A clearance sent to the Boost engine that it will not read: the order is not one awaiting IBKR's word (already ruled on, in dry-run none is ever listed), IBKR has named it so it was sent, another decision released it, or the account is wrong. Recorded with no effect | Check with `journal-query orders` and IBKR's app which orders are open. Clear again naming exactly the decision that released the order and an order the adapter never sent; if IBKR has named it, do not clear it, wait for its verdict |
-| `engine: operator record <file> was not delivered, so it stays in the inbox and is delivered at the next start: ...` on the engine's output | No note; the run stops: the disk failed, or the log is full (the most records a run holds) | Resume the run, or after a full log start a fresh one ([restart](restart.md)); the instruction is recorded first |
+| `engine: operator record <file> was not delivered, so it stays in the inbox and is delivered at the next start: ...` on the engine's output | No note; the run stops: the log is full (the most records a run holds) | Start a fresh run ([restart](restart.md)); the instruction is recorded first |
+| `engine: recording failed, so the run stops; recover the log to see where it ends: ...` on the engine's output | No note; the run stops: the disk failed while a record was written or flushed | Recover the log to see where it ends ([restart](restart.md#resuming-after-a-crash)) |
 | `engine: list the operator inbox <inbox>, so a kill switch in it could wait unread: ...`, `engine: read the operator record <file>, which could be a kill switch, so the run cannot decide with it unread: ...` or `engine: list the engine's operator notes <folder>, which say which records are settled, so the inbox cannot be read safely: ...` | The run stops with that error: it may be a kill switch, so nothing is decided with it unread | Fix the folder's or the file's owner or mode (`ti-operator:ti-trader`, `0750` for the folder, `0640` for a record; the notes folder is the engine's, `0700`), then resume the run ([restart](restart.md)) |
 | `engine: note the refusal of <file> at <note>: ...` | The record was refused (no effect), but its note was not written, so an unjournalled file could be read again at the next start | Check the disk and the notes folder (the engine's own, `0700`). As root, move the record out of the inbox before the next start (`sudo mkdir -p /var/lib/trend-investing/engines/<instance>/operator-old && sudo mv /var/lib/trend-investing/engines/<instance>/operator/<file> /var/lib/trend-investing/engines/<instance>/operator-old/`, where `<instance>` is the engine instance, the name of its configuration file (`boost`, `trad-ira` or `roth-ira`), and `<file>` is the file the error names; `operator-old` sits beside the inbox, as in the upgrade step above): one refused for a time more than five minutes ahead would be delivered once that time has passed. Record the instruction again with the current time if you still mean it |
 | `engine: mark <file> delivered at ...: ...` | The instruction is in the log, but its marker could not be written | Check the disk; the log entry stands, and the engine does not record it twice |

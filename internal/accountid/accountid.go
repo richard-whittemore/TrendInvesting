@@ -2,7 +2,7 @@
 // replay's report (internal/shadow), the alerts, summary and public issues
 // (internal/report) and, as its Python twin adapter/ibkr/masking.py, the
 // adapter mask by: no account number leaves the server unmasked
-// (docs/live-trading/lessons-2026-10.md L12; ADR 0028).
+// (docs/live-trading/lessons-2026-10.md L12).
 package accountid
 
 import "regexp"
@@ -15,8 +15,8 @@ var token = regexp.MustCompile(`[A-Za-z0-9]+`)
 // or two capitals and five to nine digits (U1234567, DU1234567); DU or DF (a
 // paper or paper advisor account) and five or more capitals and digits
 // (DUX1234567); or U or DU and four or more digits
-// (docs/live-trading/lessons-2026-10.md L12; ADR 0028). Is adds that the token
-// holds a digit.
+// (docs/live-trading/lessons-2026-10.md L12, docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone"). Is adds that the token holds a digit.
 var number = regexp.MustCompile(`^(?:[A-Z]{1,2}\d{5,9}|D[UF][0-9A-Z]{5,}|D?U\d{4,})$`)
 
 // digit finds a digit in a token.
@@ -24,10 +24,28 @@ var digit = regexp.MustCompile(`\d`)
 
 // Is reports whether t, a whole token, is an IBKR account number: shaped
 // like one and holding a digit, since every IBKR account number has digits
-// and a word of capitals alone (DURATION, DUPLICATE) is not one (ADR 0028).
+// and a word of capitals alone (DURATION, DUPLICATE) is not one (see number).
 // RE2 has no lookahead, so the digit is a second check; the Python twin
 // reads the same rule as one pattern with a lookahead.
 func Is(t string) bool { return number.MatchString(t) && digit.MatchString(t) }
+
+// Index returns the start and end offsets in s of every IBKR account number,
+// in order, using the same whole-token rule as Replace (see Is).
+func Index(s string) [][]int {
+	var found [][]int
+	for at := 0; at < len(s); {
+		loc := token.FindStringIndex(s[at:])
+		if loc == nil {
+			break
+		}
+		start, end := at+loc[0], at+loc[1]
+		if Is(s[start:end]) {
+			found = append(found, []int{start, end})
+		}
+		at = end
+	}
+	return found
+}
 
 // Replace returns s with every IBKR account number replaced by repl of it;
 // each caller keeps its own replacement text.
@@ -39,3 +57,54 @@ func Replace(s string, repl func(id string) string) string {
 		return repl(t)
 	})
 }
+
+// FirstSuffix returns the first position i at or after from for which
+// Is(s[i:]) holds, or -1 if there is none. It reads s once from the end and
+// then judges each suffix in constant time, so a long run such as DUDUDU…
+// with no digit costs linear time, where calling Is on every suffix would
+// cost quadratic time (docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone"). It accepts exactly the suffixes Is
+// accepts, the shapes of number above.
+func FirstSuffix(s string, from int) int {
+	n := len(s)
+	if from < 0 {
+		from = 0
+	}
+	// upperOrDigit[i]: s[i:] is only capitals and digits; digits[i]: s[i:]
+	// is only digits; hasDigit[i]: s[i:] holds a digit.
+	upperOrDigit := make([]bool, n+1)
+	digits := make([]bool, n+1)
+	hasDigit := make([]bool, n+1)
+	upperOrDigit[n], digits[n] = true, true
+	for i := n - 1; i >= 0; i-- {
+		d, u := isDigit(s[i]), isUpper(s[i])
+		upperOrDigit[i] = upperOrDigit[i+1] && (d || u)
+		digits[i] = digits[i+1] && d
+		hasDigit[i] = hasDigit[i+1] || d
+	}
+	for i := from; i < n; i++ {
+		m := n - i
+		// One or two capitals and five to nine digits.
+		for k := 1; k <= 2 && k < m; k++ {
+			if isUpper(s[i+k-1]) && (k == 1 || isUpper(s[i])) && m-k >= 5 && m-k <= 9 && digits[i+k] {
+				return i
+			}
+		}
+		// DU or DF and five or more capitals and digits, holding a digit.
+		if m >= 7 && s[i] == 'D' && (s[i+1] == 'U' || s[i+1] == 'F') && upperOrDigit[i+2] && hasDigit[i+2] {
+			return i
+		}
+		// U or DU and four or more digits.
+		if m >= 5 && s[i] == 'U' && digits[i+1] {
+			return i
+		}
+		if m >= 6 && s[i] == 'D' && s[i+1] == 'U' && digits[i+2] {
+			return i
+		}
+	}
+	return -1
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+func isUpper(c byte) bool { return c >= 'A' && c <= 'Z' }

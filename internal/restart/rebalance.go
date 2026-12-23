@@ -278,7 +278,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		}
 		switch env.Type {
 		case event.BrokerSnapshotEventType:
-			// Before 1.46.0 a listed order's retirement may have no refusal
+			// Before 1.47.0 a listed order's retirement may have no refusal
 			// mark. The listing still rules it out (ADR 0026, point 2).
 			reports.LearnListings(env)
 		case event.OrderLifecycleEventType:

@@ -131,7 +131,7 @@ func TestApprovalHistory(t *testing.T) {
 		cutShort, stale           bool
 		repeated, wrongHash, late bool
 		prefixes                  []int
-		diverge                   bool
+		diverge, longer           bool
 		beforePrevious, missing   bool
 		want                      string
 	}{
@@ -140,6 +140,8 @@ func TestApprovalHistory(t *testing.T) {
 		{name: "resume after approval", prefixes: []int{2}},
 		{name: "resume mid-month", prefixes: []int{5}},
 		{name: "resume of a resume with abandoned copy", prefixes: []int{2, 1, 5}},
+		{name: "header-only log after set-aside copy", prefixes: []int{5, 0}},
+		{name: "same start longer than selected log", longer: true, want: "repeated start in predecessor log 2"},
 		{name: "diverging resume", prefixes: []int{2, 5}, diverge: true, want: "repeated start in predecessor log 3"},
 		{name: "same start before approved run", beforePrevious: true, want: "repeated start in predecessor log 1"},
 		{name: "resumed without predecessor copy", prefixes: []int{5}, missing: true, want: "no predecessor run found"},
@@ -207,6 +209,11 @@ func TestApprovalHistory(t *testing.T) {
 					source[n-1].Envelope.ID = "private-divergence"
 				}
 				record(t, filepath.Join(dir, fmt.Sprintf("interrupted-%d.log", i)), log.Header, source)
+			}
+			if tc.longer {
+				tail := month[len(month)-1]
+				tail.Envelope.ID = "private-tail"
+				record(t, filepath.Join(dir, "interrupted-longer.log"), log.Header, append(slices.Clone(month), tail))
 			}
 			path := filepath.Join(dir, "month.log")
 			record(t, path, log.Header, month)

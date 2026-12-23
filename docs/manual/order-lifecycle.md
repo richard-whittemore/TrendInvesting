@@ -255,7 +255,7 @@ retired with shares unsold.
 
 If IBKR has listed the order as open under its client order ID and
 instrument, the engine refuses either kind of retirement. This applies to
-Boost and, from rules version 1.46.0, to the [Traditional IRA](momentum.md#an-ira-order-ibkr-listed).
+Boost and, from rules version 1.47.0, to the [Traditional IRA](momentum.md#an-ira-order-ibkr-listed).
 
 When the engine accepts a retirement, the order ends with nothing filled.
 Boost no longer waits for IBKR's word on it,

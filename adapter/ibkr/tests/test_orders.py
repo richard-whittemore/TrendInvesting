@@ -1185,3 +1185,82 @@ class SettledOpenOrderListTests(OpenOrderLists, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotListTests(unittest.TestCase):
+    """collect_broker_orders(for_snapshot=True): one list showing an order both working and finished, by its
+    openOrder rows or its orderStatus callbacks, is no reading (ADR 0019, one cutoff); other reads keep the last."""
+
+    def harness(self, rows, statuses=(), status_first=False, end_executions=True):
+        class Fake(FakeTWS):
+            def _send_open_orders(self, callbacks, batch):
+                for order_id, con, ord_, state in batch:
+                    if status_first and order_id in self.order_statuses:
+                        callbacks.order_status(*self.order_statuses[order_id])
+                    callbacks.open_order(order_id, con, ord_, state)
+                    if not status_first and order_id in self.order_statuses:
+                        callbacks.order_status(*self.order_statuses[order_id])
+
+        h = Harness()
+        h.fake.__class__ = Fake
+        h.conn.connect()
+        h.fake.open_orders = [(order_id, contract(), row, SimpleNamespace(status=s)) for order_id, row, s in rows]
+        for order_id, s, perm_id, client_id in statuses:
+            h.fake.order_statuses[order_id] = (order_id, s, Decimal(0), Decimal(10), 0.0, perm_id, 0, 0.0,
+                                               client_id, "", 0.0)
+        h.fake.end_executions = end_executions
+        return h
+
+    def test_open_order_rows_on_both_sides_of_finished_raise(self):
+        api = order(client_id=12, order_ref="")
+        manual = order(client_id=0, order_ref="", perm_id=5005)
+        cases = {
+            "Cancelled then Submitted": [(7, api, "Cancelled"), (7, api, "Submitted")],
+            "Submitted then Filled": [(7, api, "Submitted"), (7, api, "Filled")],
+            "Submitted then ApiCancelled": [(7, api, "Submitted"), (7, api, "ApiCancelled")],
+            "Submitted, Cancelled, Submitted": [(7, api, "Submitted"), (7, api, "Cancelled"), (7, api, "Submitted")],
+            "a perm-keyed manual order": [(0, manual, "Submitted"), (0, manual, "Cancelled")],
+        }
+        for name, rows in cases.items():
+            for ended in (True, False):
+                with self.subTest(case=name, executions_ended=ended):
+                    h = self.harness(rows, end_executions=ended)
+                    with self.assertRaises(OpenOrdersUnsettled):
+                        collect_broker_orders(h.conn, for_snapshot=True)
+
+    def test_an_order_status_on_the_other_side_of_finished_raises(self):
+        sell = order(client_id=12, action="SELL", order_ref="")
+        for first in (False, True):
+            for row_status, said in (("Cancelled", "Submitted"), ("Submitted", "Cancelled"), ("PreSubmitted", "Filled")):
+                for ended in (True, False):
+                    with self.subTest(status_first=first, row=row_status, status=said, executions_ended=ended):
+                        h = self.harness([(7, sell, row_status)], [(7, said, 9001, 12)], status_first=first,
+                                         end_executions=ended)
+                        with self.assertRaises(OpenOrdersUnsettled) as caught:
+                            collect_broker_orders(h.conn, for_snapshot=True)
+                        self.assertIn("order:12:7", str(caught.exception))
+
+    def test_an_agreeing_status_or_one_no_row_of_this_account_names_is_no_conflict(self):
+        sell = order(client_id=12, action="SELL", order_ref="")
+        h = self.harness([(7, sell, "Submitted")], [(7, "Submitted", 9001, 12)])
+        self.assertEqual([r.broker_order_id for r in collect_broker_orders(h.conn, for_snapshot=True).open_orders], [7])
+        other = order(client_id=12, action="SELL", order_ref="", account=OTHER_ACCOUNT, perm_id=9002)
+        h = self.harness([(8, other, "Cancelled")], [(8, "Submitted", 9002, 12)])
+        self.assertEqual(collect_broker_orders(h.conn, for_snapshot=True).open_orders, ())
+
+    def test_other_reads_keep_the_last_row_and_never_raise(self):
+        api = order(client_id=12, order_ref="")
+        h = self.harness([(7, api, "Submitted"), (7, api, "Cancelled")], [(7, "Submitted", 9001, 12)])
+        record, = collect_broker_orders(h.conn).open_orders
+        self.assertEqual(record.ibkr_status, "Cancelled")
+
+    def test_a_working_status_for_an_order_no_row_named_raises(self):
+        other = order(client_id=12, order_ref="", account=OTHER_ACCOUNT, perm_id=9002)
+        h = self.harness([(8, other, "Submitted")])
+        h.fake.order_statuses[8] = (9, "Submitted", Decimal(0), Decimal(10), 0.0, 9009, 0, 0.0, 12, "", 0.0)
+        with self.assertRaises(OpenOrdersUnsettled) as caught:
+            collect_broker_orders(h.conn, for_snapshot=True)
+        self.assertIn("order:12:9", str(caught.exception))
+        h = self.harness([(8, other, "Submitted")])
+        h.fake.order_statuses[8] = (9, "Filled", Decimal(10), Decimal(0), 0.0, 9009, 0, 0.0, 12, "", 0.0)
+        self.assertEqual(collect_broker_orders(h.conn, for_snapshot=True).open_orders, ())

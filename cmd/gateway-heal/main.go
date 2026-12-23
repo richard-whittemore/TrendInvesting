@@ -175,7 +175,7 @@ func (w *journalReduction) Write(p []byte) (int, error) {
 	return n, nil
 }
 func (w *journalReduction) line(line string) {
-	if strings.Contains(line, "Login has completed") || strings.Contains(line, "LOGGED_OUT") || strings.Contains(line, "Unrecognized Username or Password") || strings.Contains(line, "gateway-start: starting IBC") || strings.Contains(line, "gateway-start: cannot start IBC") {
+	if gatewayheal.LoginCompleted(line) || strings.Contains(line, "LOGGED_OUT") || strings.Contains(line, "Unrecognized Username or Password") || strings.Contains(line, "gateway-start: starting IBC") || strings.Contains(line, "gateway-start: cannot start IBC") {
 		w.login = strings.TrimSpace(line)
 	}
 	if strings.Contains(line, "login retries stopped") || strings.Contains(line, "gateway-start: reset wait:") || strings.Contains(line, "Unrecognized Username or Password") {

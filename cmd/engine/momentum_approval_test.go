@@ -114,11 +114,20 @@ func TestAFreshIRARunStartsOnlyFromTheRebalanceItsPreviousLogEndsWith(t *testing
 	other.Momentum = &event.MomentumStateInForce{RebalanceInProgress: &r}
 	boost := proposed
 	boost.Momentum, boost.Boost = nil, event.BoostStateInForce{Latched: new(false)}
+	// A Boost-shaped first-run approval after an earlier run is told to
+	// approve from that run's log, never to write another first run's.
+	boostFirst := boost
+	boostFirst.PreviousLog, boostFirst.PreviousLogFinalHash = "", ""
+	boostFirst.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"}
+	if !boostFirst.FirstRun() {
+		t.Fatal("setup: the approval is not a first run's")
+	}
 	for name, c := range map[string]struct {
 		approval event.OperatorRunApprovedPayload
 		want     string
 	}{
-		"none": {none, "ends mid-rebalance"}, "other": {other, "cannot find"}, "boost": {boost, "Boost-shaped"},
+		"boost-first": {boostFirst, "momentum run's; write it with `operator approve`, which reads the strategy from the previous log"},
+		"none":        {none, "ends mid-rebalance"}, "other": {other, "cannot find"}, "boost": {boost, "Boost-shaped: it states Boost's latch and no momentum state, so it says nothing of a rebalance in progress, and this configuration is a momentum run's; write it with `operator approve`, which reads the strategy from the previous log"},
 	} {
 		opts, err := fresh(name, c.approval)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -153,8 +162,28 @@ func TestAMomentumFirstRunRefusesABoostShapedApproval(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	err := run(ctx, opts, io.Discard)
 	cancel()
-	if err == nil || !strings.Contains(err.Error(), "Boost-shaped") {
-		t.Fatalf("a momentum first run with a Boost-shaped approval: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "Boost-shaped") ||
+		!strings.Contains(err.Error(), "`operator approve -first-run -strategy momentum`") || strings.Contains(err.Error(), "previous log") {
+		t.Fatalf("a momentum first run with a Boost-shaped approval, want the first-run remedy and no previous log named: %v", err)
+	}
+
+	// A Boost-shaped approval naming an earlier run, in a folder holding
+	// none, is told the first-run command with the IRA's strategy.
+	chained := momentumOptions(t, t.TempDir())
+	chained.mode, chained.configPath = modePaper, path
+	chained.approvalPath = writeJSON(t, "chained-boost.json", event.OperatorRunApprovedPayload{
+		AccountID: "DUIRA", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + event.HashPayload([]byte("synthetic run-0")),
+		ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 2, 13, 0, 0, 0, time.UTC),
+		Boost: event.BoostStateInForce{Latched: new(false)},
+	})
+	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+	err = run(ctx, chained, io.Discard)
+	cancel()
+	if err == nil || !strings.Contains(err.Error(), "names an earlier run") || !strings.Contains(err.Error(), "`operator approve -first-run -strategy momentum`") {
+		t.Fatalf("a momentum first start with an approval naming an earlier run, want the first-run command with the strategy: %v", err)
+	}
+	if _, statErr := os.Stat(chained.logPath); !os.IsNotExist(statErr) {
+		t.Error("the refused first start left a durable log behind")
 	}
 
 	dir := t.TempDir()

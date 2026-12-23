@@ -620,6 +620,25 @@ time the market was closed. The alarm is urgent for `no-reading` only if
 at least 30 minutes have elapsed and the snapshot reports the market open.
 Otherwise the level stands.
 
+**A ratio the engine cannot hold never reaches it.** Two figures that are
+each a valid number can still divide to infinity: a positive net
+liquidation too small to divide by (around 1e-307 dollars), for example. A
+positive net liquidation can also be too small for the engine's numbers and
+round to zero. The adapter marks the figure it cannot state unreadable
+(Excess Liquidity for the ratio, net liquidation for the rounding) and
+sends nothing built from it: no margin reading that tick, and the day's
+broker snapshot is read up to four times in all, then refused, and the
+adapter stops for a person. The extra snapshot for an urgent sale is
+different: a read that fails is logged, the adapter does not stop, and the
+sale waits for the next scheduled snapshot ([IBKR adapter](ibkr-adapter.md),
+"The margin ratio", "The extra full snapshot for an urgent sale" and "What
+can go wrong"). Were a snapshot with the figure marked unreadable ever to
+reach the engine, it would be no reading, under the 30-minute rule above;
+tests hold the engine to that with the records the adapter builds. The
+engine itself does not yet check the ratio of a record that states both
+figures readable, so it relies on the adapter for this. IBKR's two-decimal
+figures should never cause any of this.
+
 **The adapter sends the margin readings** to a Boost engine on rules version
 1.36.0 or later ([when, and when not](ibkr-adapter.md#the-margin-reading-during-the-day)).
 With an older engine or an older adapter there are none: the only Excess
@@ -697,7 +716,7 @@ refused, because working sells could not be checked.
 
 The thresholds are in the configuration. They were introduced in version 5 of
 `strategy.target-weight.configuration`, carried unchanged since, and read
-from rules version 1.5.0 on. This build (rules version 1.46.0) reads version
+from rules version 1.5.0 on. This build (rules version 1.47.0) reads version
 7 and, for an IRA sized as the Traditional IRA is (`fractional`, in steps of
 one share), version 8; a journal written under an earlier rules version will
 not replay. Only the margin account has them: an IRA has no margin cushion,

@@ -71,7 +71,14 @@ func TestGatewayInstancesPagingMatrix(t *testing.T) {
 								t.Fatalf("pages=%d want page=%v: %s", n, want, text)
 							}
 							if want && account != "boost" {
-								for _, s := range []string{"sudo systemctl restart ti-gateway@trad-ira", "ti-gateway-heal@ti-adapter@trad-ira.service.service"} {
+								// The IBKR-unreachable notice gives no hand restart; it
+								// stops for the developer (server.md, "The Gateway is
+								// logged out").
+								remedy := "sudo systemctl restart ti-gateway@trad-ira"
+								if status == "IBKR-unreachable" {
+									remedy = "tell the developer"
+								}
+								for _, s := range []string{remedy, "ti-gateway-heal@ti-adapter@trad-ira.service.service"} {
 									if !strings.Contains(text, s) {
 										t.Errorf("missing remedy %s: %s", s, text)
 									}

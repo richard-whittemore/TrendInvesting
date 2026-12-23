@@ -588,3 +588,15 @@ func TestFractionalAggregationCommandsPrintShares(t *testing.T) {
 		}
 	}
 }
+
+func TestMisplacedMarkWithholdsFillsInEveryFormat(t *testing.T) {
+	d := day(2026, time.March, 2)
+	path := writeJournal(t, "marked.jsonl", fill(event.FillKindEntry, "DU0000000", 5, 2, 0, d),
+		ev{journal.KindInput, event.InputRefusedEventType, event.InputRefusedSchemaVersion, d, event.InputRefusedPayload{InputID: "evt-1", InputType: event.FillEventType, Reason: "private"}})
+	for _, format := range []string{"text", "csv", "json"} {
+		out, err := query(t, "fills", "-format", format, path)
+		if err != nil || strings.Contains(out, "DU0000000") || !strings.Contains(out, "line 2") || !strings.Contains(out, "not recorded") {
+			t.Errorf("%s: %s %v", format, out, err)
+		}
+	}
+}

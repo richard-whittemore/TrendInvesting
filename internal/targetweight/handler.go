@@ -408,11 +408,18 @@ import (
 //     still working than the release, fills, earlier listings or end allow
 //     (ADR 0026, points 2.5 and 4). Under 1.44.0 the earlier facts could
 //     leave more shares free, changing an exit or the sale back to 98%.
-//   - 1.46.0 refuses to retire an IRA order as never sent once IBKR lists
-//     it (ADR 0026, point 2, note of 2026-12-18). Where 1.45.0 ended
+//   - 1.46.0 reads a total cash (account.reconciliation), net liquidation or
+//     excess liquidity (account.broker.snapshot) that the record leaves out
+//     or sends as null as unreadable, where 1.45.0 read it as zero, and
+//     refuses a record of either kind that repeats a top-level field, or a
+//     broker snapshot that leaves net liquidation out while stating IBKR's
+//     figure at the read (ADR 0016; docs/manual/reconciliation.md). A journal
+//     holding such a record can decide differently, or be refused, here.
+//   - 1.47.0 refuses to retire an IRA order as never sent once IBKR lists
+//     it (ADR 0026, point 2, note of 2026-12-18). Where 1.46.0 ended
 //     the order, this records a refusal and leaves the rebalance open; a
 //     snapshot listing an order already retired is refused.
-const RulesVersion = "1.46.0"
+const RulesVersion = "1.47.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

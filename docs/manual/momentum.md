@@ -260,7 +260,7 @@ rebalance clearance").
 ### An IRA order IBKR listed
 
 If IBKR ever lists an IRA order as open under its client order ID and
-instrument, the order reached IBKR. From rules version 1.46.0, the engine
+instrument, the order reached IBKR. From rules version 1.47.0, the engine
 refuses to retire it as never sent, even if no fill or status report arrived
 and the order has since disappeared from the list. This applies to both
 the adapter's automatic retirement and your `relay.py retire` command
