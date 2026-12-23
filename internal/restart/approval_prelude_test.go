@@ -162,6 +162,23 @@ func TestRecoveryRequiresCurrentBoostRules(t *testing.T) {
 	}
 }
 
+// The configuration hash excludes the strategy version (ADR 0016).
+// Both inputs must identify the same Boost rules and build.
+func TestRecoveryRequiresMatchingBoostStrategyVersions(t *testing.T) {
+	for name, stamp := range map[string]string{
+		"older rules":     "boost/1.45.0+test",
+		"different build": "boost/" + targetweight.RulesVersion + "+other",
+		"missing build":   "boost/" + targetweight.RulesVersion + "+",
+	} {
+		t.Run(name, func(t *testing.T) {
+			approval := boostApproval(t, "approval:current", true, true)
+			entries := started(approval)
+			entries[0].Envelope.StrategyVersion = stamp
+			checkApprovalRefusal(t, entries, boostApprovalPayload(true, true), approval.Envelope.ID, "configuration")
+		})
+	}
+}
+
 func TestRecoveryRequiresTheBoostConfigurationsAccount(t *testing.T) {
 	for _, raw := range []string{`{"strategy_id":"boost"}`, `{"strategy_id":"boost","account_id":1}`} {
 		approval := boostApproval(t, "approval:missing", true, true)

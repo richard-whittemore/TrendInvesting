@@ -156,12 +156,16 @@ func soleApproval(entries []journal.Entry, logName string) (int, error) {
 }
 
 // checkBoostApproval applies the current Boost handler's schema, payload
-// and account checks only to approvals recorded under these rules
-// (ADR 0015, ADR 0016, docs/manual/restart.md, "What the approval says").
+// and account checks only when the approval and opening configuration
+// share the exact strategy version, including the build, under current
+// Boost rules (ADR 0015, ADR 0016, docs/manual/restart.md, "What the approval says").
 func checkBoostApproval(entries []journal.Entry, env event.Envelope, logName string) error {
 	strategy, rules, _, err := event.DecomposeStrategyVersion(env.StrategyVersion)
 	if err != nil || strategy != event.TargetWeightStrategyBoost || rules != targetweight.RulesVersion {
 		return fmt.Errorf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", env.StrategyVersion, targetweight.RulesVersion)
+	}
+	if configVersion := entries[0].Envelope.StrategyVersion; configVersion != env.StrategyVersion {
+		return fmt.Errorf("approval strategy version %q differs from the opening configuration's %q (ADR 0016)", env.StrategyVersion, configVersion)
 	}
 	if !slices.Contains(event.OperatorRunApprovedVersions(), env.SchemaVersion) {
 		return fmt.Errorf("approval schema version %d is not one the Boost handler reads (ADR 0015)", env.SchemaVersion)
