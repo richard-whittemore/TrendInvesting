@@ -494,10 +494,16 @@ and at weekends included, until you acknowledge it
 sent once and needs no acknowledgement ("Action needed or for information"
 there). If ntfy or Pushover shows `[redacted]` for the alert key,
 [identify the live incident and its full key on the server](alerts-and-dashboard.md#account-numbers-on-the-phone)
-before acknowledging it. The account is the part **after the last `@`** in
-the full key. It must match the [installed account](#reading-the-account).
-Paste the whole key, including that ending. For Boost, after defining `engine_account`
-above (for the IRA use `instance=trad-ira`):
+before acknowledging it. `-account` is the IBKR account ID the key ends
+with: the part **after the last `@`** in the full key (on paper it begins
+`DU`), never the instance or strategy name (`boost`, `joint`, `trad-ira`). It
+must match the [installed account](#reading-the-account). Paste the whole
+key, including that ending, and let the shell take the account from it
+(`${key##*@}` is everything after the last `@`) rather than typing the
+number. The snippet below takes the installed account from the engine's
+configuration (`engine_account`) and checks the key's ending against it
+before anything is written. For Boost, after defining `engine_account` above
+(for the IRA use `instance=trad-ira`):
 
 ```sh
 instance=boost
@@ -508,7 +514,24 @@ sudo -u ti-operator operator acknowledge -inbox "/var/lib/trend-investing/engine
   -account "$account" -alert "$key" -by owner -detail "seen, reconciling at IBKR"
 ```
 
-If the account differs, the command writes nothing. Check the key and instance.
+If the key's account is not the installed one, the `[ ... ]` test stops the
+line and nothing is written: check the key and the instance. `operator
+acknowledge` makes a narrower check of its own: it compares `-account` with
+the key, not with the installed account. When the key holds an `@` and
+`-account` is not exactly the part after its last `@`, it refuses at once,
+exits non-zero and writes nothing (the error says `-account "..." is not the
+account the alert key ends with "..."`). It cannot tell whether `-inbox` is
+the right engine's inbox, so choosing the right instance is still yours. A
+key with no `@` names no account, so the tool cannot check it; the engine
+still refuses one recorded for another account than it decides. This check
+is in the operator built from this repository; the server's `operator`
+stays on its hand-installed build until the first `sudo ti-release --engine`
+install (a hand-copied engine leaves `operator` where it is; see the "Built
+today and not built yet" table). Until then a mismatched acknowledgement is
+recorded as before. If its `-account` is not the account that engine decides,
+the engine refuses it. If `-account` is that engine's account but the key
+ends with another account, the engine takes it, yet it matches no alert, so
+the alert keeps repeating with no refusal note: check the key's ending.
 
 Put the key in single quotes: it can hold `|` and other characters your
 shell would otherwise read. `-detail` is optional here; `-at` works as for
@@ -843,6 +866,7 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `operator: invalid kill switch payload: account id is required` (or `operator is required`, `detail is required`) | Nothing written. A value is missing or empty | Check the [installed account](#reading-the-account), `-by` and `-detail`. If you need orders stopped, [stop the adapter first](#checking-the-switch) |
 | `operator: invalid rebalance cleared payload: decision id is required ...`, `client order ids are required ...`, `client order id <n> is empty`, or `client order id must be strictly ascending; "x" follows "x"` | Nothing written: `-decision` or `-orders` missing, an empty name between commas, or an order named twice | Name the decision and each open order once (`journal-query orders`) |
 | `operator: invalid alert acknowledged payload: account id is required` (or `alert key is required`, `acknowledged by is required`) | Nothing written | Add `-account`, `-alert` or `-by` |
+| `operator: -account "..." is not the account the alert key ends with "..." (the part after the last @)` (`acknowledge`) | Nothing written: `-account` is not the IBKR account ID the key ends with (an instance or strategy name such as `joint` or `trad-ira`, say) | [Acknowledge again](#acknowledging-an-alert) with the whole key and `-account` taken from the [installed account](#reading-the-account), which must equal `${key##*@}` |
 | `operator: -alert must hold no newline: ...` | Nothing written (spaces around the key are trimmed, a line break inside it is refused) | Copy the full key again (read on the server when the phone shows `[redacted]`), in single quotes, on one line |
 | `operator: -log is required: the previous run's durable log (or -first-run for an account's first run)` or `operator: -out is required: where to write the approval` (`approve`) | Nothing written | Name the previous run's log with `-log`, or, for the account's first run (no previous log), add `-first-run` with `-positions`, `-cash` and `-currency`; and name where to write the approval with `-out` |
 | `operator: -first-run approves an account's first run, which has no previous log: leave out -log`, `... which has no incident to clear: leave out -clear-incident`, `... which no earlier run left an order for: leave out -never-sent`, or `... which has no incident whose sale to state: leave out -sale-attempted` (`approve`) | Nothing written | Run it again for the first run with only `-account`, `-by`, `-positions`, `-cash`, `-currency` and `-out`, and `-strategy momentum` for an IRA |

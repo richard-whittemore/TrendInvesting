@@ -164,13 +164,18 @@ research-test:
 	cd research/edge-search/sectors && python3 -m unittest test_sectors
 	python3 -m compileall -q -f research/edge-search
 
-# Shell tests for the deploy rehearsal, the provisioner's architecture
+# Shell and Python tests for the deploy rehearsal, the provisioner's architecture
 # rules and the server's build (no Docker needed; test-build.sh
 # cross-compiles for linux/amd64 and linux/arm64).
-deploy-test:
+.PHONY: deploy-shards-check deploy-test-1 deploy-test-2 deploy-test-3 deploy-test-4 deploy-test-5 deploy-test-6 deploy-test-7
+deploy-shards-check:
+	cd scripts/ci-jobs && python3 -m unittest test_deploy_shards
+
+deploy-test: deploy-test-1 deploy-test-2 deploy-test-3 deploy-test-4 deploy-test-5 deploy-test-6 deploy-test-7
+
+deploy-test-1: deploy-shards-check
 	./deploy/rehearsal/test-platform.sh
 	./deploy/rehearsal/test-build.sh
-	./deploy/rehearsal/test-release.sh
 	./deploy/rehearsal/test-release-programs.sh
 	./deploy/rehearsal/test-fetch-bounds.sh
 	./deploy/rehearsal/test-maintenance.sh
@@ -190,6 +195,26 @@ deploy-test:
 	./deploy/rehearsal/test-ibc-modes.sh
 	./deploy/rehearsal/test-gateway-guard.sh
 	./deploy/rehearsal/test-adapter-venv.sh
+	./deploy/rehearsal/test-release.sh engine
+
+deploy-test-2: deploy-shards-check
+	./deploy/rehearsal/test-release.sh confirm
+	./deploy/rehearsal/test-release.sh maintenance
+
+deploy-test-3: deploy-shards-check
+	./deploy/rehearsal/test-release.sh verification
+
+deploy-test-4: deploy-shards-check
+	./deploy/rehearsal/test-release.sh rollback
+
+deploy-test-5: deploy-shards-check
+	./deploy/rehearsal/test-release.sh classes
+
+deploy-test-6: deploy-shards-check
+	./deploy/rehearsal/test-release.sh state
+
+deploy-test-7: deploy-shards-check
+	./deploy/rehearsal/test-release.sh durability
 
 # Mutation testing of the order path (docs/manual/mutation-testing.md):
 # gremlins over the engine's order packages and mutmut over the adapter's
@@ -241,7 +266,7 @@ check:
 # fixture in about half the time. Those tests are single-threaded Python
 # traced by tracemalloc, which makes them several times slower, and their time
 # grows with every other run sharing the machine's cores.
-# check-run is everything; CI runs its three parts in three jobs at once
+# check-run is everything; CI runs its three parts in parallel
 # (docs/development.md, "What CI runs").
 check-run: export TI_MOMENTUM_MEMORY_FULL = 1
 check-main: deps lint coverage vuln build adapter-lint ibkr-test research-test mutation-test release-tag-test shadow-replay-test isolated-tmp-test parallel-tests-test ci-jobs-test
