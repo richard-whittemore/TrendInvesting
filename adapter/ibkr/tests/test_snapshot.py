@@ -518,6 +518,14 @@ class MarkTests(unittest.TestCase):
                     self.assertIs(mark_record("SPY", CLOSE, 401.5, "marketdata",
                                               marks.get("SPY")).payload["broker_last_set"], False)
 
+    def test_a_large_last_below_the_marker_is_a_mark_and_a_subnormal_last_is_not(self):
+        for value, expected in ((1e300, True), (sys.float_info.min, True), (5e-324, False),
+                                (sys.float_info.min / 2, False)):
+            with self.subTest(value=value):
+                h = connected()
+                h.fake.marks = {756733: value}
+                self.assertEqual("SPY" in read_marks(h.conn, {"SPY": 756733}), expected)
+
     def test_an_integer_last_too_large_for_a_float_is_no_mark_and_raises_nothing(self):
         h = scripted()
         h.fake.mark_ticks = {756733: [(LAST_PRICE_TICK, 10 ** 400)]}
@@ -791,6 +799,20 @@ class AccountValuesTests(unittest.TestCase):
                                                        (ACCOUNT, key, str(value), "USD")]
                     reading = read_account(h.conn)
                     self.assertEqual(reading.unread, frozenset({"total-cash", "settled-cash"}), reading.summary)
+
+    def test_an_unset_cash_ledger_row_makes_settled_cash_unreadable_when_total_cash_is_missing_or_unreadable(self):
+        net_excess = [row for row in full_summary() if row[1] != "TotalCashValue"]
+        for total in ([], [(ACCOUNT, "TotalCashValue", "n/a", "USD")],
+                      [(ACCOUNT, "TotalCashValue", str(sys.float_info.max), "USD")]):
+            for key in ("CashBalance", "TotalCashBalance"):
+                with self.subTest(total=total, key=key):
+                    h = connected(account_snapshot_version=6)
+                    h.fake.ledger_rows = False
+                    h.fake.summary = net_excess + total + [(ACCOUNT, "SettledCash", "400", "USD"),
+                                                           (ACCOUNT, key, str(sys.float_info.max), "USD")]
+                    reading = read_account(h.conn)
+                    self.assertIn("settled-cash", reading.unread, reading.summary)
+                    self.assertNotIn("SettledCash", reading.balances)
 
     def test_a_zero_cash_row_in_another_currency_is_no_holding(self):
         h = connected()

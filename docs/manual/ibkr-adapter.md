@@ -671,7 +671,9 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   amounts or is not in US dollars, or IBKR does not answer in time, no record
   is made. A failed reading never stops the adapter, never counts as an
   incomplete account read and asks for no reconciliation. IBKR's "not set"
-  marker (a figure of about 1.8 followed by 308 digits) counts as no value.
+  marker (a figure of about 1.8 followed by 308 digits) counts as no value,
+  and so does a figure close enough to round to it as the engine's number, or
+  a non-zero figure too small for the engine to hold exactly.
 - **A download IBKR never finishes stops the readings**, often for the rest
   of the day. IBKR's late figures would carry no request number, so a new
   reading on that connection could pass off old figures as new ones (ADR 0025,

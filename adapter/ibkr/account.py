@@ -218,8 +218,9 @@ class AccountValues:
         base-currency row, or no real currency at all is invalid. The total
         cash is also invalid when the cash ledger shows cash held in a
         currency other than the balances' (foreign_cash names them) or a
-        ledger row that is unset or nonnumeric (see CASH_LEDGER); a total
-        cash refused so takes any settled cash reported with it (ADR 0019).
+        ledger row that is unset or nonnumeric (see CASH_LEDGER); a ledger
+        row that cannot be read takes any settled cash reported with it,
+        whether or not the total was read (ADR 0019).
         A tag with no row
         is in neither: it is missing.
         """
@@ -242,19 +243,22 @@ class AccountValues:
                 continue
             balances[tag] = Money(amount, currency)
         cash = balances.get(TOTAL_CASH)
+        foreign = []
         if cash is not None:
             foreign = sorted({c for key in CASH_LEDGER for c, v in self._rows.get(key, {}).items()
                               if c not in (cash.currency, BASE_LABEL) and v != 0})
             self.foreign_cash = tuple(foreign)
-            if foreign or any(key in self._invalid for key in CASH_LEDGER):
+        if foreign or any(key in self._invalid for key in CASH_LEDGER):
+            if TOTAL_CASH in balances:
                 del balances[TOTAL_CASH]
                 invalid.add(TOTAL_CASH)
-                # Settled cash is a cash total too: with cash held in another
-                # currency, or a ledger row that cannot be read, it is no
-                # more readable than the total (ADR 0019).
-                if SETTLED_CASH in balances:
-                    del balances[SETTLED_CASH]
-                    invalid.add(SETTLED_CASH)
+            # Settled cash is a cash total too: with cash held in another
+            # currency, or a ledger row that cannot be read, it is no more
+            # readable than the total, whether or not the total itself was
+            # read (ADR 0019).
+            if SETTLED_CASH in balances:
+                del balances[SETTLED_CASH]
+                invalid.add(SETTLED_CASH)
         return balances, invalid
 
 
