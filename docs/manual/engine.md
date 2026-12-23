@@ -537,7 +537,8 @@ it does not know and stops, where it would pass over a type it does not know
   (`<account>: the reporter cannot read the journal`), with the reason, and
   sends no other page from that log: no "sell incomplete" or "sell ended" page
   comes. The dashboard shows `<account>: the orders in the journal cannot be
-  read` and still lists the sale alerts, counting the report. Its
+  read` and, for a Momentum rebalance sale, still lists the sale alerts,
+  counting the report (Boost has neither alert). Its
   "sell incomplete" alert leaves out a sale that filled and gives the shares
   left of one that filled in part; the log has no session after the stop, so
   there may be no such alert at all. If the report ended a sale with shares
