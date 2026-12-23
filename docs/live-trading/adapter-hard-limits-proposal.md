@@ -184,7 +184,12 @@ See `adapter/ibkr/snapshot.py` (`_take_order`) and
 
 Use `TotalCashValue` under `execution.cash_rule = total-cash`. Count
 sale proceeds only once IBKR includes them. Never add proceeds from the
-log. Reserve shares × buy limit rounded up to cents plus
+log. "Includes" needs a test the adapter can read: the proposal is to
+treat a fill as reflected in cash only when a complete account read
+taken after IBKR reported that execution shows it (the read's time is
+later than the execution's), and to stop and page when that cannot be
+shown, rather than guess. It must be proved on paper with a
+sell-then-buy basket before it is relied on (Migration, step 3). Reserve shares × buy limit rounded up to cents plus
 `execution.max_fees_per_order` ($2.00) per order. The new buy and all
 outstanding buy commitments must fit that cash. Equality passes.
 
@@ -242,11 +247,13 @@ These suggestions use the approximate starting sizes in
 `docs/live-trading/plan.md`, “What runs where”, `limits.max_order_fraction`
 and the buy limit premium from `limits.price_band`. Check them against
 the intended paper funding before adoption. Review them when capital
-changes. They are **not configured limits**. ADR 0026 point 3 treats a
+changes. They are **not configured yet**: if adopted, they go into the
+hashed configuration. ADR 0026 point 3 treats a
 limit that refuses an order the backtest made as a configuration error.
 A fixed dollar ceiling or daily cap can do exactly that after the account
-grows, so the amendment must say these two limits are exempt from that
-rule (a refusal stops and pages, and the owner raises the value). Every
+grows, so the proposal is that the amendment exempts these two limits
+from that rule (a refusal stops and pages, and the owner raises the
+value). That exemption is the owner's to approve (item 6 below). Every
 change of either value is a change of the hashed configuration, so it
 needs a fresh approved run (ADR 0026 point 6).
 
@@ -336,7 +343,10 @@ and `docs/manual/redelivery.md`, “What it does”.
    last trade for all shares. A buy-limit valuation gives a tighter bound
    with more refusals.
 6. Set the fixed buy ceilings for each account and confirm the sell
-   exemption. **Owner to set** — suggested $6,300 and $18,900 respectively
+   exemption. Approve exempting the ceilings and the daily caps from
+   ADR 0026 point 3's rule that a limit refusing a backtested order is a
+   configuration error, and that each re-set is a hashed-configuration
+   change with a fresh approved run. **Owner to set** — suggested $6,300 and $18,900 respectively
    for Boost and Momentum.
 7. Set the New York daily submission caps and approve what counts,
    including resends and protective sells. **Owner to set** — suggested
