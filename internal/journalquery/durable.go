@@ -35,7 +35,7 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 	if err != nil {
 		// A file that cannot be read is inaccessible evidence, not damaged
 		// evidence: the refusal names the read fault, which holds no
-		// recorded content (docs/manual/journal-query.md, "Refused reports").
+		// recorded content (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
 		if reader.fault != nil {
 			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, reader.fault)
 		}
@@ -72,7 +72,9 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 }
 
 // faultReader passes reads through and keeps the first read error other
-// than io.EOF, so a refusal can tell a failing file from a damaged log.
+// than io.EOF, so a refusal can tell a failing file from a damaged log: only
+// a log that was read whole can be judged damaged (ADR 0027;
+// docs/manual/journal-query.md, "What can go wrong, and what the tool does").
 type faultReader struct {
 	r     io.Reader
 	fault error
