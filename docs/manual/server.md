@@ -1840,13 +1840,7 @@ Pushover) are moved back to now in the same way, with a note saying how far
 they were ahead. The hourly reminder then comes at most an hour after the
 first check following the step. Without this, a page sent at 18:10 before the
 clock stepped from 18:20 back to 17:25 would not be repeated until the clock
-read 19:10, nearly an hour late. A channel's start time (the moment from which
-it takes the log's alerts) found ahead of the clock is replaced with one that
-takes the whole log, with a note ("ntfy's start time ... is ahead of the
-clock"; a channel name that is not a plain name reads "a channel"), so that
-channel is sent the log's undelivered alerts rather than treating any as
-history. Inside a
-scheduled IBKR window (see
+read 19:10, nearly an hour late. Inside a scheduled IBKR window (see
 `ibkr-maintenance.json`) the reporter deliberately holds an outage's
 escalation until the window's end, a time ahead of the clock; that is not a
 clock step, says nothing, and is left alone.

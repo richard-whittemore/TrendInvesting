@@ -43,6 +43,8 @@ func TestUnreadableDeliveryStateStopsTheFiring(t *testing.T) {
 		"invalid sent key":          `{"keys":[],"sent":{"observed|":"2024-01-02T21:00:00Z"}}`,
 		"invalid count key":         `{"keys":[],"repeats":{"ntfy-old":1}}`,
 		"send without delivery":     `{"keys":[],"sent":{"ntfy|refusal:refuse":"2024-01-02T21:00:00Z"},"baselines":{"ntfy":"2024-01-02T20:00:00Z"}}`,
+		"receipt send time":         `{"keys":["receipt:pushover:fixture:1|old"],"sent":{"receipt:pushover:fixture:1|old":"2024-01-02T21:00:00Z"}}`,
+		"cancellation send time":    `{"keys":["cancel:receipt:pushover:fixture:1|old"],"sent":{"cancel:receipt:pushover:fixture:1|old":"2024-01-02T21:00:00Z"}}`,
 		"wrong channel":             `{"keys":["ntfy|old"],"sent":{"pagerduty|old":"2024-01-02T21:00:00Z"}}`,
 		"null map":                  `{"keys":[],"sent":null}`,
 		"null send time":            `{"keys":[],"sent":{"ntfy|old":null}}`,
@@ -72,77 +74,6 @@ func TestUnreadableDeliveryStateStopsTheFiring(t *testing.T) {
 				t.Errorf("state changed to %s (read error %v)", after, err)
 			}
 		})
-	}
-}
-
-// A channel start time ahead of the clock was written before the clock
-// stepped back. Kept, it would hide later one-shot alerts as history; refusing
-// the file would stop every alert until the clock caught up. It is dropped
-// with a note, so the channel takes the log's undelivered alerts, noisy and
-// never silent (docs/manual/server.md, "After a clock step"; ADR 0019,
-// "Alerting").
-func TestFutureChannelBaselineIsDroppedWithANote(t *testing.T) {
-	withBaseline(t)
-	journal := writeJournal(t, t.TempDir())
-	now := t0.Add(time.Hour)
-	path := filepath.Join(t.TempDir(), "boost.reporter.json")
-	raw := `{"keys":[],"baselines":{"ntfy":"2024-01-02T22:00:00.000000001Z"}}`
-	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := &relay{sent: map[string][]string{}}
-	var out strings.Builder
-	args := []string{"-journal", journal, "-state", path, "-channel", "ntfy"}
-	if err := run(args, twoChannels(), func() time.Time { return now }, &out, &http.Client{Transport: r}); err != nil {
-		t.Fatalf("want the firing to go on, got %v", err)
-	}
-	if !strings.Contains(out.String(), "ntfy's start time 2024-01-02T22:00:00Z is ahead of the clock") {
-		t.Errorf("want a note naming the dropped start time, got %q", out.String())
-	}
-	refusals := func() int {
-		n := 0
-		for _, m := range r.to("ntfy.private.test") {
-			if strings.Contains(strings.ToLower(m), "refus") {
-				n++
-			}
-		}
-		return n
-	}
-	if refusals() != 1 {
-		t.Errorf("want the log's order refusal sent once, got %d", refusals())
-	}
-	_, _, _, starts, err := loadState(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if at, ok := starts["ntfy"]; !ok || !at.IsZero() {
-		t.Errorf("want a start time that takes the whole log, got %v (present %t)", at, ok)
-	}
-	if err := run(args, twoChannels(), func() time.Time { return now.Add(time.Minute) }, io.Discard, &http.Client{Transport: r}); err != nil {
-		t.Fatal(err)
-	}
-	if refusals() != 1 {
-		t.Errorf("the refusal was sent again after the restart: %d", refusals())
-	}
-}
-
-// A damaged channel name is never printed: it could hold a receipt
-// (alerts-and-dashboard.md, "The delivery rules").
-func TestFutureBaselineNoteHidesAnUnknownChannelName(t *testing.T) {
-	withBaseline(t)
-	journal := writeJournal(t, t.TempDir())
-	path := filepath.Join(t.TempDir(), "boost.reporter.json")
-	raw := `{"keys":[],"baselines":{"receipt:pushover:FakeReceipt:1|old":"2024-01-02T22:00:01Z"}}`
-	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var out strings.Builder
-	args := []string{"-journal", journal, "-state", path, "-channel", "ntfy"}
-	if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: &relay{sent: map[string][]string{}}}); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out.String(), "FakeReceipt") || !strings.Contains(out.String(), "a channel's start time") {
-		t.Errorf("want the note without the damaged name, got %q", out.String())
 	}
 }
 
@@ -246,6 +177,10 @@ func TestLoadStateKeepsDeliveryHistoryAcrossLayouts(t *testing.T) {
 		"baseline before delivery": {
 			`{"keys":[],"baselines":{"ntfy":"2024-01-02T21:00:00Z"}}`,
 			delivered{Baselines: baselines},
+		},
+		"baseline ahead of the clock": {
+			`{"keys":[],"baselines":{"ntfy":"2099-01-01T00:00:00Z"}}`,
+			delivered{Baselines: map[string]time.Time{"ntfy": time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}},
 		},
 		"current": {
 			`{"keys":["ntfy|old"],"sent":{"ntfy|old":"2024-01-02T21:00:00Z"},"repeats":{"ntfy|old":2},"baselines":{"ntfy":"2024-01-02T21:00:00Z"}}`,

@@ -791,13 +791,11 @@ The delivery rules:
   nonempty identifier after it. Each channel send time needs a matching
   delivery in `keys`.
   Bookkeeping times such as observations and escalation deadlines can
-  stand alone. Repeat counts must be zero or positive and leave room for
-  one more repeat. A channel start time later than the start of this
-  firing is not refused: it was written before the clock stepped back, so
-  the reporter replaces it with a start time that takes the whole log,
-  notes it, and the channel is sent the log's undelivered alerts (see
-  "After a clock step" in the server chapter). A
-  future escalation deadline is valid.
+  stand alone. A Pushover emergency receipt (`receipt:...`) or its pending
+  cancellation (`cancel:...`) is kept in `keys` only, never with a send
+  time. Repeat counts must be zero or positive and leave room for one
+  more repeat. A channel start time later than the clock is not refused
+  and is kept as it is. A future escalation deadline is valid.
 
   The reporter leaves the refused file untouched and exits with an error
   that names the file. JSON decoding errors give a byte offset and omit
