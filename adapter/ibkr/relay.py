@@ -2937,25 +2937,38 @@ def _refusal_reason(path, group):
                                             payload["input_type"], payload["input_id"], payload["reason"]))
         if source["type"] in OBSERVATIONS:
             raise _unreadable(path, at, "the engine refused {} {} and stopped for a person. Do not start on this log. "
-                                        "Follow docs/manual/restart.md. Move the log unchanged into quarantine, then "
-                                        "start a fresh run in a new log from a book checked at IBKR".format(
+                                        "Do not quarantine the log. See docs/manual/restart.md".format(
                                             source["type"], source["id"]))
         reason = payload["reason"]
     return reason
 
 
-def _mark(path, group):
+def _mark(path, group, groups=None):
     """What a committed group's mark says of its input, as CommittedInput's (refused, damaged).
 
     A damaged mark is kept as damage, so each reader that judges an order by
-    it fails closed. Any mark on a broker snapshot or reconciliation
-    stops the reader itself (docs/manual/restart.md).
+    it fails closed. A mark beside or naming an observation stops the
+    reader itself, even in another input's group (docs/manual/restart.md).
+    A follower needs the whole log only to resolve a misplaced input ID.
     """
     try:
         return _refusal_reason(path, group), None
     except ResolveRefused as err:
-        if group[0][2]["type"] in OBSERVATIONS:
+        source = group[0][2]
+        if source["type"] in OBSERVATIONS:
             raise
+        for _, _, record in group:
+            if record["type"] != REFUSED_TYPE or not isinstance(record["payload"], dict):
+                continue
+            mark = record["payload"]
+            if mark.get("input_type") in OBSERVATIONS:
+                raise
+            named = mark.get("input_id")
+            if _is_text(named) and named != source["id"]:
+                if groups is None:
+                    groups = _committed_groups(path).groups
+                if any(g[0][2]["id"] == named and g[0][2]["type"] in OBSERVATIONS for g in groups):
+                    raise
         return None, str(err)
 
 
@@ -3099,8 +3112,7 @@ def run_chain(path):
     while True:
         # Check before run_logs can drop an older run (docs/manual/restart.md).
         for group in groups:
-            if group[0][2]["type"] in OBSERVATIONS:
-                _refusal_reason(current, group)
+            _mark(current, group, groups)
         approvals = [envelope for group in groups for _, kind, envelope in group
                      if kind == LOG_INPUT and envelope["type"] == RUN_APPROVED]
         if len(approvals) > 1:
@@ -3315,7 +3327,7 @@ def read_engine_log(path):
     for group in groups:
         envelope = group[0][2]
         inputs.append(CommittedInput(envelope["id"], envelope["type"], envelope["schema_version"],
-                                     envelope["sequence"], envelope["payload"], *_mark(path, group)))
+                                     envelope["sequence"], envelope["payload"], *_mark(path, group, groups)))
         released.extend(ReleasedOutput(envelope["sequence"], decision["payload"]) for _, kind, decision in group
                         if kind == LOG_DECISION and decision["type"] == RELEASED)
     last = max((i.sequence for i in inputs), default=0)
@@ -3349,8 +3361,14 @@ class FollowedEngineLog:
 
     def __init__(self, path):
         self.path = path
-        self._follower = engine_log.Follower(path, keep=_input_head)
+        self._follower = engine_log.Follower(path, keep=self._input_head)
         self._clear()
+
+    def _input_head(self, group):
+        """Check the committed group's marks before discarding decisions (docs/manual/restart.md)."""
+        _mark(self.path, group)
+        n, kind, envelope = group[0]
+        return [(n, kind, {k: envelope[k] for k in ("id", "type", "recorded_at", "sequence")})]
 
     def _clear(self):
         self._ids, self._last = set(), 0
@@ -3360,6 +3378,9 @@ class FollowedEngineLog:
         """A FollowedReading of the log as it stands now; ResolveRefused when read_engine_log would refuse it."""
         try:
             found = self._follower.read()
+        except ResolveRefused:
+            self._clear()
+            raise
         except engine_log.LogUnreadable as err:
             self._clear()
             raise _refused(err) from None
@@ -3384,12 +3405,6 @@ class FollowedEngineLog:
     def identity(self):
         """run_identity of the log at the last read; ResolveRefused, as run_identity's, when it names no run."""
         return _identity(self.path, [g for g in (self._approval, self._first) if g is not None])
-
-
-def _input_head(group):
-    """A committed group as FollowedEngineLog keeps it: its input's line, kind, ID, type, recorded time and sequence."""
-    n, kind, envelope = group[0]
-    return [(n, kind, {k: envelope[k] for k in ("id", "type", "recorded_at", "sequence")})]
 
 
 def _committed_groups(path):

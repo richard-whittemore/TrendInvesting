@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // createLogFile creates the file this process streams its durable log to,
@@ -148,20 +150,20 @@ func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, conf
 	return resumeRefusal(recovery.Entries)
 }
 
-// resumeRefusal takes the earliest blocking input in recording order so
-// every read reports the same stop. A processing failure leaves unfinished
+// resumeRefusal checks for a refused observation, then takes the earliest
+// blocking report in recording order. A processing failure leaves unfinished
 // books and multiple marks leave the count unknown (docs/manual/engine.md,
 // "A report counted before the engine failed" and "A report marked more
 // than once"). A refused observation can hide an order or a reason to halt,
 // even if its mark is unreadable (docs/manual/restart.md, "When the engine
 // refuses a broker snapshot or reconciliation").
 func resumeRefusal(entries []journal.Entry) error {
+	if err := observationRefusal(entries); err != nil {
+		return fmt.Errorf("engine: -resume refuses this log: %w", err)
+	}
 	refusals := journal.Refusals(entries)
 	for _, i := range slices.Sorted(maps.Keys(refusals)) {
 		refusal := refusals[i]
-		if err := observationRefusal(entries[i].Envelope, refusal); err != nil {
-			return fmt.Errorf("engine: -resume refuses this log: %w", err)
-		}
 		if errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
 			return fmt.Errorf("engine: -resume refuses this log, whose engine stopped for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", refusal.Damaged)
 		}
@@ -172,17 +174,39 @@ func resumeRefusal(entries []journal.Entry) error {
 	return nil
 }
 
-// observationRefusal blocks both kinds of restart on any mark beside a
-// broker snapshot or reconciliation, even an unreadable one (docs/manual/restart.md).
-func observationRefusal(in event.Envelope, mark journal.Refusal) error {
-	if !event.RefusalStopsRun(in.Type) {
-		return nil
+// observationRefusal blocks both starts on a mark beside or naming an
+// observation (docs/manual/restart.md). Inspect every mark, even if its
+// group belongs to another input or only its input ID or type survived.
+func observationRefusal(entries []journal.Entry) error {
+	stop := func(kind, id, reason string) error {
+		return fmt.Errorf("the run stopped for a person at %s %s: %s. Do not quarantine the log or restart. See docs/manual/restart.md", kind, id, reason)
 	}
-	cause := mark.Damaged
-	if cause == nil {
-		cause = errors.New(mark.Reason)
+	misplaced, _ := restart.MisplacedRefusalMarks(entries)
+	var input event.Envelope
+	for _, entry := range entries {
+		e := entry.Envelope
+		if entry.Kind == journal.KindInput {
+			input = e
+			if err := misplaced[e.ID]; err != nil && event.RefusalStopsRun(e.Type) {
+				return stop(e.Type, e.ID, err.Error())
+			}
+		}
+		if e.Type != event.InputRefusedEventType {
+			continue
+		}
+		var mark event.InputRefusedPayload
+		err := json.Unmarshal(e.Payload, &mark)
+		if event.RefusalStopsRun(input.Type) {
+			if err == nil && mark.InputID == input.ID && mark.InputType == input.Type && mark.Reason != "" {
+				return stop(input.Type, input.ID, mark.Reason)
+			}
+			return stop(input.Type, input.ID, "inspect mark "+e.ID)
+		}
+		if event.RefusalStopsRun(mark.InputType) {
+			return stop(mark.InputType, mark.InputID, "inspect misplaced mark "+e.ID)
+		}
 	}
-	return fmt.Errorf("the run stopped for a person at %s %s: %w. Follow docs/manual/restart.md. Move the log unchanged into quarantine (docs/runbooks/durable-log.md, \"An unrecoverable log\"), then start a fresh run in a new log from a starting book checked at IBKR", in.Type, in.ID, cause)
+	return nil
 }
 
 // buildUpgradeRefusal reports the refusal for a log that differs from this

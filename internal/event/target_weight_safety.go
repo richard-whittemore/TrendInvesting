@@ -204,8 +204,7 @@ type BrokerSnapshotPayload struct {
 // is stamped at its read time (ADR 0019, amended 2026-10-18).
 const CashDriftBound = 0.01
 
-// CheckBrokerSnapshotKeys rejects ambiguous evidence even for restart's
-// partial reading of open orders (ADR 0019, docs/manual/restart.md).
+// CheckBrokerSnapshotKeys rejects repeated top-level snapshot keys (ADR 0019).
 func CheckBrokerSnapshotKeys(raw []byte) error {
 	return refuseDuplicateKeys(raw, "broker snapshot payload")
 }

@@ -98,7 +98,7 @@ each piece does, which decision backs it, and what can go wrong. Its table
   (`docs/manual/reconciliation.md`).
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
-  will start on that log. Follow the [manual recovery steps](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+  will start on that log. [Keep both stopped for investigation](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or

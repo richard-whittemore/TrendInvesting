@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -311,11 +310,8 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	}
 	// A cut-short log holds at most its configuration, so only the log
 	// supplying the state can carry a mark (docs/manual/restart.md).
-	refusals := journal.Refusals(entries)
-	for _, i := range slices.Sorted(maps.Keys(refusals)) {
-		if err := observationRefusal(entries[i].Envelope, refusals[i]); err != nil {
-			return nil, fmt.Errorf("engine: -approval refuses %s: %w", stateLog, err)
-		}
+	if err := observationRefusal(entries); err != nil {
+		return nil, fmt.Errorf("engine: -approval refuses %s: %w", stateLog, err)
 	}
 	// The state in force a fresh run cannot recompute: Boost's latch, or an
 	// IRA's rebalance in progress (ADR 0026, point 5).

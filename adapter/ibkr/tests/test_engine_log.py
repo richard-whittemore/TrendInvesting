@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
@@ -91,7 +92,7 @@ class EngineLogTests(unittest.TestCase):
             self.write(log_group(1, [("input", kind, version, {}), refusal("e:1", kind, "wrong account")]))
             for read in (read_engine_log, journalled_reports):
                 with self.subTest(kind=kind, reader=read.__name__):
-                    with self.assertRaisesRegex(ResolveRefused, "engine refused .*stopped for a person.*quarantine"):
+                    with self.assertRaisesRegex(ResolveRefused, "engine refused .*stopped for a person.*Do not quarantine"):
                         read(str(self.path))
 
     def test_start_refuses_a_marked_observation_in_the_previous_run(self):
@@ -99,14 +100,20 @@ class EngineLogTests(unittest.TestCase):
         for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
             failed = ("decision", "strategy.input.refused", 2, {"input_id": "e:1", "input_type": kind,
                                                                "outcome": "processing_failed", "reason": "failed"})
-            for mark in (refusal("e:1", kind), failed, refusal("wrong-id", kind)):
-                with self.subTest(kind=kind, mark=mark):
-                    previous.write_text(chained([log_header()] + log_group(1, [("input", kind, version, {}), mark])))
+            observation = ("input", kind, version, {})
+            unrelated = ("input", "market.session.closed", 1, {})
+            for name, records in (
+                    ("refused", log_group(1, [observation, refusal("e:1", kind)])),
+                    ("failed", log_group(1, [observation, failed])),
+                    ("damaged", log_group(1, [observation, refusal("wrong-id", kind)])),
+                    ("misplaced", log_group(1, [observation]) + log_group(2, [unrelated, refusal("e:1", kind)]))):
+                with self.subTest(kind=kind, mark=name):
+                    previous.write_text(chained([log_header()] + records))
                     approval = run_approval("joint", previous.name, final_hash(previous), starting_book=({}, 1000))
                     self.path.write_text(chained([log_header()] + log_group(1, [("input", "operator.run.approved", 3,
                                                                                approval)])))
                     with self.assertRaisesRegex(ResolveRefused, "previous.log"):
-                        relay_module.run_logs(str(self.path))
+                        relay_module.run_logs(str(self.path), today=date(2026, 10, 22))
 
     def test_a_damaged_mark_is_kept_as_damage_never_as_a_refusal_or_a_count(self):
         close, fill = ("input", "market.session.closed", 1, {"period_end": "x"}), ("input", "execution.fill", 5,
@@ -291,6 +298,43 @@ class FollowedLogTests(unittest.TestCase):
             followed.read()
         self.assertEqual(str(caught.exception), str(whole.exception))
         return caught.exception
+
+    def test_a_misplaced_observation_mark_stops_both_readers(self):
+        unrelated = ("input", "market.session.closed", 1, {})
+        path = Path(self.path)
+        for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
+            prefix = [log_header()] + log_group(1, [("input", kind, version, {})])
+            for payload in (refusal("e:1", kind)[3], {"input_id": "e:1"}, {"input_type": kind}):
+                mark = ("decision", "strategy.input.refused", 1, payload)
+                damaged = chained(prefix + log_group(2, [unrelated, mark]))
+                with self.subTest(kind=kind, payload=payload, read="initial"):
+                    path.write_text(damaged)
+                    self.refused_alike(FollowedEngineLog(self.path))
+                for change, before in (("append", prefix), ("rewrite", [log_header()] + log_group(1, [unrelated]))):
+                    with self.subTest(kind=kind, payload=payload, read=change):
+                        path.write_text(chained(before))
+                        followed = FollowedEngineLog(self.path)
+                        followed.read()
+                        self.assertTrue(followed.holds("e:1"))
+                        path.write_text(damaged)
+                        self.refused_alike(followed)
+                        self.assertFalse(followed.holds("e:1"))
+                        self.refused_alike(followed)
+
+    def test_marked_observations_are_refused_before_discarding_decisions(self):
+        for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
+            failed = ("decision", "strategy.input.refused", 2, {"input_id": "e:2", "input_type": kind,
+                                                               "outcome": "processing_failed", "reason": "failed"})
+            for mark in (refusal("e:2", kind), failed, refusal("wrong-id", kind)):
+                with self.subTest(kind=kind, mark=mark):
+                    prefix = [log_header()] + log_group(1, [("input", "market.session.closed", 1, {})])
+                    Path(self.path).write_text(chained(prefix))
+                    followed = FollowedEngineLog(self.path)
+                    followed.read()
+                    Path(self.path).write_text(chained(prefix + log_group(2, [("input", kind, version, {}), mark])))
+                    self.refused_alike(followed)
+                    self.assertFalse(followed.holds("e:1"))
+                    self.refused_alike(FollowedEngineLog(self.path))
 
     def test_each_read_is_the_full_reads_answer_and_parses_only_the_lines_appended(self):
         followed = FollowedEngineLog(self.path)

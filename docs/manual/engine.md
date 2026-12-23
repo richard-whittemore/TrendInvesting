@@ -513,8 +513,8 @@ strategies do. The refusal still reaches the adapter, which still stops.
   them in what it prints.
 - **From rules 1.46.0 a refused broker snapshot or reconciliation stops
   the engine.** The log keeps the input and its refusal mark. Neither
-  the engine nor the adapter will start on that log. Follow the
-  [manual recovery steps](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+  the engine nor the adapter will start on that log.
+  [Keep both stopped for investigation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
   Other input types carry no refusal mark (ADR 0027).
 - **A log written under earlier rules holds no such record whatever it
   refused.** The log's first line names its rules version; below 1.43.0,

@@ -46,14 +46,19 @@ applies no later input.
 
 **Neither the engine nor the adapter will start on that log.** This blocks
 `-resume` and a fresh run even if the approval states a starting book.
-The same applies if the mark is damaged.
+A mark anywhere in the log counts, even if it is damaged or follows an
+unrelated input.
 
-1. Move the log unchanged into quarantine as described in
-   [An unrecoverable log](../runbooks/durable-log.md#an-unrecoverable-log).
-2. Check holdings, cash, executions and open orders at IBKR.
-3. Start a fresh run in a new log from the book you checked. In the
-   approval, name the latest run left in the directory. If none remains,
-   follow the runbook's first-run instructions.
+**Keep the engine and adapter stopped for a person to investigate. Do not
+use the quarantine procedure until a recovery route for this case is built.**
+Leave the log in place and preserve the adapter's pending input unchanged.
+Do not start from an older log or as a first run.
+
+An older log can omit a halt, a sale attempt, Boost's latch or an unfinished
+IRA rebalance. Checking holdings, cash, executions and open orders at IBKR
+cannot establish all of that state. Approving another run against the same
+earlier log can also reuse the stopped run's approval ID and cause the
+adapter to retry its pending input.
 
 ## What the approval says
 
@@ -350,7 +355,7 @@ runbook"); the section is named where there is one.
 | `the approval in ... is for account "..."; this configuration decides "..."` | Refuses. | Approve the right account's log. |
 | `the approval in ... names ..., but the latest earlier run in ... is ...; approve the latest run` | Refuses, naming the latest run. | Approve that log. |
 | `the approval in ... names ... with final record hash ..., but that log's final record hash is ...` | Refuses: the approval is not of the log as it stands. | Write the approval again from the log (`operator approve` reads the hash from it). |
-| `the run stopped for a person at` a broker snapshot or reconciliation | The engine refuses both resume and a fresh run. The adapter also refuses the log. | [Quarantine the unchanged log](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation), then start a fresh run in a new log from a book checked at IBKR. |
+| `the run stopped for a person at` a broker snapshot or reconciliation | The engine refuses both resume and a fresh run. The adapter also refuses the log. | [Keep both stopped for investigation](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Leave the log in place. Do not quarantine it. |
 | `the approval states ... twice; every key is stated once` or `the approval states ..., not ... as its schema names it; every key is spelt exactly` | Refuses: a key stated twice, or in another case, could carry a book, cash figure or latch the approval's checks never read. | Write the approval again with `operator approve`, which writes each key once, in lower case. |
 | `the approval states no ...; every key is required, null where there is none`, or `the approval in ... is refused: ...` (for example `boost latched is required`, `incident in force: sale attempted is required`, `the approval states no momentum.rebalance_in_progress`, or a schema version this build does not read) | Refuses rather than guess: a forgotten latch can never quietly switch the boost off. | Write every key, `null` where there is none; `operator approve` writes them all. |
 | `the approval in ... is Boost-shaped: it states Boost's latch and no momentum state`, or `the approval in ... states an IRA's momentum state and no latch, but this configuration is a Boost run's` | Refuses before anything is created: an IRA is approved with the rebalance its last run left in progress (or none), Boost with its latch, so a Boost-shaped approval can never start an IRA as if nothing were working (ADR 0026, point 5). | Write the approval with `operator approve -log <the IRA's latest log>`, which reads the strategy from the log ([operator](operator.md), "An approval"). For an IRA's first run, which has no log, the message says so: use `operator approve -first-run -strategy momentum`. |

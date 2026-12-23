@@ -199,23 +199,63 @@ func TestMarkedObservationBlocksResumeAndFreshRun(t *testing.T) {
 				dir := filepath.Dir(path)
 				next := boostOptions(t, dir)
 				next.resumePath = path
-				refuse(t, "resume", next, "quarantine")
+				refuse(t, "resume", next, "Do not quarantine")
 
 				next.resumePath, next.asOf = "", boostSession(4).Format(time.RFC3339)
 				next.approvalPath = writeApproval(t, dir, filepath.Base(path), recoverFile(t, path).FinalRecordHash, false)
-				refuse(t, "fresh run", next, "quarantine")
+				refuse(t, "fresh run", next, "Do not quarantine")
 				approval, err := readApproval(next.approvalPath)
 				if err != nil {
 					t.Fatal(err)
 				}
 				approval.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 1000, Currency: "USD"}
 				next.approvalPath = writeJSON(t, "approval.json", approval)
-				refuse(t, "stated book", next, "quarantine")
+				refuse(t, "stated book", next, "Do not quarantine")
 
 				cut := configurationOnlyLog(t, dir, "cut.log", laterAsOf, time.Now().Add(time.Hour))
 				approval.PreviousLog, approval.PreviousLogFinalHash = filepath.Base(cut), recoverFile(t, cut).FinalRecordHash
 				next.approvalPath = writeJSON(t, "approval.json", approval)
-				refuse(t, "cut-short start", next, "quarantine")
+				refuse(t, "cut-short start", next, "Do not quarantine")
+			})
+		}
+	}
+}
+
+// A mark can name an observation outside its group. Neither start may
+// pass it over or create a new log (docs/manual/restart.md).
+func TestMisplacedObservationMarkBlocksBothStarts(t *testing.T) {
+	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
+		first := refusedObservationLog(t, kind, json.RawMessage(`{}`))
+		log := recoverFile(t, first.logPath)
+		last := len(log.Entries) - 1
+		mark := log.Entries[last]
+		bar := boostBarEnvelope(t, 0, log.Entries[last-1].Envelope.Sequence+1, log.Header.StrategyVersion, log.Header.ConfigurationHash)
+		log.Entries[last] = journal.Entry{Kind: journal.KindInput, Envelope: bar}
+		log.Entries = append(log.Entries, mark)
+		for _, mode := range []string{"resume", "approval", "damaged type", "damaged ID"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				path := rewriteLog(t, "first.log", log, log.Header, nil, func(g []journal.Entry) {
+					if g[0].Envelope.ID != bar.ID {
+						return
+					}
+					m := &g[1].Envelope
+					switch mode {
+					case "damaged type":
+						m.Payload = json.RawMessage(`{"input_id":"a:` + kind + `"}`)
+					case "damaged ID":
+						m.Payload = json.RawMessage(`{"input_type":"` + kind + `"}`)
+					}
+					m.PayloadHash = event.HashPayload(m.Payload)
+				})
+				dir := filepath.Dir(path)
+				next := boostOptions(t, dir)
+				if mode == "resume" {
+					next.resumePath = path
+				} else {
+					next.asOf = boostSession(4).Format(time.RFC3339)
+					next.approvalPath = writeApproval(t, dir, filepath.Base(path), recoverFile(t, path).FinalRecordHash, false)
+				}
+				refuse(t, mode, next, "the run stopped for a person at "+kind)
 			})
 		}
 	}
