@@ -117,6 +117,9 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 	if err != nil {
 		return Run{}, fmt.Errorf("shadow: cannot read the candidate's composed strategy version: %w", err)
 	}
+	if _, ok := rulesNumbers(rules); !ok {
+		return Run{}, fmt.Errorf("shadow: the candidate's composed rules version %q is not dot-separated numbers", rules)
+	}
 	groups, err := groupsOf(recovery.Entries)
 	if err != nil {
 		return Run{}, err

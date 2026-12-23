@@ -141,7 +141,8 @@ type tally struct {
 	// canDeclare is set when an undeclared difference is one a declaration
 	// may cover (docs/manual/shadow-replay.md, "Declaring an expected
 	// difference").
-	canDeclare  bool
+	canDeclare bool
+	// badIdentity is set when a strategy identity difference requires repair (ADR 0016).
 	badIdentity bool
 	// refusedCloses counts logs holding a close the candidate refused that
 	// production's log does not record as refused the same way.

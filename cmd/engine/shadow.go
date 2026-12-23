@@ -245,8 +245,8 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	if err != nil {
 		return fail("the candidate's composed strategy version cannot be read: %v", err)
 	}
-	if candidateID != id {
-		return fail("the candidate composed %q for a configuration naming strategy_id %q", comp.strategyVersion, id)
+	if candidateID != id || comp.strategyID != id {
+		return fail("the candidate composed strategy_id %q and version %q for a configuration naming strategy_id %q", comp.strategyID, comp.strategyVersion, id)
 	}
 	report.Strategy, report.Account, report.Mode = comp.strategyID, comp.accountID, comp.mode
 	report.CandidateVersion = comp.strategyVersion

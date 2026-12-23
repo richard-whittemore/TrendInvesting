@@ -1007,6 +1007,23 @@ func TestShadowRefusesInvalidCompositionBeforeReplay(t *testing.T) {
 	}
 }
 
+func TestShadowRefusesWrongComposedStrategyIDBeforeReplay(t *testing.T) {
+	log := boostDryRunLog(t)
+	changeShadowComposition(t, func(c *composition) {
+		c.strategyID = event.TargetWeightStrategyMomentum
+	})
+	original := shadowCandidate
+	t.Cleanup(func() { shadowCandidate = original })
+	shadowCandidate = func(c composition) replay.Handler {
+		t.Fatal("reached replay with the wrong composed strategy ID")
+		return original(c)
+	}
+	r := shadowLog(t.Context(), log, candidateBuild)
+	if !strings.Contains(r.Failure, "candidate") || !strings.Contains(r.Failure, "momentum") || !strings.Contains(r.Failure, "boost") {
+		t.Fatalf("want refusal naming both strategy IDs, got %q", r.Failure)
+	}
+}
+
 func TestShadowConfigurationIdentity(t *testing.T) {
 	recovery := recoverFile(t, boostDryRunLog(t))
 	header := underRules(t, recovery.Header, "1.20.0")

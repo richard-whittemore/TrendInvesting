@@ -554,6 +554,20 @@ func TestRefusalDoesNotHideDecisionIdentity(t *testing.T) {
 	}
 }
 
+func TestReplayRefusesNonNumericComposedRules(t *testing.T) {
+	recovery := recorded(t, echo{version: testVersion}, sessionInputs(t))
+	candidate := echo{version: "boost/1.x+candidate"}
+	applied := false
+	handler := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		applied = true
+		return candidate.Apply(ctx, in)
+	})
+	run, err := Replay(t.Context(), recovery, handler, candidate.version)
+	if applied || err == nil || !strings.Contains(err.Error(), "1.x") {
+		t.Fatalf("want refusal before replay, applied = %v, run = %+v, err = %v", applied, run, err)
+	}
+}
+
 func TestReplayRefusesUnreadableCompositionWithoutDecisions(t *testing.T) {
 	recovery := recorded(t, quiet{}, sessionInputs(t))
 	for _, version := range []string{"", "v", "boost/1+"} {

@@ -375,7 +375,7 @@ installing this build.` It includes each instruction that applies.
 
 | Cause | Instruction on the FAIL line |
 | --- | --- |
-| A log cannot be replayed to its end, a close failed the refusal check, or an older log names no account | `Repair the defect or obtain complete, valid evidence.` |
+| A log cannot be replayed to its end, a close failed the refusal check, an older log names no account, or the replay found a `strategy identity` difference | `Repair the defect or obtain complete, valid evidence.` |
 | An undeclared difference that a declaration can cover | `Fix unintended differences. Declare only reviewed, intentional changes.` |
 | A log is missing (when named or when opened), no log holds a run, or an account lacks a compared session | `Copy the complete running logs and re-run.` |
 
@@ -489,6 +489,7 @@ change of order. A declaration
 that matched nothing is listed as "declared but not seen", which does not
 fail the replay but tells you the change did not do what it said it would;
 for the committed logs' declarations `make check` fails on it (above).
+A `strategy identity` difference can never be declared.
 An input the candidate refuses before deciding anything can never be
 declared, nor can a configuration this build hashes differently from the
 hash the run was recorded under: the `configuration` kind covers only a
@@ -698,6 +699,8 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `it does not open with a live strategy's configuration input (…)` | Fails the replay: it is not a run of any strategy in this build's registry (today Boost or Momentum, whose configuration input is `strategy.target-weight.configuration`); the message lists the input types and strategy ids the registry holds | Leave out files that are not engine logs |
 | `its header records strategy "…", but its configuration names strategy_id "…"`, or `its configuration's strategy_id cannot be read` | Fails the replay, whatever rules version the header records: rules are classified by the header's strategy and the sessions are re-decided as the configuration's, so a log whose two names cannot be shown to agree proves nothing for either. The engine writes both from one configuration | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |
 | `its configuration's strategy_id "…" is not a live strategy` | Fails the replay: the log names a strategy this build's registry does not hold (ADR 0029, point 2), so there is nothing to re-decide it with; there is no fallback strategy | Check the log came from this system's engine; a strategy removed from the build cannot be shadow-replayed by it |
+| `the candidate composed strategy_id "…" and version "…" for a configuration naming strategy_id "…"` | Refuses the log before replay because the composed ID or the ID in the version differs from the recorded configuration | Fix the candidate so both IDs match the configuration and replay again |
+| `the candidate's composed strategy version cannot be read` or `the candidate's composed rules version "…" is not dot-separated numbers` | Refuses the log before applying any input | Fix the candidate's version to use `<strategy-id>/<rules-version>+<build>` with dot-separated numbers for the rules (ADR 0016) and replay again |
 | `difference: …` and `FAIL` | Fails the replay; lists every difference | Do not approve the install; fix the build, or declare an intended change in its PR and run again |
 | `input not recorded` and `stopped:` | The candidate could not apply or finish recording an input production read, so the rest of that log is not compared. In a log under the current rules this fails the replay; in a log under older rules it is reported and does not decide the result, though that log's account still needs a session compared under the current rules ("Logs recorded under older rules" above) | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |
 | `the candidate refused the close of N session(s) production's log does not record as refused the same way, so this log fails` | In a log under the current rules, fails the replay, whatever is declared: the candidate never re-decided those sessions. In a log under older rules the line ends `reported for investigation, and this log does not decide the result` and does not decide the result | Find why the candidate refuses that close (often a defect or an input version it no longer reads, ADR 0015), fix it, and replay again |
