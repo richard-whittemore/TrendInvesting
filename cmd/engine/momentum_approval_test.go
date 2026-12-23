@@ -114,11 +114,20 @@ func TestAFreshIRARunStartsOnlyFromTheRebalanceItsPreviousLogEndsWith(t *testing
 	other.Momentum = &event.MomentumStateInForce{RebalanceInProgress: &r}
 	boost := proposed
 	boost.Momentum, boost.Boost = nil, event.BoostStateInForce{Latched: new(false)}
+	// A Boost-shaped first-run approval after an earlier run is told to
+	// approve from that run's log, never to write another first run's.
+	boostFirst := boost
+	boostFirst.PreviousLog, boostFirst.PreviousLogFinalHash = "", ""
+	boostFirst.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"}
+	if !boostFirst.FirstRun() {
+		t.Fatal("setup: the approval is not a first run's")
+	}
 	for name, c := range map[string]struct {
 		approval event.OperatorRunApprovedPayload
 		want     string
 	}{
-		"none": {none, "ends mid-rebalance"}, "other": {other, "cannot find"}, "boost": {boost, "Boost-shaped: it states Boost's latch and no momentum state, so it says nothing of a rebalance in progress, and this configuration is a momentum run's; write it with `operator approve`, which reads the strategy from the previous log"},
+		"boost-first": {boostFirst, "momentum run's; write it with `operator approve`, which reads the strategy from the previous log"},
+		"none":        {none, "ends mid-rebalance"}, "other": {other, "cannot find"}, "boost": {boost, "Boost-shaped: it states Boost's latch and no momentum state, so it says nothing of a rebalance in progress, and this configuration is a momentum run's; write it with `operator approve`, which reads the strategy from the previous log"},
 	} {
 		opts, err := fresh(name, c.approval)
 		if err == nil || !strings.Contains(err.Error(), c.want) {

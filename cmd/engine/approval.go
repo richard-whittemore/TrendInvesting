@@ -157,7 +157,7 @@ func firstRunApproval(opts options, comp composition, dir string) (*event.Operat
 	if !approval.FirstRun() {
 		return nil, fmt.Errorf("engine: the approval in %s names an earlier run, %q, but %s holds no earlier run's durable log (*%s): this is a first run, approved with the starting book and no previous log (`operator approve -first-run`)", opts.approvalPath, approval.PreviousLog, dir, durableLogSuffix)
 	}
-	if err := checkApprovalFor(opts.approvalPath, comp, approval); err != nil {
+	if err := checkApprovalFor(opts.approvalPath, comp, approval, true); err != nil {
 		return nil, err
 	}
 	return &approval, nil
@@ -266,7 +266,7 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	if err != nil {
 		return nil, err
 	}
-	if err := checkApprovalFor(opts.approvalPath, comp, approval); err != nil {
+	if err := checkApprovalFor(opts.approvalPath, comp, approval, false); err != nil {
 		return nil, err
 	}
 	if approval.FirstRun() {
@@ -324,12 +324,14 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 }
 
 // checkApprovalFor checks an approval file and tells the owner how to
-// replace a Boost approval supplied for an IRA: a first run's with the
-// strategy named, since it follows no log (ADR 0026, point 5).
-func checkApprovalFor(source string, comp composition, approval event.OperatorRunApprovedPayload) error {
+// replace a Boost approval supplied for an IRA. firstStart says the folder
+// holds no earlier run: only then is the remedy a first run's approval with
+// the strategy named, since there is no log to read it from (ADR 0026,
+// point 5).
+func checkApprovalFor(source string, comp composition, approval event.OperatorRunApprovedPayload, firstStart bool) error {
 	err := approvalMismatch(comp, approval)
-	if errors.Is(err, errBoostForMomentum) && approval.FirstRun() {
-		return fmt.Errorf("engine: the approval in %s %w; a first run follows no log, so write it with `operator approve -first-run -strategy momentum` (ADR 0026, point 5)", source, err)
+	if errors.Is(err, errBoostForMomentum) && firstStart {
+		return fmt.Errorf("engine: the approval in %s %w; this is a first run, which follows no log, so write it with `operator approve -first-run -strategy momentum` (ADR 0026, point 5)", source, err)
 	}
 	if errors.Is(err, errBoostForMomentum) {
 		return fmt.Errorf("engine: the approval in %s %w; write it with `operator approve`, which reads the strategy from the previous log (ADR 0026, point 5)", source, err)
