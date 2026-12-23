@@ -329,7 +329,7 @@ sell. A Turtle fill's `kind` is entry, add, stop or exit; a target-weight
 (Boost or momentum IRA) fill's `kind` is its side, buy or sell. At every
 later snapshot the tool compares the position the fills imply with the one
 the snapshot reports, instrument by instrument, and lists every comparison,
-not only the failures. A later snapshot of an account holding nothing, after a baseline holding nothing, is still a comparison (one row, instrument `-`, 0 against 0). Fills recorded after an account's last snapshot are not yet checked against anything: `reconcile` prints the table and then exits with status 1 and `N fills not yet covered by a snapshot`, unless you give `-allow-trailing-fills` (when another journal compared nothing, see "compared nothing" below). After a comparison the snapshot becomes the new
+not only the failures. A later snapshot of an account holding nothing, after a baseline holding nothing, is still a comparison (one row, instrument `-`, 0 against 0). Fills recorded after an account's last snapshot are not yet checked against anything: `reconcile` prints the table and then exits with status 1 and `N fills not yet covered by a snapshot`, unless you give `-allow-trailing-fills` (when any journal compared nothing, this one included, see "compared nothing" below). After a comparison the snapshot becomes the new
 starting point, so one mismatch is reported once and not repeated.
 
 A split moves the position the way the engine counts that account's
