@@ -75,10 +75,13 @@ keep it in place and resolve the disk fault. A second write to that name
 will be refused.
 
 Massive request logs and errors use fixed endpoint names such as
-`grouped bars` and `tickers`. An error from one instrument's or one
-session's fetch also starts with the configured ticker and view, such as
+`grouped bars` and `tickers`. The error for a failed request or page of one
+instrument's bars or dividends, one session's ticker listing, or a
+recorded session's grouped bars also starts with the configured ticker
+and view, such as
 `SPY raw daily bars: `, or the session, such as
-`grouped bars for 2026-11-27: ` or `tickers for 2026-11-27: `.
+`tickers for 2026-11-27: `, and `grouped bars for 2026-11-27: ` when
+the backfill or the daily job records a session's grouped bars.
 A retry reports HTTP 429 and the wait.
 Request paths, query strings and the vendor's HTTP error text stay out
 of these messages.
