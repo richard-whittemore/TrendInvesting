@@ -74,11 +74,13 @@ def steal_state(text):
     corrupt-record path rather than a crash or a silently trusted value
     (docs/live-trading/lessons-2026-10.md L8: a failed reading is visible,
     never a crash or a zero):
-    - an integer too large for a float (math.isfinite raises OverflowError)
-      or JSON nested too deep to decode (RecursionError);
-    - a tick counter beyond 64 bits, or more steal ticks than total ticks;
-    - totals no run leaves: high and low both running, an open episode whose
-      low run already reached STEAL_SECONDS, or a closed one whose high run did.
+    - an integer too large for a float (math.isfinite raises OverflowError),
+      JSON nested too deep to decode (RecursionError), or a repeated key;
+    - no last reading (every written record holds one), a tick counter
+      beyond 64 bits, or more steal ticks than total ticks;
+    - totals no run leaves: high and low both running, a run shorter than
+      one STEAL_SHORTEST_SECONDS reading, an open episode whose low run
+      already reached STEAL_SECONDS, or a closed one whose high run did.
     """
     def number(value):
         try:
@@ -86,18 +88,16 @@ def steal_state(text):
         except OverflowError:
             return False
 
-    try:
-        state = json.loads(text)
-    except RecursionError:
-        raise ValueError("nested too deep") from None
+    state = strict_json(text)
     if not isinstance(state, dict):
         raise ValueError("not an object")
     last, high, low, episode = (state.get(key) for key in ("last", "high_seconds", "low_seconds", "episode"))
     if not (number(high) and number(low) and type(episode) is bool):
         raise ValueError("malformed totals")
-    if (high > 0 and low > 0) or (episode and low >= STEAL_SECONDS) or (not episode and high >= STEAL_SECONDS):
+    if ((high > 0 and low > 0) or 0 < high < STEAL_SHORTEST_SECONDS or 0 < low < STEAL_SHORTEST_SECONDS
+            or (episode and low >= STEAL_SECONDS) or (not episode and high >= STEAL_SECONDS)):
         raise ValueError("inconsistent totals")
-    if last is not None and not (isinstance(last, dict) and isinstance(last.get("boot"), str)
+    if not (isinstance(last, dict) and isinstance(last.get("boot"), str)
                                  and number(last.get("uptime"))
                                  and all(valid_bytes(last.get(key)) for key in ("total_ticks", "steal_ticks"))
                                  and last["steal_ticks"] <= last["total_ticks"]):
@@ -219,8 +219,32 @@ def sample(record, week_start, *, now=None, systemctl=run_systemctl, meminfo=Pat
 
 
 def valid_bytes(value):
-    """A counter as the kernel and systemd keep it: an int in [0, 2**64)."""
-    return type(value) is int and 0 <= value < 2**64
+    """A measured counter: an int in [0, 2**64 - 1).
+
+    The kernel's and systemd's counters are unsigned 64-bit, and systemd
+    reports an unavailable one as UINT64_MAX, which counter() records as null
+    (lessons-2026-10.md L1: inactive or unavailable counters are null, never
+    invented values).
+    """
+    return type(value) is int and 0 <= value < 2**64 - 1
+
+
+def strict_json(text):
+    """json.loads, refusing a repeated key or nesting too deep with ValueError.
+
+    json.loads keeps a repeated key's last value and raises RecursionError on
+    deep nesting; both would let a corrupt record pass or escape its handler.
+    """
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("repeated key")
+        return dict(pairs)
+
+    try:
+        return json.loads(text, object_pairs_hook=unique)
+    except RecursionError:
+        raise ValueError("nested too deep") from None
 
 
 def stats(values):
@@ -241,7 +265,7 @@ def report(record, week_start):
         fcntl.flock(stream, fcntl.LOCK_SH)
         for number, line in enumerate(stream, 1):
             try:
-                row = json.loads(line)
+                row = strict_json(line)
                 if row["schema_version"] != 1 or row["week_start"] != week_start:
                     raise ValueError("schema or week differs")
                 at = datetime.fromisoformat(row["at"])
@@ -264,6 +288,10 @@ def report(record, week_start):
                             raise ValueError("invalid unit counter")
                     if not isinstance(unit["active_state"], str):
                         raise ValueError("invalid unit state")
+                    # The sampler refuses an active unit without both counters.
+                    if (unit["active_state"] in ("active", "activating", "reloading")
+                            and (unit["current_bytes"] is None or unit["peak_bytes"] is None)):
+                        raise ValueError("active unit without memory counters")
                 rows.append((at, row))
                 days[at.date().isoformat()] += 1
             except (ValueError, KeyError, TypeError, AttributeError) as err:

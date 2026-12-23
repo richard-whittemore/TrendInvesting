@@ -82,7 +82,10 @@ class MemoryRecordTests(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
 
     def test_a_counter_beyond_64_bits_or_a_non_text_state_refuses_the_report(self):
-        for key, value in (("current_bytes", 2**64), ("peak_bytes", 10**400), ("active_state", ["active"])):
+        for key, value in (("current_bytes", 2**64), ("peak_bytes", 10**400), ("active_state", ["active"]),
+                           # systemd's unavailable marker, and an active unit without a counter,
+                           # are never measurements (the sampler records null or refuses).
+                           ("peak_bytes", 2**64 - 1), ("current_bytes", None), ("peak_bytes", None)):
             with self.subTest(key=key):
                 self.samples()
                 rows = [json.loads(line) for line in self.record.read_text().splitlines()]
@@ -98,6 +101,24 @@ class MemoryRecordTests(unittest.TestCase):
         self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
         result = self.report()
         self.assertIn("invalid record line 1", result.stderr)
+
+    def test_a_line_nested_too_deep_refuses_the_report_with_its_number(self):
+        self.samples()
+        with self.record.open("a") as stream:
+            stream.write("[" * 10**6 + "]" * 10**6 + "\n")
+        result = self.report()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid record line 22", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_an_inactive_unit_without_counters_is_still_a_reading(self):
+        self.samples()
+        rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+        rows[0]["units"]["ti-engine@roth-ira.service"].update(current_bytes=None, peak_bytes=None,
+                                                             active_state="inactive")
+        self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        result = self.report()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_each_missing_day_fails_loudly(self):
         for day in range(7):
@@ -233,7 +254,11 @@ class CpuStealTests(unittest.TestCase):
         # for long enough to open.
         steal = self.memory.STEAL_SECONDS
         bad += [dict(good, high_seconds=60, low_seconds=60), dict(good, episode=True, low_seconds=steal),
-                dict(good, episode=False, high_seconds=steal)]
+                dict(good, episode=False, high_seconds=steal),
+                # A run only ever adds a reading of at least STEAL_SHORTEST_SECONDS.
+                dict(good, episode=True, low_seconds=30), dict(good, high_seconds=30),
+                # Every record the check writes holds its last reading.
+                dict(good, last=None), {k: v for k, v in good.items() if k != "last"}]
         for record in bad:
             with self.subTest(record=record):
                 self.said.clear()
@@ -249,6 +274,21 @@ class CpuStealTests(unittest.TestCase):
         self.assertTrue(self.read(5), "an episode may have been open, so it is taken as open")
         self.assertIn("corrupt", self.said[-1])
         self.assertEqual([self.read(5) for _ in range(3)], [True, True, False])
+
+    def test_a_repeated_key_in_the_record_is_corrupt(self):
+        self.read(58), self.read(58)
+        self.assertTrue(self.read(58))
+        self.assertTrue(self.read(5), "one low reading: open, low_seconds 300")
+        good = json.loads(self.state.read_text())
+        last = json.dumps(good["last"])
+        texts = [json.dumps(good)[:-1] + ', "episode": false}',
+                 json.dumps(dict(good, last=None))[:-1].replace('"last": null', '"last": ' + last[:-1]
+                                                                 + ', "boot": "boot-b"}')]
+        for text in texts:
+            with self.subTest(text=text):
+                self.state.write_text(text)
+                self.assertTrue(self.read(5), "an episode may have been open, so it is taken as open")
+                self.assertIn("corrupt", self.said[-1])
 
     def test_a_record_emptied_during_an_episode_does_not_end_it(self):
         self.read(58), self.read(58)
