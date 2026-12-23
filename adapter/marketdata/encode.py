@@ -421,7 +421,7 @@ def _universe_rows(directory, day, rec, max_age_days, named, listing=None):
         if not isinstance(sym, str) or not sym or not isinstance(kind, str) or not kind:
             raise Malformed("universe {} has a reference ticker {!r}".format(day, t))
         # Reference row order must never decide Momentum eligibility
-        # (manual, Market data, "Encoding"; ADR 0026 point 5).
+        # (manual, Market data, "Encoding"; ADR 0026 point 1, "Universe").
         if sym in types and types[sym] != kind:
             raise Malformed("universe {} has conflicting reference types for {}: {!r} and {!r}".format(
                 day, sym, types[sym], kind))

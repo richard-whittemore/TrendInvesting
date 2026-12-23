@@ -203,6 +203,18 @@ class UniverseTest(unittest.TestCase):
                 for detail in (LAST.isoformat(), "CS", "ETF"):
                     self.assertIn(detail, str(error.exception))
 
+    def test_conflicting_reference_types_refuse_the_whole_stream(self):
+        with tempfile.TemporaryDirectory() as d:
+            build(d)
+            path = os.path.join(d, "universe_2026-11-30.json")
+            rec = record.read(path)
+            os.remove(path)
+            first = next(t for t in rec["tickers"] if t["ticker"] == "AAA")
+            rec["tickers"].append(dict(first, type="ETF" if first["type"] != "ETF" else "CS"))
+            record.write(d, rec)
+            with self.assertRaisesRegex(encode.Malformed, "conflicting reference types for AAA"):
+                run(d)
+
     def test_identical_reference_rows_count_once(self):
         rows = self.rows_with_reference_types("CS", "CS")
         self.assertEqual([(r["instrument_id"], r["type"]) for r in rows], [("AAA", "CS")])
