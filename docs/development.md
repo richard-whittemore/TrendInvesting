@@ -306,11 +306,14 @@ does not fail a run. The versions and checksums are unchanged by this.
   every `.yml` and `.yaml` file in `.github/workflows/` for shell overrides,
   regardless of layout, indentation or comment position. It refuses
   `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
-  of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `)
+  of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
   a quoted mapping key (`'key':`, `"key":`), or a carriage return or Unicode
   line break (U+0085, U+2028, U+2029). These patterns apply inside comments
   and quoted values too. The Go-module prefetch check also refuses a workflow
-  with a job heading other than two spaces, a lowercase name and a colon.
+  with a line at two spaces that is not a job heading (a lowercase name and a
+  colon), or
+  with any top-level key after `jobs:`. Workflow files are read with their
+  line endings untranslated.
   To recognise a download, the guard still requires the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.

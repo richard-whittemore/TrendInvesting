@@ -471,6 +471,12 @@ def workflow_paths(directory=ROOT / ".github/workflows"):
     return sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")])
 
 
+def read_workflow(path):
+    """A workflow's text with its line endings untranslated, so a carriage return reaches the refusals."""
+    with open(path, encoding="utf-8", newline="") as file:
+        return file.read()
+
+
 def refused(workflow):
     """The refusals the workflow's text trips (docs/development.md, "Retried downloads")."""
     return [name for name, pattern in REFUSED.items() if pattern.search(workflow)]
@@ -579,7 +585,7 @@ class DownloadRetryTest(unittest.TestCase):
     def test_every_workflow_download_retries_and_is_checksummed(self):
         found = 0
         for path in workflow_paths():
-            count, bad = self.downloads(path.read_text())
+            count, bad = self.downloads(read_workflow(path))
             found += count
             with self.subTest(file=path.name):
                 self.assertEqual(bad, [])
@@ -643,6 +649,14 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertIn("line break", refused(changed))
                 self.assertTrue(self.downloads(changed)[1])
 
+    def test_a_carriage_return_in_a_workflow_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for ending in ("\r\n", "\r"):
+                with self.subTest(ending=repr(ending)):
+                    path = Path(folder, "tools.yml")
+                    path.write_bytes(("name: Tools" + ending + "jobs: {}" + ending).encode())
+                    self.assertIn("line break", refused(read_workflow(path)))
+
     def test_shell_negation_in_a_run_block_is_allowed(self):
         self.assertEqual(refused("      - run: |\n          if ! cmd; then exit 1; fi\n"), [])
 
@@ -700,7 +714,7 @@ class DownloadRetryTest(unittest.TestCase):
         mutation = (ROOT / ".github/workflows/mutation.yml").read_text()
         for path in workflow_paths():
             with self.subTest(file=path.name):
-                self.assertEqual(refused(path.read_text()), [])
+                self.assertEqual(refused(read_workflow(path)), [])
         for name, repros in self.REPROS.items():
             for repro in repros:
                 with self.subTest(name=name, repro=repro):
@@ -781,6 +795,9 @@ class DownloadRetryTest(unittest.TestCase):
             return False
         # Every job must be one the guard can split out, or a later job's steps could stand for this one's.
         section = workflow.split("\njobs:\n", 1)[1].splitlines()
+        # jobs must be the last top-level key, or a later key's text could stand for this job's steps.
+        if any(line[:1] not in ("", " ", "#") for line in section):
+            return False
         if any(re.match(r"  \S", line) and not re.fullmatch(r"  ([a-z0-9-]+):", line)
                and not line.lstrip().startswith("#") for line in section):
             return False
@@ -821,6 +838,20 @@ jobs:
     steps: # tools
       - run: go tool staticcheck ./...
   other_job:
+    steps:
+      - run: ./scripts/go-mod-download.sh
+      - run: make mutation
+"""
+        self.assertFalse(self.has_go_prefetch(workflow, "tools", "make mutation"))
+
+    def test_a_key_after_the_jobs_cannot_supply_the_prefetch(self):
+        workflow = """name: Tools
+jobs:
+  tools:
+    steps: # real
+      - run: go tool staticcheck ./...
+run-name: |
+  tools:
     steps:
       - run: ./scripts/go-mod-download.sh
       - run: make mutation
