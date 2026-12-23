@@ -489,3 +489,27 @@ func TestAccountNumbersAreMaskedWhenTheKeyCarriesNone(t *testing.T) {
 		}
 	}
 }
+
+// A malformed escape before a long run of DU with no digit is masked in
+// linear time: a persistent record like it must not spend the reporter's
+// service deadline rescanning shorter and shorter tails, and masking still
+// fails closed on an account after it (ADR 0028; alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
+	long := `\q` + strings.Repeat("DU", 100000)
+	done := make(chan report.Alert, 1)
+	go func() {
+		done <- phoneCopy(report.Alert{Body: "delivery " + long + " and " + `\q` + strings.Repeat("DU", 50000) + "U0000003"})
+	}()
+	select {
+	case got := <-done:
+		if strings.Contains(got.Body, "U0000003") {
+			t.Errorf("account number after a long malformed escape reached the phone copy")
+		}
+		if !strings.HasPrefix(got.Body, "delivery "+long+" and ") {
+			t.Errorf("the digit-free run was changed: %.80q", got.Body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("masking a long malformed escape took more than 10s")
+	}
+}
