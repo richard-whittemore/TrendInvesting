@@ -202,6 +202,9 @@ func TestTheCommandRefusesWhatItCannotCompare(t *testing.T) {
 	}{
 		"no input":                     {nil, "nothing to compare"},
 		"a bad flag":                   {[]string{"-nope"}, "flag provided but not defined"},
+		"stray at start":               {[]string{"first", "-momentum", "A=" + good, "-months", "A=2009-06"}, `unexpected argument "first"`},
+		"stray in middle":              {[]string{"-momentum", "A=" + good, "middle", "-months", "A=2009-06"}, `unexpected argument "middle"`},
+		"stray at end":                 {[]string{"-momentum", "A=" + good, "-months", "A=2009-06", "last"}, `unexpected argument "last"`},
 		"a run without a name":         {[]string{"-boost", good}, "NAME=VALUE"},
 		"a run named twice":            {[]string{"-boost", "A=" + good, "-boost", "A=" + good}, "named twice"},
 		"months for no run":            {[]string{"-momentum", "A=" + good, "-months", "A=2009-06", "-months", "B=2009-06"}, "B has months but no export"},

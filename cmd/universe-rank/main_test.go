@@ -49,6 +49,9 @@ func TestRankRefusesWhatTheRunWouldRefuse(t *testing.T) {
 		want string
 	}{
 		"no configuration":                {nil, "", "-config"},
+		"stray at start":                  {[]string{"first", "-config", config}, "", `unexpected argument "first"`},
+		"stray in middle":                 {[]string{"-config", config, "middle", "-config", "testdata/none.json"}, "", `unexpected argument "middle"`},
+		"stray at end":                    {[]string{"-config", config, "last"}, "", `unexpected argument "last"`},
 		"missing configuration":           {[]string{"-config", "testdata/none.json"}, "", "no such file"},
 		"not JSON":                        {[]string{"-config", config}, "{", "line 1"},
 		"unknown field":                   {[]string{"-config", config}, `{"universe":{},"next":"2026-12-01"}` + "\n", "unknown field"},
