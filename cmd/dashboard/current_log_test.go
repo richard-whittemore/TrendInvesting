@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -22,11 +23,26 @@ import (
 type faultyFile struct {
 	f    *os.File
 	left int
+	// joined has the fault joined beside io.EOF.
+	joined bool
+	stall  bool
+	empty  int
 }
 
 func (f *faultyFile) Read(p []byte) (int, error) {
 	if f.left == 0 {
-		return 0, &fs.PathError{Op: "read", Path: f.f.Name(), Err: errors.New("input/output error")}
+		if f.stall {
+			if f.empty == 100 {
+				return 0, io.EOF
+			}
+			f.empty++
+			return 0, nil
+		}
+		fault := error(&fs.PathError{Op: "read", Path: f.f.Name(), Err: errors.New("input/output error")})
+		if f.joined {
+			fault = errors.Join(io.EOF, fault)
+		}
+		return 0, fault
 	}
 	n, err := f.f.Read(p[:min(len(p), f.left)])
 	f.left -= n
@@ -104,7 +120,7 @@ func TestACurrentLogWhoseReadFailsPartWayIsUnavailable(t *testing.T) {
 	}
 	committed := strings.LastIndex(strings.TrimRight(string(raw), "\n"), "\n") + 1
 	for name, tc := range currentLogSources(path) {
-		for cut, left := range map[string]int{"at once": 0, "inside a record": committed - 20, "between records": committed} {
+		for cut, left := range map[string]int{"at once": 0, "inside a record": committed - 20, "between records": committed, "at the end, joined with io.EOF": len(raw), "stall": len(raw)} {
 			t.Run(name+", "+cut, func(t *testing.T) {
 				opened := 0
 				logs := newLogCache(os.ReadFile, func(p string) (io.ReadCloser, error) {
@@ -113,7 +129,9 @@ func TestACurrentLogWhoseReadFailsPartWayIsUnavailable(t *testing.T) {
 					if err != nil || opened <= tc.opens {
 						return f, err
 					}
-					return &faultyFile{f: f, left: left}, nil
+					// Only a bare io.EOF is the end of the file (the io.Reader
+					// contract): a fault joined beside it is a read fault.
+					return &faultyFile{f: f, left: left, joined: left == len(raw), stall: cut == "stall"}, nil
 				})
 				h := newHandlerCached(tc.src, "SPY", logs)
 				body := get(h, http.MethodGet, "/api/summary.json").Body.String()
@@ -125,6 +143,27 @@ func TestACurrentLogWhoseReadFailsPartWayIsUnavailable(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTheNextRequestRetriesAFailedLogStartOnAnUnchangedFile(t *testing.T) {
+	dir := t.TempDir()
+	writeRun(t, dir, "run1.log", approval("", ""), 0, at(1), halted(t, 2))
+	first := true
+	logs := newLogCache(os.ReadFile, func(path string) (io.ReadCloser, error) {
+		f, err := os.Open(path)
+		if err != nil || !first {
+			return f, err
+		}
+		first = false
+		return &faultyFile{f: f, joined: true}, nil
+	})
+	h := newHandlerCached(source{dirs: []string{dir}}, "SPY", logs)
+	if got := summaryOf(t, h); !strings.Contains(got.Message, "journal unavailable") {
+		t.Fatalf("failed prefix read should make the journal unavailable, got %q", got.Message)
+	}
+	if got := summaryOf(t, h); got.Summary.EngineState != "halted" {
+		t.Fatalf("next request got state %q, message %q", got.Summary.EngineState, got.Message)
 	}
 }
 
@@ -164,5 +203,27 @@ func TestACurrentLogsDamageIsShownForWhatItIs(t *testing.T) {
 	}
 	if rec := get(h, http.MethodGet, "/"); rec.Code != http.StatusInternalServerError || strings.TrimSpace(rec.Body.String()) != "journal unavailable" {
 		t.Errorf("missing: status %d body %q", rec.Code, rec.Body)
+	}
+}
+
+// TestAFaultJoinedWithTheEndIsAReadFault: only a bare io.EOF is the end of the
+// file (the io.Reader contract), so the page's reader takes a fault joined
+// beside io.EOF for a read fault, and the log is unavailable, never one that
+// does not verify.
+func TestAFaultJoinedWithTheEndIsAReadFault(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		faulted bool
+	}{
+		"a bare io.EOF":         {io.EOF, false},
+		"a fault joined beside": {errors.Join(io.EOF, errors.New("input/output error")), true},
+	} {
+		read := &faultRecorder{r: iotest.ErrReader(tc.err)}
+		if _, err := read.Read(make([]byte, 1)); !errors.Is(err, tc.err) {
+			t.Fatalf("%s: Read() = %v, want it passed through", name, err)
+		}
+		if read.faulted != tc.faulted {
+			t.Fatalf("%s: faulted = %t, want %t", name, read.faulted, tc.faulted)
+		}
 	}
 }

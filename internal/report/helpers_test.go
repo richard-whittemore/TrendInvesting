@@ -55,8 +55,21 @@ func (s *stream) add(eventType string, version uint32, id string, at time.Time, 
 	s.out = append(s.out, event.Envelope{
 		ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version,
 		EventTime: at, RecordedAt: at, Sequence: s.seq, Source: testSource(eventType), StrategyVersion: "v", ConfigurationHash: "h",
-		PayloadHash: event.HashPayload(raw), Payload: raw,
+		PayloadHash: event.HashPayload(raw), Payload: raw, CausationID: markCause(eventType, raw),
 	})
+}
+
+// markCause is the cause the engine stamps on a refusal mark, the ID of the
+// input it marks (replay.Stamp), and "" for any other record.
+func markCause(eventType string, raw []byte) string {
+	if eventType != event.InputRefusedEventType {
+		return ""
+	}
+	var mark struct {
+		InputID string `json:"input_id"`
+	}
+	_ = json.Unmarshal(raw, &mark)
+	return mark.InputID
 }
 
 func (s *stream) bar(n int, instrument string, closePrice float64) {

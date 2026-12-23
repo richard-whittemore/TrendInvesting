@@ -29,7 +29,7 @@ type saleRun struct {
 	groups [][]journal.Entry
 }
 
-const saleRunVersion = "boost/test"
+const saleRunVersion = "boost/" + targetweight.RulesVersion + "+test"
 
 // saleAccount is a synthetic paper account.
 const saleAccount = "DUBOOST"
@@ -631,7 +631,7 @@ func TestACancellationOnlyTheGateRefusedNeedsTheBook(t *testing.T) {
 		{Kind: journal.KindInput, Envelope: event.Envelope{ID: "session", Type: event.SessionClosedEventType}},
 		{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "released", Type: event.OrderReleasedEventType, SchemaVersion: sale.SchemaVersion(), Payload: encoded(t, sale)}},
 		{Kind: journal.KindInput, Envelope: event.Envelope{ID: "cancel", Type: event.OrderLifecycleEventType, SchemaVersion: event.OrderLifecycleLimitVersion, Payload: encoded(t, cancel)}},
-		{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "input-refused:cancel", Type: event.InputRefusedEventType, SchemaVersion: event.InputRefusedSchemaVersion, Payload: encoded(t, mark)}},
+		{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "input-refused:cancel", Type: event.InputRefusedEventType, SchemaVersion: event.InputRefusedSchemaVersion, CausationID: "cancel", Payload: encoded(t, mark)}},
 	}
 	var b strings.Builder
 	if !writeRefusedSaleReports(&b, "run-1.log", entries, restart.EndState{Momentum: true}, false) ||
@@ -682,7 +682,7 @@ func TestTheApprovalSaysWhenItCannotReadTheSalesReports(t *testing.T) {
 func TestAProcessingFailureNeedsTheBook(t *testing.T) {
 	dir := t.TempDir()
 	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
-	mark := event.Envelope{ID: "input-processing-failed:x", Type: event.InputRefusedEventType, SchemaVersion: event.InputProcessingFailedVersion,
+	mark := event.Envelope{ID: "input-processing-failed:x", Type: event.InputRefusedEventType, SchemaVersion: event.InputProcessingFailedVersion, CausationID: "x",
 		Payload: encoded(t, event.InputProcessingFailedPayload{InputID: "x", InputType: event.OrderRetiredEventType, Outcome: event.OutcomeProcessingFailed, Reason: "the count is broken"})}
 	endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{"x": mark},
 		event.Envelope{ID: "x", Type: event.OrderRetiredEventType, SchemaVersion: event.OrderRetiredSchemaVersion, Payload: encoded(t, map[string]string{"client_order_id": "tw-sell"})})

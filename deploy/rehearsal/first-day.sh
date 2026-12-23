@@ -503,17 +503,16 @@ import json
 import sys
 with open(sys.argv[1]) as source:
     rule = json.load(source)["execution"]["share_quantity"]
-# ADR 0026 D7-F uses fractional cash snapshots; D7-L keeps whole-share cash snapshots.
-print({"fractional": 6, "minimum-lot": 4}[rule])
+# ADR 0026 D7-F uses version-6 cash snapshots; D7-L is refused at start
+# (ADR 0026, "Note (2026-12-23): D7-L is retired"), so no other rule reaches this step.
+print({"fractional": 6}[rule])
 PYTHON
 )
 grep '"type":"account.snapshot"' "$ira_engines/run-ira-2026-10-29.log" | grep -q "\"schema_version\":${snapshot_version}[,}]" || fail "the IRA engine journalled no version-$snapshot_version account snapshot"
 grep '"type":"market.mark.recorded"' "$ira_engines/run-ira-2026-10-29.log" | grep -q '"con_id":' || fail "the IRA engine journalled no mark with its contract"
 if grep -q '"send":true' "$ira_engines/run-ira-2026-10-29.log"; then fail "the IRA's dry-run engine released an order to be sent"; fi
-# The documented example shows D7-F. Check the exact version selected by
-# this account's rule, retaining D7-L's version 4 and its lack of holdings output.
+# The documented example shows D7-F, the only rule accepted at start.
 remap_expr="s/account snapshot version 6 /account snapshot version $snapshot_version /"
-if test "$snapshot_version" = 4; then remap_expr+=';/~ probe: ok holdings:/d'; fi
 step ira-probe
 remap_expr='s/^$//'
 # A start whose configuration names another client ID never connects: the

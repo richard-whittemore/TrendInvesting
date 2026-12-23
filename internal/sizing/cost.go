@@ -13,11 +13,12 @@ type CommissionSchedule struct {
 
 // Commission returns ADR 0013's charge on one order of quantity executed at
 // price: the rate, then the floor, then the ceiling. The ceiling is a cap on
-// the charge, so it overrides the floor. internal/strategy bounds a hold
-// with this function, and the retired fill simulator (kept at the
-// turtle-final tag, ADR 0029) charged every fill with it, so the charge a
-// fill paid and the charge its hold reserved were one arithmetic (ADR 0013,
-// as amended 2026-09-24).
+// the charge, so it overrides the floor. The retired Turtle reducer bounded a
+// hold with this function, through WorstCaseBuyCost, and the retired fill
+// simulator charged every fill with it (both kept at the turtle-final tag,
+// ADR 0029), so the charge a fill paid and the charge its hold reserved were
+// one arithmetic (ADR 0013, as amended 2026-09-24). Removing those two
+// retired callers left no production call path to it outside this package.
 //
 // The charge never falls as price rises: the rate and floor do not depend on
 // price, and the ceiling grows with it. That is what lets a hold charged at
@@ -62,8 +63,9 @@ func PriceCap(level, gapBufferN, n float64) (float64, bool) {
 // The boolean reports whether the cost is a finite figure.
 func WorstCaseBuyCost(quantity int64, priceCap, slippageN, n, dollarsPerPoint float64, schedule CommissionSchedule) (float64, bool) {
 	price := priceCap + Product(slippageN, n)
-	// Rounded before the addition, as internal/strategy rounds a fill's
-	// trade value before adding its commission (ADR 0017).
+	// Rounded before the addition, as the retired Turtle reducer (kept at
+	// the turtle-final tag, ADR 0029) rounded a fill's trade value before
+	// adding its commission (ADR 0017).
 	trade := float64(float64(quantity) * price * dollarsPerPoint)
 	commission, ok := Commission(quantity, price, dollarsPerPoint, schedule)
 	cost := trade + commission

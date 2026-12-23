@@ -14,10 +14,10 @@ import (
 )
 
 func TestACancelledReplayStops(t *testing.T) {
-	recovery := recorded(t, echo{version: "v"}, sessionInputs(t))
+	recovery := recorded(t, echo{version: testVersion}, sessionInputs(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Replay(ctx, recovery, echo{version: "v"}); !errors.Is(err, context.Canceled) {
+	if _, err := Replay(ctx, recovery, echo{version: testVersion}, testVersion); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Replay = %v, want the cancellation", err)
 	}
 }
@@ -76,9 +76,153 @@ func TestDeclareMarksEachCoveredDifferenceAndTheDeclarationsUsed(t *testing.T) {
 	}
 }
 
+func TestDeclareRepeatedDifferences(t *testing.T) {
+	// Both committed Momentum 1.43.0 logs record this release on the
+	// same date with different payloads (docs/manual/shadow-replay.md,
+	// "Declaring an expected difference").
+	diff := Difference{Kind: KindChanged, Type: event.OrderReleasedEventType,
+		Session: "2025-01-31", ID: "risk-order-released:tw-7b9fecbc0909ec2bb6afb26f"}
+	exact := Declaration{Strategy: "momentum", RecordType: diff.Type, Kind: diff.Kind,
+		Session: diff.Session, RecordID: diff.ID}
+
+	t.Run("one entry across two logs", func(t *testing.T) {
+		declarations := []Declaration{exact}
+		logs := []LogReport{
+			{Name: "momentum-1.43.0-held.log", Strategy: "momentum", Account: "trad-ira"},
+			{Name: "momentum-1.43.0.log", Strategy: "momentum", Account: "trad-ira"},
+		}
+		used := map[int]bool{}
+		for i := range logs {
+			logs[i].Run = Run{Sessions: []string{diff.Session}, Differences: []Difference{diff}}
+			Declare(logs[i].Strategy, &logs[i].Run, declarations, used)
+		}
+		if logs[0].Run.Differences[0].Declared != &declarations[0] || logs[1].Run.Differences[0].Declared != nil {
+			t.Error("one exact declaration must cover only the first log's difference")
+		}
+		var out bytes.Buffer
+		pass, err := WriteReport(&out, "candidate", logs)
+		if err != nil || pass || !strings.Contains(out.String(), "FAIL: 1 undeclared difference(s)") {
+			t.Errorf("WriteReport = %v, %v, want one undeclared difference:\n%s", pass, err, out.String())
+		}
+	})
+
+	t.Run("one entry within a log", func(t *testing.T) {
+		declarations := []Declaration{exact}
+		run := Run{Differences: []Difference{diff, diff}}
+		Declare("momentum", &run, declarations, map[int]bool{})
+		if run.Differences[0].Declared != &declarations[0] || run.Differences[1].Declared != nil {
+			t.Error("one exact declaration must cover only the first difference in the log")
+		}
+	})
+
+	t.Run("two identical entries", func(t *testing.T) {
+		declarations := []Declaration{exact, exact}
+		run := Run{Differences: []Difference{diff, diff}}
+		used := map[int]bool{}
+		Declare("momentum", &run, declarations, used)
+		for i, d := range run.Differences {
+			if d.Declared != &declarations[i] || !used[i] {
+				t.Errorf("difference %d should use declaration %d, used = %v", i, i, used)
+			}
+		}
+	})
+
+	for _, tc := range []struct{ name, session, id string }{
+		{"no session", "", diff.ID},
+		{"no record ID", diff.Session, ""},
+		{"record prefix", diff.Session, "risk-order-released:*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broad := exact
+			broad.Session, broad.RecordID = tc.session, tc.id
+			declarations := []Declaration{broad}
+			run := Run{Differences: []Difference{diff, diff}}
+			Declare("momentum", &run, declarations, map[int]bool{})
+			for i, d := range run.Differences {
+				if d.Declared != &declarations[0] {
+					t.Errorf("broad declaration missed difference %d", i)
+				}
+			}
+		})
+	}
+}
+
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// TestFailureAdviceMatchesTheCause checks the final verdict against
+// docs/manual/shadow-replay.md, "Reading the result" and "Declaring an
+// expected difference". A declaration cannot repair missing evidence.
+func TestFailureAdviceMatchesTheCause(t *testing.T) {
+	const (
+		repair   = "Repair the defect or obtain complete, valid evidence."
+		review   = "Fix unintended differences. Declare only reviewed, intentional changes."
+		copyLogs = "Copy the complete running logs and re-run."
+	)
+	current := LogReport{Name: "run.log", Strategy: "boost", Account: "joint", Run: Run{Sessions: []string{"2026-01-05"}}}
+	unreadable := LogReport{Name: "damaged.log", Failure: "the log cannot be read"}
+	missing := LogReport{Name: "missing.log", Failure: "no such file", Missing: true}
+	empty := LogReport{Name: "ira.log", Strategy: "momentum", Account: "trad-ira"}
+	changed := current
+	changed.Run.Differences = []Difference{{Kind: KindChanged}}
+	stopped := current
+	stopped.Run.Stopped = "duplicate input"
+	refused := current
+	refused.Run.UnmatchedRefusedCloses = []string{"2026-01-06"}
+	refused.Run.Differences = []Difference{{Kind: KindChanged, Declared: &Declaration{}}}
+	unrecorded := current
+	unrecorded.Run.Stopped = "input not recorded"
+	unrecorded.Run.Differences = []Difference{{Kind: KindNotRecorded}}
+	identity := current
+	identity.Run.Differences = []Difference{{Kind: KindIdentity}}
+	rehashed := empty
+	rehashed.Undeclarable = true
+	rehashed.Run.Stopped = "configuration hash mismatch"
+	rehashed.Run.Differences = []Difference{{Kind: KindConfiguration}}
+	unnamed := LogReport{Name: "old.log", OlderRules: true, Failure: "cannot read account"}
+	olderIdentity := current
+	olderIdentity.Name = "older.log"
+	olderIdentity.OlderRules = true
+	olderIdentity.Run.Differences = []Difference{{Kind: KindIdentity}}
+	olderRefused := LogReport{Name: "older.log", Strategy: "boost", Account: "joint", OlderRules: true, IdentityRefused: true, Failure: "the candidate composed strategy_id"}
+
+	for _, tc := range []struct {
+		name   string
+		logs   []LogReport
+		advice string
+	}{
+		{"no log", nil, copyLogs},
+		{"no session", []LogReport{current, empty}, copyLogs},
+		{"missing file beside a valid run", []LogReport{current, missing}, copyLogs},
+		{"unreadable log", []LogReport{unreadable}, repair},
+		{"stopped replay", []LogReport{stopped}, repair},
+		{"refused close with declared difference", []LogReport{refused}, repair},
+		{"older log missing account", []LogReport{current, unnamed}, repair},
+		{"input not recorded", []LogReport{unrecorded}, repair},
+		{"wrong strategy identity", []LogReport{identity}, repair},
+		{"older log with a strategy identity difference", []LogReport{current, olderIdentity}, repair},
+		{"older log whose candidate identity was refused", []LogReport{current, olderRefused}, repair},
+		{"configuration hash mismatch", []LogReport{rehashed}, repair + " " + copyLogs},
+		{"undeclared difference", []LogReport{changed}, review},
+		{"multiple causes", []LogReport{changed, unreadable, missing}, repair + " " + review + " " + copyLogs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			pass, err := WriteReport(&out, "b", tc.logs)
+			text := out.String()
+			lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+			last := lines[len(lines)-1]
+			if err != nil || pass || strings.Count(text, "\nFAIL: ") != 1 || !strings.HasPrefix(last, "FAIL: ") {
+				t.Fatalf("want a single final FAIL line, got %v, %v\n%s", pass, err, text)
+			}
+			want := "Do not approve installing this build. " + tc.advice + " (docs/manual/shadow-replay.md)"
+			if !strings.HasSuffix(last, want) {
+				t.Errorf("want advice %q, got %q", want, last)
+			}
+		})
+	}
+}
 
 func TestTheReportStatesRefusalsStopsAndUnusedDeclarations(t *testing.T) {
 	logs := []LogReport{{Name: "a.log", Strategy: "momentum", Account: "trad-ira", Mode: "paper", Torn: &journal.TornTail{Offset: 100, Length: 7},

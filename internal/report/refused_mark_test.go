@@ -480,6 +480,77 @@ func TestDashboardDamagedBoostSaleRefusal(t *testing.T) {
 	}
 }
 
+// A misplaced refusal disputes the fill it names even when the next
+// input's group holds the mark (ADR 0027). The orders then do not read:
+// the page keeps no verdict, so the disputed fill completes nothing, and
+// warns urgently with the sale's outcome unknown (fail closed, AGENTS.md).
+func TestDashboardMisplacedRefusalDisputesLateFullFill(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(2, "late", "sale", 20)
+	s.broker(3, "", false)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:late", day(3),
+		event.InputRefusedPayload{InputID: "late", InputType: event.FillEventType, Reason: markedReason})
+	got, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := ofKind(got, report.KindJournalRefused)
+	if len(warnings) != 1 || len(ofKind(got, report.KindSaleFilled)) != 0 || len(ofKind(got, report.KindSaleFailed)) != 0 {
+		t.Fatalf("want only the unreadable orders warning, got %+v", got)
+	}
+	checkUnknownSale(t, warnings[0], "sale")
+
+	// Without a readable ID the mark could name even the cancellation.
+	s.rewrite(len(s.out)-1, map[string]int{"input_id": 7})
+	got, err = report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ofKind(got, report.KindSaleFailed)) != 0 || len(ofKind(got, report.KindSaleFilled)) != 0 {
+		t.Error("dashboard retained a verdict despite an unreadable input ID")
+	}
+}
+
+// A damaged mark leaves that fill and later fills undecided. It does
+// not undo a known refusal earlier in the log (journal.Refusals).
+func TestDashboardUndecidableLateFill(t *testing.T) {
+	s := newStream(t)
+	for _, id := range []string{"refused", "damaged", "later"} {
+		s.salePlanned(0, id)
+		s.saleReleased(0, id, true)
+		s.twFill(0, "first:"+id, id, 5)
+		s.lifecycle(0, "end:"+id, id, event.OrderLifecycleStatusCanceled)
+	}
+	s.twFill(1, "known", "refused", 15)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:known", day(1),
+		event.InputRefusedPayload{InputID: "known", InputType: event.FillEventType, Reason: markedReason})
+	s.twFill(2, "late", "damaged", 15)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:late", day(2),
+		event.InputRefusedPayload{InputID: "late", InputType: event.FillEventType, Reason: markedReason})
+	s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-processing-failed:late", day(2),
+		event.InputProcessingFailedPayload{InputID: "late", InputType: event.FillEventType, Outcome: event.OutcomeProcessingFailed, Reason: "processing failed"})
+	s.twFill(3, "last", "later", 15)
+	entries := entriesOf(s)
+	if _, _, err := report.JournalAlerts(s.out, entries, "boost"); !errors.Is(err, journal.ErrMoreThanOneMark) {
+		t.Fatalf("reporter error = %v, want journal refused for two marks", err)
+	}
+	got, err := report.JournalAlertsForDashboard(s.out, entries, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 3 || len(ofKind(got, report.KindSaleFilled)) != 3 || len(ofKind(got, report.KindJournalRefused)) != 1 {
+		t.Fatal("want three cancellations, only the original fills and the unreadable orders warning")
+	}
+	// A refused fill that names a sale and fits puts it in doubt too.
+	for _, a := range failed {
+		checkUnreconciledSale(t, a, "5 of 20 filled", "15 unfilled")
+	}
+}
+
 // A processing failure proves the engine counted that input, but still
 // refuses the journal for orders (ADR 0027, note of 2026-12-17).
 func TestDashboardBoostSaleCountedBeforeFailure(t *testing.T) {
@@ -855,5 +926,135 @@ func TestASellReportMarkedTwiceIsNeverReadAsUncounted(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A mark whose ID or type field the placement check cannot read leaves no
+// verdict it can trust, though the case-insensitive mark decoder may accept
+// it: the orders do not read, so the reporter refuses the log and the page
+// warns urgently rather than leaving the sale's outcome out (fail closed,
+// AGENTS.md; ADR 0027, note of 2026-12-17).
+func TestAMarkTheCheckCannotPlaceLeavesTheOrdersUnreadable(t *testing.T) {
+	for name, mark := range map[string]map[string]string{
+		"ID":   {"INPUT_ID": "end", "input_type": event.OrderLifecycleEventType, "reason": markedReason},
+		"type": {"input_id": "end", "INPUT_TYPE": event.OrderLifecycleEventType, "reason": markedReason},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2), mark)
+			entries := entriesOf(s)
+			if _, _, err := report.JournalAlerts(s.out, entries, "boost"); err == nil {
+				t.Fatal("the reporter read orders whose refusal mark it cannot place")
+			}
+			got, err := report.JournalAlertsForDashboard(s.out, entries, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if warnings := ofKind(got, report.KindJournalRefused); len(warnings) != 1 || warnings[0].Severity != report.Urgent {
+				t.Fatalf("order warnings = %+v", warnings)
+			}
+		})
+	}
+}
+
+// Every placement problem refuses the order read, through the exported
+// reader too: a mark naming an input no record carries, cased, repeated or
+// folded field names, a field its version does not declare, a record naming
+// no cause or another input as its cause (in either mark version), and a
+// refusal record filed as an input (fail closed, AGENTS.md; ADR 0027, note
+// of 2026-12-17).
+func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
+	marked := func(raw string) func(*stream) {
+		return func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2), nil)
+			s.out[len(s.out)-1].Payload = json.RawMessage(raw)
+			s.out[len(s.out)-1].PayloadHash = event.HashPayload(json.RawMessage(raw))
+			s.out[len(s.out)-1].CausationID = "end"
+		}
+	}
+	uncaused := func(version uint32, payload any) func(*stream) {
+		return func(s *stream) {
+			s.add(event.InputRefusedEventType, version, "input-refused:end", day(2), payload)
+			s.out[len(s.out)-1].CausationID = ""
+		}
+	}
+	cases := map[string]struct {
+		mark  func(*stream)
+		input bool // the mark is filed as an input
+	}{
+		"an absent input beside a cased ID":               {mark: marked(`{"input_id":"ghost","INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a cased ID":                                      {mark: marked(`{"INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a cased alias before the ID":                     {mark: marked(`{"INPUT_ID":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a repeated ID":                                   {mark: marked(`{"input_id":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a repeated type":                                 {mark: marked(`{"input_id":"end","input_type":"` + event.FillEventType + `","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a repeated empty name first":                     {mark: marked(`{"":0,"":1,"input_id":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a folded alias of a name":                        {mark: marked(`{"input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r","rea\u017fon":"s"}`)},
+		"a version 1 mark declaring a processing failure": {mark: marked(`{"input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","outcome":"` + event.OutcomeProcessingFailed + `","reason":"r"}`)},
+		"a version 1 mark naming no cause": {mark: uncaused(event.InputRefusedSchemaVersion,
+			event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})},
+		"a version 2 mark naming no cause": {mark: uncaused(event.InputProcessingFailedVersion,
+			event.InputProcessingFailedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Outcome: event.OutcomeProcessingFailed, Reason: "r"})},
+		"an unknown version naming no cause": {mark: uncaused(99,
+			event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})},
+		"an unknown version naming another input as its cause": {mark: func(s *stream) {
+			s.add(event.InputRefusedEventType, 99, "input-refused:end", day(2),
+				event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+			s.out[len(s.out)-1].CausationID = "first"
+		}},
+		"a cause naming another input": {mark: func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2),
+				event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+			s.out[len(s.out)-1].CausationID = "first"
+		}},
+		"a mark filed as an input": {mark: func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:first", day(2),
+				event.InputRefusedPayload{InputID: "first", InputType: event.FillEventType, Reason: markedReason})
+		}, input: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 20)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusSubmitted)
+			tc.mark(s)
+			entries := entriesOf(s)
+			if tc.input {
+				entries[len(entries)-1].Kind = journal.KindInput
+			}
+			if _, _, err := report.OrderLifecycles(entries, event.TargetWeightStrategyBoost); err == nil {
+				t.Error("the exported reader read the orders")
+			}
+			if _, _, err := report.JournalAlerts(s.out, entries, "boost"); err == nil {
+				t.Error("the reporter read the orders")
+			}
+			got, err := report.JournalAlertsForDashboard(s.out, entries, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ofKind(got, report.KindSaleFilled)) != 0 || len(ofKind(got, report.KindJournalRefused)) != 1 {
+				t.Errorf("want no sale verdict and one unreadable-orders warning, got %+v", got)
+			}
+		})
+	}
+}
+
+// TestAMarkBeforeAnyInputThatNamesACauseIsUnplaced: a refusal mark the log
+// holds before any input cannot carry its input's ID as its cause, so one
+// that names a cause refuses the order read (fail closed, AGENTS.md; ADR
+// 0027, note of 2026-12-17).
+func TestAMarkBeforeAnyInputThatNamesACauseIsUnplaced(t *testing.T) {
+	s := newStream(t)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(1),
+		event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+	entries := entriesOf(s)
+	_, _, err := report.OrderLifecycles(entries[len(entries)-1:], event.TargetWeightStrategyBoost)
+	if err == nil || !strings.Contains(err.Error(), "follows no input") {
+		t.Errorf("read %v, want the mark refused as following no input", err)
 	}
 }

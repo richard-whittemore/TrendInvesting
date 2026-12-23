@@ -41,7 +41,7 @@ var shadowCandidate = func(c composition) replay.Handler { return c.handler }
 // recorded under the newest rules version a copied log of their strategy
 // records decide the result; one recorded under older rules is replayed and
 // reported (docs/manual/shadow-replay.md, "Logs recorded under older
-// rules"), and a log holding its header alone is reported as an abandoned
+// rules"), and a log holding only a valid header is reported as an abandoned
 // start, with nothing to compare. It needs no broker, socket or market data, and
 // writes nothing: the logs are only read. Everything it prints or returns is
 // masked, since production logs name the broker accounts
@@ -96,7 +96,7 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 			unused = append(unused, d)
 		}
 	}
-	pass, err := shadow.WriteReport(out, build, reports, unused...)
+	pass, err := shadow.WriteReport(shadowReportWriter{ctx, out}, build, reports, unused...)
 	if err != nil {
 		return fmt.Errorf("engine shadow-replay: %w", err)
 	}
@@ -104,6 +104,21 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 		return errors.New("engine shadow-replay: FAIL: this build does not decide every recorded session as production did; see the report above (docs/manual/shadow-replay.md)")
 	}
 	return nil
+}
+
+// shadowReportWriter checks for interruption before the report body and
+// again before the verdict. A blocked body write can outlast the replay's
+// context (docs/manual/shadow-replay.md, "What can go wrong").
+type shadowReportWriter struct {
+	ctx context.Context
+	out io.Writer
+}
+
+func (w shadowReportWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, fmt.Errorf("interrupted before the verdict, so nothing is proved: %w", err)
+	}
+	return w.out.Write(p)
 }
 
 // readShadowDeclarations reads the change's declarations, if any, and
@@ -144,7 +159,7 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 	for _, arg := range args {
 		info, err := os.Stat(arg)
 		if err != nil {
-			failures = append(failures, shadow.LogReport{Name: arg, Failure: fmt.Sprintf("the log cannot be read: %v", err)})
+			failures = append(failures, shadow.LogReport{Name: arg, Missing: os.IsNotExist(err), Failure: fmt.Sprintf("the log cannot be read: %v", err)})
 			continue
 		}
 		if !info.IsDir() {
@@ -158,7 +173,7 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 		}
 		sort.Strings(matches)
 		if len(matches) == 0 {
-			failures = append(failures, shadow.LogReport{Name: arg, Failure: "the folder holds no durable log (*.log)"})
+			failures = append(failures, shadow.LogReport{Name: arg, Missing: true, Failure: "the folder holds no durable log (*.log)"})
 		}
 		paths = append(paths, matches...)
 	}
@@ -174,6 +189,9 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	}
 	recovery, err := readShadowLog(path)
 	if err != nil {
+		// A log gone when it is opened, such as a dangling link, is
+		// missing evidence, as when the path itself is absent.
+		report.Missing = errors.Is(err, os.ErrNotExist)
 		return fail("%v", err)
 	}
 	// A torn tail is what a crash, or a copy taken while the engine runs,
@@ -184,6 +202,9 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// The header names the rules the run was recorded under (ADR 0016), the
 	// rules a log is classified by (shadow.ClassifyRules).
 	report.RecordedVersion = recovery.Header.StrategyVersion
+	// Whether the log holds a run is known before its header is judged: a
+	// header-only log that fails below is still no log holding a run.
+	report.Abandoned = len(recovery.Entries) == 0
 	strategy, rules, _, err := event.DecomposeStrategyVersion(recovery.Header.StrategyVersion)
 	if err != nil {
 		return fail("its header's strategy version cannot be read: %v", err)
@@ -194,8 +215,7 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// the restart model; approval.go): it decided nothing, so there is
 	// nothing to compare, and it is reported as such. A log that is empty,
 	// or cut inside its header, was refused above.
-	if len(recovery.Entries) == 0 {
-		report.Abandoned = true
+	if report.Abandoned {
 		return report
 	}
 	first := recovery.Entries[0].Envelope
@@ -234,6 +254,19 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	if err != nil {
 		return fail("%v", err)
 	}
+	// The configuration supplies the strategy ID (ADR 0016), even when
+	// this build composes newer rules than the log records.
+	// The composed version is checked before any early stop below, so a
+	// configuration hashed differently cannot skip it (ADR 0016).
+	candidateID, candidateRules, err := shadow.CheckComposedVersion(comp.strategyVersion)
+	if err != nil {
+		report.IdentityRefused = true
+		return fail("%v", err)
+	}
+	if candidateID != id || comp.strategyID != id {
+		report.IdentityRefused = true
+		return fail("the candidate composed strategy_id %q and version %q for a configuration naming strategy_id %q", comp.strategyID, comp.strategyVersion, id)
+	}
 	report.Strategy, report.Account, report.Mode = comp.strategyID, comp.accountID, comp.mode
 	report.CandidateVersion = comp.strategyVersion
 
@@ -241,13 +274,22 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// decision: a build that reads the configuration differently starts a
 	// different run (ADR 0016).
 	var configuration []shadow.Difference
-	composed := comp.configEnvelope
-	composed.StrategyVersion = first.StrategyVersion
-	if detail := shadow.FirstDifference(first, composed); detail != "" {
+	addConfiguration := func(kind, detail string) {
 		configuration = append(configuration, shadow.Difference{
-			Kind: shadow.KindConfiguration, Session: shadow.SessionOf(first.EventTime), Record: 1, Input: first.ID, InputType: first.Type,
+			Kind: kind, Session: shadow.SessionOf(first.EventTime), Record: 1, Input: first.ID, InputType: first.Type,
 			Type: first.Type, ID: first.ID, Detail: detail,
 		})
+	}
+	composed := comp.configEnvelope
+	if detail := shadow.IdentityDifference(candidateID, candidateRules, composed.StrategyVersion); detail != "" {
+		// Approval setup or replay can fail before differences are reported.
+		// The identity still fails even an older log (ADR 0016).
+		report.IdentityRefused = true
+		addConfiguration(shadow.KindIdentity, detail)
+	}
+	composed.StrategyVersion = first.StrategyVersion
+	if detail := shadow.FirstDifference(first, composed); detail != "" {
+		addConfiguration(shadow.KindConfiguration, detail)
 	}
 	// A run is identified by its configuration hash (ADR 0016), so a build
 	// that hashes the recorded configuration differently cannot re-decide
@@ -267,8 +309,9 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 			return fail("%v", err)
 		}
 	}
-	run, err := shadow.Replay(ctx, recovery, shadowCandidate(comp))
+	run, err := shadow.Replay(ctx, recovery, shadowCandidate(comp), comp.strategyVersion)
 	if err != nil {
+		report.IdentityRefused = report.IdentityRefused || errors.Is(err, shadow.ErrComposedIdentity)
 		return fail("%v", err)
 	}
 	run.Differences = append(configuration, run.Differences...)

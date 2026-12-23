@@ -44,10 +44,11 @@ order only when that configuration also sets `paper_sending_enabled` to
 yet been sent to IBKR's real paper servers.
 
 **For an IRA's momentum engine** (`ti-adapter@<instance>`, configuration
-`account_snapshot_version` 4 and `resolve_contracts` true; Boost's
+`account_snapshot_version` 6 and `resolve_contracts` true; Boost's
 configuration leaves both off and its records are unchanged): the
-`account.snapshot` is version 4, with IBKR's `SettledCash` and
-`TotalCashValue` from the same reading (both or no snapshot); on a decision
+`account.snapshot` is version 6 (D7-F; version 7 when IBKR gives no
+`SettledCash`), with IBKR's `SettledCash` and `TotalCashValue` from the same
+reading; on a decision
 session every ranked member is marked at its universe row's close
 (`delivery.last_session`), and every mark is version 3, with the IBKR
 contract `snapshot.resolve_contracts` resolved for the name by
@@ -91,6 +92,20 @@ every install.
   `needs_reconciliation`. Only a caller that has read IBKR's account in
   full and matched its open orders and executions to the journal clears it
   (ADR 0025 point 5; `loop.AdapterLoop.reconcile`).
+- **One cutoff for a broker snapshot** (ADR 0019). If the final open-order
+  list shows the same order both open and finished, by its rows or by an
+  order status during the list, or a working status for an order no row
+  names, `collect_broker_orders` in snapshot mode raises
+  `OpenOrdersUnsettled` even when executions time out. An account read
+  showing such an order, or such a working status, leaves its open orders
+  unread. The final list's working orders must equal the confirmed account
+  read's, side, symbol and quantity included (`orders.snapshot_agrees`),
+  and no stray open-order row or end may arrive during the attempt
+  (`Connection.open_order_strays` unchanged, no resync due): a stray end
+  can end every list early, so all three miss the same order. On any of these failures the
+  adapter keeps the link, holds the post-close batch for a fresh read and
+  reads an urgent snapshot again within its retry waits. An unfinished
+  open-order list still requires a new link, during an upstream outage too.
 - **An unavailable balance is not zero** (ADR 0019). A missing tag or end
   marker, a drop mid-read, an IBKR error, or no server time raises
   `SnapshotIncomplete`, which names what is missing. A conflicting or

@@ -957,10 +957,10 @@ class PostCloseTests(unittest.TestCase):
         """loop.read_account with the quantity held changing at every read; each(n) runs before the nth."""
         read, count = loop_module.read_account, itertools.count(1)
 
-        def changed(conn):
+        def changed(conn, **kwargs):
             n = next(count)
             each(n)
-            reading = read(conn)
+            reading = read(conn, **kwargs)
             return reading if reading.unended else reading._replace(positions={"SPY": n})
         return mock.patch.object(loop_module, "read_account", side_effect=changed)
 
@@ -1581,6 +1581,195 @@ class PostCloseTests(unittest.TestCase):
         self.assertIsNone(self.episode())
 
     # -- the final reads (ADR 0019: one cutoff) -------------------------------
+    def test_a_conflicting_last_list_withholds_even_a_read_time_snapshot(self):
+        sell = order(client_id=12, action="SELL", order_ref="")
+        rows = [(7, contract(), sell, SimpleNamespace(status=s)) for s in ("Submitted", "Cancelled")]
+        for ended in (False, True):
+            with self.subTest(executions_ended=ended):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+                self.fake.open_order_answers = [[], [], rows]
+                self.fake.end_executions = ended
+                loop.step()
+                self.assertEqual(self.fake.open_order_answers, [])
+                self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+                self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+                self.assertEqual(loop.outbox.load(), [])
+                self.assertTrue(loop.ready())
+                self.assertIn("order:12:7", self.episode()["reason"])
+                self.fake.end_executions = True
+                loop.step()
+                broker, = self.sent(BROKER_SNAPSHOT_TYPE)
+                self.assertTrue(broker["payload"]["as_of_close"])
+                self.assertIsNone(self.episode())
+
+    def test_a_last_list_unlike_the_account_reads_withholds_the_snapshot(self):
+        # ADR 0019, one cutoff: the snapshot's working orders are the last list's, sells sized on them included.
+        def sell(quantity="10", status="Submitted"):
+            return (7, contract(), order(client_id=12, action="SELL", order_ref="", total_quantity=quantity),
+                    SimpleNamespace(status=status))
+        cases = {
+            "a sell only in the last list": ([], [], [sell()]),
+            "a sell the last list shows finished": ([sell()], [sell()], [sell(status="Cancelled")]),
+            "a sell the last list shows larger": ([sell()], [sell()], [sell("20")]),
+        }
+        for name, answers in cases.items():
+            for ended in (True, False):
+                with self.subTest(case=name, executions_ended=ended):
+                    self.setUp()
+                    loop = self.loop()
+                    loop.start()
+                    write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+                    self.fake.open_order_answers = list(answers)
+                    self.fake.end_executions = ended
+                    loop.step()
+                    self.assertEqual(self.fake.open_order_answers, [])
+                    self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+                    self.assertEqual(loop.outbox.load(), [])
+                    self.assertTrue(loop.ready())
+                    self.assertIn("order:12:7", self.episode()["reason"])
+
+    def test_lists_ended_early_by_a_stray_end_withhold_the_snapshot(self):
+        # ADR 0019 (a list not read in full is unread): an end that is no list's own ends each list before its
+        # rows, so the account reads and the last list miss the sell alike and agree; the stray count shows it.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.open_orders = [sell]
+        ask = self.fake.req_all_open_orders
+
+        def ended_early():
+            self.fake.callbacks.open_order_end()
+            ask()
+
+        with mock.patch.object(self.fake, "req_all_open_orders", ended_early):
+            loop.step()
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+        self.assertEqual(loop.outbox.load(), [])
+        self.assertTrue(loop.ready())
+        self.assertIn("open-order list", self.episode()["reason"])
+
+    def test_a_stray_end_during_the_first_read_alone_withholds_the_snapshot(self):
+        # ADR 0019 (a list not read in full is unread): the next ask pumps the link quiet, so the later lists are
+        # clean and agree; only the stray count since the attempt's first read shows the first read was touched.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.open_orders = [sell]
+        ask, asked = self.fake.req_all_open_orders, []
+
+        def stray_once():
+            ask()
+            if not asked:
+                asked.append(True)
+                self.fake.callbacks.open_order_end()
+
+        with mock.patch.object(self.fake, "req_all_open_orders", stray_once):
+            loop.step()
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+        self.assertEqual(loop.outbox.load(), [])
+        self.assertTrue(loop.ready())
+        self.assertIn("with no list outstanding", self.episode()["reason"])
+
+    def test_an_unnamed_working_status_in_every_second_read_refuses_the_snapshot_after_its_attempts(self):
+        # ADR 0019 (an unavailable balance is not zero): a second read with its open orders unread is read again
+        # within the attempts, never judged against the last list, and refused after the last attempt.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.open_orders = [sell]
+        ask, marks, armed = self.fake.req_all_open_orders, loop_module.read_marks, []
+
+        def marked(*args):
+            armed.append(True)
+            return marks(*args)
+
+        def unnamed_status():
+            if armed:
+                armed.clear()
+                self.fake.callbacks.order_status(99, "Submitted", Decimal(0), Decimal(10), 0.0, 9099, 0, 0.0, 12,
+                                                 "", 0.0)
+            ask()
+
+        with mock.patch.object(self.fake, "req_all_open_orders", unnamed_status), \
+                mock.patch.object(loop_module, "read_marks", marked), \
+                self.assertRaises(SnapshotRefused) as refused:
+            loop.step()
+        self.assertIn("open-orders could not be read", str(refused.exception))
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(loop.outbox.load(), [])
+
+    def test_an_order_status_contradicting_an_account_read_withholds_the_snapshot(self):
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.order_statuses[7] = (7, "Cancelled", Decimal(0), Decimal(10), 0.0, 9001, 0, 0.0, 12, "", 0.0)
+        self.fake.open_orders = [sell]
+        with self.assertRaises(SnapshotRefused) as refused:
+            loop.step()
+        self.assertIn("open-orders could not be read", str(refused.exception))
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(loop.outbox.load(), [])
+
+    def test_only_executions_unfinished_keeps_the_link_and_stamps_the_read_time(self):
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        row = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        self.fake.open_order_answers = [[row], [row], [row, row]]
+        self.fake.end_executions = False
+        loop.step()
+        self.assert_stamped_at_read_time("executions could not be read in full")
+        self.assertTrue(loop.ready())
+
+    def test_an_unfinished_last_open_order_list_drops_the_link_and_holds_the_batch(self):
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        read = loop._broker_lists
+
+        def unfinished(*args):
+            with mock.patch.object(self.fake, "end_open_orders", False):
+                return read(*args)
+
+        with mock.patch.object(loop, "_broker_lists", unfinished):
+            loop.step()
+        self.assertEqual(loop.conn.last_drop_reason, "untagged-read-interrupted")
+        self.assertFalse(loop.conn.connected)
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(loop.outbox.load(), [])
+
+    def test_an_upstream_outage_during_the_last_list_still_owes_the_link_a_drop(self):
+        # A list cut short by 1100 may end late on the same socket: the link is made again once IBKR is back.
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        read = loop._broker_lists
+        ask = self.fake.req_all_open_orders
+
+        def lost():
+            ask()
+            self.fake.callbacks.error(-1, 1100, "Connectivity between IB and Trader Workstation has been lost.")
+
+        def outage(*args):
+            with mock.patch.object(self.fake, "end_open_orders", False), \
+                    mock.patch.object(self.fake, "req_all_open_orders", lost):
+                return read(*args)
+
+        with mock.patch.object(loop, "_broker_lists", outage):
+            loop.step()
+        self.assertEqual(loop.conn._drop_when_restored, "untagged-read-interrupted")
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(loop.outbox.load(), [])
+
     def test_an_order_in_the_last_open_order_list_stamps_the_read_time(self):
         class OrderAtTheLastRead(FakeTWS):
             lists = 0

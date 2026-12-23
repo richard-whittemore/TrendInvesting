@@ -173,13 +173,6 @@ class GoReport(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "schema_version"):
             run.check_go_report(dict(self.good, schema_version=True), "r.json")
 
-    def test_a_line_past_the_end_of_its_file_is_refused(self):
-        for status, read in (("LIVED", run.go_survivors), ("ERRORED", run.go_no_verdict)):
-            report = {"files": [{"file_name": "a.go", "mutations": [
-                {"status": status, "type": "X", "line": 2, "column": 1}]}]}
-            with self.assertRaisesRegex(SystemExit, "internal/x/a.go.*line 2"):
-                read(report, "internal/x", lambda p: ["a"])
-
     def test_every_mutant_must_sit_on_a_real_position_whatever_its_status(self):
         # A record off its file, or under another name for it, would key its
         # baseline line differently and report that line as gone.
@@ -224,6 +217,27 @@ class GoReport(unittest.TestCase):
             (Path(tmp) / "internal" / "x" / "a.go").write_text("a\n")
             with self.assertRaisesRegex(SystemExit, "go-internal-x.json.*line 9"):
                 run.run_go(Path(tmp), 1, lambda m: None, held)
+
+    def test_the_run_reads_each_source_once_so_verdicts_use_the_checked_lines(self):
+        report = dict(self.good, files=[{"file_name": "a.go", "mutations": [
+            {"status": "LIVED", "type": "X", "line": 2, "column": 1}]}])
+        def fake(cmd, **kwargs):
+            Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(report))
+        real = run.go_source_lines
+        reads = []
+        def shrinking(root, name, path):
+            reads.append(path)
+            if len(reads) > 1:
+                (root / path).write_text("a\n")
+            return real(root, name, path)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "GO_TARGETS", [("internal/x", [])]), \
+                mock.patch.object(run, "ROOT", Path(tmp)), mock.patch.object(run.subprocess, "run", fake), \
+                mock.patch.object(run, "go_source_lines", shrinking):
+            (Path(tmp) / "internal" / "x").mkdir(parents=True)
+            (Path(tmp) / "internal" / "x" / "a.go").write_text("a\nb\n")
+            survivors, _, _ = run.run_go(Path(tmp), 1, lambda m: None, {})
+        self.assertEqual(reads, ["internal/x/a.go"])
+        self.assertEqual([s["text"] for s in survivors], ["b"])
 
     def test_a_package_with_no_mutants_does_not_empty_its_baseline(self):
         def gremlins(files):

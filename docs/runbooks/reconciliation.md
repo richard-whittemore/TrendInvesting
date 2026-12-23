@@ -164,7 +164,21 @@ so it must follow a real check.
    Clearing the reconciliation incident does not clear the rebalance.
 
    **Before you stop anything, check for an undecided pending cash
-   difference.** On the server, list the pending cash reads no later result has decided, in the engine's own way (a later result for the same input decides it; one for another input does not). The script skips only an incomplete last line, which the engine may be writing, and stops with an error on any other line it cannot read:
+   difference.** On the server, list the pending cash reads no later
+   result has decided, in the engine's own way (a later result for the
+   same input decides it; one for another input does not). The script
+   skips only an incomplete last line, which the engine may be writing,
+   and stops with an error on any other line it cannot read. Copy the
+   script from the rendered page, not from the raw file: in the raw
+   `.md` every line of it carries three leading spaces, and Python
+   refuses the indented script, while an indented closing `PY` never
+   ends the heredoc. If you can only read the raw file (for example with
+   `less` on the server), remove those three spaces from every line
+   first: the closing `PY` must start its line. Either failure gives an
+   error or no output, which under the rule below means keep the engine
+   running.
+
+   The script:
 
    ```
    sudo -u ti-trader python3 - <log> <<'PY'

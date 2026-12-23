@@ -55,11 +55,15 @@ cp "$repo/adapter/marketdata/tests/testdata/boost-fixture.log" "$dist/boost-fixt
 # The synthetic month the IRA engine replays (cmd/engine/testdata; invented
 # prices only), as the server's demonstration replays it.
 cp "$repo/cmd/engine/testdata/momentum-month.jsonl" "$dist/momentum-month.jsonl"
-cp "$repo/cmd/engine/testdata/momentum-dry-run.json" "$dist/momentum-dry-run.json"
-(cd "$repo" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 GOTOOLCHAIN=local go build \
-  -ldflags "-X github.com/richard-whittemore/TrendInvesting/internal/buildinfo.Version=rehearsal" \
-  -o "$dist/ti-engine" ./cmd/engine)
-for tool in reporter:ti-reporter dashboard:ti-dashboard operator:operator journal-query:journal-query gateway-start:ti-gateway-start gateway-heal:ti-gateway-heal universe-rank:universe-rank; do
+cp "$repo/cmd/engine/testdata/momentum-d7f-dry-run.json" "$dist/momentum-d7f-dry-run.json"
+# operator carries the engine's stamp: services installs it only beside the
+# engine build it came with (docs/manual/server.md, Installing a build).
+for tool in engine:ti-engine operator:operator; do
+  (cd "$repo" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 GOTOOLCHAIN=local go build \
+    -ldflags "-X github.com/richard-whittemore/TrendInvesting/internal/buildinfo.Version=rehearsal" \
+    -o "$dist/${tool#*:}" "./cmd/${tool%%:*}")
+done
+for tool in reporter:ti-reporter dashboard:ti-dashboard journal-query:journal-query gateway-start:ti-gateway-start gateway-heal:ti-gateway-heal universe-rank:universe-rank; do
   (cd "$repo" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$dist/${tool#*:}" "./cmd/${tool%%:*}")
 done
 # Publish the engine's stamp beside the completed build

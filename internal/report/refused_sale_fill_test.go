@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -237,11 +236,17 @@ func TestAFillTheEngineRefusesCountsNothingTowardTheSale(t *testing.T) {
 				cancelErr := r.status(50, o, event.OrderLifecycleStatusCanceled)
 				alerts, unread = r.readAlerts(path.journal)
 				failed := ofKind(alerts, report.KindSaleFailed)
-				// Only the journal can tell that the engine refused this
-				// matching cancellation of an unsent order (ADR 0026).
-				if path.journal && cancelErr != nil {
-					if len(failed) != 0 || len(unread) != 2 {
+				// The engine refused this matching cancellation of an unsent
+				// order (ADR 0026): the journal reads its verdict and raises
+				// no failure. The envelope-only reader trusts no mark, so it
+				// pages the cancellation with no firm figure (fail closed,
+				// AGENTS.md).
+				if cancelErr != nil {
+					if path.journal && (len(failed) != 0 || len(unread) != 2) {
 						t.Errorf("refused cancellation: failures %+v, unread %+v", failed, unread)
+					}
+					if !path.journal && (len(failed) != 1 || !strings.Contains(failed[0].Body, "cannot be reconciled")) {
+						t.Errorf("refused cancellation, envelope reader: failures %+v, want one with no firm figure", failed)
 					}
 					return
 				}
@@ -278,9 +283,17 @@ func TestAFillNumberOfAnEarlierSaleCountsNothingTowardTheNext(t *testing.T) {
 	if len(unread) != 1 || unread[0].Key != "venue-report-unread:refused@"+saleAccount {
 		t.Errorf("unread-report pages %+v, want one for the refused fill", unread)
 	}
-	if failed := ofKind(alerts, report.KindSaleFailed); len(failed) != 1 || !strings.Contains(failed[0].Body, "0 of 20 filled") {
-		t.Errorf("sale-failed pages %+v, want the second sale's, nothing filled", failed)
+	// The page cannot know what else the report would have changed.
+	for _, a := range unread {
+		if strings.Contains(a.Body, "unaffected") {
+			t.Errorf("unread-report page promises other alerts are unaffected: %s", a.Body)
+		}
 	}
+	failed := ofKind(alerts, report.KindSaleFailed)
+	if len(failed) != 1 || !strings.Contains(failed[0].Body, "0 of 20 filled") {
+		t.Fatalf("sale-failed pages %+v, want the second sale's, nothing filled", failed)
+	}
+	checkUnreconciledSale(t, failed[0], "0 of 20 filled", "20 unfilled")
 }
 
 // TestAnAcceptedFillOfTheSaleCountsOnceAcrossAReporterRestart: each fill the
@@ -307,12 +320,13 @@ func TestAnAcceptedFillOfTheSaleCountsOnceAcrossAReporterRestart(t *testing.T) {
 	r.cancel(o)
 	alerts, _ = r.alerts()
 	after := ofKind(alerts, report.KindSaleFilled)
-	if len(after) != 2 || !reflect.DeepEqual(after[0], before[0]) || !strings.Contains(after[1].Body, "20 of 20 filled, the sale is complete") {
-		t.Errorf("fill messages after a restart %+v, want the first unchanged and the rest's", after)
+	// The first notice keeps its key, and once the whole log is read states
+	// no remainder the later fill overtook.
+	if len(after) != 2 || after[0].Key != before[0].Key || !strings.Contains(after[0].Body, "5 of 20 filled, and later fills in the log complete the sale") ||
+		!strings.Contains(after[1].Body, "20 of 20 filled, the sale is complete") {
+		t.Errorf("fill messages after a restart %+v, want the first under its key and the rest's", after)
 	}
-	if failed := ofKind(alerts, report.KindSaleFailed); len(failed) != 0 {
-		t.Errorf("a sale filled in full was paged as failed: %+v", failed)
-	}
+	checkCompleteCancellation(t, alerts)
 }
 
 // TestAFillAfterARefusedRetirementCompletesTheSale: once IBKR has named the
@@ -346,9 +360,19 @@ func TestAFillAfterARefusedRetirementCompletesTheSale(t *testing.T) {
 			if fills := ofKind(alerts, report.KindSaleFilled); len(fills) != 1 || !strings.Contains(fills[0].Body, "20 of 20 filled, the sale is complete") {
 				t.Errorf("fill messages %+v, want the whole fill's", fills)
 			}
-			if failed := ofKind(alerts, report.KindSaleFailed); len(failed) != 0 {
-				t.Errorf("a sale filled in full was paged as failed: %+v", failed)
-			}
+			checkCompleteCancellation(t, alerts)
 		})
+	}
+}
+
+// checkCompleteCancellation: a cancellation of a sale the log counts in full
+// still pages, but reads complete and asks for no further sale
+// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+func checkCompleteCancellation(t *testing.T, alerts []report.Alert) {
+	t.Helper()
+	failed := ofKind(alerts, report.KindSaleFailed)
+	if len(failed) != 1 || !strings.Contains(failed[0].Title, "complete") || !strings.Contains(failed[0].Body, "Do not place another order") ||
+		strings.Contains(failed[0].Body, "by hand") {
+		t.Errorf("a sale filled in full: want one cancellation page reading complete, got %+v", failed)
 	}
 }

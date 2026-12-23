@@ -67,6 +67,20 @@ Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `orders`, `fills`, `refusals`, `positions`, `reconcile` and `operator`
 reports show the source journal in the first column; `totals` combines all selected journals.
 
+In the default text table, headers and cells show every character that is
+not printable (control and Unicode format characters among them) and any
+invalid UTF-8 as visible escapes. A tab appears as `\t`, a newline as `\n`, a
+carriage return as `\r` and Escape as `\x1b`. A literal backslash appears as
+`\\`, so you can tell a typed `\n` from a line break. This keeps each record
+on one line even when an operator's detail spans several lines.
+
+The text table aligns each column up to 64 characters wide after escaping,
+counting each Unicode character once. A longer value overflows its column in
+full, with two spaces before the next column. A character a terminal shows
+double-width (some Chinese or Japanese text, emoji) or as an accent on the
+one before it can shift the later columns of its row. CSV and JSON encode the original cell values using their own quoting
+rules.
+
 Every view reads both whole-share and fractional journals.
 For `positions`, `totals` and `reconcile`, legacy whole-share records are
 upcast to ticks with overflow checked when that account later declares the
@@ -418,6 +432,7 @@ determine whether the file contains a mark.
 | `open ...: no such file or directory` or `permission denied` | Stops with the operating system's error; prints nothing. | Check the path. On the server, run it as `sudo -u ti-trader`. |
 | `...: refused, the hash chain does not verify: ... broken at record N` | The journal was edited, damaged or had a line removed in the middle. The file is refused whole, and with several files the whole query is refused, so you never read a partial answer. Dropping lines from the very end is not detectable by the chain alone (ADR 0017). For an end-of-run journal, giving the run's final record hash, if you have it recorded outside the journal, with `-final-hash` covers end truncation; without it, only the record chain is verified. For a durable log, `-final-hash` is refused, and journal-query does not detect a durable log that lost whole committed groups from its end: the engine's own chain of runs is the protection against that. | Keep the file as evidence; never edit it. Use the run's other file (log or journal) and compare. |
 | `...: refused, the journal does not verify` | The journal's header or a line cannot be read (not a chain break). | As above. |
+| `...: refused, the durable log cannot be read: ...` or `...: read: ...` | Reading the file failed (a disk fault, say), which is not damage: once the file has been recognised as a durable log from its first 64 KiB and its streaming recovery has begun, the first form. A fault within the first 64 KiB of any file, in an end-of-run journal, or in a file whose first line runs past 64 KiB (read whole: [What backs it](#what-backs-it)) gives the second. Only an end-of-file signal on its own ends the read. The tool refuses a file if that signal comes with a fault or if 100 consecutive reads return neither data nor an error (`multiple Read calls return no data or error`). This applies both during and after the first 64 KiB, for either file format. If a read returns a fault along with a malformed line, the tool reports the read fault. A file that cannot be opened at all (missing, no permission) gives the system's own message instead. The cause after the colon is the system's error, never recorded content. | Fix the disk or the copy and run the query again; keep the file as evidence. |
 | `...: refused, the durable log does not verify` | A durable log (the engine's crash-safe log, ADR 0027) is damaged, not merely torn, and is refused whole. Only committed groups are ever reported: the uncommitted tail a crash can leave is left out silently. | Keep it as evidence; see `docs/runbooks/durable-log.md`, "An unrecoverable log". |
 | `... and ... overlap: over the sequences both hold they record the same history ...` | Refuses: a resumed run's log begins with every record of the log it resumed, and a second copy of a journal holds all its records again, so naming both would count that history twice. | Name one file per run ("Running it"). |
 | `...: record N: ... at schema version V, which this build does not read (it reads [...])` | Refuses a record from a newer or older build rather than guess at a figure. | Your `journal-query` is older than the engine that wrote the file. That can happen with an old copy on the Mac, or on the server after a rollback of the other programs. On the server, `ti-release --status` shows both builds. Use a `journal-query` from the engine's commit or a later one. |
@@ -540,5 +555,7 @@ itself.
   delisting: position 0, the empty snapshot agrees), a redelivery applied
   once, a holding left after a partial stop, the snapshot and trailing
   rules, and each refusal by record.
-- The tool opens journals read-only and its query code receives bytes, never
-  a file handle, so it cannot write.
+- The tool opens each file read-only and closes it before opening the next.
+  It streams durable logs and reads end-of-run journals in full. If the first
+  line exceeds the 64 KiB used to identify the format, it reads the whole
+  file to identify and verify it.

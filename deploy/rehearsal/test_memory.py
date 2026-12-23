@@ -30,7 +30,8 @@ class MemoryRecordTests(unittest.TestCase):
                                  at=(START + timedelta(days=day, minutes=minute)).isoformat(),
                                  schedule={"ti-memory.timer": "OnCalendar=*-*-* *:0/5:00 UTC"},
                                  units={"ti-engine@roth-ira.service":
-                                        dict(current_bytes=current, peak_bytes=600, active_state="active")},
+                                        dict(current_bytes=current, peak_bytes=600, active_state="active",
+                                             load_state="loaded")},
                                  server=dict(total_bytes=2048, available_bytes=2048-current,
                                              used_bytes=current)))
         self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -50,6 +51,33 @@ class MemoryRecordTests(unittest.TestCase):
         self.assertEqual((unit["peak_bytes"], unit["median_bytes"], unit["sampled_peak_bytes"]), (600, 300, 500))
         self.assertEqual(report["samples_per_day"], {f"2026-10-{day}": 3 for day in range(19, 26)})
         self.assertIn("OnCalendar=", report["schedules"][0]["schedule"]["ti-memory.timer"])
+
+    def test_a_week_of_rows_the_sampler_wrote_is_accepted_by_the_report(self):
+        spec = importlib.util.spec_from_file_location("memory", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        def systemctl(*args):
+            if args[0] == "cat":
+                return "[Timer]\nOnCalendar=*-*-* *:0/5:00 UTC\n"
+            if args[0] == "show":
+                return "LoadState=loaded\nActiveState=active\nMemoryCurrent=512\nMemoryPeak=768\n"
+            return ""
+
+        proc = self.record.parent / "proc"
+        proc.mkdir()
+        (proc / "stat").write_text("cpu  90 0 0 0 0 0 0 10 0 0\n")
+        meminfo = proc / "meminfo"
+        meminfo.write_text("MemTotal: 2048 kB\nMemAvailable: 1024 kB\n")
+        for day in range(7):
+            module.sample(self.record, "2026-10-19", now=START + timedelta(days=day),
+                          systemctl=systemctl, meminfo=meminfo, proc=proc)
+        rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+        self.assertEqual([row["cpu"] for row in rows], [dict(total_ticks=100, steal_ticks=10)] * 7)
+        result = self.report()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["samples_per_day"],
+                         {f"2026-10-{day}": 1 for day in range(19, 26)})
 
     def test_schedule_change_and_revert_keep_times_and_samples_after_sorting(self):
         self.samples()
@@ -80,6 +108,79 @@ class MemoryRecordTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("duplicate observation timestamp", result.stderr)
                 self.assertEqual(result.stdout, "")
+
+    def test_a_counter_beyond_64_bits_or_a_non_text_state_refuses_the_report(self):
+        for key, value in (("current_bytes", 2**64), ("peak_bytes", 10**400), ("active_state", ["active"]),
+                           # systemd's unavailable marker, and an active unit without a counter,
+                           # are never measurements (the sampler records null or refuses).
+                           ("peak_bytes", 2**64 - 1), ("current_bytes", None), ("peak_bytes", None),
+                           ("load_state", ["loaded"])):
+            with self.subTest(key=key):
+                self.samples()
+                rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+                rows[0]["units"]["ti-engine@roth-ira.service"][key] = value
+                self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                result = self.report()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid record line 1", result.stderr)
+                self.assertEqual(result.stdout, "")
+        self.samples()
+        rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+        rows[0]["server"] = dict(total_bytes=2**64, available_bytes=0, used_bytes=2**64)
+        self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        result = self.report()
+        self.assertIn("invalid record line 1", result.stderr)
+
+    def test_a_wrong_typed_schema_version_or_schedule_refuses_the_report(self):
+        for change in (dict(cpu=dict(total_ticks=4, steal_ticks=5)), dict(cpu=[]), dict(cpu=1.5),
+                       dict(schema_version=True), dict(schema_version=1.0),
+                       dict(schedule={"ti-memory.timer": None}), dict(schedule={"ti-memory.timer": ["x"]})):
+            with self.subTest(change=change):
+                self.samples()
+                rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+                rows[0].update(change)
+                self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                result = self.report()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid record line 1", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_the_sampler_refuses_server_memory_the_report_could_not_read(self):
+        spec = importlib.util.spec_from_file_location("memory", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        def systemctl(*args):
+            if args[0] == "cat":
+                return "[Timer]\nOnCalendar=*-*-* *:0/5:00 UTC\n"
+            if args[0] == "show":
+                return "LoadState=loaded\nActiveState=inactive\n"
+            return ""
+
+        meminfo = self.record.parent / "meminfo"
+        meminfo.write_text(f"MemTotal: {2**54} kB\nMemAvailable: 1024 kB\n")
+        self.record.write_text("earlier evidence\n")
+        with self.assertRaises(ValueError):
+            module.sample(self.record, "2026-10-19", now=START, systemctl=systemctl, meminfo=meminfo)
+        self.assertEqual(self.record.read_text(), "earlier evidence\n")
+
+    def test_a_line_nested_too_deep_refuses_the_report_with_its_number(self):
+        self.samples()
+        with self.record.open("a") as stream:
+            stream.write("[" * 10**6 + "]" * 10**6 + "\n")
+        result = self.report()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid record line 22", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_an_inactive_unit_without_counters_is_still_a_reading(self):
+        self.samples()
+        rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+        rows[0]["units"]["ti-engine@roth-ira.service"].update(current_bytes=None, peak_bytes=None,
+                                                             active_state="inactive")
+        self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        result = self.report()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_each_missing_day_fails_loudly(self):
         for day in range(7):
@@ -201,10 +302,32 @@ class CpuStealTests(unittest.TestCase):
     def test_a_malformed_record_fails_until_steal_has_been_low_for_fifteen_minutes(self):
         good = json.loads(self.state.read_text())
         bad = [[], dict(good, last={}), dict(good, last=[]), dict(good, high_seconds="x"), dict(good, high_seconds=True),
-               dict(good, low_seconds=-1), dict(good, low_seconds=float("nan")), dict(good, episode=1)]
+               dict(good, low_seconds=-1), dict(good, low_seconds=float("nan")), dict(good, episode=1),
+               # An integer too large for a float is corrupt, not a crash (OverflowError).
+               dict(good, high_seconds=10**400), dict(good, low_seconds=10**400)]
         bad += [dict(good, last=dict(good["last"], **{key: value})) for key, value in
-                (("boot", 1), ("uptime", "x"), ("uptime", float("nan")), ("total_ticks", None),
-                 ("total_ticks", 1.5), ("steal_ticks", True), ("steal_ticks", -1))]
+                (("boot", 1), ("uptime", "x"), ("uptime", float("nan")), ("uptime", 10**400), ("total_ticks", None),
+                 ("total_ticks", 1.5), ("steal_ticks", True), ("steal_ticks", -1),
+                 # More steal than all CPU time.
+                 ("steal_ticks", 2**64),
+                 ("steal_ticks", good["last"]["total_ticks"] + 1),
+                 # No boot identity cannot establish a reboot.
+                 ("boot", ""), ("boot", " "), ("boot", "boot-a "),
+                 # Beyond the sum of eight 64-bit /proc counters.
+                 ("total_ticks", 8 * 2**64))]
+        # Steal is one 64-bit counter, and the other seven make up the rest.
+        bad += [dict(good, last=dict(good["last"], total_ticks=2**64, steal_ticks=2**64)),
+                dict(good, last=dict(good["last"], total_ticks=8 * (2**64 - 1), steal_ticks=0))]
+        # Totals the writer never produces: both running at once, an open
+        # episode already low for long enough to end, a closed one already high
+        # for long enough to open.
+        steal = self.memory.STEAL_SECONDS
+        bad += [dict(good, high_seconds=60, low_seconds=60), dict(good, episode=True, low_seconds=steal),
+                dict(good, episode=False, high_seconds=steal),
+                # A run only ever adds a reading of at least STEAL_SHORTEST_SECONDS.
+                dict(good, episode=True, low_seconds=30), dict(good, high_seconds=30),
+                # Every record the check writes holds its last reading.
+                dict(good, last=None), {k: v for k, v in good.items() if k != "last"}]
         for record in bad:
             with self.subTest(record=record):
                 self.said.clear()
@@ -213,6 +336,89 @@ class CpuStealTests(unittest.TestCase):
                 # The page carries the run's last line, so that line names the cause.
                 self.assertIn("corrupt", self.said[-1])
                 self.assertEqual([self.read(5) for _ in range(3)], [True, True, False])
+
+    def test_a_tick_total_at_the_64_bit_maximum_is_still_a_reading(self):
+        # The largest a single counter holds still round-trips as a reading.
+        self.steal_ticks, self.total = 0, 2**64 - 1 - 60000
+        self.read(0)
+        self.said.clear()
+        self.assertFalse(self.read(0))
+        self.assertEqual(json.loads(self.state.read_text())["last"]["total_ticks"], 2**64 - 1)
+        self.assertNotIn("corrupt", self.said[-1])
+        # The next run reads the saved value back and accepts it.
+        self.assertFalse(self.check())
+        self.assertNotIn("corrupt", self.said[-1])
+
+    def test_a_tick_total_above_the_64_bit_maximum_from_valid_counters_is_still_a_reading(self):
+        # Each /proc counter fits 64 bits; their sum need not.
+        largest = 2**64 - 1
+        self.uptime += 300
+        self.write()
+        (self.proc / "stat").write_text(f"cpu  {largest} {largest} 0 0 0 0 0 0 0 0\n")
+        self.state.unlink()
+        self.assertFalse(self.check())
+        self.assertEqual(json.loads(self.state.read_text())["last"]["total_ticks"], 2 * largest)
+        self.said.clear()
+        self.assertFalse(self.check())
+        self.assertNotIn("corrupt", self.said[-1])
+
+    def test_a_blank_boot_identity_is_an_unreadable_reading(self):
+        self.read(58), self.read(58)
+        before = self.state.read_text()
+        for blank in ("", " "):
+            self.boot = blank
+            self.uptime += 300
+            self.write()
+            with self.assertRaises(ValueError):
+                self.check()
+            self.assertEqual(self.state.read_text(), before, "the last good baseline is kept")
+        self.boot = "boot-a"
+        self.assertTrue(self.read(58))
+        self.boot = ""
+        self.uptime += 300
+        self.write()
+        self.assertTrue(self.check(), "an open episode stays open")
+        self.assertIn("unknown reading", self.said[-1])
+
+    def test_an_impossible_live_reading_is_unreadable_and_never_saved(self):
+        self.read(58), self.read(58)
+        before = self.state.read_text()
+        user = 2**64  # one /proc counter beyond 64 bits
+        (self.proc / "stat").write_text(f"cpu  {user} 0 0 0 0 0 0 0 0 0\n")
+        with self.assertRaises(ValueError):
+            self.check()
+        self.assertEqual(self.state.read_text(), before)
+        for uptime in ("inf", "nan", "-5"):
+            with self.subTest(uptime=uptime):
+                self.uptime += 300
+                self.write()
+                (self.proc / "uptime").write_text(f"{uptime} 5.0\n")
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.assertEqual(self.state.read_text(), before)
+
+    def test_a_record_nested_too_deep_to_decode_is_corrupt(self):
+        depth = 10**6
+        self.state.write_text("[" * depth + "]" * depth)
+        self.assertTrue(self.read(5), "an episode may have been open, so it is taken as open")
+        self.assertIn("corrupt", self.said[-1])
+        self.assertEqual([self.read(5) for _ in range(3)], [True, True, False])
+
+    def test_a_repeated_key_in_the_record_is_corrupt(self):
+        self.read(58), self.read(58)
+        self.assertTrue(self.read(58))
+        self.assertTrue(self.read(5), "one low reading: open, low_seconds 300")
+        good = json.loads(self.state.read_text())
+        last = json.dumps(good["last"])
+        texts = [json.dumps(good)[:-1] + ', "episode": false}',
+                 json.dumps(dict(good, last=None)).replace('"last": null', '"last": ' + last[:-1]
+                                                            + ', "boot": "boot-b"}')]
+        for text in texts:
+            with self.subTest(text=text):
+                json.loads(text)  # well-formed JSON: only the repeated key is wrong
+                self.state.write_text(text)
+                self.assertTrue(self.read(5), "an episode may have been open, so it is taken as open")
+                self.assertIn("corrupt", self.said[-1])
 
     def test_a_record_emptied_during_an_episode_does_not_end_it(self):
         self.read(58), self.read(58)

@@ -46,7 +46,7 @@ func TestOnlyACloseTheCandidateAcceptsIsASessionCompared(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recovery := recorded(t, quiet{}, tc.inputs)
-			run, err := Replay(context.Background(), recovery, quiet{refuse: tc.refuse})
+			run, err := Replay(context.Background(), recovery, quiet{refuse: tc.refuse}, testVersion)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -65,9 +65,9 @@ func TestOnlyACloseTheCandidateAcceptsIsASessionCompared(t *testing.T) {
 // not a session compared (docs/manual/shadow-replay.md, "Reading the result").
 func TestACloseRefusedAfterDecidingIsNotASessionCompared(t *testing.T) {
 	inputs := sessionInputs(t)[:1]
-	recovery := recorded(t, echo{version: "v", refuse: "none"}, inputs)
-	partial := partialRefusal{echo{version: "v"}}
-	run, err := Replay(context.Background(), recovery, partial)
+	recovery := recorded(t, echo{version: testVersion, refuse: "none"}, inputs)
+	partial := partialRefusal{echo{version: testVersion}}
+	run, err := Replay(context.Background(), recovery, partial, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,10 +88,10 @@ func (p partialRefusal) Apply(ctx context.Context, in event.Envelope) ([]event.E
 // (docs/manual/shadow-replay.md, "Reading the result").
 func TestACloseNotRecordedIsNotASessionCompared(t *testing.T) {
 	inputs := sessionInputs(t)
-	recovery := recorded(t, echo{version: "v"}, inputs)
+	recovery := recorded(t, echo{version: testVersion}, inputs)
 	// A sequence gap: the third close is refused before it is recorded.
 	recovery.Entries[4].Envelope.Sequence = 9
-	run, err := Replay(context.Background(), recovery, echo{version: "v"})
+	run, err := Replay(context.Background(), recovery, echo{version: testVersion}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestACloseNotRecordedIsNotASessionCompared(t *testing.T) {
 // "Reading the result").
 func TestALogWhoseOnlyCloseWasRefusedFailsTheReplay(t *testing.T) {
 	inputs := sessionInputs(t)[:1]
-	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: map[string]bool{inputs[0].ID: true}})
+	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: map[string]bool{inputs[0].ID: true}}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestALogWhoseOnlyCloseWasRefusedFailsTheReplay(t *testing.T) {
 	var out bytes.Buffer
 	pass, err := WriteReport(&out, "c", logs)
 	if err != nil || pass || !strings.Contains(out.String(), "account joint (boost): no session compared") ||
-		!strings.Contains(out.String(), "1 log(s) hold a close the candidate refused") {
+		!strings.Contains(out.String(), "1 log(s) lack sufficient evidence for a candidate refusal") {
 		t.Fatalf("WriteReport = %v, %v, want a FAIL naming no session compared:\n%s", pass, err, out.String())
 	}
 }
@@ -124,7 +124,7 @@ func TestALogWhoseOnlyCloseWasRefusedFailsTheReplay(t *testing.T) {
 // compared (docs/manual/shadow-replay.md, "Reading the result").
 func TestACloseRefusedWithAnEmptyReasonIsNotASessionCompared(t *testing.T) {
 	inputs := sessionInputs(t)[:1]
-	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), silentRefusal{})
+	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), silentRefusal{}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func (silentRefusal) Apply(context.Context, event.Envelope) ([]event.Envelope, e
 func TestEachLogNamesTheClosesTheCandidateRefused(t *testing.T) {
 	inputs := sessionInputs(t)
 	refuse := map[string]bool{inputs[1].ID: true, inputs[2].ID: true}
-	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: refuse})
+	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: refuse}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestRefusedClosesCountInputsButNameEachNewYorkDateOnce(t *testing.T) {
 	at := inputs[1].EventTime.Add(4 * time.Hour)
 	inputs[2] = envelope(t, "session:second", event.SessionClosedEventType, at, 3, map[string]any{"period_end": at})
 	refuse := map[string]bool{inputs[1].ID: true, inputs[2].ID: true}
-	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: refuse})
+	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: refuse}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,21 +190,21 @@ func TestRefusedClosesCountInputsButNameEachNewYorkDateOnce(t *testing.T) {
 	}
 }
 
-// TestRefusalCountPointsOnlyToListedCloses: only refused closes are
-// judged separately (docs/manual/shadow-replay.md, "What it does not check").
-func TestRefusalCountPointsOnlyToListedCloses(t *testing.T) {
-	const count = "  the candidate refused 1 input(s). The replay compares the records each refusal changed"
+// TestRefusalCountPointsToListedRefusals checks both displays
+// (docs/manual/shadow-replay.md, "Reading the result").
+func TestRefusalCountPointsToListedRefusals(t *testing.T) {
+	const count = "  the candidate refused 1 input(s). The replay compares the records each refusal changed, and each refusal listed below is judged separately"
 	for _, tc := range []struct {
-		name, inputType, want string
+		name, inputType string
 	}{
-		{"fill", event.FillEventType, count},
-		{"close", event.SessionClosedEventType, count + ", and a refused close is judged on its own below"},
+		{"fill", event.FillEventType},
+		{"close", event.SessionClosedEventType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inputs := sessionInputs(t)[:2]
 			inputs[1].Type = tc.inputType
 			candidate := quiet{refuse: map[string]bool{inputs[1].ID: true}}
-			run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), candidate)
+			run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), candidate, testVersion)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,8 +213,8 @@ func TestRefusalCountPointsOnlyToListedCloses(t *testing.T) {
 			if _, err := WriteReport(&out, "c", logs); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(out.String(), tc.want+"\n") {
-				t.Fatalf("want refusal line %q:\n%s", tc.want, out.String())
+			if !strings.Contains(out.String(), count+"\n") {
+				t.Fatalf("want refusal line %q:\n%s", count, out.String())
 			}
 		})
 	}
@@ -226,9 +226,9 @@ func TestRefusalCountPointsOnlyToListedCloses(t *testing.T) {
 // when another close was accepted.
 func TestARefusedCloseThatChangesADecisionFailsTheReplay(t *testing.T) {
 	inputs := sessionInputs(t)[:2]
-	recovery := recorded(t, echo{version: "v"}, inputs)
+	recovery := recorded(t, echo{version: testVersion}, inputs)
 	candidate := changedRefusal{refuse: inputs[1].ID}
-	run, err := Replay(context.Background(), recovery, candidate)
+	run, err := Replay(context.Background(), recovery, candidate, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,13 +256,13 @@ type changedRefusal struct{ refuse string }
 
 func (c changedRefusal) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 	if in.ID != c.refuse {
-		return echo{version: "v"}.Apply(ctx, in)
+		return echo{version: testVersion}.Apply(ctx, in)
 	}
-	out := echo{version: "v", build: func(in event.Envelope) []event.Envelope {
+	out := echo{version: testVersion, build: func(in event.Envelope) []event.Envelope {
 		raw, _ := json.Marshal(map[string]any{"input": in.ID, "weight": 0.9})
 		return []event.Envelope{{
 			ID: "decided:" + in.ID, Type: event.TargetsDecidedEventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: 1,
-			EventTime: in.EventTime, RecordedAt: in.RecordedAt, Source: "test", StrategyVersion: "v",
+			EventTime: in.EventTime, RecordedAt: in.RecordedAt, Source: "test", StrategyVersion: testVersion,
 			ConfigurationHash: "sha256:test", PayloadHash: event.HashPayload(raw), Payload: raw,
 		}}
 	}}
@@ -276,7 +276,7 @@ func (c changedRefusal) Apply(ctx context.Context, in event.Envelope) ([]event.E
 // (docs/manual/shadow-replay.md, "Reading the result").
 func TestARefusedCloseFailsTheLogBesideAnAcceptedOne(t *testing.T) {
 	inputs := sessionInputs(t)[:2]
-	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: map[string]bool{inputs[1].ID: true}})
+	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: map[string]bool{inputs[1].ID: true}}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestARefusedCloseFailsTheLogBesideAnAcceptedOne(t *testing.T) {
 	}
 	for _, want := range []string{
 		"the candidate refused the close of 1 session(s) production's log does not record as refused the same way, so this log fails: 2026-01-06",
-		"1 log(s) hold a close the candidate refused that production's log does not record as refused the same way",
+		"1 log(s) lack sufficient evidence for a candidate refusal",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("report does not say %q:\n%s", want, out.String())
@@ -309,7 +309,7 @@ func TestARefusedCloseFailsEvenBesideAMarkWithTheSameReason(t *testing.T) {
 	const reason = "refused by the candidate"
 	marked := markedClose{reason: reason}
 	recovery := recorded(t, marked, inputs)
-	run, err := Replay(context.Background(), recovery, markedClose{reason: reason, refuse: true})
+	run, err := Replay(context.Background(), recovery, markedClose{reason: reason, refuse: true}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func (m markedClose) Apply(_ context.Context, in event.Envelope) ([]event.Envelo
 	raw, _ := json.Marshal(event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: m.reason})
 	out := []event.Envelope{{
 		ID: "refused:" + in.ID, Type: event.InputRefusedEventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: event.InputRefusedSchemaVersion,
-		EventTime: in.EventTime, RecordedAt: in.RecordedAt, Source: "test", StrategyVersion: "v",
+		EventTime: in.EventTime, RecordedAt: in.RecordedAt, Source: "test", StrategyVersion: testVersion,
 		ConfigurationHash: "sha256:test", PayloadHash: event.HashPayload(raw), Payload: raw,
 	}}
 	if m.refuse {
@@ -346,11 +346,11 @@ func (m markedClose) Apply(_ context.Context, in event.Envelope) ([]event.Envelo
 // other logs pass (docs/manual/shadow-replay.md, "Reading the result").
 func TestOneLogWithARefusedCloseFailsAReplayOfSeveral(t *testing.T) {
 	inputs := sessionInputs(t)
-	clean, err := Replay(context.Background(), recorded(t, quiet{}, inputs[:2]), quiet{})
+	clean, err := Replay(context.Background(), recorded(t, quiet{}, inputs[:2]), quiet{}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
-	refused, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: map[string]bool{inputs[2].ID: true}})
+	refused, err := Replay(context.Background(), recorded(t, quiet{}, inputs), quiet{refuse: map[string]bool{inputs[2].ID: true}}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,11 +371,11 @@ func TestOneLogWithARefusedCloseFailsAReplayOfSeveral(t *testing.T) {
 // "Logs recorded under older rules").
 func TestARefusedCloseInALogUnderOlderRulesIsReportedOnly(t *testing.T) {
 	inputs := sessionInputs(t)
-	current, err := Replay(context.Background(), recorded(t, quiet{}, inputs[:1]), quiet{})
+	current, err := Replay(context.Background(), recorded(t, quiet{}, inputs[:1]), quiet{}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := Replay(context.Background(), recorded(t, quiet{}, inputs[1:2]), quiet{refuse: map[string]bool{inputs[1].ID: true}})
+	old, err := Replay(context.Background(), recorded(t, quiet{}, inputs[1:2]), quiet{refuse: map[string]bool{inputs[1].ID: true}}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestARefusedCloseInALogUnderOlderRulesIsReportedOnly(t *testing.T) {
 	ClassifyRules(logs)
 	var out bytes.Buffer
 	pass, err := WriteReport(&out, "c", logs)
-	want := "the candidate refused the close of 1 session(s) production's log does not record as refused the same way; reported for investigation, and this log does not decide the result: 2026-01-06"
+	want := "the candidate refused the close of 1 session(s) production's log does not record as refused the same way; reported for investigation, and the refused close itself does not decide the result: 2026-01-06"
 	if err != nil || !pass || !strings.Contains(out.String(), want) || strings.Contains(out.String(), "so this log fails") {
 		t.Fatalf("WriteReport = %v, %v, want a PASS naming old.log's refused close as reported only (%q):\n%s", pass, err, want, out.String())
 	}
@@ -462,7 +462,8 @@ func TestSameRecordedRefusal(t *testing.T) {
 		{"a mark with an empty reason", map[int]journal.Refusal{1: {}}, 1, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := sameRecordedRefusal(tc.marks, tc.position, tc.reason); got != tc.want {
+			group := []journal.Entry{{Kind: journal.KindInput, Envelope: fill}, mark(fill.ID, fill.Type, reason)}
+			if got := sameRecordedRefusal(tc.marks, tc.position, tc.reason, group); got != tc.want {
 				t.Fatalf("sameRecordedRefusal = %v, want %v", got, tc.want)
 			}
 		})

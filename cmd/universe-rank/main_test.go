@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,10 @@ func TestRankRefusesWhatTheRunWouldRefuse(t *testing.T) {
 		want string
 	}{
 		"no configuration":                {nil, "", "-config"},
+		"stray at start":                  {[]string{"first", "-config", config}, "", `unexpected argument "first"`},
+		"stray in middle":                 {[]string{"-config", config, "middle", "-config", "testdata/none.json"}, "", `unexpected argument "middle"`},
+		"stray at end":                    {[]string{"-config", config, "last"}, "", `unexpected argument "last"`},
+		"stray after a missing config":    {[]string{"-config", "testdata/none.json", "last"}, "", `unexpected argument "last"`},
 		"missing configuration":           {[]string{"-config", "testdata/none.json"}, "", "no such file"},
 		"not JSON":                        {[]string{"-config", config}, "{", "line 1"},
 		"unknown field":                   {[]string{"-config", config}, `{"universe":{},"next":"2026-12-01"}` + "\n", "unknown field"},
@@ -61,10 +66,27 @@ func TestRankRefusesWhatTheRunWouldRefuse(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, errs bytes.Buffer
-			err := run(c.args, strings.NewReader(c.in), &out, &errs)
+			var in io.Reader = strings.NewReader(c.in)
+			if strings.HasPrefix(name, "stray") {
+				in = untouchedReader{t}
+			}
+			err := run(c.args, in, &out, &errs)
 			if err == nil || !strings.Contains(err.Error()+errs.String(), c.want) {
 				t.Fatalf("error %v (%s), want one mentioning %q", err, errs.String(), c.want)
 			}
+			if strings.HasPrefix(name, "stray") && out.Len() != 0 {
+				t.Fatalf("a refused stray argument wrote output: %q", out.String())
+			}
 		})
 	}
+}
+
+// untouchedReader fails the test on any read: a stray positional argument is
+// refused before any snapshot is read (docs/manual/market-data.md).
+type untouchedReader struct{ t *testing.T }
+
+func (r untouchedReader) Read([]byte) (int, error) {
+	r.t.Helper()
+	r.t.Error("stdin was read before the stray argument was refused")
+	return 0, io.EOF
 }

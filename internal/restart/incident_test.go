@@ -88,7 +88,7 @@ func approvalEntry(t *testing.T, p event.OperatorRunApprovedPayload) journal.Ent
 		t.Fatal(err)
 	}
 	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{
-		ID: "operator-run-approved:x", Type: event.OperatorRunApprovedEventType, SchemaVersion: event.OperatorRunApprovedSchemaVersion, Source: "engine", Sequence: 2, Payload: raw,
+		ID: "operator-run-approved:x", Type: event.OperatorRunApprovedEventType, SchemaVersion: event.OperatorRunApprovedSchemaVersion, Source: "engine", Sequence: 2, StrategyVersion: boostVersion, Payload: raw,
 	}}
 }
 
@@ -218,7 +218,7 @@ func TestAnApprovalNeverDropsTheCashScope(t *testing.T) {
 		{"instrument and cash recorded, cash dropped", []journal.Entry{degraded([]string{"SPY"}, cash)}, inForce([]string{"SPY"}, nil), "total-cash"},
 		{"cash inherited, dropped", []journal.Entry{inherited}, inForce([]string{"SPY"}, nil), "total-cash"},
 		{"cash inherited, carried", []journal.Entry{inherited}, inForce(nil, cash), ""},
-		{"version 1 inherited, carried", []journal.Entry{version1}, unknownOrders, ""},
+		{"version 1 cannot establish the scope", []journal.Entry{version1}, unknownOrders, "schema version 1"},
 	} {
 		err := restart.CheckIncidentInForce(started(c.entries...), event.OperatorRunApprovedPayload{IncidentInForce: c.in}, "run-1.log")
 		switch {

@@ -107,7 +107,7 @@ import tempfile
 from . import adjust, fx, history, nyse_calendar, record, sectors, steps
 # The event types, schema versions and source the stream carries: one table
 # with the adapter that delivers it.
-from .engine_log import ENVELOPE_VERSION
+from .engine_log import ENVELOPE_VERSION, TIME, is_time
 from .kinds import BAR, CALENDAR, HISTORY, RETRACTED, SESSION_CLOSED, SOURCE, UNIVERSE
 from .massive import MarketDataError
 from .steps import MissingData, _now
@@ -194,11 +194,15 @@ Exclusion = collections.namedtuple("Exclusion", "first last sessions reason")
 
 
 def _fetched_at(rec, path):
+    """The recording's fetch time, in the one shape the data job writes and
+    the stream reader takes (engine_log.is_time); anything else is Malformed."""
     text = rec.get("fetched_at")
     try:
         dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
     except (TypeError, ValueError):
         raise Malformed("{} has fetch time {!r}".format(path, text)) from None
+    if not is_time(text, TIME):
+        raise Malformed("{} has fetch time {!r}".format(path, text))
     return text
 
 
@@ -207,13 +211,22 @@ def record_retraction(directory, day, reason, recorded_at=None, now=_now):
     ``retraction_<day>.json``: never overwritten (record.write), so a
     retraction is recorded once. ``day`` must be a session by the NYSE rules.
     The encoder then writes it as a market.session.retracted and treats the
-    day as no session."""
+    day as no session.
+
+    ``recorded_at`` None means now. Any other value must be in the one fetch
+    time shape load_retractions takes (_fetched_at); one that is empty or
+    in another shape is refused as Malformed and nothing is written
+    (docs/manual/market-data.md, "Checking recordings before an upgrade")."""
     if not nyse_calendar.is_trading_day(day):
         raise ValueError("{} is not a session by the NYSE rules, so there is nothing to retract".format(day))
     if not reason:
         raise ValueError("a retraction needs a reason")
-    return record.write(directory, {"kind": "retraction", "source": RETRACTION_SOURCE, "session": day.isoformat(),
-                                    "fetched_at": recorded_at or steps.utc_stamp(now()), "reason": reason})
+    rec = {"kind": "retraction", "source": RETRACTION_SOURCE, "session": day.isoformat(),
+           "fetched_at": steps.utc_stamp(now()) if recorded_at is None else recorded_at, "reason": reason}
+    # load_retractions refuses any other shape of time, and a retraction is
+    # never overwritten, so one it would refuse is never written.
+    _fetched_at(rec, os.path.join(directory, "retraction_{}.json".format(day.isoformat())))
+    return record.write(directory, rec)
 
 
 def load_retractions(directory):
@@ -299,20 +312,45 @@ def _read_bar_recording(directory, name, listing, kind, day):
     return rec
 
 
+def _check_bar_ticker(path, ticker, seen):
+    """steps.check_bar_ticker for a recording: Malformed."""
+    steps.check_bar_ticker(path, ticker, seen, Malformed)
+
+
+def check_bar_tickers(path, rec):
+    """Raise Malformed when a bar row of rec has a ticker iter_sessions refuses."""
+    seen = set()
+    for row in rec["bars"]:
+        _check_bar_ticker(path, row.get("T"), seen)
+
+
+def check_grouped_reuse(path, rec):
+    """Raise Malformed when the grouped recording rec, already checked by
+    history.read_grouped, holds a ticker or fetch time iter_sessions refuses,
+    so its bars are never copied into a universe the encoder then refuses."""
+    check_bar_tickers(path, rec)
+    _fetched_at(rec, path)
+
+
 def verify_recordings(directory, first, last):
     """(files checked, [failure]) for the grouped and universe recordings of
     first..last in ``directory``: each file named for a day in the span is
     read and checked as iter_sessions checks it (digest, kind, session, the
-    raw adjusted flag and each bar's New York date, and a universe file's
-    reference rows: well formed, no ticker listed with two types), a day
-    with both files is
-    checked for agreement, and each NYSE session with neither file and no
-    recorded retraction is named, so an empty or wrong folder fails. It does
-    not check bar values, splits, dividends, sectors or the streams.
+    raw adjusted flag, each bar's New York date, the fetch time, and no bar
+    row with a missing, blank or repeated ticker). A universe file's
+    reference rows, which iter_sessions does not check, are checked by
+    _reference_types (well formed, no ticker listed with two types). The
+    momentum stream's other universe checks (at least one reference ticker,
+    each row's close and volume, sectors) are not made here. A day with both
+    files is checked for agreement, and each NYSE session with neither file
+    and no recorded retraction is named, so an empty or wrong folder fails.
+    It does not check bar values, splits, dividends, sectors or the streams.
     Read-only, and it goes on past a failure so every problem is named at
-    once (manual, Market data, "Checking recordings before an upgrade").
-    A span that holds no NYSE session (first after last, or only closed
-    days) is refused, so a mistyped date cannot pass by checking nothing."""
+    once; only a file that cannot be read, or holds no list of bar rows, is
+    named once with nothing more checked (manual, Market data, "Checking
+    recordings before an upgrade"). A span that holds no NYSE session (first
+    after last, or only closed days) is refused, so a mistyped date cannot
+    pass by checking nothing."""
     span = nyse_calendar.sessions(first, last)
     if not span:
         raise MissingData("{} to {} holds no NYSE session to check".format(first, last))
@@ -341,13 +379,32 @@ def verify_recordings(directory, first, last):
             failed.append("{}: the exchange-cancelled session {} has bar recordings".format(directory, day))
         for kind, name in sorted(days[day].items()):
             checked += 1
+            path = os.path.join(directory, name)
             try:
-                rec = _read_bar_recording(directory, name, None, kind, day)
-                good[kind] = sorted(map(record.canonical, rec["bars"]))
-                if kind == "universe":   # reported apart, so a bar disagreement is still named
-                    _reference_types(day, rec)
+                rec = record.read(path)
             except Exception as e:   # any failure is reported; the check never stops at the first
-                failed.append("{}: {}: {}".format(os.path.join(directory, name), type(e).__name__, e))
+                failed.append("{}: {}: {}".format(path, type(e).__name__, e))
+                continue
+            try:
+                steps.check_bar_recording(rec, path, kind, day, Gap)
+            except Exception as e:
+                failed.append("{}: {}: {}".format(path, type(e).__name__, e))
+                # A file without a list of bar rows has nothing more to check.
+                if not (isinstance(rec, dict) and isinstance(rec.get("bars"), list)
+                        and all(isinstance(row, dict) for row in rec["bars"])):
+                    continue
+            # Each further check is reported apart, so one problem in a file
+            # does not hide another, nor a bar disagreement between the two:
+            # any file holding bar rows is compared, whether or not it passed.
+            good[kind] = sorted(map(record.canonical, rec["bars"]))
+            checks = [lambda: check_bar_tickers(path, rec), lambda: _fetched_at(rec, path)]
+            if kind == "universe":
+                checks.append(lambda: _reference_types(day, rec))
+            for check in checks:
+                try:
+                    check()
+                except Exception as e:
+                    failed.append("{}: {}: {}".format(path, type(e).__name__, e))
         if len(good) == 2 and good["grouped"] != good["universe"]:
             failed.append("{}: the grouped and universe recordings of {} hold different bars".format(
                 os.path.join(directory, days[day]["universe"]), day))
@@ -362,9 +419,7 @@ def _session_bars(day, path, rec, other, tickers):
     bars, seen = {}, set()
     for row in rec["bars"]:
         ticker = row.get("T")
-        if not isinstance(ticker, str) or not ticker or ticker in seen:
-            raise Malformed("{} holds a missing or repeated ticker {!r}".format(path, ticker))
-        seen.add(ticker)
+        _check_bar_ticker(path, ticker, seen)
         if tickers is None or ticker in tickers:
             bars[ticker] = row
     return bars

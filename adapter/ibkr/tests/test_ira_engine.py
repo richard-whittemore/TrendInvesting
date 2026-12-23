@@ -124,7 +124,7 @@ class RealEngineMonthTests(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(root, True))
         sockets = tempfile.mkdtemp(dir=os.environ.get("TI_TEST_SOCKET_DIR", "/tmp"))
         self.addCleanup(lambda: shutil.rmtree(sockets, True))
-        cfg = json.loads((REPO / "cmd" / "engine" / "testdata" / "momentum-dry-run.json").read_text())
+        cfg = json.loads((REPO / "cmd" / "engine" / "testdata" / "momentum-d7f-dry-run.json").read_text())
         cfg["account_id"] = ACCOUNT
         cfg["momentum"]["universe_input"] = "compact"
         config_path = root / "trad-ira.config"
@@ -152,6 +152,8 @@ class RealEngineMonthTests(unittest.TestCase):
         write_stream(root / "streams" / "run-1", LAST, month("run-1", header["configuration_hash"],
                                                              header["strategy_version"]), prefix="trad-ira")
         fake = FakeTWS()
+        # The real mapper's D7-F units for an account at snapshot version 6 (quantities.quantity_scale).
+        fake.quantity_scale = 10000
         fake.server_time = int(READ_AT.timestamp())
         fake.summary = [(ACCOUNT, "NetLiquidation", "10000.00", "USD"), (ACCOUNT, "TotalCashValue", "10000.00", "USD"),
                         (ACCOUNT, "ExcessLiquidity", "10000.00", "USD"), (ACCOUNT, "SettledCash", "10000.00", "USD")]
@@ -163,7 +165,7 @@ class RealEngineMonthTests(unittest.TestCase):
         def sleep(seconds):
             clock.now += seconds
             fake.waited()
-        loop = AdapterLoop(config(client_id=12, account_snapshot_version=4, resolve_contracts=True, con_ids={}),
+        loop = AdapterLoop(config(client_id=12, account_snapshot_version=6, resolve_contracts=True, con_ids={}),
                            fake, connector(socket, 30.0), str(root / "pending.json"), str(log),
                            now=lambda: READ_AT, today=lambda: LAST, sleep=sleep, monotonic=clock, poll=0,
                            new_id=Ids(), streams=str(root / "streams"), engine_config=UNCHECKED)
@@ -200,7 +202,7 @@ class RealEngineMonthTests(unittest.TestCase):
             self.assertEqual(marks[stock]["schema_version"], 3)
             self.assertEqual(marks[stock]["payload"]["contract"]["con_id"], CON_IDS[stock])
         snapshots = [e for e in inputs if e["type"] == "account.snapshot"]
-        self.assertTrue(snapshots and all(e["schema_version"] == 4 for e in snapshots))
+        self.assertTrue(snapshots and all(e["schema_version"] == 6 for e in snapshots))
         self.assertEqual(snapshots[-1]["payload"]["settled_cash"], 10000.0)
         synthetic = [d for d in decisions if d["type"] == "execution.order.lifecycle"]
         self.assertEqual(len(synthetic), len(released), "each dry-run release ends with its synthetic cancel")

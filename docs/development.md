@@ -255,7 +255,7 @@ CI runs the three parts of `make check` in parallel on amd64.
 |---|---|
 | `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
-| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once, and refuses a `Makefile` with a conditional directive. |
+| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
 | `go-arm64` | the race-enabled Go tests and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
@@ -264,6 +264,14 @@ The deploy summary requires a successful matrix result and checks the jobs
 listed by GitHub for this run attempt. Each shard must appear exactly once
 and have succeeded. To retry a failed deploy check, re-run all jobs. A
 partial retry that omits a shard cannot pass the summary.
+
+The inventory reads the Makefile without running Make. It rejects a root
+`GNUmakefile` or `makefile` that would take precedence. Keep the deploy targets
+phony, with literal names on `.PHONY` lines, one rule per target and each
+test command on its own recipe line. `deploy-shards-check` must run only the
+inventory suite. The check rejects conditional directives, includes, definitions
+that could hide recipes, and rules with multiple targets. It also rejects
+`.IGNORE` and a leading `-` on a shard command, either of which can hide a failure.
 
 The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
@@ -292,18 +300,58 @@ A failed fetch of a pinned linter or tool is tried again, so one network fault
 does not fail a run. The versions and checksums are unchanged by this.
 
 - The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
-  --retry-all-errors --connect-timeout 30 --max-time 300`. The checksum check
-  is a separate command after the fetch, so a mismatch fails the step at once.
+  --retry-all-errors --connect-timeout 30 --max-time 300`. Use the default
+  shell and start each download block with `set -euo pipefail`; a `shell:`
+  key anywhere in a workflow is refused. The guard scans the full text of
+  every `.yml` and `.yaml` file in `.github/workflows/` for shell overrides,
+  regardless of layout, indentation or comment position. It refuses
+  `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
+  of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
+  a quoted mapping key (`'key':`, `"key":`), or a carriage return or Unicode
+  line break (U+0085, U+2028, U+2029). These patterns apply inside comments
+  and quoted values too. The Go-module prefetch check also refuses a workflow
+  with a line at two spaces that is not a job heading (a lowercase name and a
+  colon), or
+  with any top-level key after `jobs:`. Workflow files are read with their
+  line endings untranslated.
+  To recognise a download, the guard still requires the literal block layout
+  used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
+  six spaces, with no trailing comment. Indent the commands beneath it.
+  The checksum check must immediately follow the fetch.
+  The URL ends the curl command so the shell cannot exit successfully between
+  the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
-  `scripts/go-mod-download.sh`, three tries of `go mod download`, each ended
-  after 300 s. It does not try again after an integrity failure (a checksum
-  mismatch or error, a security error, a failed verification or a `go.sum`
-  problem).
-- Ruff and mutmut: `pip install --retries 5`, which retries failed
-  connections; `--require-hashes` still refuses a mismatched file.
+  `./scripts/go-mod-download.sh` in an unconditional step. These jobs and
+  their workflows set no `defaults` (the whole-file refusal above applies).
+  Through that step, use block mappings and align each step's keys with its first key after
+  the dash. Only the step's own `run` is a command. Before the fetch, the
+  guard accepts action steps, the pinned shellcheck setup and simple
+  `true`, `echo` or `printf` commands. It reads those `run` blocks as
+  written, so a line starting with `#` inside one is a command, and it
+  refuses a line that leaves a quote open or ends in a backslash. Run all Go commands, all make targets
+  (including `deps`) and repository scripts after the fetch.
+  The script tries `go mod download` up to three times, waiting 5 s and then 10 s.
+  It stops immediately on `checksum mismatch`, `checksum error`,
+  `SECURITY ERROR`, `missing go.sum entry` or `malformed go.sum`. Go also says
+  `verifying` when a checksum database lookup times out or returns a 502.
+  Those failures get another try. For public modules Go checks `go.sum`
+  first and consults the signed checksum database if the sum is missing.
+- Ruff and mutmut use `pip install --retries 5` for failed connections.
+  `--require-hashes` still refuses a mismatched file.
 
-`make ci-jobs-test` checks each of these.
+Each Go try and the entire Ruff install, including pip's retries, run under
+`timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
+The Go script reports which try timed out (124) or was killed (137) on stderr.
+The mutmut install has no deadline of its own yet. In CI it relies on the
+mutation job timeout.
+
+`make ci-jobs-test` checks the workflow steps, Go retries and pip flags.
+`scripts/ruff/test-ruff.sh` checks the Ruff install deadline with a temporary
+empty cache. It also checks that when pip or `timeout` fails, a failed cleanup of the
+install's temporary directory keeps that nonzero status (124 in the test):
+`ruff.sh` tries to report the cleanup failure on stderr, and exits with the
+original status even if that message can't be written (a closed pipe).
 
 ### Parallel Python suites
 
@@ -352,6 +400,16 @@ A coverage percentage cannot detect a branch that has become unreachable: dead c
 "Nobody has got round to it" is not a category. A missing test is a missing test.
 
 Each entry identifies one block by file, enclosing function, statement text and occurrence: its 1-based ordinal among all blocks with identical text in that function, including covered blocks, in source order. An omitted occurrence defaults to 1. The key survives edits outside the function and edits inside it that do not add, remove or reorder identical statements. `TestIdenticalGuardsCannotExchangeCoverage` ensures exchanging which identical guard is covered fails the audit even when the total uncovered count is unchanged; `TestEditsAboveExcludedGuardPreserveExclusion` ensures unrelated edits above a guard preserve its exclusion. The dump lists each occurrence separately and omits the default occurrence; it does not supply reasons for you. Legacy counts of zero (the default) or one remain accepted, but grouped counts are rejected.
+
+The audit reads statement text as Go tokens. It drops comments, leading and trailing whitespace, one leading `{` and one trailing `}`. Between tokens, a run of whitespace or comments becomes one space. Adjacent tokens stay together, and literals keep their exact source text, including spaces and line breaks. The audit rejects execution counts outside the `uint32` range in all modes and counts above one in `mode: set`.
+
+The audit indexes every non-test Go source selected for coverage under `internal/`, even if the profile never names the file. It rejects a `//line` directive that changes the reported basename of a function declaration or outermost function literal. Go uses that basename with physical counter coordinates, so matching counters from two files can merge under one name. The audit also rejects profile records for `_test.go` files, which Go skips during instrumentation.
+
+The audit runs `go list` with its own build settings. It rejects selected sources with a `//go:build` or `// +build` constraint and any file listed in `CgoFiles`. In each audited package it also rejects every non-test file in `IgnoredGoFiles`, including files excluded by platform suffixes, unset tags such as `race`, or disabled cgo. These files could contribute counters under different build settings. If `go list` omits an entire directory under `internal/` that contains a non-test `.go` file, the audit fails.
+
+Before assigning occurrences, the audit requires exactly one record for every counter Go derives from each audited file's tokens and syntax tree. Both ends must match the same range, even when a shorter span would contain only complete tokens. The statement count must match Go's count for that range. Go counts statements from the block's own list whose start falls within the range. A missing or repeated counter can shift a later block into another block's exclusion, so the audit reports the file and span and stops.
+
+Go can stop before a header's opening `{` or at the start of the line after the last line of code, even inside a trailing comment. A gap within a statement keeps that statement together. A range with no code can have a zero-width counter, including before a leading nested block. Empty switches and selects have no body counter. The audit rejects an empty `else` when a comment immediately follows the keyword without whitespace because Go starts scanning inside the comment. The audit keeps raw strings whole and reports the file and span for malformed coordinates or a range mismatch.
 
 The audit fails in both directions: an unlisted statement that becomes uncovered, and a listed one that becomes covered or no longer exists. It generates its own coverage profile, so `go test ./...` enforces it. Prefer this default whenever inputs have changed.
 
@@ -417,7 +475,9 @@ session):
 - A command started in a group of its own (`Setpgid`) is ended with
   `procgroup.Kill(pid)` (`internal/procgroup`), which refuses any pid of 1 or
   below, so its target is never -1 (every process) or 0 (the caller's own
-  group). `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
+  group). It also refuses any pid above the largest 32-bit `pid_t`: kill(2)
+  narrows a wider Go `int`, so pid 2^32 + 1 (target -(2^32 + 1)) would reach
+  the kernel as -1, and pid 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
   `WaitGone` uses the same pid guard and only probes with signal 0; its
   polling is bounded and never sends a terminating signal. It treats EPERM
   from the probe as the group being gone: every service runs as one

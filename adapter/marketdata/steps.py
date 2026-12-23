@@ -82,6 +82,16 @@ def _check_raw_bars(bars, adjusted, session, label):
                 label, index, row.get("T"), stamp, day, session))
 
 
+def check_bar_ticker(label, ticker, seen, error):
+    """Raise ``error`` for a bar row's ticker that is missing, blank (empty or
+    only white space, as the Massive page check refuses it) or already in
+    ``seen``: the one ticker rule for fetched and recorded bars (manual,
+    Market data, Recording)."""
+    if not massive._text(ticker) or ticker in seen:
+        raise error("{} holds a missing or repeated ticker {!r}".format(label, ticker))
+    seen.add(ticker)
+
+
 def grouped_bars(body, session):
     """Require a raw Massive response for this session (manual, Market data, Recording)."""
     label = "Massive grouped response for {}".format(session)
@@ -90,6 +100,11 @@ def grouped_bars(body, session):
     if not bars:
         raise MissingData("{}: no bars for trading day {}".format(label, session))
     _check_raw_bars(bars, body.get("adjusted"), session, label)
+    # A recording is immutable, so a ticker the encoder refuses is refused
+    # here, before backfill, the universe or a re-fetch writes any file.
+    seen = set()
+    for row in bars:
+        check_bar_ticker(label, row.get("T"), seen, MissingData)
     return bars
 
 
