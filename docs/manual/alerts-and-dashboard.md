@@ -2370,8 +2370,9 @@ account or does not follow the last accepted snapshot replaces none of them.
   reason, and that an order retired that day may show as released or not be
   listed (one released on an earlier day gets no line): check IBKR for those
   orders. A failure on a fill or a cancellation alone, on a day with no
-  retirement, gives only the reporter's page and the dashboard's general
-  warning that the orders in the journal cannot be read, without that line.
+  retirement, gives the reporter's page and the dashboard's general warning
+  that the orders in the journal cannot be read, without that line; the
+  dashboard still shows any sale alert that applies.
   In a log the reporter does read, the summary prints "Retirements not read"
   under its orders when it cannot check a mark and the day has a retirement
   it can read.
