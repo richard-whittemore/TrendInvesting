@@ -55,7 +55,10 @@ const operatorClockSkew = 5 * time.Minute
 //
 // The durable log is the evidence (ADR 0027): a record is delivered once,
 // when its ID is in no earlier log of the directory of -log, this run's
-// resumed log included, and in no earlier exchange of this run, and it has
+// resumed log included, and in no earlier exchange of this run; a record
+// whose ID is there is skipped only when its content is identical, and a
+// different one is refused, left pending with no note, and stops the run
+// at its turn (amendment "re-delivery on request"); and it has
 // no delivered marker (deliveredSuffix) in the engine's notes folder, which
 // is written once its input is flushed to the log, so a log later moved out of the directory
 // (quarantined, or a run started with -log elsewhere) cannot cause a second
@@ -149,12 +152,15 @@ func openOperatorInbox(opts options, comp composition, out io.Writer) (*operator
 type inboxRecord struct {
 	name string
 	operator.Record
+	// undecodable is why the file is not a record; it is refused at its
+	// turn.
+	undecodable error
 }
 
-// pending returns the records not yet delivered, in file-name order,
-// noting each file that cannot be decoded as a record. A listing or a
-// record that cannot be read is an error, which stops the run. A record the logs
-// already hold is marked delivered only if its content matches (ADR 0027).
+// pending returns the files not yet settled, in file-name order, each
+// with its record or why it cannot be decoded; deliver settles each at its
+// turn, so a stop leaves every later file unsettled. A listing or a record
+// that cannot be read is an error, which stops the run.
 func (b *operatorInbox) pending() ([]inboxRecord, error) {
 	noted, err := os.ReadDir(b.notes)
 	if err != nil {
@@ -196,18 +202,13 @@ func (b *operatorInbox) pending() ([]inboxRecord, error) {
 				}
 				return nil, fmt.Errorf("engine: read the operator record %s, which could be a kill switch, so the run cannot decide with it unread: %w", name, err)
 			}
-			if r, err = operator.Decode(raw); err != nil {
-				b.refuse(name, err)
+			var decodeErr error
+			if r, decodeErr = operator.Decode(raw); decodeErr != nil {
+				// Refused at its turn, so a stop before it leaves it unsettled.
+				records = append(records, inboxRecord{name: name, undecodable: decodeErr})
 				continue
 			}
 			b.decoded[name] = r
-		}
-		if _, ok := b.delivered[r.ID]; ok {
-			in := r.Envelope(0, b.strategyVersion, b.configurationHash)
-			if _, err := b.skipCopy(name, in); err != nil {
-				return nil, err
-			}
-			continue
 		}
 		records = append(records, inboxRecord{name: name, Record: r})
 	}
@@ -245,6 +246,17 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 			// wire guard refuses the adapter's input.
 			return next, nil
 		default:
+		}
+		if r.undecodable != nil {
+			b.refuse(r.name, r.undecodable)
+			continue
+		}
+		// An ID the run already holds is checked before the clock, so a
+		// conflicting record is never settled by a refusal note (ADR 0027).
+		if skip, err := b.skipCopy(r.name, r.Envelope(next, b.strategyVersion, b.configurationHash)); err != nil {
+			return next, err
+		} else if skip {
+			continue
 		}
 		if now := time.Now(); r.At.After(now.Add(operatorClockSkew)) {
 			b.refuse(r.name, fmt.Errorf("operator: %s %s states %s, later than now (%s) by more than the %s the clocks may differ; it would order every instruction stating the true time before it, so it is never delivered: record it again with the current time",

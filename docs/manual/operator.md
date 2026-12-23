@@ -164,7 +164,10 @@ engaging and releasing the switch for the same account at the same second
 give the same ID. The error names the conflicting file, the ID, and the log
 and sequence of the original input. The engine leaves the conflicting file
 pending without a `.delivered` or `.refused` note. Renaming it leaves the
-ID unchanged.
+ID unchanged. Files before it in name order are delivered first; files
+after it are left without a note until the next start, even a copy or a
+file the engine cannot read. A file dated more than five minutes ahead
+whose ID is already recorded is this conflict, not a refusal for its time.
 
 Stop the adapter and [check which switch is in force](#checking-the-switch).
 Compare the named file with the original log entry. Keep both unchanged

@@ -12,6 +12,10 @@ import (
 // where to find it. Resumes may copy the same input into several logs.
 type deliveredInputs map[string]loggedInput
 
+// loggedInput is a journalled input and the log holding it. A later
+// input under its ID is skipped only when its content is identical; a
+// different input under the ID is refused, stays pending and stops the run
+// (ADR 0027, amendment "re-delivery on request").
 type loggedInput struct {
 	input event.Envelope
 	log   string
@@ -25,6 +29,7 @@ func deliveryContent(in event.Envelope) []byte {
 	return event.CanonicalEnvelopeBytes(in)
 }
 
+// check refuses in unless it is an identical copy of original.
 func (original loggedInput) check(in event.Envelope) error {
 	if !bytes.Equal(deliveryContent(original.input), deliveryContent(in)) {
 		return fmt.Errorf("ID %s conflicts with the input in %s at sequence %d", in.ID, original.log, original.input.Sequence)
@@ -74,4 +79,28 @@ func (d deliveredInputs) lookup(in event.Envelope, recorder *journal.Recorder, l
 		}
 	}
 	return original, found, nil
+}
+
+// checkRecoveredInputs refuses a resumed log that names two different
+// inputs under one ID, whatever their sources and whichever delivery
+// flags this run sets: the resume applies every recovered group, and the
+// recorder indexes only the first, so the second would be history no
+// delivery check saw (ADR 0027, amendment "re-delivery on request").
+// Identical copies pass.
+func checkRecoveredInputs(log string, entries []journal.Entry) error {
+	seen := deliveredInputs{}
+	for _, entry := range entries {
+		in := entry.Envelope
+		if entry.Kind != journal.KindInput {
+			continue
+		}
+		if original, ok := seen[in.ID]; ok {
+			if err := original.check(in); err != nil {
+				return fmt.Errorf("engine: -resume %s: %s input at sequence %d: %w, so the run cannot start", log, in.Source, in.Sequence, err)
+			}
+			continue
+		}
+		seen[in.ID] = loggedInput{input: in, log: log}
+	}
+	return nil
 }

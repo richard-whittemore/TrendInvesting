@@ -438,3 +438,111 @@ func TestFlexCollision(t *testing.T) {
 		})
 	}
 }
+
+// A future-dated record whose ID the run already holds is a conflict, not
+// a clock refusal: it stays pending with no note (ADR 0027).
+func TestFutureOperatorRecordConflictsBeforeClockRefusal(t *testing.T) {
+	future := operatorRecord(t, time.Now().Add(time.Hour).Truncate(time.Second))
+	d := startDeliveryRun(t, deliveryOptions(t))
+	d.exchange(t, future.ID, future.ID)
+	writeFile(t, filepath.Join(d.inbox.dir, "f.json"), string(future.Encode()))
+	d.exchange(t, "adapter")
+	requireText(t, d.guard.failure(), "f.json", future.ID, "run-1.log at sequence 2")
+	d.checkNotes(t, "f.json", false)
+}
+
+// Each file is settled only at its turn in file-name order, so a conflict
+// stops the run with the earlier files delivered and the later ones
+// untouched (ADR 0027, "re-delivery on request").
+func TestOperatorConflictSettlesInFileOrder(t *testing.T) {
+	old := operatorRecord(t, time.Date(2024, time.January, 2, 15, 0, 0, 0, time.UTC))
+	oldOff, err := operator.KillSwitch(event.KillSwitchPayload{AccountID: "joint", AsOf: old.At, Engaged: false, Operator: "owner", Detail: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("LaterFilesUnsettled", func(t *testing.T) {
+		on, off := switchPair(t)
+		d := startDeliveryRun(t, deliveryOptions(t))
+		writeFile(t, filepath.Join(d.inbox.dir, "0.json"), string(old.Encode()))
+		d.exchange(t, "first", old.ID, "first")
+		writeFile(t, filepath.Join(d.inbox.dir, "a.json"), string(on.Encode()))
+		writeFile(t, filepath.Join(d.inbox.dir, "b.json"), string(off.Encode()))
+		writeFile(t, filepath.Join(d.inbox.dir, "c.json"), string(old.Encode()))
+		writeFile(t, filepath.Join(d.inbox.dir, "d.json"), "not a record")
+		d.exchange(t, "next", on.ID)
+		requireText(t, d.guard.failure(), "b.json", on.ID)
+		d.checkNotes(t, "a.json", true)
+		d.checkNotes(t, "b.json", false)
+		d.checkNotes(t, "c.json", false)
+		d.checkNotes(t, "d.json", false)
+	})
+	t.Run("EarlierFilesDelivered", func(t *testing.T) {
+		later := operatorRecord(t, old.At.Add(2*time.Hour))
+		d := startDeliveryRun(t, deliveryOptions(t))
+		writeFile(t, filepath.Join(d.inbox.dir, "0.json"), string(old.Encode()))
+		d.exchange(t, "first", old.ID, "first")
+		writeFile(t, filepath.Join(d.inbox.dir, "a.json"), string(later.Encode()))
+		writeFile(t, filepath.Join(d.inbox.dir, "b.json"), string(oldOff.Encode()))
+		d.exchange(t, "next", later.ID)
+		requireText(t, d.guard.failure(), "b.json", old.ID, "run-1.log at sequence 2")
+		d.checkNotes(t, "a.json", true)
+		d.checkNotes(t, "b.json", false)
+	})
+}
+
+// A new Flex record ordered before a conflicting one is delivered before
+// the run stops, as an operator record is.
+func TestFlexConflictKeepsEarlierRecords(t *testing.T) {
+	d := startDeliveryRun(t, deliveryOptions(t))
+	writeFile(t, d.opts.cashLedger, ledgerRecord("A"))
+	d.exchange(t, "first", flexID, "first")
+	writeFile(t, d.opts.cashLedger, ledgerRecord("A")+ledgerRecord("B"))
+	writeFile(t, costPath(d.opts), costRecord("A", false))
+	d.exchange(t, "next", "ibkr-flex:B")
+	requireText(t, d.guard.failure(), flexCostsName, flexID, "run-1.log at sequence 2")
+}
+
+// A resumed log naming two different inputs under one ID is refused
+// whatever their sources, and whether or not a delivery flag is set
+// (ADR 0027). Identical copies are not a conflict.
+func TestRecoveredInputsConflictAcrossSources(t *testing.T) {
+	adapter := adapterInput(t, "shared", 2, flexHash)
+	flex := adapter
+	flex.Source, flex.Sequence = event.FlexSource, 3
+	copied := adapter
+	copied.Sequence = 3
+	entry := func(in event.Envelope) journal.Entry { return journal.Entry{Kind: journal.KindInput, Envelope: in} }
+	err := checkRecoveredInputs("run-1.log", []journal.Entry{entry(adapter), entry(flex)})
+	requireText(t, err, "shared", "run-1.log", "sequence 2", "sequence 3")
+	if err := checkRecoveredInputs("run-1.log", []journal.Entry{entry(adapter), entry(copied)}); err != nil {
+		t.Errorf("an identical copy was refused: %v", err)
+	}
+}
+
+// The resume refuses the contradictory log before it creates anything,
+// with neither -operator nor -cash-ledger set (ADR 0027).
+func TestAResumeRefusesContradictoryInputsWithoutDeliveryFlags(t *testing.T) {
+	dir := t.TempDir()
+	crashed := boostOptions(t, dir)
+	crashed.logPath = filepath.Join(dir, "run-1.log")
+	on, off := switchPair(t)
+	recovery := recordedLog(t, crashed.logPath, crashed,
+		func(comp composition, _ time.Time) event.Envelope {
+			return on.Envelope(2, comp.strategyVersion, comp.configurationHash)
+		},
+		func(comp composition, _ time.Time) event.Envelope {
+			in := off.Envelope(3, comp.strategyVersion, comp.configurationHash)
+			in.Source = event.FlexSource
+			return in
+		})
+	if inputs := len(slices.DeleteFunc(slices.Clone(recovery.Entries), func(e journal.Entry) bool { return e.Kind != journal.KindInput })); inputs != 3 {
+		t.Fatalf("the crafted log holds %d inputs, want the configuration and both switches", inputs)
+	}
+	resumed := boostOptions(t, dir)
+	resumed.logPath, resumed.outPath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal")
+	resumed.resumePath = crashed.logPath
+	refuse(t, "a contradictory resumed log", resumed, on.ID)
+	if _, err := os.Stat(resumed.logPath); !os.IsNotExist(err) {
+		t.Error("the refused resume left a durable log behind")
+	}
+}

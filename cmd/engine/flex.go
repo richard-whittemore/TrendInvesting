@@ -41,7 +41,11 @@ const flexCostsName = "costs.jsonl"
 // The engine reads the files and never writes them: the reader writes them
 // (ti-flex@<instance>), and nothing the reader writes can place an order. A
 // record is journalled once in a run, its ID being the reader's; a run's own
-// log, a resumed one included, says which are journalled. A fresh run gets
+// log, a resumed one included, says which are journalled. A later record
+// under a journalled ID is skipped only when its content is identical; a
+// different one stops the run at its turn, after the records ordered before
+// it, and is left in the files untouched (ADR 0027, amendment "re-delivery
+// on request"). A fresh run gets
 // every record again: those dated before its book are not applied.
 //
 // Each line is checked as the reader writes it (event.DecodeFlexLedger). A
@@ -125,16 +129,12 @@ func openFlexLedger(opts options, comp composition, recovered *journal.Recovery,
 // and a reading that finishes between the reads only adds records, never a
 // coverage the delivered records lack (ADR 0019, amended 2026-10-21 and
 // 2026-12-04).
-func (l *flexLedger) pending() ([]event.Envelope, error) {
+func (l *flexLedger) pending() []event.Envelope {
 	var out []event.Envelope
-	queue := func(in event.Envelope) error {
-		if _, ok := l.delivered[in.ID]; ok {
-			_, err := l.skipCopy(in)
-			return err
-		}
-		out = append(out, in)
-		return nil
-	}
+	// A record the run already holds is checked at its turn in deliver, so
+	// a conflict stops delivery after the records ordered before it (ADR
+	// 0027, amendment "re-delivery on request").
+	queue := func(in event.Envelope) { out = append(out, in) }
 	rawStatus, statusRead := l.read(l.path+flexStatusSuffix, &l.saidStatus)
 	if raw, ok := l.read(l.path, &l.saidLedger); ok {
 		records, err := event.DecodeFlexLedger(raw)
@@ -143,9 +143,7 @@ func (l *flexLedger) pending() ([]event.Envelope, error) {
 		} else {
 			l.saidLedger = ""
 			for _, r := range records {
-				if err := queue(l.envelope(r.ID, event.CashMovementEventType, event.CashMovementTransferVersion, r.Payload.AsOf, r.Payload)); err != nil {
-					return nil, err
-				}
+				queue(l.envelope(r.ID, event.CashMovementEventType, event.CashMovementTransferVersion, r.Payload.AsOf, r.Payload))
 			}
 		}
 	}
@@ -156,9 +154,7 @@ func (l *flexLedger) pending() ([]event.Envelope, error) {
 		} else {
 			l.saidCosts = ""
 			for _, r := range records {
-				if err := queue(l.envelope(r.ID, event.CostEventType, event.CostSchemaVersion, r.Payload.AsOf, r.Payload)); err != nil {
-					return nil, err
-				}
+				queue(l.envelope(r.ID, event.CostEventType, event.CostSchemaVersion, r.Payload.AsOf, r.Payload))
 			}
 		}
 	}
@@ -169,12 +165,10 @@ func (l *flexLedger) pending() ([]event.Envelope, error) {
 		} else {
 			l.saidStatus = ""
 			id := "ibkr-flex-status:" + status.CheckedAt.UTC().Format(time.RFC3339) + ":" + status.State + ":" + status.CoveredTo
-			if err := queue(l.envelope(id, event.FlexStatusEventType, event.FlexStatusSchemaVersion, status.CheckedAt, status)); err != nil {
-				return nil, err
-			}
+			queue(l.envelope(id, event.FlexStatusEventType, event.FlexStatusSchemaVersion, status.CheckedAt, status))
 		}
 	}
-	return out, nil
+	return out
 }
 
 // skipCopy identifies the file that supplied a conflict. Transfers and
@@ -245,10 +239,7 @@ func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input e
 	if !ok || next != input.Sequence {
 		return input.Sequence, nil
 	}
-	pending, err := l.pending()
-	if err != nil {
-		return next, err
-	}
+	pending := l.pending()
 	for _, in := range pending {
 		select {
 		case <-ctx.Done():

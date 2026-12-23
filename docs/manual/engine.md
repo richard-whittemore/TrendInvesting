@@ -287,17 +287,40 @@ that entire ledger and continues with the other file.
 If the content differs, the engine stops with `ID <id> conflicts with the
 input in <log> at sequence <n>`. Look just before the ID for the operator
 file or the Flex record type and file. A transfer and a cost can have the
-same ID, so check both ledgers. The engine leaves the conflicting input
+same ID, so check both ledgers. The engine checks each operator file and
+each Flex record at its turn, in order, so everything ordered before the
+conflict is delivered and nothing after it is touched: a later operator file
+gets no `.delivered` or `.refused` note, even a copy or an unreadable one.
+An operator file dated too far ahead whose ID the log already holds is this
+conflict, not a refusal for its time. The engine leaves the conflicting input
 pending, writes no note and applies nothing further, including the adapter's
 input. It leaves the Flex files untouched. Earlier records stand. The
 number after `recorded through sequence` or `the log ends at sequence` is
 the last recorded input and can be later than the original. If the logs
 themselves disagree at startup, the engine refuses to start and gives both
-log locations and sequence numbers.
+log locations and sequence numbers. That happens in two ways:
+
+- Two logs in the engine's log folder hold different operator inputs under
+  one ID (checked on every start with `-operator`, fresh or resumed).
+- The log being resumed holds two different inputs under one ID, whatever
+  their sources, and whether or not `-operator` or `-cash-ledger` is set. The
+  message starts `-resume <log>:` and ends `so the run cannot start`.
+
+A log an older build wrote can already hold such a contradiction, so moving
+an inbox file aside does not clear either refusal. The same input copied
+into a resumed log is not a contradiction: an original log and its resumed
+copy start normally. Shadow replay checks each log alone, so it does not
+find a disagreement between two logs. To check a log folder before
+installing a build, start that build against a copy of the folder in a
+scratch directory, with the account's `-operator` inbox copied beside it, in
+dry-run, and look for this refusal.
 
 1. Stop the adapter. Preserve its [pending file and outbox](redelivery.md),
    the service output, the logs and the files named in the error. Open an
-   issue with the ID and both sequence numbers.
+   issue with both sequence numbers and the ID, with the account number in
+   it replaced by `<account>`: an operator ID contains the account, and the
+   repository is public. Keep the full ID, the logs and the files on the
+   server.
 2. Compare the original log entry with the named record. For an instruction,
    follow the [inbox steps](operator.md#the-operator-inbox). For Flex, check
    the account, transaction and amounts against IBKR's statement. For a
@@ -307,6 +330,22 @@ log locations and sequence numbers.
    the ledgers or the adapter's pending input. A resume can stop on the same
    conflict again. If an earlier input took the adapter's sequence, its retry
    will be out of order. Leave the adapter stopped for investigation.
+4. End the stop the way its case needs, once the investigation says which
+   input is right:
+   - **An inbox file or a Flex record in a running run:** for an
+     instruction, move the conflicting file out of the inbox, unchanged (the
+     [inbox steps](operator.md#the-operator-inbox)). A Flex record cannot be
+     moved aside, and a resume of the same run reads the same index, so it
+     stops again: start a fresh run once the reader's files are reconciled
+     with IBKR's statement ([restart](restart.md)). A fresh run starts with
+     an empty Flex index.
+   - **Two logs that disagree at startup:** move the log holding the input
+     you do not want, unchanged, into the quarantine folder
+     ([durable log runbook](../runbooks/durable-log.md), "An unrecoverable
+     log", step 2), then start a fresh run. Never edit or delete a log.
+   - **A resumed log that contradicts itself:** it cannot be resumed. Keep
+     it, move it unchanged into the quarantine folder as above, and start a
+     fresh run as [restart](restart.md) says.
 
 ## What can go wrong, and what the program does then
 
@@ -776,7 +815,12 @@ it sells again, sized from the 14 shares held.
   the secrets are unlocked), 0029 (the one list of live strategies).
 - The delivery tests in `cmd/engine` cover repeated IDs in `TestOperatorID`,
   `TestTransferID`, `TestCostID`, `TestFlexCollision` and `TestStatusID`.
-  `TestContradictoryRecoveredInputs` covers conflicting log entries.
+  `TestContradictoryRecoveredInputs`, `TestRecoveredInputsConflictAcrossSources`
+  and `TestAResumeRefusesContradictoryInputsWithoutDeliveryFlags` cover
+  conflicting log entries. `TestOperatorConflictSettlesInFileOrder`,
+  `TestFlexConflictKeepsEarlierRecords` and
+  `TestFutureOperatorRecordConflictsBeforeClockRefusal` cover the order in
+  which a conflict stops delivery.
 - Tests of the instance lock, in `cmd/engine`:
   `TestTheEngineHoldsItsInstanceLockWhileItRunsWhateverLogItWrites`,
   `TestTheEngineRefusesToStartWhileItsInstanceLockIsHeld`,
