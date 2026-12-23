@@ -137,27 +137,31 @@ func LoadFrom(name string, r io.Reader) (Journal, error) {
 	br := bufio.NewReaderSize(r, headerPeek)
 	head, err := br.Peek(headerPeek)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(err))
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, err))
 	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
 		return loadDurableLogFrom(name, br)
 	}
 	data, err := io.ReadAll(br)
 	if err != nil {
-		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(err))
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, err))
 	}
 	return Load(name, data)
 }
 
-// readCause omits the path and operation already supplied by the caller
-// while preserving the original error for errors.Is and errors.As
-// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
-func readCause(err error) error {
+// readCause shortens a read error that is itself a path error naming the
+// file being read, so the refusal names the path once; any other error, a
+// wrapped or joined one included, is kept whole. The original error stays
+// reachable through errors.Is and errors.As (docs/manual/journal-query.md,
+// "What can go wrong, and what the tool does").
+func readCause(name string, err error) error {
 	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
-		return withheldError{pathErr.Err.Error(), err}
+	// The messages match only when err adds no context of its own to the
+	// path error.
+	if !errors.As(err, &pathErr) || pathErr.Path != name || pathErr.Err == nil || err.Error() != pathErr.Error() {
+		return err
 	}
-	return err
+	return withheldError{pathErr.Err.Error(), err}
 }
 
 // distinct refuses journals that hold one run's history twice, which a

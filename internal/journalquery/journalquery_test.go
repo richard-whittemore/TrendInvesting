@@ -283,6 +283,18 @@ func TestWriteTextBoundsPaddingWithoutCuttingLongValues(t *testing.T) {
 	}
 }
 
+func TestWriteTextAlignsByCodePointNotByte(t *testing.T) {
+	tab := journalquery.Table{Columns: []string{"id", "status"}, Rows: [][]string{{"éé", "ok"}, {"x", "ok"}}}
+	var out bytes.Buffer
+	if err := tab.WriteText(&out); err != nil {
+		t.Fatal(err)
+	}
+	want := "id  status\néé  ok\nx   ok\n"
+	if out.String() != want {
+		t.Fatalf("WriteText = %q, want %q", out.String(), want)
+	}
+}
+
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }

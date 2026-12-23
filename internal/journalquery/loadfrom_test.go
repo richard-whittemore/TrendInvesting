@@ -3,6 +3,7 @@ package journalquery_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"reflect"
@@ -87,6 +88,32 @@ func TestLoadFromNamesThePathOnceOnReadFailure(t *testing.T) {
 			}
 			if err.Error() != tc.want {
 				t.Fatalf("LoadFrom error = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestLoadFromKeepsReadContextItCannotShorten shortens only a path error that
+// is the read error itself and names the file given: any other context, or a
+// different path, stays in the refusal whole.
+func TestLoadFromKeepsReadContextItCannotShorten(t *testing.T) {
+	fault := errors.New("disk fault")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"joined", errors.Join(errors.New("checksum fault"), &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: checksum fault\nread run.log: disk fault"},
+		{"wrapped", fmt.Errorf("mount lost: %w", &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: mount lost: read run.log: disk fault"},
+		{"other path", &fs.PathError{Op: "read", Path: "/mnt/other.log", Err: fault},
+			"run.log: read: read /mnt/other.log: disk fault"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := journalquery.LoadFrom("run.log", ioMultiFault(nil, tc.err))
+			if err == nil || err.Error() != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("LoadFrom error = %v, want %q wrapping the read error", err, tc.want)
 			}
 		})
 	}

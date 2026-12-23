@@ -74,9 +74,11 @@ carriage return as `\r` and Escape as `\x1b`. A literal backslash appears as
 `\\`, so you can tell a typed `\n` from a line break. This keeps each record
 on one line even when an operator's detail spans several lines.
 
-The text table aligns each column up to 64 characters wide after escaping.
-A longer value overflows its column in full, with two spaces before the next
-column. CSV and JSON encode the original cell values using their own quoting
+The text table aligns each column up to 64 characters wide after escaping,
+counting each Unicode character once. A longer value overflows its column in
+full, with two spaces before the next column. A character a terminal shows
+double-width (some Chinese or Japanese text, emoji) or as an accent on the
+one before it can shift the later columns of its row. CSV and JSON encode the original cell values using their own quoting
 rules.
 
 Every view reads both whole-share and fractional journals.
