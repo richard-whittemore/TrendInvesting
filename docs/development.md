@@ -286,6 +286,11 @@ adapter suites, when `go` differs in any line but a comment from the job the
 test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
+The guard counts a `run:` command only in the job's `steps:` sequence.
+Text inside a block scalar such as `name: |` cannot supply a step.
+Throughout `jobs:`, the plain form check refuses whitespace before a
+key's colon, so write `if:` instead of `if :`.
+
 The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
 `COVERAGE_MIN` variable in the environment, the one in `ci.yml` included, does
 not change it. Make's own overrides do, up or down, for that run only:

@@ -60,15 +60,19 @@ def needed(workflow):
 def targets_run(job):
     """The make targets a job always runs, each as a step's whole command. A job or step with a condition, or one
     whose failure is ignored or could be hidden (by its shell, its container or make's own flags), runs none."""
-    steps = re.split(r"(?m)^      - ", "\n".join(job))
-    if re.search(r"(?m)^    (if|continue-on-error|defaults|container):", steps[0]) or "MAKEFLAGS" in "\n".join(job):
+    job_fields = mapping_fields((line for line in job if line.strip()), "    ")
+    if not job_fields or job_fields.keys() & {"if", "continue-on-error", "defaults", "container"}:
+        return set()
+    # Only split the steps sequence. Block scalar contents stay with their key (docs/development.md, "What CI runs").
+    steps = job_fields.get("steps", "")
+    if not steps.startswith("\n  - ") or "MAKEFLAGS" in "\n".join(job):
         return set()
     found = set()
-    for step in steps[1:]:
-        if re.search(r"(?m)^(?:        )?(if|continue-on-error|working-directory|shell):", step):
+    for step in re.split(r"(?m)(?=^  - )", steps)[1:]:
+        fields = step_fields(step)
+        if not fields or fields.keys() & {"if", "continue-on-error", "working-directory", "shell"}:
             continue
-        command = re.search(r"(?m)^(?:        )?run: (.*)$", step)
-        target = command and RUN.fullmatch(command.group(1))
+        target = RUN.fullmatch(fields.get("run", ""))
         if target:
             found.add(target.group(1))
     return found
@@ -350,6 +354,23 @@ class CIJobsTest(unittest.TestCase):
         self.assertIn("\nmarketdata-full-test: export TI_MOMENTUM_MEMORY_FULL = 1\n"
                       "marketdata-full-test:\n\t$(MAKE) marketdata-test\n", self.makefile)
 
+    def test_a_run_in_the_job_name_is_not_a_market_data_step(self):
+        run = "run: ./scripts/isolated-tmp/run.sh make marketdata-full-test"
+        step = "      - name: Run the market-data suite\n        " + run
+        workflow = self.changed(self.workflow, step, "    name: |\n      - " + run)
+        self.assertEqual(unrun(self.makefile, workflow), {"marketdata-full-test"})
+
+    def test_whitespace_before_the_colon_on_a_market_data_condition_is_refused(self):
+        step = "      - name: Run the market-data suite\n"
+        line = self.workflow[:self.workflow.index(step)].count("\n") + 2
+        for gap in (" ", "\t"):
+            with self.subTest(gap=gap):
+                condition = "        if" + gap + ": ${{ github.event_name == 'push' }}\n"
+                workflow = self.changed(self.workflow, step, step + condition)
+                self.assertEqual(plain_form_refusal(workflow),
+                                 f"line {line}: a key in jobs: may not have whitespace before its colon")
+                self.assertEqual(unrun(self.makefile, workflow), {"marketdata-full-test"})
+
     def test_a_condition_on_a_shard_or_its_test_step_is_found_however_written(self):
         job = "  deploy-amd64-shard:\n"
         step = "      - name: Run the deploy tests\n"
@@ -588,6 +609,8 @@ def plain_form_refusal(workflow):
             return f"line {number}: a quote, '{{' or '[' outside a block scalar in jobs: refuses the file"
         if key and "#" in key[1]:
             return f"line {number}: a key in jobs: may not contain '#'"
+        if key and key[1].endswith((" ", "\t")):
+            return f"line {number}: a key in jobs: may not have whitespace before its colon"
         item = re.match(r"(?:-[ \t]+)+", text)
         if item:
             text = text[item.end():]
@@ -1026,14 +1049,16 @@ jobs:
             self.assertFalse(self.has_go_prefetch(read_workflow(path), "tools", "make mutation"))
 
     def test_go_prefetch_refuses_shell_startup_keys(self):
-        # After the fetch only the whole-file startup check applies (docs/development.md, "Retried downloads").
+        # The whole-file startup check covers even comments (docs/development.md, "Retried downloads").
         for key in ("BASH_ENV", "ENV"):
             for setting in (f"env:\n          {key}: scripts/setup.sh", f"env:\n          {key} : scripts/setup.sh",
-                            f"# {key}: scripts/setup.sh"):
+                            f"# {key}: scripts/setup.sh", f"# {key} : scripts/setup.sh"):
                 with self.subTest(setting=setting):
                     changed = self.TOOLS + "        " + setting + "\n"
                     self.assertEqual(refused(changed), [])
-                    self.assertTrue(self.has_go_prefetch(changed.replace(key, "READY"), "tools", "make mutation"))
+                    control = changed.replace(key, "READY")
+                    self.assertEqual(self.has_go_prefetch(control, "tools", "make mutation"),
+                                     setting.startswith("#") or " :" not in setting)
                     self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
 
     def test_go_prefetch_refuses_a_job_container(self):
