@@ -1,7 +1,7 @@
 // Package orderplan is the strategy-independent order planner (ADR 0026,
-// point 2): it turns a strategy.targets.decided decision, or a sale trigger
-// and a broker snapshot, with the account snapshot and configuration into
-// planned orders. It knows no strategy rule. It plans
+// point 2): it turns a strategy.targets.decided decision with the account
+// snapshot, or a sale trigger with the latest broker snapshot, each with
+// configuration, into planned orders. It knows no strategy rule. It plans
 // three things: Boost's one SPY order for the joint margin account
 // (PlanBoost; ADR 0026, point 2, "Boost"); Momentum's IRA rebalance, sells
 // before buys (PlanIRA and ScaleBuys; ADR 0026, point 2, "Momentum and bond
