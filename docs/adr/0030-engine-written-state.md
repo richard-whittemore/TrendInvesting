@@ -278,11 +278,17 @@ payload, unknown version, broken link or processing failure has the
 consequence given below. No reader falls back to deciding from raw reports.
 
 Give Python the same checked results, for example through a read-only
-Go helper. Pin the helper to the engine build that wrote each log. Set
-a timeout on every call. Return the run identity and last commit read
+Go helper. No log records today which engine build wrote it, so the
+helper is not pinned to a build. It is pinned to the record's schema: the
+state record carries its own schema version (§2), the helper names every
+version it can read, and it refuses a record of any other version. One
+helper therefore reads a chain that crosses an upgrade only when it knows
+every record version in that chain; otherwise the reader refuses. Whether
+the record should also carry the writing build is an open question (§7).
+Set a timeout on every call. Return the run identity and last commit read
 and check that the result covers the requested input in the right log.
-On any error, including a build mismatch, an unverifiable build or a
-timeout, fail closed. Raise `ResolveRefused` in Python. Never treat a
+On any error, including an unknown record version or a timeout, fail
+closed. Raise `ResolveRefused` in Python. Never treat a
 failed call as an empty result or proceed with a send or acknowledgement.
 
 #### Restart and approval
@@ -623,3 +629,7 @@ state record can stop a send on disagreement, never authorise one.
    distinct pending that decision. Changing the adapter's independent
    limit check or its sources is outside this proposal (ADR 0026 point 3
    and the note of 2026-12-12).
+5. **Supervisor.** Should the state record also name the engine build
+   that wrote it, so the Python helper (§5) can be pinned to a build as
+   well as to the record's schema version? Until it does, the helper
+   refuses any record version it does not name.
