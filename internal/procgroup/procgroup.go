@@ -18,9 +18,9 @@ import (
 
 // target is the kill(2) target of pid's own process group: -pid, for a
 // started process (1 < pid <= math.MaxInt32). Anything else is refused.
-// kill(2) takes a 32-bit pid_t, so a wider pid would be narrowed on the way
-// in: 1<<32 + 1 to 1, whose target -1 signals every process the caller may
-// signal, and 1<<32 to 0, the caller's own group (docs/development.md,
+// kill(2) takes a 32-bit pid_t, so a wider target would be narrowed on the
+// way in: -(1<<32 + 1) to -1, which signals every process the caller may
+// signal, and -(1<<32) to 0, the caller's own group (docs/development.md,
 // "Ending processes").
 func target(pid int) (int, error) {
 	if pid <= 1 || pid > math.MaxInt32 {

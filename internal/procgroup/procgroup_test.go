@@ -25,8 +25,8 @@ func TestOnlyAStartedCommandsOwnGroupIsATarget(t *testing.T) {
 }
 
 // TestAPidBeyondPidTIsRefused: kill(2) takes a 32-bit pid_t, so a Go int
-// wider than that is narrowed on its way in. 1<<32 + 1 narrows to 1, whose
-// group target -1 would signal every process of the user, and 1<<32 to 0,
+// wider than that is narrowed on its way in. The target -(1<<32 + 1) narrows
+// to -1, which would signal every process of the user, and -(1<<32) to 0,
 // the caller's own group (docs/development.md, "Ending processes"). Any pid
 // beyond math.MaxInt32 is refused, for Kill and WaitGone alike, before a
 // signal or a probe is sent; the largest pid_t is still a target.
