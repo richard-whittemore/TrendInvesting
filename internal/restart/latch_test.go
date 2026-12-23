@@ -133,28 +133,20 @@ func TestBoostLatchRequiresTheRunsOwnDecision(t *testing.T) {
 // incident's cash scope, still gives the latch a run that decided nothing
 // started from.
 func TestAVersion1ApprovalInTheApprovedLogStaysReadable(t *testing.T) {
-	recorded := approvalEntry(t, event.OperatorRunApprovedPayload{
+	recorded := recordedApproval(t, event.OperatorRunApprovedPayload{
 		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
 		ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC),
 		Boost:           event.BoostStateInForce{Latched: new(true)},
 		IncidentInForce: &event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded, ScopeInstrumentIDs: []string{"SPY"}, SaleAttempted: new(false)},
-	})
-	var keys map[string]any
-	if err := json.Unmarshal(recorded.Envelope.Payload, &keys); err != nil {
-		t.Fatal(err)
+	}, event.OperatorRunApprovedNoCashScopeVersion)
+	entries := started(recorded)
+	for i := range entries {
+		entries[i].Envelope.StrategyVersion = "boost/1.8.0+test"
 	}
-	delete(keys["incident_in_force"].(map[string]any), "scope_cash_components")
-	delete(keys, "starting_book") // version 3's
-	raw, err := json.Marshal(keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorded.Envelope.Payload, recorded.Envelope.SchemaVersion = raw, 1
-	entries := []journal.Entry{recorded}
-	if err := restart.CheckApprovedLatch(started(entries...), event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
+	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
 		t.Fatalf("a version 1 approval in the approved log is read at its version: %v", err)
 	}
-	if err := restart.CheckApprovedLatch(started(entries...), event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "decided nothing") {
+	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "decided nothing") {
 		t.Fatalf("its latch is the one in force: %v", err)
 	}
 }

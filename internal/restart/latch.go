@@ -192,13 +192,48 @@ func soleApproval(entries []journal.Entry, logName string) (boostStart, error) {
 	start.account = account
 	if start.approval >= 0 {
 		env := entries[start.approval].Envelope
-		approval, err := targetweight.DecodeRecordedBoostApproval(env, entries[0].Envelope.ConfigurationHash, account)
+		config := entries[0].Envelope
+		approval, err := targetweight.DecodeRecordedBoostApproval(env, config.ConfigurationHash, account)
 		if err != nil {
 			return boostStart{approval: -1}, fmt.Errorf("engine: run approval %s in %s at schema version %d (ADR 0027): %w", env.ID, logName, env.SchemaVersion, err)
+		}
+		if env.StrategyVersion != config.StrategyVersion || !boostReadsApproval(config.StrategyVersion, env.SchemaVersion) {
+			return boostStart{approval: -1}, fmt.Errorf("engine: run approval %s in %s at schema version %d cannot be confirmed under the recorded Boost rules (configuration %q, approval %q; ADR 0027)", env.ID, logName, env.SchemaVersion, config.StrategyVersion, env.StrategyVersion)
 		}
 		start.latched = *approval.Boost.Latched
 	}
 	return start, nil
+}
+
+// boostReadsApproval reports whether the recorded handler read this schema
+// (ADR 0015, ADR 0016, targetweight.RulesVersion). Rules 1.9.0 dropped
+// schema 1. Builds at 1.23.0 span the addition of schema 5 (ADR 0027,
+// amended 2026-10-22), so only schemas through 4 are certain there.
+func boostReadsApproval(version string, schema uint32) bool {
+	strategy, rules, _, err := event.DecomposeStrategyVersion(version)
+	if err != nil || strategy != event.TargetWeightStrategyBoost {
+		return false
+	}
+	var last uint32
+	switch rules {
+	case "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.8.0":
+		return schema == event.OperatorRunApprovedNoCashScopeVersion
+	case "1.9.0", "1.11.0", "1.12.0", "1.13.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0":
+		last = 2
+	case "1.19.0", "1.20.0", "1.21.0", "1.22.0":
+		last = 3
+	case "1.23.0":
+		last = 4
+	case "1.24.0", "1.25.0":
+		last = 5
+	case "1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0":
+		last = 6
+	case "1.35.0", "1.36.0", "1.37.0":
+		last = 7
+	case "1.38.0", "1.39.0", "1.40.0", "1.41.0", "1.42.0", "1.43.0", "1.44.0", "1.45.0":
+		last = 8
+	}
+	return schema >= event.OperatorRunApprovedCashScopeVersion && schema <= last
 }
 
 // engineSource is the source the engine records its own inputs with, the

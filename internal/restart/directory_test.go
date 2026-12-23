@@ -98,7 +98,7 @@ func TestAStartCutShortHoldsNothingPastItsConfiguration(t *testing.T) {
 }
 
 // An approved start must identify the same account and strategy even
-// when it holds no state (ADR 0027 §6).
+// when it holds no state (ADR 0027, amended 2026-10-17, the restart model).
 func TestCheckCutShortStartRequiresTheRunsConfiguration(t *testing.T) {
 	for _, tc := range []struct {
 		entries           []journal.Entry

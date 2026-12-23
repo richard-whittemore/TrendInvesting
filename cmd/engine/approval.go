@@ -291,7 +291,8 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 			return nil, err
 		}
 		// The approval names latest even when an older run supplies the
-		// latch or rebalance in progress (ADR 0027 §6).
+		// latch or rebalance in progress
+		// (ADR 0027, amended 2026-10-17, the restart model).
 		if stateLog != latest {
 			if err := restart.CheckCutShortStart(recovery.Entries, comp.accountID, comp.strategyID, latest); err != nil {
 				return nil, err

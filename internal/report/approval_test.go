@@ -11,6 +11,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // approvalAt is p as an engine recorded it at schema version: versions 1 and 2
@@ -65,6 +66,9 @@ func TestEveryReaderRefusesAnApprovalTheEngineRefuses(t *testing.T) {
 	} {
 		s := newStream(t)
 		s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:x", day(0), c.payload)
+		for i := range s.out {
+			s.out[i].StrategyVersion = event.ComposeStrategyVersion("boost", targetweight.RulesVersion, "test")
+		}
 		entries, records := make([]journal.Entry, len(s.out)), make([]journal.Record, len(s.out))
 		for i, e := range s.out {
 			entries[i] = journal.Entry{Kind: journal.KindInput, Envelope: e}

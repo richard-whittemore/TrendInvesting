@@ -203,7 +203,8 @@ func TestAFreshIRARunAfterAStartCutShortReadsThatLogsConfiguration(t *testing.T)
 }
 
 // Even when an earlier IRA run supplies the state, the cut-short start
-// the owner approves must belong to this account and strategy (ADR 0027 §6).
+// the owner approves must belong to this account and strategy
+// (ADR 0027, amended 2026-10-17, the restart model).
 func TestFreshMomentumRunRefusesAForeignCutShortStart(t *testing.T) {
 	for name, want := range map[string]string{"account": "DUOTHER", "strategy": "boost"} {
 		t.Run(name, func(t *testing.T) {
@@ -220,6 +221,14 @@ func TestFreshMomentumRunRefusesAForeignCutShortStart(t *testing.T) {
 				cut.Mode, cut.AccountID = cfg.Mode, cfg.AccountID
 			}
 			writeCutShortStart(t, dir, writeJSON(t, "cut.json", cut), time.Date(2025, time.January, 3, 21, 0, 0, 0, time.UTC))
+			info, err := os.Stat(first.logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := info.ModTime().Add(time.Hour)
+			if err := os.Chtimes(filepath.Join(dir, "cut.log"), at, at); err != nil {
+				t.Fatal(err)
+			}
 			fresh := first
 			fresh.asOf = "2025-01-06T21:00:00Z"
 			fresh.logPath, fresh.outPath = filepath.Join(dir, "fresh.log"), filepath.Join(dir, "fresh.journal")
@@ -270,7 +279,8 @@ func TestAPaperFirstStartCutShortIsResumedNotApprovedWithoutABook(t *testing.T) 
 	}
 }
 
-// writeCutShortStart records only the opening configuration (ADR 0027 §6).
+// writeCutShortStart records only the opening configuration
+// (ADR 0027, amended 2026-10-17, the restart model).
 func writeCutShortStart(t *testing.T, dir, path string, asOf time.Time) {
 	t.Helper()
 	comp, err := compose(path, "test-build", asOf)

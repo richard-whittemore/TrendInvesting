@@ -39,7 +39,8 @@ func readConfiguration(entries []journal.Entry, logName string, fields any) (str
 }
 
 // CheckCutShortStart checks the identity of the log the owner approved
-// when an earlier run supplies the state in force (ADR 0027 §6).
+// when an earlier run supplies the state in force
+// (ADR 0027, amended 2026-10-17, the restart model).
 func CheckCutShortStart(entries []journal.Entry, accountID, strategyID, logName string) error {
 	var cfg struct {
 		AccountID  string `json:"account_id"`
@@ -49,7 +50,7 @@ func CheckCutShortStart(entries []journal.Entry, accountID, strategyID, logName 
 		return err
 	}
 	if cfg.AccountID != accountID || cfg.StrategyID != strategyID {
-		return fmt.Errorf("engine: %s is a cut-short start for account %q and strategy %q, expected account %q and strategy %q (ADR 0027 §6)", logName, cfg.AccountID, cfg.StrategyID, accountID, strategyID)
+		return fmt.Errorf("engine: %s is a cut-short start for account %q and strategy %q, expected account %q and strategy %q (ADR 0027, amended 2026-10-17, the restart model)", logName, cfg.AccountID, cfg.StrategyID, accountID, strategyID)
 	}
 	return nil
 }

@@ -14,12 +14,13 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
-// handlerRun records inputs through the real momentum handler, as the
+// handlerRun records inputs through the real target-weight handler, as the
 // engine's recorder does: an input the handler refuses is committed all
 // the same, a venue report with the handler's record of the refusal.
 type handlerRun struct {
 	t        *testing.T
 	recorder *journal.Recorder
+	version  string
 	hash     string
 	sequence uint64
 	errs     map[string]error
@@ -60,14 +61,18 @@ func newHandlerRunWith(t *testing.T, mode string, awaiting bool) (*handlerRun, e
 func newConfiguredHandlerRun(t *testing.T, cfg event.TargetWeightConfigurationPayload, awaiting bool) *handlerRun {
 	t.Helper()
 	asOf := time.Date(2025, time.January, 2, 21, 0, 0, 0, time.UTC)
-	h, err := targetweight.New("momentum/test", cfg, targetweight.Options{DecideFrom: asOf})
+	version := "momentum/test"
+	if cfg.StrategyID == event.TargetWeightStrategyBoost {
+		version = event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test")
+	}
+	h, err := targetweight.New(version, cfg, targetweight.Options{DecideFrom: asOf})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if awaiting {
 		h.AwaitApproval()
 	}
-	r := &handlerRun{t: t, recorder: journal.NewRecorder(h), hash: h.ConfigurationHash(), errs: map[string]error{}}
+	r := &handlerRun{t: t, recorder: journal.NewRecorder(h), version: version, hash: h.ConfigurationHash(), errs: map[string]error{}}
 	r.apply("configuration:x", event.TargetWeightConfigurationEventType, cfg.SchemaVersion(), r.hash, asOf, cfg)
 	if err := r.errs["configuration:x"]; err != nil {
 		t.Fatal(err)
@@ -83,7 +88,7 @@ func (r *handlerRun) apply(id, eventType string, version uint32, hash string, at
 	}
 	r.sequence++
 	_, r.errs[id] = r.recorder.Apply(context.Background(), event.Envelope{ID: id, Type: eventType, SchemaVersion: version, EnvelopeVersion: event.CurrentEnvelopeVersion,
-		EventTime: at, RecordedAt: at, Sequence: r.sequence, Source: testSource(eventType), StrategyVersion: "momentum/test", ConfigurationHash: hash,
+		EventTime: at, RecordedAt: at, Sequence: r.sequence, Source: testSource(eventType), StrategyVersion: r.version, ConfigurationHash: hash,
 		PayloadHash: event.HashPayload(raw), Payload: raw})
 }
 

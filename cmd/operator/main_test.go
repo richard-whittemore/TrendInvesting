@@ -297,7 +297,7 @@ func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Enve
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	version := strategy + "/test"
+	version := event.ComposeStrategyVersion(strategy, targetweight.RulesVersion, "test")
 	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", version))
 	if err != nil {
 		t.Fatal(err)

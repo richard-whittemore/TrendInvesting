@@ -1207,7 +1207,8 @@ func TestFreshBoostRunRefusesAnotherAccountsApprovedLog(t *testing.T) {
 }
 
 // A start cut short supplies no latch, but it is still the log the
-// approval names and must belong to this account (ADR 0027, §6).
+// approval names and must belong to this account
+// (ADR 0027, amended 2026-10-17, the restart model).
 func TestFreshBoostRunRefusesAnotherAccountsCutShortStart(t *testing.T) {
 	dir := t.TempDir()
 	first := boostOptions(t, dir)

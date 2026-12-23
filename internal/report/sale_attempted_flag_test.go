@@ -10,6 +10,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 const (
@@ -66,6 +67,7 @@ func proposeSaleAttempted(t *testing.T, s *stream, settlements ...event.NeverSen
 		event.FillEventType, event.OrderLifecycleEventType, event.BrokerSnapshotEventType}
 	var entries []journal.Entry
 	for _, e := range s.out {
+		e.StrategyVersion = event.ComposeStrategyVersion("boost", targetweight.RulesVersion, "test")
 		kind := journal.KindDecision
 		if slices.Contains(inputs, e.Type) {
 			kind = journal.KindInput

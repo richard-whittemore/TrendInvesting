@@ -29,7 +29,7 @@ type saleRun struct {
 	groups [][]journal.Entry
 }
 
-const saleRunVersion = "boost/test"
+const saleRunVersion = "boost/" + targetweight.RulesVersion + "+test"
 
 // saleAccount is a synthetic paper account.
 const saleAccount = "DUBOOST"

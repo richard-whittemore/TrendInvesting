@@ -394,7 +394,7 @@ func TestTheLogsOwnAccountDecides(t *testing.T) {
 
 // An IRA approval is invalid for Boost whether proposed or already
 // recorded. Only a Momentum run can accept it (ADR 0027, note of 2026-10-28).
-func TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch(t *testing.T) {
+func TestAnIRAApprovalIsRefusedForBoostProposedOrRecorded(t *testing.T) {
 	ira := event.OperatorRunApprovedPayload{AccountID: "joint", Momentum: &event.MomentumStateInForce{}}
 	if err := restart.CheckApprovedLatch(nil, ira, "run-1.log"); err == nil || !strings.Contains(err.Error(), "no latch") {
 		t.Errorf("an IRA approval for a Boost log: %v", err)

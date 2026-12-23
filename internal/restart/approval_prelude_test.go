@@ -226,6 +226,86 @@ func TestBoostRecoveryReportsTheHandlersSchemaRefusal(t *testing.T) {
 	checkBoostRefusal(t, run.recorder.Entries(), stated, id, run.errs[id].Error())
 }
 
+// Rules 1.9.0 stopped reading schema 1 because it cannot state cash
+// scope (targetweight.RulesVersion, ADR 0019). The recorder still commits
+// the refused input, even when its payload is valid at schema 1 (ADR 0015).
+func TestBoostRecoveryRefusesSchemaOneUnderCurrentRules(t *testing.T) {
+	run := newConfiguredHandlerRun(t, boostConfiguration(t), true)
+	const id = "approval:no-cash-scope"
+	stated := boostApprovalPayload(true, true)
+	approval := recordedApproval(t, stated, event.OperatorRunApprovedNoCashScopeVersion).Envelope
+	if _, err := event.DecodeRecordedOperatorRunApproved(approval.Payload, approval.SchemaVersion); err != nil {
+		t.Fatal(err)
+	}
+	run.apply(id, approval.Type, approval.SchemaVersion, run.hash, stated.ApprovedAt, approval.Payload)
+	if err := run.errs[id]; err == nil || !strings.Contains(err.Error(), "schema version 1") {
+		t.Fatalf("handler = %v, want a schema version 1 refusal", err)
+	}
+	entries := run.recorder.Entries()
+	if len(entries) != 2 || entries[1].Envelope.ID != id {
+		t.Fatal("the recorder did not commit the refused approval as the second input")
+	}
+	checkBoostRefusal(t, entries, stated, id, targetweight.RulesVersion)
+}
+
+// Schema 2 added the cash scope and schema 3 the starting book (ADR 0019,
+// ADR 0027, amended 2026-10-18). Earlier approvals omit those keys.
+func recordedApproval(t *testing.T, stated event.OperatorRunApprovedPayload, schema uint32) journal.Entry {
+	t.Helper()
+	return edited(t, approvalEntry(t, stated), schema, func(keys map[string]any) {
+		if schema < 3 {
+			delete(keys, "starting_book")
+		}
+		if schema == event.OperatorRunApprovedNoCashScopeVersion {
+			delete(keys["incident_in_force"].(map[string]any), "scope_cash_components")
+		}
+	})
+}
+
+// The handler's schema changes bound which approvals can supply state
+// (targetweight.RulesVersion, ADR 0015, ADR 0016). Rules 1.23.0 alone
+// cannot distinguish builds before and after settlements were added.
+func TestBoostApprovalSchemaMustMatchTheRecordedRules(t *testing.T) {
+	stated := boostApprovalPayload(true, true)
+	for _, tc := range []struct {
+		rules       string
+		first, last uint32
+	}{
+		{"1.1.0", 0, 0}, {"1.2.0", 1, 1}, {"1.7.0", 0, 0}, {"1.8.0", 1, 1},
+		{"1.9.0", 2, 2}, {"1.18.0", 2, 2}, {"1.19.0", 2, 3}, {"1.23.0", 2, 4},
+		{"1.24.0", 2, 5}, {"1.27.0", 2, 6}, {"1.35.0", 2, 7}, {"1.38.0", 2, 8},
+		{targetweight.RulesVersion, 2, event.OperatorRunApprovedSchemaVersion}, {"unknown", 0, 0},
+	} {
+		t.Run(tc.rules, func(t *testing.T) {
+			for schema := uint32(1); schema <= event.OperatorRunApprovedSchemaVersion; schema++ {
+				approval := recordedApproval(t, stated, schema)
+				entries := started(approval)
+				version := event.ComposeStrategyVersion("boost", tc.rules, "test")
+				entries[0].Envelope.StrategyVersion, entries[1].Envelope.StrategyVersion = version, version
+				if schema < tc.first || schema > tc.last {
+					checkBoostRefusal(t, entries, stated, approval.Envelope.ID, version)
+					continue
+				}
+				end, err := restart.ReadEndState(entries, stated.AccountID, "run-1.log")
+				if err != nil || !end.Latched || end.IncidentID != incidentID || !end.SaleAttempted {
+					t.Errorf("schema %d: got %+v, %v, want the latch, incident and sale attempt", schema, end, err)
+				}
+			}
+		})
+	}
+	approval := recordedApproval(t, stated, 1)
+	for _, tc := range []struct{ config, approval string }{
+		{"", ""},
+		{"momentum/1.8.0+test", "momentum/1.8.0+test"},
+		{"boost/1.8.0+test", "boost/1.9.0+test"},
+		{"boost/1.9.0+test", "boost/1.8.0+test"},
+	} {
+		entries := started(approval)
+		entries[0].Envelope.StrategyVersion, entries[1].Envelope.StrategyVersion = tc.config, tc.approval
+		checkBoostRefusal(t, entries, stated, approval.Envelope.ID, "schema version 1")
+	}
+}
+
 func checkBoostRefusal(t *testing.T, entries []journal.Entry, stated event.OperatorRunApprovedPayload, id, reason string) {
 	t.Helper()
 	_, readErr := restart.ReadEndState(entries, stated.AccountID, "run-1.log")
@@ -313,8 +393,8 @@ func TestAnApprovalAfterTheRunBeganRefusesEveryReading(t *testing.T) {
 	refuses("CheckSaleAttempt", restart.CheckSaleAttempt(entries, stated, "run-1.log"))
 
 	// The approval in its place stays readable.
-	started := []journal.Entry{configuration, boostApproval(t, "operator-run-approved:start", true, true)}
-	if err := restart.CheckApprovedLatch(started, event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
+	valid := started(boostApproval(t, "operator-run-approved:start", true, true))
+	if err := restart.CheckApprovedLatch(valid, event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
 		t.Errorf("an approval straight after the configuration: %v", err)
 	}
 }
@@ -336,9 +416,19 @@ func TestTwoApprovalsRefuseTheSaleCheckWithNoIncident(t *testing.T) {
 
 // started is a log that opens as a run does: its configuration, then
 // entries, the first of them its approval when it has one (ADR 0027, amended
-// 2026-10-17).
+// 2026-10-17). Schema 1 fixtures use the last rules that read them.
 func started(entries ...journal.Entry) []journal.Entry {
-	return append([]journal.Entry{configurationEntry()}, entries...)
+	rules := targetweight.RulesVersion
+	if len(entries) > 0 && entries[0].Envelope.Type == event.OperatorRunApprovedEventType && entries[0].Envelope.SchemaVersion == event.OperatorRunApprovedNoCashScopeVersion {
+		rules = "1.8.0"
+	}
+	log := append([]journal.Entry{configurationEntry()}, entries...)
+	for i := range log {
+		if log[i].Envelope.StrategyVersion == "" {
+			log[i].Envelope.StrategyVersion = event.ComposeStrategyVersion("boost", rules, "test")
+		}
+	}
+	return log
 }
 
 // configurationEntry is the run's first input, its configuration, as the
