@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 )
 
 // checkExactKeys refuses raw unless every JSON object in it, at every depth,
@@ -29,6 +30,13 @@ func walkExactKeys(decoder *json.Decoder, t reflect.Type, path string) error {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
+	// A value no struct field walks into (a scalar, a time, or one under a
+	// key that names no field) is skipped whole, so the walk, and the path
+	// it builds, is bounded by the approval's type depth, not the input's.
+	if (t.Kind() != reflect.Struct && t.Kind() != reflect.Slice && t.Kind() != reflect.Array) || t == reflect.TypeFor[time.Time]() {
+		var skipped json.RawMessage
+		return decoder.Decode(&skipped)
+	}
 	token, err := decoder.Token()
 	if err != nil {
 		return err
@@ -40,7 +48,7 @@ func walkExactKeys(decoder *json.Decoder, t reflect.Type, path string) error {
 	switch delim {
 	case '[':
 		element := reflect.TypeFor[any]()
-		if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		if t.Kind() != reflect.Struct {
 			element = t.Elem()
 		}
 		for index := 0; decoder.More(); index++ {
