@@ -134,6 +134,36 @@ and its record is `host-gateway-trad-ira.json`. Logout, unreachable-IBKR and
 reset-wait notices share that Gateway's incident; recovery of one Gateway
 cannot resolve the other's page or maintenance hold.
 
+If the reporter cannot save the Gateway state before a page is due, it
+still sends the page under the usual routing rules. If no outage start
+was saved yet, the ten minutes cannot be counted, so the page goes out at
+once rather than after them (a restart window still holds it). A saved
+start ahead of the clock after a clock step counts as not saved. With an
+escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
+such an outage waits for the session-near period while saves fail; ntfy
+still pages at every firing. Don't rely on the failing-start rule (the
+restart count) while saves fail: its baseline can't move, so it may not
+count a Gateway that keeps failing to start until a save works, and when
+it does page, the page may continue after the loop ends. A page sent
+while saves fail is not recorded, so it repeats at every firing, and
+each Pushover page must be acknowledged by hand. A delivery saved before
+the saves began failing keeps its usual reminder interval; after a clock
+step, its reminder waits until the clock passes the stored delivery time
+plus that interval.
+The full notice and the Pushover page both warn that the save failed:
+the title starts "State not saved. Acknowledge by hand.", and the full
+notice says what may repeat or be missed. The firing reports the
+write error and the incident stays open. On the next working firing, a
+reminder may repeat or the incident's clocks may restart. Only deliveries
+missing from the saved record can repeat early. A page whose delivery was
+never saved may get no all-clear if the Gateway logs in again first, so
+the warning asks you to acknowledge that page by hand. The warning is
+reported only when the last save before the page failed. Once the Gateway
+is back, its all-clear is still sent when the save fails, and may repeat
+at each firing until a save works. Only when that firing also clears an
+expired Pushover receipt does the all-clear wait for a firing whose save
+works.
+
 The instance reads its restart times directly from
 `/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without
 replacing Boost's environment settings. A missing file quietly skips that
