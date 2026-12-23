@@ -932,6 +932,9 @@ of these checks. When an escape cannot be parsed (a JSON surrogate pair or
 
 If the reporter finds an account number in a key, it replaces the whole
 key with `[redacted]` wherever it appears.
+Each place the key appears ends a word, so an account number written right
+before or after it is still masked. Where the key and an account number
+overlap, the two are replaced by a single `[redacted]`.
 This includes a reconciliation key and a lost-heartbeat key when the journal
 names the paper account. For a repeating alert with a hidden key, ntfy tells
 you where to find the full key on the server. A failed unit's key names the

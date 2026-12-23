@@ -314,6 +314,21 @@ func TestRedactedKeyKeepsEscapeBeforeAccount(t *testing.T) {
 	}
 }
 
+// Each occurrence of a redacted key ends a word, as the redaction marker
+// does, so an account glued to either side of it is still masked in full
+// (internal/accountid; alerts-and-dashboard.md, "Account numbers on the phone").
+func TestRedactedKeyBoundsAdjacentAccount(t *testing.T) {
+	const key = "order:DU0000001x"
+	for _, account := range []string{"U12345", "AB12345", "U1234567"} {
+		for _, body := range []string{key + account, account + key, key + account + key} {
+			got := phoneCopy(report.Alert{Key: key, Body: body}).Body
+			if strings.Contains(got, strings.TrimLeft(account, "ABU")) {
+				t.Errorf("%q: account digits reached the phone copy: %q", body, got)
+			}
+		}
+	}
+}
+
 func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
 	t.Helper()
 	a := report.Alert{

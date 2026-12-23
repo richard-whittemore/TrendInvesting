@@ -1,6 +1,7 @@
 package accountid_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
@@ -37,5 +38,26 @@ func TestReplaceHandsTheWholeNumberToTheCaller(t *testing.T) {
 	})
 	if len(seen) != 2 || seen[0] != "DF0000012" || seen[1] != "U0000034" {
 		t.Fatalf("the replacement saw %q", seen)
+	}
+}
+
+// TestIndexAgreesWithReplace: Index gives the offsets of exactly the numbers
+// Replace replaces, so a caller can mask by offset (ADR 0028).
+func TestIndexAgreesWithReplace(t *testing.T) {
+	cases, err := accountidtest.Cases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		var built strings.Builder
+		end := 0
+		for _, loc := range accountid.Index(c.In) {
+			built.WriteString(c.In[end:loc[0]] + "<account>")
+			end = loc[1]
+		}
+		built.WriteString(c.In[end:])
+		if got := built.String(); got != c.Out {
+			t.Errorf("Index(%q) masks to %q, want %q", c.In, got, c.Out)
+		}
 	}
 }

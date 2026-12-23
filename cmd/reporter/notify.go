@@ -441,15 +441,17 @@ const spanFiller byte = 0
 
 // accountSpans indexes, by start offset, every span of text the phone copy
 // masks, in the order the manual gives (docs/manual/alerts-and-dashboard.md,
-// "Account numbers on the phone"; internal/accountid): whole-token account
-// numbers, then the account-shaped tail of each Go escape, then paper and
-// live numbers inside words, each later pass reading the text with the
-// earlier spans blanked, so an escape is skipped before account matching
-// and no in-word match can start inside it. Every occurrence of each
-// configured account and of each extra literal, such as a redacted key, is
-// found in the original text, so overlapping matches merge into one
-// redaction and none can cut another short (ADR 0028). It returns nil when
-// nothing matches. Blanking and merging are linear in the length of text.
+// "Account numbers on the phone"; internal/accountid). Each occurrence of an
+// extra literal, such as a redacted key, is found first and ends a word, as
+// the redaction marker would. Then come whole-token account numbers, then the
+// account-shaped tail of each Go escape, then paper and live numbers inside
+// words. Each of those passes reads the text with the literal occurrences and
+// the earlier passes' spans blanked, so no in-word match starts inside an
+// escape tail already masked; one can still start in an escape left readable,
+// as without a key. Every occurrence of each configured account is found in
+// the original text. Overlapping spans merge into one redaction, so none cuts
+// another short (ADR 0028). It returns nil when nothing matches. Blanking and
+// merging are linear in the length of text.
 func accountSpans(text string, accounts []string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
 	// matches at every position. Only the longest match at each start matters.
@@ -462,25 +464,34 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		ends[start] = max(ends[start], end)
 	}
 	// Whole tokens are disjoint, and so are escapes, so blanking them is
-	// linear; literal matches can overlap and are not blanked.
+	// linear.
 	blank := func(start, end int) {
 		record(start, end)
 		for i := start; i < end; i++ {
 			seen[i] = spanFiller
 		}
 	}
-	// accountid owns the whole-token rule: the bytes it replaced are the spans.
-	blanked := accountid.Replace(text, func(id string) string { return strings.Repeat(string(rune(spanFiller)), len(id)) })
-	for start := 0; start < len(text); start++ {
-		if blanked[start] == text[start] {
-			continue
+	// Literal occurrences can overlap, so they are blanked by one sweep of
+	// a running count of the occurrences covering each byte.
+	if len(extra) > 0 {
+		cover := make([]int, len(text)+1)
+		for _, literal := range extra {
+			if literal != "" && len(literal) <= len(text) {
+				matchAccountLiteral(text, literal, func(start, end int) {
+					record(start, end)
+					cover[start]++
+					cover[end]--
+				})
+			}
 		}
-		end := start
-		for end < len(text) && blanked[end] != text[end] {
-			end++
+		for i, open := 0, 0; i < len(text); i++ {
+			if open += cover[i]; open > 0 {
+				seen[i] = spanFiller
+			}
 		}
-		blank(start, end)
-		start = end
+	}
+	for _, loc := range accountid.Index(string(seen)) {
+		blank(loc[0], loc[1])
 	}
 	for _, loc := range escapedToken.FindAllIndex(seen, -1) {
 		if cut := escapedAccountTail(string(seen[loc[0]:loc[1]])); cut >= 0 {
@@ -495,11 +506,6 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	for _, id := range accounts {
 		if len(id) <= len(text) && strings.ContainsAny(id, "0123456789") {
 			matchAccountLiteral(text, id, record)
-		}
-	}
-	for _, literal := range extra {
-		if literal != "" && len(literal) <= len(text) {
-			matchAccountLiteral(text, literal, record)
 		}
 	}
 	return ends

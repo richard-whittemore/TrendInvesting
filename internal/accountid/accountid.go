@@ -29,6 +29,18 @@ var digit = regexp.MustCompile(`\d`)
 // reads the same rule as one pattern with a lookahead.
 func Is(t string) bool { return number.MatchString(t) && digit.MatchString(t) }
 
+// Index returns the start and end offsets in s of every IBKR account number,
+// each a whole token, in order; the numbers Replace replaces (ADR 0028).
+func Index(s string) [][]int {
+	var found [][]int
+	for _, loc := range token.FindAllStringIndex(s, -1) {
+		if Is(s[loc[0]:loc[1]]) {
+			found = append(found, loc)
+		}
+	}
+	return found
+}
+
 // Replace returns s with every IBKR account number replaced by repl of it;
 // each caller keeps its own replacement text.
 func Replace(s string, repl func(id string) string) string {
