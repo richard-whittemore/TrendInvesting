@@ -480,6 +480,41 @@ func TestDashboardDamagedBoostSaleRefusal(t *testing.T) {
 	}
 }
 
+// A misplaced refusal disputes the fill it names even when the next
+// input's group holds the mark (ADR 0027).
+func TestDashboardMisplacedRefusalDisputesLateFullFill(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(2, "late", "sale", 20)
+	s.broker(3, "", false)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:late", day(3),
+		event.InputRefusedPayload{InputID: "late", InputType: event.FillEventType, Reason: markedReason})
+	got, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 1 || len(ofKind(got, report.KindJournalRefused)) != 1 {
+		t.Fatal("want the earlier cancellation and the unreadable orders warning")
+	}
+	if len(ofKind(got, report.KindSaleFilled)) != 0 || strings.Contains(failed[0].Title, "complete") {
+		t.Errorf("dashboard counted the disputed fill: %s", failed[0].Title)
+	}
+	checkUnreconciledSale(t, failed[0], "0 of 20 filled", "20 unfilled")
+
+	// Without a readable ID the mark could name even the cancellation.
+	s.rewrite(len(s.out)-1, map[string]int{"input_id": 7})
+	got, err = report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ofKind(got, report.KindSaleFailed)) != 0 || len(ofKind(got, report.KindSaleFilled)) != 0 {
+		t.Error("dashboard retained a verdict despite an unreadable input ID")
+	}
+}
+
 // A damaged mark leaves that fill and later fills undecided. It does
 // not undo a known refusal earlier in the log (journal.Refusals).
 func TestDashboardUndecidableLateFill(t *testing.T) {

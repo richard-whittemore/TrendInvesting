@@ -317,14 +317,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
 	pending := sales{}
-	// A fill can name an order this log released or an ordinary order
-	// the approval carries over. A plan alone leaves the ID in doubt
-	// (sales.fill).
-	releasedOrCarried := map[string]bool{}
-	// releasedIDs holds every order this log released, sale or not: a
-	// terminal report naming none of them, an order the approval carries
-	// included (it may never have been released), may be a released sale's
-	// under a damaged ID.
+	// A fill or terminal report naming no order this log released may
+	// hide a sale under a damaged ID, even if an approval names that ID
+	// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
 	releasedIDs := map[string]bool{}
 	// A fill ID belongs to the account. Remember the order for accepted
 	// and undecided fills (risklimit.CheckFill, sales.reused).
@@ -434,14 +429,6 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			inForce, ordersUnknown = nil, false
 			incident.approved(p.IncidentInForce)
 			if in := p.IncidentInForce; in != nil {
-				// The incident's own sale is not one: a late fill of it makes
-				// the earlier run's count stale, so it reads as unmatched and
-				// puts this log's sales in doubt (sales.fill).
-				for _, id := range in.ScopeOrderIDs {
-					if id != "" && id != in.SaleClientOrderID {
-						releasedOrCarried[id] = true
-					}
-				}
 				ordersUnknown = in.State == event.EngineStateDegraded && e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion
 				g := incidentState(*in)
 				g.ordersUnknown = ordersUnknown
@@ -588,14 +575,13 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				return nil, err
 			}
 			releasedIDs[p.ClientOrderID] = true
-			releasedOrCarried[p.ClientOrderID] = true
 			if a, ok := pending.release(account, e, p); ok {
 				out = append(out, a)
 			}
 		case event.FillEventType:
 			// An unread fill raises no sale alert. UnreadReportAlerts
 			// pages it (ADR 0019, "Alerting").
-			if write, ok := pending.fill(account, e, engineReads, decided, releasedOrCarried, fillOrders); ok {
+			if write, ok := pending.fill(account, e, engineReads, decided, releasedIDs, fillOrders); ok {
 				text[len(out)] = write
 				out = append(out, Alert{})
 			}
@@ -1772,18 +1758,19 @@ func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
 	return m
 }
 
-// markOutsideGroup reports whether the mark at index to cannot sit in the
-// group of the input at index from: a mark is written in its input's own
-// group, one input followed by its decisions (ADR 0027; journal.Refusals), so
-// its input comes first and no other input whose refusal a run records
-// (event.RecordsRefusal) lies between them. Such a mark is not trusted (fail
-// closed, AGENTS.md).
+// markOutsideGroup rejects a mark unless its input comes first and only
+// known decisions intervene. Every input starts a group, even when the
+// engine never marks its refusal (ADR 0027, note of 2026-12-17).
 func markOutsideGroup(envelopes []event.Envelope, from, to int) bool {
 	if from >= to {
 		return true
 	}
 	for _, e := range envelopes[from+1 : to] {
-		if event.RecordsRefusal(e.Type) {
+		switch e.Type {
+		case event.OrderPlannedEventType, event.OrderReleasedEventType, event.OrderRefusedEventType,
+			event.OrderSkippedEventType, event.InputRefusedEventType:
+			continue
+		default:
 			return true
 		}
 	}

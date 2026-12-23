@@ -146,7 +146,8 @@ func TestFailedSaleReflectsAcceptedLateFills(t *testing.T) {
 				t.Fatalf("want cancellation followed by late execution, got %+v", got)
 			}
 			body := got[2].Body
-			if !strings.Contains(body, tc.want) || strings.Contains(body, "15 unfilled") {
+			if !strings.Contains(body, "The engine counted "+tc.want) || strings.Contains(body, "15 unfilled") ||
+				strings.Contains(body, "may have counted more") {
 				t.Errorf("want %s on cancellation page, got %s", tc.want, body)
 			}
 			if tc.name == "partial" {
@@ -189,6 +190,27 @@ func TestFailedSaleDoubtsMarkedLateFill(t *testing.T) {
 		t.Errorf("a refused late fill read the sale complete: %s", failed[0].Title)
 	}
 	checkUnreconciledSale(t, failed[0], "5 of 20 filled", "15 unfilled")
+}
+
+// A processing failure can follow a counted fill (ADR 0027). The
+// envelope-only reader cannot attribute its own subtotal to the engine.
+func TestFailedSaleQualifiesAnUndecidedFillCount(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(2, "late", "sale", 20)
+	s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-processing-failed:late", day(2),
+		event.InputProcessingFailedPayload{InputID: "late", InputType: event.FillEventType, Outcome: event.OutcomeProcessingFailed, Reason: "processing failed"})
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 1 {
+		t.Fatalf("want one cancellation, got %d", len(failed))
+	}
+	checkUnreconciledSale(t, failed[0], "0 of 20 filled", "20 unfilled")
 }
 
 // A refusal mark that does not read may name any fill, so the
@@ -316,10 +338,9 @@ func TestSaleFilledNoticeNeverFirmWhenEndedOrInDoubt(t *testing.T) {
 	}
 }
 
-// A fresh run's log can hold a late fill of an order the approval carries
-// in force from the run before; it names no sale of this log, so it puts
-// none in doubt (event.IncidentInForce, docs/manual/restart.md).
-func TestCarriedOrderFillLeavesSalesFirm(t *testing.T) {
+// An approval does not establish a release in this log
+// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+func TestCarriedOrderFillPutsSalesInDoubt(t *testing.T) {
 	s := newStream(t)
 	s.approveIncidentAt(0, 7, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{"carried"}, nil)
 	s.salePlanned(1, "sale")
@@ -328,8 +349,30 @@ func TestCarriedOrderFillLeavesSalesFirm(t *testing.T) {
 	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
 	s.twFill(3, "carried-fill", "carried", 4)
 	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
-	if len(failed) != 1 || !strings.Contains(failed[0].Body, "14 unfilled in the log") || strings.Contains(failed[0].Body, "cannot be reconciled") {
-		t.Fatalf("a carried order's fill put the sale in doubt: %+v", failed)
+	if len(failed) != 1 {
+		t.Fatalf("want one cancellation, got %d", len(failed))
+	}
+	checkUnreconciledSale(t, failed[0], "6 of 20 filled", "14 unfilled")
+}
+
+// A refused second approval stays in the journal without a refusal mark
+// (ADR 0027). Its scope cannot establish a match for a fill.
+func TestRefusedSecondApprovalCannotExemptAnUnreleasedOrder(t *testing.T) {
+	s := newStream(t)
+	s.approveIncidentAt(0, 7, "operator-run-approved:first", event.EngineStateDegraded, nil, []string{"other"}, nil)
+	s.approveIncidentAt(0, 7, "operator-run-approved:second", event.EngineStateDegraded, nil, []string{"unreleased"}, nil)
+	for i, id := range []string{"sale-a", "sale-b"} {
+		s.salePlanned(i+1, id)
+		s.saleReleased(i+1, id, true)
+		s.lifecycle(i+1, "end:"+id, id, event.OrderLifecycleStatusCanceled)
+	}
+	s.twFill(3, "stray", "unreleased", 4)
+	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
+	if len(failed) != 2 {
+		t.Fatalf("want two cancellations, got %d", len(failed))
+	}
+	for _, a := range failed {
+		checkUnreconciledSale(t, a, "0 of 20 filled", "20 unfilled")
 	}
 }
 
@@ -561,7 +604,11 @@ func TestUnmatchedFillWarnsEveryReleasedSale(t *testing.T) {
 
 func checkUnreconciledSale(t *testing.T, a report.Alert, counted, remainder string) {
 	t.Helper()
-	if !strings.Contains(a.Body, counted) || !strings.Contains(a.Body, "cannot be reconciled") ||
+	if strings.Contains(a.Body, "The engine counted") || !strings.Contains(a.Body, "This reader could verify "+counted) ||
+		!strings.Contains(a.Body, "The engine may have counted more") {
+		t.Errorf("%s: want the reader's verified subtotal (%s) and a warning that the engine may have counted more", a.Key, counted)
+	}
+	if !strings.Contains(a.Body, "cannot be reconciled") ||
 		!strings.Contains(a.Body, "Check IBKR") || strings.Contains(a.Body, remainder) {
 		t.Errorf("%s: want %s and an IBKR warning, got unreconciled=%t, %q shown=%t", a.Key, counted,
 			strings.Contains(a.Body, "cannot be reconciled"), remainder, strings.Contains(a.Body, remainder))
@@ -1017,7 +1064,7 @@ func TestEnvelopeReaderAppliesNoRefusedFill(t *testing.T) {
 	if len(failed) != 1 {
 		t.Fatalf("want one failed sale, got %+v", failed)
 	}
-	checkUnreconciledSale(t, failed[0], "counted 5 of 20", "15 unfilled")
+	checkUnreconciledSale(t, failed[0], "5 of 20 filled", "15 unfilled")
 }
 
 // A mark the envelope-only reader cannot trust, at a version it does not
@@ -1089,8 +1136,7 @@ func TestARefusedOrUnreadableEndLeavesNoFirmRemainder(t *testing.T) {
 	}
 }
 
-// A late fill of the incident's sale the approval carries in is no fill of
-// an ordinary carried order: the earlier run's count is stale, so it puts
+// A late fill of the incident's sale makes the earlier run's count stale and puts
 // this log's released sales in doubt (docs/manual/alerts-and-dashboard.md,
 // "What triggers an alert").
 func TestCarriedSaleFillPutsSalesInDoubt(t *testing.T) {
@@ -1518,14 +1564,16 @@ func TestAMarkedCancellationPromisesNoEndToTheSale(t *testing.T) {
 	}
 }
 
-// A mark that names an input recorded after it, or one recorded before a
-// retirement or clearance that starts another group, cannot be placed in its
-// input's group (ADR 0027; event.RecordsRefusal), so it names every input and
-// the cancellation's figure is never firm (fail closed, AGENTS.md).
+// Every input starts a group, even one whose refusal is never marked
+// (ADR 0027). A mark outside its group leaves every input in doubt.
 func TestAMarkOutsideItsInputsGroupNamesEveryInput(t *testing.T) {
-	retired := func(s *stream, id string) {
-		s.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, id, day(1),
-			event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "other", InstrumentID: "SPY"})
+	across := func(boundary func(*stream)) func(*stream) {
+		return func(s *stream) {
+			s.lifecycle(3, "submitted", "sale", event.OrderLifecycleStatusSubmitted)
+			boundary(s)
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:submitted", day(3),
+				event.InputRefusedPayload{InputID: "submitted", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+		}
 	}
 	cases := map[string]func(*stream){
 		"a later input": func(s *stream) {
@@ -1533,12 +1581,12 @@ func TestAMarkOutsideItsInputsGroupNamesEveryInput(t *testing.T) {
 				event.InputRefusedPayload{InputID: "later", InputType: event.OrderLifecycleEventType, Reason: markedReason})
 			s.lifecycle(4, "later", "sale", event.OrderLifecycleStatusSubmitted)
 		},
-		"across a retirement": func(s *stream) {
-			s.lifecycle(3, "submitted", "sale", event.OrderLifecycleStatusSubmitted)
-			retired(s, "retired")
-			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:submitted", day(3),
-				event.InputRefusedPayload{InputID: "submitted", InputType: event.OrderLifecycleEventType, Reason: markedReason})
-		},
+		"across a retirement": across(func(s *stream) {
+			s.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired", day(3),
+				event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "other", InstrumentID: "SPY"})
+		}),
+		"across a broker snapshot": across(func(s *stream) { s.broker(3, "", false) }),
+		"across a session close":   across(func(s *stream) { s.sessionClosed(3) }),
 	}
 	for name, mark := range cases {
 		t.Run(name, func(t *testing.T) {

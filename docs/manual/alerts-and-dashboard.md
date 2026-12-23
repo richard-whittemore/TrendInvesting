@@ -382,20 +382,24 @@ cancellation the engine accepts still triggers the failure alert if the
 sale is incomplete.
 
 The page keeps the time of IBKR's report and counts each accepted fill
-once through the end of the journal the reporter read. A fill recorded
-after delivery can make that count stale. A channel that already received
-the page does not get a revised copy.
+once through the end of the journal the reporter read. When the count
+is certain, the page says how many shares the engine counted. If a fill
+has no verdict or the quantities cannot be reconciled, the page gives
+only the quantity the reader could verify and warns that the engine may
+have counted more. A fill recorded after delivery can make the count
+stale. A channel that already received the page does not get a revised copy.
 
 If a fill cannot be read or names no order this log released, check the
 executions at IBKR for **every sale back to 98% already released in
 that log**. A damaged ID may hide a sale's ID, even if it matches a
-planned buy that was never released. The exception is an ordinary order
-the approval carries over from the previous run. Each affected cancellation or
-failure page warns that the quantities cannot be reconciled and gives no
-remaining quantity. The same warning applies to an individual sale if a
-fill uses different quantity units, exceeds the shares left or reuses a
-counted fill ID for a different execution. An identical resend counts
-only once. If the log shows the sale complete despite a warning about
+planned buy that was never released or an order carried over from the
+previous run. An approval alone never proves that this run released an
+order. Each affected cancellation or failure page warns that the quantities
+cannot be reconciled and gives no remaining quantity. The same warning
+applies to an individual sale if a fill uses different quantity units,
+exceeds the shares left or reuses a counted fill ID for a different
+execution. An identical resend counts only once. If the log shows the
+sale complete despite a warning about
 a fill that would exceed the shares left, verify the executions at IBKR and
 do not place another order. A count the log itself disputes (a fill ID
 reused for a different execution, or a fill with no engine verdict) is
@@ -412,29 +416,30 @@ report of that fill ID under another order puts both sales in doubt and
 adds no shares to the count. This applies even if the first fill was
 marked as refused in a log read without the journal's verdicts.
 
-The carry-over exception excludes the incident's own sale back to
-98%. A fill of that sale puts every sale already released in this log in doubt
-and sends no "sale back to 98% filled" message of its own, so after a restart
-check IBKR's executions of that sale before any hand sale, since the earlier
-run's failed-sale page counted none of them. A terminal report the engine
-refused or that does not read leaves the sale it may be about in doubt. So
-does one naming a sale on terms that contradict its release, even after an
-earlier report ended that sale, and one whose client order ID names no
-released order of the log (a plan never released included) puts every sale
-already released in doubt (the ID may be damaged). An order the fresh run's
-approval carries over is not one this log released, so a terminal report
-naming it does the same. Each "sale back to
-98% filled" message states the shares still to fill only while the order may
-still fill and the count is reconciled; after IBKR ended the order, or once
-the count is in doubt, it says to check IBKR instead. A message for an earlier
-fill states the count later fills in the log bring the sale to, never a
-remainder they overtook. The envelope-only
-reading (without the journal's verdicts) treats a fill the log marks as
-refused as one with no engine verdict, so it never reads such a sale
-complete. It reads a mark only when it reads in full and names an input of
-the log of the type it states, and sits in that input's own group (recorded after it,
-with no fill, venue report, retirement or clearance between them); any other mark leaves every input in doubt. It
-never takes a mark as proof the engine counted nothing: a cancellation under
+If the approval carried over the incident's own sale back to 98%, check
+IBKR's executions of that sale before any hand sale. A late fill of that
+order in the new log sends no "sale back to 98% filled" message of its own
+and the earlier run's failed-sale page could not count it.
+
+A terminal report that the engine refused or could not read leaves the
+sale it may be about in doubt. So does a report that contradicts the
+terms of the release, even after an earlier report ended that sale.
+The same ID check applies to terminal reports as to fills. If this log
+never released the order, every sale already released is in doubt.
+
+Each "sale back to 98% filled" message gives the remaining quantity only
+while the order may still fill and the count is reconciled. Once IBKR
+ends the order or the count is in doubt, the message says to check IBKR.
+A message for an earlier fill includes any later fills in the log when
+it gives the remaining quantity.
+
+Without the journal's verdicts, the envelope-only reader treats a marked
+fill as undecided, so it never calls that sale complete. The mark must
+be readable, match the input's ID and type, and follow it in the same
+group. Only known decisions may come between the input and the mark.
+Every new input starts a group, including a broker snapshot or session close.
+A mark the reader cannot place leaves every input in doubt. The reader
+never takes a mark as proof the engine counted nothing. A cancellation under
 any mark, a refusal included, still raises the sale failure, with no
 remaining quantity, and instead of "will not try the sale again" it says the
 sale may still be working or be made again under a new order reference, so
@@ -448,11 +453,13 @@ from the start. Recalculate in step 5 after confirming no order is working.
 
 If the engine [counted a report before it failed](engine.md#a-report-counted-before-the-engine-failed),
 the dashboard counts that verified fill or cancellation in the sale alerts.
-The order history still needs investigation. A damaged mark proves nothing
-about its report or later reports, so the dashboard shows no fill or failure
-from those records. If it cannot tell whether the engine counted a fill
-after a cancellation, the dashboard keeps the cancellation, warns that
-the quantities cannot be reconciled and gives no remaining quantity.
+The order history still needs investigation. A damaged mark leaves its
+input and all later reports in doubt. If a mark names an input in another
+group, the dashboard stops counting reports at the earlier of the two
+inputs. If it cannot read the named input's ID, it treats every verdict
+as unknown. A disputed late fill cannot turn a verified cancellation into
+a completed sale. The dashboard keeps the cancellation, warns that the
+quantities cannot be reconciled and gives no remaining quantity.
 
 A trade the momentum engine skipped (one share costs more than its target,
 or it waits for a working sell: [momentum minimum lot](momentum-minimum-lot.md))

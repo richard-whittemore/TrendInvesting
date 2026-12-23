@@ -156,10 +156,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   refused venue report cannot mark the sale as filled or failed. The
   urgent warning tells you to check IBKR before selling by hand. The
   [failure alert](docs/manual/alerts-and-dashboard.md#what-triggers-an-alert)
-  counts accepted late fills and gives no remaining quantity if a fill
-  cannot be matched or its ID is disputed across orders. If the
-  journal's orders cannot be verified, the dashboard names each sale whose
-  outcome is unknown and the reporter pages that it cannot read the log.
+  counts accepted late fills. A fill naming no order released in this
+  log puts every sale already released in doubt, even if an approval
+  names the order. When the count is uncertain, the alert gives only
+  the verified fill quantity, omits the remainder and warns that the
+  engine may have counted more. If the journal's orders cannot be
+  verified, the dashboard names each sale whose outcome is unknown
+  and the reporter pages that it cannot read the log.
 
 `docs/architecture.md` draws the boundaries, `docs/adr/` records every
 decision, `docs/live-trading/plan.md` is the owner's plan and its gates, and

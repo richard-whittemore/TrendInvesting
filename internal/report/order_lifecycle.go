@@ -9,6 +9,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
@@ -170,8 +171,22 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		boost.dryRun = dryRun(envelopes)
 	}
 	refusals := journal.Refusals(entries)
+	// Refusals stops the reading at the group holding a damaged mark.
+	// Stop recording verdicts at the input it names if earlier, or from
+	// the start if the ID cannot be read (ADR 0027, note of 2026-12-17).
+	var misplaced map[string]error
+	if accepted != nil && len(refusals) != 0 {
+		var unreadableID error
+		misplaced, unreadableID = restart.MisplacedRefusalMarks(entries)
+		if unreadableID != nil {
+			accepted = nil
+		}
+	}
 	for i, entry := range entries {
 		e := entry.Envelope
+		if entry.Kind == journal.KindInput && misplaced[e.ID] != nil {
+			accepted = nil
+		}
 		var marked error // why the engine refused e, as the log marks it
 		if refusal, ok := refusals[i]; refusal.Damaged != nil {
 			if accepted != nil && errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {

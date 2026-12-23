@@ -2,7 +2,6 @@ package report
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -157,8 +156,8 @@ func (sl *sale) completeOutcome() string {
 // exact match puts every sale released so far in doubt
 // (docs/manual/alerts-and-dashboard.md, "What triggers an alert"). Never
 // trust a partially decoded order ID. An ordinary order matches only if
-// this log released it or the approval carries it over.
-func (s sales) fill(account string, e event.Envelope, accepted, decided bool, releasedOrCarried map[string]bool, fillOrders map[string]string) (func() Alert, bool) {
+// this log released it.
+func (s sales) fill(account string, e event.Envelope, accepted, decided bool, releasedIDs map[string]bool, fillOrders map[string]string) (func() Alert, bool) {
 	var p event.TargetWeightFillPayload
 	err := read(e, targetWeightFillVersions, &p)
 	sl := s[p.ClientOrderID]
@@ -166,7 +165,7 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, re
 	if err == nil && !reused && !decided {
 		fillOrders[p.FillID] = p.ClientOrderID
 	}
-	if err == nil && sl == nil && releasedOrCarried[p.ClientOrderID] {
+	if err == nil && sl == nil && releasedIDs[p.ClientOrderID] {
 		if !reused && decided && accepted && p.AccountID == account {
 			fillOrders[p.FillID] = p.ClientOrderID
 		}
@@ -292,20 +291,28 @@ func (s sales) lifecycle(p event.LimitOrderLifecyclePayload) *sale {
 // failureAlert keeps the original terminal report and attempt advice, but
 // counts all accepted executions through the end of the log, including
 // Boost's late fills (docs/manual/order-lifecycle.md, "What it does").
+// An unreconciled subtotal cannot establish the engine's count
+// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
 func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event.LimitOrderLifecyclePayload, attempt attemptAdvice) Alert {
 	want, scale := sl.released.Quantity, sl.released.QuantityScale
+	quantity := fmt.Sprintf("%s of %s filled.", event.FormatQuantity(sl.filled, scale), event.FormatQuantity(want, scale))
+	count := "The engine counted " + quantity
+	if sl.unreconciled {
+		count = "This reader could verify " + quantity + " The engine may have counted more."
+	}
 	a := Alert{
 		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% failed (%s, %s)", account, p.Status, p.InstrumentID),
-		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). The engine counted %s of %s filled. The program will not try the sale again.",
-			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, scale), event.FormatQuantity(want, scale)),
+		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). %s",
+			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, count),
 	}
 	if sl.markedEnd {
 		// risklimit.Gate.RetireSale frees the attempt of a sale retired as
 		// never sent, so a refused report promises nothing (fail closed,
 		// AGENTS.md).
-		a.Body = strings.TrimSuffix(a.Body, " The program will not try the sale again.") +
-			" The log may mark this report refused, so the sale may still be working at IBKR, or the program may make it again under a new order reference: check IBKR's open orders for the instrument before acting."
+		a.Body += " The log may mark this report refused, so the sale may still be working at IBKR, or the program may make it again under a new order reference: check IBKR's open orders for the instrument before acting."
+	} else {
+		a.Body += " The program will not try the sale again."
 	}
 	if sl.unmatchedFill {
 		a.Body += " A fill could not be read or matched to a released sale. The reported fill quantities cannot be reconciled. Check IBKR for the executions of every sale released before that fill was logged."
