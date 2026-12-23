@@ -271,7 +271,12 @@ account.
   urgent "the reporter cannot read the journal" alert naming the problem,
   still checks the heartbeat (unless the file is missing altogether or the calendar cannot answer, and then the alert says "The heartbeat is NOT checked" and why), sends nothing else from the file, and exits
   with the error. The dashboard says "journal does not verify" when the file's fingerprints fail, and
-  "journal unavailable" for any other record it cannot read.
+  "journal unavailable" for any other record it cannot read. If opening or
+  reading the journal fails, the reporter leaves the host directory out of
+  both the alert and its incident key. If the file cannot be opened, both
+  include the file name so a missing log from a later run gets its own alert.
+  After an upgrade from a version that included the directory in the key,
+  an opening failure still in progress can alert once more.
 - An input that fails (a bar, an account snapshot, a fill) is skipped and
   counted. The log keeps inputs the engine itself refused, so stopping for one
   would silence every later alert. An account snapshot is also skipped when
@@ -1889,8 +1894,10 @@ only the current log is read whole, and only while the tie lasts. An earlier run
 for its fingerprint and its share of the equity history, and read again only
 when its size or modification time changes; the current log is read afresh on
 every request, as a stream, so the page's memory follows the records it shows
-and not a second copy of the file. A read that fails part-way shows "journal
-unavailable", never "journal does not verify". The triage job's extract of the
+and not a second copy of the file. A read that fails or stalls part-way shows
+"journal unavailable". If reading the first records fails while the page
+looks for the current run, the next request retries even if the file's size
+and modification time are unchanged. The triage job's extract of the
 log (`/api/journal-slice`) still reads the log whole.
 
 If a link cannot be followed (an earlier log is missing, was changed, is

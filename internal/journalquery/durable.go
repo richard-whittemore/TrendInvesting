@@ -36,8 +36,13 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 		// A file that cannot be read is inaccessible evidence, not damaged
 		// evidence: the refusal names the read fault, which holds no
 		// recorded content (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
-		if reader.fault != nil {
-			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, readCause(name, reader.fault))
+		fault := reader.fault
+		var readErr *journal.LogReadError
+		if errors.As(err, &readErr) {
+			fault = readErr
+		}
+		if fault != nil {
+			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, readCause(name, fault))
 		}
 		message := name + ": refused, the durable log does not verify"
 		var damage *journal.LogDamageError
@@ -72,18 +77,30 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 }
 
 // faultReader passes reads through and keeps the first read error other
-// than io.EOF, so a refusal can tell a failing file from a damaged log: an
-// observed read fault is reported as a read fault, never as a log that does
-// not verify (ADR 0027;
-// docs/manual/journal-query.md, "What can go wrong, and what the tool does").
+// than a bare io.EOF (an error wrapping io.EOF beside a fault is a fault), so
+// a refusal can tell a failing file from a damaged log: an observed read
+// fault is reported as a read fault, never as a log that does not verify
+// (ADR 0027; docs/manual/journal-query.md, "What can go wrong, and what the
+// tool does").
 type faultReader struct {
 	r     io.Reader
 	fault error
+	empty int
 }
 
 func (f *faultReader) Read(p []byte) (int, error) {
 	n, err := f.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) && f.fault == nil {
+	// Match bufio's limit even when io.ReadAll reads past the header peek
+	// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
+	if n == 0 && err == nil {
+		f.empty++
+		if f.empty >= 100 {
+			err = io.ErrNoProgress
+		}
+	} else {
+		f.empty = 0
+	}
+	if err != nil && err != io.EOF && f.fault == nil {
 		f.fault = err
 	}
 	return n, err
