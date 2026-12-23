@@ -139,7 +139,7 @@ know they are right):
 | Socket port | **4002** | IB Gateway's paper-trading port (4001 is the live one; the adapter's paper configuration must use 4002) |
 | Enable ActiveX and Socket Clients | on | Without it the adapter's connection is refused |
 | Read-Only API | **on (leave it on) for now** | A read-only API refuses every order, which is what you want until the moment of the first order. On the server this is `TWS_READONLY_API=yes` in `ibkr-login-joint.env`, the shipped value. You turn it off in B4, immediately before the first order, and leave it off while paper runs (owner decision of 2026-11-24; C) |
-| Trusted IPs | `127.0.0.1` only | The adapter runs on the same machine as the Gateway. Do not add another address, and do not open the port in any firewall (on the server, see "Listening and reachability" below) |
+| Trusted IPs | `127.0.0.1` only on the Mac; on the server IBC renders an empty list, checked below | The adapter runs on the same machine as the Gateway. Do not add another address, and do not open the port in any firewall (on the server, see "Listening and reachability" below) |
 | Allow connections from localhost only | on for the Mac | On the server the Gateway listens on every interface; check the nftables guard below and IBC's reject setting |
 | Master API client ID | **11** (Boost's client ID) | IBKR shows an API client the executions of other clients, of TWS and of IBKR's own app only when its client ID is the Master API client ID. The adapter asks for every client's executions to check that nothing executed since the close (`docs/manual/paper-trading.md`, "A paper day"); with this set, its list has them all. On the server, set it once in Gateway's own settings as for the others (IBC does not set it); the adapter's check of the holdings and cash since the previous close does not depend on it |
 
@@ -153,8 +153,8 @@ and 4004 (reserved for the Roth's). The IBC `reject` setting refuses clients
 from other addresses. ufw also denies the four ports, but only as a second
 layer: Tailscale's own rules can accept tailnet traffic before ufw sees it.
 
-On the server, check that the Gateway is listening, filtered and unreachable
-from outside:
+Check that the Gateway is listening and filtered (steps 1 and 2, on the
+server) and unreachable from another machine (step 3, from the Mac):
 
 1. **Listener.** `ss -ltnp | grep 4002`. A `0.0.0.0` or `*` address is
    expected. Do not try to change it. The Gateway does not listen before it
