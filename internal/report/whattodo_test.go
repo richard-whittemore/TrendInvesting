@@ -348,7 +348,7 @@ func TestAnInstanceGatewaysTitleTakesItsInstancesInstruction(t *testing.T) {
 // ibkr-adapter.md, the RelayCloseTimeout row).
 func TestTheUnreachablePageChecksTheHealerBeforeAnyRestart(t *testing.T) {
 	for _, c := range []struct{ title, journal, unit string }{
-		{"host: IB Gateway is logged in but IBKR's servers are unreachable", "journalctl -u 'ti-gateway-heal@*'", "ti-gateway"},
+		{"host: IB Gateway is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service", "ti-gateway"},
 		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service", "ti-gateway@trad-ira"},
 	} {
 		got := WhatToDo(c.title)
@@ -356,14 +356,21 @@ func TestTheUnreachablePageChecksTheHealerBeforeAnyRestart(t *testing.T) {
 		if restart < 0 {
 			t.Fatalf("%q: %q lacks the restart of %s", c.title, got, c.unit)
 		}
-		for _, first := range []string{c.journal, "newest row for this outage", "order-busy", "guard-unreadable", "login-problem", "owner-stopped", "do not restart", "no row for this outage", "hand-over check", "nothing outstanding", "RelayCloseTimeout"} {
+		for _, first := range []string{c.journal, "newest row for this outage", "order-busy", "guard-unreadable", "login-problem", "owner-stopped", "do not restart", "whatever the hand-over check shows", "with any other row or no row for this outage", "no row for this outage", "kept stopped", "healer finished or vetoed", "hand-over check", "nothing outstanding", "RelayCloseTimeout", "if any cannot be established, do not restart"} {
 			if i := strings.Index(got, first); i < 0 || i > restart {
 				t.Errorf("%q: %q does not give %q before the restart command", c.title, got, first)
 			}
 		}
 		// The absence of a stand-down row authorizes nothing: the healer may
 		// not have run, so outside a window the hand-over check comes first.
-		if outside, check := strings.Index(got, "Outside one"), strings.Index(got, "hand-over check"); outside < 0 || check < outside {
+		if strings.Contains(got, "with or without a healer row") || strings.Contains(got, "heal@*") {
+			t.Errorf("%q: %q lets a stand-down row reach the restart or reads every Gateway's healer", c.title, got)
+		}
+		stopped, healer, check := strings.Index(got, "kept stopped"), strings.Index(got, "healer finished or vetoed"), strings.Index(got, "hand-over check showing")
+		if stopped < 0 || healer < stopped || check < healer {
+			t.Errorf("%q: %q does not order adapters stopped, healer finished, hand-over check", c.title, got)
+		}
+		if outside, check := strings.Index(got, "Outside one"), strings.Index(got, "hand-over check showing"); outside < 0 || check < outside {
 			t.Errorf("%q: %q does not put the hand-over check on the restart path outside a window", c.title, got)
 		}
 	}

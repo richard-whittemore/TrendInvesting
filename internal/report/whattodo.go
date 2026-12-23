@@ -180,7 +180,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: %s session used by another login",
 		"Stop using that username elsewhere.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
-		"First read journalctl -u 'ti-gateway-heal@*': if the healer's newest row for this outage is order-busy, guard-unreadable, login-problem or owner-stopped, do not restart it yourself (server.md, “Gateway healer”). Otherwise, inside a scheduled IBKR window, wait for the healer. Outside one, with or without a healer row (no row for this outage means it may not have run), restart it yourself only once the hand-over check shows nothing outstanding (server.md, “Gateway healer”; ibkr-adapter.md, the RelayCloseTimeout row): check IBKR's system status, then sudo systemctl restart ti-gateway, approve any phone prompt and start the affected adapters.", nil, nil},
+		"First read journalctl -u ti-gateway-heal@ti-adapter-boost.service.service: if its newest row for this outage is order-busy, guard-unreadable, login-problem or owner-stopped, do not restart it yourself, whatever the hand-over check shows. Otherwise, inside a scheduled IBKR window, wait for the healer. Outside one, with any other row or no row for this outage, restart only after, in order: the adapters kept stopped, the healer finished or vetoed, then the hand-over check showing nothing outstanding (server.md, “Gateway healer”; ibkr-adapter.md, RelayCloseTimeout row); if any cannot be established, do not restart. Then sudo systemctl restart ti-gateway, approve any phone prompt and start the adapters.", nil, nil},
 }
 
 // whatToDoFallback is what to do for a title the table does not know: find
@@ -273,7 +273,7 @@ func WhatToDo(title string) string {
 		do = strings.NewReplacer(
 			"/var/lib/ti-gateway/login-failures", "/var/lib/ti-gateway-"+instance+"/login-failures",
 			"systemctl restart ti-gateway", "systemctl restart ti-gateway@"+instance,
-			"journalctl -u 'ti-gateway-heal@*'", "journalctl -u ti-gateway-heal@ti-adapter@"+instance+".service.service",
+			"journalctl -u ti-gateway-heal@ti-adapter-boost.service.service", "journalctl -u ti-gateway-heal@ti-adapter@"+instance+".service.service",
 		).Replace(do)
 	}
 	return do

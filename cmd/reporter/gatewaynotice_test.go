@@ -108,7 +108,7 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 			if !reflect.DeepEqual(metadata, want) {
 				t.Fatalf("wording changed alert identity or routing: %+v", a)
 			}
-			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "inside a scheduled IBKR window, wait", "check IBKR's system status", "over three hours", "sudo systemctl restart ti-gateway", "1100/2110", "If its newest row for this outage is login-problem, order-busy, guard-unreadable or owner-stopped, do not restart by hand; follow server.md, \"Gateway healer\"."} {
+			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "inside a scheduled IBKR window, wait", "check IBKR's system status", "over three hours", "sudo systemctl restart ti-gateway", "1100/2110", "If its newest row for this outage is login-problem, order-busy, guard-unreadable or owner-stopped, do not restart by hand, whatever the hand-over check shows; follow server.md, \"Gateway healer\"."} {
 				if !strings.Contains(a.Body, text) {
 					t.Errorf("missing %q in remedy: %s", text, a.Body)
 				}
@@ -121,15 +121,15 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 			// healer journal command and restart (server.md, "Gateway healer";
 			// ibkr-adapter.md, the RelayCloseTimeout row).
 			instance := gatewayTarget{instance: "trad-ira"}.present(a)
-			if !strings.Contains(a.Body, "(`journalctl -u 'ti-gateway-heal@*'`)") {
+			if !strings.Contains(a.Body, "(`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`)") {
 				t.Errorf("joint message lacks the quoted healer journal command: %s", a.Body)
 			}
 			if !strings.Contains(instance.Body, "(`journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`)") || strings.Contains(instance.Body, "heal@*") {
 				t.Errorf("instance message lacks its own healer journal command: %s", instance.Body)
 			}
 			for _, c := range []struct{ name, message, journal, restart string }{
-				{"joint full message", a.Body, "journalctl -u 'ti-gateway-heal@*'", "sudo systemctl restart ti-gateway`"},
-				{"joint Pushover page", pushoverMessage(a), "journalctl -u 'ti-gateway-heal@*'", "sudo systemctl restart ti-gateway,"},
+				{"joint full message", a.Body, "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service", "sudo systemctl restart ti-gateway`"},
+				{"joint Pushover page", pushoverMessage(a), "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service", "sudo systemctl restart ti-gateway,"},
 				{"instance full message", instance.Body, "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service", "sudo systemctl restart ti-gateway@trad-ira`"},
 				{"instance Pushover page", pushoverMessage(instance), "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service", "sudo systemctl restart ti-gateway@trad-ira,"},
 			} {
@@ -140,12 +140,15 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 				if restart < 0 {
 					t.Fatalf("%s gives no restart %q: %s", c.name, c.restart, c.message)
 				}
-				for _, first := range []string{c.journal, "newest row for this outage", "login-problem", "order-busy", "guard-unreadable", "owner-stopped", "do not restart", "no row for this outage", "hand-over check", "nothing outstanding", "RelayCloseTimeout"} {
+				for _, first := range []string{c.journal, "newest row for this outage", "login-problem", "order-busy", "guard-unreadable", "owner-stopped", "do not restart", "whatever the hand-over check shows", "with any other row or no row for this outage", "no row for this outage", "kept stopped", "healer finished or vetoed", "hand-over check", "nothing outstanding", "RelayCloseTimeout", "if any cannot be established, do not restart"} {
 					if i := strings.Index(c.message, first); i < 0 || i > restart {
 						t.Errorf("%s does not give %q before the restart: %s", c.name, first, c.message)
 					}
 				}
-				if outside, check := strings.Index(c.message, "Outside "), strings.Index(c.message, "hand-over check"); outside < 0 || check < outside {
+				if strings.Contains(c.message, "with or without a healer row") || strings.Contains(c.message, "heal@*") || strings.Contains(c.message, "ti-gateway-heal@ti-adapter-boost.service.service") != (c.name[:5] == "joint") {
+					t.Errorf("%s lets a stand-down row reach the restart or reads another Gateway's healer: %s", c.name, c.message)
+				}
+				if outside, check := strings.Index(c.message, "Outside "), strings.Index(c.message, "hand-over check showing"); outside < 0 || check < outside {
 					t.Errorf("%s does not put the hand-over check on the restart path outside a window: %s", c.name, c.message)
 				}
 			}
