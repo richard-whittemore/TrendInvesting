@@ -178,9 +178,9 @@ class GatewayLoginTests(unittest.TestCase):
         self.missing_selected()
 
     def test_stage_malformed_login(self):
-        secret = "synthetic-secret-XYZ"
-        for line, reason in ((secret, "not a KEY=value assignment"),
-                             (f"{secret}=fixture", "unknown key"),
+        marker = "synthetic-marker-XYZ"
+        for line, reason in ((marker, "not a KEY=value assignment"),
+                             (f"{marker}=fixture", "unknown key"),
                              ("TWS_PASSWORD", "not a KEY=value assignment")):
             with self.subTest(line=line):
                 selected = self.login()
@@ -188,7 +188,7 @@ class GatewayLoginTests(unittest.TestCase):
                 staged = self.run / "login.env"
                 staged.write_text("previous login\n")
                 result = self.stage()
-                self.assertNotIn(secret, result.stdout + result.stderr)
+                self.assertNotIn(marker, result.stdout + result.stderr)
                 self.assertEqual(result.returncode, 64)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(result.stderr, f"stage-gateway-login: {selected.name} selected by "
