@@ -98,13 +98,12 @@ and Pushover follows when the next session is near. This does not establish whet
 Gateway detection reads IBC's journal plus the existing adapter 1100/2110 rule:
 only a continuous loss of at least three hours without restoration or successful
 reconciliation counts as a Gateway outage. Plain API reconnects do not restore
-the link. A Gateway that keeps failing to start also counts as logged out,
-whatever its journal says: three or more restarts, by systemd's own count,
-since it was last quiet (active, with no new restart, at two firings in a
-row). A failing start keeps the logged-out title and remedy. The timestamp
-marks the first observation of the Gateway outage, which can precede the
-start failures. The check can report the adapter's loss and a lack of
-trustworthy login evidence without diagnosing an IBKR server outage.
+the link. The reporter also detects a failing start when systemd counts
+three or more restarts since the Gateway was last quiet (active, with no
+new restart, at two firings in a row). A current sample can give the first
+page or a standalone start failure the logged-out title and remedy. A saved
+sample alone cannot. On reminders the timestamp marks the first observation
+of the Gateway outage, which can precede a start failure or an IBC logout.
 
 A loss strictly older than that Gateway's newest completed login no
 longer counts; a stopped adapter then keeps only its own failed-unit page
@@ -126,8 +125,11 @@ happen on the first page when IBC has no login event or its completed login
 is more than two minutes ahead of the clock, or on a reminder
 after a logout line rotates away or an adapter start clears earlier loss
 evidence. Both titles carry the same warning on the full message and the
-Pushover page. The Gateway healer acts only when an
-adapter stops at the end of a scheduled window.
+Pushover page. Once either notice goes out, a failing start appears only
+in the check evidence. Only an IBC logout or refused login can switch that
+open incident to the logged-out remedy. The Gateway healer may restart the
+service after the window only if an adapter exits at the window's end with
+code 3 and the restart remedy and the safety gates pass.
 Do not restart the Gateway or start the adapters yourself. The healer may
 still be on its way to its own adapter start, and an adapter may be handing an
 order over; no check you can run by hand rules either out. Read the healer journal

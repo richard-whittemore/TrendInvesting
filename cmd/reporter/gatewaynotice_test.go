@@ -137,7 +137,7 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 			if !reflect.DeepEqual(metadata, want) {
 				t.Fatalf("wording changed alert identity or routing: %+v", a)
 			}
-			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "inside a scheduled IBKR window, wait", "over three hours", "1100/2110", "give them the healer's row"} {
+			for _, text := range []string{"Gateway healer", "only if an adapter exits", "inside a scheduled IBKR window, wait", "over three hours", "1100/2110", "give them the healer's row"} {
 				if !strings.Contains(a.Body, text) {
 					t.Errorf("missing %q in remedy: %s", text, a.Body)
 				}
@@ -216,14 +216,23 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 
 func checkUnknownGatewayNotice(t *testing.T, a report.Alert) {
 	t.Helper()
-	const title = "synthetic: IB Gateway: IBKR's servers treated as unreachable (login status unknown)"
 	if !strings.Contains(a.Body, "The journals do not establish the current cause") ||
 		strings.Contains(a.Body, "from a logged-in Gateway") || strings.Contains(a.Body, "logged in") || strings.Contains(a.Body, "logged out") {
 		t.Errorf("unsupported diagnosis: %s", a.Body)
 	}
+	checkGatewayRefusal(t, a, "synthetic: IB Gateway: IBKR's servers treated as unreachable (login status unknown)")
+}
+
+func checkGatewayRefusal(t *testing.T, a report.Alert, title string) {
+	t.Helper()
+	if strings.Contains(a.Body, "restarts the Gateway when the window ends") ||
+		!strings.Contains(a.Body, "may restart") || !strings.Contains(a.Body, "only if an adapter exits") ||
+		!strings.Contains(a.Body, "code 3 and the restart remedy") || !strings.Contains(a.Body, "safety gates pass") {
+		t.Errorf("healer restart must depend on a qualifying adapter exit and the safety gates: %s", a.Body)
+	}
 	for name, message := range map[string]string{"full message": a.Title + "\n\n" + a.Body, "Pushover page": pushoverMessage(a)} {
 		if !strings.HasPrefix(message, title+"\n\n") {
-			t.Errorf("%s should leave login status unknown, got %q", name, strings.SplitN(message, "\n", 2)[0])
+			t.Errorf("%s title = %q, want %q", name, strings.SplitN(message, "\n", 2)[0], title)
 		}
 		if !strings.Contains(message, "Do not restart the Gateway or start the") || !strings.Contains(message, "stop and tell the developer") {
 			t.Errorf("%s lost the refusal or developer instruction: %s", name, message)
@@ -328,6 +337,16 @@ func TestGatewayIBKRUnreachableReminderAfterAdapterStart(t *testing.T) {
 	if len(p.alerts) != 4 || p.alerts[3].Key != p.alerts[0].Key || p.alerts[3].Title != "synthetic: IB Gateway is logged out" {
 		t.Fatalf("a refused login must supersede the unreachable wording on the same incident: %+v", p.alerts)
 	}
+	a := p.alerts[3]
+	chronology := "The Gateway outage was first observed at " + start.UTC().Format(time.RFC3339) + " (checked at " + start.Add(190*time.Minute).UTC().Format(time.RFC3339) + ")"
+	if !strings.HasPrefix(a.Body, chronology) || strings.Contains(a.Body, "has been logged out") || !strings.Contains(a.Body, stamp(start.Add(131*time.Minute), ibcRefused)) {
+		t.Errorf("reminder must distinguish the outage start from the later refusal: %s", a.Body)
+	}
+	for _, message := range []string{a.Body, pushoverMessage(a)} {
+		if !strings.Contains(message, "sudo systemctl restart ti-gateway") {
+			t.Errorf("IBC refusal lost the restart remedy: %s", message)
+		}
+	}
 }
 
 func TestGatewayReminderAfterFailingStartCloses(t *testing.T) {
@@ -347,17 +366,26 @@ func TestGatewayReminderAfterFailingStartCloses(t *testing.T) {
 	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Body, "keeps failing to start") {
 		t.Fatalf("expected a failing-start page, got %+v", p.alerts)
 	}
+	step(70)
+	if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key || p.alerts[1].Title != "synthetic: IB Gateway is logged out" {
+		t.Fatalf("expected a standalone failing-start reminder, got %+v", p.alerts)
+	}
+	for _, message := range []string{p.alerts[1].Body, pushoverMessage(p.alerts[1])} {
+		if !strings.Contains(message, "sudo systemctl restart ti-gateway") {
+			t.Errorf("standalone failing-start reminder lost its restart remedy: %s", message)
+		}
+	}
 
 	// Two quiet firings end the start loop, but a login ahead of the clock
 	// cannot close the incident (server.md, "The Gateway is logged out").
 	g.unit(3, "active", "running")
-	g.login(start.Add(2 * time.Hour))
-	step(65)
-	step(70)
-	if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key {
+	g.login(start.Add(3 * time.Hour))
+	step(125)
+	step(130)
+	if len(p.alerts) != 3 || p.alerts[2].Key != p.alerts[0].Key {
 		t.Fatalf("expected a reminder for the same incident, got %+v", p.alerts)
 	}
-	checkUnknownGatewayNotice(t, p.alerts[1])
+	checkUnknownGatewayNotice(t, p.alerts[2])
 }
 
 func TestGatewayFailingStartWithLossWithoutTrustedLogin(t *testing.T) {
@@ -408,9 +436,14 @@ func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
 		t.Fatalf("expected a link outage, got %+v", p.alerts)
 	}
 
-	// A failing start takes precedence even while the loss still qualifies
-	// (server.md, "The Gateway is logged out").
+	// Each firing reloads the same incident from disk. A start loop is
+	// evidence, not an IBC logout (server.md, "The Gateway is logged out").
 	g.unit(3, "activating", "start")
+	gatewayNoticeStep(t, g, path, start.Add(65*time.Minute), p, "ti-adapter-boost.service")
+	h, err := loadHostGateway(path)
+	if err != nil || !h.StartFailing || h.RestartOnly || len(p.alerts) != 1 {
+		t.Fatalf("expected a saved start failure on the link incident: %+v, %v", h, err)
+	}
 	for i, minute := range []int{70, 130} {
 		if i == 1 {
 			g.login(start.Add(129 * time.Minute)) // A newer login outdates the loss.
@@ -421,21 +454,83 @@ func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
 			t.Fatalf("expected a reminder for the same incident at minute %d, got %+v", minute, p.alerts)
 		}
 		a := p.alerts[i+1]
-		chronology := "The Gateway outage was first observed at " + start.UTC().Format(time.RFC3339) + " (checked at " + at.UTC().Format(time.RFC3339) + ")"
-		if !strings.HasPrefix(a.Body, chronology) || strings.Contains(a.Body, "has been logged out") {
-			t.Errorf("reminder must date the shared outage, not the logout: %s", a.Body)
+		if i == 0 {
+			checkGatewayRefusal(t, a, p.alerts[0].Title)
+		} else {
+			checkUnknownGatewayNotice(t, a)
 		}
-		if !strings.Contains(a.Body, "sudo systemctl restart ti-gateway") {
-			t.Errorf("failing-start reminder lost the restart remedy: %s", a.Body)
-		}
-		if a.Title != "synthetic: IB Gateway is logged out" || !strings.Contains(a.Body, "keeps failing to start") || strings.Contains(a.Body+pushoverMessage(a), "Do not restart") {
-			t.Errorf("wrong failing-start reminder: %+v", a)
+		chronology := "The Gateway outage has been observed since about " + start.UTC().Format(time.RFC3339) + " (checked at " + at.UTC().Format(time.RFC3339) + ")"
+		if !strings.Contains(a.Body, chronology) || strings.Contains(a.Body, "has been logged out") {
+			t.Errorf("reminder must date the shared outage: %s", a.Body)
 		}
 		_, evidence, ok := strings.Cut(a.Body, "The check said: ")
-		evidence, _, _ = strings.Cut(evidence, " Remedy (")
-		if !ok || strings.Contains(evidence, "logged in") || strings.Contains(evidence, linkLost) != (i == 0) {
-			t.Errorf("check must report only unresolved loss and never claim a current login at minute %d: %s", minute, evidence)
+		if !ok || !strings.Contains(evidence, "keeps failing to start") || strings.Contains(evidence, "logged in") || strings.Contains(evidence, linkLost) != (i == 0) {
+			t.Errorf("wrong start or link evidence at minute %d: %s", minute, evidence)
 		}
+	}
+}
+
+func TestGatewaySavedFailingStartWithoutSystemctl(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		loss bool
+	}{
+		{"trusted login and link loss", true},
+		{"no link evidence", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			start := tuesday(12, 0)
+			g.login(start.Add(-5 * time.Hour))
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			p := &policyRecorder{channel: "ntfy"}
+			step := func(minutes int) {
+				t.Helper()
+				gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p, "ti-adapter-boost.service")
+			}
+			step(-5)
+			g.unit(3, "activating", "start")
+			step(0)
+			step(10)
+			if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Body, "sudo systemctl restart ti-gateway") || !strings.Contains(pushoverMessage(p.alerts[0]), "sudo systemctl restart ti-gateway") {
+				t.Fatalf("standalone start failure lost its restart remedy: %+v", p.alerts)
+			}
+			if tc.loss {
+				g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
+			}
+			g.flag("systemctl-fail", true)
+			err := gatewayNoticeStepError(t, g, path, start.Add(70*time.Minute), p, "ti-adapter-boost.service")
+			if err == nil || !strings.Contains(err.Error(), "could not ask systemd") {
+				t.Fatalf("expected systemd sample failure, got %v", err)
+			}
+			if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key || !strings.Contains(p.alerts[1].Body, "systemd could not be asked at this firing") {
+				t.Fatalf("expected a reminder with the sample failure: %+v", p.alerts)
+			}
+			g.flag("systemctl-fail", false)
+			step(130)
+			if len(p.alerts) != 3 || p.alerts[2].Key != p.alerts[0].Key {
+				t.Fatalf("expected the same incident after systemd returned: %+v", p.alerts)
+			}
+			for _, a := range p.alerts[1:] {
+				if tc.loss {
+					checkGatewayRefusal(t, a, "synthetic: IB Gateway is logged in but IBKR's servers are unreachable")
+				} else {
+					checkUnknownGatewayNotice(t, a)
+				}
+			}
+			g.unit(3, "active", "running")
+			step(135)
+			step(140)
+			h, err := loadHostGateway(path)
+			if err != nil || h.Since == nil || !h.Since.Equal(start) || h.StartFailing {
+				t.Fatalf("quiet alone cannot resolve an unknown or unreachable outage: %+v, %v", h, err)
+			}
+			g.login(start.Add(141 * time.Minute))
+			step(145)
+			if h, err := loadHostGateway(path); err != nil || h.Since != nil {
+				t.Fatalf("new login did not resolve the outage: %+v, %v", h, err)
+			}
+		})
 	}
 }
 

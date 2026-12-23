@@ -129,12 +129,12 @@ type hostGateway struct {
 	Resolving bool `json:"resolving,omitempty"`
 	// The restart rule's state (advanceRestartRule): the unit's restart count at
 	// the last good sample, the quiet baseline, the run of quiet firings, and
-	// whether a failing start is open and opened the outage alone.
+	// whether a failing start is open and still accounts for the outage alone.
 	Restarts     *int `json:"restarts,omitempty"`      // NRestarts at the last good sample
 	Baseline     *int `json:"baseline,omitempty"`      // NRestarts when the unit was last seen quiet twice in a row
 	Quiet        int  `json:"quiet,omitempty"`         // consecutive good quiet firings
 	StartFailing bool `json:"start_failing,omitempty"` // a failing start is open, until it closes
-	RestartOnly  bool `json:"restart_only,omitempty"`  // the outage was opened by the restart rule alone
+	RestartOnly  bool `json:"restart_only,omitempty"`  // only the restart rule has established the outage
 	// Held is the end of the maintenance window that held this outage's page:
 	// a record only, that the outage was seen and not paged inside it
 	// (maintenance.go).
@@ -231,7 +231,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		h.Quiet = 0
 		if h.StartFailing {
 			restartOut = true
-			said += " " + target.unit() + " keeps failing to start; systemd could not be asked at this firing."
+			said += " The last sample showed " + target.unit() + " failing to start. systemd could not be asked at this firing."
 		}
 	}
 	out = out || restartOut
@@ -330,7 +330,8 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// A pending resolution of an earlier incident is not an open outage, but a
 	// Since is: a new outage needs fresh evidence of recovery even while an old
 	// resolution is pending.
-	open := h.Since != nil || (deliveredAnywhere(seen, key) && !h.Resolving)
+	paged := !h.Resolving && deliveredAnywhere(seen, key)
+	open := h.Since != nil || paged
 	// An equal time counts as newer: the journal's times are to the
 	// microsecond, and a login in the same instant as the firing is a login.
 	// A line dated ahead of the clock never resolves (docs/manual/server.md,
@@ -400,14 +401,16 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Past a window an outage not yet ten minutes old keeps its hold: if it
 	// logs in before it pages, the window's hold is handled and said then.
 	a := report.GatewayLoggedOutAlert(host, *h.Since, now, said)
-	// Only a current failing start or IBC logout warrants the restart remedy.
-	// RestartOnly records how the outage opened for recovery purposes
-	// (ADR 0019, "Alerting"; server.md, "The Gateway is logged out").
-	if restartOut {
-		// The shared incident may have opened while the Gateway was logged
-		// in (server.md, "The Gateway is logged out").
+	// A current start failure can explain the first page or a standalone
+	// start loop. Once a journal outage has paged, only IBC can supersede
+	// a restart refusal (server.md, "The Gateway is logged out").
+	startRemedy := restartOut && sampleErr == nil && (h.RestartOnly || !paged)
+	switch {
+	case startRemedy || (ev.ibcOut && paged):
+		// An IBC logout on a reminder can be newer than the shared
+		// incident (server.md, "The Gateway is logged out").
 		a.Body = strings.Replace(a.Body, "IB Gateway has been logged out of IBKR since about", "The Gateway outage was first observed at", 1)
-	} else if !ev.ibcOut {
+	case !ev.ibcOut:
 		a.Title = fmt.Sprintf("%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)", host)
 		detail := "Treat IBKR's servers as unreachable. The journals do not establish the current cause of the outage."
 		if ev.ibkrUnreachable {
@@ -415,8 +418,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			detail = "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included). The affected accounts' adapters are named in the check evidence below. Other accounts' trading status is not established by this check."
 		}
 		a.Body = fmt.Sprintf("%s The Gateway outage has been observed since about %s (checked at %s). "+
-			"Remedy: Do not restart the Gateway or start the affected adapters yourself. The healer may still be on its way to its own adapter start, and an adapter may be handing an order over. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only; inside a scheduled IBKR window, wait for the healer: the adapter waits and the Gateway healer restarts the Gateway when the window ends. The Gateway healer acts only when an adapter stops at the end of a scheduled window, and only on exit 3 with the restart remedy, so no row for this outage means it may not have run. "+
-			"Otherwise stop and tell the developer, and give them the healer's row for this outage. The check said: %s",
+			"Remedy: Do not restart the Gateway or start the affected adapters yourself. The healer may still be on its way to its own adapter start, and an adapter may be handing an order over. "+
+			"Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only. If inside a scheduled IBKR window, wait for the healer. Otherwise stop and tell the developer, and give them the healer's row for this outage. "+
+			"After the window, the Gateway healer may restart the service only if an adapter exits at the window's end with code 3 and the restart remedy, and all safety gates pass. If there is no row for this outage, the healer may not have run. The check said: %s",
 			detail, h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
 	}
 	if ev.resetWait {
@@ -459,7 +463,21 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		forgetAlert(key, keep, seen, sent, repeats)
 		h.Resolving = false
 	}
-	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, record, policy)
+	// If a standalone start loop pages as unknown, a later sample must
+	// neither reverse that refusal nor resolve it on quiet alone. Only a
+	// delivered notice counts (server.md, "The Gateway is logged out").
+	recordPage := func() error {
+		if h.RestartOnly && !startRemedy {
+			for _, s := range senders {
+				if sent[channelKey(s.name(), key)].Equal(now) {
+					h.RestartOnly = false
+					break
+				}
+			}
+		}
+		return record()
+	}
+	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, recordPage, policy)
 	return errors.Join(retErr, err, record())
 }
 

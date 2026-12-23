@@ -145,15 +145,17 @@ each piece does, which decision backs it, and what can go wrong. Its table
   one, it takes its IBKR session back and pages once. Each listens on the
   server's loopback only, behind a port guard (`ti-gateway-guard.service`).
   Each waits out IBKR's nightly reset and scheduled maintenance, and a
-  **healer** can restart it once after a scheduled window if the connection
-  stays down and its safety checks pass. If a notice says IBKR's servers
+  **healer** may restart it once after a scheduled window only if the adapter
+  exits with code 3 and the restart remedy at the window's end and the
+  safety checks pass. If a notice says IBKR's servers
   are unreachable or should be treated as unreachable, even with login
   status unknown, do not restart the Gateway or start its adapter by hand.
   Read that Gateway's healer journal, wait for the healer during a scheduled
-  window and otherwise stop and tell the developer. If the Gateway keeps
-  failing to start, the reporter uses the logged-out alert even when an
-  adapter reports link loss. Its timestamp marks when the reporter first
-  observed the Gateway outage, which may have begun before the start failures.
+  window and otherwise stop and tell the developer. Only an IBC logout or
+  refused login can change that advice while the incident stays open.
+  A standalone start failure gets the logged-out remedy only with a current
+  systemd sample. The reminder dates the first observation of the outage,
+  which can precede a logout or start failure.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled
