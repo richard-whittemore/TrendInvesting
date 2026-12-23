@@ -231,6 +231,49 @@ func TestADeclaredDifferencePassesWithItsDeclarationShown(t *testing.T) {
 	}
 }
 
+// TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs: two logs holding
+// the same run differ from the candidate at the same session and record ID.
+// One declaration naming that session and record covers exactly one of the
+// two, so the replay fails; listed twice, once per log, it passes
+// (docs/manual/shadow-replay.md, "Declaring an expected difference").
+func TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs(t *testing.T) {
+	log := boostDryRunLog(t)
+	record, session := firstRecordOf(t, log, event.TargetsDecidedEventType)
+	recordID := recoverFile(t, log).Entries[record-1].Envelope.ID
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"run-1.log", "run-2.log"} {
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changeFirstDecision(t, event.TargetsDecidedEventType)
+	entry := `{"reference":"docs/manual/shadow-replay.md#declaring-an-expected-difference","reason":"the test changes the first decision's outcome",` +
+		`"strategy":"boost","record_type":"` + event.TargetsDecidedEventType + `","kind":"changed","session":"` + session + `","record_id":"` + recordID + `"}`
+	expected := filepath.Join(t.TempDir(), "expected.json")
+	declare := func(entries ...string) {
+		t.Helper()
+		if err := os.WriteFile(expected, []byte(`{"declarations":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	declare(entry)
+	report, err := shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), dir)
+	if err == nil || !strings.Contains(report, "FAIL: 1 undeclared difference(s)") {
+		t.Fatalf("one exact declaration covered the same record in two logs: %v\n%s", err, report)
+	}
+
+	declare(entry, entry)
+	report, err = shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), dir)
+	if err != nil || !strings.Contains(report, "but for 2 declared difference(s)") {
+		t.Fatalf("an exact declaration listed once per log did not cover both: %v\n%s", err, report)
+	}
+}
+
 // TestADeclarationMustCiteAnExistingSection: a declaration citing a file the
 // candidate tree does not hold, or a malformed declarations file, stops the
 // replay before any log is read.
@@ -269,23 +312,37 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		}
 		return path
 	}
+	// A .log link whose target is gone is a log missing when it is opened,
+	// not a damaged one: copying the logs again is the remedy.
+	dangling := func() string {
+		dir := t.TempDir()
+		if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, "run.log")); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
 	broken := bytes.Replace(good, []byte(`"source":"ibkr"`), []byte(`"source":"ibkq"`), 1)
 	if bytes.Equal(broken, good) {
 		t.Fatal("the fixture log holds no adapter input to alter")
 	}
 	for name, tc := range map[string]struct {
 		path, want string
+		missing    bool
 	}{
-		"missing":         {filepath.Join(t.TempDir(), "absent.log"), "cannot be replayed"},
-		"empty":           {write("empty.log", nil), "cannot be replayed"},
-		"header cut":      {write("header.log", good[:40]), "cannot be replayed"},
-		"chain broken":    {write("broken.log", broken), "damaged"},
-		"folder, no logs": {t.TempDir(), "holds no durable log"},
+		"missing":               {filepath.Join(t.TempDir(), "absent.log"), "cannot be replayed", true},
+		"empty":                 {write("empty.log", nil), "cannot be replayed", false},
+		"header cut":            {write("header.log", good[:40]), "cannot be replayed", false},
+		"chain broken":          {write("broken.log", broken), "damaged", false},
+		"folder, no logs":       {t.TempDir(), "holds no durable log", true},
+		"folder, dangling link": {dangling(), "cannot be replayed", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			report, err := shadowReplayOf(t, tc.path)
 			if err == nil || !strings.Contains(report, tc.want) || !strings.Contains(report, "FAIL") || strings.Contains(report, "PASS") {
 				t.Fatalf("shadow-replay = %v, want a failure saying %q:\n%s", err, tc.want, report)
+			}
+			if strings.Contains(report, "Copy the complete running logs and re-run.") != tc.missing {
+				t.Errorf("want advice to copy running logs only for missing logs:\n%s", report)
 			}
 		})
 	}
@@ -881,5 +938,21 @@ func TestTheShadowReplayComposesThroughTheRegistry(t *testing.T) {
 	want := map[string]int{event.TargetWeightStrategyBoost: 1, event.TargetWeightStrategyMomentum: 1}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("the registry composed %v, want %v", calls, want)
+	}
+}
+
+// TestAHeaderOnlyLogWithAnUnreadableVersionIsNoRun: a header-only log whose
+// strategy version cannot be read fails, and alone it is still no log
+// holding a run, so the report asks for the running logs too
+// (docs/manual/shadow-replay.md, "Reading the result").
+func TestAHeaderOnlyLogWithAnUnreadableVersionIsNoRun(t *testing.T) {
+	recovery := recoverFile(t, boostDryRunLog(t))
+	header := recovery.Header
+	header.StrategyVersion = "boost"
+	headerOnly := rewriteLog(t, "start.log", recovery, header, func(int) bool { return false }, nil)
+	report, err := shadowReplayOf(t, headerOnly)
+	if err == nil || !strings.Contains(report, "strategy version cannot be read") || !strings.Contains(report, "no durable log holding a run was given") ||
+		!strings.Contains(report, "Copy the complete running logs and re-run.") {
+		t.Fatalf("a header-only log with an unreadable version, alone: %v\n%s", err, report)
 	}
 }

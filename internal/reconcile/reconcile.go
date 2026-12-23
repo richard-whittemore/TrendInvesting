@@ -115,6 +115,10 @@ type Change struct {
 	// change while comparing cash, and ignores it when it does not. Share
 	// counts are int64 already; their arithmetic is checked as it is applied.
 	CashFault string
+	// NewInstrumentID is a symbol change's new instrument, so a change the
+	// book cannot apply also leaves that instrument's residual unshown
+	// (ADR 0019, "Explained means").
+	NewInstrumentID string
 	// TransactionID is a transfer's IBKR transaction ID, which orders
 	// transfers of the same time as the Flex reader writes them (as of, then
 	// transaction ID), and a cost's, by which a commission posting is matched
@@ -210,7 +214,7 @@ func OrderFillChanges(fills []event.TargetWeightFillPayload) []Change {
 // ratio and credits its cash in lieu (ADRs 0023 and 0024). Any other kind
 // keeps its kind, which Classify cannot apply.
 func CorporateActionChange(id string, p event.CorporateActionPayload) Change {
-	c := Change{ID: id, Kind: p.Kind, InstrumentID: p.InstrumentID, At: p.EffectiveAt, Currency: p.Currency}
+	c := Change{ID: id, Kind: p.Kind, InstrumentID: p.InstrumentID, NewInstrumentID: p.NewInstrumentID, At: p.EffectiveAt, Currency: p.Currency}
 	var err error
 	switch p.Kind {
 	case event.CorporateActionKindDividend:
@@ -558,6 +562,36 @@ func Reconcile(book *Book, changes []Change, inputID string, obs event.Reconcili
 	return classify(book, changes, inputID, obs, "unexplained: ", "; the book states no cash, so cash is not compared")
 }
 
+// comparisonFaults records why a reconciliation must halt and which residuals
+// lack the evidence to show in its detail (ADR 0019, "Explain changes by
+// causing events"). The journal's components remain available for audit.
+type comparisonFaults struct {
+	reasons []string
+	stale   bool
+	// noBaseline is a faulted book with no recorded anchor: it holds no
+	// positions to compare, so no position residual is evidence.
+	noBaseline bool
+	cash       bool
+	positions  map[string]bool
+}
+
+// skip records a change the book could not apply (ADR 0019, "Explained
+// means"). Its instrument and the net cash total are unreliable even if
+// later changes can be applied. A zero Cash can itself be a conversion fault.
+func (f *comparisonFaults) skip(c Change, reason string) {
+	f.reasons = append(f.reasons, reason)
+	f.cash = true
+	for _, id := range []string{c.InstrumentID, c.NewInstrumentID} {
+		if id == "" {
+			continue
+		}
+		if f.positions == nil {
+			f.positions = make(map[string]bool)
+		}
+		f.positions[id] = true
+	}
+}
+
 // classify is Reconcile, with leadIn opening the detail of an unexplained
 // result and uncompared stating why cash is not compared when the book states
 // none.
@@ -566,34 +600,37 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 		QuantityScale: obs.QuantityScale,
 		AccountID:     obs.AccountID, ReconciliationID: obs.ReconciliationID, InputID: inputID, Components: []event.ReconciliationComponent{},
 	}
-	var reasons []string
+	var faults comparisonFaults
 	positionsRead := obs.Readable(event.ReconciliationComponentPositions)
 	if !positionsRead {
-		reasons = append(reasons, "the broker's positions could not be read")
+		faults.reasons = append(faults.reasons, "the broker's positions could not be read")
 	}
 	if book == nil {
-		reasons = append(reasons, "no account snapshot has been recorded, so the journal has no book to compare")
-		return finish(r, reasons, "", nil, leadIn, uncompared)
+		faults.reasons = append(faults.reasons, "no account snapshot has been recorded, so the journal has no book to compare")
+		return finish(r, faults, "", nil, leadIn, uncompared)
 	}
 	r.AnchorID = book.AnchorID
 	if book.QuantityScale != obs.QuantityScale {
-		reasons = append(reasons, "observation and book have different quantity scales")
-		return finish(r, reasons, "", nil, leadIn, uncompared)
+		faults.reasons = append(faults.reasons, "observation and book have different quantity scales")
+		return finish(r, faults, "", nil, leadIn, uncompared)
 	}
 	if obs.AsOf.Before(book.AsOf) {
-		reasons = append(reasons, fmt.Sprintf("the observation as of %s precedes the book as of %s", stamp(obs.AsOf), stamp(book.AsOf)))
+		faults.stale = true
+		faults.reasons = append(faults.reasons, fmt.Sprintf("the observation as of %s precedes the book as of %s", stamp(obs.AsOf), stamp(book.AsOf)))
 	}
 	if book.Fault != "" {
-		reasons = append(reasons, book.Fault)
+		faults.cash = true
+		faults.noBaseline = book.AnchorID == ""
+		faults.reasons = append(faults.reasons, book.Fault)
 	}
 	cashRead := false
 	if book.CashSet {
 		r.CashCompared, r.Currency = true, book.Currency
 		switch {
 		case !obs.Readable(event.ReconciliationComponentCash):
-			reasons = append(reasons, "the broker's total cash could not be read")
+			faults.reasons = append(faults.reasons, "the broker's total cash could not be read")
 		case obs.Currency != book.Currency:
-			reasons = append(reasons, fmt.Sprintf("the broker's cash is in %s; the book's is in %s", obs.Currency, book.Currency))
+			faults.reasons = append(faults.reasons, fmt.Sprintf("the broker's cash is in %s; the book's is in %s", obs.Currency, book.Currency))
 		default:
 			cashRead = true
 		}
@@ -602,7 +639,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 	if cashRead {
 		var err error
 		if observedCash, err = Cents(obs.TotalCash); err != nil {
-			reasons = append(reasons, fmt.Sprintf("the broker's total cash: %v", err))
+			faults.reasons = append(faults.reasons, fmt.Sprintf("the broker's total cash: %v", err))
 			cashRead = false
 		}
 	}
@@ -619,7 +656,8 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 	matched := fillCommissions(changes)
 	if cashRead && slices.ContainsFunc(changes, MovesCashAlone) {
 		if heldUntil, heldErr = HeldUntil(*book); heldErr != nil {
-			reasons = append(reasons, heldErr.Error())
+			faults.cash = true
+			faults.reasons = append(faults.reasons, heldErr.Error())
 		}
 	}
 	for _, c := range changes {
@@ -638,14 +676,14 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 		}
 		switch {
 		case c.Kind != ChangeFill && c.Kind != ChangeDividend && c.Kind != ChangeSplit && !MovesCashAlone(c):
-			reasons = append(reasons, fmt.Sprintf("corporate action %s (%s of %s) is not one a target-weight book can apply", c.ID, c.Kind, c.InstrumentID))
+			faults.skip(c, fmt.Sprintf("corporate action %s (%s of %s) is not one a target-weight book can apply", c.ID, c.Kind, c.InstrumentID))
 			continue
 		case r.CashCompared && c.Cash != 0 && c.Currency != "" && c.Currency != book.Currency:
-			reasons = append(reasons, fmt.Sprintf("%s pays cash in %s; the book's is in %s", c.ID, c.Currency, book.Currency))
+			faults.skip(c, fmt.Sprintf("%s pays cash in %s; the book's is in %s", c.ID, c.Currency, book.Currency))
 			continue
 		}
 		if cashRead && c.CashFault != "" {
-			reasons = append(reasons, c.CashFault)
+			faults.skip(c, c.CashFault)
 			continue
 		}
 		if MovesCashAlone(c) {
@@ -654,7 +692,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 				err = parts.add(c)
 			}
 			if err != nil {
-				reasons = append(reasons, fmt.Sprintf("%s: the expected cash: %v", c.ID, err))
+				faults.skip(c, fmt.Sprintf("%s: the expected cash: %v", c.ID, err))
 				continue
 			}
 			cash = next
@@ -663,7 +701,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 			continue
 		}
 		if c.Kind == ChangeFill && c.QuantityScale != book.QuantityScale {
-			reasons = append(reasons, fmt.Sprintf("fill %s has quantity scale %d; book scale is %d", c.ID, c.QuantityScale, book.QuantityScale))
+			faults.skip(c, fmt.Sprintf("fill %s has quantity scale %d; book scale is %d", c.ID, c.QuantityScale, book.QuantityScale))
 			continue
 		}
 		if c.Kind == ChangeSplit {
@@ -671,7 +709,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 		}
 		nextShares, err := sharesAfter(expected[c.InstrumentID], c)
 		if err != nil {
-			reasons = append(reasons, fmt.Sprintf("%s: the expected shares of %s: %v", c.ID, c.InstrumentID, err))
+			faults.skip(c, fmt.Sprintf("%s: the expected shares of %s: %v", c.ID, c.InstrumentID, err))
 			continue
 		}
 		nextCash := cash
@@ -680,7 +718,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 				err = parts.add(c)
 			}
 			if err != nil {
-				reasons = append(reasons, fmt.Sprintf("%s: the expected cash: %v", c.ID, err))
+				faults.skip(c, fmt.Sprintf("%s: the expected cash: %v", c.ID, err))
 				continue
 			}
 		}
@@ -697,7 +735,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 	overdrawn := overdrawnIn(book.Cash, applied)
 
 	if cashRead {
-		appendEntry(&r, &reasons, event.ReconciliationComponent{
+		appendEntry(&r, &faults.reasons, event.ReconciliationComponent{
 			Component: event.ReconciliationComponentCash, Book: book.Cash, Expected: cash, Observed: observedCash, Explanations: cashExplained,
 		})
 	}
@@ -709,13 +747,13 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 		ids := slices.Concat(slices.Collect(maps.Keys(expected)), slices.Collect(maps.Keys(observedQ)))
 		slices.Sort(ids)
 		for _, id := range slices.Compact(ids) {
-			appendEntry(&r, &reasons, event.ReconciliationComponent{
+			appendEntry(&r, &faults.reasons, event.ReconciliationComponent{
 				Component: event.ReconciliationComponentPosition, InstrumentID: id,
 				Book: book.Positions[id], Expected: expected[id], Observed: observedQ[id], Explanations: append([]string{}, explained[id]...),
 			})
 		}
 	}
-	return finish(r, reasons, parts.String(book.Cash), overdrawn, leadIn, uncompared)
+	return finish(r, faults, parts.String(book.Cash), overdrawn, leadIn, uncompared)
 }
 
 // overdrawnIn names each journalled withdrawal among applied, the changes
@@ -838,7 +876,8 @@ func (p cashParts) String(book int64) string {
 	return s
 }
 
-// netCashLimit is the limit every result that compares cash states.
+// netCashLimit accompanies every reported cash residual (ADR 0019,
+// "Explained means").
 const netCashLimit = "; cash is compared as one net total, IBKR's TotalCashValue, so unjournalled cash activities that offset one another are not detected"
 
 // finish classifies r from its components and the unverifiable reasons, and
@@ -847,25 +886,40 @@ const netCashLimit = "; cash is compared as one net total, IBKR's TotalCashValue
 // of an unexplained detail, and uncompared why cash is not compared when it is
 // not. An unexplained outcome carries the detail's body apart from leadIn
 // (Outcome.Differences).
-func finish(r event.ReconciliationResultPayload, reasons []string, parts string, overdrawn []string, leadIn, uncompared string) Outcome {
-	var differences []string
+func finish(r event.ReconciliationResultPayload, faults comparisonFaults, parts string, overdrawn []string, leadIn, uncompared string) Outcome {
+	// differences is the unverifiable detail's form, quantities as shares;
+	// recorded is the form unexplained results were journalled in, integer
+	// ticks, kept so shadow replay under one rules version reproduces it
+	// byte for byte (ADR 0016).
+	var differences, recorded []string
 	events := map[string]bool{}
 	for _, c := range r.Components {
 		for _, id := range c.Explanations {
 			events[id] = true
 		}
 		switch {
-		case c.Explained:
+		case c.Explained || faults.stale || faults.noBaseline || faults.positions[c.InstrumentID]:
 		case c.Component == event.ReconciliationComponentCash:
+			if faults.cash {
+				continue
+			}
 			r.ScopeCashComponents = append(r.ScopeCashComponents, c.Component)
 			difference := fmt.Sprintf("total cash: %s, expected %s %s, broker %s (residual %s)", parts, event.FormatCents(c.Expected), r.Currency, event.FormatCents(c.Observed), event.FormatCents(c.Residual))
 			for _, o := range overdrawn {
 				difference += "; " + o
 			}
 			differences = append(differences, difference)
+			recorded = append(recorded, difference)
 		default:
 			r.ScopeInstrumentIDs = append(r.ScopeInstrumentIDs, c.InstrumentID)
-			differences = append(differences, fmt.Sprintf("%s: book %d, expected %d, broker %d (residual %+d)", c.InstrumentID, c.Book, c.Expected, c.Observed, c.Residual))
+			residual := event.FormatQuantity(c.Residual, r.QuantityScale)
+			if c.Residual > 0 {
+				residual = "+" + residual
+			}
+			differences = append(differences, fmt.Sprintf("%s: book %s, expected %s, broker %s (residual %s)", c.InstrumentID,
+				event.FormatQuantity(c.Book, r.QuantityScale), event.FormatQuantity(c.Expected, r.QuantityScale),
+				event.FormatQuantity(c.Observed, r.QuantityScale), residual))
+			recorded = append(recorded, fmt.Sprintf("%s: book %d, expected %d, broker %d (residual %+d)", c.InstrumentID, c.Book, c.Expected, c.Observed, c.Residual))
 		}
 	}
 	cash := netCashLimit
@@ -873,13 +927,16 @@ func finish(r event.ReconciliationResultPayload, reasons []string, parts string,
 		cash = uncompared
 	}
 	switch {
-	case len(reasons) > 0:
-		r.Classification, r.Action, r.Unverifiable = event.ReconciliationUnverifiable, event.ReconciliationActionHalt, reasons
+	case len(faults.reasons) > 0:
+		r.Classification, r.Action, r.Unverifiable = event.ReconciliationUnverifiable, event.ReconciliationActionHalt, faults.reasons
+		r.Detail = "unverifiable: " + strings.Join(slices.Concat(faults.reasons, differences), "; ")
+		if len(r.ScopeCashComponents) > 0 {
+			r.Detail += netCashLimit
+		}
 		r.ScopeInstrumentIDs, r.ScopeCashComponents = nil, nil
-		r.Detail = "unverifiable: " + strings.Join(reasons, "; ")
 	case len(differences) > 0:
 		r.Classification, r.Action = event.ReconciliationUnexplained, event.ReconciliationActionDegrade
-		body := strings.Join(differences, "; ") + cash
+		body := strings.Join(recorded, "; ") + cash
 		r.Detail = leadIn + body
 		return Outcome{Result: r, Overdrawn: len(overdrawn) > 0, Differences: body}
 	case len(events) > 0:

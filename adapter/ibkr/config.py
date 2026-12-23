@@ -10,8 +10,9 @@ from types import MappingProxyType
 from wire import kinds
 
 MODES = ("dry-run", "paper", "live")
-# Every IBKR paper trading account ID begins "DU", and no live one does
-# (ADR 0025 point 3; the engine's event.PaperAccountPrefix).
+# Every IBKR paper trading account ID begins "DU"; a live configuration may
+# not name an account beginning with it (ADR 0027, amendment of 2026-10-17,
+# "Mode binding"; the engine's event.PaperAccountPrefix).
 PAPER_ACCOUNT_PREFIX = "DU"
 
 _FIELDS = (

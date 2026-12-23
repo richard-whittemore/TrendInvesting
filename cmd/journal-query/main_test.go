@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -395,6 +396,36 @@ func TestADurableLogIsReadLikeTheJournalOfTheSameFills(t *testing.T) {
 	// The journal column names the file, so compare the rows without it.
 	if strip(got, path) != strip(want, journalPath) || !strings.Contains(got, "AAA") {
 		t.Errorf("durable log fills\n%s\nwant the journal's\n%s", got, want)
+	}
+}
+
+func TestQueryStreamsADamagedLogAfterAnEndOfRunJournal(t *testing.T) {
+	good := tradingJournal(t)
+	var buf syncBuffer
+	if _, err := journal.CreateLog(&buf, journal.NewLogHeader("sha256:synthetic", "synthetic/1")); err != nil {
+		t.Fatal(err)
+	}
+	buf.WriteString("damaged record\n")
+	bad := filepath.Join(t.TempDir(), "damaged")
+	if err := os.WriteFile(bad, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Recovery can refuse line 2 without buffering the rest of the log
+	// (ADR 0027). A sparse tail makes a whole-file read easy to detect.
+	const size = 16 << 20
+	if err := os.Truncate(bad, size); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	out, err := query(t, "fills", good, bad)
+	runtime.ReadMemStats(&after)
+	want := bad + ": refused, the durable log does not verify at line 2"
+	if err == nil || err.Error() != want || out != "" {
+		t.Fatalf("got %q, %v, want no output and %q", out, err, want)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= size {
+		t.Errorf("allocated %d bytes to refuse line 2 of a %d-byte log", allocated, size)
 	}
 }
 

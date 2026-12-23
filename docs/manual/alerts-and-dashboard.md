@@ -1039,7 +1039,11 @@ the public body whenever the alert has one. Under "Last journal records
 the output of three `journal-query` reports over
 the journal (`reconcile`, which is the reconciliation detail, `refusals` and
 `orders`), each cut to its last ten rows. A line or a table cell longer than 4,096
-bytes is cut there and ends " [cut]". A journal over 64 MiB is not read for
+bytes is cut there and ends " [cut]". These tables, like the
+dashboard's journal-slice tables, show a tab, line break or other control
+character in a cell as a backslash escape, as `journal-query`'s text table
+does ([journal-query](journal-query.md), "Running it"); in an issue, the
+redaction may then mask the digits of an escape such as `\x1b`. A journal over 64 MiB is not read for
 the issue: the issue carries no journal part, only the line "evidence
 withheld: journal over the limit", and so does every later issue while the
 journal stays over it (the journal itself is on the server). A hidden line at the end ties the
