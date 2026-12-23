@@ -72,13 +72,12 @@ def steal_state(text):
 
     Malformed includes every form steal() never writes, so each takes the
     corrupt-record path rather than a crash or a silently trusted value
-    (docs/live-trading/lessons-2026-10.md L8: a failed reading is visible,
-    never a crash or a zero):
+    (docs/manual/server.md, "CPU steal": a corrupt saved record is taken as
+    an open episode):
     - an integer too large for a float (math.isfinite raises OverflowError),
       JSON nested too deep to decode (RecursionError), or a repeated key;
     - no last reading (every written record holds one), a blank boot
-      identity, a tick count beyond the sum of eight 64-bit counters, or more
-      steal ticks than total ticks;
+      identity, or tick counts cpu_ticks() cannot produce (see valid_ticks);
     - totals no run leaves: high and low both running, a run shorter than
       one STEAL_SHORTEST_SECONDS reading, an open episode whose low run
       already reached STEAL_SECONDS, or a closed one whose high run did.
@@ -100,8 +99,7 @@ def steal_state(text):
         raise ValueError("inconsistent totals")
     if not (isinstance(last, dict) and isinstance(last.get("boot"), str) and last["boot"].strip()
                                  and number(last.get("uptime"))
-                                 and all(valid_ticks(last.get(key)) for key in ("total_ticks", "steal_ticks"))
-                                 and last["steal_ticks"] <= last["total_ticks"]):
+                                 and valid_ticks(last.get("total_ticks"), last.get("steal_ticks"))):
         raise ValueError("malformed last reading")
     return last, high, low, episode
 
@@ -128,6 +126,10 @@ def steal(record, *, proc=Path("/proc"), say=print):
     try:
         reading = dict(cpu_ticks(proc), uptime=float((proc / "uptime").read_text().split()[0]),
                        boot=(proc / "sys/kernel/random/boot_id").read_text().strip())
+        if not reading["boot"]:
+            # A blank identity can't tell a reboot; saving it would make the
+            # next run's record corrupt.
+            raise ValueError("boot id unavailable")
     except (OSError, ValueError, IndexError) as err:
         if not episode:
             raise ValueError(f"CPU steal could not be read: {err}") from None
@@ -201,7 +203,7 @@ def sample(record, week_start, *, now=None, systemctl=run_systemctl, meminfo=Pat
                 raise ValueError("/proc/meminfo: expected kB")
             info[parts[0][:-1]] = int(parts[1]) * 1024
     total, available = info["MemTotal"], info["MemAvailable"]
-    if not 0 <= available <= total or total <= 0:
+    if not 0 <= available <= total or total <= 0 or not valid_bytes(total):
         raise ValueError("/proc/meminfo: invalid total or available memory")
     try:
         cpu = cpu_ticks(proc)
@@ -225,19 +227,21 @@ def valid_bytes(value):
     systemd's memory counters are unsigned 64-bit and it reports an
     unavailable one as UINT64_MAX, which counter() records as null: an
     unavailable counter is null, never a measurement (docs/manual/server.md,
-    "Memory").
+    "Measuring the server").
     """
     return type(value) is int and 0 <= value < 2**64 - 1
 
 
-def valid_ticks(value):
-    """A saved CPU tick count: an int no larger than cpu_ticks() can sum.
+def valid_ticks(total, steal):
+    """A saved total and steal tick pair that cpu_ticks() can produce.
 
-    The total adds eight unsigned 64-bit /proc/stat counters (proc(5)), so it
-    may pass one counter's range; anything beyond the eight is corrupt
-    (docs/manual/server.md, "CPU steal").
+    Steal is one unsigned 64-bit /proc/stat counter and the total adds it to
+    seven more (proc(5)), so steal fits 64 bits and the rest of the total fits
+    seven such counters.
     """
-    return type(value) is int and 0 <= value < 8 * 2**64
+    largest = 2**64 - 1
+    return (type(total) is int and type(steal) is int and 0 <= steal <= largest
+            and 0 <= total - steal <= 7 * largest)
 
 
 def strict_json(text):
@@ -246,7 +250,7 @@ def strict_json(text):
     json.loads keeps a repeated key's last value and raises RecursionError on
     deep nesting; both would let a corrupt saved record or weekly row pass or
     escape its handler, which must refuse it (docs/manual/server.md, "CPU
-    steal" and "Memory").
+    steal" and "Measuring the server").
     """
     def unique(pairs):
         keys = [key for key, _ in pairs]

@@ -115,6 +115,25 @@ class MemoryRecordTests(unittest.TestCase):
                 self.assertIn("invalid record line 1", result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_the_sampler_refuses_server_memory_the_report_could_not_read(self):
+        spec = importlib.util.spec_from_file_location("memory", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        def systemctl(*args):
+            if args[0] == "cat":
+                return "[Timer]\nOnCalendar=*-*-* *:0/5:00 UTC\n"
+            if args[0] == "show":
+                return "LoadState=loaded\nActiveState=inactive\n"
+            return ""
+
+        meminfo = self.record.parent / "meminfo"
+        meminfo.write_text(f"MemTotal: {2**54} kB\nMemAvailable: 1024 kB\n")
+        self.record.write_text("earlier evidence\n")
+        with self.assertRaises(ValueError):
+            module.sample(self.record, "2026-10-19", now=START, systemctl=systemctl, meminfo=meminfo)
+        self.assertEqual(self.record.read_text(), "earlier evidence\n")
+
     def test_a_line_nested_too_deep_refuses_the_report_with_its_number(self):
         self.samples()
         with self.record.open("a") as stream:
@@ -266,6 +285,9 @@ class CpuStealTests(unittest.TestCase):
                  ("boot", ""), ("boot", " "),
                  # Beyond the sum of eight 64-bit /proc counters.
                  ("total_ticks", 8 * 2**64))]
+        # Steal is one 64-bit counter, and the other seven make up the rest.
+        bad += [dict(good, last=dict(good["last"], total_ticks=2**64, steal_ticks=2**64)),
+                dict(good, last=dict(good["last"], total_ticks=8 * (2**64 - 1), steal_ticks=0))]
         # Totals the writer never produces: both running at once, an open
         # episode already low for long enough to end, a closed one already high
         # for long enough to open.
@@ -293,6 +315,24 @@ class CpuStealTests(unittest.TestCase):
         self.said.clear()
         self.assertFalse(self.read(0))
         self.assertNotIn("corrupt", self.said[-1])
+
+    def test_a_blank_boot_identity_is_an_unreadable_reading(self):
+        self.read(58), self.read(58)
+        before = self.state.read_text()
+        for blank in ("", " "):
+            self.boot = blank
+            self.uptime += 300
+            self.write()
+            with self.assertRaises(ValueError):
+                self.check()
+            self.assertEqual(self.state.read_text(), before, "the last good baseline is kept")
+        self.boot = "boot-a"
+        self.assertTrue(self.read(58))
+        self.boot = ""
+        self.uptime += 300
+        self.write()
+        self.assertTrue(self.check(), "an open episode stays open")
+        self.assertIn("unknown reading", self.said[-1])
 
     def test_a_record_nested_too_deep_to_decode_is_corrupt(self):
         depth = 10**6
