@@ -401,8 +401,11 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // inWordAccount finds paper (DU, DF) and live (U) account candidates inside
 // words such as delivery IDs, with or without a journal (ADR 0028,
 // docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
-// Check each match with accountid.Is so words like DUPLICATE stay readable.
-var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]{5,32}|U\d{7,8}`)
+// A paper match takes the whole run of capitals and digits from DU or DF
+// and must hold a digit, so no account inside the run is left unchecked;
+// each match is checked with accountid.Is, so words like DUPLICATE stay
+// readable.
+var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,8}`)
 
 // phoneCopy masks account numbers in the title, body, public body and account
 // sent to ntfy and Pushover, including whole tokens after Go escapes (ADR 0028,
