@@ -323,7 +323,7 @@ func TestADecisionAfterTheIRAAcceptanceIsPassedOver(t *testing.T) {
 // TestAnIRAApprovalInALogNamingNoAccountIsRefused: the acceptance is checked
 // against the account the log's configuration names, so a Momentum log whose
 // configuration names none refuses, never reads as no approval (fail closed,
-// AGENTS.md).
+// AGENTS.md; ADR 0027, note of 2026-10-28).
 func TestAnIRAApprovalInALogNamingNoAccountIsRefused(t *testing.T) {
 	cfg := recorded(t, journal.KindInput, "configuration:x", event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion,
 		map[string]string{"strategy_id": event.TargetWeightStrategyMomentum})
