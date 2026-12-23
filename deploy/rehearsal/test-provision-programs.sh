@@ -41,6 +41,10 @@ while IFS= read -r program; do
   printf '\076\000new-%s' "$program" >>"$work/dist/$program"
 done <"$work/programs"
 printf '\000new-build\000' >>"$work/dist/ti-engine"
+# Go records the -X ldflag in each binary's build info; the engine and its
+# operator carry the stamp services compares (docs/manual/server.md, Installing a build).
+printf '\000buildinfo.Version=new-build\000' >>"$work/dist/ti-engine"
+printf '\000buildinfo.Version=new-build\000' >>"$work/dist/operator"
 # The reporter knows the host watch units its unit file names.
 printf 'ti-cpu-steal|ti-network-watchdog' >>"$work/dist/ti-reporter"
 printf 'staged data\n' >"$work/dist/ti-data"
@@ -471,6 +475,84 @@ grep -qx 'another engine' "$bin/ti-engine" || fail 'timestamp collision replaced
 rm "$bin/ti-engine" "$bin/BUILD"
 run_services
 grep -Fq 'installed ti-engine new-build over none (backup none)' "$work/out" || fail 'fresh installation summary missing'
+
+# With no release, operator goes in only beside the engine build it came with:
+# a newer operator can write a fresh-run approval an older engine cannot read
+# (docs/manual/server.md, Installing a build).
+cp "$work/dist/operator" "$work/stamped-operator"
+stage_operator() {
+  printf '\177ELF\002\001\001' >"$work/dist/operator"
+  head -c 11 /dev/zero >>"$work/dist/operator"
+  printf '\076\000new-operator' >>"$work/dist/operator"
+  if test -n "$1"; then printf '\000buildinfo.Version=%s\000' "$1" >>"$work/dist/operator"; fi
+}
+reset_operator() {
+  printf 'installed operator\n' >"$bin/operator"
+  cp "$work/stamped-operator" "$work/dist/operator"
+}
+operator_kept() { grep -qx 'installed operator' "$bin/operator" || fail "$1: operator was replaced"; }
+operator_installed() { cmp -s "$work/dist/operator" "$bin/operator" || fail "$1: operator was not installed"; }
+mv "$work/dist/ti-engine" "$work/staged-engine"
+# a. Operator staged alone beside an older installed engine.
+reset_operator
+printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
+printf 'old-build\n' >"$bin/BUILD"
+run_services
+operator_kept 'operator beside an older engine'
+grep -Fq 'operator in '"$work/dist"' is build new-build, but the engine it would run beside is build old-build; operator left as it is (docs/manual/server.md, "Installing a build")' "$work/out" || fail "missing operator-left diagnostic: $(cat "$work/out")"
+cmp -s "$work/dist/ti-reporter" "$bin/ti-reporter" || fail 'other programs were not installed beside a held operator'
+# b. Operator staged alone beside the engine build it came with.
+reset_operator
+printf 'new engine buildinfo.Version=new-build\n' >"$bin/ti-engine"
+printf 'new-build\n' >"$bin/BUILD"
+run_services
+operator_installed 'operator beside its own installed engine'
+# b2. The installed engine is its build, but BUILD says otherwise.
+reset_operator
+printf 'other-build\n' >"$bin/BUILD"
+run_services
+operator_kept 'operator beside an engine BUILD disagrees with'
+mv "$work/staged-engine" "$work/dist/ti-engine"
+# c. Operator staged beside a different engine build.
+reset_operator
+stage_operator other-build
+printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
+printf 'old-build\n' >"$bin/BUILD"
+run_services
+cmp -s "$work/dist/ti-engine" "$bin/ti-engine" || fail 'engine not installed beside a mismatched operator'
+operator_kept 'operator beside a different staged engine'
+grep -Fq 'operator in '"$work/dist"' is build other-build, but the engine it would run beside is build new-build; operator left as it is' "$work/out" || fail "missing mismatched-operator diagnostic: $(cat "$work/out")"
+# d. Both staged at one build: operator goes in after the engine's rename.
+reset_operator
+printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
+printf 'old-build\n' >"$bin/BUILD"
+run_services
+operator_installed 'operator staged with its engine'
+python3 - "$work/calls" "$bin" "$work/dist" <<'PYCODE' || fail 'operator was installed before the engine'
+from pathlib import Path
+import sys
+calls = Path(sys.argv[1]).read_text().splitlines()
+b, d = sys.argv[2], sys.argv[3]
+engine_move = calls.index(f'mv -f {b}/.ti-engine.new {b}/ti-engine')
+op = calls.index(f'install -m 0755 {d}/operator {b}/operator')
+assert engine_move < op
+PYCODE
+# e. A failed engine install leaves operator alone.
+reset_operator
+printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
+printf 'old-build\n' >"$bin/BUILD"
+export FAIL_ENGINE_INSTALL=1
+run_scenario
+unset FAIL_ENGINE_INSTALL
+test "$status" != 0 || fail 'failed engine install succeeded beside an operator'
+operator_kept 'operator beside a failed engine install'
+# f. An operator with no build stamp is never installed.
+reset_operator
+stage_operator ''
+run_services
+operator_kept 'operator with no build stamp'
+grep -Fq 'operator in '"$work/dist"' is no build stamp, but' "$work/out" || fail "missing unstamped-operator diagnostic: $(cat "$work/out")"
+cp "$work/stamped-operator" "$work/dist/operator"
 
 # Exercise the build entry point with local stand-ins for Go compilation.
 mkdir -p "$work/build-repo/deploy" "$work/build-repo/scripts" "$work/build-tools"

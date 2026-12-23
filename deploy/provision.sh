@@ -810,6 +810,16 @@ valid_build_identity() {
     LC_ALL=C grep -qx '[A-Za-z0-9._-]\{1,64\}' "$1"
 }
 
+# build_stamp FILE: the build identity the linker put in FILE
+# (deploy/build-engine.sh), as deploy/release.sh reads it. Fails unless FILE
+# holds exactly one.
+build_stamp() {
+  local s
+  s=$(LC_ALL=C grep -aoE 'buildinfo\.Version=[A-Za-z0-9._-]+' "$1" 2>/dev/null | sort -u) || return 1
+  case $s in "" | *$'\n'*) return 1 ;; esac
+  printf '%s\n' "${s#*=}"
+}
+
 # Install and load the guard without stopping running Gateways
 # (docs/manual/server.md, "The server's own guard on the Gateway's ports").
 # Rehearsals use their /bin/true stand-in; the Mac mini has no Linux Gateway.
@@ -897,6 +907,29 @@ $busy"
     if test -f "$bin/BUILD"; then
       valid_build_identity "$bin/BUILD" || die "invalid build identity in $bin/BUILD"
       old_build=$(cat "$bin/BUILD")
+    fi
+  fi
+  # With no release, operator goes in only beside the engine build it came
+  # with, the rule ti-release follows: a newer operator can write a fresh-run
+  # approval at a version an older engine cannot read (docs/manual/server.md,
+  # "Installing a build"; ADR 0027 section 6). Decided here, before anything
+  # is copied: a staged engine must be the build in the operator's stamp;
+  # otherwise the installed engine and BUILD must both be that build.
+  local operator_ok=0
+  if ! test -e "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && test -f "$dist/operator"; then
+    local op_stamp='' eng_stamp=''
+    op_stamp=$(build_stamp "$dist/operator") || op_stamp=
+    if test -n "$new_build"; then
+      eng_stamp=$new_build
+    elif valid_build_identity "$bin/BUILD" && eng_stamp=$(build_stamp "$bin/ti-engine") && test "$eng_stamp" = "$(cat "$bin/BUILD")"; then
+      :
+    else
+      eng_stamp=
+    fi
+    if test -n "$op_stamp" && test "$op_stamp" = "$eng_stamp"; then
+      operator_ok=1
+    else
+      log "operator in $dist is ${op_stamp:+build }${op_stamp:-no build stamp}, but the engine it would run beside is ${eng_stamp:+build }${eng_stamp:-none}; operator left as it is (docs/manual/server.md, \"Installing a build\")"
     fi
   fi
   # The reporter unit installed below names the host watch units, and a
@@ -1014,6 +1047,8 @@ CONF
     log "programs are managed by ti-release (releases/current names $(cat "$current")); skipping $release_programs${programs:+ except $programs, which that release does not carry} (docs/manual/server.md, Installing a release)"
   fi
   for b in $programs; do
+    # operator is installed after this loop, once ti-engine is in place.
+    if test "$b" = operator && ! test -e "$current"; then continue; fi
     if test -f "$dist/$b"; then
       if test "$b" = ti-engine; then
         # Preserve the running inode and a backup before the atomic rename
@@ -1075,6 +1110,14 @@ $busy"
       log "no $dist/$b: $b is not installed (deploy/build-engine.sh builds it)"
     fi
   done
+  # Only after ti-engine is installed, so a failed engine install never
+  # leaves a newer operator beside the older engine (server.md, Installing a build).
+  if test "$operator_ok" = 1; then
+    install -m 0755 "$dist/operator" /opt/trend-investing/bin/operator
+    log "installed operator from $dist"
+  elif ! test -e "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && ! test -f "$dist/operator"; then
+    log "no $dist/operator: operator is not installed (deploy/build-engine.sh builds it)"
+  fi
   for b in operator journal-query; do
     if test -x "/opt/trend-investing/bin/$b"; then
       ln -sfn "/opt/trend-investing/bin/$b" "/usr/local/bin/$b"

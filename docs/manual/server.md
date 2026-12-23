@@ -32,7 +32,15 @@ For a server installed through services, copy the built programs to the
 server, then run
 `sudo env TI_DIST=/path/to/build deploy/provision.sh services` from the checkout.
 The services step installs all eight programs from `deploy/build-engine.sh`,
-including `ti-engine`. It also installs `ti-data` from that same directory.
+including `ti-engine`. `operator` goes in only beside the engine build it
+came with, the rule `ti-release` follows: its build stamp must be the staged
+engine's build, or, when no engine is staged, the installed engine's and
+`bin/BUILD`'s. A newer `operator` could write a fresh-run approval the
+installed engine cannot read. Otherwise the installed `operator` is left as it
+is and the log says so, naming both builds; the other programs still go in.
+The step decides this before copying anything, and installs `operator` only
+after `ti-engine`, so a failed engine install never leaves a newer `operator`.
+It also installs `ti-data` from that same directory.
 `TI_DATA_BUILD` can select a different data-job file. With `TI_DIST` unset,
 the build directory defaults to `dist/` beside `deploy/`.
 
@@ -99,8 +107,9 @@ On a server set up earlier, apply all of this from the checkout, in this order:
    guard and the units. On a server with no release installed, first copy a
    fresh build including `BUILD` into `dist/` (or name another build directory
    with `sudo env TI_DIST=/path/to/build deploy/provision.sh services`): it
-   installs those programs too, `ti-engine` included, and a running engine
-   picks up the new binary at its next fresh run. Where `ti-release` manages
+   installs those programs too, `ti-engine` included (`operator` only beside
+   the engine build it came with; otherwise the log says it was left), and a
+   running engine picks up the new binary at its next fresh run. Where `ti-release` manages
    the programs, it leaves them alone ("Installing a build", above).
 3. `sudo deploy/provision.sh gateway` (repairs `/opt/ibc` modes).
 4. `sudo deploy/provision.sh twsapi` (rebuilds the adapter environment with
