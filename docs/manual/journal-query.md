@@ -329,7 +329,7 @@ sell. A Turtle fill's `kind` is entry, add, stop or exit; a target-weight
 (Boost or momentum IRA) fill's `kind` is its side, buy or sell. At every
 later snapshot the tool compares the position the fills imply with the one
 the snapshot reports, instrument by instrument, and lists every comparison,
-not only the failures. A later snapshot of an account holding nothing, after a baseline holding nothing, is still a comparison (one row, instrument `-`, 0 against 0). Fills recorded after an account's last snapshot are not yet checked against anything: `reconcile` prints the table and then exits with status 1 and `N fills not yet covered by a snapshot`, unless you give `-allow-trailing-fills`. After a comparison the snapshot becomes the new
+not only the failures. A later snapshot of an account holding nothing, after a baseline holding nothing, is still a comparison (one row, instrument `-`, 0 against 0). Fills recorded after an account's last snapshot are not yet checked against anything: `reconcile` prints the table and then exits with status 1 and `N fills not yet covered by a snapshot`, unless you give `-allow-trailing-fills` (when another journal compared nothing, see "compared nothing" below). After a comparison the snapshot becomes the new
 starting point, so one mismatch is reported once and not repeated.
 
 A split moves the position the way the engine counts that account's
@@ -384,7 +384,10 @@ snapshot`, like a fill: it changed the position and nothing has checked it.
 
 Turtle fills do not name an account. They are counted toward the journal's
 account when the journal's records name exactly one account, counting every
-record that names one (a target-weight fill included). Target-weight fills
+record that names one (a target-weight fill included) except a report the
+engine marked refused: the engine refuses one for naming another account,
+which does not make that account the journal's. `fills -account` still
+selects a refused report by the account it names. Target-weight fills
 name their own account.
 
 For a target-weight account's limit orders, an `orders` lifecycle row shows
@@ -398,7 +401,8 @@ adds nothing to `fills`, `totals` or `positions`.
 
 The tool prints its error on one line and exits with status 1. It prints no
 table when it refuses, except that `reconcile` prints its table before it
-reports disagreements, refused fills or fills no snapshot covers yet.
+reports disagreements, refused fills or fills no snapshot covers yet
+(unless a journal compared nothing: see that error below).
 Examples that quote record values apply only to files without marks.
 Verification errors omit file contents even if the reader could not
 determine whether the file contains a mark.
@@ -434,7 +438,7 @@ determine whether the file contains a mark.
 | `-final-hash names one run's final record hash, so name exactly one journal with it` | Refuses before reading any file: one anchor belongs to one run. | Name exactly one journal. |
 | `...: no anchor given: an absent registry entry is not agreement with a final record hash` | Exits 1: an empty `-final-hash` is not a pass. | Give the value of `artefacts.final_record_hash` from the run's registry entry, or leave the flag off. |
 | `...: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: ...` | Every report but `fills` refuses the file; `fills` lists it with every unmarked fill `not recorded`, or refuses it too when it also holds a version 2 processing failure ("Example questions", above). | Leave the log unchanged. Read `fills` and the log's own lines, check every open order and execution at IBKR, and open an issue with the record named. |
-| `N fills not yet covered by a snapshot` | Prints the table of what was compared, then exits with status 1: those fills came after the account's last snapshot, so nothing has checked them. | Run it again after the next snapshot, or give `-allow-trailing-fills` when you accept that those fills are unchecked. |
+| `N fills not yet covered by a snapshot` | Prints the table of what was compared, then exits with status 1 (with a journal that compared nothing and no disagreement or refused fill, it prints no table and counts only the journals that did compare): those fills came after the account's last snapshot, so nothing has checked them. | Run it again after the next snapshot, or give `-allow-trailing-fills` when you accept that those fills are unchecked. |
 | `N fill(s) the engine refused are not reconciled: IBKR may still have made them ...` (also after a disagreement) | Prints the table of what was compared, then exits with status 1, with or without `-allow-trailing-fills`: the engine's book leaves a refused fill out, but IBKR may still have made the trade, and the log cannot tell. | Find each refused fill with `fills` (engine `refused`), read its execution ID at the line shown in the `journal` column, and check it against IBKR's own trade records; if IBKR made it, follow the engine's runbook for a refused report ([engine](engine.md#a-venue-report-the-engine-refuses)). |
 | The `reconcile` table with rows marked `DISAGREES`, then `N disagreement(s) between the fills and the account snapshots` | Prints the whole table, then exits with the error. It does not decide which side is right. | Investigate before trusting either the fills or the snapshot: compare with IBKR (`docs/runbooks/reconciliation.md`). |
 
