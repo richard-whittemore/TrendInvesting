@@ -288,8 +288,10 @@ that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
 The guard counts a `run:` command only in the job's `steps:` sequence.
 Text inside a block scalar such as `name: |` cannot supply a step.
-Throughout `jobs:`, the plain form check refuses whitespace before a
-key's colon, so write `if:` instead of `if :`.
+A key written with whitespace before its colon (`if :`) is refused: the
+guard counts no `run:` in a step or job that holds one; write `if:`. In
+`ci.yml` and `mutation.yml` the plain form check (see "Retried
+downloads") also refuses such a key anywhere in `jobs:`.
 
 The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
 `COVERAGE_MIN` variable in the environment, the one in `ci.yml` included, does
@@ -355,7 +357,8 @@ does not fail a run. The versions and checksums are unchanged by this.
   `#` comments and `${{ }}` expressions, any `'`, `"`, `{` or `[` on a
   line refuses the whole file, with a message naming the line. No
   quoted or flow value is read, so none can supply or hide a job or
-  step boundary. A key may not contain `#`. Write a list as a block
+  step boundary. A key may not contain `#`, and may not have whitespace
+  before its colon. Write a list as a block
   sequence (`- item` lines) and a command that needs quotes as a block
   scalar. Put the `|` or `>` and any modifiers on the same line as its
   key. A header on its own, or after a bare list dash (`- |`), could
