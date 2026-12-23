@@ -457,7 +457,12 @@ The order history still needs investigation. A damaged mark leaves its
 input and all later reports in doubt. If a mark names an input in another
 group, the dashboard stops counting reports at the earlier of the two
 inputs. If it cannot read the named input's ID, it treats every verdict
-as unknown. A disputed late fill cannot turn a verified cancellation into
+as unknown. A mark it cannot place, or whose ID or type it cannot read
+(even one written with differently cased field names), also makes the
+orders unreadable: the reporter refuses the log, and the dashboard keeps
+the verdicts before that input and shows the urgent "orders in the
+journal cannot be read" warning, so no sale outcome is left out without
+a warning. A disputed late fill cannot turn a verified cancellation into
 a completed sale. The dashboard keeps the cancellation, warns that the
 quantities cannot be reconciled and gives no remaining quantity.
 

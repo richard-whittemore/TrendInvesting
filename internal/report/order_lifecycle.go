@@ -150,7 +150,8 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 // orderLifecycles also records verdicts on venue reports by entry position
 // when accepted is supplied for sale alerts (ADR 0019, "Alerting"). Record
 // even a repeated refusal that raises no new page. A missing verdict means
-// unknown. A processing failure permits that input alone to pass the usual
+// unknown, and a mark the placement check cannot place leaves the orders
+// unreadable after keeping the verdicts before it. A processing failure permits that input alone to pass the usual
 // checks for paging (journal.Refusals, ADR 0027, note of 2026-12-17).
 // The orders still fail to read and later reports remain undecided.
 func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[int]bool) ([]Order, []UnreadReport, error) {
@@ -171,21 +172,26 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		boost.dryRun = dryRun(envelopes)
 	}
 	refusals := journal.Refusals(entries)
-	// Refusals stops the reading at the group holding a damaged mark.
-	// Stop recording verdicts at the input it names if earlier, or from
-	// the start if the ID cannot be read (ADR 0027, note of 2026-12-17).
+	// Refusals stops the reading at the group holding a damaged mark. A
+	// mark the placement check cannot read or place leaves no verdict to
+	// trust, even one Refusals accepts, so the orders do not read and the
+	// reader warns rather than leave a sale's outcome out (ADR 0027, note
+	// of 2026-12-17; fail closed, AGENTS.md).
+	// Verdicts stop at the input such a mark names, or from the start if
+	// its ID cannot be read; those already recorded stand.
 	var misplaced map[string]error
+	var unplaced error // why verdicts stopped, if a mark could not be placed
 	if accepted != nil && len(refusals) != 0 {
-		var unreadableID error
-		misplaced, unreadableID = restart.MisplacedRefusalMarks(entries)
-		if unreadableID != nil {
+		misplaced, unplaced = restart.MisplacedRefusalMarks(entries)
+		if unplaced != nil {
 			accepted = nil
 		}
 	}
 	for i, entry := range entries {
 		e := entry.Envelope
-		if entry.Kind == journal.KindInput && misplaced[e.ID] != nil {
+		if entry.Kind == journal.KindInput && misplaced[e.ID] != nil && accepted != nil {
 			accepted = nil
+			unplaced = misplaced[e.ID]
 		}
 		var marked error // why the engine refused e, as the log marks it
 		if refusal, ok := refusals[i]; refusal.Damaged != nil {
@@ -275,6 +281,11 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		if boost != nil {
 			boost.release(p)
 		}
+	}
+	if unplaced != nil {
+		// The orders after it do not read, so the reader warns as for a
+		// damaged mark (ADR 0015).
+		return nil, nil, fmt.Errorf("report: %w", unplaced)
 	}
 	out := make([]Order, len(orders))
 	for i, o := range orders {

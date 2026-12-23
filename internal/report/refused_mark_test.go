@@ -929,3 +929,35 @@ func TestASellReportMarkedTwiceIsNeverReadAsUncounted(t *testing.T) {
 		})
 	}
 }
+
+// A mark whose ID or type field the placement check cannot read leaves no
+// verdict it can trust, though the case-insensitive mark decoder may accept
+// it: the orders do not read, so the reporter refuses the log and the page
+// warns urgently rather than leaving the sale's outcome out (fail closed,
+// AGENTS.md; ADR 0027, note of 2026-12-17).
+func TestAMarkTheCheckCannotPlaceLeavesTheOrdersUnreadable(t *testing.T) {
+	for name, mark := range map[string]map[string]string{
+		"ID":   {"INPUT_ID": "end", "input_type": event.OrderLifecycleEventType, "reason": markedReason},
+		"type": {"input_id": "end", "INPUT_TYPE": event.OrderLifecycleEventType, "reason": markedReason},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2), mark)
+			entries := entriesOf(s)
+			if _, _, err := report.JournalAlerts(s.out, entries, "boost"); err == nil {
+				t.Fatal("the reporter read orders whose refusal mark it cannot place")
+			}
+			got, err := report.JournalAlertsForDashboard(s.out, entries, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if warnings := ofKind(got, report.KindJournalRefused); len(warnings) != 1 || warnings[0].Severity != report.Urgent {
+				t.Fatalf("order warnings = %+v", warnings)
+			}
+		})
+	}
+}
