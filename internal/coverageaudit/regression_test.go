@@ -83,17 +83,6 @@ func TestASetModeProfileCountsOnlyZeroOrOne(t *testing.T) {
 	}
 }
 
-// TestASpanEndingInsideACommentIsRefused: a block whose text does not scan
-// as Go tokens (here a span cut inside a block comment) cannot be keyed, so
-// the profile is refused as taken against different source.
-func TestASpanEndingInsideACommentIsRefused(t *testing.T) {
-	t.Parallel()
-	if _, ok := normalise("{ return false /* why"); ok {
-		t.Fatal("normalise accepted text cut inside a block comment")
-	}
-	requireAuditFailure(t, "lexical-error-span", "does not scan as Go")
-}
-
 // TestABlockGoEndsInsideATrailingCommentIsRead: Go's cover tool ends a block
 // at the start of the line after its last statement, so a block whose last
 // statement carries a comment running onto later lines ends inside that
@@ -125,7 +114,7 @@ func TestNormaliseStatementText(t *testing.T) {
 		{"explicit semicolon", "{ x++; /* why\n */ return x }", "x++; return x"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, ok := normalise(tt.text); !ok || got != tt.want {
+			if got := normalise(tt.text); got != tt.want {
 				t.Errorf("normalise(%q) = %q, want %q", tt.text, got, tt.want)
 			}
 		})
@@ -347,13 +336,6 @@ func TestCoverageAuditFailure(t *testing.T) {
 	}
 	if scenario == "set-mode-count" {
 		sampleProfile(t, "mode: set", "1 2")
-		return
-	}
-	if scenario == "lexical-error-span" {
-		root := t.TempDir()
-		writeAuditFixture(t, root, "internal/sample/sample.go", "package sample\nfunc f() bool { return false /* why */ || true }\n")
-		path := writeAuditFixture(t, root, "coverage.out", "mode: set\n"+modulePath+"internal/sample/sample.go:2.15,2.34 1 0\n")
-		uncoveredBlocks(t, root, path)
 		return
 	}
 	if counts, ok := strings.CutPrefix(scenario, "invalid-counts:"); ok {

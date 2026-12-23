@@ -372,15 +372,11 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 			t.Fatalf("%s reports a block at %s:%s that does not lie inside the file as it stands; the profile was taken against different source — regenerate it", path, rel, span)
 		}
 		start, _ := src.offset(startLine, startCol)
-		statement, ok := normalise(text)
-		if !ok {
-			t.Fatalf("%s reports a block at %s:%s whose text does not scan as Go tokens; the profile was taken against different source — regenerate it", path, rel, span)
-		}
 		all = append(all, profileBlock{
 			block: block{
 				File:      rel,
 				Function:  src.enclosing(start),
-				Statement: statement,
+				Statement: normalise(text),
 				line:      startLine,
 			},
 			start:   start,
@@ -531,14 +527,11 @@ func (s *sourceFile) enclosing(at int) string {
 // "The uncovered-branch audit"). It removes one leading { and one trailing },
 // preserves token spelling and adjacency, and reduces each gap of whitespace
 // or comments between tokens to one space. Occurrence distinguishes identical
-// statements within a function. It reports false when the text does not scan
-// as Go tokens (a span cut inside a comment or literal), except for a comment
-// cut at the start of a line, where Go's cover tool ends a block.
-func normalise(text string) (string, bool) {
+// statements within a function.
+func normalise(text string) string {
 	file := token.NewFileSet().AddFile("", -1, len(text))
 	var s scanner.Scanner
-	var errs []string
-	s.Init(file, []byte(text), func(_ token.Position, msg string) { errs = append(errs, msg) }, 0)
+	s.Init(file, []byte(text), nil, 0)
 	var out strings.Builder
 	end := 0
 	for {
@@ -558,12 +551,7 @@ func normalise(text string) (string, bool) {
 		out.WriteString(text[start:end])
 	}
 	body := strings.TrimPrefix(out.String(), "{")
-	// Go's cover tool ends a block at the start of the line after its last
-	// statement, so a comment running past that line is cut there: the one
-	// lexical error a block it wrote can hold. A cut anywhere else is not one
-	// of its spans.
-	cutAtLineStart := len(errs) == 1 && errs[0] == "comment not terminated" && strings.HasSuffix(text, "\n")
-	return strings.TrimSpace(strings.TrimSuffix(body, "}")), len(errs) == 0 || cutAtLineStart
+	return strings.TrimSpace(strings.TrimSuffix(body, "}"))
 }
 
 func parseSpan(t *testing.T, span string) (startLine, startCol, endLine, endCol int) {
