@@ -1268,7 +1268,7 @@ func TestAnIRAApprovalStatesTheRebalanceInProgress(t *testing.T) {
 		"if either ID is uncertain, a row says `refused` or `not recorded`, or either side has an unmatched trade, do not clear or restart: keep the adapter stopped and ask the developer; " +
 		"(4) write the approval, as this command does; every book it states must have been read in IBKR after step 2; " +
 		"if this approval was written before steps 1 to 3 were done, or its stated book was read before step 2 finished, do them, then write a new approval to a new output file, before step 5; " +
-		"(5) start the fresh run's engine with the approval, leaving the adapter stopped; " +
+		"(5) start the fresh run's engine with the approval, leaving the adapter stopped (docs/runbooks/durable-log.md, \"Start a fresh run after an earlier one\"); " +
 		"(6) record `" + clearance + "`, with the inbox and account as in \"A stuck rebalance\"; " +
 		"(7) start the adapter\n" +
 		"wrote " + path + "; step 5 uses the approval written after steps 1 to 3, with any stated book read in IBKR after step 2\n"
