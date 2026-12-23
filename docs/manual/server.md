@@ -1539,9 +1539,10 @@ recovery runs on the server at a time.
 
 Before a restart and again before starting the adapter, the healer checks the
 current Gateway invocation's journal. Only a line that is exactly
-`IBC: Login has completed` counts as a completed login. IBC's own date and
-time stamp in front of it, and whitespace around it, are allowed; any other
-text before or after it is not. A quoted or negated mention (for example a
+`IBC: Login has completed` counts as a completed login. IBC's own complete
+date and time stamp in front of it (`2026-11-20 13:05:45:805 `), and
+whitespace around it, are allowed; any other text before or after it,
+including a partial or malformed stamp, is not. A quoted or negated mention (for example a
 diagnostic that ends with the line) and a second-factor prompt do not
 count. A later logout, login refusal, new IBC launch or failed launch
 invalidates the earlier completion.

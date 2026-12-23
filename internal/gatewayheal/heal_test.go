@@ -217,7 +217,12 @@ func TestLoggedInRequiresIBCCompletion(t *testing.T) {
 		{"IBC timestamp", []string{"2026-11-20 13:05:45:805 " + completed}, true},
 		{"second factor", []string{"IBC: detected dialog entitled: Second Factor Authentication; event=Opened"}, false},
 		{"completed", []string{completed}, true},
-		{"timestamp and whitespace", []string{"15:00:00 " + completed + " \t\r\n"}, true},
+		{"timestamp and whitespace", []string{"2026-11-20 15:00:00:000 " + completed + " \t\r\n"}, true},
+		{"bare time", []string{"15:00:00 " + completed}, false},
+		{"date only", []string{"2026-11-20 " + completed}, false},
+		{"invalid time", []string{"2026-11-20 99:99:99:999 " + completed}, false},
+		{"other fraction", []string{"2026-11-20 13:05:45.805 " + completed}, false},
+		{"logout then partial stamp", []string{completed, "IBC: LoginState is LOGGED_OUT", "2026-11-20 " + completed}, false},
 		{"later logout", []string{completed, "IBC: LoginState is LOGGED_OUT"}, false},
 		{"later refusal", []string{completed, "Unrecognized Username or Password"}, false},
 	} {

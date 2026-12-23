@@ -534,11 +534,12 @@ func loginProblem(lines []string) bool {
 }
 
 // completedLogin anchors the whole journal message: optional leading
-// whitespace, then optionally IBC's own date and time stamp
-// ("2026-11-20 13:05:45:805 ") or a bare time, then the literal completion
-// line and trailing whitespace only. Any other prefix, such as a diagnostic
-// quoting the line, does not count (fails closed).
-var completedLogin = regexp.MustCompile(`^\s*(?:\d{4}-\d{2}-\d{2} )?(?:\d{2}:\d{2}:\d{2}(?:[:.,]\d{1,3})? )?IBC: Login has completed\s*$`)
+// whitespace, then optionally one complete IBC 3.24.2 stamp in its
+// yyyy-MM-dd HH:mm:ss:SSS form ("2026-11-20 13:05:45:805 "), then the
+// literal completion line and trailing whitespace only. Any other prefix,
+// such as a diagnostic quoting the line or a partial or malformed stamp,
+// does not count (fails closed; docs/manual/server.md, Gateway healer).
+var completedLogin = regexp.MustCompile(`^\s*(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d:\d{3} )?IBC: Login has completed\s*$`)
 
 // LoginCompleted recognizes IBC's completion line for recovery
 // (docs/manual/server.md, Gateway healer). A second-factor prompt alone
