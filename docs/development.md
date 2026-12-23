@@ -301,15 +301,19 @@ does not fail a run. The versions and checksums are unchanged by this.
 
 - The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
   --retry-all-errors --connect-timeout 30 --max-time 300`. Use the default
-  shell and start each download block with `set -euo pipefail`. Write keys in
-  download steps and applicable workflow and job defaults as plain YAML keys.
-  The guard refuses explicit (`?`), quoted and escaped keys because they can
-  hide a shell override. The checksum check must immediately follow the fetch.
+  shell and start each download block with `set -euo pipefail`. The guard
+  reads workflow `defaults`, the `defaults` of each job with a download or the
+  Go fetch, and the download steps line by line, not as YAML. So it refuses
+  there any `?`, `&`, `*` or `!` (explicit keys, anchors, aliases, tags), any
+  quoted key, and any comment inside `defaults` or shallower than the step's
+  keys, because each can hide a shell override. Quoted values elsewhere are
+  fine. The checksum check must immediately follow the fetch.
   The URL ends the curl command so the shell cannot exit successfully between
   the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
-  `./scripts/go-mod-download.sh` in an unconditional step. Through that step,
+  `./scripts/go-mod-download.sh` in an unconditional step. These jobs and
+  their workflows set no `defaults`. Through that step,
   use block mappings and align each step's keys with its first key after
   the dash. Only the step's own `run` is a command. Before the fetch, the
   guard accepts action steps, the pinned shellcheck setup and simple

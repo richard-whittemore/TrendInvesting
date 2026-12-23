@@ -433,6 +433,8 @@ class CoverageFloorTest(unittest.TestCase):
 
 # Setup and extraction commands in the pinned linter installs (docs/development.md, "Retried downloads").
 DOWNLOAD = re.compile(r"(?m)^[ \t]*(?:run: )?(?:curl|wget) ")
+GO_PREFETCH = re.compile(r"(?m)^[ \t]*(?:- )?run: \./scripts/go-mod-download\.sh")
+QUOTED_KEY = re.compile(r"""(?:^(?:-\s+)?|[{,]\s*)(?:'[^']*'|"[^"]*")\s*:""")
 DOWNLOAD_SETUP = {"set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/bin"', 'cd "$RUNNER_TEMP"',
                   "tar -xJf shellcheck.tar.xz", 'mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/'}
 SHELLCHECK_INSTALL = DOWNLOAD_SETUP | {
@@ -445,21 +447,48 @@ SHELLCHECK_INSTALL = DOWNLOAD_SETUP | {
 
 
 def download_settings(workflow):
-    """Workflow settings, settings of jobs with downloads, and the download steps themselves."""
+    """Defaults that can reach a download, and the download steps (docs/development.md, "Retried downloads").
+
+    Comment lines never start a section, job or step, so a comment cannot separate a setting from its download.
+    A section or job setting with a key that is not plain is read too, since it could be a hidden `defaults`.
+    """
     for section in re.split(r"(?m)(?=^[^\s#])", workflow):
-        if not section.startswith("jobs:"):
+        if not re.match(r"[a-z]", section) or section.startswith("defaults:"):
             yield section
+        if not section.startswith("jobs:"):
             continue
-        for job in re.split(r"(?m)(?=^  \S)", section):
-            if not DOWNLOAD.search(job):
+        for job in re.split(r"(?m)(?=^  [^\s#])", section):
+            if not DOWNLOAD.search(job) and not GO_PREFETCH.search(job):
                 continue
-            for block in re.split(r"(?m)(?=^    \S|^      -)", job):
-                if not block.startswith("      -") or DOWNLOAD.search(block):
+            for block in re.split(r"(?m)(?=^    [^\s#]|^      -)", job):
+                if block.startswith("      -"):
+                    if DOWNLOAD.search(block):
+                        yield block
+                elif not re.match(r"    [a-z]", block) or block.startswith("    defaults:"):
                     yield block
 
 
+def unreadable_settings(block):
+    """Lines of a download setting this line scanner cannot read safely (docs/development.md, "Retried downloads").
+
+    Fails closed instead of decoding YAML: explicit keys, anchors, aliases and tags (`?`, `&`, `*`, `!`), quoted
+    keys, and comments inside a defaults mapping or shallower than a download step's keys are all refused.
+    """
+    defaults = not block.startswith("      -")
+    for line in block.splitlines():
+        text = line.strip()
+        if text.startswith("#"):
+            if defaults or len(line) - len(line.lstrip()) < 8:
+                yield text
+        elif re.search(r"[?&*!]", text) or QUOTED_KEY.search(text):
+            yield text
+
+
 def step_fields(step):
-    """Read one plain block mapping. Deeper lines belong to the value, even when they look like run keys."""
+    """Read one plain block mapping step (docs/development.md, "Retried downloads"), or None for any other layout.
+
+    Deeper lines belong to the value, even when they look like run keys.
+    """
     marker = re.match(r" +- +(?=\S)", step)
     if not marker:
         return None
@@ -513,10 +542,7 @@ class DownloadRetryTest(unittest.TestCase):
         unsafe = re.compile(r"""continue-on-error|(?:^(?:-\s+)?|[{,]\s*)['"]?shell['"]?\s*:|\bset\b.*\+[A-Za-z]*e"""
                             r"|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b")
         bad = [line for line in lines if unsafe.search(line)]
-        # Refuse explicit and quoted keys at block and flow boundaries instead of decoding shell overrides.
-        nonplain = re.compile(r"""(?:^(?:-\s+)?|[{,]\s*)[?'"]""")
-        bad.extend(line.strip() for block in download_settings(workflow) for line in block.splitlines()
-                   if not line.lstrip().startswith("#") and nonplain.search(line.strip()))
+        bad.extend(line for block in download_settings(workflow) for line in unreadable_settings(block))
         # Only the workflow's setup and extraction commands may precede a fetch.
         # A conditional or here-document could otherwise hide the whole fetch/check pair.
         start = None
@@ -619,6 +645,65 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertEqual(workflow.count(heading), 1)
                 self.assertEqual(self.downloads(workflow.replace(heading, replacement)), (3, []))
 
+    def test_comments_do_not_separate_a_shell_override_from_its_download(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        lint = "  workflow-and-shell-lint:\n"
+        step = "      - name: Install pinned shellcheck\n"
+        for heading, replacement in (
+                (lint, lint + "    defaults: {run: {\"sh\\u0065ll\": 'bash -n {0}'}}\n  # note\n"),
+                (lint, lint + "    defaults: {run: {\"sh\\u0065ll\": 'bash -n {0}'}}\n# note\n"),
+                (step, step + "        \"sh\\u0065ll\": bash -n {0}\n    # note\n"),
+                (step, step + "        \"sh\\u0065ll\": bash -n {0}\n      # note\n"),
+                (lint, lint + "    defaults:\n      run:\n        # note\n        working-directory: .\n")):
+            with self.subTest(replacement=replacement):
+                self.assertEqual(workflow.count(heading), 1)
+                self.assertTrue(self.downloads(workflow.replace(heading, replacement))[1])
+
+    def test_anchors_aliases_and_tags_are_refused_where_they_reach_a_download(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = "      - name: Install pinned linters\n"
+        lint = "  workflow-and-shell-lint:\n"
+        arm = "  go-arm64:\n"
+        self.assertEqual(workflow.count(step), 1)
+        for key in ("&a shell: bash -n {0}", "!!str shell: bash -n {0}", "!!str \"sh\\u0065ll\": 'bash -n {0}'",
+                    "*k : bash -n {0}"):
+            with self.subTest(step_key=key):
+                self.assertTrue(self.downloads(workflow.replace(step, step + "        " + key + "\n"))[1])
+        for defaults in ("defaults: {run: {&a shell: 'bash -n {0}'}}", "defaults: *d", "defaults: !!map {}"):
+            with self.subTest(defaults=defaults):
+                anchored = workflow.replace(arm, arm + "    defaults: &d {run: {\"sh\\u0065ll\": 'bash -n {0}'}}\n")
+                self.assertTrue(self.downloads(anchored.replace(lint, lint + "    " + defaults + "\n"))[1])
+
+    def test_quoted_values_outside_download_settings_are_accepted(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        for old, new in (("branches: [main]", "branches: [main, \"release/*\"]"),
+                         ("branches: [main]", "branches:\n      - 'main'"),
+                         ("  GOTOOLCHAIN: local\n", "  GOTOOLCHAIN: \"local\"\n")):
+            with self.subTest(new=new):
+                self.assertEqual(workflow.count(old), 1)
+                self.assertEqual(self.downloads(workflow.replace(old, new)), (3, []))
+        mutation = (ROOT / ".github/workflows/mutation.yml").read_text()
+        quoted = mutation.replace("  GOTOOLCHAIN: local\n", "  GOTOOLCHAIN: \"local\"\n")
+        self.assertEqual(self.downloads(quoted), (0, []))
+        self.assertTrue(self.has_go_prefetch(quoted, "mutation", "make mutation"))
+
+    def test_the_go_prefetch_job_cannot_inherit_a_shell_override(self):
+        workflow = (ROOT / ".github/workflows/mutation.yml").read_text()
+        job = "  mutation:\n"
+        self.assertEqual(workflow.count(job), 1)
+        for defaults in ("defaults: {run: {\"sh\\u0065ll\": 'bash -n {0}'}}", "defaults: {run: {? shell : 'bash -n {0}'}}",
+                         "\"defaults\": {run: {shell: 'bash -n {0}'}}"):
+            for heading, replacement in ((job, job + "    " + defaults + "\n"), ("jobs:\n", defaults + "\njobs:\n")):
+                with self.subTest(heading=heading, defaults=defaults):
+                    changed = workflow.replace(heading, replacement)
+                    self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+                    self.assertTrue(self.downloads(changed)[1])
+        # Any defaults at all: the guard does not decide which defaults a Go command could inherit.
+        for heading, replacement in ((job, job + "    defaults: {run: {working-directory: .}}\n"),
+                                     ("jobs:\n", "defaults: {run: {working-directory: .}}\njobs:\n")):
+            with self.subTest(heading=heading, defaults="working-directory"):
+                self.assertFalse(self.has_go_prefetch(workflow.replace(heading, replacement), "mutation", "make mutation"))
+
     def test_an_ignored_checksum_failure_is_found(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         check = 'echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -\n'
@@ -657,6 +742,11 @@ class DownloadRetryTest(unittest.TestCase):
         """Require an unconditional download before first use (docs/development.md, "Retried downloads")."""
         lines = [line for line in jobs(workflow)[job] if line.strip()]
         if lines.count("    steps:") != 1:
+            return False
+        # No defaults, and only plain keys that could not be a hidden `defaults`, at workflow or job level.
+        settings = [line for line in workflow.splitlines() if re.match(r"[^\s#]", line)]
+        settings += [line for line in lines[:lines.index("    steps:")] if re.match(r"    [^\s#]", line)]
+        if any(not re.match(r" *[a-z][a-z-]*:", line) or line.strip().startswith("defaults:") for line in settings):
             return False
         body = "\n".join(lines[lines.index("    steps:") + 1:])
         marker = re.match(r" {4,}-", body)
