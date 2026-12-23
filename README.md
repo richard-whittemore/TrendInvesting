@@ -170,7 +170,9 @@ alert, [find the full key on the server](docs/manual/alerts-and-dashboard.md#acc
 to acknowledge it.
 
 A watchdog that restarts networking when the server's network interface fails
-and a page when CPU steal stays high also await installation. When something
+and a page when CPU steal stays high also await installation, as does the
+reporter and dashboard build that keeps an order "released (send requested)"
+in the daily summary when the log marks its retirement refused. When something
 goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;

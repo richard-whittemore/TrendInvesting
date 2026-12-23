@@ -733,12 +733,18 @@ func (s *Summary) markRetired(index map[string]int, retirements map[string]bool,
 		if !e.EventTime.Before(end) {
 			continue
 		}
-		// Of the types OrderLifecycles reads by kind, only a release is taken
-		// as a decision. A dry-run's synthetic report is taken as an input
+		// Of the types OrderLifecycles reads by kind, a release and a mark
+		// (refusal or processing failure) are taken as decisions, as a run
+		// only records them (journal.Refusals reads a mark only as one): a
+		// mark taken as an input would let the retirement it refuses stand
+		// (fail closed, AGENTS.md). Any other decision taken as an input can
+		// only put a mark beside the wrong input, which journal.Refusals
+		// returns as damaged and OrderLifecycles refuses, so nothing is
+		// marked retired. A dry-run's synthetic report is taken as an input
 		// nothing reads: a dry-run order is never retired.
 		kind := journal.KindInput
 		switch e.Type {
-		case event.OrderReleasedEventType:
+		case event.OrderReleasedEventType, event.InputRefusedEventType:
 			kind = journal.KindDecision
 		case event.OrderLifecycleEventType, event.FillEventType:
 			var named struct {

@@ -2357,7 +2357,10 @@ account or does not follow the last accepted snapshot replaces none of them.
   matches the order as released.
   A retirement the engine
   refused, such as one of an order IBKR had already reported on, changes
-  nothing: the order still says "released (send requested)". One the program
+  nothing: the order still says "released (send requested)". That holds
+  whenever the log marks it refused or marks that the engine failed on it,
+  on the release's day or a later one; only a later retirement the engine
+  applies says "retired without being sent", on its own day. One the program
   cannot read is counted in "Inputs not read".
 - "Open for information", near the end, names each alert for information that
   is still open when the summary is sent, and since when ("Action needed or
