@@ -60,7 +60,7 @@ verdict=FAIL
 if test "$status" -ne 0; then
   why="the engine exited $status"
 elif ! python3 "$root/scripts/shadow-replay/verdict.py" <"$tmp/report"; then
-  why="engine exited 0 but the report lacks a single complete final PASS"
+  why="engine exited 0 but the report lacks a single complete final PASS or holds unreadable text"
 elif ! python3 "$root/scripts/shadow-replay/verdict.py" --none <"$tmp/messages"; then
   why="engine exited 0 but its standard error holds a verdict line or unreadable text"
 else

@@ -260,6 +260,20 @@ result 'a FAIL after a byte-order mark before a PASS' "${bom}FAIL: 1 undeclared 
 result 'a FAIL after a zero-width space before a PASS' "${zwsp}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
 result 'a FAIL after a colour escape before a PASS' "${esc}[31mFAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
 result 'a FAIL after a NUL before a PASS' "\000FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+# A code point Python calls printable can still render blank or as nothing,
+# so a line is a verdict whatever precedes PASS or FAIL short of an ASCII
+# letter. Each pair is a code point and its UTF-8 bytes.
+for blank in 'U+3164 \343\205\244' 'U+115F \341\205\237' 'U+1160 \341\205\240' \
+  'U+FFA0 \357\276\240' 'U+2800 \342\240\200' 'U+034F \315\217' 'U+FE0F \357\270\217' \
+  'U+E0100 \363\240\204\200' 'U+17B4 \341\236\264'; do
+  read -r name bytes <<<"$blank"
+  result "a FAIL after $name before a PASS" "${bytes}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+  messages "a FAIL after $name on standard error" "${bytes}FAIL: 1 undeclared difference(s)\n" "$exact\n" FAIL
+done
+result 'a FAIL after punctuation before a PASS' "- FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+# A report refused for text the reader may not see says so.
+summary_result 'an unreadable report' "${bom}stand-in\n$exact\n" 0 FAIL
+grep -qx '(engine exited 0 but the report lacks a single complete final PASS or holds unreadable text)' "$work/summary" || fail "the summary page does not say an unreadable report may be the cause: $(cat "$work/summary")"
 result 'a report line with a tab' "compared\tlogs\n$exact\n" 0 PASS
 big=9223372036854775807 over=9223372036854775808
 result 'the largest session count' "PASS: every decision of $big session(s) in 1 log(s) matched production's exactly\n" 0 PASS

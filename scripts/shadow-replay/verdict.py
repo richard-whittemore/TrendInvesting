@@ -23,19 +23,20 @@ MAX_COUNT = 2**63 - 1
 
 
 def is_verdict(text):
-    """Every line that begins with PASS or FAIL, after any leading
-    whitespace, Unicode included, counts as a verdict, well formed or not,
-    so a malformed earlier verdict cannot hide behind a complete last line
+    """Every line where PASS or FAIL comes before any ASCII letter counts as
+    a verdict, well formed or not, so a malformed earlier verdict cannot hide
+    behind a complete last line. Whatever precedes it is skipped, since a
+    code point Python calls printable can still render blank or as nothing
     (fail closed, AGENTS.md rule 5)."""
-    return text.lstrip().startswith(("PASS", "FAIL"))
+    return re.match(r"[^A-Za-z]*(?:PASS|FAIL)", text) is not None
 
 
 def is_readable(text):
-    """A control or invisible character (a carriage return, a Unicode line
-    separator, a byte-order mark, an escape) can make a verdict after it
-    look like a line of its own, or hide it from is_verdict, so the whole
-    text is refused (fail closed, AGENTS.md rule 5). Only the newline that
-    ends the line is allowed."""
+    """A character Python does not call printable (a carriage return, a
+    Unicode line separator, a byte-order mark, an escape) can make a verdict
+    after it look like a line of its own, so the whole text is refused (fail
+    closed, AGENTS.md rule 5). Only a tab and the newline that ends the line
+    are allowed."""
     return all(c == "\t" or c.isprintable() for c in text.removesuffix("\n"))
 
 
