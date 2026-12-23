@@ -54,7 +54,7 @@ func TestSuppliedProfileRejectsInvalidModes(t *testing.T) {
 
 func TestSuppliedProfileRejectsInvalidCounts(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"x", "-1", "1.5", "+1"} {
+	for _, value := range []string{"x", "-1", "1.5", "+1", "9223372036854775808"} {
 		t.Run("statements_"+value, func(t *testing.T) {
 			requireAuditFailure(t, "invalid-counts:"+value+" 1", "invalid statement count")
 		})
@@ -62,6 +62,32 @@ func TestSuppliedProfileRejectsInvalidCounts(t *testing.T) {
 			requireAuditFailure(t, "invalid-counts:1 "+value, "invalid execution count")
 		})
 	}
+}
+
+// TestASetModeProfileCountsOnlyZeroOrOne: a set-mode counter records only
+// whether a block ran, so a count above one is a damaged profile and is
+// refused; count and atomic modes accept any count.
+func TestASetModeProfileCountsOnlyZeroOrOne(t *testing.T) {
+	t.Parallel()
+	requireAuditFailure(t, "set-mode-count", "set mode")
+	for _, mode := range []string{"count", "atomic"} {
+		t.Run(mode, func(t *testing.T) {
+			if got := sampleProfile(t, "mode: "+mode, "1 2"); len(got) != 0 {
+				t.Fatalf("uncovered blocks = %+v, want none: a count of 2 means the block ran", got)
+			}
+		})
+	}
+}
+
+// TestASpanEndingInsideACommentIsRefused: a block whose text does not scan
+// as Go tokens (here a span cut inside a block comment) cannot be keyed, so
+// the profile is refused as taken against different source.
+func TestASpanEndingInsideACommentIsRefused(t *testing.T) {
+	t.Parallel()
+	if _, ok := normalise("{ return false /* why"); ok {
+		t.Fatal("normalise accepted text cut inside a block comment")
+	}
+	requireAuditFailure(t, "lexical-error-span", "does not scan as Go")
 }
 
 func TestNormaliseStatementText(t *testing.T) {
@@ -80,7 +106,7 @@ func TestNormaliseStatementText(t *testing.T) {
 		{"explicit semicolon", "{ x++; /* why\n */ return x }", "x++; return x"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := normalise(tt.text); got != tt.want {
+			if got, ok := normalise(tt.text); !ok || got != tt.want {
 				t.Errorf("normalise(%q) = %q, want %q", tt.text, got, tt.want)
 			}
 		})
@@ -298,6 +324,17 @@ func TestCoverageAuditFailure(t *testing.T) {
 	}
 	if header, ok := strings.CutPrefix(scenario, "invalid-mode:"); ok {
 		sampleProfile(t, header, "1 0")
+		return
+	}
+	if scenario == "set-mode-count" {
+		sampleProfile(t, "mode: set", "1 2")
+		return
+	}
+	if scenario == "lexical-error-span" {
+		root := t.TempDir()
+		writeAuditFixture(t, root, "internal/sample/sample.go", "package sample\nfunc f() bool { return false /* why */ || true }\n")
+		path := writeAuditFixture(t, root, "coverage.out", "mode: set\n"+modulePath+"internal/sample/sample.go:2.15,2.34 1 0\n")
+		uncoveredBlocks(t, root, path)
 		return
 	}
 	if counts, ok := strings.CutPrefix(scenario, "invalid-counts:"); ok {

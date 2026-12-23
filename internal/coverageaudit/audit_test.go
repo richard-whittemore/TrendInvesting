@@ -310,7 +310,8 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 		t.Fatalf("read coverage profile %s: %v", path, err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	switch strings.TrimSpace(lines[0]) {
+	mode := strings.TrimSpace(lines[0])
+	switch mode {
 	case "mode: set", "mode: count", "mode: atomic":
 	default:
 		t.Fatalf("%s: invalid coverage mode header %q", path, lines[0])
@@ -335,6 +336,11 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 		count, err := strconv.ParseUint(fields[2], 10, strconv.IntSize-1)
 		if err != nil {
 			t.Fatalf("coverage profile line %q: invalid execution count: %v", line, err)
+		}
+		// A set-mode counter records only whether the block ran (go help
+		// testflag, -covermode), so a larger count is a damaged profile.
+		if mode == "mode: set" && count > 1 {
+			t.Fatalf("coverage profile line %q: execution count %d in set mode, where a count is 0 or 1", line, count)
 		}
 		name, span, ok := strings.Cut(fields[0], ":")
 		if !ok {
@@ -366,11 +372,15 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 			t.Fatalf("%s reports a block at %s:%s that does not lie inside the file as it stands; the profile was taken against different source — regenerate it", path, rel, span)
 		}
 		start, _ := src.offset(startLine, startCol)
+		statement, ok := normalise(text)
+		if !ok {
+			t.Fatalf("%s reports a block at %s:%s whose text does not scan as Go tokens; the profile was taken against different source — regenerate it", path, rel, span)
+		}
 		all = append(all, profileBlock{
 			block: block{
 				File:      rel,
 				Function:  src.enclosing(start),
-				Statement: normalise(text),
+				Statement: statement,
 				line:      startLine,
 			},
 			start:   start,
@@ -521,8 +531,10 @@ func (s *sourceFile) enclosing(at int) string {
 // "The uncovered-branch audit"). It removes one leading { and one trailing },
 // preserves token spelling and adjacency, and reduces each gap of whitespace
 // or comments between tokens to one space. Occurrence distinguishes identical
-// statements within a function.
-func normalise(text string) string {
+// statements within a function. It reports false when the text does not scan
+// as Go tokens (a span cut inside a comment or literal), which no block of
+// the source as it stands can produce.
+func normalise(text string) (string, bool) {
 	file := token.NewFileSet().AddFile("", -1, len(text))
 	var s scanner.Scanner
 	s.Init(file, []byte(text), nil, 0)
@@ -545,7 +557,7 @@ func normalise(text string) string {
 		out.WriteString(text[start:end])
 	}
 	body := strings.TrimPrefix(out.String(), "{")
-	return strings.TrimSpace(strings.TrimSuffix(body, "}"))
+	return strings.TrimSpace(strings.TrimSuffix(body, "}")), s.ErrorCount == 0
 }
 
 func parseSpan(t *testing.T, span string) (startLine, startCol, endLine, endCol int) {
