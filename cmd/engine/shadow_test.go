@@ -318,17 +318,21 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		path, want string
+		missing    bool
 	}{
-		"missing":         {filepath.Join(t.TempDir(), "absent.log"), "cannot be replayed"},
-		"empty":           {write("empty.log", nil), "cannot be replayed"},
-		"header cut":      {write("header.log", good[:40]), "cannot be replayed"},
-		"chain broken":    {write("broken.log", broken), "damaged"},
-		"folder, no logs": {t.TempDir(), "holds no durable log"},
+		"missing":         {filepath.Join(t.TempDir(), "absent.log"), "cannot be replayed", true},
+		"empty":           {write("empty.log", nil), "cannot be replayed", false},
+		"header cut":      {write("header.log", good[:40]), "cannot be replayed", false},
+		"chain broken":    {write("broken.log", broken), "damaged", false},
+		"folder, no logs": {t.TempDir(), "holds no durable log", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			report, err := shadowReplayOf(t, tc.path)
 			if err == nil || !strings.Contains(report, tc.want) || !strings.Contains(report, "FAIL") || strings.Contains(report, "PASS") {
 				t.Fatalf("shadow-replay = %v, want a failure saying %q:\n%s", err, tc.want, report)
+			}
+			if strings.Contains(report, "Copy the complete running logs and re-run.") != tc.missing {
+				t.Errorf("want advice to copy running logs only for missing logs:\n%s", report)
 			}
 		})
 	}

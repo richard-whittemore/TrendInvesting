@@ -149,10 +149,10 @@ func TestEveryAccountNeedsASessionAndRepeatedSessionsCountOnce(t *testing.T) {
 	}
 }
 
-// TestAnAbandonedStartIsReportedAndNeverFails: a log holding its header
-// alone, the evidence an abandoned start leaves, is reported as nothing to
-// compare and neither fails the replay nor counts as a log compared.
-func TestAnAbandonedStartIsReportedAndNeverFails(t *testing.T) {
+// TestOnlyAValidAbandonedStartIsExempt checks that a header alone has
+// nothing to compare but its rules version must still be valid
+// (docs/manual/shadow-replay.md, "Logs recorded under older rules").
+func TestOnlyAValidAbandonedStartIsExempt(t *testing.T) {
 	logs := []LogReport{
 		{Name: "run.log", Strategy: "boost", Account: "joint", Mode: "paper", RecordedStrategy: "boost", RecordedRules: "1.34.0",
 			Run: Run{Records: 2, Inputs: 2, Sessions: []string{"2026-12-01"}}},
@@ -174,8 +174,31 @@ func TestAnAbandonedStartIsReportedAndNeverFails(t *testing.T) {
 		t.Fatalf("an abandoned start beside an unreadable log: %v, %v\n%s", pass, err, text)
 	}
 	out.Reset()
-	if pass, _ := WriteReport(&out, "c", logs[:2]); !pass || !strings.Contains(out.String(), "PASS: every decision of 1 session(s) in 1 log(s)") {
-		t.Fatalf("an abandoned start failed the replay:\n%s", out.String())
+	if pass, err := WriteReport(&out, "c", logs[:2]); err != nil || !pass || !strings.Contains(out.String(), "PASS: every decision of 1 session(s) in 1 log(s)") {
+		t.Fatalf("a valid abandoned start failed the replay: %v\n%s", err, out.String())
+	}
+
+	for _, tc := range []struct {
+		rules, failure, want string
+	}{
+		{"1.x", "", `its header records rules version "1.x", which is not dot-separated numbers`},
+		{"1.30.0", "invalid header", "invalid header"},
+	} {
+		t.Run(tc.rules, func(t *testing.T) {
+			pair := []LogReport{logs[0], {
+				Name: "odd.log", Abandoned: true, RecordedStrategy: "boost", RecordedRules: tc.rules,
+				RecordedVersion: "boost/" + tc.rules + "+n", Failure: tc.failure,
+			}}
+			ClassifyRules(pair)
+			var report bytes.Buffer
+			pass, err := WriteReport(&report, "c", pair)
+			text := report.String()
+			want := "log odd.log: rules " + tc.rules + "; cannot be replayed: " + tc.want
+			if err != nil || pass || !strings.Contains(text, want) || !strings.Contains(text, "FAIL: 1 log(s) cannot be replayed") ||
+				strings.Contains(text, "abandoned start, nothing to compare") {
+				t.Fatalf("an invalid abandoned header must fail its log: %v, %v\n%s", pass, err, text)
+			}
+		})
 	}
 }
 

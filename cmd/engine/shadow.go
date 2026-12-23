@@ -41,7 +41,7 @@ var shadowCandidate = func(c composition) replay.Handler { return c.handler }
 // recorded under the newest rules version a copied log of their strategy
 // records decide the result; one recorded under older rules is replayed and
 // reported (docs/manual/shadow-replay.md, "Logs recorded under older
-// rules"), and a log holding its header alone is reported as an abandoned
+// rules"), and a log holding only a valid header is reported as an abandoned
 // start, with nothing to compare. It needs no broker, socket or market data, and
 // writes nothing: the logs are only read. Everything it prints or returns is
 // masked, since production logs name the broker accounts
@@ -144,7 +144,7 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 	for _, arg := range args {
 		info, err := os.Stat(arg)
 		if err != nil {
-			failures = append(failures, shadow.LogReport{Name: arg, Failure: fmt.Sprintf("the log cannot be read: %v", err)})
+			failures = append(failures, shadow.LogReport{Name: arg, Missing: os.IsNotExist(err), Failure: fmt.Sprintf("the log cannot be read: %v", err)})
 			continue
 		}
 		if !info.IsDir() {
@@ -158,7 +158,7 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 		}
 		sort.Strings(matches)
 		if len(matches) == 0 {
-			failures = append(failures, shadow.LogReport{Name: arg, Failure: "the folder holds no durable log (*.log)"})
+			failures = append(failures, shadow.LogReport{Name: arg, Missing: true, Failure: "the folder holds no durable log (*.log)"})
 		}
 		paths = append(paths, matches...)
 	}
