@@ -659,7 +659,9 @@ malformed (an empty topic or token, a server or endpoint that is not a
 URL), or whose name is unknown, is set aside: the other channels still get
 every alert, an urgent alert "the reporter cannot deliver to" that channel
 goes to them, the daily summary ends with "Channels not delivering:" and the
-channel's name and why, and the run ends with an error naming it. Only when
+channel's name and why, and the run ends with an error naming it. An unknown
+name that is not valid text (UTF-8) is shown quoted, with its odd bytes
+written as escapes, so the reporter's saved state still reads back. Only when
 no channel that reaches you is left does the run stop before sending
 anything.
 
@@ -783,10 +785,33 @@ The delivery rules:
   its day, not an event, so a new state file sends the latest closed day's
   summary once.
 - The reporter remembers what each channel has taken in its own state file
-  (`-state`), flushed to disk before the run ends, so a power cut cannot leave
-  it empty. If it is unreadable the reporter stops rather than starting over,
-  because a new file forgets which alerts are open. Beside it the reporter
-  writes only records of its own: the ones every account's reporter shares
+  (`-state`, `<instance>.reporter.json`). It flushes the file to disk before
+  the run ends so a power cut cannot leave it empty. Even before the first
+  delivery the file has a list of keys, which can be empty (`{"keys":[]}`).
+  Older files can omit send times (`sent`), repeat counts (`repeats`) and
+  channel start times (`baselines`).
+- **An unreadable state file stops the run.** The reporter refuses incomplete
+  JSON, a missing `keys` list, any `null` value, a field of the wrong type,
+  or an unknown or repeated field. Each key in `keys`, `sent` and `repeats`
+  must have a channel or bookkeeping name before the first `|` and a
+  nonempty identifier after it. Each channel send time needs a matching
+  delivery in `keys`.
+  Bookkeeping times such as observations and escalation deadlines can
+  stand alone. A Pushover emergency receipt (`receipt:...`) or its pending
+  cancellation (`cancel:...`) is kept in `keys` only, never with a send
+  time or a repeat count. Repeat counts must be zero or positive and leave room for one
+  more repeat. A channel start time later than the clock is not refused
+  and is kept as it is. A future escalation deadline is valid.
+
+  The reporter leaves the refused file untouched and exits with an error
+  that names the file. JSON decoding errors give a byte offset and omit
+  the file's contents. The reporter checks the account's file before
+  setting a new baseline or sending anything. It checks the shared
+  `unit-failures.json` (below) against the same delivery rules after
+  delivering the log's alerts, so a refusal there stops the unit and
+  Gateway checks. Starting over could hide earlier alerts that only go out
+  once.
+- Beside the state file the reporter keeps the shared records
   (`host-clock.json` for the clock, `unit-failures.json` for failed units),
   `host-gateway.json` or `host-gateway-<instance>.json` for the Gateway, and
   the marker `<account>.ran`, which says the account has run. An empty
@@ -2823,7 +2848,7 @@ the other cards are unaffected.
 | "github-issues: GitHub did not name the token's user", or "github-issues: GitHub named a comment without its author, so whether this delivery was made cannot be told and nothing is written" | The reporter cannot tell its own comments from others', so a delivery that must check them (a repeat, a reminder, a close, or a first delivery whose earlier issue is closed) writes nothing; the token's user is asked once a firing, so every such delivery that firing fails at once. A first delivery with no earlier issue still opens its issue | Usually clears at the next firing; if it persists, check `TI_GITHUB_API_URL` points at GitHub's API |
 | "ntfy: server answered 403 Forbidden" (or another status), "pushover: server answered 400 Bad Request", "pushover: the answer did not acknowledge the message", or "post failed" | That channel failed, so the alert is not delivered, even if the other channel took it. Only the failed channel is retried, at every firing, until it takes the alert | A wrong topic, server, token or user key: correct `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN` or `TI_PUSHOVER_USER_KEY` in `secrets.env`. A network fault clears by itself |
 | Pushover took the message, but your phone shows nothing | Both channels accepted the alert, so the reporter counts it delivered. What your phone does with it is up to the Pushover and ntfy apps | Check the Pushover app's notification settings (and iOS's, including Critical Alerts, [server](server.md), "The pager"), and that the ntfy app is subscribed to exactly the topic (and server) in `secrets.env` |
-| "reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open: ..." | The run stops before anything is sent, every firing | Move the file aside: `sudo -u ti-trader mv /var/lib/trend-investing/reports/boost.reporter.json /var/lib/trend-investing/reports/boost.reporter.json.bad`. The next firing starts a new state file, which sends none of the log's routine history but pages, once per channel, the state at reporter start and every open alert (see "The delivery rules"); the open alerts then repeat until acknowledged |
+| "reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open (<file>): ..." | The run stops, every firing: before anything is sent when `<file>` is the account's state file, after the log's alerts when it is `unit-failures.json` | Move the file the error names aside (the same way for `unit-failures.json`), for example: `sudo -u ti-trader mv /var/lib/trend-investing/reports/boost.reporter.json /var/lib/trend-investing/reports/boost.reporter.json.bad`. The next firing starts a new state file, which sends none of the log's routine history but pages, once per channel, the state at reporter start and every open alert (see "The delivery rules"); the open alerts then repeat until acknowledged |
 | "reporter: write state: ..." | Alerts may have gone, but were not recorded, so the next firing sends them again | Free disk space, or fix the folder's owner (`ti-trader`) |
 | "<account>: the daily summary has no channel: name your own ntfy server" on your channels, and "reporter: Incident alerts are unaffected, but the daily summary is not sent ..." in the unit's output | Every alert still goes. The summary does not: no ntfy server of your own takes it (ntfy is not in `-channel`, or `TI_NTFY_SERVER` is empty or the public ntfy.sh relay, or the ntfy channel was set aside). Said once. The run does not fail for this, but a channel set aside fails the run naming it, as in the rows above. Pushover never takes the summary | Set up your own ntfy server ([server](server.md), "Your own ntfy server"), put its URL in `TI_NTFY_SERVER` and keep `ntfy` in the unit's `-channel`. Until then read the summary on the dashboard |
 | The daily summary stops arriving on your phone while incident pages still do | The ntfy channel failed for the summary (your server stopped, the phone left the tailnet, or Tailscale is down on the server) and the run ended with an error naming `ntfy:`. The summary is tried again at every firing | `systemctl status ti-ntfy` on the server; the phone must be signed in to Tailscale. Incident pages are not affected: they go to Pushover as well |

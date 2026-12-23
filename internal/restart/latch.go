@@ -3,9 +3,11 @@ package restart
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // CheckApprovedLatch refuses an approval whose latch is not the one the
@@ -120,8 +122,9 @@ func firstApproval(entries []journal.Entry) (event.Envelope, bool) {
 }
 
 // soleApproval checks that Boost's only approval, if present, is the engine's
-// second input and matches the opening configuration's hash (ADR 0027,
-// amended 2026-10-17).
+// second input and matches the opening configuration's hash and account
+// (ADR 0027, amended 2026-10-17). Check it before a later decision or
+// the absence of an incident can short-circuit a reader.
 // An adapter cannot supply the engine's source (ADR 0025, point 3).
 func soleApproval(entries []journal.Entry, logName string) (int, error) {
 	first, inputs := -1, 0
@@ -144,9 +147,44 @@ func soleApproval(entries []journal.Entry, logName string) (int, error) {
 		if env.ConfigurationHash != config.Envelope.ConfigurationHash {
 			return -1, fmt.Errorf("engine: %s holds run approval %s with a different configuration hash from its configuration input %s (ADR 0027, amended 2026-10-17)", logName, env.ID, config.Envelope.ID)
 		}
+		if err := checkBoostApproval(entries, env, logName); err != nil {
+			return -1, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
+		}
 		first = i
 	}
 	return first, nil
+}
+
+// checkBoostApproval applies the current Boost handler's schema, payload
+// and account checks only when the approval and opening configuration
+// share the exact strategy version, including the build, under current
+// Boost rules (ADR 0015, ADR 0016, docs/manual/restart.md, "What the approval says").
+func checkBoostApproval(entries []journal.Entry, env event.Envelope, logName string) error {
+	strategy, rules, _, err := event.DecomposeStrategyVersion(env.StrategyVersion)
+	if err != nil || strategy != event.TargetWeightStrategyBoost || rules != targetweight.RulesVersion {
+		return fmt.Errorf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", env.StrategyVersion, targetweight.RulesVersion)
+	}
+	if configVersion := entries[0].Envelope.StrategyVersion; configVersion != env.StrategyVersion {
+		return fmt.Errorf("approval strategy version %q differs from the opening configuration's %q (ADR 0016)", env.StrategyVersion, configVersion)
+	}
+	if !slices.Contains(event.OperatorRunApprovedVersions(), env.SchemaVersion) {
+		return fmt.Errorf("approval schema version %d is not one the Boost handler reads (ADR 0015)", env.SchemaVersion)
+	}
+	p, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
+	if err != nil {
+		return err
+	}
+	account, err := logAccount(entries, logName)
+	if err != nil {
+		return fmt.Errorf("configuration input %s names no readable account", entries[0].Envelope.ID)
+	}
+	if p.AccountID != account {
+		return fmt.Errorf("approval is for another account, %q, but the configuration names %q", p.AccountID, account)
+	}
+	if p.Momentum != nil {
+		return fmt.Errorf("approval states an IRA's momentum state instead of Boost's latch (ADR 0026, point 5)")
+	}
+	return nil
 }
 
 // engineSource is the source the engine records its own inputs with, the

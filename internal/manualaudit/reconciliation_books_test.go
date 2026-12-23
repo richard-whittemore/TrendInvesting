@@ -48,6 +48,8 @@ func TestReconciliationRunbookSeparatesUnchangedAndChangedBooks(t *testing.T) {
 		"pending.pop(p[\"input_id\"], None)",
 		"Only the line `nothing pending`, with exit status 0, means nothing is pending",
 		"skips only an incomplete last line",
+		"Copy the script from the rendered page",
+		"the closing `PY` must start its line",
 		"the only way forward is a book you check at IBKR",
 		"write down what you found (step 1)",
 		"never halts, with or without a later snapshot",

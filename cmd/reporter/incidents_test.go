@@ -183,11 +183,8 @@ func TestAStateFileFromWhenPagerDutyWasAChannelStillLoads(t *testing.T) {
 			}
 			b.want(t, "once the unit is well", unitIssue, false)
 			for path, key := range map[string]string{states[1]: "clock-drift:", states[2]: report.UnitFailedKeyPrefix(unit)} {
-				seen, _, _, _, err := loadState(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for k := range seen {
+				d, _ := deliveryFixture(t, path)
+				for _, k := range d.Keys {
 					if strings.Contains(k, key) {
 						t.Errorf("%s: %s outlived its incident", filepath.Base(path), k)
 					}
@@ -197,29 +194,56 @@ func TestAStateFileFromWhenPagerDutyWasAChannelStillLoads(t *testing.T) {
 	}
 }
 
-// addRetiredRecords gives the state file at path, as the pagerduty channel
-// left it, that channel's copy of every record ntfy has, in all four maps.
-func addRetiredRecords(t *testing.T, path string, at time.Time) {
+// deliveryFixture returns the delivery records and the whole document that
+// owns them. Editing a clock fixture must preserve the last check and failure
+// count (alerts-and-dashboard.md, "The delivery rules").
+func deliveryFixture(t *testing.T, path string) (records *delivered, document any) {
 	t.Helper()
+	if filepath.Base(path) == "host-clock.json" {
+		h, err := loadHostClock(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &h.delivered, &h
+	}
 	seen, sent, repeats, baselines, err := loadState(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	added := 0
-	for k := range seen {
+	d := deliveredOf(seen, sent, repeats, baselines)
+	return &d, &d
+}
+
+// addRetiredRecords gives the state file at path, as the pagerduty channel
+// left it, that channel's copy of every record ntfy has, in all four maps.
+func addRetiredRecords(t *testing.T, path string, at time.Time) {
+	t.Helper()
+	d, document := deliveryFixture(t, path)
+	if d.Sent == nil {
+		d.Sent = map[string]time.Time{}
+	}
+	if d.Repeats == nil {
+		d.Repeats = map[string]int{}
+	}
+	before := len(d.Keys)
+	for _, k := range d.Keys {
 		if key, ok := strings.CutPrefix(k, "ntfy|"); ok {
-			seen["pagerduty|"+key], sent["pagerduty|"+key], repeats["pagerduty|"+key] = true, at, 1
-			added++
+			d.Keys = append(d.Keys, "pagerduty|"+key)
+			d.Sent["pagerduty|"+key], d.Repeats["pagerduty|"+key] = at, 1
 		}
 	}
-	if added == 0 {
+	if len(d.Keys) == before {
 		t.Fatalf("%s holds no record of ntfy's to copy", filepath.Base(path))
 	}
-	if baselines == nil {
-		baselines = map[string]time.Time{}
+	if d.Baselines == nil {
+		d.Baselines = map[string]time.Time{}
 	}
-	baselines["pagerduty"] = at
-	if err := saveState(path, seen, sent, repeats, baselines); err != nil {
+	d.Baselines["pagerduty"] = at
+	raw, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(path, raw); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -64,23 +64,45 @@ def cpu_ticks(proc=Path("/proc")):
     if len(fields) < 9 or fields[0] != "cpu" or not all(field.isdecimal() for field in fields[1:9]):
         raise ValueError("/proc/stat: CPU counters unavailable")
     ticks = [int(field) for field in fields[1:9]]
+    if any(tick > 2**64 - 1 for tick in ticks):
+        raise ValueError("/proc/stat: a CPU counter beyond 64 bits")
     return dict(total_ticks=sum(ticks), steal_ticks=ticks[7])
 
 
 def steal_state(text):
-    """The saved steal record's four values; ValueError when it is malformed."""
-    def number(value):
-        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    """The saved steal record's four values; ValueError when it is malformed.
 
-    state = json.loads(text)
+    Malformed includes every form steal() never writes, so each takes the
+    corrupt-record path rather than a crash or a silently trusted value
+    (docs/manual/server.md, "CPU steal": a corrupt saved record is taken as
+    an open episode):
+    - an integer too large for a float (math.isfinite raises OverflowError),
+      JSON nested too deep to decode (RecursionError), or a repeated key;
+    - no last reading (every written record holds one), a blank boot
+      identity or one with surrounding space (the live one is stripped), or tick counts cpu_ticks() cannot produce (see valid_ticks);
+    - totals no run leaves: high and low both running, a run shorter than
+      one STEAL_SHORTEST_SECONDS reading, an open episode whose low run
+      already reached STEAL_SECONDS, or a closed one whose high run did.
+    """
+    def number(value):
+        try:
+            return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        except OverflowError:
+            return False
+
+    state = strict_json(text)
     if not isinstance(state, dict):
         raise ValueError("not an object")
     last, high, low, episode = (state.get(key) for key in ("last", "high_seconds", "low_seconds", "episode"))
     if not (number(high) and number(low) and type(episode) is bool):
         raise ValueError("malformed totals")
-    if last is not None and not (isinstance(last, dict) and isinstance(last.get("boot"), str)
-                                 and number(last.get("uptime"))
-                                 and all(valid_bytes(last.get(key)) for key in ("total_ticks", "steal_ticks"))):
+    if ((high > 0 and low > 0) or 0 < high < STEAL_SHORTEST_SECONDS or 0 < low < STEAL_SHORTEST_SECONDS
+            or (episode and low >= STEAL_SECONDS) or (not episode and high >= STEAL_SECONDS)):
+        raise ValueError("inconsistent totals")
+    if not (isinstance(last, dict) and isinstance(last.get("boot"), str)
+            and last["boot"] and last["boot"] == last["boot"].strip()
+            and number(last.get("uptime"))
+            and valid_ticks(last.get("total_ticks"), last.get("steal_ticks"))):
         raise ValueError("malformed last reading")
     return last, high, low, episode
 
@@ -107,6 +129,12 @@ def steal(record, *, proc=Path("/proc"), say=print):
     try:
         reading = dict(cpu_ticks(proc), uptime=float((proc / "uptime").read_text().split()[0]),
                        boot=(proc / "sys/kernel/random/boot_id").read_text().strip())
+        if not (math.isfinite(reading["uptime"]) and reading["uptime"] >= 0):
+            raise ValueError("uptime unavailable")
+        if not reading["boot"]:
+            # A blank identity can't tell a reboot; saving it would make the
+            # next run's record corrupt.
+            raise ValueError("boot id unavailable")
     except (OSError, ValueError, IndexError) as err:
         if not episode:
             raise ValueError(f"CPU steal could not be read: {err}") from None
@@ -180,7 +208,7 @@ def sample(record, week_start, *, now=None, systemctl=run_systemctl, meminfo=Pat
                 raise ValueError("/proc/meminfo: expected kB")
             info[parts[0][:-1]] = int(parts[1]) * 1024
     total, available = info["MemTotal"], info["MemAvailable"]
-    if not 0 <= available <= total or total <= 0:
+    if not 0 <= available <= total or total <= 0 or not valid_bytes(total):
         raise ValueError("/proc/meminfo: invalid total or available memory")
     try:
         cpu = cpu_ticks(proc)
@@ -199,7 +227,46 @@ def sample(record, week_start, *, now=None, systemctl=run_systemctl, meminfo=Pat
 
 
 def valid_bytes(value):
-    return type(value) is int and value >= 0
+    """A measured memory counter: an int in [0, 2**64 - 1).
+
+    systemd's memory counters are unsigned 64-bit and it reports an
+    unavailable one as UINT64_MAX, which counter() records as null: an
+    unavailable counter is null, never a measurement (docs/manual/server.md,
+    "Measuring the server").
+    """
+    return type(value) is int and 0 <= value < 2**64 - 1
+
+
+def valid_ticks(total, steal):
+    """A saved total and steal tick pair that cpu_ticks() can produce.
+
+    Steal is one unsigned 64-bit /proc/stat counter and the total adds it to
+    seven more (proc(5)), so steal fits 64 bits and the rest of the total fits
+    seven such counters.
+    """
+    largest = 2**64 - 1
+    return (type(total) is int and type(steal) is int and 0 <= steal <= largest
+            and 0 <= total - steal <= 7 * largest)
+
+
+def strict_json(text):
+    """json.loads, refusing a repeated key or nesting too deep with ValueError.
+
+    json.loads keeps a repeated key's last value and raises RecursionError on
+    deep nesting; both would let a corrupt saved record or weekly row pass or
+    escape its handler, which must refuse it (docs/manual/server.md, "CPU
+    steal" and "Measuring the server").
+    """
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("repeated key")
+        return dict(pairs)
+
+    try:
+        return json.loads(text, object_pairs_hook=unique)
+    except RecursionError:
+        raise ValueError("nested too deep") from None
 
 
 def stats(values):
@@ -220,8 +287,8 @@ def report(record, week_start):
         fcntl.flock(stream, fcntl.LOCK_SH)
         for number, line in enumerate(stream, 1):
             try:
-                row = json.loads(line)
-                if row["schema_version"] != 1 or row["week_start"] != week_start:
+                row = strict_json(line)
+                if type(row["schema_version"]) is not int or row["schema_version"] != 1 or row["week_start"] != week_start:
                     raise ValueError("schema or week differs")
                 at = datetime.fromisoformat(row["at"])
                 if at.tzinfo is None or not start <= at < end:
@@ -237,10 +304,23 @@ def report(record, week_start):
                     raise ValueError("invalid server counters")
                 if not row["units"] or not isinstance(row["schedule"], dict) or not row["schedule"]:
                     raise ValueError("units or schedule missing")
+                if not all(isinstance(text, str) for text in row["schedule"].values()):
+                    raise ValueError("invalid timer schedule")
+                # cpu is null when the sampler could not read /proc/stat.
+                cpu = row.get("cpu")
+                if cpu is not None and not (isinstance(cpu, dict)
+                                            and valid_ticks(cpu.get("total_ticks"), cpu.get("steal_ticks"))):
+                    raise ValueError("invalid CPU counters")
                 for unit in row["units"].values():
                     for key in ("current_bytes", "peak_bytes"):
                         if unit[key] is not None and not valid_bytes(unit[key]):
                             raise ValueError("invalid unit counter")
+                    if not isinstance(unit["active_state"], str) or not isinstance(unit.get("load_state", ""), str):
+                        raise ValueError("invalid unit state")
+                    # The sampler refuses an active unit without both counters.
+                    if (unit["active_state"] in ("active", "activating", "reloading")
+                            and (unit["current_bytes"] is None or unit["peak_bytes"] is None)):
+                        raise ValueError("active unit without memory counters")
                 rows.append((at, row))
                 days[at.date().isoformat()] += 1
             except (ValueError, KeyError, TypeError, AttributeError) as err:
