@@ -127,12 +127,12 @@ class MomentumJob:
     """A temporary server layout for one IRA instance: data folder, configuration, the engine's log, secrets."""
 
     def __init__(self, root, data=None, config=None, inputs=(), client=None, ranker=None, sectors_get=sector_pages,
-                 instance=INSTANCE):
+                 instance=INSTANCE, streams=None):
         self.instance = instance
         self.root = Path(root)
         self.data = Path(data) if data else self.root / "data"
         self.data.mkdir(parents=True, exist_ok=True)
-        self.streams = self.root / "streams"
+        self.streams = Path(streams) if streams else self.root / "streams"
         self.cfg = config or momentum_config()
         self.config = self.root / (instance + ".config")
         self.config.write_text(json.dumps(self.cfg, indent=2))

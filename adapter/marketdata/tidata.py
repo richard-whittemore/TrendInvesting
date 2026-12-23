@@ -1331,6 +1331,19 @@ def _write_manifest(directory, manifest):
     record._sync_dir(directory)
 
 
+def _manifest_span(directory, instance, entry):
+    """(first, last) of one manifest entry, refused unless the session in its file name
+    (<instance>-<last>.jsonl, the name the adapter takes a file by) is its last and first <= last: an entry
+    that contradicts its own name could understate what the run published (AGENTS.md rule 5)."""
+    first, last = dt.date.fromisoformat(entry["first"]), dt.date.fromisoformat(entry["last"])
+    named = re.fullmatch(re.escape(instance) + r"-(\d{4}-\d{2}-\d{2})\.jsonl", entry["name"])
+    if not named or dt.date.fromisoformat(named.group(1)) != last or first > last:
+        raise Refused("the run's manifest lists {} for {}..{}, which is not that file's name or a span of "
+                      "sessions; this stops the job for a person: {}".format(
+                          os.path.join(directory, entry["name"]), first, last, MANIFEST_REMEDY))
+    return first, last
+
+
 def _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker, retracted,
                rebuild=False):
     """The run's published files as its manifest lists them, checked (AGENTS.md rule 5; ADR 0027: an input
@@ -1367,15 +1380,10 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     if dt.date.fromisoformat(manifest["base"]) != base:
         raise Refused("the run's manifest gives the base {}, but {} {}".format(
             manifest["base"], "the run's first file's calendar" if existing else "--backfill-from", base))
-    pattern = re.compile(re.escape(instance) + r"-(\d{4}-\d{2}-\d{2})\.jsonl")
     listed = []
     for e in manifest["files"]:
         path = os.path.join(directory, e["name"])
-        first, last = dt.date.fromisoformat(e["first"]), dt.date.fromisoformat(e["last"])
-        named = pattern.fullmatch(e["name"])
-        if not named or dt.date.fromisoformat(named.group(1)) != last or first > last:
-            raise Refused("the run's manifest lists {} for {}..{}, which is not that file's name or a span of "
-                          "sessions; this stops the job for a person: {}".format(path, first, last, MANIFEST_REMEDY))
+        first, last = _manifest_span(directory, instance, e)
         if not os.path.exists(path):
             raise Refused("{} is missing: the job published it for the run (its manifest lists it), so nothing more "
                           "is written for the run: this stops the job for a person (restore it from the backup, "
@@ -1668,16 +1676,18 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
 
 
 REFETCH_PUBLISHED_REMEDY = (
-    "the engine has already read that day, so its recording is never replaced: restore the original grouped file "
-    "from the backup unchanged, or, without one, replace the run with a fresh run with its own warm-up "
-    "(docs/manual/market-data.md, \"Re-fetching one grouped file\")")
+    "the engine may already have read that day, so its recording is never replaced: this stops for a person; "
+    "bring it to the owner, whose path is a fresh run with its own warm-up (never a server snapshot restore; "
+    "docs/manual/market-data.md, \"Re-fetching one grouped file\")")
+REFETCH_PERSON = "docs/manual/market-data.md, \"Re-fetching one grouped file\""
 
 
 def _last_published(streams):
-    """[(last session, evidence)] of every run under ``streams`` (STREAMS/<engine>/<run>/): the newest session
-    its stream files name (<engine>-<session>.jsonl, the name the adapter takes a file by) or its manifest
-    lists. A missing streams folder means no run has published; any folder or manifest that cannot be read,
-    or a stream file of another name, is Refused, never read as nothing published (AGENTS.md rule 5)."""
+    """[(last session, evidence)] of every run under ``streams`` (DATA/streams/<engine>/<run>/): the newest
+    session its stream files name (<engine>-<session>.jsonl, the name the adapter takes a file by) or its
+    manifest lists, each manifest entry checked against its own name (_manifest_span). A missing streams
+    folder, any folder or manifest that cannot be read, or a stream file of another name, is Refused, never
+    read as nothing published (AGENTS.md rule 5)."""
     out = []
 
     def entries(path):
@@ -1691,7 +1701,9 @@ def _last_published(streams):
     try:
         os.lstat(streams)
     except FileNotFoundError:
-        return out
+        raise Refused("{} does not exist, so a re-fetch cannot show that no run has read the day: a person must "
+                      "check where the runs' streams are (before an account's first warm-up has written any, bring "
+                      "it to the orchestrator or the owner; {})".format(streams, REFETCH_PERSON)) from None
     except OSError as e:
         raise Refused("the published streams cannot be read ({}), so a re-fetch cannot show that no run has "
                       "read the day (docs/manual/market-data.md, \"Re-fetching one grouped file\")"
@@ -1715,7 +1727,7 @@ def _last_published(streams):
                                   .format(path)) from None
             manifest = _read_manifest(run_path)
             for e in manifest["files"] if manifest else ():
-                out.append((dt.date.fromisoformat(e["last"]), os.path.join(run_path, MANIFEST)))
+                out.append((_manifest_span(run_path, engine, e)[1], os.path.join(run_path, MANIFEST)))
     return out
 
 
@@ -1730,34 +1742,76 @@ def _refuse_published(streams, day):
 
 
 def _refuse_retracted(data, day):
-    """Refused when the day's retraction file is present, or its path cannot be checked: only "no such file"
-    means the day is not retracted (a listing error is never read as no retraction, AGENTS.md rule 5)."""
+    """Refused when the day's retraction file is present, or its path cannot be checked (only "no such file"
+    means it is absent: a listing error is never read as no retraction, AGENTS.md rule 5), and when any
+    retraction the encoder reads (encode.load_retractions: every retraction_*.json, by the session it
+    records) names the day, so the re-fetch never reads retractions differently from replay."""
     path = os.path.join(data, "retraction_{}.json".format(day))
     try:
         os.lstat(path)
     except FileNotFoundError:
-        return
+        pass
     except OSError as e:
         raise Refused("{} cannot be read ({}), so the day cannot be shown unretracted".format(path, e)) from None
-    raise Refused("{} is retracted ({})".format(day, path))
+    else:
+        raise Refused("{} is retracted ({})".format(day, path))
+    if day in encode.load_retractions(data):
+        raise Refused("{} is retracted (a retraction_*.json in {} records it)".format(day, data))
+
+
+GROUPED_NAME = re.compile(r"grouped_(\d{4}-\d{2}-\d{2})\.json")
+
+
+def _refuse_later_recording(data, day):
+    """Refused when any grouped recording in ``data`` is for a session later than ``day``, or has a name that
+    gives no session, or the folder cannot be listed. The re-fetch serves a bad recording of the newest
+    session, so a later one means a run may have gone past the day even if its stream file is gone; that
+    case stops for a person (AGENTS.md rule 5; ADR 0027: an input the engine may have read is never
+    rewritten)."""
+    try:
+        with os.scandir(data) as it:
+            names = sorted(e.name for e in it)
+    except OSError as e:
+        raise Refused("{} cannot be listed ({}), so a re-fetch cannot show that no later session is recorded ({})"
+                      .format(data, e, REFETCH_PERSON)) from None
+    for name in names:
+        if not (name.startswith("grouped_") and name.endswith(".json")):
+            continue
+        m = GROUPED_NAME.fullmatch(name)
+        try:
+            session = dt.date.fromisoformat(m.group(1))
+        except (AttributeError, ValueError):
+            raise Refused("{} is not a grouped recording of this job's naming, so what it records cannot be "
+                          "read: a person must check it ({})".format(os.path.join(data, name), REFETCH_PERSON)) \
+                from None
+        if session > day:
+            raise Refused("{} records a session later than {}, so a run may already have read {}: {}".format(
+                os.path.join(data, name), day, day, REFETCH_PUBLISHED_REMEDY))
+
+
+def _refuse_unsafe(data, streams, day):
+    """Every re-fetch refusal that reads the folders, made before the request and again before the install."""
+    _refuse_retracted(data, day)
+    _refuse_published(streams, day)
+    _refuse_later_recording(data, day)
 
 
 def refetch_grouped(data, streams, day, client, now):
     """Record one missing past session without touching streams (manual, Market data, Re-fetching one grouped file).
 
-    Only for a day no run has published, and not retracted: both are checked before the request and again
-    after it, just before the install, so a firing or a retraction recorded meanwhile stops it."""
+    Only for a day no run has published, not retracted, and with no later grouped recording: all are checked
+    before the request and again after it, just before the install, so a firing or a retraction recorded
+    meanwhile stops it (a firing or retraction between that last check and the install is a known limit; the
+    manual says to run it only between firings)."""
     if day >= steps.new_york_date(now):
         raise Refused("--refetch needs a session before today in New York")
-    _refuse_retracted(data, day)
-    _refuse_published(streams, day)
+    _refuse_unsafe(data, streams, day)
     path = os.path.join(data, "grouped_{}.json".format(day))
     if os.path.lexists(path):
         raise Refused("{} already exists; quarantine the bad recording unchanged first".format(path))
     rec = history.fetch_grouped(client, day, now, steps.SETTLE)
     encode.check_grouped_replacement(data, day, rec)
-    _refuse_retracted(data, day)
-    _refuse_published(streams, day)
+    _refuse_unsafe(data, streams, day)
     return record.write(data, rec)
 
 
@@ -1768,8 +1822,8 @@ def parse(argv):
         "refusal."))
     ap.add_argument("--version", action="version", version="ti-data " + STAMP)
     ap.add_argument("--data", default=os.environ.get("TI_DATA_DIR"), help="the recordings folder (TI_DATA_DIR)")
-    ap.add_argument("--streams", help="the streams folder (default DATA/streams); --refetch reads it to refuse a day "
-                                      "any run has published")
+    ap.add_argument("--streams", help="the streams folder (default DATA/streams); not with --refetch, which always "
+                                      "reads DATA/streams to refuse a day any run has published")
     ap.add_argument("--config", help="the engine's configuration (required for a firing)")
     ap.add_argument("--engine-log", help="the engine's durable log, <run>.log (required for a firing)")
     ap.add_argument("--refetch", type=dt.date.fromisoformat, metavar="DATE",
@@ -1800,10 +1854,11 @@ def parse(argv):
                          "recordings reach, however many (a morning firing checks at most {})".format(MAX_REENCODED))
     args = ap.parse_args(argv)
     if args.refetch:
-        if (args.session or args.backfill_from or args.run_env or args.engine != ENGINE
+        if (args.session or args.backfill_from or args.run_env or args.engine != ENGINE or args.streams
                 or args.config or args.engine_log or "--settle-minutes" in argv
                 or any(a.startswith("--settle-minutes=") for a in argv)):
-            ap.error("--refetch cannot be combined with a firing, warm-up or its options")
+            ap.error("--refetch cannot be combined with a firing, warm-up or its options, or with --streams "
+                     "(it always reads DATA/streams)")
     elif args.refetch_kind:
         ap.error("--refetch-kind requires --refetch")
     elif not (args.config and args.engine_log):

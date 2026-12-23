@@ -1,6 +1,7 @@
 """One-day grouped recovery (manual, Market data, Re-fetching one grouped file)."""
 import datetime as dt
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -26,6 +27,8 @@ class RefetchTest(unittest.TestCase):
         self.credential.write_text("OTHER=ignored\nMASSIVE_API_KEY=" + SYNTHETIC_VALUE + "\n")
         self.body = self.job.client.grouped(DAY)
         self.now = after_settle(WARM)
+        # The re-fetch reads every run's streams under DATA/streams, which the server always has.
+        self.job.streams.mkdir(parents=True)
 
     def refetch(self, day=DAY, *extra):
         argv = ["--data", str(self.data), "--refetch", str(day), *extra]
@@ -118,7 +121,6 @@ class RefetchTest(unittest.TestCase):
         self.refused("retracted")
 
     def test_existing_file_requires_quarantine_before_any_request(self):
-        self.data.mkdir()
         self.path.write_bytes(b"preserve the bad recording")
         self.refused("quarantine")
 
@@ -129,7 +131,8 @@ class RefetchTest(unittest.TestCase):
         for extra in (["--session", str(WARM)], ["--backfill-from", str(BASE)],
                       ["--run-env", str(self.job.root / "run.env")],
                       ["--config", str(self.job.root / "c.json")], ["--engine-log", str(self.job.root / "r.log")],
-                      ["--settle-minutes", "5"], ["--settle-minutes=5"]):
+                      ["--settle-minutes", "5"], ["--settle-minutes=5"],
+                      ["--streams", str(self.job.streams)], ["--streams=" + str(self.job.root)]):
             with self.subTest(extra=extra):
                 before = self.snapshot()
                 status, _, err = self.refetch(DAY, *extra)
@@ -148,6 +151,7 @@ class RefetchTest(unittest.TestCase):
                                        (False, bars[:1], "hold different bars")):
             with self.subTest(reason=reason):
                 self.data = self.job.data / reason
+                (self.data / "streams").mkdir(parents=True)
                 record.write(self.data, dict(kind="universe", session=str(DAY), adjusted=adjusted,
                                              bars=rows, fetched_at="2026-03-11T12:00:00Z"))
                 self.refused(reason, requests=1)
@@ -165,19 +169,19 @@ class RefetchTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_day_a_momentum_run_published_is_refused_before_any_request(self):
-        ira = warmed(self.job.root)
+        ira = warmed(self.job.root, streams=self.job.streams)
         day = dt.date(2026, 11, 24)
         self.now = after_settle(dt.date(2026, 12, 1))
         path = self.data / "grouped_2026-11-24.json"
         self.body = grouped(*record.read(path)["bars"])
         path.rename(self.job.root / "quarantined")
-        self.refused("already published", day, "--streams", str(ira.streams))
-        status, _, err = self.refetch(day, "--streams", str(ira.streams))
+        self.refused("already published", day)
+        status, _, err = self.refetch(day)
         self.assertIn(str(ira.path(dt.date(2026, 11, 25))), err)
         self.assertFalse(path.exists())
 
     def test_a_manifest_alone_counts_as_published(self):
-        ira = warmed(self.job.root)
+        ira = warmed(self.job.root, streams=self.job.streams)
         day = dt.date(2026, 11, 24)
         self.now = after_settle(dt.date(2026, 12, 1))
         path = self.data / "grouped_2026-11-24.json"
@@ -185,7 +189,60 @@ class RefetchTest(unittest.TestCase):
         path.rename(self.job.root / "quarantined")
         for p in ira.stream_dir().glob("*.jsonl"):
             p.rename(self.job.root / p.name)
-        self.refused("already published", day, "--streams", str(ira.streams))
+        self.refused("already published", day)
+
+    def manifest_only(self):
+        """A momentum run whose stream files are gone, its manifest left, and day 11-24's grouped file quarantined
+        with every later recording, so only the manifest can show the day was published."""
+        ira = warmed(self.job.root, streams=self.job.streams)
+        day = dt.date(2026, 11, 24)
+        self.now = after_settle(dt.date(2026, 12, 1))
+        path = self.data / "grouped_2026-11-24.json"
+        self.body = grouped(*record.read(path)["bars"])
+        for p in self.data.glob("grouped_*.json"):
+            if p.name >= path.name:
+                p.rename(self.job.root / p.name)
+        for p in ira.stream_dir().glob("*.jsonl"):
+            p.rename(self.job.root / p.name)
+        return ira, day
+
+    def test_a_manifest_entry_its_name_contradicts_is_refused(self):
+        # Only the first entry is kept, with its last session or span made to understate what it names
+        # (trad-ira-2026-11-25.jsonl): read by its "last" alone, 11-24 would look unpublished.
+        ira, day = self.manifest_only()
+        manifest = ira.stream_dir() / "manifest.json"
+        original = json.loads(manifest.read_text())
+        for first, last in (("2026-11-23", "2026-11-23"), ("2026-11-25", "2026-11-23")):
+            with self.subTest(first=first, last=last):
+                entry = dict(original["files"][0], first=first, last=last)
+                manifest.write_text(json.dumps(dict(original, files=[entry])))
+                self.refused("not that file's name or a span", day)
+
+    def test_missing_streams_folder_is_refused_for_a_person(self):
+        self.job.streams.rmdir()
+        self.refused("a person must check")
+        status, _, err = self.refetch()
+        self.assertIn(str(self.job.streams), err)
+        self.assertIn("orchestrator or the owner", err)
+
+    def test_a_later_recording_is_refused(self):
+        # The case the re-fetch serves is a bad recording of the newest session, so none is later than it.
+        later = history.fetch_grouped(self.job.client, dt.date(2026, 3, 11), lambda: self.now, steps.SETTLE)
+        record.write(self.data, later)
+        self.refused("grouped_2026-03-11.json")
+        status, _, err = self.refetch()
+        self.assertIn("later", err)
+
+    def test_an_unreadable_recording_name_is_refused(self):
+        self.data.mkdir(exist_ok=True)
+        (self.data / "grouped_2026-3-11.json").write_text("{}")
+        self.refused("grouped_2026-3-11.json")
+
+    def test_retraction_under_another_file_name_is_refused(self):
+        # The encoder reads every retraction_*.json by the session it records, not by its file name.
+        path = encode.record_retraction(self.data, DAY, "synthetic closure", now=lambda: self.now)
+        os.rename(path, self.data / "retraction_copy.json")
+        self.refused("retracted")
 
     def test_unreadable_published_state_is_refused(self):
         status, _, err = self.job.main(self.now, "--backfill-from", str(BASE))
@@ -208,9 +265,9 @@ class RefetchTest(unittest.TestCase):
         self.assertIn("cannot be read", err)
         self.assertEqual(self.opener.requests, [])
         self.assertEqual(self.snapshot(), before)
-        ira = warmed(self.job.root)
+        ira = warmed(self.job.root, streams=self.job.streams)
         (ira.stream_dir() / "manifest.json").write_text("{not json")
-        self.refused("manifest", day, "--streams", str(ira.streams))
+        self.refused("manifest", day)
 
     def test_unreadable_retraction_path_is_refused(self):
         target = str(self.data / "retraction_2026-03-10.json")

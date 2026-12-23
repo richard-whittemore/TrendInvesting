@@ -2146,7 +2146,11 @@ as that day's listing, changing the shared input the engines read
 `--refetch-kind universe` therefore fails without a request or a write.
 Recover the original listing from evidence.
 
-1. Work between firings with both data jobs idle. Set `D` to the date in
+1. Work between firings with both data jobs idle, and never while a
+   retraction is being recorded. The command checks again just before it
+   installs the file, but a firing or retraction that lands between that
+   last check and the install is not caught: this is a known limit, not
+   closed by a lock, so the timing is yours to keep. Set `D` to the date in
    the refusal. Move only the bad grouped file, unchanged, into a new
    quarantine folder so earlier evidence stays intact. If the file is
    already in quarantine, set just `D` and `data`.
@@ -2180,13 +2184,21 @@ Recover the original listing from evidence.
 
    It requests only that day's unadjusted bars. The date must be an
    unretracted NYSE session before today in New York and the grouped file
-   must be absent. No run may have published the day: the command reads
-   every run's stream folder under `$data/streams` (the files' names and
-   any manifest) and refuses a day on or before the newest session any
-   run's files reach, because that run's engine may already have read the
-   day's bars. It refuses too when a stream folder or manifest cannot be
-   read. Both checks, the retraction and the published streams, are made
-   before the request and again just before the file is installed. The [recording checks](#recording) apply to every bar,
+   must be absent. A retraction counts whatever its file is called: the
+   command reads every `retraction_*.json` by the session it records, as
+   replay does. No run may have published the day: the command always
+   reads every run's stream folder under `$data/streams` (the files' names
+   and any manifest; `--streams` is refused with `--refetch`) and refuses a
+   day on or before the newest session any run's files reach, because that
+   run's engine may already have read the day's bars. It refuses too when
+   `$data/streams` is missing, when a stream folder or manifest cannot be
+   read, when a manifest entry's span or last session disagrees with the
+   session in its file name, and when any `grouped_` recording in `$data`
+   is for a session later than `D` (the case this serves is a bad recording
+   of the newest session, so a later one means a run may have gone past the
+   day even if its stream file is gone). These checks, the retraction, the
+   published streams and the later recordings, are made before the request
+   and again just before the file is installed. The [recording checks](#recording) apply to every bar,
    including agreement with any surviving universe bars. A refusal exits
    non-zero and leaves the recordings unchanged. Keep the quarantined file.
    One failure is different: if the output says the file is recorded but its
@@ -2202,19 +2214,25 @@ Recover the original listing from evidence.
    or the day's stream waits for the next weekday. If the first warm-up had
    failed, repeat that warm-up.
 
-**A day a run already published.** The command refuses with "is already
-published to a run", naming the stream file or manifest that reaches the
-day, and writes nothing. That run's engine may already have read the day's
-bars, and new bars, or only their new fetch time, would change its history
-under it (ADR 0027: an input the engine may have read is never rewritten).
-Keep the quarantined file and the run's files unchanged. Restore the
-original grouped file from the backup, unchanged ([server](server.md#backups)):
-the run then goes on as before. Without a backup copy the run cannot go on
-from that day: stop for a person, who replaces the run with a fresh run
-with its own warm-up ("A file already written differs", under
-[The daily data job](#the-daily-data-job)). The re-fetch stays refused
-while the earlier run's stream folder is under `$data/streams`, so bring
-that step to the orchestrator rather than moving any folder yourself.
+**A day a run already published, a missing streams folder, or a later
+recording.** The command refuses with "is already published to a run"
+(naming the stream file or manifest that reaches the day), "does not
+exist" (for `$data/streams`) or "records a session later than", and writes
+nothing. A run's engine may already have read the day's bars, and new
+bars, or only their new fetch time, would change its history under it
+(ADR 0027: an input the engine may have read is never rewritten). Keep the
+quarantined file and the run's files unchanged, and stop for a person:
+bring it to the owner. Before an account's first warm-up has written any
+stream there is no `$data/streams` yet; that case also goes to the
+orchestrator or the owner, who checks where the runs' streams are. The
+owner's path for a published day is a fresh run with its own warm-up
+([start a fresh run after an earlier one](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one);
+"A file already written differs", under [The daily data job](#the-daily-data-job)).
+Never restore the server snapshot ([server](server.md#backups)) to repair
+one recording: it rolls back both accounts' durable state, so every engine
+then needs a fresh run anyway, and anything recorded since is lost. The
+re-fetch stays refused while the earlier run's stream folder is under
+`$data/streams`, so leave every folder where it is.
 
 ## Upgrading to dividend currency conversion
 
@@ -2340,7 +2358,9 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - `adapter/marketdata/README.md` lists the commands and flags.
 - `test_refetch.py` covers quarantine, credential handling, refusals,
   the refusal of a day a Boost or IRA run already published (or whose
-  streams cannot be read), and a retraction recorded during the request.
+  streams are missing or cannot be read, or whose manifest contradicts
+  its file names), a later grouped recording, a retraction under any file
+  name, and a retraction recorded during the request.
 - Tests in `adapter/marketdata/tests/`: `test_encode.py` (stream shape,
   adjustment, universe rows, byte-identical replays with the network
   disabled), `test_grouped.py` (raw status, New York dates across daylight

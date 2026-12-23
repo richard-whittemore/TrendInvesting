@@ -11,9 +11,12 @@ For [one quarantined grouped file](../../docs/manual/market-data.md#re-fetching-
 use `python3 -m marketdata.tidata --data DIR --refetch YYYY-MM-DD --secrets-file FILE`.
 This reads the unit's `MASSIVE_API_KEY=` line. Only a missing grouped file for
 a past NYSE session that no run has published can be recorded: a day on or
-before the newest session of any run's files under `--streams` (default
-`DIR/streams`), or with a stream folder or manifest that cannot be read, is
-refused, as is a retracted day, checked again just before the install.
+before the newest session of any run's files under `DIR/streams` (always;
+`--streams` is refused with `--refetch`), a missing `DIR/streams`, a stream
+folder or manifest that cannot be read, a manifest entry its file name
+contradicts, a later `grouped_` recording in `DIR`, and a day any
+`retraction_*.json` retracts are refused and stop for a person, checked
+again just before the install.
 `--refetch-kind universe` is refused.
 
 - **Key:** for the `python3 -m marketdata` commands, `MASSIVE_API_KEY` in the environment, else `--secrets-file` (server, mode 600, outside the repository), else the Mac Keychain item `MASSIVE_API_KEY`; `ti-data` (its firings and `--refetch`) reads only the `MASSIVE_API_KEY=` line of its secrets file. Sent only as a bearer header, and only to `https://api.massive.com`: a redirect anywhere else is refused, so the header is never forwarded; never logged, cached or written.
