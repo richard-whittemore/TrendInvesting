@@ -97,7 +97,7 @@ offline_ruff() {
     TI_TOOLS_CACHE="$offline/$1" TI_WHEEL_DIR="$2" sh "$offline/scripts/ruff/ruff.sh" > "$work/out" 2>&1
 }
 # pip only warns about an index it cannot reach, so the output must not name it.
-if ! offline_ruff cache "$offline/wheels" || grep -q "127\.0\.0\.1" "$work/out"; then
+if ! offline_ruff cache "$offline/wheels" || grep -Eq '127\.0\.0\.1|Retrying|/simple/' "$work/out"; then
   echo "test-ruff: a cold cache did not install from TI_WHEEL_DIR alone, without asking the index" >&2
   cat "$work/out" >&2
   exit 1

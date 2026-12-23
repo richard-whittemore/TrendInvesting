@@ -63,16 +63,30 @@ func TestTheJobFetchesThePinnedWheelsHashChecked(t *testing.T) {
 		write(t, tree, name, "x==1\n")
 	}
 	write(t, root, "wheels/old.whl", "old")
+	bin := t.TempDir()
+	write(t, bin, "python3", "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(bin, "python3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	pip := &pipStandIn{}
 	w := &gitWorkspace{run: pip, env: []string{"HOME=/Users/job", "PATH=/Users/job/bin:/usr/bin"},
-		gate: &gateBox{root: root, path: "/usr/bin"}}
+		gate: &gateBox{root: root, path: filepath.Join(bin, "missing") + ":" + bin}}
 	start := time.Now()
 	if err := w.fetchWheels(context.Background(), tree); err != nil {
 		t.Fatal(err)
 	}
 	// The gate's own python3 installs the wheels, so the same one fetches them.
-	if !slices.Contains(pip.env, "PATH=/usr/bin") || slices.Contains(pip.env, "PATH=/Users/job/bin:/usr/bin") {
+	// The program is named by its absolute path: a bare name would be looked
+	// up on the job's own PATH, whatever the child's environment says.
+	if pip.argv[0] != filepath.Join(bin, "python3") {
+		t.Errorf("pip ran with %q, want the gate's python3 %s", pip.argv[0], filepath.Join(bin, "python3"))
+	}
+	if !slices.Contains(pip.env, "PATH="+w.gate.path) || slices.Contains(pip.env, "PATH=/Users/job/bin:/usr/bin") {
 		t.Errorf("pip ran with %q, want the gate's PATH alone", pip.env)
+	}
+	w.gate.path = filepath.Join(bin, "missing")
+	if err := w.fetchWheels(context.Background(), tree); err == nil || !strings.Contains(err.Error(), "python3") {
+		t.Errorf("err %v, want no python3 on the gate's PATH refused", err)
 	}
 	if pip.deadline.IsZero() || pip.deadline.After(start.Add(wheelTimeout+time.Second)) {
 		t.Errorf("the download's deadline %v is not bounded by %v", pip.deadline, wheelTimeout)

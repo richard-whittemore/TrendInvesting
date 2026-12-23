@@ -50,7 +50,11 @@ func (w *gitWorkspace) fetchWheels(ctx context.Context, tree string) error {
 	// -I: no module of the folder it runs in is imported.
 	args := append([]string{"-I", "-m", "pip", "download", "--quiet", "--disable-pip-version-check", "--no-input",
 		"--retries", "5", "--require-hashes", "--only-binary", ":all:", "--no-deps", "--dest", next}, requirements...)
-	if _, err := w.run.Run(ctx, w.gate.root, w.wheelEnv(), "python3", args...); err != nil {
+	python, err := w.gatePython()
+	if err != nil {
+		return err
+	}
+	if _, err := w.run.Run(ctx, w.gate.root, w.wheelEnv(), python, args...); err != nil {
 		return fmt.Errorf("pip download failed: %w", err)
 	}
 	entries, err := os.ReadDir(next)
@@ -78,9 +82,26 @@ func (w *gitWorkspace) fetchWheels(ctx context.Context, tree string) error {
 	return nil
 }
 
-// wheelEnv is the job's environment with the gate's PATH, so the python3
-// that fetches the wheels is the one the gate installs them with, and a
-// platform wheel fits it.
+// gatePython is the python3 the gate's PATH finds, by absolute path, so the
+// interpreter that fetches the wheels is the one the gate installs them with
+// and a platform wheel fits it (a bare name would be looked up on the job's
+// own PATH). None on the gate's PATH is an error: the gate could not install
+// them either. With no gate PATH set, python3 by name.
+func (w *gitWorkspace) gatePython() (string, error) {
+	if w.gate.path == "" {
+		return "python3", nil
+	}
+	for _, d := range filepath.SplitList(w.gate.path) {
+		p := filepath.Join(d, "python3")
+		if info, err := os.Stat(p); err == nil && filepath.IsAbs(p) && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", errors.New("no python3 on the gate's PATH")
+}
+
+// wheelEnv is the job's environment with the gate's PATH, which pip and the
+// interpreter gatePython names then see.
 func (w *gitWorkspace) wheelEnv() []string {
 	if w.gate.path == "" {
 		return w.env

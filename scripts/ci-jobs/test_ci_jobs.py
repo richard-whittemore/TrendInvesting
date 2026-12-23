@@ -1108,7 +1108,8 @@ class DownloadRetryTest(unittest.TestCase):
             done = run("cache", wheels)
             self.assertEqual(done.returncode, 0, done.stderr)
             # pip only warns about an index it cannot reach: none was asked.
-            self.assertNotIn("127.0.0.1", done.stderr)
+            for trace in ("127.0.0.1", "Retrying", "/simple/"):
+                self.assertNotIn(trace, done.stderr)
             relative = run("cache-relative", "wheels")
             self.assertNotEqual(relative.returncode, 0)
             self.assertIn("TI_WHEEL_DIR must be an absolute path", relative.stderr)
