@@ -299,9 +299,13 @@ expected definitions, including the shell commands. Make reads its flags
 and extra makefiles from environment variables (`MAKEFLAGS`,
 `GNUMAKEFLAGS`, `MFLAGS`, `MAKEFILES` and others), so any name starting
 `MAKE` followed by a capital or underscore, `MFLAGS`, or `GITHUB_ENV`
-(through which a step sets variables for later steps, whatever the shell
-builds), anywhere in `ci.yml`, in the raw text or in a value as decoded,
-an action input or a comment, counts as no check run.
+(through which a step sets variables for later steps), anywhere in
+`ci.yml`, in the raw text or in a value as decoded, an action input or a
+comment, counts as no check run. The check matches these names as they
+are spelled in the file: a step that reaches the environment file only by
+building its name or path at run time (indirect expansion, a glob on the
+runner's file-command folder) is not seen by it, and is for review to
+refuse.
 
 Separate layout checks use the parser's boundaries to compare the required
 job, deploy summary and deploy test step line by line, ignoring blank lines
