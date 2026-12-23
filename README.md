@@ -237,9 +237,10 @@ short hash of the worktree's path, emptied at the start and the end of each
 run; the empty folder is kept, so a later run keeps `go test`'s cached
 results. A second `make check` in the same worktree while one is live is
 refused (`docs/development.md`, "Local checks").
-`CONTRIBUTING.md` covers the toolchain. CI runs all of `make check` on
-every pull request, split over three jobs, and `make mutation` once a week
-([mutation testing](docs/manual/mutation-testing.md)).
+`CONTRIBUTING.md` covers the toolchain. CI runs `make check` on every pull
+request and checks that each deploy test belongs to exactly one of seven
+parallel shards.
+CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety
 
