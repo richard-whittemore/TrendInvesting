@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from engine_client import EngineRejected
 from engine_double import LoggedEngine
 from loop import UNCHECKED, AdapterLoop, CallbacksUnsettled, _AskedOnItsOwnThread
 from relay import EngineUnavailable
@@ -185,6 +186,15 @@ class BetweenInputsTests(unittest.TestCase):
             loop._drain()
         self.assertEqual(sent, ["session:a"])
         self.assertTrue(any("next input waits" in line for line in said.output), said.output)
+        # The hold outlasts the call: the next drain (a margin or urgent
+        # re-drain in the same step) and the next step take a bounded batch
+        # first, and send nothing while the backlog is still unapplied.
+        with self.assertLogs("ibkr", "WARNING"):
+            loop._drain()
+        self.assertEqual(sent, ["session:a"])
+        with self.assertLogs("ibkr", "WARNING"):
+            loop.step()
+        self.assertEqual(sent, ["session:a"])
 
 
 class ExchangeFailsClosedTests(unittest.TestCase):
@@ -203,6 +213,21 @@ class ExchangeFailsClosedTests(unittest.TestCase):
         with self.assertRaises(CallbacksUnsettled):
             _AskedOnItsOwnThread(engine, unsettled).decide({})
         self.assertEqual(closed, [True])
+
+    def test_an_engine_refusal_wins_over_unsettled_callbacks(self):
+        closed = []
+
+        def refuses(envelope):
+            raise EngineRejected("refused", "the engine refused the input")
+        engine = SimpleNamespace(decide=refuses, close=lambda: closed.append(True))
+
+        def unsettled(worker):
+            worker.join(1)
+            raise CallbacksUnsettled("callbacks queued when the reply came could not all be applied")
+
+        with self.assertRaises(EngineRejected):
+            _AskedOnItsOwnThread(engine, unsettled).decide({})
+        self.assertEqual(closed, [])
 
     def test_engine_without_close_still_fails_closed(self):
         engine = SimpleNamespace(decide=lambda envelope: {"payload": {"decisions": []}})

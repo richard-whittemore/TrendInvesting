@@ -662,6 +662,9 @@ class AdapterLoop:
         # appended since its last input (relay.FollowedEngineLog).
         self._followed_log = FollowedEngineLog(engine_log_path)
         self._followed_once = False
+        # True from an exchange until a bounded batch of the callbacks queued
+        # since completes; while True no input is sent (_settle_callbacks).
+        self._callbacks_unsettled = False
         self._now = now
         # One clock drives the session's date too: from now at each use, so a run crossing New York's midnight
         # dates its next order by the new day.
@@ -2716,6 +2719,10 @@ class AdapterLoop:
         self._exchange(waiting)
 
     def _exchange(self, envelope):
+        # Set before the exchange, the replay of a waiting input included, so
+        # one that raises still leaves its callbacks to be settled before the
+        # next input is sent (_settle_callbacks).
+        self._callbacks_unsettled = True
         # The relay strikes the entry off before it clears the input
         # awaiting its reply (its settled).
         reply = self.relay.exchange(envelope)
@@ -2731,13 +2738,12 @@ class AdapterLoop:
     def _drain(self):
         try:
             self._settle_waiting()
-            exchanged = False
             while True:
                 # Finish the current acknowledged input before honoring a
                 # stop; never start another exchange after it (ADR 0027
                 # section 4: the pending input is the one awaiting a reply).
                 self.conn._check_stop()
-                if exchanged and not self._settle_callbacks():
+                if self._callbacks_unsettled and not self._settle_callbacks():
                     return
                 entries = self.outbox.load()
                 if not entries:
@@ -2810,7 +2816,6 @@ class AdapterLoop:
                 self.pending.record_run(entry["id"], self._followed_log.identity(),
                                         os.path.basename(self._engine_log_path))
                 self._exchange(self._envelope(entry, engine_log))
-                exchanged = True
         except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
             self._hold(err)
 
@@ -2821,12 +2826,16 @@ class AdapterLoop:
         so a report IBKR sent meanwhile is recorded, and goes ahead of a
         stream entry, before the next input is chosen (ADR 0019: no decision
         on a book behind a report received). False, with the reason logged,
-        when the bound cut it short: nothing more is sent this step, and the
-        next step goes on.
+        when the bound cut it short: the loop stays unsettled
+        (_callbacks_unsettled), so every later drain, in this step or a
+        later one, takes another bounded batch first and sends nothing until
+        a batch completes.
         """
         taken = self.conn.pump_queued(PAUSE_SLICE)
         self.reports.check_overdue()
-        if not taken:
+        if taken:
+            self._callbacks_unsettled = False
+        else:
             log.warning("ibkr next input waits: the callbacks IB Gateway had queued could not all be applied "
                         "within %ss", PAUSE_SLICE)
         return taken
