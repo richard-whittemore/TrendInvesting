@@ -2284,7 +2284,7 @@ secrets) and the manual row to read. ntfy and the alerts repository have it
 within a minute of the stop, not after two sessions of silence.
 
 **When it rings your phone.** A session is near on weekdays 05:30–16:00 New
-York time, on a day the NYSE trades. Then Pushover takes the page at once.
+York time, on a day the NYSE trades (16:00 even on an early close). Then Pushover takes the page at once.
 Outside those hours, with the shipped setting, Pushover is held back, and a unit
 still failed when the next session is near pages then ([alerts and
 dashboard](alerts-and-dashboard.md#paging-invariant)). While a maintenance

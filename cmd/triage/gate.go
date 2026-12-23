@@ -222,6 +222,7 @@ func (g *gateBox) runsFolder() error {
 	if err := os.MkdirAll(g.runs(), 0o770); err != nil {
 		return errors.New("the runs folder could not be made")
 	}
+	//nolint:gosec // G302: the gate user, in the gate's group, must write here; no one else can reach the gate's folder (mode 750).
 	if err := os.Chmod(g.runs(), 0o770|os.ModeSticky); err != nil {
 		return errors.New("the runs folder's mode could not be set")
 	}

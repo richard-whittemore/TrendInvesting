@@ -427,7 +427,10 @@ func run(cfg config, stdout, stderr io.Writer) int {
 				// termination (docs/development.md, "Ending processes").
 				_ = procgroup.Kill(r.Process.Pid)
 				select {
-				case <-rendered:
+				case waitErr := <-rendered:
+					// The stop was asked for, so how the renderer ended
+					// changes nothing: the unit exits for the signal.
+					_ = waitErr
 				case <-time.After(cfg.StopDeadline):
 				}
 				_ = procgroup.WaitGone(r.Process.Pid, cfg.StopDeadline)
