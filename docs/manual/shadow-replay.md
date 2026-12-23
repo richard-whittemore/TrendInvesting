@@ -349,8 +349,9 @@ to the next input, except after a processing failure (below).
   **candidate's own committed group** for that input. The mark must name
   its ID and type. A missing, unreadable, misplaced or duplicate mark fails
   the check even if production recorded the same reason, and so does a
-  mark that states a field twice (two `input_id`s, say), which is read as
-  unreadable. With a valid
+  mark that states a field twice (two `input_id`s, say) or states any field
+  other than `input_id`, `input_type` and `reason` in that exact case
+  (`INPUT_TYPE`, say), which is read as unreadable. With a valid
   mark, ordinary decision comparison judges any change to the record.
   A version 2 processing failure means the engine counted the report
   before it failed, which blocks restart
@@ -358,7 +359,8 @@ to the next input, except after a processing failure (below).
   Under current rules this fails the log even if production recorded the
   same failure or a declaration covers the new mark. The candidate's books
   then hold the report and not what follows from it, so, as the engine
-  does, the replay applies nothing further: it compares that input's
+  does, the replay applies nothing further, whether the candidate's engine
+  returned its typed failure or only wrote the version 2 mark: it compares that input's
   records, then stops with `the candidate's engine failed processing input
   …`, and no later input or session close of that log is compared
   (ADR 0027, note of 2026-12-17).

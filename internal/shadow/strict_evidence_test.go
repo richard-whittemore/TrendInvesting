@@ -101,7 +101,7 @@ func TestACandidateProcessingFailureStopsTheReplay(t *testing.T) {
 	if !slices.Equal(candidate, []string{inputs[0].ID, in.ID}) {
 		t.Errorf("candidate was given %v, want nothing after the failed fill", candidate)
 	}
-	want := fmt.Sprintf("the candidate's engine failed processing input %s at record 2, so the 1 input(s) after it were not compared", in.ID)
+	want := fmt.Sprintf("the candidate's engine failed processing input %q at record 2, so the 1 input(s) after it were not compared", in.ID)
 	if run.Stopped != want || run.Inputs != 2 || run.Refusals != 1 || len(run.UnmatchedRefusedInputs) != 1 ||
 		!slices.Equal(run.Sessions, []string{"2026-01-05"}) {
 		t.Fatalf("run = %+v, want a stop after the failed fill with the later close neither applied nor counted", run)
@@ -109,6 +109,44 @@ func TestACandidateProcessingFailureStopsTheReplay(t *testing.T) {
 	report := refusalReport(t, false, LogReport{Name: "test.log", Strategy: "boost", Account: "joint", RecordedStrategy: "boost", RecordedRules: "1.0.0", Run: run})
 	if !strings.Contains(report, "stopped: "+want) {
 		t.Fatalf("want the stop named:\n%s", report)
+	}
+}
+
+// TestAMarkWithANonCanonicalKeyIsNotEvidence: encoding/json matches keys
+// case-insensitively, so INPUT_TYPE reads as input_type; a mark that does
+// not state exactly its declared fields, in their recorded case, is no
+// evidence (ADR 0015, fail closed).
+func TestAMarkWithANonCanonicalKeyIsNotEvidence(t *testing.T) {
+	in := fillInput(t)
+	const reason = "unknown order"
+	mark := refusalMark(t, in, reason)
+	mark.Payload = bytes.Replace(mark.Payload, []byte(`"input_type":`), []byte(`"INPUT_TYPE":`), 1)
+	mark.PayloadHash = event.HashPayload(mark.Payload)
+	log := replayRefusal(t, in, nil, []event.Envelope{mark}, reason)
+	Declare("boost", &log.Run, venueDeclarations(t), map[int]bool{})
+	if len(log.Run.UnmatchedRefusedInputs) != 1 {
+		t.Fatalf("unmatched inputs = %+v, want the non-canonical mark refused as evidence", log.Run.UnmatchedRefusedInputs)
+	}
+}
+
+// TestAProcessingFailureMarkStopsTheReplayWhateverTheError: the candidate's
+// group holding a processing failure's mark stops the replay even when the
+// handler returned a plain error or none (ADR 0027, note of 2026-12-17).
+func TestAProcessingFailureMarkStopsTheReplayWhateverTheError(t *testing.T) {
+	for name, applyErr := range map[string]error{"plain error": errors.New("counted"), "no error": nil} {
+		t.Run(name, func(t *testing.T) {
+			inputs := sessionInputs(t)
+			in := fillInput(t)
+			inputs[1] = in
+			v2 := envelope(t, "input-processing-failed:"+in.ID, event.InputRefusedEventType, in.EventTime, 0,
+				event.InputProcessingFailedPayload{InputID: in.ID, InputType: in.Type, Outcome: event.OutcomeProcessingFailed, Reason: "counted"})
+			v2.SchemaVersion = event.InputProcessingFailedVersion
+			recovery := recorded(t, inputOutcome{id: in.ID}, inputs)
+			run, err := Replay(t.Context(), recovery, inputOutcome{in.ID, []event.Envelope{v2}, applyErr}, testVersion)
+			if err != nil || run.Stopped == "" || run.Inputs != 2 || !slices.Equal(run.Sessions, []string{"2026-01-05"}) {
+				t.Fatalf("run = %+v, %v; want a stop after the failed fill", run, err)
+			}
+		})
 	}
 }
 
@@ -162,5 +200,39 @@ func TestMaskReadsEachEscapeBeforeAnAccount(t *testing.T) {
 		if got := Mask(in); got != want {
 			t.Errorf("Mask(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestStatesExactlyFailsClosed: a mark missing a declared field, stating
+// another, or not an object is never taken as stating exactly its fields
+// (ADR 0015, fail closed).
+func TestStatesExactlyFailsClosed(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"input_id":"a","input_type":"b","reason":"c"}`: true,
+		`{"input_id":"a","input_type":"b","note":"c"}`:   false,
+		`{"input_id":"a","input_type":"b"}`:              false,
+		`["input_id"]`:                                   false,
+	} {
+		if got := statesExactly([]byte(raw), refusalMarkKeys); got != want {
+			t.Errorf("statesExactly(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
+// TestAProcessingFailureOnTheLastInputSaysSo: a stop at the log's last
+// input names it as the last, not as leaving inputs uncompared
+// (docs/manual/shadow-replay.md, "Reading the result").
+func TestAProcessingFailureOnTheLastInputSaysSo(t *testing.T) {
+	inputs := sessionInputs(t)[:2]
+	in := fillInput(t)
+	inputs[1] = in
+	v2 := envelope(t, "input-processing-failed:"+in.ID, event.InputRefusedEventType, in.EventTime, 0,
+		event.InputProcessingFailedPayload{InputID: in.ID, InputType: in.Type, Outcome: event.OutcomeProcessingFailed, Reason: "counted"})
+	v2.SchemaVersion = event.InputProcessingFailedVersion
+	recovery := recorded(t, inputOutcome{id: in.ID}, inputs)
+	run, err := Replay(t.Context(), recovery, inputOutcome{in.ID, []event.Envelope{v2}, nil}, testVersion)
+	want := fmt.Sprintf("the candidate's engine failed processing input %q at record 2, the log's last input", in.ID)
+	if err != nil || run.Stopped != want {
+		t.Fatalf("stopped = %q, %v; want %q", run.Stopped, err, want)
 	}
 }

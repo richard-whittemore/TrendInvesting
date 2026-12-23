@@ -211,8 +211,15 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 		// The candidate's books now hold a report and not what should follow
 		// from it, so it is given nothing further and the log fails (ADR 0027,
 		// note of 2026-12-17).
-		if failed := new(event.ProcessingFailedError); errors.As(applyErr, &failed) {
-			run.Stopped = fmt.Sprintf("the candidate's engine failed processing input %s at record %d, so the %d input(s) after it were not compared", input.ID, g.start+1, len(groups)-i-1)
+		// A processing failure's mark in the candidate's group stops it too,
+		// whatever error the handler returned: the mark says the run counted
+		// the input and then failed (fail closed, AGENTS.md).
+		if failed := new(event.ProcessingFailedError); errors.As(applyErr, &failed) || marksProcessingFailure(committed.Decisions) {
+			if after := len(groups) - i - 1; after > 0 {
+				run.Stopped = fmt.Sprintf("the candidate's engine failed processing input %q at record %d, so the %d input(s) after it were not compared", Mask(input.ID), g.start+1, after)
+			} else {
+				run.Stopped = fmt.Sprintf("the candidate's engine failed processing input %q at record %d, the log's last input", Mask(input.ID), g.start+1)
+			}
 			return run, nil
 		}
 	}
@@ -250,11 +257,44 @@ func strictMarks(entries []journal.Entry) bool {
 			continue
 		}
 		var p event.InputRefusedPayload
-		if event.DecodeStrict(e.Payload, &p) != nil || statesAKeyTwice(e.Payload) {
+		if event.DecodeStrict(e.Payload, &p) != nil || statesAKeyTwice(e.Payload) || !statesExactly(e.Payload, refusalMarkKeys) {
 			return false
 		}
 	}
 	return true
+}
+
+// refusalMarkKeys are the fields a version 1 refusal mark states, in their
+// recorded case (event.InputRefusedPayload).
+var refusalMarkKeys = []string{"input_id", "input_type", "reason"}
+
+// statesExactly reports whether raw, a JSON object, states each of keys, in
+// that exact case, and no other key. encoding/json matches keys
+// case-insensitively, so INPUT_TYPE would otherwise read as input_type
+// (ADR 0015, fail closed).
+func statesExactly(raw []byte, keys []string) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != len(keys) {
+		return false
+	}
+	for _, key := range keys {
+		if _, ok := fields[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// marksProcessingFailure reports whether decisions hold a refusal mark at
+// the processing-failure version, readable or not (ADR 0027, note of
+// 2026-12-17).
+func marksProcessingFailure(decisions []event.Envelope) bool {
+	for _, d := range decisions {
+		if d.Type == event.InputRefusedEventType && d.SchemaVersion == event.InputProcessingFailedVersion {
+			return true
+		}
+	}
+	return false
 }
 
 // statesAKeyTwice reports whether raw, a JSON object, states a top-level key

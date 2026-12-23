@@ -34,7 +34,17 @@ func replayRefusal(t *testing.T, in event.Envelope, production, candidate []even
 	inputs[1] = in
 	recovery := recorded(t, inputOutcome{id: in.ID, decisions: production}, inputs)
 	run, err := Replay(t.Context(), recovery, inputOutcome{in.ID, candidate, errors.New(reason)}, testVersion)
-	if err != nil || run.Stopped != "" || run.Refusals != 1 || run.Inputs != 3 || run.Decisions != len(production) ||
+	// A candidate group holding a processing failure's mark stops the replay
+	// there, whatever error the handler returned (ADR 0027, note of 2026-12-17).
+	stops := slices.ContainsFunc(candidate, func(d event.Envelope) bool {
+		return d.Type == event.InputRefusedEventType && d.SchemaVersion == event.InputProcessingFailedVersion
+	})
+	if stops {
+		if err != nil || run.Stopped == "" || run.Refusals != 1 || run.Inputs != 2 || run.Decisions != len(production) ||
+			!slices.Equal(run.Sessions, []string{"2026-01-05"}) || len(run.RefusedCloses) != 0 {
+			t.Fatalf("want a stop after the failed input with the later close not applied, got %+v, %v", run, err)
+		}
+	} else if err != nil || run.Stopped != "" || run.Refusals != 1 || run.Inputs != 3 || run.Decisions != len(production) ||
 		!slices.Equal(run.Sessions, []string{"2026-01-05", "2026-01-07"}) || len(run.RefusedCloses) != 0 {
 		t.Fatalf("want one refusal between two accepted closes, got %+v, %v", run, err)
 	}
