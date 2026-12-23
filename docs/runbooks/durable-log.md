@@ -43,7 +43,8 @@ procedure. An upgrade is always a new run.
    settle. For Boost after a rules version change, also check now, with the
    engine still running, for an undecided pending cash difference, as in
    `reconciliation.md`, *Recover* ("Before you stop anything, check for an
-   undecided pending cash difference"). Go on only if it says nothing is
+   undecided pending cash difference"), just before the stop commands of
+   step 3. Go on only if it says nothing is
    pending; otherwise leave the old engine running and try after a later
    session. A stopped run cannot be resumed to settle one, and a first
    run's stated book would drop it.
@@ -65,9 +66,12 @@ procedure. An upgrade is always a new run.
    of these holds. Holding means: start a fresh run on the old build with an
    approval of the latest log ("Start a fresh run after an earlier one"),
    and try again after a later session.
-   - **Still no undecided pending cash difference** (checked at step 2).
-     If one appeared since, do not state a book to get past it: follow
-     `reconciliation.md`, *Recover*, on the old build.
+   - **Still no undecided pending cash difference.** Run the same check as
+     at step 2 again on the stopped log. If it now prints a pending line,
+     hold the install. The run is stopped, so the only start is a fresh run
+     on the old build with a stated book (`reconciliation.md`, *Recover*,
+     steps 4 and 5), and only once the difference is explained at IBKR.
+     Never go on to the install or a first run with it unexplained.
    - **The end state is unlatched with no incident.** Run `sudo -u ti-trader
      operator approve -log <latest>.log -account "$(engine_account boost)"
      -by owner -out <new file>` to a file name not used before. It reads the
@@ -79,7 +83,7 @@ procedure. An upgrade is always a new run.
      `false` and its `incident_in_force` key is present and `null`:
      `sudo -u ti-trader python3 -I -c 'import json,sys; a=json.load(open(sys.argv[1])); sys.exit(0 if a["boost"]["latched"] is False and "incident_in_force" in a and a["incident_in_force"] is None else 1)' <new file>`
      must exit 0. If it asks for a book only because of a pending cash
-     difference, hold.
+     difference, hold, as in the bullet above.
    - **Nothing the adapter still holds from the old run.** Its pending file
      holds no input awaiting a reply, and its outbox and held reports hold
      nothing. Settle any of them on the old build first, with the old log in
