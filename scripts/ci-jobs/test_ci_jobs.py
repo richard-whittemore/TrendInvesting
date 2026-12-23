@@ -149,8 +149,9 @@ def deploy_targets(found):
     return set(SHARDS)
 
 
-# Make's flag and makefile variables, and the file a step writes to set any variable for later steps.
-MAKE_VARIABLE = re.compile(r"MAKE[A-Z_]|MFLAGS|GITHUB_ENV")
+# Make's flag and makefile variables, and the file a step writes to set any variable for later steps, under
+# its variable name or as the expression github.env, github['env'] (expressions ignore case).
+MAKE_VARIABLE = re.compile(r"MAKE[A-Z_]|MFLAGS|GITHUB_ENV|(?i:github\s*(?:\.\s*env|\[\s*['\"]env['\"]\s*\]))")
 
 
 def names_make_variable(node):
@@ -490,6 +491,10 @@ class CIJobsTest(unittest.TestCase):
                          (step, '      - env:\n          FLAGS: "MAK\\\n            EFLAGS=-i"\n'
                                 '        run: echo "$FLAGS" >> "$GITHUB_ENV"\n' + step),
                          (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$GITHUB_ENV"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github.env }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ GitHub.Env }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github[\'env\'] }}"\n' + step),
+                         (step, '      - env:\n          FLAGS: "MAK\\\n            EFLAGS=-i"\n        run: "true"\n' + step),
                          (job, job + '    env:\n      "GNUMAKE\\x46LAGS": -i\n'),
                          ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
             with self.subTest(new=new):

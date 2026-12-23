@@ -299,7 +299,8 @@ expected definitions, including the shell commands. Make reads its flags
 and extra makefiles from environment variables (`MAKEFLAGS`,
 `GNUMAKEFLAGS`, `MFLAGS`, `MAKEFILES` and others), so any name starting
 `MAKE` followed by a capital or underscore, `MFLAGS`, or `GITHUB_ENV`
-(through which a step sets variables for later steps), anywhere in
+(through which a step sets variables for later steps; also spelled as the
+expression `github.env` or `github['env']`, in any case), anywhere in
 `ci.yml`, in the raw text or in a value as decoded, an action input or a
 comment, counts as no check run. The check matches these names as they
 are spelled in the file: a step that reaches the environment file only by
