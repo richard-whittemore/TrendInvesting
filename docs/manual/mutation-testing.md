@@ -118,17 +118,30 @@ The run writes `.mutation/report.md` (in CI: the job summary, and the
    baseline `not-run` mutant that now ran and lived. This is the section
    that matters each week.
 3. **Baseline entries that no longer survive**: a test now kills them;
-   delete those lines from the baseline.
+   delete those lines from the baseline. An entry whose mutant had no
+   verdict in this run is not listed here.
 4. **Mutants with no verdict, or suspicious, skipped or crashed**: counted,
-   not survivors, each named. For mutmut: timed out, suspicious, skipped,
+   not survivors, each named. A mutant listed here was not shown to be
+   killed; where the baseline has an entry for it, the line says to keep
+   it. For mutmut: timed out, suspicious, skipped,
    or crashed (a segfault, or killed by the system, out of memory); look at
    one with `mutmut show <name>`. For gremlins, named as
-   `file:line KIND@column`: `TIMED OUT` (the build ran out of time),
-   `RUN TIMED OUT` (the tests ran past their limit), `ERRORED` (no result:
-   the run could not start, or was killed by a signal) and `FLAKY` (a
-   kill that did not repeat; the run does not ask for repeats today). A
-   mutant listed here was not shown to be killed: if it also appears under
-   "no longer survive", keep its baseline line.
+   `file:line KIND@column`: `TIMED OUT` (the whole test command, build
+   included, ran past its deadline; which part used the time is unknown),
+   `RUN TIMED OUT` (the test binary reported that its tests ran past their
+   limit), `ERRORED` (no result: the mutation could not be applied, the
+   test command could not start, it passed gremlins' memory limit, the
+   tests or a build tool were killed by a signal, or `go test` failed with
+   no failing test), `FLAKY` (a kill that did not repeat; the run does not
+   ask for repeats today) and `SKIPPED` (not tested: gremlins was told to
+   skip it, or the run was interrupted).
+
+The run stops with an error, and writes no report, when a gremlins JSON
+report is no evidence: its `schema_version` is not the one the driver
+reads, its `baseline_verified` is not true (the unmutated tests were not
+shown to pass), it has no list of files, or a mutant has a status that is
+neither a result nor one of those above (`RUNNABLE`, for one).
+
 5. **Every survivor, by file and line**, each with the function, the kind
    of mutation, the line as written (or, for mutmut, as mutated) and the
    baseline's verdict.
