@@ -1266,12 +1266,12 @@ func TestAnIRAApprovalStatesTheRebalanceInProgress(t *testing.T) {
 		"(3) check each IBKR execution against `journal-query fills` on the run that released the orders: match the order reference to `client_order_id` and the execution ID to `fill_id`, " +
 		"compare shares for each match, count each execution once and only if `engine` says `accepted`, and check again that IBKR shows no open order; " +
 		"if either ID is uncertain, a row says `refused` or `not recorded`, or either side has an unmatched trade, do not clear or restart: keep the adapter stopped and ask the developer; " +
-		"(4) write the approval, as this command does; if steps 1 to 3 were not done before this approval, do them, then write the approval again " +
-		"(with any stated book read in IBKR after step 2) to a new output file, before step 5; " +
+		"(4) write the approval, as this command does; every book it states must have been read in IBKR after step 2; " +
+		"if this approval was written before steps 1 to 3 were done, or its stated book was read before step 2 finished, do them, then write a new approval to a new output file, before step 5; " +
 		"(5) start the fresh run's engine with the approval, leaving the adapter stopped; " +
 		"(6) record `" + clearance + "`, with the inbox and account as in \"A stuck rebalance\"; " +
 		"(7) start the adapter\n" +
-		"wrote " + path + ": start the fresh run with -approval " + path + " (docs/runbooks/durable-log.md, \"Restarting an engine\")\n"
+		"wrote " + path + "; step 5 uses the approval written after steps 1 to 3, with any stated book read in IBKR after step 2\n"
 	if out != expected {
 		t.Errorf("printed %q, want %q", out, expected)
 	}

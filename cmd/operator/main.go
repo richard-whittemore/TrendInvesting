@@ -560,8 +560,8 @@ func writeRestartSteps(b *strings.Builder, decisionID string, orders []string) {
 		"(3) check each IBKR execution against `journal-query fills` on the run that released the orders: match the order reference to `client_order_id` and the execution ID to `fill_id`, " +
 		"compare shares for each match, count each execution once and only if `engine` says `accepted`, and check again that IBKR shows no open order; " +
 		"if either ID is uncertain, a row says `refused` or `not recorded`, or either side has an unmatched trade, do not clear or restart: keep the adapter stopped and ask the developer; " +
-		"(4) write the approval, as this command does; if steps 1 to 3 were not done before this approval, do them, then write the approval again " +
-		"(with any stated book read in IBKR after step 2) to a new output file, before step 5; " +
+		"(4) write the approval, as this command does; every book it states must have been read in IBKR after step 2; " +
+		"if this approval was written before steps 1 to 3 were done, or its stated book was read before step 2 finished, do them, then write a new approval to a new output file, before step 5; " +
 		"(5) start the fresh run's engine with the approval, leaving the adapter stopped; ")
 	fmt.Fprintf(b, "(6) record `operator rebalance-cleared -decision %s -orders %s`, with the inbox and account as in \"A stuck rebalance\"; ", decisionID, strings.Join(orders, ","))
 	b.WriteString("(7) start the adapter\n")
@@ -624,7 +624,13 @@ func describe(out io.Writer, name, refusedSales string, end restart.EndState, ap
 		b.WriteString("the fresh run starts from the book you checked in IBKR, not the previous run's last close: ")
 		writeBook(&b, *approval.StartingBook)
 	}
-	fmt.Fprintf(&b, "wrote %s: start the fresh run with -approval %s (docs/runbooks/durable-log.md, \"Restarting an engine\")\n", path, path)
+	if end.Momentum && end.Rebalance != nil {
+		// This approval may have to be replaced (step 4), so its use is not
+		// directed here.
+		fmt.Fprintf(&b, "wrote %s; step 5 uses the approval written after steps 1 to 3, with any stated book read in IBKR after step 2\n", path)
+	} else {
+		fmt.Fprintf(&b, "wrote %s: start the fresh run with -approval %s (docs/runbooks/durable-log.md, \"Restarting an engine\")\n", path, path)
+	}
 	if end.KillSwitchEngaged {
 		b.WriteString("the kill switch was engaged when it ended; a fresh run starts with it released, so record it again with `operator kill-switch -state engaged` before starting the engine\n")
 	}
