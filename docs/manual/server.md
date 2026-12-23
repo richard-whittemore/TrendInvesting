@@ -1783,9 +1783,12 @@ pages then. A duration such as `30m` retains delayed escalation outside
 session-near; `0` keeps immediate delivery after grace. Outside session-near,
 the shared IBKR schedule holds Pushover through its window; a duration setting
 counts its delay from the window's end, while `session` waits for session-near.
-An IBC logout, refused login or failing start keeps the logged-out wording
-and remedy regardless of what the adapters report. Otherwise the reporter
-chooses between two titles each time it checks the same Gateway incident.
+At each check, an IBC logout, refused login or failing start keeps the logged-out
+wording and remedy regardless of what the adapters report. If a start is failing
+and the journals show a completed login followed by sustained link loss, the
+check reports both events without claiming the Gateway is still logged in.
+With no logout, refusal or failing start, the reporter chooses between two
+titles for the same incident.
 The key, detection grace, routing, reminders and resolution stay the same.
 
 - **“IB Gateway is logged in but IBKR's servers are unreachable”** means
@@ -2056,13 +2059,15 @@ construction: the longest cycle of a failing start is 155 seconds with the
 default settings, and `TI_GATEWAY_SINK_TIMEOUT` and `TI_GATEWAY_STOP_DEADLINE`
 are capped at 60 seconds, which keeps the worst cycle under six minutes. A fall in the count (a start
 by hand, `reset-failed`) re-bases and counts as neither. The usual 10 minutes
-outside the restart windows then page you. Such an outage closes after two
-good firings in a row with the unit active and no new restarts (a firing
-where systemd could not be asked breaks the streak); with a silent journal
-that is all the reporter can tell, namely that the start loop has ended, not
-that IBKR has accepted the login. An outage the journal evidences (a refused
-login, a login screen, a lost link) is never closed that way: it needs a
-completed login or a restored link newer than its start, and an outage the
+outside the restart windows then page you. Two good firings in a row with
+the unit active and no new restarts end the failing-start diagnosis. A firing
+where systemd could not be asked breaks the streak. With a silent journal
+this closes the outage, though it proves only that the start loop has ended.
+If a login dated ahead of the clock keeps the incident open, the reminder
+says “login status unknown” and warns you against a hand restart.
+An outage the journal evidences (a refused login, a login screen, a lost
+link) is never closed that way. It needs a completed login or a restored
+link newer than its start, and an outage the
 restart rule opened that later gains journal evidence is the journal's from
 then on. This does not depend on the journal, so the 10-minute promise holds
 even when the journal takes nothing; a single restart pages nothing. If

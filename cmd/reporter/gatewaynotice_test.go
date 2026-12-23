@@ -330,6 +330,36 @@ func TestGatewayIBKRUnreachableReminderAfterAdapterStart(t *testing.T) {
 	}
 }
 
+func TestGatewayReminderAfterFailingStartCloses(t *testing.T) {
+	g := newStandInGateway(t)
+	g.ibc()
+	start := tuesday(12, 0)
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	p := &policyRecorder{channel: "ntfy"}
+	step := func(minutes int) {
+		t.Helper()
+		gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p)
+	}
+	step(-5) // Establish the restart baseline.
+	g.unit(3, "activating", "start")
+	step(0)
+	step(10)
+	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Body, "keeps failing to start") {
+		t.Fatalf("expected a failing-start page, got %+v", p.alerts)
+	}
+
+	// Two quiet firings end the start loop, but a login ahead of the clock
+	// cannot close the incident (server.md, "The Gateway is logged out").
+	g.unit(3, "active", "running")
+	g.login(start.Add(2 * time.Hour))
+	step(65)
+	step(70)
+	if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key {
+		t.Fatalf("expected a reminder for the same incident, got %+v", p.alerts)
+	}
+	checkUnknownGatewayNotice(t, p.alerts[1])
+}
+
 func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
 	g := newStandInGateway(t)
 	start := tuesday(12, 0)
@@ -344,17 +374,26 @@ func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
 		t.Fatalf("expected a link outage, got %+v", p.alerts)
 	}
 
-	// A newer login outdates the loss, but systemd now shows a failing start
+	// A failing start takes precedence even while the loss still qualifies
 	// (server.md, "The Gateway is logged out").
-	g.login(start.Add(69 * time.Minute))
 	g.unit(3, "activating", "start")
-	gatewayNoticeStep(t, g, path, start.Add(70*time.Minute), p, "ti-adapter-boost.service")
-	if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key {
-		t.Fatalf("expected a reminder for the same incident, got %+v", p.alerts)
-	}
-	a := p.alerts[1]
-	if a.Title != "synthetic: IB Gateway is logged out" || !strings.Contains(a.Body, "keeps failing to start") || strings.Contains(a.Body+pushoverMessage(a), "Do not restart") {
-		t.Errorf("wrong failing-start reminder: %+v", a)
+	for i, minute := range []int{70, 130} {
+		if i == 1 {
+			g.login(start.Add(129 * time.Minute)) // A newer login outdates the loss.
+		}
+		gatewayNoticeStep(t, g, path, start.Add(time.Duration(minute)*time.Minute), p, "ti-adapter-boost.service")
+		if len(p.alerts) != i+2 || p.alerts[i+1].Key != p.alerts[0].Key {
+			t.Fatalf("expected a reminder for the same incident at minute %d, got %+v", minute, p.alerts)
+		}
+		a := p.alerts[i+1]
+		if a.Title != "synthetic: IB Gateway is logged out" || !strings.Contains(a.Body, "keeps failing to start") || strings.Contains(a.Body+pushoverMessage(a), "Do not restart") {
+			t.Errorf("wrong failing-start reminder: %+v", a)
+		}
+		_, evidence, ok := strings.Cut(a.Body, "The check said: ")
+		evidence, _, _ = strings.Cut(evidence, " Remedy (")
+		if !ok || strings.Contains(evidence, "logged in") || strings.Contains(evidence, linkLost) != (i == 0) {
+			t.Errorf("check must report only unresolved loss and never claim a current login at minute %d: %s", minute, evidence)
+		}
 	}
 }
 

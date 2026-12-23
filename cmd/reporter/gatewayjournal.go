@@ -351,7 +351,9 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			if ibcOut {
 				status = "logged out"
 			} else if ev.ibkrUnreachable {
-				status = "logged in but IBKR's servers are unreachable"
+				// A failing start can supersede this login at the same firing
+				// (server.md, "The Gateway is logged out").
+				status = "IBC recorded a completed login"
 			}
 			ev.said = "gateway: " + status + ": " + strings.Join(reasons, "; ")
 		case len(ibc) == 0:
