@@ -425,6 +425,31 @@ func TestARefusedReportsAccountIsWithheld(t *testing.T) {
 	}
 }
 
+// TestARefusedForeignAccountLeavesFillAttributionAlone: fills attributes an
+// accountless fill as every other view does. A report the engine refused for
+// naming another account does not make that account the journal's
+// (docs/manual/engine.md, "A venue report the engine refuses").
+func TestARefusedForeignAccountLeavesFillAttributionAlone(t *testing.T) {
+	d := at(time.March, 2)
+	foreign := limitFill("one", "buy", 3, 0, d)
+	p := foreign.payload.(event.TargetWeightFillPayload)
+	p.AccountID = "DU7654321"
+	foreign.payload = p
+	for name, js := range inBothFormats(t,
+		cashSnap(at(time.January, 1)), fillInput(validFill("t1", 2, d)), foreign, markOf("e3", event.FillEventType),
+	) {
+		t.Run(name, func(t *testing.T) {
+			ofI := journalquery.Filter{Account: "I"}
+			if fills, err := journalquery.Fills(js, ofI); err != nil || len(fills.Rows) != 1 || cell(fills, 0, "kind") != "(withheld)" {
+				t.Errorf("fills of account I = %v %v, want the Turtle fill attributed to I", fills.Rows, err)
+			}
+			if fills, err := journalquery.Fills(js, journalquery.Filter{Account: "DU7654321"}); err != nil || len(fills.Rows) != 1 || cell(fills, 0, "engine") != "refused" {
+				t.Errorf("fills of the refused report's account = %v %v, want only the refused report", fills.Rows, err)
+			}
+		})
+	}
+}
+
 // TestARefusedClearanceWithholdsEveryAccount: a clearance the engine refused can
 // name another account, in its own account field and inside its decision ID
 // (targets-decided:<account>:<time>), so operator and refusals withhold every
@@ -684,6 +709,29 @@ func TestReconcileCountsTrailingFillsOfAnEmptyJournal(t *testing.T) {
 			if !errors.As(err, &notReconciled) || notReconciled.Trailing != want || !strings.Contains(err.Error(), "compared nothing in b") {
 				t.Errorf("%s, allowed %t: reconcile = %v, want %d trailing fill", name, allow, err, want)
 			}
+		}
+	}
+}
+
+// TestReconcileCountsTrailingFillsBesideAnEmptyJournal: with no refusal or
+// disagreement, a journal that compared nothing does not hide another
+// journal's fills after its last snapshot (it prints no table, as for any
+// empty journal), and -allow-trailing-fills still leaves the empty
+// journal's failure.
+func TestReconcileCountsTrailingFillsBesideAnEmptyJournal(t *testing.T) {
+	a := load(t, "a", buildVersion(t, markVersion,
+		cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		cashSnap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		limitFill("one", "buy", 2, 0, at(time.March, 4))))
+	b := load(t, "b", buildVersion(t, markVersion, cashSnap(at(time.January, 2), event.AccountPosition{InstrumentID: "AAA", Quantity: 10})))
+	for name, js := range map[string][]journalquery.Journal{"trailing first": {a, b}, "trailing last": {b, a}} {
+		table, err := journalquery.Reconcile(js, journalquery.Filter{})
+		if err == nil || !strings.Contains(err.Error(), "1 fills not yet covered by a snapshot") || !strings.Contains(err.Error(), "compared nothing in b") || journalquery.KeepsTable(err) || len(table.Rows) != 0 {
+			t.Errorf("%s: reconcile = %v %v, want 1 trailing fill and the empty journal stated, with no table", name, table.Rows, err)
+		}
+		_, err = journalquery.Reconcile(js, journalquery.Filter{AllowTrailingFills: true})
+		if err == nil || strings.Contains(err.Error(), "not yet covered") || !strings.Contains(err.Error(), "compared nothing in b") {
+			t.Errorf("%s, trailing fills allowed: reconcile = %v, want only the empty journal stated", name, err)
 		}
 	}
 }

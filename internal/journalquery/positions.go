@@ -374,6 +374,8 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 	}
 	t := Table{Columns: []string{"journal", "seq", "time", "account", "instrument", "fills", "snapshot", "status"}}
 	disagreements, trailing, refused := 0, 0, 0
+	// trailingChecked counts only journals that compared something.
+	trailingChecked := 0
 	// empties is each journal that compared nothing. Every journal is still
 	// read, so the refused and trailing fills of all of them are counted (fail closed,
 	// AGENTS.md).
@@ -424,17 +426,22 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 			}
 		}
 		refused += here
+		after := 0
 		for _, s := range tail {
 			if f.keep(s.it, s.instrument) {
-				trailing++
+				after++
 			}
+		}
+		trailing += after
+		if compared > 0 {
+			trailingChecked += after
 		}
 		if compared == 0 {
 			empties = append(empties, fmt.Errorf("reconcile compared nothing in %s: no account snapshot after the baseline met the selection, so no fills there were checked against the broker's positions", j.Name))
 		}
 	}
 	if f.AllowTrailingFills {
-		trailing = 0
+		trailing, trailingChecked = 0, 0
 	}
 	if len(empties) > 0 {
 		nothing := errors.Join(empties...)
@@ -445,6 +452,12 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 			return t, fmt.Errorf("%w; %w", &DisagreementError{Count: disagreements, Trailing: trailing, Refused: refused}, nothing)
 		case refused > 0:
 			return t, fmt.Errorf("%w; %w", &RefusedFillsError{Count: refused, Trailing: trailing}, nothing)
+		case trailingChecked > 0:
+			// No table, as for any empty journal, but the fills after the
+			// last snapshot of a journal that did compare are still counted;
+			// an empty journal's own fills are already stated as unchecked
+			// (docs/manual/journal-query.md).
+			return Table{}, fmt.Errorf("%w; %d fills not yet covered by a snapshot have not been checked against the broker's positions either (use -allow-trailing-fills to accept those)", nothing, trailingChecked)
 		}
 		return Table{}, nothing
 	}

@@ -33,6 +33,10 @@ type item struct {
 	// recordedScale keeps totals presentation tied to selected declarations,
 	// even when legacy arithmetic is upcast for replay (ADR 0026 D7-F).
 	recordedScale int64
+	// markedRefused is whether the engine's paired mark refuses this
+	// report. fills keeps the report's payload to list it, so rejected
+	// alone does not say it was refused there.
+	markedRefused bool
 
 	fill      *fill
 	planned   *event.OrderPlannedPayload
@@ -311,9 +315,12 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 		if err != nil {
 			return nil, it.problem("invalid record payload", err)
 		}
-		if mark, marked := evidence.marks[i]; marked && !fillsTable && mark.Damaged == nil {
-			items = append(items, it.asRefused())
-			continue
+		if mark, marked := evidence.marks[i]; marked && mark.Damaged == nil {
+			it.markedRefused = true
+			if !fillsTable {
+				items = append(items, it.asRefused())
+				continue
+			}
 		}
 		if it.split != nil {
 			// One corporate action is one fact under its envelope id: a
@@ -417,7 +424,7 @@ func attributeAccounts(items []item) {
 func namedAccounts(items []item) map[string]bool {
 	seen := map[string]bool{}
 	for _, it := range items {
-		if it.account != "" && it.rejected == nil {
+		if it.account != "" && it.rejected == nil && !it.markedRefused {
 			seen[it.account] = true
 		}
 	}
