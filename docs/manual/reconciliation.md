@@ -248,7 +248,14 @@ Degraded account's scope includes what was already frozen. The alert repeats
 `operator acknowledge` ([operator](operator.md)).
 
 Read the full alert on your own ntfy server or the dashboard for the figures
-and the reasons a comparison failed. Pushover carries a short page. The public ntfy relay
+and the reasons a comparison failed. For an **unverifiable** result, the
+private alert lists those reasons first, then every unexplained difference
+the engine could calculate. For each position it names the instrument and
+shows the book quantity, the expected quantity after journalled changes,
+IBKR's quantity and the residual. It also shows any unexplained cash
+residual. The whole account stays **Halted**.
+
+Pushover carries a short page. The public ntfy relay
 names what is in doubt without figures. If the comparison could not be
 verified, the relay says so and points you to the private channel for the
 reasons, which can include amounts. The private GitHub alerts repository
@@ -304,8 +311,11 @@ The engine reads these records the same way when a field is missing. A
 total cash, net liquidation or excess liquidity that a record leaves out, or
 sends as `null`, counts as **unreadable**, exactly as if the adapter had
 listed it. It never counts as zero, and the rest of the record is still used
-(ADR 0019, "An unavailable balance is not zero"). So a reconciliation
-without its cash halts a cash-bearing book as unverifiable, and a snapshot
+(ADR 0019, "An unavailable balance is not zero"). A reconciliation
+without its cash halts a cash-bearing book as unverifiable. When Boost's
+book states no cash, only positions are compared and a match sends no page.
+A broker snapshot the reporter cannot decode for any reason has its own
+[urgent alert](alerts-and-dashboard.md). A readable snapshot
 without net liquidation withholds the sale back to 98% as
 `broker-values-unreadable` rather than raising a false urgent alarm. The
 engine refuses two records outright:

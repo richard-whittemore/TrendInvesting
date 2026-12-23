@@ -876,7 +876,7 @@ func finish(r event.ReconciliationResultPayload, reasons []string, parts string,
 	case len(reasons) > 0:
 		r.Classification, r.Action, r.Unverifiable = event.ReconciliationUnverifiable, event.ReconciliationActionHalt, reasons
 		r.ScopeInstrumentIDs, r.ScopeCashComponents = nil, nil
-		r.Detail = "unverifiable: " + strings.Join(reasons, "; ")
+		r.Detail = "unverifiable: " + strings.Join(slices.Concat(reasons, differences), "; ")
 	case len(differences) > 0:
 		r.Classification, r.Action = event.ReconciliationUnexplained, event.ReconciliationActionDegrade
 		body := strings.Join(differences, "; ") + cash

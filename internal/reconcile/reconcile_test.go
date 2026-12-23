@@ -251,6 +251,51 @@ func TestUnverifiableEvidenceHalts(t *testing.T) {
 	}
 }
 
+func TestUnverifiableCashStillNamesEveryPositionResidual(t *testing.T) {
+	obs := observed(0, held("SPY", 146), held("TLT", 24))
+	obs.Unreadable, obs.Currency = []string{event.ReconciliationComponentCash}, ""
+	fill := reconcile.FillChange(event.TargetWeightFillPayload{
+		AccountID: "ira", ClientOrderID: "tw-1", FillID: "exec-1", InstrumentID: "TLT", Side: event.OrderSideBuy,
+		Quantity: 3, Price: 91.17, Commission: 1, FilledAt: closeAt.Add(time.Hour),
+	})
+	r := classify(t, iraBook(), []reconcile.Change{fill}, obs)
+	if r.Classification != event.ReconciliationUnverifiable || r.Action != event.ReconciliationActionHalt ||
+		r.ScopeInstrumentIDs != nil || r.ScopeCashComponents != nil {
+		t.Fatalf("want an account-wide halt, got %+v", r)
+	}
+	if c := component(t, r, "SPY"); c.Explained || c.Residual != -1 {
+		t.Errorf("SPY: %+v", c)
+	}
+	if c := component(t, r, "TLT"); c.Explained || c.Residual != 1 {
+		t.Errorf("TLT: %+v", c)
+	}
+	const reason = "the broker's total cash could not be read"
+	const want = "unverifiable: " + reason +
+		"; SPY: book 147, expected 147, broker 146 (residual -1)" +
+		"; TLT: book 20, expected 23, broker 24 (residual +1)"
+	if !slices.Equal(r.Unverifiable, []string{reason}) || r.Detail != want {
+		t.Errorf("reasons %v, detail %q, want %q", r.Unverifiable, r.Detail, want)
+	}
+}
+
+func TestUnverifiablePositionsStillNameTheCashResidual(t *testing.T) {
+	obs := observed(512.29)
+	obs.Unreadable = []string{event.ReconciliationComponentPositions}
+	r := classify(t, iraBook(), nil, obs)
+	if r.Classification != event.ReconciliationUnverifiable || r.Action != event.ReconciliationActionHalt ||
+		r.ScopeInstrumentIDs != nil || r.ScopeCashComponents != nil {
+		t.Fatalf("want an account-wide halt, got %+v", r)
+	}
+	if c := component(t, r, ""); c.Explained || c.Residual != -1 {
+		t.Errorf("cash: %+v", c)
+	}
+	const want = "unverifiable: the broker's positions could not be read" +
+		"; total cash: book 512.30, fills 0.00, commissions 0.00, dividends 0.00, cash in lieu 0.00, expected 512.30 USD, broker 512.29 (residual -0.01)"
+	if r.Detail != want {
+		t.Errorf("detail %q, want %q", r.Detail, want)
+	}
+}
+
 // TestABookWithoutCashComparesPositionsOnly: Boost's account snapshot
 // (version 3) states no cash, so the margin account's cash is not compared
 // and the result says so.
