@@ -431,11 +431,10 @@ func phoneCopy(a report.Alert, configured ...string) report.Alert {
 				return token
 			}
 			// An escape strconv cannot parse (a JSON surrogate, a C-style escape) fails
-			// closed: the first account-shaped tail is masked (ADR 0028).
-			for i := 2; i < len(token); i++ {
-				if accountid.Is(token[i:]) {
-					return token[:i] + report.Redacted
-				}
+			// closed: the first account-shaped tail is masked, found in one pass so a
+			// long malformed token cannot spend the service deadline (ADR 0028).
+			if i := accountid.FirstSuffix(token, 2); i >= 0 {
+				return token[:i] + report.Redacted
 			}
 			return token
 		})

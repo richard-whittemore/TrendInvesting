@@ -22,7 +22,7 @@ dir="$cache/ruff-$version-$key"
 if ! test -x "$dir/bin/ruff"; then
   mkdir -p "$cache"
   tmp=$(mktemp -d "$cache/ruff-install.XXXXXX")
-  python3 -m pip install --quiet --disable-pip-version-check --no-input \
+  python3 -m pip install --quiet --disable-pip-version-check --no-input --retries 5 \
     --require-hashes --only-binary :all: --no-deps \
     --target "$tmp" -r "$requirements"
   # A concurrent run may have installed the same pin first: keep its copy
