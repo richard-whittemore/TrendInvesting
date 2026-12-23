@@ -452,8 +452,11 @@ log or another log fails the replay unless another declaration covers it.
 If the same record is meant to change in two logs, list the declaration
 twice, once per log.
 A resumed run's log begins with a copy of the log it resumed (ADR 0027 §6),
-so a difference before the crash appears again in every log of the resume
-chain. Each copy needs its own exact entry; for copied server logs, a
+so a difference committed before a crash appears again in each later log
+of the chain that copied it (a record committed after a resume, or past
+the end of an abandoned attempt's copy, is not in that log). Each replayed
+log that holds the differing record needs its own exact entry, and no
+more; for copied server logs, a
 declaration without `session`, or with a `record_id` prefix, may be used
 instead.
 A declaration that omits either field or ends its `record_id` in `*` still
