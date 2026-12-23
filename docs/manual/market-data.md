@@ -184,6 +184,9 @@ the retry. For momentum (the default, `--engine momentum`) the order is:
      its sector label and the label's source;
    - a `market.session.closed` naming exactly the bars written.
 
+If the reference list repeats a ticker with the same type, `encode` counts
+it once, but if the types differ, `encode` refuses that session's universe.
+
 Boost reads only its one instrument's bars and the session closes, and
 refuses any other input, so `--engine boost` writes just those: no calendar
 and no universe snapshot, even where a universe was recorded. It needs
