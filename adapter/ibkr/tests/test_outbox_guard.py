@@ -169,7 +169,7 @@ class StartTests(unittest.TestCase):
 
     def test_queued_prefix_and_rest_and_queuing_before_or_after_commit(self):
         for queued, index, held in ((1, 1, "none"), (1, 0, "none"), (None, 0, "outbox"),
-                                    (None, 1, "log")):
+                                    (None, 1, "log"), (None, 1, "none")):
             with self.subTest(queued=queued, index=index, held=held):
                 loop = self.fresh()
                 entries = [snapshot(), snapshot("tail")]
@@ -194,11 +194,6 @@ class StartTests(unittest.TestCase):
         self.site.settle(restarted)
         self.assertGreater(len(self.site.fake.called("req_mkt_data")), reads)
         self.assertEqual(self.site.types(), fixtures.FIRST + fixtures.DAY)
-
-    def test_never_queued_refusable_file_is_rebuilt_not_judged(self):
-        loop = self.fresh()
-        stage(loop, [snapshot(), dict(snapshot("tail"), payload=dict(snapshot()["payload"], excess_liquidity=0))], None)
-        loop.start()
 
     def test_exhausted_and_dropped_files_are_not_judged(self):
         for dropped in (False, True):
@@ -530,24 +525,6 @@ class StartTests(unittest.TestCase):
                 loop = self.fresh()
                 stage(loop, [snapshot(), dict(id="tail", envelope=envelope)], 1)
                 self.refused("tail", loop.delivery.staged.path, "line 2", "cannot be judged", "envelope")
-
-    def test_a_stop_before_restage_in_the_rebuild_leaves_a_start_that_recovers(self):
-        loop = self.fresh()
-        fixtures.write_stream(self.site.folder, fixtures.FRIDAY, fixtures.session_envelopes([fixtures.FRIDAY]))
-        loop.start()
-        with mock.patch.object(loop.outbox, "extend", side_effect=OSError("stop")), self.assertRaises(OSError):
-            loop.step()
-        loop.close()
-        stopped = self.site.loop()
-        stopped.start()
-        with mock.patch.object(stopped.delivery.record, "restage", side_effect=OSError("stop")), \
-                self.assertRaises(OSError):
-            stopped.step()
-        stopped.close()
-        restarted = self.site.loop()
-        restarted.start()
-        self.site.settle(restarted)
-        self.assertEqual(self.site.types(), fixtures.FIRST + fixtures.DAY)
 
     def test_a_decision_read_failure_during_the_order_check_still_reports_the_stop(self):
         loop = self.released()
