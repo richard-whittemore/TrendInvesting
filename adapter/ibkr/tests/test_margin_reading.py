@@ -175,13 +175,48 @@ class ReadingTests(unittest.TestCase):
         fixture = json.loads((tests_dir / "testdata" / "margin_reading.json").read_text())
         self.assertEqual(self.sent()[0]["payload"], fixture)
 
-    def test_zero_or_negative_net_liquidation_is_sent_as_read(self):
+    def test_non_positive_net_and_finite_ratios_are_sent_as_read(self):
         loop = self.started()
-        self.fake.summary = [(ACCOUNT, "NetLiquidation", "-12.50", "USD"), (ACCOUNT, "ExcessLiquidity", "-90", "USD")]
-        self.at(loop, 9, 35)
-        self.assertEqual([self.sent()[0]["payload"][k] for k in ("net_liquidation", "excess_liquidity")], [-12.5, -90.0])
+        for n, net in enumerate(("0", "-12.50", "-1E-307", "1E-305", "1000")):
+            with self.subTest(net=net):
+                self.fake.summary = [(ACCOUNT, "NetLiquidation", net, "USD"), (ACCOUNT, "ExcessLiquidity", "-100", "USD")]
+                self.at(loop, 9, 35 + 5 * n)
+                payload = self.sent()[n]["payload"]
+                self.assertEqual((payload["net_liquidation"], payload["excess_liquidity"]), (float(net), -100.0))
 
     # -- what is not -------------------------------------------------------
+    def test_a_non_finite_margin_ratio_misses_only_that_tick(self):
+        loop = self.started()
+        for n, (net, excess, why) in enumerate((("1E-307", "-100", "ExcessLiquidity its ratio"),
+                                                 ("1E-307", "100", "ExcessLiquidity its ratio"),
+                                                 ("1E-400", "1", "NetLiquidation positive but zero"))):
+            with self.subTest(net=net, excess=excess):
+                self.fake.summary = [(ACCOUNT, "NetLiquidation", net, "USD"), (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                with self.assertLogs("ibkr", level="WARNING") as log:
+                    self.at(loop, 9, 35 + 5 * n)
+                self.assertIn(why, " ".join(log.output))
+                self.assertEqual(self.sent(), [])
+                self.assertTrue(loop.ready())
+        self.fake.summary = list(SUMMARY)
+        self.at(loop, 9, 50)
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_underflow_skips_the_tick_but_genuine_zero_excess_is_sent(self):
+        loop = self.started()
+        net = (ACCOUNT, "NetLiquidation", "100000", "USD")
+        for n, excess in enumerate(("1E-320", "-1E-320", "1E-400", "-1E-400")):
+            with self.subTest(excess=excess):
+                self.fake.summary = [net, (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                before = len(self.sent())
+                self.at(loop, 9, 35 + 5 * n)
+                self.assertEqual(len(self.sent()), before)
+                self.assertTrue(loop.ready())
+        self.fake.summary = [net, (ACCOUNT, "ExcessLiquidity", "0.00", "USD")]
+        before = len(self.sent())
+        self.at(loop, 9, 55)
+        self.assertEqual(len(self.sent()), before + 1)
+        self.assertEqual(self.sent()[-1]["payload"]["excess_liquidity"], 0)
+
     def test_a_missing_foreign_or_unparseable_value_sends_nothing_and_waits_for_the_next_tick(self):
         loop = self.started()
         net, excess = (ACCOUNT, "NetLiquidation", "100000.00", "USD"), (ACCOUNT, "ExcessLiquidity", "63000.00", "USD")
@@ -189,6 +224,7 @@ class ReadingTests(unittest.TestCase):
                 [net], [excess], [], [net, excess[:3] + ("EUR",)], [net[:3] + ("CAD",), excess],
                 [net, excess[:2] + ("n/a", "USD")], [net, excess[:2] + ("", "USD")], [net, excess[:2] + ("NaN", "USD")],
                 [net, excess, excess[:2] + ("62000.00", "USD")], [net, excess[:2] + ("1e999", "USD")],
+                [net[:2] + ("1E1000000", "USD"), excess],
                 [net, excess[:2] + (UNSET, "USD")], [net[:2] + (UNSET, "USD"), excess], [net, excess[:2] + ("-" + UNSET, "USD")],
                 [net[:2] + (UNSET, "USD"), excess[:2] + (UNSET, "USD")])):
             with self.subTest(rows=rows):

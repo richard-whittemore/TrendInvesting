@@ -7,7 +7,8 @@ imports), other than a _test.go file, any file such a package's
 //go:embed patterns name, in a subdirectory too, or an input of the
 release's shadow replay: a file under cmd/engine/testdata/shadow-replay/,
 scripts/shadow-replay/engine-program.sh,
-scripts/shadow-replay/replay-committed-logs.sh or
+scripts/shadow-replay/replay-committed-logs.sh,
+scripts/shadow-replay/verdict.py or
 scripts/shadow-replay/write-release-result.sh (docs/manual/server.md,
 "Tagging a release"). The programs are ti-release's one list, read with
 `deploy/release.sh --programs`, the same list the release workflow builds,
@@ -59,6 +60,7 @@ BUILD_FILES = {"go.mod", "go.sum"}
 # own tree and would fail the same way.
 REPLAY_FILES = {"scripts/shadow-replay/engine-program.sh",
                 "scripts/shadow-replay/replay-committed-logs.sh",
+                "scripts/shadow-replay/verdict.py",
                 "scripts/shadow-replay/write-release-result.sh"}
 REPLAY_DIRS = ("cmd/engine/testdata/shadow-replay/",)
 

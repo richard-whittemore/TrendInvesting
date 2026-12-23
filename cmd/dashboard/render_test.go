@@ -48,6 +48,20 @@ func TestDashboardSaysARetiredOrderWasNeverSent(t *testing.T) {
 	}
 }
 
+// TestDashboardNamesRetirementsItCouldNotRead: when the summary could not
+// read the log's retirements, the Orders card says so beside its orders, as
+// the daily summary does (manual, "Reading the figures").
+func TestDashboardNamesRetirementsItCouldNotRead(t *testing.T) {
+	var buf bytes.Buffer
+	s := report.Summary{AccountID: "joint", Date: "2024-01-02", Benchmark: "SPY", RetirementsNotRead: "a mark <b> not read"}
+	if err := execPage(&buf, []account{{Summary: s}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Retirements not read: a mark &lt;b&gt; not read; an order retired today may show as released or not be listed: check IBKR"; !strings.Contains(buf.String(), want) {
+		t.Errorf("page lacks %q:\n%s", want, buf.String())
+	}
+}
+
 func TestDashboardShowsEveryTimeInUTC(t *testing.T) {
 	eastern := time.FixedZone("EST", -5*3600)
 	var buf bytes.Buffer

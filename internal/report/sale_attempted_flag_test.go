@@ -423,7 +423,7 @@ func TestASpentSalesPageAllowsForTheAdaptersSettlement(t *testing.T) {
 	if err := proposeSaleAttempted(t, s); err == nil {
 		t.Fatal("the tool accepts the flag on a spent attempt")
 	}
-	settled := event.NeverSentSettlement{Log: "run.log", Run: "run", InputID: "configuration", Evidence: event.NeverSentUnmarked,
+	settled := event.NeverSentSettlement{Log: "run.log", Run: "configuration@2024-01-02T20:00:00Z", InputID: "configuration", Evidence: event.NeverSentUnmarked,
 		Retirement: event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
 			Reason: event.OrderRetiredByOwnerReason, Detail: "the run ended first", RetiredBy: "owner", RetiredAt: day(2)}}
 	if err := proposeSaleAttempted(t, s, settled); err != nil {

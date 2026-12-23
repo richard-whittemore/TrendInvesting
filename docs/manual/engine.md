@@ -406,12 +406,27 @@ strategies do. The refusal still reaches the adapter, which still stops.
   counted a report is not known`), and refuses the buys of a Momentum rebalance
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
   at IBKR, and open an issue.
-- [`journal-query fills`](journal-query.md) shows each refused fill with its
-  reason. Match both the client order ID and the execution ID at IBKR.
-  Count only `accepted` rows. If a refusal cannot be paired with its input,
-  unmarked fills show `not recorded`. Every query refuses a version 2 failure.
-- Other journal-query views, the comparison after the close, the daily summary
-  and the state page at the reporter's start still show or count a refused
+- [`journal-query fills`](journal-query.md#refused-reports) gives the file
+  line and engine outcome for each fill in a file with a refusal mark.
+  Every view and error withholds recorded values from the entire file.
+  Read the client order ID and execution ID privately at that line and
+  match both at IBKR. Count only `accepted` rows. If a mark cannot be paired,
+  unmarked fills show `not recorded` and every other query refuses the file.
+  A version 2 mark also stops `fills`. An unpaired mark takes precedence
+  over a processing failure.
+- Every `journal-query` report refuses the whole file if a target-weight
+  fill is recorded as a decision or a refusal mark is grouped with any
+  input outside the four report types above. The error gives the fill's
+  line or the lines of the mark and its input, without quoting the records.
+- Journal-query's `totals`, `positions` and `reconcile` count no refused
+  fill, and `reconcile` fails on any selection holding one, even one whose
+  execution was later redelivered and accepted; `orders` lists a refused status or retirement as `engine-refused-...`,
+  not as an end; `operator` lists a refused clearance as `refused, not
+  cleared`; `refusals` lists every refused report (`report-refused`).
+- The comparison after the close, the daily summary (except for a
+  retirement the engine refused: [alerts and
+  dashboard](alerts-and-dashboard.md), "Reading the figures") and the state
+  page at the reporter's start still show or count a refused
   report like any other. The same applies to three of the
   adapter's own checks: which earlier runs' logs it still needs, whether an
   order is still open before planned maintenance, and whether the order named
@@ -535,20 +550,26 @@ it does not know and stops, where it would pass over a type it does not know
   and `state needs investigation`. Neither `-clear-incident` nor
   `-sale-attempted` bypasses this check. Otherwise `operator approve` warns
   `CHECK IBKR FIRST`, gives the reason and requires the book.
-- **The reporter pages that the orders cannot be read**, with the reason. Its other
-  pages about a sale count the report. If a "sell incomplete" page is due, it
-  leaves out a sale that filled and gives the shares left of one that filled in
-  part. The log has no session after the stop, so there may be no such page at
-  all. If the report ended a sale with shares unsold, the "sell ended" page says
-  the engine stopped and plans no more buys. **Check the sale at IBKR before you
-  sell anything.**
+- **The reporter pages urgently that it cannot read the journal**
+  (`<account>: the reporter cannot read the journal`), with the reason, and
+  sends no other page from that log: no "sell incomplete" or "sell ended" page
+  comes. The dashboard shows `<account>: the orders in the journal cannot be
+  read` and, for a Momentum rebalance sale, still lists the sale alerts,
+  counting the report (Boost has neither alert). Its
+  "sell incomplete" alert leaves out a sale that filled and gives the shares
+  left of one that filled in part; the log has no session after the stop, so
+  there may be no such alert at all. If the report ended a sale with shares
+  unsold, its "sell ended" alert says the engine stopped and plans no more
+  buys. **Check the sale at IBKR before you sell anything.**
 - **The adapter does not start on the log**, for either strategy, refuses the buys
   of a Momentum rebalance (`adapter-limit:sell-fills`), and
   `relay.py acknowledge-late-fill` refuses to read it.
 - **`journal-query` refuses the log**, and so do the dashboard's tables made by
   it. Read the log's own lines instead.
 - **The check of your holdings after the close still counts a trade so marked**,
-  because the engine did count it. The daily summary lists it as any other.
+  because the engine did count it. The reporter sends no daily summary for
+  that log: it pages urgently that the journal cannot be read
+  ([alerts and dashboard](alerts-and-dashboard.md), "Reading the figures").
 
 What to do: leave the log unchanged, check every open order and trade at IBKR,
 and open an issue. The report is real, and the engine counted it, so do not
@@ -658,6 +679,17 @@ by the same rule. If the ended log holds a refused report that may be about the
 sale, `operator approve -never-sent` refuses the settlement and writes nothing.
 Check IBKR, then approve without `-never-sent`: the sale stays attempted, and
 any sale still needed is yours to make by hand.
+
+A settlement also names the run that released the order, as the adapter names
+runs: the ended log's own run approval, or, for a log with none, its first
+input's ID and recorded time. `operator approve -never-sent` and the fresh
+run's start check refuse a settlement that names any other run, even when the
+log's file name, the input and the order match: it is not that run's release,
+and a sale that was sent must never be tried again.
+One limit: a fresh run's approval is named by the log it follows, so two
+fresh runs approved after the same log (a run whose approval was refused,
+quarantined and approved again) share one name. Run `settle-ended-run` for
+the run you approve, never reuse a settlement file written for another.
 
 *Logs written before rules version 1.42.0.* The engine that wrote them accepted
 such a retirement. `operator approve` and the reporter still read every log by

@@ -103,7 +103,9 @@ func TestJournalQueryManualExplainsScaleCutoverAndRefusals(t *testing.T) {
 		"legacy whole-share records are upcast to ticks with overflow checked",
 		"refuse negative legacy holdings during upcast",
 		"fractional record followed by a whole-share record",
-		"two different nonzero scales, naming the account",
+		"two different nonzero scales",
+		"Only files without marks can",
+		"name the account in an error",
 		"before applying filters",
 	} {
 		requireIn(t, manual, running, regexp.QuoteMeta(want), "the scale behavior "+want)
