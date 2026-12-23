@@ -511,10 +511,8 @@ func TestDashboardUndecidableLateFill(t *testing.T) {
 	if len(failed) != 3 || len(ofKind(got, report.KindSaleFilled)) != 3 || len(ofKind(got, report.KindJournalRefused)) != 1 {
 		t.Fatal("want three cancellations, only the original fills and the unreadable orders warning")
 	}
-	if !strings.Contains(failed[0].Body, "15 unfilled in the log") {
-		t.Error("lost the known refusal before the damaged mark")
-	}
-	for _, a := range failed[1:] {
+	// A refused fill that names a sale and fits puts it in doubt too.
+	for _, a := range failed {
 		checkUnreconciledSale(t, a, "5 of 20 filled", "15 unfilled")
 	}
 }

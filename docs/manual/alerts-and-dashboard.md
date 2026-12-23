@@ -390,6 +390,21 @@ reused for a different execution, or a fill with no engine verdict) is
 never read as complete: the page keeps the failed title and the hand-sale
 steps.
 
+A fill the engine refused that names a released sale, or a fill naming
+another account, is evidence those shares may have sold even though the log
+counts none of them: the page warns that the quantities cannot be reconciled
+and gives no remaining quantity. A fill ID belongs to the account, not to one
+order, so a fill ID already counted for one order and reported again under
+another puts the sales of both in doubt the same way, and counts nothing
+more. A fill of an order the fresh run's approval carries over from the run
+before names no sale of this log and puts none in doubt. Each "sale back to
+98% filled" message states the shares still to fill only while the order may
+still fill and the count is reconciled; after IBKR ended the order, or once
+the count is in doubt, it says to check IBKR instead. The envelope-only
+reading (without the journal's verdicts) treats a fill the log marks as
+refused as one with no engine verdict, so it never reads such a sale
+complete.
+
 A refused report still matters at IBKR. The sale may have ended with
 shares unsold, and the program never retries a failed sale. Check the
 order reference, open orders and executions at IBKR. If you need to sell

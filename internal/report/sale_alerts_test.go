@@ -165,9 +165,12 @@ func TestFailedSaleReflectsAcceptedLateFills(t *testing.T) {
 	}
 }
 
-// The journal's refusal mark wins even when a late execution fits the
-// remaining shares (ADR 0027, manual "What triggers an alert").
-func TestFailedSaleIgnoresMarkedLateFill(t *testing.T) {
+// A fill the engine refused that names the sale and fits its remainder is
+// evidence those shares may have sold: it counts nothing, and the page
+// withholds the remainder (docs/manual/alerts-and-dashboard.md, "What
+// triggers an alert"). The envelope-only path cannot judge the mark, so it
+// treats the marked fill as undecided and never reads the sale complete.
+func TestFailedSaleDoubtsMarkedLateFill(t *testing.T) {
 	s := newStream(t)
 	s.salePlanned(0, "sale")
 	s.saleReleased(0, "sale", true)
@@ -176,13 +179,111 @@ func TestFailedSaleIgnoresMarkedLateFill(t *testing.T) {
 	s.twFill(3, "refused", "sale", 15)
 	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:refused", day(3),
 		event.InputRefusedPayload{InputID: "refused", InputType: event.FillEventType, Reason: markedReason})
-	got, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+	got := alertsOf(t, s)
+	failed := ofKind(got, report.KindSaleFailed)
+	if len(failed) != 1 || len(ofKind(got, report.KindSaleFilled)) != 1 {
+		t.Fatalf("want one cancellation and only the 5 accepted shares counted, got %+v", got)
+	}
+	if strings.Contains(failed[0].Title, "complete") {
+		t.Errorf("a refused late fill read the sale complete: %s", failed[0].Title)
+	}
+	checkUnreconciledSale(t, failed[0], "5 of 20 filled", "15 unfilled")
+}
+
+// A refusal mark that does not read may name any fill, so the
+// envelope-only path counts none and puts the sale in doubt (fail closed,
+// AGENTS.md).
+func TestUnreadableRefusalMarkDoubtsEnvelopeFills(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 5)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:damaged", day(2), map[string]int{"input_id": 7})
+	got, err := report.Alerts(s.out, "boost")
 	if err != nil {
 		t.Fatal(err)
 	}
 	failed := ofKind(got, report.KindSaleFailed)
-	if len(failed) != 1 || !strings.Contains(failed[0].Body, "15 unfilled in the log") || len(ofKind(got, report.KindSaleFilled)) != 1 {
-		t.Errorf("want only the 5 accepted shares counted, got %+v", failed)
+	if len(failed) != 1 || len(ofKind(got, report.KindSaleFilled)) != 0 {
+		t.Fatalf("want one cancellation and no counted fill, got %+v", got)
+	}
+	checkUnreconciledSale(t, failed[0], "0 of 20 filled", "20 unfilled")
+}
+
+// A fill ID is the account's, not one order's (risklimit.CheckFill), so a
+// fill ID counted for one order and reported again under another puts both
+// orders' sales in doubt and counts nothing more (ADR 0019, "Alerting").
+func TestFillIDReusedAcrossSalesDoubtsBoth(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			s := newStream(t)
+			for _, id := range []string{"sale-a", "sale-b"} {
+				s.salePlanned(0, id)
+				s.saleReleased(0, id, true)
+			}
+			s.twFill(1, "f1", "sale-a", 5)
+			s.add(event.FillEventType, event.FillTargetWeightVersion, "reused", day(2),
+				event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "sale-b", FillID: "f1", InstrumentID: "SPY",
+					Side: event.OrderSideSell, Quantity: 20, Price: 97, Commission: 1, FilledAt: day(2)})
+			if refused {
+				s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:reused", day(2),
+					event.InputRefusedPayload{InputID: "reused", InputType: event.FillEventType, Reason: markedReason})
+			}
+			s.lifecycle(3, "end:sale-a", "sale-a", event.OrderLifecycleStatusCanceled)
+			s.lifecycle(3, "end:sale-b", "sale-b", event.OrderLifecycleStatusCanceled)
+			got := alertsOf(t, s)
+			failed := ofKind(got, report.KindSaleFailed)
+			if len(failed) != 2 || len(ofKind(got, report.KindSaleFilled)) != 1 {
+				t.Fatalf("want two cancellations and only the first fill, got %+v", got)
+			}
+			checkUnreconciledSale(t, failed[0], "5 of 20 filled", "15 unfilled")
+			checkUnreconciledSale(t, failed[1], "0 of 20 filled", "20 unfilled")
+		})
+	}
+}
+
+// The sale-filled notice states a firm remainder only while the order may
+// still fill and the count is reconciled (docs/manual/alerts-and-dashboard.md,
+// "What triggers an alert").
+func TestSaleFilledNoticeNeverFirmWhenEndedOrInDoubt(t *testing.T) {
+	ended := newStream(t)
+	ended.salePlanned(0, "sale")
+	ended.saleReleased(0, "sale", true)
+	ended.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	ended.twFill(2, "late", "sale", 5)
+	doubt := newStream(t)
+	doubt.salePlanned(0, "sale")
+	doubt.saleReleased(0, "sale", true)
+	doubt.twFill(1, "stray", "sa1e", 3)
+	doubt.twFill(2, "late", "sale", 5)
+	for name, s := range map[string]*stream{"ended": ended, "in doubt": doubt} {
+		t.Run(name, func(t *testing.T) {
+			filled := ofKind(alertsOf(t, s), report.KindSaleFilled)
+			if len(filled) != 1 {
+				t.Fatalf("want one fill notice, got %+v", filled)
+			}
+			if body := filled[0].Body; strings.Contains(body, "still to fill") || !strings.Contains(body, "Check IBKR") {
+				t.Errorf("fill notice states a firm remainder: %s", body)
+			}
+		})
+	}
+}
+
+// A fresh run's log can hold a late fill of an order the approval carries
+// in force from the run before; it names no sale of this log, so it puts
+// none in doubt (event.IncidentInForce, docs/manual/restart.md).
+func TestCarriedOrderFillLeavesSalesFirm(t *testing.T) {
+	s := newStream(t)
+	s.approveIncidentAt(0, 7, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{"carried"}, nil)
+	s.salePlanned(1, "sale")
+	s.saleReleased(1, "sale", true)
+	s.twFill(1, "first", "sale", 6)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(3, "carried-fill", "carried", 4)
+	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
+	if len(failed) != 1 || !strings.Contains(failed[0].Body, "14 unfilled in the log") || strings.Contains(failed[0].Body, "cannot be reconciled") {
+		t.Fatalf("a carried order's fill put the sale in doubt: %+v", failed)
 	}
 }
 
@@ -246,10 +347,21 @@ func TestFailedSaleIgnoresFillOfAnotherPlannedOrder(t *testing.T) {
 	s.twFill(1, "first", "sale", 6)
 	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
 	s.planned(3, "buy", 5)
-	s.released(3, "buy", 5)
+	// A paper release the engine sends, so its fill is accepted, not refused
+	// as never sent.
+	s.add(event.OrderReleasedEventType, event.OrderReleasedSafetyVersion, "release:buy", day(3),
+		event.OrderReleasedPayload{AccountID: "joint", PlanID: "plan:buy", Tag: "targets:3", ClientOrderID: "buy",
+			InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 5, LimitPrice: 101, Mode: event.TradingModePaper, Send: true, Figures: figures})
 	s.add(event.FillEventType, event.FillTargetWeightVersion, "bought", day(3),
 		event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "buy", FillID: "bought", InstrumentID: "SPY",
 			Side: event.OrderSideBuy, Quantity: 5, Price: 100, Commission: 1, FilledAt: day(3)})
+	fromLog, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unread := ofKind(fromLog, report.KindVenueReportUnread); len(unread) != 0 {
+		t.Fatalf("the paper buy's fill was not accepted: %+v", unread)
+	}
 	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
 	if len(failed) != 1 || !strings.Contains(failed[0].Body, "6 of 20 filled") ||
 		!strings.Contains(failed[0].Body, "14 unfilled in the log") || strings.Contains(failed[0].Body, "cannot be reconciled") {

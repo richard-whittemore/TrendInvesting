@@ -1,6 +1,7 @@
 package report
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -316,14 +317,22 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
 	pending := sales{}
-	// Every planned order's client order ID, sale or not: a fill naming
-	// none of them may carry a damaged sale ID (sales.fill).
+	// Every planned order's client order ID, sale or not, and every order
+	// the run's approval carries in force from the run before: a fill
+	// naming none of them may carry a damaged sale ID (sales.fill).
 	plannedIDs := map[string]bool{}
+	// countedFills holds each accepted fill's ID with its order: a fill ID
+	// is the account's (risklimit.CheckFill, sales.reused).
+	countedFills := map[string]string{}
 	// Only envelope-only callers lack the journal's verdict for each report
-	// (orderLifecycles) and must judge fills here by the gate's rule.
+	// (orderLifecycles) and must judge fills here by the gate's rule. A fill
+	// the log marks refused is undecided there, so that path never counts
+	// it (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
 	var engine *boostRejections
+	var marks refusalMarks
 	if reports.accepted == nil {
 		engine = newBoostRejections(account, strategy)
+		marks = refusalMarksOf(envelopes)
 	}
 	// paged holds the by-hand, withheld-pick and held-back pages already
 	// raised: a sale withheld again for values that are not positive is the
@@ -373,7 +382,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		engineReads, decided := reports.accepted[i]
 		if engine != nil {
 			engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
-			decided = true
+			decided = !marks.names(e.ID)
 		}
 		switch e.Type {
 		case event.AccountSnapshotEventType:
@@ -412,6 +421,11 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			inForce, ordersUnknown = nil, false
 			incident.approved(p.IncidentInForce)
 			if in := p.IncidentInForce; in != nil {
+				for _, id := range append(slices.Clone(in.ScopeOrderIDs), in.SaleClientOrderID) {
+					if id != "" {
+						plannedIDs[id] = true
+					}
+				}
 				ordersUnknown = in.State == event.EngineStateDegraded && e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion
 				g := incidentState(*in)
 				g.ordersUnknown = ordersUnknown
@@ -564,7 +578,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		case event.FillEventType:
 			// An unread fill raises no sale alert. UnreadReportAlerts
 			// pages it (ADR 0019, "Alerting").
-			if a, ok := pending.fill(account, e, engineReads, decided, plannedIDs); ok {
+			if a, ok := pending.fill(account, e, engineReads, decided, plannedIDs, countedFills); ok {
 				out = append(out, a)
 			}
 		case event.OrderLifecycleEventType:
@@ -1647,4 +1661,36 @@ func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSel
 		Body: fmt.Sprintf("The month-end rebalance for the session ending %s decided to sell %s, but %s of the %s shares held are counted as already being sold%s, though no order of this run is known to be working. %s The count is either a sell placed by hand that IBKR lists as open, or a sell you cleared with operator rebalance-cleared that IBKR never reported ended. This alone does not degrade the account%s Check IBKR: is a sell of %s open from any client, cancel-pending included, and how many shares are held? If a sell placed by hand is open, let it fill or cancel it; it stops being counted once IBKR's snapshot no longer lists it. If none is open, the count is a cleared sell; if the sell ended, start a fresh run to release it, approved as step (4) says: until then the count stays and holds back every later month's sell too. To release it, or to sell the shares now: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, cancel-pending included. Then check executions and the actual position. (3) If you want to sell now, use the IRA rule in docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5, for how many, never more than IBKR shows held now. This page counts shares already being sold and shares held: neither is a number to sell. Wait until your order has filled or been cancelled. (4) %s; resuming the stopped run keeps the count.%s",
 			e.EventTime.UTC().Format(time.DateOnly), s.instrumentID, counted, held, rounded, done, effect, s.instrumentID, stop, approve, acknowledgeLine(key)),
 	}
+}
+
+// refusalMarks are the inputs the log's input-refused and
+// input-processing-failed records name, for the envelope-only path, which
+// cannot read the journal's verdicts: a mark that does not read names every
+// input (fail closed, AGENTS.md).
+type refusalMarks struct {
+	ids map[string]bool
+	all bool
+}
+
+func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
+	m := refusalMarks{ids: map[string]bool{}}
+	for _, e := range envelopes {
+		if e.Type != event.InputRefusedEventType {
+			continue
+		}
+		var p struct {
+			InputID string `json:"input_id"`
+		}
+		if json.Unmarshal(e.Payload, &p) != nil || p.InputID == "" {
+			m.all = true
+			continue
+		}
+		m.ids[p.InputID] = true
+	}
+	return m
+}
+
+// names reports whether a mark names input id.
+func (m refusalMarks) names(id string) bool {
+	return m.all || m.ids[id]
 }

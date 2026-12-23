@@ -331,7 +331,7 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 			out = append(out, Alert{
 				Key: "venue-report-unread:" + u.InputID + "@" + account, Kind: KindVenueReportUnread, Severity: Urgent, AccountID: account, At: u.At,
 				Title: clearanceTitle(account, u),
-				Body: fmt.Sprintf("The log holds your clearance %s (orders %s), recorded at %s, which the engine did not apply (%s): %s. It clears nothing, so each order it names still counts as awaiting the venue's word. Check which Boost orders were never sent before clearing them again; the reporter's other alerts are unaffected.",
+				Body: fmt.Sprintf("The log holds your clearance %s (orders %s), recorded at %s, which the engine did not apply (%s): %s. It clears nothing, so each order it names still counts as awaiting the venue's word. Check which Boost orders were never sent before clearing them again. Other alerts may not reflect what this clearance would have changed.",
 					u.InputID, orderList(u.OrderIDs), u.At.UTC().Format(time.RFC3339), verdict, u.Reason),
 			})
 			continue
@@ -339,7 +339,7 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 		out = append(out, Alert{
 			Key: "venue-report-unread:" + u.InputID + "@" + account, Kind: KindVenueReportUnread, Severity: Urgent, AccountID: account, At: u.At,
 			Title: fmt.Sprintf("%s: venue report %s not read", account, u.InputID),
-			Body: fmt.Sprintf("The log holds the venue's report %s (%s, client order ID %q), recorded at %s, which the engine did not read: %s. It acknowledges nothing. Check IBKR for the order it names before acting on it; the reporter's other alerts are unaffected.",
+			Body: fmt.Sprintf("The log holds the venue's report %s (%s, client order ID %q), recorded at %s, which the engine did not read: %s. It acknowledges nothing. Check IBKR for the order it names before acting on it. Other alerts may not reflect what this report would have changed.",
 				u.InputID, u.Type, u.ClientOrderID, u.At.UTC().Format(time.RFC3339), u.Reason),
 		})
 	}

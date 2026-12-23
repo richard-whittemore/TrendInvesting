@@ -134,18 +134,26 @@ func (sl *sale) completeOutcome() string {
 // fill reports shares sold once per fill ID (execution.fill versions 5 and
 // 6, ADR 0026 D7-F). The journal path requires orderLifecycles' acceptance.
 // A missing verdict, conflicting resend or excess quantity makes the
-// remainder uncertain without adding shares (ADR 0019, "Alerting").
-// The envelope-only path uses boostRejections.readsFill without the journal's
-// marks. An unreadable fill or one with no exact match puts every sale
-// released so far in doubt (docs/manual/alerts-and-dashboard.md,
-// "What triggers an alert"). Never trust a partially decoded order ID. A
-// readable fill for a planned order that is not a sale (in planned) says
-// nothing about any sale.
-func (s sales) fill(account string, e event.Envelope, accepted, decided bool, planned map[string]bool) (Alert, bool) {
+// remainder uncertain without adding shares (ADR 0019, "Alerting"), and so
+// does a refused fill that names a released sale, or one naming another
+// account: the log then holds evidence those shares may have sold. A fill ID
+// is the account's, not one order's (risklimit.CheckFill), so counted holds
+// every accepted fill's ID with its order, and one reported again under
+// another order puts every sale of both in doubt and counts nothing.
+// The envelope-only path uses boostRejections.readsFill and passes a fill
+// the log marks refused as undecided. An unreadable fill or one with no
+// exact match puts every sale released so far in doubt
+// (docs/manual/alerts-and-dashboard.md, "What triggers an alert"). Never
+// trust a partially decoded order ID. A readable fill for a planned order
+// that is not a sale (in planned) says nothing about any sale.
+func (s sales) fill(account string, e event.Envelope, accepted, decided bool, planned map[string]bool, counted map[string]string) (Alert, bool) {
 	var p event.TargetWeightFillPayload
 	err := read(e, targetWeightFillVersions, &p)
 	sl := s[p.ClientOrderID]
 	if err == nil && sl == nil && planned[p.ClientOrderID] {
+		if !s.reused(counted, p) && decided && accepted && p.AccountID == account {
+			counted[p.FillID] = p.ClientOrderID
+		}
 		return Alert{}, false
 	}
 	if err != nil || sl == nil || sl.released == nil {
@@ -157,11 +165,15 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 		}
 		return Alert{}, false
 	}
+	if s.reused(counted, p) {
+		return Alert{}, false
+	}
 	if !decided {
 		sl.unreconciled, sl.disputed = true, true
 		return Alert{}, false
 	}
 	if p.AccountID != account {
+		sl.unreconciled = true
 		return Alert{}, false
 	}
 	if counted, ok := sl.fills[p.FillID]; ok {
@@ -175,15 +187,27 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 		return Alert{}, false
 	}
 	if !accepted {
+		sl.unreconciled = true
 		return Alert{}, false
 	}
+	counted[p.FillID] = p.ClientOrderID
 	sl.fills[p.FillID] = p
 	sl.filled += p.Quantity
 	want := sl.released.Quantity
 	filled, wanted := event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale)
-	state := fmt.Sprintf("%s still to fill", event.FormatQuantity(want-sl.filled, p.QuantityScale))
-	if sl.filled >= want {
+	// A firm remainder only while the order may still fill and nothing
+	// disputes the count (docs/manual/alerts-and-dashboard.md, "What
+	// triggers an alert").
+	var state string
+	switch {
+	case sl.unreconciled:
+		state = "but the reported fill quantities cannot be reconciled, so Check IBKR for this order and all its executions"
+	case sl.filled >= want:
 		state = "the sale is complete"
+	case sl.failed:
+		state = "but IBKR has already ended the order, so the rest may never fill; Check IBKR for its executions before acting"
+	default:
+		state = fmt.Sprintf("%s still to fill", event.FormatQuantity(want-sl.filled, p.QuantityScale))
 	}
 	return Alert{
 		Key: "sale-filled:" + e.ID + "@" + account, Kind: KindSaleFilled, Severity: Routine, AccountID: account, At: e.EventTime,
@@ -191,6 +215,22 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 		Body: fmt.Sprintf("Order %s sold %s %s at %.2f at %s (fill %s): %s of %s filled, %s.",
 			p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Price, p.FilledAt.UTC().Format(time.RFC3339), p.FillID, filled, wanted, state),
 	}, true
+}
+
+// reused reports whether p's fill ID was counted for another order, and if
+// so puts the sales of both orders in doubt (risklimit.CheckFill: a fill ID
+// is the account's; fail closed, AGENTS.md).
+func (s sales) reused(counted map[string]string, p event.TargetWeightFillPayload) bool {
+	order, ok := counted[p.FillID]
+	if !ok || order == p.ClientOrderID {
+		return false
+	}
+	for _, id := range []string{order, p.ClientOrderID} {
+		if sl := s[id]; sl != nil && sl.released != nil {
+			sl.unreconciled, sl.disputed = true, true
+		}
+	}
+	return true
 }
 
 // lifecycle marks the first report that IBKR ended a released sale before it

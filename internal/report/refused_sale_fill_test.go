@@ -278,9 +278,17 @@ func TestAFillNumberOfAnEarlierSaleCountsNothingTowardTheNext(t *testing.T) {
 	if len(unread) != 1 || unread[0].Key != "venue-report-unread:refused@"+saleAccount {
 		t.Errorf("unread-report pages %+v, want one for the refused fill", unread)
 	}
-	if failed := ofKind(alerts, report.KindSaleFailed); len(failed) != 1 || !strings.Contains(failed[0].Body, "0 of 20 filled") {
-		t.Errorf("sale-failed pages %+v, want the second sale's, nothing filled", failed)
+	// The page cannot know what else the report would have changed.
+	for _, a := range unread {
+		if strings.Contains(a.Body, "unaffected") {
+			t.Errorf("unread-report page promises other alerts are unaffected: %s", a.Body)
+		}
 	}
+	failed := ofKind(alerts, report.KindSaleFailed)
+	if len(failed) != 1 || !strings.Contains(failed[0].Body, "0 of 20 filled") {
+		t.Fatalf("sale-failed pages %+v, want the second sale's, nothing filled", failed)
+	}
+	checkUnreconciledSale(t, failed[0], "0 of 20 filled", "20 unfilled")
 }
 
 // TestAnAcceptedFillOfTheSaleCountsOnceAcrossAReporterRestart: each fill the
