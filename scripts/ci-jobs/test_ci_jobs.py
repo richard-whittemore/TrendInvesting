@@ -445,7 +445,7 @@ class DownloadRetryTest(unittest.TestCase):
         found = 0
         raw = workflow.splitlines()
         lines = [line.strip() for line in raw]
-        unsafe = re.compile(r"""continue-on-error|^(?:-\s+)?['"]?shell['"]?\s*:|\bset\b.*\+[A-Za-z]*e"""
+        unsafe = re.compile(r"""continue-on-error|(?:^(?:-\s+)?|[{,]\s*)['"]?shell['"]?\s*:|\bset\b.*\+[A-Za-z]*e"""
                             r"|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b")
         bad = [line for line in lines if unsafe.search(line)]
         # Only the workflow's setup and extraction commands may precede a fetch.
@@ -517,6 +517,12 @@ class DownloadRetryTest(unittest.TestCase):
             with self.subTest(key=key):
                 changed = workflow.replace(step, step + f"        {key} bash {{0}}\n")
                 self.assertTrue(self.downloads(changed)[1])
+        defaults = "defaults: {run: {shell: 'bash -n {0}'}}\n"
+        lint = "  workflow-and-shell-lint:\n"
+        for heading, replacement in (("jobs:\n", defaults + "jobs:\n"), (lint, lint + "    " + defaults)):
+            with self.subTest(heading=heading):
+                self.assertEqual(workflow.count(heading), 1)
+                self.assertTrue(self.downloads(workflow.replace(heading, replacement))[1])
         self.assertTrue(self.downloads(workflow.replace(setup, "        run: |\n"))[1])
 
     def test_an_ignored_checksum_failure_is_found(self):
@@ -556,8 +562,11 @@ class DownloadRetryTest(unittest.TestCase):
     def has_go_prefetch(self, workflow, job, first_use):
         """Require an unconditional download before first use (docs/development.md, "Retried downloads")."""
         body = "\n".join(line for line in jobs(workflow)[job] if line.strip())
-        steps = re.split(r"(?m)^      - ", body)[1:]
-        run_field = re.compile(r"""(?m)^(?: {8})?['"]?run['"]?[ \t]*: *(.*(?:\n {9}.*)*)""")
+        steps = re.split(r"(?m)^      -[ \t]+", body)[1:]
+        run_field = re.compile(r"""(?m)^(?: {8,})?['"]?run['"]?[ \t]*: *(.*(?:\n {9}.*)*)""")
+        pinned = re.compile(r"\bgo\s+tool\s+(?:staticcheck|golangci-lint|govulncheck|gremlins)\b")
+        # Makefile's check runs check-run in its recipe, outside the prerequisite graph.
+        tool_targets = {"staticcheck", "golangci", "vuln", "mutation", "check"}
         fetched = False
         for step in steps:
             for command in run_field.findall(step):
@@ -567,6 +576,11 @@ class DownloadRetryTest(unittest.TestCase):
                     return fetched
                 if not target and re.search(r"\bmake\b", command):
                     return False
+                if not fetched:
+                    if pinned.search(command):
+                        return False
+                    if target and checks(read_makefile(ROOT), target[1]) & tool_targets:
+                        return False
             if re.fullmatch(r"(?:name: .+\n        )?run: \./scripts/go-mod-download\.sh", step.rstrip()):
                 fetched = True
         return False
@@ -607,6 +621,21 @@ jobs:
                 self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
         ordered = workflow.format(early="true", name="Run tools", late="make mutation # run tools")
         self.assertTrue(self.has_go_prefetch(ordered, "tools", "make mutation"))
+        for step in ("-  run: make check-main", "-  name: Early\n         run: make check-main"):
+            with self.subTest(step=step):
+                early = workflow.replace("- run: {early}", step).format(name="Run checks", late="make check-main")
+                self.assertFalse(self.has_go_prefetch(early, "tools", "make check-main"))
+
+    def test_go_prefetch_precedes_other_uses_of_pinned_tools(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        fetch = "      - name: Download Go modules and pinned tools\n"
+        self.assertEqual(workflow.count(fetch), 1)
+        for command in ("make staticcheck", "go tool staticcheck ./...", "make golangci", "make vuln",
+                        "make mutation", "make check", "./scripts/isolated-tmp/run.sh make lint",
+                        "go tool golangci-lint run ./...", "go tool govulncheck ./...", "go tool gremlins unleash"):
+            with self.subTest(command=command):
+                early = workflow.replace(fetch, f"      - run: {command}\n" + fetch)
+                self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
 
     def test_the_jobs_that_run_go_tools_fetch_them_first_with_retries(self):
         for workflow, job, first_use in (("ci.yml", "go-amd64", "make check-main"),

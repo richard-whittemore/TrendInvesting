@@ -24,9 +24,14 @@ def inventory(root):
 
 
 def read_makefile(root):
-    """Check exact directory entries even on a case-insensitive Mac (docs/development.md, "What CI runs")."""
+    """Reject higher-priority makefiles (docs/development.md, "What CI runs").
+
+    On a case-insensitive Mac, only the directory entry distinguishes makefile from Makefile.
+    """
+    if (root / "GNUmakefile").exists():
+        raise ValueError("Make would prefer GNUmakefile to Makefile")
     for path in root.iterdir():
-        if path.name in {"GNUmakefile", "makefile"}:
+        if path.name == "makefile":
             raise ValueError(f"Make would prefer {path.name} to Makefile")
     return (root / "Makefile").read_text()
 
@@ -119,6 +124,17 @@ class DeployShardsTest(unittest.TestCase):
                     (root / "Makefile").touch()
                 with self.assertRaises(ValueError):
                     read_makefile(root)
+
+    def test_mixed_case_gnu_makefile_follows_filesystem_lookup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "Makefile").write_text("all:\n")
+            (root / "GNUMakefile").write_text(".IGNORE:\n")
+            if (root / "GNUmakefile").exists():
+                with self.assertRaises(ValueError):
+                    read_makefile(root)
+            else:
+                self.assertEqual(read_makefile(root), "all:\n")
 
     def test_tab_indented_directives_outside_rules_are_refused(self):
         makefile = (ROOT / "Makefile").read_text()
