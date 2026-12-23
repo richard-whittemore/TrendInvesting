@@ -285,7 +285,8 @@ other decision payload's version, the schema version of every input
 payload the readers decode (fills, account snapshots and run approvals
 among them) and the envelope's strategy and recording version that §4
 requires checking. The helper names every
-version of each it can read, and it refuses an input carrying any other. One
+version of each it can read, and it refuses any record (or envelope)
+carrying a version it does not name. One
 helper therefore reads a chain that crosses an upgrade only when it knows
 every such version in that chain; otherwise the reader refuses. Whether
 the record should also carry the writing build is an open question (§7).
@@ -636,4 +637,4 @@ state record can stop a send on disagreement, never authorise one.
 5. **Supervisor.** Should the state record also name the engine build
    that wrote it, so the Python helper (§5) can be pinned to a build as
    well as to the versions §5 lists? Until it does, the helper refuses
-   any input carrying a version it does not name.
+   any record (or envelope) carrying a version it does not name.

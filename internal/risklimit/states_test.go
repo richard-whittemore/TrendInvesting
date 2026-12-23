@@ -564,6 +564,34 @@ func TestMarginAlarmChangesOnlyOnANewLevel(t *testing.T) {
 	}
 }
 
+// ADR 0019: the engine's own division is not guarded, so an individually
+// finite pair whose ratio overflows yields an alarm that fails Validate; the
+// refusal is the adapter's alone. With Excess Liquidity marked unreadable,
+// as the adapter marks it, the engine takes no reading from the snapshot.
+func TestAnOverflowingRatioIsRefusedOnlyWhenExcessIsMarkedUnreadable(t *testing.T) {
+	s := broker(14700)
+	s.NetLiquidation, s.ExcessLiquidity = 1e-307, -100
+	g := gate(t, limits(), event.TradingModeDryRun)
+	obs, err := g.ObserveBroker("broker:raw", s)
+	if err != nil || obs.Alarm == nil {
+		t.Fatalf("individually finite balances: %+v, %v", obs, err)
+	}
+	if err := obs.Alarm.Validate(); err == nil || !strings.Contains(err.Error(), "ratio must be finite") {
+		t.Fatalf("ratio %v: want a non-finite ratio error, got %v", obs.Alarm.Ratio, err)
+	}
+
+	g = gate(t, limits(), event.TradingModeDryRun)
+	s.Unreadable, s.ExcessLiquidity = []string{event.BrokerComponentExcessLiquidity}, 0
+	if obs := observe(t, g, "broker:0", s); obs.Alarm != nil {
+		t.Fatalf("unreadable excess gave a reading: %+v", obs.Alarm)
+	}
+	s.AsOf = at.Add(30 * time.Minute)
+	obs = observe(t, g, "broker:30", s)
+	if obs.Alarm == nil || obs.Alarm.Cause != event.MarginAlarmCauseNoReading || obs.Alarm.LastReadingSet {
+		t.Fatalf("want no reading since the first snapshot, got %+v", obs.Alarm)
+	}
+}
+
 func TestNoReadingForThirtyMinutesWhileOpenIsUrgent(t *testing.T) {
 	blind := func(minutes int, open bool) event.BrokerSnapshotPayload {
 		s := broker(14700)

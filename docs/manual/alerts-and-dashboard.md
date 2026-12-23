@@ -920,9 +920,10 @@ acknowledge it in the app.
 Until it is installed, ntfy and Pushover may still show account numbers.
 
 The updated reporter checks each copy it sends to Pushover, your own ntfy
-server or the public relay (ADR 0028). In the title, body, public body and
-account field it replaces each word shaped like an IBKR account number
-with `[redacted]`. A word here is a run of letters A–Z, a–z and digits.
+server or the public relay. In the title, body, public body and account
+field it replaces each word shaped like an IBKR account number with
+`[redacted]`, using the shared rule in `internal/accountid`. A word here is
+a run of letters A–Z, a–z and digits.
 In a quoted broker message or order ID, the reporter treats a Go escape
 such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
 `bad\nDU0000002` as `bad\n[redacted]`. This check works even without a
@@ -938,10 +939,25 @@ the alert's account field if that has the shape of an IBKR number, and the
 configured account number if it learned it from the journal on this run.
 Host and instance names such as `node1` stay readable unless they match one
 of these checks. When an escape cannot be parsed (a JSON surrogate pair or
-`\e`), the reporter still masks an account number that follows it.
+`\e`) and the letters and digits after its backslash end in an account
+number, the reporter masks that whole run: `\U123456X12345Y12345` goes as
+`\[redacted]`. Beside a redaction the reporter checks the remaining letters,
+digits and backslashes together. If any part between backslashes ends in an
+account number, it masks the whole run, even the text before the escape.
+For example, `xU1234567U12345` goes as `x[redacted][redacted]`,
+`U12345DU1234567x` as `[redacted][redacted]x` and `bad\nU12345DU1234567`
+as `[redacted][redacted]`.
 
 If the reporter finds an account number in a key, it replaces the whole
 key with `[redacted]` wherever it appears.
+Each place the key appears ends a word, so an account number written right
+before or after it is still masked. Where the key and an account number
+overlap, the two are replaced by a single `[redacted]`. If two copies of the
+key overlap, the same redaction also covers the letters and digits touching
+either end, since they may be part of an account number. Letters and digits
+caught right between two places the key appears are masked when they hold a
+digit, since they may be the rest of an account number. The account field
+Pushover shows has the key replaced too.
 This includes a reconciliation key and a lost-heartbeat key when the journal
 names the paper account. For a repeating alert with a hidden key, ntfy tells
 you where to find the full key on the server. A failed unit's key names the
