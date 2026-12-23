@@ -14,6 +14,48 @@ import (
 // If the same residual returns at the close it is a new difference (ADR 0019,
 // amendment of 2026-10-21, point 6).
 func TestUnverifiableAlertThenMatchAndRecurringCloseDifference(t *testing.T) {
+	page := unverifiableAlertThenMatchAndClose(t, event.ReconciliationPayload{
+		Unreadable: []string{event.ReconciliationComponentCash},
+		Positions:  []event.AccountPosition{{InstrumentID: "SPY", Quantity: 9}},
+	})
+	const want = "unverifiable: the broker's total cash could not be read; SPY: book 10, expected 10, broker 9 (residual -1)"
+	if !strings.Contains(page.Body, want) {
+		t.Errorf("missing private position difference: %q", page.Body)
+	}
+	checkUnverifiablePublicBody(t, page.PublicBody, "SPY", "book 10", "expected 10", "broker 9", "residual -1")
+}
+
+func TestUnverifiableCashResidualIsPrivate(t *testing.T) {
+	page := unverifiableAlertThenMatchAndClose(t, event.ReconciliationPayload{
+		Unreadable: []string{event.ReconciliationComponentPositions}, TotalCash: 999.99, Currency: "USD",
+	})
+	for _, want := range []string{
+		"unverifiable: the broker's positions could not be read; total cash: book 1000.00",
+		"expected 1000.00 USD, broker 999.99 (residual -0.01)",
+		"cash is compared as one net total",
+	} {
+		if !strings.Contains(page.Body, want) {
+			t.Errorf("private alert missing %q: %q", want, page.Body)
+		}
+	}
+	checkUnverifiablePublicBody(t, page.PublicBody, "total cash:", "1000.00", "0.00", "999.99", "-0.01")
+}
+
+func checkUnverifiablePublicBody(t *testing.T, body string, private ...string) {
+	t.Helper()
+	if body == "" || !strings.Contains(body, "the reconciliation could not be verified") ||
+		!strings.Contains(body, "see the private channel") {
+		t.Errorf("want a public notice directing the owner to the private channel, got %q", body)
+	}
+	for _, fragment := range private {
+		if strings.Contains(body, fragment) {
+			t.Errorf("public alert exposes %q: %q", fragment, body)
+		}
+	}
+}
+
+func unverifiableAlertThenMatchAndClose(t *testing.T, obs event.ReconciliationPayload) report.Alert {
+	t.Helper()
 	opts := boostOptions(t, t.TempDir())
 	stop := startEngine(t, opts)
 	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), opts.build, 2)
@@ -27,10 +69,8 @@ func TestUnverifiableAlertThenMatchAndRecurringCloseDifference(t *testing.T) {
 		SettledCash: new(float64(1000)), TotalCash: 1000,
 	}
 	feed.send(event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, "book", book.AsOf, book)
-	obs := event.ReconciliationPayload{
-		AccountID: feed.account, ReconciliationID: "first", Trigger: event.ReconciliationTriggerMorning,
-		AsOf: boostSession(1).Add(-time.Hour), Unreadable: []string{event.ReconciliationComponentCash}, Positions: positions(9),
-	}
+	obs.AccountID, obs.ReconciliationID = feed.account, "first"
+	obs.Trigger, obs.AsOf = event.ReconciliationTriggerMorning, boostSession(1).Add(-time.Hour)
 	feed.send(event.ReconciliationEventType, event.ReconciliationSchemaVersion, "first", obs.AsOf, obs)
 	obs.ReconciliationID, obs.AsOf = "match", obs.AsOf.Add(time.Minute)
 	obs.Unreadable, obs.Positions, obs.TotalCash, obs.Currency = []string{}, positions(10), 1000, "USD"
@@ -70,9 +110,5 @@ func TestUnverifiableAlertThenMatchAndRecurringCloseDifference(t *testing.T) {
 		!strings.Contains(pages[1].Body, "close-snapshot:close") || !strings.Contains(pages[1].Body, "account is Halted") {
 		t.Fatalf("want only the initial and recurring difference alerts, got %+v", pages)
 	}
-	const residual = "SPY: book 10, expected 10, broker 9 (residual -1)"
-	if !strings.Contains(pages[0].Body, "unverifiable: the broker's total cash could not be read; "+residual) ||
-		strings.Contains(pages[0].PublicBody, residual) {
-		t.Errorf("want the residual in the private alert only, got %+v", pages[0])
-	}
+	return pages[0]
 }

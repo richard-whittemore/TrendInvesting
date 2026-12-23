@@ -251,6 +251,70 @@ func TestUnverifiableEvidenceHalts(t *testing.T) {
 	}
 }
 
+func TestObservationBeforeBookOmitsPositionAndCashResiduals(t *testing.T) {
+	obs := observed(1012.30, held("SPY", 146), held("TLT", 20))
+	obs.AsOf = closeAt.Add(-time.Minute)
+	r := classify(t, iraBook(), nil, obs)
+	const reason = "the observation as of 2025-03-04T20:59:00Z precedes the book as of 2025-03-04T21:00:00Z"
+	if r.Classification != event.ReconciliationUnverifiable || r.Action != event.ReconciliationActionHalt ||
+		!slices.Equal(r.Unverifiable, []string{reason}) || r.Detail != "unverifiable: "+reason {
+		t.Errorf("want a halt with only the timestamp reason, got %+v", r)
+	}
+}
+
+func TestBookCashFaultOmitsOnlyTheCashResidual(t *testing.T) {
+	book := reconcile.CashBook("snapshot:1", event.AccountCashSnapshotPayload{
+		AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{
+			AccountID: "ira", AsOf: closeAt, Currency: "USD", Positions: []event.AccountPosition{held("SPY", 147)},
+		},
+		TotalCash: 1e17,
+	})
+	r := classify(t, &book, nil, observed(512.30, held("SPY", 146)))
+	const position = "; SPY: book 147, expected 147, broker 146 (residual -1)"
+	if r.Classification != event.ReconciliationUnverifiable || r.Action != event.ReconciliationActionHalt ||
+		!strings.Contains(book.Fault, "the book's total cash") || !slices.Equal(r.Unverifiable, []string{book.Fault}) ||
+		r.Detail != "unverifiable: "+book.Fault+position {
+		t.Errorf("want a halt with the cash fault and only the SPY difference, got %+v", r)
+	}
+}
+
+func TestSkippedChangeOmitsItsPositionAndCashResiduals(t *testing.T) {
+	at := closeAt.Add(time.Hour)
+	fill := reconcile.FillChange(event.TargetWeightFillPayload{
+		FillID: "buy", InstrumentID: "TLT", Side: event.OrderSideBuy, Quantity: 3, Price: 1e17, FilledAt: at,
+	})
+	for _, tc := range []struct {
+		name   string
+		change reconcile.Change
+		reason string
+	}{
+		{"fill cash fault", fill, "fill buy:"},
+		{"fill scale", reconcile.Change{ID: "buy", Kind: reconcile.ChangeFill, InstrumentID: "TLT", At: at,
+			QuantityScale: event.FractionalQuantityScale, Shares: 30000, Cash: -30000}, "quantity scale"},
+		{"share overflow", reconcile.Change{ID: "split", Kind: reconcile.ChangeSplit, InstrumentID: "TLT", At: at,
+			NewShares: math.MaxInt64, OldShares: 1, Cash: 100}, "expected shares of TLT"},
+		{"unsupported action", reconcile.Change{ID: "delist", Kind: event.CorporateActionKindDelisting,
+			InstrumentID: "TLT", At: at}, "delisting"},
+		{"foreign dividend", reconcile.Change{ID: "div", Kind: reconcile.ChangeDividend, InstrumentID: "TLT",
+			At: at, Currency: "CAD", Cash: 100}, "pays cash in CAD"},
+		{"cash overflow", reconcile.Change{ID: "sell", Kind: reconcile.ChangeFill, InstrumentID: "TLT",
+			At: at, Shares: -1, Cash: math.MaxInt64}, "expected cash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := observed(212.30, held("SPY", 146), held("TLT", 23))
+			r := classify(t, iraBook(), []reconcile.Change{tc.change}, obs)
+			if r.Classification != event.ReconciliationUnverifiable || r.Action != event.ReconciliationActionHalt ||
+				len(r.Unverifiable) != 1 || !strings.Contains(r.Unverifiable[0], tc.reason) {
+				t.Fatalf("want a halt naming %q, got %+v", tc.reason, r)
+			}
+			want := "unverifiable: " + r.Unverifiable[0] + "; SPY: book 147, expected 147, broker 146 (residual -1)"
+			if r.Detail != want {
+				t.Errorf("detail %q, want %q", r.Detail, want)
+			}
+		})
+	}
+}
+
 func TestUnverifiableCashStillNamesEveryPositionResidual(t *testing.T) {
 	obs := observed(0, held("SPY", 146), held("TLT", 24))
 	obs.Unreadable, obs.Currency = []string{event.ReconciliationComponentCash}, ""
@@ -290,7 +354,8 @@ func TestUnverifiablePositionsStillNameTheCashResidual(t *testing.T) {
 		t.Errorf("cash: %+v", c)
 	}
 	const want = "unverifiable: the broker's positions could not be read" +
-		"; total cash: book 512.30, fills 0.00, commissions 0.00, dividends 0.00, cash in lieu 0.00, expected 512.30 USD, broker 512.29 (residual -0.01)"
+		"; total cash: book 512.30, fills 0.00, commissions 0.00, dividends 0.00, cash in lieu 0.00, expected 512.30 USD, broker 512.29 (residual -0.01)" +
+		"; cash is compared as one net total, IBKR's TotalCashValue, so unjournalled cash activities that offset one another are not detected"
 	if r.Detail != want {
 		t.Errorf("detail %q, want %q", r.Detail, want)
 	}

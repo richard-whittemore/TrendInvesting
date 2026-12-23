@@ -195,8 +195,9 @@ The rules are strict on purpose:
   beside the difference (`deposits and withdrawals` only when there was one). But two activities the journal has not recorded that cancel
   each other out (a $12.30 fee and a $12.30 credit, say) leave the total
   unchanged, so they are **not detected**, and a recorded dividend does not
-  prove that nothing else moved. Every result that compares cash says this in
-  its detail. Matching each cash activity to one of IBKR's own activity rows
+  prove that nothing else moved. The detail states this limit whenever it
+  reports a cash difference, including on an unverifiable result.
+  Matching each cash activity to one of IBKR's own activity rows
   is not built yet.
 
 ## What Degraded means here
@@ -249,11 +250,25 @@ Degraded account's scope includes what was already frozen. The alert repeats
 
 Read the full alert on your own ntfy server or the dashboard for the figures
 and the reasons a comparison failed. For an **unverifiable** result, the
-private alert lists those reasons first, then every unexplained difference
-the engine could calculate. For each position it names the instrument and
-shows the book quantity, the expected quantity after journalled changes,
-IBKR's quantity and the residual. It also shows any unexplained cash
-residual. The whole account stays **Halted**.
+private alert lists those reasons first, then the differences the engine
+can still verify. For each position it names the instrument and shows the
+book, expected and IBKR quantities in shares, including fractions. (An
+unexplained difference on a Degraded account still shows a fractional
+holding in ten-thousandths of a share, the form its journal records, so that
+replaying a recorded journal reproduces it exactly; showing shares there is
+not built yet.) The
+signed residual is IBKR's quantity minus the quantity expected after
+journalled changes. A cash difference includes the parts of the expected
+balance and the limit of comparing one net total.
+
+If the observation predates the book, the alert shows no residuals. If a
+fault prevents the engine from applying a journalled change, it leaves out
+the residual for that instrument and the cash difference. For example, if
+the engine cannot convert a TLT fill's value to cents, it can still show a
+SPY difference. A fault in the book's cash or an unknown cutoff for cash
+postings rules out only the cash comparison. The journal keeps the
+component figures for audit. An omitted residual does not mean the figures
+matched. The whole account stays **Halted**.
 
 Pushover carries a short page. The public ntfy relay
 names what is in doubt without figures. If the comparison could not be
