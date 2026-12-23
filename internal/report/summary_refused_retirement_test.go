@@ -74,7 +74,8 @@ func TestAProcessingFailureBesideARetirementNeverRetiresTheOrder(t *testing.T) {
 
 // TestAMarkNamingAnotherInputNeverLetsARetirementStand: a refusal mark beside
 // the retirement that names some other input is a record the summary cannot
-// read, so the order is never called retired on its strength.
+// read, so the order is never called retired on its strength (fail closed,
+// AGENTS.md; journal.Refusals).
 func TestAMarkNamingAnotherInputNeverLetsARetirementStand(t *testing.T) {
 	s := newStream(t)
 	s.decided(0, 0.98)
@@ -91,7 +92,8 @@ func TestAMarkNamingAnotherInputNeverLetsARetirementStand(t *testing.T) {
 // TestARefusedThenAcceptedRetirementRetiresOnTheAcceptedDay: only the
 // retirement the engine applies ends the order, so the refused one's day keeps
 // "send requested", and the accepted one's day lists it retired, once, and a
-// second pass over the same log says the same (a replay counts nothing twice).
+// second pass over the same log says the same (a replay counts nothing twice;
+// manual, "Reading the figures").
 func TestARefusedThenAcceptedRetirementRetiresOnTheAcceptedDay(t *testing.T) {
 	s := newStream(t)
 	s.decided(0, 0.98)

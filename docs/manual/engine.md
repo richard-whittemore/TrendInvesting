@@ -408,7 +408,8 @@ strategies do. The refusal still reaches the adapter, which still stops.
   Count only `accepted` rows. If a refusal cannot be paired with its input,
   unmarked fills show `not recorded`. Every query refuses a version 2 failure.
 - Other journal-query views, the comparison after the close, the daily summary
-  and the state page at the reporter's start still show or count a refused
+  (except for a retirement the engine refused: [alerts and
+  dashboard](alerts-and-dashboard.md), "Reading the figures") and the state page at the reporter's start still show or count a refused
   report like any other. The same applies to three of the
   adapter's own checks: which earlier runs' logs it still needs, whether an
   order is still open before planned maintenance, and whether the order named
