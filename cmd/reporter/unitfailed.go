@@ -661,7 +661,7 @@ type unitSample struct {
 // skips the whole unit step, keeping every record, and withholds the
 // heartbeat.
 func sampleUnits(systemctl string, units []string) (map[string]unitSample, error) {
-	return sampleUnitsFor(systemctl, units, "the trading units were not checked, so no unit is paged or resolved at this firing, the firing fails and no heartbeat ping is sent")
+	return sampleUnitsFor(systemctl, units, "the trading units were not checked, so there is no unit-failure backup page, reminder or resolution at this firing, the firing fails and no heartbeat ping is sent")
 }
 
 // sampleUnitsFor is sampleUnits with the consequence its error names for an
@@ -709,7 +709,8 @@ func showUnit(systemctl, unit string) (map[string]string, error) {
 // An ActiveState that is empty or not systemd's is not judged here: it is
 // unusable as recovery evidence (sampleUnitsFor), but it does not make the
 // invocation systemd named any less the run's identity, so the hook keys its
-// page by it as before (ADR 0019, "Alerting": each incident once).
+// page by it as before (docs/manual/server.md, "A failed unit": one page per
+// failure, keyed by systemd's invocation ID).
 func unitInvocation(systemctl, unit string) string {
 	props, err := showUnit(systemctl, unit)
 	if _, answered := props["ActiveState"]; err != nil || !answered {

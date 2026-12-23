@@ -456,6 +456,52 @@ func TestTheStateAtStartPageNamesAFailedTradingUnit(t *testing.T) {
 	}
 }
 
+// The startup alert is told from the usable samples whether or not another
+// trading unit's sample was usable; only the unit-failure step is skipped, so
+// that firing sends no unit-failure backup page, reminder or resolution, and
+// its error says only that (docs/manual/server.md, "A failed unit").
+func TestAnUnusableSampleSkipsTheUnitStepButNotTheStateAtStartPage(t *testing.T) {
+	withBaseline(t)
+	const engine, adapter = "ti-engine@boost.service", "ti-adapter-boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	// The adapter has an open unit-failure incident a resolution could end.
+	if err := notify(t, r, dir, systemd, twoChannels(), adapter); err != nil {
+		t.Fatal(err)
+	}
+	systemd.fail(engine)
+	systemd.state(adapter, "confused")
+	backups := map[string]int{ntfyHost: pagesFor(r, ntfyHost, engine), pdHost: pagesFor(r, pdHost, engine)}
+	// A log with nothing in force: only the failed engine makes a standing.
+	path := writeRun(t, dir, haltedEntries(t)[:3])
+	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+		"-units", engine + "," + adapter, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r})
+	if err == nil || !strings.Contains(err.Error(), "no unit-failure backup page, reminder or resolution at this firing") {
+		t.Errorf("err = %v, want one scoping the skip to the unit-failure step", err)
+	}
+	for _, host := range []string{ntfyHost, pdHost} {
+		if n := count(r.to(host), "state at reporter start"); n != 1 {
+			t.Errorf("%s took %d state-at-start pages, want 1: %v", host, n, r.to(host))
+		}
+		for _, m := range r.to(host) {
+			if strings.Contains(m, "state at reporter start") && !strings.Contains(m, engine) {
+				t.Errorf("%s: the state-at-start page does not name the failed engine: %q", host, m)
+			}
+		}
+		if n := pagesFor(r, host, engine); n != backups[host] {
+			t.Errorf("%s took %d unit-failure backup pages for the engine, want none: %v", host, n-backups[host], r.to(host))
+		}
+	}
+	if n := count(r.to(pdHost), "unit-failed:"+engine); n != 0 {
+		t.Errorf("%d unit-failure incident messages for the engine, want 0: %v", n, r.to(pdHost))
+	}
+	if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 0 {
+		t.Errorf("%d resolutions at a skipped step, want 0: %v", n, r.to(pdHost))
+	}
+}
+
 func TestAUnitCheckThatCannotRunIsAFailureNotASilence(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	systemd := newStandInSystemd(t)
@@ -641,9 +687,8 @@ func TestAnUnusableTradingSampleSkipsTheWholeUnitStep(t *testing.T) {
 // The hook that systemd handed no invocation (no MONITOR_ variables) names the
 // failed run by the InvocationID systemctl answers, even beside an empty or
 // unknown ActiveState: the state is recovery evidence only, and the run's
-// identity is what keys the page and its journal reason, so a later firing
-// that samples the same run failed is the same failure, not a second page
-// (ADR 0019, "Alerting": each incident once).
+// identity is what keys the page and its journal reason
+// (docs/manual/server.md, "A failed unit").
 func TestTheHookNamesTheRunBySystemdsInvocationBesideAnUnusableState(t *testing.T) {
 	const adapter = "ti-adapter-boost.service"
 	for name, state := range map[string]string{"empty": "", "unknown": "confused"} {
