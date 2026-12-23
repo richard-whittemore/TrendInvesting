@@ -301,24 +301,22 @@ does not fail a run. The versions and checksums are unchanged by this.
 
 - The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
   --retry-all-errors --connect-timeout 30 --max-time 300`. Use the default
-  shell and start each download block with `set -euo pipefail`. The guard
-  reads workflow `defaults`, the `defaults` of each job with a download or the
-  Go fetch, and the download steps line by line, not as YAML. So it refuses
-  there any `?`, `&`, `*` or `!` (explicit keys, anchors, aliases, tags), any
-  quoted key, and any comment inside `defaults` (on its own line or after a
-  value) or shallower than the step's keys, because each can hide a shell
-  override. It also refuses a workflow key, or a key of such a job, that is not
-  a plain lowercase name followed directly by its colon (`defaults :` is
-  refused), and any step in such a job that does not start with `      - ` and
-  keep its keys from column 8. Quoted values elsewhere are fine. The checksum
+  shell and start each download block with `set -euo pipefail`; a `shell:`
+  key anywhere in a workflow is refused. The guard reads workflows line by
+  line, not as YAML, so it refuses any workflow in `.github/workflows/` whose
+  text contains, anywhere: the word `defaults`; a `\u`, `\x` or `\U` escape;
+  an anchor, alias or tag at the start of a token (`&name`, `*name`, `!tag`);
+  an explicit key (`? `); or a quoted mapping key (`'key':`, `"key":`). Each
+  could hide a shell override, and none is needed. Layout, indentation and
+  comments are not checked. Quoted values are fine. The checksum
   check must immediately follow the fetch.
   The URL ends the curl command so the shell cannot exit successfully between
   the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
   `./scripts/go-mod-download.sh` in an unconditional step. These jobs and
-  their workflows set no `defaults`. Through that step,
-  use block mappings and align each step's keys with its first key after
+  their workflows set no `defaults` (the whole-file refusal above applies).
+  Through that step, use block mappings and align each step's keys with its first key after
   the dash. Only the step's own `run` is a command. Before the fetch, the
   guard accepts action steps, the pinned shellcheck setup and simple
   `true`, `echo` or `printf` commands. It reads those `run` blocks as
