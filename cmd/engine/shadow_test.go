@@ -445,6 +445,11 @@ func underRules(t *testing.T, header journal.LogHeader, rules string) journal.Lo
 // changeRecordedDecision alters the outcome of the first decision of
 // eventType in a group, as a log recorded under other rules holds it.
 func changeRecordedDecision(t *testing.T, eventType string) func([]journal.Entry) {
+	return changeRecordedOutcome(t, eventType, "decided-under-older-rules")
+}
+
+// changeRecordedOutcome is changeRecordedDecision with the outcome given.
+func changeRecordedOutcome(t *testing.T, eventType, outcome string) func([]journal.Entry) {
 	changed := false
 	return func(g []journal.Entry) {
 		for i := range g {
@@ -455,7 +460,7 @@ func changeRecordedDecision(t *testing.T, eventType string) func([]journal.Entry
 			if err := json.Unmarshal(g[i].Envelope.Payload, &payload); err != nil {
 				t.Fatal(err)
 			}
-			payload["outcome"] = "decided-under-older-rules"
+			payload["outcome"] = outcome
 			raw, err := json.Marshal(payload)
 			if err != nil {
 				t.Fatal(err)

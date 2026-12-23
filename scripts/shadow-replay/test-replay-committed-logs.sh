@@ -272,7 +272,7 @@ for blank in 'U+3164 \343\205\244' 'U+115F \341\205\237' 'U+1160 \341\205\240' \
 done
 result 'a FAIL after punctuation before a PASS' "- FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
 # The same code point inside the word, or a look-alike letter, leaves no four
-# ASCII letters to match, so anything but printable ASCII or a tab is refused.
+# ASCII letters to match, so anything but printable ASCII, a tab or U+2026 is refused.
 for hidden in 'U+034F F\315\217AIL' 'U+FE0F F\357\270\217AIL' 'U+0410 F\320\220IL'; do
   read -r name word <<<"$hidden"
   result "a FAIL holding $name before a PASS" "${word}: 1 undeclared difference(s)\n$exact\n" 0 FAIL
@@ -286,6 +286,11 @@ messages 'an em dash on standard error' 'reading \342\200\224 logs\n' "$exact\n"
 summary_result 'an unreadable report' "${bom}stand-in\n$exact\n" 0 FAIL
 grep -qx '(engine exited 0 but the report lacks a single complete final PASS or holds unreadable text)' "$work/summary" || fail "the summary page does not say an unreadable report may be the cause: $(cat "$work/summary")"
 result 'a report line with a tab' "compared\tlogs\n$exact\n" 0 PASS
+# The engine marks a shortened value and a masked account with U+2026, which
+# is visible and is no letter: it is read, and a verdict after it counts.
+ellipsis=$(printf '\342\200\246')
+result 'a report with a shortened value and a masked account' "reported difference: account <account ${ellipsis}67>: recorded \"xx${ellipsis}\n$exact$older\n" 0 PASS
+result 'a FAIL after an ellipsis before a PASS' "${ellipsis}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
 big=9223372036854775807 over=9223372036854775808
 result 'the largest session count' "PASS: every decision of $big session(s) in 1 log(s) matched production's exactly\n" 0 PASS
 result 'a session count beyond the engine' "PASS: every decision of $over session(s) in 1 log(s) matched production's exactly\n" 0 FAIL

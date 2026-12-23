@@ -2,9 +2,11 @@
 (docs/manual/shadow-replay.md, "In the release and nightly on main").
 The caller also checks the process exit status. With --none, check instead
 that the text on stdin, the engine's standard error, holds no verdict line.
-Text that holds anything but printable ASCII (space to tilde) and tabs (the
-newline that ends a line aside) fails either check, so a non-ASCII character
-anywhere, such as in a declaration's reason or path, fails the replay.
+Text that holds anything but printable ASCII (space to tilde), tabs and
+U+2026, with which the engine marks a shortened value or a masked account
+(the newline that ends a line aside), fails either check, so any other
+non-ASCII character, such as in a declaration's reason or path, fails the
+replay.
 """
 
 import re
@@ -22,12 +24,13 @@ PASS = re.compile(
 MAX_COUNT = 2**63 - 1
 
 
-# Printable ASCII and tabs, with only the newline that ends the line. Anything
-# else (a carriage return, a terminal code, a character that shows as blank or
+# Printable ASCII, tabs and U+2026 (its UTF-8 bytes; visible and no letter, so
+# it cannot hide or imitate a verdict word), with only the newline that ends
+# the line. Anything else (a carriage return, a terminal code, a character that shows as blank or
 # looks like a letter of PASS or FAIL) can make the reader see a verdict the
 # checks below do not count, so the whole text is refused (fail closed,
 # AGENTS.md rule 5).
-READABLE = re.compile(rb"[\t -~]*\n?")
+READABLE = re.compile(rb"(?:[\t -~]|\xe2\x80\xa6)*\n?")
 # Every line where PASS or FAIL comes before any letter counts as a verdict,
 # well formed or not, so a malformed earlier verdict cannot hide behind a
 # complete last line.

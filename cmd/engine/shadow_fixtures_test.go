@@ -429,6 +429,27 @@ func TestTheVerdictCheckAcceptsThisBuildsReport(t *testing.T) {
 	verdictCheckAccepts(t, report)
 }
 
+// TestTheVerdictCheckAcceptsAShortenedValueInAPass: the engine shortens a
+// long value with U+2026, so a passing report that quotes one, here in an
+// older-rules reported difference, is taken as a PASS by the strict verdict
+// check (docs/manual/shadow-replay.md, "In the release and nightly on main").
+func TestTheVerdictCheckAcceptsAShortenedValueInAPass(t *testing.T) {
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	older := rewriteLog(t, "older.log", recovery, underRules(t, recovery.Header, "1.20.0"), nil,
+		changeRecordedOutcome(t, event.TargetsDecidedEventType, strings.Repeat("x", 200)))
+	report, err := shadowReplayOf(t, current, older)
+	if err != nil {
+		t.Fatalf("an older-rules log failed the replay: %v\n%s", err, report)
+	}
+	for _, want := range []string{"reported difference: account joint", "xxx\u2026", "PASS: every decision of"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("the report does not state %q:\n%s", want, report)
+		}
+	}
+	verdictCheckAccepts(t, report)
+}
+
 // verdictCheckAccepts fails t unless the strict verdict check of the release
 // and the nightly run (scripts/shadow-replay/verdict.py) takes report as a
 // PASS. The script is read here, not by the child, so Go's test cache counts
