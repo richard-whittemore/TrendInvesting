@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -159,6 +160,29 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 		o.Terminal = true
 	}
 	return o, nil
+}
+
+// LearnListings marks IRA releases named in a broker snapshot by account,
+// client order ID and instrument (ADR 0026, point 2, note of 2026-12-18).
+// Even a refused snapshot can identify an order. A later omission cannot
+// undo the evidence, and a listing alone neither fills nor ends an order.
+func (r *OrderReports) LearnListings(in Envelope) {
+	var p struct {
+		AccountID  string `json:"account_id"`
+		OpenOrders []struct {
+			ClientOrderID string `json:"client_order_id"`
+			InstrumentID  string `json:"instrument_id"`
+		} `json:"open_orders"`
+	}
+	if json.Unmarshal(in.Payload, &p) != nil {
+		return
+	}
+	for _, l := range p.OpenOrders {
+		if o, ok := r.Order(l.ClientOrderID); ok && l.ClientOrderID != "" &&
+			o.Released.AccountID == p.AccountID && o.Released.InstrumentID == l.InstrumentID {
+			o.Venue = true
+		}
+	}
 }
 
 // Refused reads, from a venue's report in that the run refused, only which

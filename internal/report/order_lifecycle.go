@@ -197,6 +197,10 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 					o.State = LifecycleReleased
 				}
 			}
+			if e.Type == event.BrokerSnapshotEventType && isMomentum(strategyID) {
+				reports.LearnListings(e)
+				continue
+			}
 			if e.Type == event.RebalanceClearedEventType {
 				switch {
 				case boost != nil:

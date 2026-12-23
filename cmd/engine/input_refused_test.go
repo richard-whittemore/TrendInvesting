@@ -12,6 +12,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	orderreport "github.com/richard-whittemore/TrendInvesting/internal/report"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
@@ -65,6 +66,28 @@ func TestShadowReplayDeclaresListedIRARetirement(t *testing.T) {
 	// The old engine accepted the retirement and emitted nothing for it.
 	r.Entries = slices.DeleteFunc(r.Entries, func(e journal.Entry) bool { return e.Envelope.ID == "input-refused:"+id })
 	before := rewriteLog(t, "before.log", r, underRules(t, r.Header, "1.45.0"), nil, nil)
+	entries := recoverFile(t, before).Entries
+	old, err := restart.ReadEndState(entries, o.AccountID, "before.log")
+	if err != nil || old.Rebalance == nil || !slices.Equal(old.Rebalance.ClientOrderIDs, end.Rebalance.ClientOrderIDs) {
+		t.Errorf("1.45.0 restart lost the listed order: %+v, %v", old.Rebalance, err)
+	}
+	approval := event.OperatorRunApprovedPayload{AccountID: o.AccountID, Momentum: &event.MomentumStateInForce{RebalanceInProgress: end.Rebalance}}
+	if err := restart.CheckRebalanceInProgress(entries, approval, "before.log"); err != nil {
+		t.Errorf("approval carrying the listed order: %v", err)
+	}
+	omitted := *end.Rebalance
+	omitted.ClientOrderIDs = slices.DeleteFunc(slices.Clone(omitted.ClientOrderIDs), func(id string) bool { return id == o.ClientOrderID })
+	approval.Momentum.RebalanceInProgress = &omitted
+	if err := restart.CheckRebalanceInProgress(entries, approval, "before.log"); err == nil || !strings.Contains(err.Error(), o.ClientOrderID) {
+		t.Errorf("approval omitting the listed order: %v", err)
+	}
+	orders, _, err := orderreport.OrderLifecycles(entries, event.TargetWeightStrategyMomentum)
+	if err != nil || !slices.ContainsFunc(orders, func(order orderreport.Order) bool {
+		return order.ClientOrderID == o.ClientOrderID && order.State == orderreport.LifecycleReleased
+	}) {
+		t.Errorf("1.45.0 report lost the listed release: %v", err)
+	}
+
 	repo := filepath.Join("..", "..")
 	report, err := shadowReplayOf(t, "-repo", repo, before)
 	if err == nil || !strings.Contains(report, "FAIL: 1 undeclared difference(s)") || !strings.Contains(report, "input-refused:"+id) {

@@ -184,6 +184,13 @@ check both sells at IBKR before you approve.
 rebalance in progress`), or, after a clearance, because the approval states none;
 nothing runs until both match.
 
+**An IRA order that IBKR listed can still be working.** Rules before
+1.46.0 could accept a retirement as never sent after IBKR had
+[listed the order](momentum.md#an-ira-order-ibkr-listed). When reading
+such a log, `operator approve` and the engine keep that order in the
+rebalance until a terminal report, a full fill or a clearance ends it.
+The engine refuses an approval that leaves it out.
+
 **The IRA records which approval it accepted.** A Momentum log may
 contain refused inputs, including other approvals. The
 `strategy.run.approval-accepted` decision states the rebalance carried in

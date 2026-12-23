@@ -301,6 +301,27 @@ func TestAnUnmarkedClearanceForAnotherAccountClearsNothing(t *testing.T) {
 	}
 }
 
+// Even a refused snapshot can name the last working order. An older log
+// may have no refusal mark on its retirement (ADR 0026, note of 2026-12-18).
+func TestUnmarkedRetirementOfTheLastListedBuy(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	orders := run.month()
+	o := orders[0]
+	run.refusedRecord(event.BrokerSnapshotEventType, 99, listingOf(t, o.ClientOrderID, o.AccountID, o.InstrumentID).Envelope.Payload)
+	for _, buy := range orders {
+		run.retire(buy)
+	}
+	entries := unmarked(run.recorder.Entries())
+	end, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
+	if err != nil || end.Rebalance == nil || strings.Join(end.Rebalance.ClientOrderIDs, ",") != o.ClientOrderID {
+		t.Fatalf("rebalance = %s, %v, want only %s", describeRebalance(end.Rebalance), err, o.ClientOrderID)
+	}
+	empty := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+	if err := restart.CheckRebalanceInProgress(entries, empty, "run-1.log"); err == nil || !strings.Contains(err.Error(), "ends mid-rebalance") {
+		t.Errorf("approval stating no rebalance: %v", err)
+	}
+}
+
 // TestADryRunLogEndsWithNoRebalance: a dry-run ends each order it releases
 // with its own synthetic cancel (ADR 0026, point 3, "Mode").
 func TestADryRunLogEndsWithNoRebalance(t *testing.T) {

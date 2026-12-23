@@ -66,36 +66,57 @@ func TestRetiredOrdersEndARebalanceInProgress(t *testing.T) {
 func TestMomentumRetirementAfterIBKRListing(t *testing.T) {
 	orders := januaryReleases(t)
 	first := orders[0]
+	otherID, otherInstrument, otherAccount := first, first, first
+	otherID.ClientOrderID, otherInstrument.InstrumentID, otherAccount.AccountID = "another-order", "OTHER", "joint"
+	const held = "withheld:rebalance-in-progress"
 	for _, tc := range []struct {
-		name, listed, february string
+		name            string
+		listed          event.OrderReleasedPayload
+		owner, february string
+		stale           bool
 	}{
-		{"listed", first.ClientOrderID, "withheld:rebalance-in-progress"},
-		{"unlisted", "another-order", "decided:"},
+		{"listed", first, "", held, false},
+		{"owner", first, "owner", held, false},
+		{"unlisted", otherID, "", "decided:", false},
+		{"other instrument", otherInstrument, "", "decided:", false},
+		{"other account", otherAccount, "", "decided:", false},
+		{"refused snapshot", first, "", held, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refusals := map[string]string{}
-			if tc.listed == first.ClientOrderID {
-				refusals["order-retired:"+first.ClientOrderID] = "a venue record names"
+			if tc.february == held {
+				refusals["retired:"+first.ClientOrderID] = "a venue record names"
+			}
+			if tc.stale {
+				refusals["broker:2025-02-26"] = "does not follow the last"
+			} else if tc.listed.AccountID != iraAccount {
+				refusals["broker:2025-02-26"] = "broker snapshot for account"
 			}
 			r := simulateMomentum(t, momentumOptions{silentVenue: true, refusals: refusals, beforeClose: func(s *stream, session string) []event.Envelope {
 				open := []event.BrokerOrder{}
+				at := closeOf(session)
+				account, asOf := iraAccount, at
 				switch session {
 				case "2025-02-26":
-					open = append(open, event.BrokerOrder{BrokerOrderID: "ib-1", ClientOrderID: tc.listed,
-						InstrumentID: first.InstrumentID, Side: first.Side, RemainingQuantity: first.Quantity, Status: event.BrokerOrderWorking})
-				case "2025-02-27":
+					o := tc.listed
+					open = append(open, event.BrokerOrder{BrokerOrderID: "ib-1", ClientOrderID: o.ClientOrderID,
+						InstrumentID: o.InstrumentID, Side: o.Side, RemainingQuantity: o.Quantity, Status: event.BrokerOrderWorking})
+					account = o.AccountID
+					if tc.stale {
+						asOf = closeOf("2025-02-25")
+					}
+				case "2025-02-25", "2025-02-27":
 				case "2025-02-28":
 					var out []event.Envelope
 					for _, o := range orders {
-						out = append(out, retiredAt(t, s, "order-retired:"+o.ClientOrderID, session, o))
+						out = append(out, retired(t, s, o, at, tc.owner))
 					}
 					return out
 				default:
 					return nil
 				}
-				at := closeOf(session)
 				return []event.Envelope{s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:"+session, at,
-					event.BrokerSnapshotPayload{AccountID: iraAccount, AsOf: at, NetLiquidation: 10000, ExcessLiquidity: 10000,
+					event.BrokerSnapshotPayload{AccountID: account, AsOf: asOf, NetLiquidation: 10000, ExcessLiquidity: 10000,
 						Positions: []event.BrokerPosition{}, OpenOrders: open})}
 			}})
 			if got := withheldReasons(t, r); !equalStrings(got, []string{"decided:", tc.february}) {

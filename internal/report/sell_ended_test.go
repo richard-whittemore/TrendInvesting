@@ -432,6 +432,13 @@ func TestARetirementTheEngineRefusesPagesNothingAndDoesNotStopTheBuyPhase(t *tes
 			r.acknowledge(o, at)
 			r.sellRetire(at.Add(time.Minute), o)
 		},
+		"after an IBKR listing": func(r *logRun, o event.OrderReleasedPayload) {
+			r.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", at,
+				event.BrokerSnapshotPayload{AccountID: o.AccountID, AsOf: at, Positions: []event.BrokerPosition{},
+					OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-1", ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID,
+						Side: o.Side, RemainingQuantity: o.Quantity, Status: event.BrokerOrderWorking}}})
+			r.sellRetire(at.Add(time.Minute), o)
+		},
 	}
 	for name, refused := range cases {
 		t.Run(name, func(t *testing.T) {

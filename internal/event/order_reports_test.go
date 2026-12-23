@@ -336,6 +336,26 @@ func TestAPaperOrderTheAdapterNeverSentIsWorkingUntilTheOwnersClearance(t *testi
 	}
 }
 
+// A readable listing alone prevents retirement, even when other fields
+// cannot be read. It neither fills nor ends the order (ADR 0026, point 2).
+func TestOrderReportsLearnListings(t *testing.T) {
+	r := event.NewOrderReports()
+	r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA"})
+	o, _ := r.Order("tw-a")
+	snapshot := func(raw string) {
+		r.LearnListings(event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(raw)})
+	}
+	snapshot(`{"account_id":"ira","open_orders":"unavailable"}`)
+	if o.Venue {
+		t.Fatal("an unreadable list named an order")
+	}
+	snapshot(`{"account_id":"ira","positions":"unavailable","open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`)
+	snapshot(`{"account_id":"ira","open_orders":[]}`)
+	if !o.Venue || o.Terminal || o.Filled != 0 {
+		t.Errorf("listed order = %+v, want named and still working unfilled", o)
+	}
+}
+
 // TestOrderReportsRetiresOnlyAnOrderNoVenueReceived: the adapter's or the
 // owner's retirement of a released order ends it as terminal, but only for
 // an order no venue has said anything of: one a lifecycle report or a fill

@@ -172,8 +172,8 @@ func cannotReadBack(logName string, err error) error {
 //     wherever it stands, counts for nothing (the log commits a refused
 //     approval with no mark of the refusal);
 //   - the orders are the run's own risk.order.released decisions and its
-//     dry-run synthetic reports, and the venue's lifecycle reports and
-//     fills, the retirements and the owner's clearances it was sent, read by
+//     dry-run synthetic reports, and the venue's listings, lifecycle reports
+//     and fills, the retirements and the owner's clearances it was sent, read by
 //     the rule the momentum run applies and the reporter reads the log by
 //     (event.OrderReports), so a report or clearance that rule refuses is not
 //     taken as read here either. Nor is one the log marks as refused
@@ -268,6 +268,10 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 			continue
 		}
 		switch env.Type {
+		case event.BrokerSnapshotEventType:
+			// Before 1.46.0 a listed order's retirement may have no refusal
+			// mark. The listing still rules it out (ADR 0026, point 2).
+			reports.LearnListings(env)
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
 			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.LimitOrderLifecycleInputVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil && p.AccountID == accountID {

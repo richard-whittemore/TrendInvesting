@@ -101,6 +101,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   never sent, until a fresh check passes or the pre-close cut-off retires
   it; a hand-over by which IBKR's answer is more than 2 minutes old sends
   nothing and stops for a person (ADR 0026; `docs/manual/order-lifecycle.md`).
+  From rules 1.46.0, an [IRA order IBKR listed](docs/manual/momentum.md#an-ira-order-ibkr-listed)
+  cannot be retired as never sent. Fresh-run approval checks listings in
+  older logs too.
 - An account read at a start or reconnect that IBKR answers without the
   positions or the cash, with **no order due**, makes the adapter **wait and
   read again** (1, 5, 15, then every 30 minutes; nothing is sent meanwhile)

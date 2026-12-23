@@ -266,8 +266,10 @@ and the order has since disappeared from the list. This applies to both
 the adapter's automatic retirement and your `relay.py retire` command
 (ADR 0026, point 2, note of 2026-12-18).
 
-The engine records the refusal and leaves the order open. Check the order
-and any fills at IBKR before following the [restart procedure](restart.md).
+Even if the engine refuses a snapshot, for example because it arrived out
+of order, a readable listing for this account still blocks retirement. The
+engine records the retirement refusal and leaves the order open. Check the
+order and any fills at IBKR before following the [restart procedure](restart.md).
 Other orders that never went out can still be retired.
 
 ## The hard limits in plain words

@@ -1569,9 +1569,7 @@ func (h *Handler) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, erro
 	if err != nil {
 		return nil, fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
-	if h.momentum != nil {
-		h.momentum.learnListings(p.OpenOrders)
-	} else {
+	if h.momentum == nil {
 		h.learnListings(p.OpenOrders)
 	}
 	return h.observed(in, p.AsOf, obs)
