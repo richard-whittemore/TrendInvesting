@@ -527,7 +527,8 @@ func accountPasses(seen []byte, record func(start, end int)) {
 // (ADR 0028; docs/manual/alerts-and-dashboard.md, "Account numbers on the
 // phone"). A Go escape strconv parses ends before the tail. One it cannot
 // parse (a JSON surrogate, a C-style escape) fails closed: the first
-// account-shaped tail is masked.
+// account-shaped tail is masked, found in one pass so a long malformed token
+// cannot spend the service deadline.
 func escapedAccountTail(token string) int {
 	if _, _, tail, err := strconv.UnquoteChar(token, 0); err == nil {
 		if accountid.Is(tail) {
@@ -535,12 +536,7 @@ func escapedAccountTail(token string) int {
 		}
 		return -1
 	}
-	for i := 2; i < len(token); i++ {
-		if accountid.Is(token[i:]) {
-			return i
-		}
-	}
-	return -1
+	return accountid.FirstSuffix(token, 2)
 }
 
 // redactSpans replaces each merged span with one redaction, so no digit of
