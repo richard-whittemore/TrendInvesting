@@ -359,6 +359,7 @@ func TestJournalReductionIgnoresLoginMentions(t *testing.T) {
 		{"monitor: IBC: Login has completed\n", ""},
 		{completed + "\n" + logout + "\n2026-11-20 " + completed + "\n", logout},
 		{completed + "\n" + logout + "\n99:99:99 " + completed + "\n", logout},
+		{completed + "\n" + logout + "\n2026-02-29 13:05:45:805 " + completed + "\n", logout},
 		{"2026-11-20 13:05:45:805 " + completed + "\n", "2026-11-20 13:05:45:805 " + completed},
 		{"IBC: detected dialog entitled: Second Factor Authentication; event=Opened\n", ""},
 	} {
