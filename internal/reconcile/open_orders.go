@@ -574,14 +574,12 @@ func (o OpenOrder) faults() []string {
 	return faults
 }
 
-// containment is a finding for each instrument whose working sells exceed its
-// holding (ADR 0019, "Working sell quantity never exceeds the holding"), by
-// instrument. Holdings that were not read prove nothing here; the result is
-// then unverifiable.
+// containment reports working sells above the holding in instrument order
+// (ADR 0019, "Working sell quantity never exceeds the holding"). It counts
+// duplicate rows separately to fail closed. Deduplicating by broker ID risks
+// understating how much could execute. Unread holdings leave the result
+// unverifiable, but an overflow exceeds every representable holding.
 func containment(observed OpenOrdersObservation) []OrderFinding {
-	if observed.Holdings == nil {
-		return nil
-	}
 	sells := map[string]int64{}
 	overflow := map[string]bool{}
 	for _, o := range observed.Orders {
@@ -599,16 +597,20 @@ func containment(observed OpenOrdersObservation) []OrderFinding {
 	var findings []OrderFinding
 	for _, id := range slices.Sorted(maps.Keys(sells)) {
 		holding := observed.Holdings[id]
-		if !overflow[id] && sells[id] <= holding {
+		if !overflow[id] && (observed.Holdings == nil || sells[id] <= holding) {
 			continue
 		}
-		held := event.FormatQuantity(holding, observed.QuantityScale)
 		var detail string
 		if overflow[id] {
-			detail = fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s exceed the largest representable quantity, so they could open a short even with %s held", id, held)
+			detail = fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s exceed the largest representable quantity, so they could open a short", id)
+			if observed.Holdings == nil {
+				detail += ". The holding was not read."
+			} else {
+				detail += " even with " + event.FormatQuantity(holding, observed.QuantityScale) + " held"
+			}
 		} else {
 			detail = fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s %s exceed the %s held, so they could open a short",
-				event.FormatQuantity(sells[id], observed.QuantityScale), id, held)
+				event.FormatQuantity(sells[id], observed.QuantityScale), id, event.FormatQuantity(holding, observed.QuantityScale))
 		}
 		findings = append(findings, OrderFinding{
 			Kind: OrderContainment, InstrumentIDs: []string{id}, Holding: holding, WorkingSells: sells[id],
