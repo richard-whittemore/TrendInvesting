@@ -446,6 +446,15 @@ program's as larger than expected, or still working after its end
 ([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
 A log in which that changed a decision fails until you have looked at it.
 
+1.46.0 has no file either. It changes a decision only where a snapshot left
+out, or sent as `null`, a total cash, net liquidation or excess liquidity,
+repeated a top-level field, or left net liquidation out beside IBKR's figure
+at the read ([reconciliation](reconciliation.md), "What the adapter sends").
+No writer in this project sends such a snapshot. A declaration broad enough
+to cover these would also cover unrelated changes to the same records, so
+none is made: any log in which this change altered a decision fails until a
+person has looked at it.
+
 ## At a fresh-run approval
 
 Run it before you approve a fresh run on a new build
