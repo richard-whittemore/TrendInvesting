@@ -53,6 +53,7 @@ class Decide(unittest.TestCase):
                      "cmd/engine/testdata/shadow-replay/boost-1.34.0.log",
                      "scripts/shadow-replay/engine-program.sh",
                      "scripts/shadow-replay/replay-committed-logs.sh",
+                     "scripts/shadow-replay/verdict.py",
                      "scripts/shadow-replay/write-release-result.sh"]:
             with self.subTest(path=path):
                 self.assertEqual(run([path], ["v0.1.0"]), ("create", "v0.1.1"))
