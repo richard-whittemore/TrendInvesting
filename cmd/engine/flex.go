@@ -227,6 +227,11 @@ func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input e
 		default:
 		}
 		in.Sequence = next
+		// One group per input ID (ADR 0027, amendment "re-delivery on
+		// request"): a record whose ID the log already holds is not applied.
+		if taken, ok := l.recorder.Committed(in.ID); ok {
+			return next, fmt.Errorf("engine: Flex input %s has an ID the log already holds at sequence %d, so it is not applied and the run stops", in.ID, taken.Input.Sequence)
+		}
 		_, err := engine.Apply(ctx, in)
 		if committed, ok := l.recorder.Committed(in.ID); !ok || committed.Input.Sequence != next {
 			if err == nil {

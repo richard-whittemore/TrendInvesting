@@ -206,7 +206,8 @@ func (l *failingRecordingLog) Sync() error {
 
 // An operator record delivered in the same exchange that takes the adapter
 // input's ID stops the run before the adapter input is applied, so the log
-// never holds two groups with one ID.
+// never holds two groups with one ID (ADR 0027, amendment "re-delivery on
+// request").
 func TestDeliveredRecordTakingTheAdapterIDStopsBeforeApply(t *testing.T) {
 	for _, emission := range []string{"valid", "unstampable"} {
 		t.Run(emission, func(t *testing.T) {
@@ -262,6 +263,86 @@ func TestDeliveredRecordTakingTheAdapterIDStopsBeforeApply(t *testing.T) {
 			}
 			if n != 1 {
 				t.Errorf("%d groups with ID %s, want 1 (inputs %v)", n, id, inputIDs(r))
+			}
+		})
+	}
+}
+
+// A pending operator or Flex record whose ID the log already holds, from an
+// earlier adapter input or an earlier record, is not applied: the run stops
+// before it, reporting the last sequence committed, and nothing after it is
+// applied, so the log holds one group per ID (ADR 0027, amendment
+// "re-delivery on request").
+func TestAPendingRecordWhoseIDIsCommittedStopsBeforeApply(t *testing.T) {
+	first := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
+	second, third := first.Add(time.Hour), first.Add(2*time.Hour)
+	for _, kind := range []string{"operator", "copy", "flex"} {
+		t.Run(kind, func(t *testing.T) {
+			logPath, ledgerPath := instanceDirs(t, "joint")
+			applied := false
+			handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.ID == "adapter:2" {
+					applied = true
+				}
+				return nil, nil
+			})
+			engine, r, err := durableWiring(t, logPath, flexHash, handler, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inbox := directInbox(t, r, flexHash)
+			guard := &wireGuard{}
+			// taken is the ID the colliding record carries; the earliest
+			// record is delivered first, at sequence 2.
+			taken := operatorRecord(t, first).ID
+			switch kind {
+			case "operator":
+				taken = operatorRecord(t, second).ID
+				writeOperatorRecord(t, inbox.dir, second)
+				writeOperatorRecord(t, inbox.dir, third)
+			case "copy":
+				rec := operatorRecord(t, first)
+				if err := os.WriteFile(filepath.Join(inbox.dir, "zz-copy.json"), rec.Encode(), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "flex":
+				taken = "ibkr-flex:T1"
+				writeFile(t, ledgerPath, ledgerRecord("T1"))
+				ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ledger.recorder = r
+				guard.ledger = ledger
+			}
+			writeOperatorRecord(t, inbox.dir, first)
+			firstID := operatorRecord(t, first).ID
+			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
+			adapterID := taken
+			if kind == "copy" {
+				adapterID = "adapter:1"
+			}
+			if _, err := engine.Apply(t.Context(), adapterInput(t, adapterID, 1, flexHash)); err != nil {
+				t.Fatal(err)
+			}
+			reply, err := decide(t.Context(), adapterInput(t, "adapter:2", 2, flexHash))
+			guard.awaitIdle()
+			if reply.ID != "" || err == nil || guard.failure() == nil {
+				t.Fatalf("reply=%q, err=%v, stop=%v", reply.ID, err, guard.failure())
+			}
+			if applied {
+				t.Error("the adapter input was applied after a pending record collided")
+			}
+			var seq *transport.SequencedError
+			if !errors.As(err, &seq) || seq.Sequence != 2 || !strings.Contains(err.Error(), "through sequence 2") {
+				t.Errorf("reply error = %v, want it to state sequence 2 as the last committed", err)
+			}
+			want := []string{adapterID, firstID}
+			if got := inputIDs(r); strings.Join(got, ",") != strings.Join(want, ",") {
+				t.Errorf("inputs = %v, want %v", got, want)
+			}
+			if kind == "operator" && inbox.delivered[operatorRecord(t, third).ID] {
+				t.Error("a record after the collision was delivered")
 			}
 		})
 	}

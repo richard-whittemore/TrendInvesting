@@ -261,8 +261,15 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 // note. An ordinary handler refusal is noted beside r. One the handler
 // counted and then failed on (event.ProcessingFailedError) is delivered, and
 // returned as failed too, so the run stops (ADR 0027, note of 2026-12-17).
+// A record whose ID the log already holds, under an earlier input or an
+// earlier copy of the record, is not applied: it stays in the inbox and the
+// run stops, so the log holds one group per input ID (ADR 0027, amendment
+// "re-delivery on request").
 func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inboxRecord, next uint64) (after uint64, failed error) {
 	name := r.name
+	if taken, ok := b.recorder.Committed(r.ID); ok {
+		return next, fmt.Errorf("engine: operator record %s has ID %s, which the log already holds at sequence %d, so it is not applied and the run stops", name, r.ID, taken.Input.Sequence)
+	}
 	_, err := engine.Apply(ctx, r.Envelope(next, b.strategyVersion, b.configurationHash))
 	if committed, ok := b.recorder.Committed(r.ID); !ok || committed.Input.Sequence != next {
 		if err == nil {

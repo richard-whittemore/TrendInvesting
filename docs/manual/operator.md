@@ -148,7 +148,13 @@ marker, though its input may be in the log. An instruction with that marker, or 
 in the engine's log folder (including the one a crash resume continues), is
 never recorded again, so moving a damaged log into `quarantine`, or
 starting a run with its log in another folder, does not replay old
-instructions. Leave the markers in place.
+instructions that have a marker. An instruction without one (its recording
+failed part-way) is skipped only while a log holding it stays in the
+engine's log folder: quarantine that log, or start in another folder, and it
+can be delivered again, so move or delete its inbox file first. Leave the
+markers in place. Two inbox files holding the same instruction, or an
+instruction whose ID the log already holds, stop the run before it is
+recorded again ([engine](engine.md), "which the log already holds").
 
 Your instructions count in the order of the times they state (ADR 0019,
 amendment of 2026-10-17, "operator instructions count in the order of the
@@ -199,8 +205,13 @@ has reached the most records a run holds, or one input deciding more than a
 run takes from one input), the refusal's `sequence` is the number of the
 last instruction that was, says the adapter's input was not recorded, and
 the run stops: a log missing a number could never be resumed, so the run
-stops where its log ends, and resumed, the adapter's next input carries the
-number after it. The same holds with no instruction recorded first: when
+stops where its log ends. The adapter does not renumber its input: it
+retries it with the number it first sent. When an instruction was recorded
+before it, that number is taken, so a resumed engine refuses the retry as
+out of order and the adapter stops for a person ([engine](engine.md), "was given sequence
+N and not recorded"). The refusal's text in the adapter's log says
+`recorded through sequence` and the number; the engine's own stop message
+does not. The same holds with no instruction recorded first: when
 the engine cannot record the adapter's input for either of those reasons,
 its number is used up, so the refusal says so and the run stops; resumed, the
 adapter's next input carries the input's own number again. (Before this
