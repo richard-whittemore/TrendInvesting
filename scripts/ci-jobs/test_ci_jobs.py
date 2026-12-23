@@ -553,7 +553,8 @@ def plain_form_refusal(workflow):
     "Retried downloads").
 
     Outside block scalars, comments and ${{ }} expressions, a quote, '{' or '[' anywhere refuses the whole file:
-    quoted and flow values are the forms a line scanner could misread as job or step boundaries.
+    quoted and flow values are the forms a line scanner could misread as job or step boundaries. An expression
+    holding a key separator, a comment start or an unbalanced quote, or followed directly by #, refuses it too.
     """
     # The jobs section must start at its one plain key, or quoted text could hold a second jobs: line.
     if re.findall(r"(?m)^jobs\b.*$", workflow) != ["jobs:"] or re.search(r"(?m)^(?:[{\[]|---|\.\.\.)", workflow):
@@ -570,8 +571,14 @@ def plain_form_refusal(workflow):
         block_indent = None
         if text.startswith("#"):
             continue
-        text = re.sub(r"[ \t]#.*$", "", EXPRESSION.sub("", text))
-        if re.search(r"""['"{\[]""", text):
+        # YAML starts a comment only at a # after whitespace; strip it before reading expressions.
+        text = re.sub(r"[ \t]#.*$", "", text)
+        expressions = EXPRESSION.findall(text)
+        hidden = "}}#" in text or any(re.search(r":[ \t]|[ \t]#", e) or e.count("'") % 2 or e.count('"') % 2
+                                      for e in expressions)
+        # A placeholder keeps the expression's place, so text around it is read as it stands.
+        text = EXPRESSION.sub("x", text)
+        if hidden or re.search(r"""['"{\[]""", text):
             return f"line {number}: a quote, '{{' or '[' outside a block scalar in jobs: refuses the file"
         item = re.match(r"(?:-[ \t]+)+", text)
         if item:
@@ -1278,7 +1285,10 @@ jobs:
                               ('  "other":\n    steps:\n      - run: ./scripts/go-mod-download.sh\n', 1),
                               ('      - name: done\n        env:\n          NOTE: "{"\n', 3),
                               ("      - name: done\n        env:\n          it's#C: done\n", 3),
-                              ("      - {name: done, run: make mutation}\n", 1)):
+                              ("      - {name: done, run: make mutation}\n", 1),
+                              # An expression cannot hide a quote behind #, or hold a key separator.
+                              ('      - name: done\n        env:\n          NOTE ${{ github.run_id }}#: "y\n', 3),
+                              ('      - run: ${{ x: "y }}\n', 1)):
             with self.subTest(added=added):
                 changed = workflow + added
                 self.assertEqual(plain_form_refusal(changed), f"line {lines + offset}: a quote, '{{' or '[' outside "

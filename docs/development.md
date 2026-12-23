@@ -352,7 +352,12 @@ does not fail a run. The versions and checksums are unchanged by this.
   quoted or flow value is read, so none can supply or hide a job or
   step boundary. Write a list as a block sequence (`- item` lines), a
   command that needs quotes as a block scalar, and a condition with
-  quotes inside `${{ }}`. The file must have exactly one `jobs` line,
+  quotes inside `${{ }}`. Write a string that would read as a number
+  (a version such as `3.10`) as a `>-` block scalar or `${{ '3.10' }}`.
+  An expression that holds `: `, ` #` or an unbalanced quote, or is
+  followed directly by `#`, also refuses the file; the guard strips
+  comments first, then reads each expression as one plain word.
+  The file must have exactly one `jobs` line,
   written `jobs:` with nothing after it, and no line starting with `{`,
   `[`, `---` or `...`. Other workflows are not read by this guard.
 
