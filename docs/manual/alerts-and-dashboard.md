@@ -38,7 +38,9 @@ Healthchecks heartbeat is capital-safety and remains outside the reporter.
 Gateway logout, reset waits, data jobs, Flex, memory, CPU steal and the network watchdog. The rule is **a page only when it makes sense**: the orchestrator acts on operational alerts first.
 With `TI_ESCALATE_AFTER` at its default `session`, an operational incident reaches
 Pushover only when a session is near: weekdays 05:30–16:00 ET on an NYSE session
-day. The period ends at 16:00 ET even on an NYSE early-close day (a 13:00 close), on purpose: post-close work on a short day still happens in it, so it still pages. Outside that period it stays on the alerts repository and ntfy. An incident
+day. The period still ends at 16:00 ET on an NYSE early-close day (a 13:00
+close), on purpose: jobs that run after a short day's close still fall inside
+it, so their failures still page. Outside that period it stays on the alerts repository and ntfy. An incident
 still open at the next session-near period pages then, once, followed by the
 hourly reminder for incident kinds that support reminders; timer-job failures do not repeat
 (see the failed-unit row under “What can go wrong”). Weekends and NYSE holidays are skipped. This is both the shipped
