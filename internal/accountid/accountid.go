@@ -39,3 +39,54 @@ func Replace(s string, repl func(id string) string) string {
 		return repl(t)
 	})
 }
+
+// FirstSuffix returns the first position i at or after from for which
+// Is(s[i:]) holds, or -1 if there is none. It reads s once from the end and
+// then judges each suffix in constant time, so a long run such as DUDUDU…
+// with no digit costs linear time, where calling Is on every suffix would
+// cost quadratic time (ADR 0028; docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone"). It accepts exactly the suffixes Is
+// accepts, the shapes of number above.
+func FirstSuffix(s string, from int) int {
+	n := len(s)
+	if from < 0 {
+		from = 0
+	}
+	// upperOrDigit[i]: s[i:] is only capitals and digits; digits[i]: s[i:]
+	// is only digits; hasDigit[i]: s[i:] holds a digit.
+	upperOrDigit := make([]bool, n+1)
+	digits := make([]bool, n+1)
+	hasDigit := make([]bool, n+1)
+	upperOrDigit[n], digits[n] = true, true
+	for i := n - 1; i >= 0; i-- {
+		d, u := isDigit(s[i]), isUpper(s[i])
+		upperOrDigit[i] = upperOrDigit[i+1] && (d || u)
+		digits[i] = digits[i+1] && d
+		hasDigit[i] = hasDigit[i+1] || d
+	}
+	for i := from; i < n; i++ {
+		m := n - i
+		// One or two capitals and five to nine digits.
+		for k := 1; k <= 2 && k < m; k++ {
+			if isUpper(s[i+k-1]) && (k == 1 || isUpper(s[i])) && m-k >= 5 && m-k <= 9 && digits[i+k] {
+				return i
+			}
+		}
+		// DU or DF and five or more capitals and digits, holding a digit.
+		if m >= 7 && s[i] == 'D' && (s[i+1] == 'U' || s[i+1] == 'F') && upperOrDigit[i+2] && hasDigit[i+2] {
+			return i
+		}
+		// U or DU and four or more digits.
+		if m >= 5 && s[i] == 'U' && digits[i+1] {
+			return i
+		}
+		if m >= 6 && s[i] == 'D' && s[i+1] == 'U' && digits[i+2] {
+			return i
+		}
+	}
+	return -1
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+func isUpper(c byte) bool { return c >= 'A' && c <= 'Z' }
