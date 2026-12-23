@@ -76,7 +76,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   `docs/manual/shadow-replay.md`); any undeclared difference in a log
   recorded under the current rules blocks the install, and logs recorded
   under older rules versions are reported without blocking it, unless one
-  names an account with no session compared, or no account at all. Every
+  names an account with no session compared, or no account at all, or
+  holds a strategy identity difference. Every
   release replays the Linux program it built against committed synthetic
   logs and publishes the attested result. A nightly run builds and replays
   `main` the same way. Both require exit 0 and a single complete PASS verdict

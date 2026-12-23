@@ -1113,8 +1113,18 @@ func TestShadowIdentityAcrossRulesChanges(t *testing.T) {
 			}
 			report, err = shadowReplayOf(t, current, older)
 			_, section, ok := strings.Cut(report, "Logs recorded under older rules")
-			if err != nil || !ok || strings.Count(section, "reported difference:") != 1 || !strings.Contains(section, "): "+tc.kind+",") ||
-				strings.Contains(section, "stopped:") != (tc.version == "") || !strings.Contains(section, "PASS:") {
+			if !ok || strings.Count(section, "reported difference:") != 1 || !strings.Contains(section, "): "+tc.kind+",") ||
+				strings.Contains(section, "stopped:") != (tc.version == "") {
+				t.Fatalf("want the older log's difference reported, got %v\n%s", err, report)
+			}
+			// No rules change explains a strategy identity difference, so it
+			// fails the replay even in a log under older rules
+			// (docs/manual/shadow-replay.md, "Logs recorded under older rules").
+			if tc.kind == shadow.KindIdentity {
+				if err == nil || strings.Contains(section, "PASS:") || !strings.Contains(section, "strategy identity difference") || !strings.Contains(section, "Repair the defect") {
+					t.Fatalf("want an identity difference in an older log to fail the replay, got %v\n%s", err, report)
+				}
+			} else if err != nil || !strings.Contains(section, "PASS:") {
 				t.Fatalf("want a reported difference only, got %v\n%s", err, report)
 			}
 		})

@@ -245,8 +245,13 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		total += len(days)
 		line("account %s (%s): %d session(s) compared, the first %s, the last %s", r.account, r.strategy, len(days), days[0], days[len(days)-1])
 	}
+	// olderIdentity is set when a log under older rules holds a strategy
+	// identity difference: no rules change explains one, so it fails the
+	// replay like a log under the current rules (ADR 0016;
+	// docs/manual/shadow-replay.md, "Logs recorded under older rules").
+	olderIdentity := false
 	if older > 0 {
-		line("Logs recorded under older rules: reported, and they do not decide the result (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
+		line("Logs recorded under older rules: reported, and they do not decide the result, but for a strategy identity difference (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
 		var ignored tally
 		for _, l := range logs {
 			if l.OlderRules && !l.Abandoned {
@@ -256,11 +261,12 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 				}
 			}
 		}
+		olderIdentity = ignored.badIdentity
 	}
 	for _, d := range unused {
 		line("declared but not seen: %s %s (%s): %s", d.Strategy, d.RecordType, d.Reference, d.Reason)
 	}
-	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && t.refusedCloses == 0 && len(empty) == 0 && unnamed == 0
+	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && t.refusedCloses == 0 && len(empty) == 0 && unnamed == 0 && !olderIdentity
 	olderNote := ""
 	if older > 0 {
 		olderNote = fmt.Sprintf("; %d log(s) recorded under older rules are reported above", older)
@@ -290,8 +296,11 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		if unnamed > 0 {
 			why = append(why, fmt.Sprintf("%d log(s) recorded under older rules name no account, so an account with no session compared may be missed", unnamed))
 		}
+		if olderIdentity {
+			why = append(why, "a log recorded under older rules holds a strategy identity difference, which no rules change explains")
+		}
 		advice := "Do not approve installing this build."
-		if t.failed > t.missing || t.refusedCloses > 0 || unnamed > 0 || t.badIdentity {
+		if t.failed > t.missing || t.refusedCloses > 0 || unnamed > 0 || t.badIdentity || olderIdentity {
 			advice += " Repair the defect or obtain complete, valid evidence."
 		}
 		if t.canDeclare {

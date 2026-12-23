@@ -403,7 +403,10 @@ the copied logs records** as the rules production runs now:
   it, because either can hide an account nothing was proved for: the account
   one names, replayable or not, has no session compared under the current
   rules; or no account can be read from one, which the log's own line then
-  says (`names no account that can be read`). And a log whose header and
+  says (`names no account that can be read`). A strategy identity
+  difference fails it too: no rules change explains a candidate decision
+  that carries another strategy ID or rules version than the one it was
+  composed under. And a log whose header and
   configuration name different strategies, or whose configuration's
   `strategy_id` cannot be read, is never counted as older, and its header's
   rules version, however new, never makes another log older: it always
@@ -709,7 +712,8 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
 | `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | For an account an engine still runs, copy its logs that hold a session; after an upgrade with no session closed yet, wait for one close. Never leave its logs out. For a name no engine runs any more, follow "Logs under a former account name", above |
 | `… log(s) recorded under older rules name no account` and `FAIL` | Fails the replay: those logs cannot be replayed and the account cannot be read from the configuration they open with, so an account with no session compared may be missed. Each such log's own line says `names no account that can be read` | Find which account's folder it came from and copy it again. If the server's copy is the same, copying cannot help: the log is in a format that records no `account_id` where this build reads it. Check in that engine's installed configuration which account it runs, and that the report compares a session for that account and strategy up to the most recent close; only then leave that one log out of the copy and run again, keeping the original. If you cannot tell whose log it is, do not approve the install, and report it as a defect |
-| `Logs recorded under older rules` | Reports those logs and their differences; they do not decide the result, except as the two rows above say | Read them; each difference should be what a rules change since explains |
+| `a log recorded under older rules holds a strategy identity difference` and `FAIL` | Fails the replay: no rules change explains a candidate decision carrying another strategy ID or rules version than it was composed under | Do not approve the install; fix the candidate so every decision carries the composed identity (ADR 0016) |
+| `Logs recorded under older rules` | Reports those logs and their differences; they do not decide the result, except as the two rows above say, and a strategy identity difference fails the replay | Read them; each difference should be what a rules change since explains |
 | `declared but not seen` | Lists the declaration; does not fail the replay. For the committed logs' `expected.json`, `make check` fails on it | Check the change does what its declaration says; for the committed logs, remove the entry |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |
 | `declaration 1 cites section "…" of …, which has no heading with that anchor` | Stops before reading any log | Cite the heading's anchor as GitHub links it (lower case, punctuation dropped, spaces as `-`) |

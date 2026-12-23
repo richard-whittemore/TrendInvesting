@@ -181,6 +181,10 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 	rehashed.Run.Stopped = "configuration hash mismatch"
 	rehashed.Run.Differences = []Difference{{Kind: KindConfiguration}}
 	unnamed := LogReport{Name: "old.log", OlderRules: true, Failure: "cannot read account"}
+	olderIdentity := current
+	olderIdentity.Name = "older.log"
+	olderIdentity.OlderRules = true
+	olderIdentity.Run.Differences = []Difference{{Kind: KindIdentity}}
 
 	for _, tc := range []struct {
 		name   string
@@ -196,6 +200,7 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 		{"older log missing account", []LogReport{current, unnamed}, repair},
 		{"input not recorded", []LogReport{unrecorded}, repair},
 		{"wrong strategy identity", []LogReport{identity}, repair},
+		{"older log with a strategy identity difference", []LogReport{current, olderIdentity}, repair},
 		{"configuration hash mismatch", []LogReport{rehashed}, repair + " " + copyLogs},
 		{"undeclared difference", []LogReport{changed}, review},
 		{"multiple causes", []LogReport{changed, unreadable, missing}, repair + " " + review + " " + copyLogs},
