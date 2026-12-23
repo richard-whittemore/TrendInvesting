@@ -103,7 +103,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   nothing and stops for a person (ADR 0026; `docs/manual/order-lifecycle.md`).
   From rules 1.46.0, an [IRA order IBKR listed](docs/manual/momentum.md#an-ira-order-ibkr-listed)
   cannot be retired as never sent. Fresh-run approval checks listings in
-  older logs too.
+  older logs too; a listing after an accepted retirement stops the run,
+  restart and the reporter for a person to reconcile.
 - An account read at a start or reconnect that IBKR answers without the
   positions or the cash, with **no order due**, makes the adapter **wait and
   read again** (1, 5, 15, then every 30 minutes; nothing is sent meanwhile)

@@ -259,6 +259,15 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 				refusedPrevious = &p.PreviousLog
 			}
 		}
+		// A listing of an order retired as never sent shows the retirement
+		// was wrong, marked or not: the log is not read back until a person
+		// reconciles the account with IBKR (ADR 0026, point 2, note of
+		// 2026-12-18; fail closed, AGENTS.md).
+		if env.Type == event.BrokerSnapshotEventType {
+			if err := reports.CheckListings(env); err != nil {
+				return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w", env.ID, err))
+			}
+		}
 		// The venue's reports, retirements and clearances the run was sent;
 		// one the run refused, by its mark or by the same rule here, is read
 		// as nothing, but that a refused report still names its order, whose

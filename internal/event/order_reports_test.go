@@ -345,14 +345,41 @@ func TestOrderReportsLearnListings(t *testing.T) {
 	snapshot := func(raw string) {
 		r.LearnListings(event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(raw)})
 	}
-	snapshot(`{"account_id":"ira","open_orders":"unavailable"}`)
-	if o.Venue {
-		t.Fatal("an unreadable list named an order")
-	}
 	snapshot(`{"account_id":"ira","positions":"unavailable","open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`)
 	snapshot(`{"account_id":"ira","open_orders":[]}`)
 	if !o.Venue || o.Terminal || o.Filled != 0 {
 		t.Errorf("listed order = %+v, want named and still working unfilled", o)
+	}
+}
+
+// A snapshot whose account or open-order list cannot be read may list any
+// order at all, so it marks every order, whatever its account, and none is
+// retired as never sent (ADR 0026, point 2, note of 2026-12-18; fail
+// closed, AGENTS.md).
+func TestOrderReportsAnUnreadableSnapshotMarksEveryOrder(t *testing.T) {
+	for name, raw := range map[string]string{
+		"list not an array":  `{"account_id":"ira","open_orders":"unavailable"}`,
+		"account mistyped":   `{"account_id":7,"open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
+		"account missing":    `{"open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
+		"account blank":      `{"account_id":" ","open_orders":[]}`,
+		"payload not object": `[]`,
+		"list missing":       `{"account_id":"ira"}`,
+		"list null":          `{"account_id":"ira","open_orders":null}`,
+		"list unreadable":    `{"account_id":"ira","unreadable":["open-orders"],"open_orders":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := event.NewOrderReports()
+			r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA"})
+			r.Release(event.OrderReleasedPayload{AccountID: "joint", ClientOrderID: "tw-c", InstrumentID: "CCC"})
+			if listed := r.LearnListings(event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(raw)}); len(listed) != 0 {
+				t.Errorf("listed %d orders, want none shown sent", len(listed))
+			}
+			for _, id := range []string{"tw-a", "tw-c"} {
+				if o, _ := r.Order(id); !o.Venue || o.Terminal {
+					t.Errorf("order %s = %+v, want named and still working", id, o)
+				}
+			}
+		})
 	}
 }
 
@@ -461,13 +488,28 @@ func TestOrderReportsLearnListingsReadsEachRow(t *testing.T) {
 		"unreadable row only":       `[{"client_order_id":"tw-x","instrument_id":7}]`,
 		"blank client order id":     `[{"client_order_id":"","instrument_id":"AAA"}]`,
 		"row not an object":         `["tw-a"]`,
+		"instrument missing":        `[{"client_order_id":"tw-a"}]`,
+		"instrument null":           `[{"client_order_id":"tw-a","instrument_id":null}]`,
+		"instrument empty":          `[{"client_order_id":"tw-a","instrument_id":""}]`,
+		"instrument blank":          `[{"client_order_id":"tw-a","instrument_id":"  "}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := event.NewOrderReports()
 			r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA"})
 			r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-b", InstrumentID: "BBB"})
 			r.Release(event.OrderReleasedPayload{AccountID: "joint", ClientOrderID: "tw-c", InstrumentID: "CCC"})
-			r.LearnListings(event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(`{"account_id":"ira","open_orders":` + rows + `}`)})
+			listed := r.LearnListings(event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(`{"account_id":"ira","open_orders":` + rows + `}`)})
+			wantListed := ""
+			if name == "bad row beside a good one" {
+				wantListed = "tw-a"
+			}
+			var got []string
+			for _, o := range listed {
+				got = append(got, o.Released.ClientOrderID)
+			}
+			if strings.Join(got, ",") != wantListed {
+				t.Errorf("listed %v, want only %q shown sent", got, wantListed)
+			}
 			for id, want := range map[string]bool{"tw-a": true, "tw-b": true, "tw-c": false} {
 				if o, _ := r.Order(id); o.Venue != want || o.Terminal {
 					t.Errorf("order %s = %+v, want named %v and still working", id, o, want)
@@ -497,5 +539,9 @@ func TestOrderReportsCheckListingsRefusesARetiredOrder(t *testing.T) {
 	}
 	if err := r.CheckListings(listed("tw-a")); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
 		t.Errorf("listing the retired order = %v, want a refusal", err)
+	}
+	beside := event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(`{"account_id":"ira","open_orders":[{"client_order_id":"tw-x","instrument_id":7},{"client_order_id":"tw-a","instrument_id":"AAA"}]}`)}
+	if err := r.CheckListings(beside); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
+		t.Errorf("listing the retired order beside a damaged row = %v, want a refusal", err)
 	}
 }

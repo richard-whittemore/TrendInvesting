@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // ErrNotReleased is OrderReports' refusal of a report naming an order the
@@ -169,12 +170,17 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 // Even a refused snapshot can identify an order. A later omission cannot
 // undo the evidence, and a listing alone neither fills nor ends an order.
 // Each row is read on its own. A row that cannot be read, or that has no
-// client order ID, may list any order of the account, so it marks them all
-// (fail closed, AGENTS.md). It returns the orders a readable row lists: only
-// those are shown sent.
+// client order ID or no instrument, may list any order of the account, so it
+// marks them all; a snapshot whose account or list cannot be read, or whose
+// list is missing, null or marked unreadable, may list any order at all, so
+// it marks every order (fail closed, AGENTS.md). It returns the orders a
+// readable row lists: only those are shown sent.
 func (r *OrderReports) LearnListings(in Envelope) (listed []*ReportedOrder) {
 	account, rows, ok := listingRows(in)
 	if !ok {
+		for _, o := range r.orders {
+			o.Venue = true
+		}
 		return nil
 	}
 	for _, l := range rows {
@@ -208,20 +214,28 @@ func (r *OrderReports) CheckListings(in Envelope) error {
 }
 
 // listedRow is one open-order row of a broker snapshot; readable is false
-// when the row cannot be read or names no client order ID.
+// when the row cannot be read or names no client order ID or no instrument.
 type listedRow struct {
 	ClientOrderID, InstrumentID string
 	readable                    bool
 }
 
 // listingRows reads a broker snapshot's account and open-order rows, each
-// on its own; ok is false when the account or the list cannot be read.
+// on its own; ok is false when the account or the list cannot be read, the
+// account is blank, or the list is missing, null or marked unreadable. A
+// row is readable only with both identifying fields present and not blank:
+// anything less is no evidence that a particular
+// order was sent, and blocks retirement across the account instead (ADR
+// 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md).
 func listingRows(in Envelope) (account string, rows []listedRow, ok bool) {
 	var p struct {
 		AccountID  string            `json:"account_id"`
 		OpenOrders []json.RawMessage `json:"open_orders"`
+		Unreadable []string          `json:"unreadable"`
 	}
-	if json.Unmarshal(in.Payload, &p) != nil {
+	// A missing or null list, or one marked unreadable, is no reading
+	// (BrokerSnapshotPayload's OpenOrders), so it may hide any order.
+	if json.Unmarshal(in.Payload, &p) != nil || strings.TrimSpace(p.AccountID) == "" || p.OpenOrders == nil || slices.Contains(p.Unreadable, BrokerComponentOpenOrders) {
 		return "", nil, false
 	}
 	for _, raw := range p.OpenOrders {
@@ -230,7 +244,8 @@ func listingRows(in Envelope) (account string, rows []listedRow, ok bool) {
 			InstrumentID  string `json:"instrument_id"`
 		}
 		err := json.Unmarshal(raw, &l)
-		rows = append(rows, listedRow{l.ClientOrderID, l.InstrumentID, err == nil && l.ClientOrderID != ""})
+		readable := err == nil && strings.TrimSpace(l.ClientOrderID) != "" && strings.TrimSpace(l.InstrumentID) != ""
+		rows = append(rows, listedRow{l.ClientOrderID, l.InstrumentID, readable})
 	}
 	return p.AccountID, rows, true
 }

@@ -357,8 +357,9 @@ func TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought(t *testing.T
 
 // TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead: once a
 // venue reports on a buy of the rebalance, by a lifecycle report or a fill,
-// or IBKR lists it among open orders, it was sent, so the buy phase went ahead on the cash available; a buy of it
-// retired alongside is still named, since its cash waits.
+// or IBKR lists it among open orders, it was sent, so the buy phase went
+// ahead on the cash available; a buy of it retired alongside is still
+// named, since its cash waits.
 func TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead(t *testing.T) {
 	at := day(1).Add(-3 * time.Hour)
 	cases := map[string]struct {
@@ -825,6 +826,38 @@ func TestARefusedReportNamingNoOrderOfTheRunStopsEveryRetirement(t *testing.T) {
 			}
 			if got := sellEnded(t, run); len(got) != c.sellRetired {
 				t.Errorf("pages %+v, want %d", got, c.sellRetired)
+			}
+		})
+	}
+}
+
+// A listing of an order retired as never sent shows the retirement was
+// wrong, and the engine refused the listing: the dashboard's page says to
+// start no run until the account is reconciled with IBKR, in place of
+// anything about the buys (ADR 0026, point 2, note of 2026-12-18; fail
+// closed, AGENTS.md).
+func TestAListingAfterARetirementSaysToReconcile(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	for name, listedSell := range map[string]bool{"the sell listed": true, "a buy listed": false} {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			run.session(0)
+			run.release(0, sell)
+			run.sellRetire(at, sell)
+			listed := sell
+			if !listedSell {
+				listed = run.releaseBuy(at.Add(time.Minute), "tw-buy-a", "CCC")
+				run.sellRetire(at.Add(2*time.Minute), listed)
+			}
+			run.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", at.Add(3*time.Minute),
+				event.BrokerSnapshotPayload{AccountID: listed.AccountID, AsOf: at.Add(3 * time.Minute), Positions: []event.BrokerPosition{},
+					OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-1", ClientOrderID: listed.ClientOrderID, InstrumentID: listed.InstrumentID,
+						Side: listed.Side, RemainingQuantity: listed.Quantity, Status: event.BrokerOrderWorking}}})
+			got := sellEnded(t, run)
+			if len(got) != 1 || !strings.Contains(got[0].Body, "IBKR listed an order retired as never sent") || strings.Contains(got[0].Body, "holds that cash") ||
+				strings.Contains(got[0].Body, "no longer working") || strings.Contains(got[0].Body, "sell by hand now") || !strings.Contains(got[0].Title, "reconcile before any run") {
+				t.Fatalf("pages = %+v, want one saying to reconcile before any run", got)
 			}
 		})
 	}

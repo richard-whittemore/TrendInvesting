@@ -198,6 +198,14 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				}
 			}
 			if e.Type == event.BrokerSnapshotEventType && isMomentum(strategyID) {
+				// A listing of an order retired as never sent shows the
+				// retirement was wrong: the log is refused, as the engine
+				// refuses the snapshot, so no page says the order was never
+				// sent (ADR 0026, point 2, note of 2026-12-18; fail closed,
+				// AGENTS.md).
+				if err := reports.CheckListings(e); err != nil {
+					return nil, nil, fmt.Errorf("report: broker snapshot %s %w", e.ID, err)
+				}
 				reports.LearnListings(e)
 				continue
 			}

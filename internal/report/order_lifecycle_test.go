@@ -834,3 +834,27 @@ func TestFractionalRetirementStopsPagingAndDisplaysShares(t *testing.T) {
 		t.Fatalf("retirement alerts %+v", alerts)
 	}
 }
+
+// A listing after an accepted retirement shows the order reached IBKR, so
+// the retirement was wrong: the reporter refuses the log, as the engine
+// refuses the snapshot, and never tells the owner the order was never sent
+// (ADR 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md).
+func TestTheReporterRefusesAListingAfterARetirement(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	run := &logRun{t: t}
+	run.session(0)
+	buy := iraSell("tw-buy-a")
+	buy.Side, buy.InstrumentID = event.OrderSideBuy, "CCC"
+	run.add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:tw-buy-a", at, buy)
+	run.sellRetire(at.Add(time.Minute), buy)
+	if _, _, err := report.OrderLifecycles(run.out, event.TargetWeightStrategyMomentum); err != nil {
+		t.Fatalf("setup: the retirement alone: %v", err)
+	}
+	run.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", at.Add(2*time.Minute),
+		event.BrokerSnapshotPayload{AccountID: buy.AccountID, AsOf: at.Add(2 * time.Minute), Positions: []event.BrokerPosition{},
+			OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-buy", ClientOrderID: buy.ClientOrderID, InstrumentID: buy.InstrumentID,
+				Side: buy.Side, RemainingQuantity: buy.Quantity, Status: event.BrokerOrderWorking}}})
+	if orders, _, err := report.OrderLifecycles(run.out, event.TargetWeightStrategyMomentum); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
+		t.Errorf("orders %+v, %v; want the log refused", orders, err)
+	}
+}

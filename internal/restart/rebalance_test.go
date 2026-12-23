@@ -322,6 +322,30 @@ func TestUnmarkedRetirementOfTheLastListedBuy(t *testing.T) {
 	}
 }
 
+// A listing after an accepted retirement shows the order reached IBKR, so
+// the retirement was wrong: the log is not read back as having no order
+// working, and no approval is accepted from it until a person reconciles
+// the account (ADR 0026, point 2, note of 2026-12-18; fail closed,
+// AGENTS.md).
+func TestAListingAfterARetirementIsNotReadBack(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	orders := run.month()
+	for _, buy := range orders {
+		run.retire(buy)
+	}
+	o := orders[0]
+	run.refusedRecord(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, listingOf(t, o.ClientOrderID, o.AccountID, o.InstrumentID).Envelope.Payload)
+	for name, entries := range map[string][]journal.Entry{"as recorded": run.recorder.Entries(), "unmarked": unmarked(run.recorder.Entries())} {
+		if got, err := restart.RebalanceAtEnd(entries, "run-1.log"); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
+			t.Errorf("%s: rebalance = %s, %v; want a refusal", name, describeRebalance(got), err)
+		}
+		empty := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+		if err := restart.CheckRebalanceInProgress(entries, empty, "run-1.log"); err == nil {
+			t.Errorf("%s: approval stating no rebalance accepted", name)
+		}
+	}
+}
+
 // TestADryRunLogEndsWithNoRebalance: a dry-run ends each order it releases
 // with its own synthetic cancel (ADR 0026, point 3, "Mode").
 func TestADryRunLogEndsWithNoRebalance(t *testing.T) {

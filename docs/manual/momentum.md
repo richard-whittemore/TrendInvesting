@@ -273,11 +273,14 @@ order and any fills at IBKR before following the [restart procedure](restart.md)
 Other orders that never went out can still be retired.
 
 Each row of the list is read on its own. A row the engine cannot read, or
-one with no client order ID, may be any of the account's orders, so then
-none of them can be retired as never sent. An order IBKR lists after its
-retirement was accepted reached IBKR after all: the engine refuses that
-snapshot and the adapter stops. Reconcile the account with IBKR and start a
-fresh run.
+one with no client order ID or no instrument, may be any of the account's
+orders, so then none of them can be retired as never sent. A snapshot whose
+account or open-order list cannot be read may be about any order, so none
+can be retired. An order IBKR lists after its retirement was accepted
+reached IBKR after all: the engine refuses that snapshot and the adapter
+stops. The log then cannot start a fresh run, the reporter refuses it, and
+the dashboard's sell page says to reconcile (see
+[restart](restart.md), "An order IBKR listed after it was retired").
 
 ## The hard limits in plain words
 

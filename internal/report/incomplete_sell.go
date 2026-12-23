@@ -87,13 +87,19 @@ type sellLog struct {
 	// whether the engine counted it is unknown: it is read as counted, never
 	// as uncounted, and failed is set too (ADR 0027, note of 2026-12-17).
 	markedTwice bool
+	// contradicted is set when a readable listing names an order the log
+	// shows retired as never sent: the retirement was wrong, the engine
+	// refused the listing, and the run must stop for a person (ADR 0026,
+	// point 2, note of 2026-12-18; fail closed, AGENTS.md).
+	contradicted bool
 	// buys follows the released buys by the same rule; buyReleased holds
 	// their client order IDs, so a re-recorded release is read once.
 	buys        *event.OrderReports
 	buyReleased map[string]bool
 	// buysSent are the rebalances with a buy a venue reported on or IBKR
-	// listed, so it was sent; buysRetired counts, by rebalance, its buys retired as never sent
-	// and buysRetiredLate those of them retired as session over: orders go
+	// listed, so it was sent; buysRetired counts, by rebalance, its buys
+	// retired as never sent and buysRetiredLate those of them retired as
+	// session over: orders go
 	// out only within their session's regular hours, and the sender retires
 	// one reaching it within 5 minutes of the close with the same reason, so
 	// the reason alone does not show the release came after the close (ADR
@@ -134,6 +140,9 @@ func readSells(entries []journal.Entry) sellLog {
 		}
 		switch e.Type {
 		case event.BrokerSnapshotEventType:
+			if log.reports.CheckListings(e) != nil || log.buys.CheckListings(e) != nil {
+				log.contradicted = true
+			}
 			log.reports.LearnListings(e)
 			for _, o := range log.buys.LearnListings(e) {
 				log.buysSent[o.Released.Tag] = true

@@ -62,7 +62,18 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 			continue
 		}
 		o, _ := log.reports.Order(id)
-		out = append(out, sellEndedAlert(instance, end, o, log.buyPhase(o.Released.Tag), log.history[id]))
+		a := sellEndedAlert(instance, end, o, log.buyPhase(o.Released.Tag), log.history[id])
+		if log.contradicted {
+			// A retirement the log shows may be the one IBKR's listing
+			// disproved, so the page states no order as ended or never
+			// sent and gives no hand-sale steps (ADR 0026, point 2, note
+			// of 2026-12-18; fail closed, AGENTS.md).
+			r := o.Released
+			label, _ := stopUnits(instance)
+			a.Title = fmt.Sprintf("%s: IBKR listed an order retired as never sent; reconcile before any run", label)
+			a.Body = fmt.Sprintf("%s Order %s, the rebalance's sell of %s, may still be working at IBKR: sell nothing by hand until IBKR shows no open order for the account from any client.", log.buyPhase(r.Tag), r.ClientOrderID, r.InstrumentID)
+		}
+		out = append(out, a)
 	}
 	return out
 }
@@ -90,8 +101,13 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 // can start no run until a person has found the cause (ADR 0027, note of
 // 2026-12-17), so the page says that in place of anything else about the buys.
 // A report marked more than once may have been counted, so its page says the
-// count is unknown and the engine may have stopped.
+// count is unknown and the engine may have stopped. A listing of an order
+// retired as never sent shows the retirement wrong, so the page says to
+// reconcile before any run (ADR 0026, point 2, note of 2026-12-18).
 func (l sellLog) buyPhase(tag string) string {
+	if l.contradicted {
+		return "IBKR listed an order retired as never sent, so that retirement was wrong and the order reached IBKR; the engine refused the listing. Take no buys as planned and no order here as never sent. Start no run from this log, step (4) below included, until the account is reconciled with IBKR: docs/manual/restart.md, 'An order IBKR listed after it was retired', says what to do."
+	}
 	if l.markedTwice {
 		return "A report from IBKR or the adapter carries more than one mark in the log, so whether the engine counted it is unknown; it is read here as counted, and the engine may have stopped, so take no buys as planned. Start no run from this log, step (4) below included, until the cause is found: docs/manual/engine.md, 'A report marked more than once', says what to do."
 	}

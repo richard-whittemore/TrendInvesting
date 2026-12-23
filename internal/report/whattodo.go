@@ -149,6 +149,8 @@ var whatToDo = []whatToDoEntry{
 		}, &byHand{}},
 	{"%s: sell of %s ended %s, %s shares still held",
 		"Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{}},
+	{"%s: IBKR listed an order retired as never sent; reconcile before any run",
+		"Start no run from this log.", nil, nil},
 	{"%s: sell of %s ended %s, %s shares unsold at its end; a later rebalance has since been decided",
 		"Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
 			"": {"it tells that a later rebalance may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},

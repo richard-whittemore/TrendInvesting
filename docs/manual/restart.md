@@ -206,7 +206,22 @@ What you do depends on how the log ends:
   log is sound, but it cannot be carried into a fresh run. Do not start the
   run. Keep the log unchanged, check the order and its fills at IBKR, and
   open an issue so a person reconciles the account before the IRA runs
-  again.
+  again. Once the order is checked and ended at IBKR, the IRA runs again by
+  `docs/runbooks/durable-log.md`, "An unrecoverable log": approve from the
+  latest readable run with the owner's attestation of positions, open
+  orders and the rebalance in progress.
+
+**An order IBKR listed after it was retired.** If a log accepted an IRA
+order's retirement as never sent and IBKR later listed that order, the
+retirement was wrong: the order reached IBKR. The engine refuses that
+snapshot and the adapter stops. `operator approve` and the engine's start
+check refuse the log (`the rebalance in progress of ... cannot be read
+back: broker snapshot ... lists order ..., which was retired as never
+sent`), the reporter refuses it, and the dashboard's sell page says to
+start no run (ADR 0026, point 2, note of 2026-12-18). Keep the log
+unchanged. In IBKR, check the order, its fills and the position, and end
+the order there. Then run the IRA again by `docs/runbooks/durable-log.md`,
+"An unrecoverable log", with the owner's attestation of what IBKR shows.
 
 **The IRA records which approval it accepted.** A Momentum log may
 contain refused inputs, including other approvals. The
