@@ -216,8 +216,12 @@ def record_retraction(directory, day, reason, recorded_at=None, now=_now):
         raise ValueError("{} is not a session by the NYSE rules, so there is nothing to retract".format(day))
     if not reason:
         raise ValueError("a retraction needs a reason")
-    return record.write(directory, {"kind": "retraction", "source": RETRACTION_SOURCE, "session": day.isoformat(),
-                                    "fetched_at": recorded_at or steps.utc_stamp(now()), "reason": reason})
+    rec = {"kind": "retraction", "source": RETRACTION_SOURCE, "session": day.isoformat(),
+           "fetched_at": recorded_at or steps.utc_stamp(now()), "reason": reason}
+    # load_retractions refuses any other shape of time, and a retraction is
+    # never overwritten, so one it would refuse is never written.
+    _fetched_at(rec, os.path.join(directory, "retraction_{}.json".format(day.isoformat())))
+    return record.write(directory, rec)
 
 
 def load_retractions(directory):
@@ -363,7 +367,6 @@ def verify_recordings(directory, first, last):
                 continue
             try:
                 steps.check_bar_recording(rec, path, kind, day, Gap)
-                good[kind] = sorted(map(record.canonical, rec["bars"]))
             except Exception as e:
                 failed.append("{}: {}: {}".format(path, type(e).__name__, e))
                 # A file without a list of bar rows has nothing more to check.
@@ -371,7 +374,9 @@ def verify_recordings(directory, first, last):
                         and all(isinstance(row, dict) for row in rec["bars"])):
                     continue
             # Each further check is reported apart, so one problem in a file
-            # does not hide another, nor a bar disagreement between the two.
+            # does not hide another, nor a bar disagreement between the two:
+            # any file holding bar rows is compared, whether or not it passed.
+            good[kind] = sorted(map(record.canonical, rec["bars"]))
             checks = [lambda: _check_bar_tickers(path, rec), lambda: _fetched_at(rec, path)]
             if kind == "universe":
                 checks.append(lambda: _reference_types(day, rec))

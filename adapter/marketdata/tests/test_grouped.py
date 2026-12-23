@@ -264,6 +264,19 @@ class VerifyTest(unittest.TestCase):
             self.assertIn("fetch time", failed[1])
             self.assertIn("conflicting reference types for A", failed[2])
 
+    def test_a_failed_bar_check_does_not_hide_a_bar_disagreement(self):
+        # iter_sessions refuses both files of such a day, so the check names
+        # both problems (manual, Market data, "Checking recordings before an
+        # upgrade").
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, dict(recording(), adjusted=True))
+            self.write(d, dict(recording("universe"), bars=rows()[:1]))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual(checked, 2)
+            self.assertEqual(len(failed), 2, failed)
+            self.assertIn("adjusted", failed[0])
+            self.assertIn("different bars", failed[1])
+
     def test_a_recording_that_is_not_a_bar_recording_is_named_once(self):
         with tempfile.TemporaryDirectory() as d:
             self.write(d, dict(recording(), bars="none"))

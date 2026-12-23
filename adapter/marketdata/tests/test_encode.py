@@ -619,6 +619,15 @@ class BoostRetractionTest(unittest.TestCase):
                                             now=lambda: dt.datetime(2026, 11, 24, 18, 0, 0, tzinfo=new_york))
             self.assertEqual(record.read(path)["fetched_at"], "2026-11-24T23:00:00Z")
 
+    def test_a_retraction_time_the_reader_would_refuse_is_refused_before_it_is_written(self):
+        # load_retractions takes only the canonical fetch time, and a
+        # retraction is never overwritten, so a bad one is refused at write.
+        for bad in ("2026-11-24T23:00:00z", "2026-11-24 23:00:00", "2026-11-24T23:0:00Z"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                with self.assertRaises(encode.Malformed):
+                    encode.record_retraction(d, D(2026, 11, 25), "NYSE closed (synthetic)", recorded_at=bad)
+                self.assertEqual(os.listdir(d), [])
+
     def test_a_retracted_day_is_skipped_with_nothing_written_for_it(self):
         # 11-24 lies between two sessions; 11-25 is before Thanksgiving, 11-27 the half-day after it, 11-30 the
         # Monday after the weekend and the stream's last day.
