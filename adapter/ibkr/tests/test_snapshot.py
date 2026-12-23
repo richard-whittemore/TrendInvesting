@@ -352,6 +352,25 @@ class BrokerSnapshotTests(unittest.TestCase):
         h.fake.order_statuses[7] = (7, "Submitted", Decimal(0), Decimal(10), 0.0, 9001, 0, 0.0, 11, "", 0.0)
         self.assertEqual(read_account(h.conn, for_snapshot=True).unread, frozenset())
 
+    def test_a_working_status_for_an_order_no_row_names_makes_open_orders_unreadable(self):
+        # ADR 0019 (one cutoff): an order IBKR says is working during the list, which no row of any account names,
+        # is one the list left out, so the list is no reading of the account's working orders.
+        other = order(account=OTHER_ACCOUNT, action="SELL", perm_id=9002)
+        for said, unread in (("Submitted", {"open-orders"}), ("Filled", set())):
+            with self.subTest(status=said):
+                h = connected()
+                h.fake.summary = full_summary()
+                h.fake.open_orders = [(8, contract(), other, state("Submitted"))]
+                h.fake.order_statuses[8] = (9, said, Decimal(0), Decimal(10), 0.0, 9009, 0, 0.0, 11, "", 0.0)
+                self.assertEqual(read_account(h.conn).unread, frozenset(), "only a snapshot's read judges statuses")
+                self.assertEqual(set(read_account(h.conn, for_snapshot=True).unread), unread)
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.open_orders = [(8, contract(), other, state("Submitted"))]
+        h.fake.order_statuses[8] = (8, "Submitted", Decimal(0), Decimal(10), 0.0, 9002, 0, 0.0, 11, "", 0.0)
+        self.assertEqual(read_account(h.conn, for_snapshot=True).unread, frozenset(),
+                         "another account's order, named by its own row, is no omission")
+
     def test_a_finished_order_alone_or_repeated_is_simply_absent(self):
         h = connected()
         h.fake.summary = full_summary()

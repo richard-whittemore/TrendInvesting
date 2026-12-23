@@ -246,6 +246,7 @@ def read_account(conn, *, for_snapshot=False):
     # own list is evidence against its row (_take); other reads keep each
     # order's last row (ADR 0019, one cutoff).
     statuses = {} if for_snapshot else None
+    seen = set()
     received = conn.now_utc()
     done = {"positions": False, "summary": False, "orders": False}
     summary = None
@@ -274,7 +275,7 @@ def read_account(conn, *, for_snapshot=False):
                 if not conn.connected:
                     break
                 _take(event, account, summary, position_rows, positions, orders, unread, done,
-                      conn.open_order_list(ticket), scale, reasons, statuses)
+                      conn.open_order_list(ticket), scale, reasons, statuses, seen)
                 done["orders"] = conn.open_order_list(ticket) == LIST_ENDED
                 if all(done.values()):
                     break
@@ -294,6 +295,14 @@ def read_account(conn, *, for_snapshot=False):
             as_of = datetime.fromtimestamp(_server_time(conn, conn.config.request_timeout), timezone.utc)
         except SnapshotIncomplete:
             pass
+    # A working status for an order no row of the list named, of any
+    # account, is an order the list left out: open orders are unread, as
+    # in the final list (orders.collect_broker_orders; ADR 0019, one cutoff).
+    unnamed = sorted(k for k, said in (statuses or {}).items() if False in said and k not in seen)
+    if unnamed:
+        unread.add(OPEN_ORDERS)
+        reasons.append("IBKR reported {} working during the open-order list, which never named it".format(
+            order_label(unnamed[0])))
     link_changed = conn.link_changes != changes
     if not conn.connected or as_of is None or link_changed:
         # A read with no server time after it is not bounded by IBKR's clock.
@@ -386,13 +395,14 @@ def _log_summary(conn, summary, balances, invalid):
 
 
 def _take(event, account, summary, position_rows, positions, orders, unread, done, open_order_list, scale=0, reasons=None,
-          statuses=None):
+          statuses=None, seen=None):
     """Apply one callback to the read; an open order counts only while the read's own list is answered.
 
     So does an order status, as evidence against its order's row: one on
     the other side of FINISHED from it leaves open orders unread (ADR 0019,
     one cutoff). A status carries no account, so it counts only for a key
-    this account's row names; one before its row waits in statuses.
+    this account's row names; one before its row waits in statuses. For a
+    snapshot, seen gathers the key of every row of the list, of any account.
     """
     name, args = event.name, event.args
     if name == "position":
@@ -402,6 +412,11 @@ def _take(event, account, summary, position_rows, positions, orders, unread, don
     elif summary.take(event):
         done["summary"] = summary.answered
     elif name == "open_order" and open_order_list == LIST_READING:
+        if seen is not None and statuses is not None:
+            try:
+                seen.add(order_key(getattr(args[2], "clientId", None), args[0], getattr(args[2], "permId", None)))
+            except UnrecognisedOrderReport:
+                pass
         _take_order(orders, account, unread, *args, scale=scale, reasons=reasons, statuses=statuses)
     elif name == "order_status" and open_order_list == LIST_READING and statuses is not None:
         try:

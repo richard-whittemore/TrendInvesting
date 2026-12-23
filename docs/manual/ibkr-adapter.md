@@ -223,10 +223,16 @@ Each of the three open-order lists must be a reading of one moment
 both open and finished (for example, `Submitted` and `Cancelled`), whether
 by two of its rows or by a row and an order status IBKR sends while the
 list is read. A status names no account, so it is checked only against an
-order this account's row names in that list. In the final list, a working
-status for an order no row of any account names is no reading either. An
-account read that is no reading leaves its open orders unread and is read
-again. The final list must also show the same working orders as the
+order this account's row names in that list. In any of the three lists, a
+working status for an order no row of any account names is no reading
+either: the list left that order out. An account read that is no reading
+leaves its open orders unread and is read again. Nor is any list of an
+attempt a reading when an open-order row or "finished" arrives with no
+list outstanding during the attempt (a stray, counted in
+`open_order_strays`): a "finished" that is no list's own may have ended
+each list before its rows, so all three lists can miss the same working
+sell and still agree. Such an attempt is withheld like a list that
+disagrees, below. The final list must also show the same working orders as the
 account reads, with the same side, symbol and quantity, because a sale is
 sized net of the working sells. If it shows a sell the account reads did
 not, or no longer shows one they did, or shows a different quantity, no
@@ -765,7 +771,9 @@ decide the sale during the session. The engine still makes the decision.
 - **What it reads.** As after the close, the adapter reads positions,
   balances and open orders twice around IBKR's last price, then asks for
   open orders and executions. A final list showing an order both open and
-  finished ends the attempt without a snapshot. If only executions are
+  finished, one unlike the account reads, or a stray open-order row or
+  "finished" during the attempt ends the attempt without a snapshot
+  ("How the balances are read" above). If only executions are
   missing, a balance is unread or the account changed meanwhile, it reads
   again (at most 4 tries, with waits of 5, 15 and 30 seconds). The adapter
   stamps a successful reading at its read time and sends the engine a

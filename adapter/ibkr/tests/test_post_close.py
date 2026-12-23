@@ -1631,6 +1631,28 @@ class PostCloseTests(unittest.TestCase):
                     self.assertTrue(loop.ready())
                     self.assertIn("order:12:7", self.episode()["reason"])
 
+    def test_lists_ended_early_by_a_stray_end_withhold_the_snapshot(self):
+        # ADR 0019 (a list not read in full is unread): an end that is no list's own ends each list before its
+        # rows, so the account reads and the last list miss the sell alike and agree; the stray count shows it.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.open_orders = [sell]
+        ask = self.fake.req_all_open_orders
+
+        def ended_early():
+            self.fake.callbacks.open_order_end()
+            ask()
+
+        with mock.patch.object(self.fake, "req_all_open_orders", ended_early):
+            loop.step()
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+        self.assertEqual(loop.outbox.load(), [])
+        self.assertTrue(loop.ready())
+        self.assertIn("open-order list", self.episode()["reason"])
+
     def test_an_order_status_contradicting_an_account_read_withholds_the_snapshot(self):
         sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
         loop = self.loop()

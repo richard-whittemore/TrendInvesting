@@ -259,6 +259,26 @@ class ExtraSnapshotTests(unittest.TestCase):
         self.assertEqual((self.full(), self.planned()), ([], []))
         self.assertTrue(loop.ready())
 
+    def test_lists_ended_early_by_a_stray_end_never_omit_a_working_sell(self):
+        # ADR 0019 (a list not read in full is unread): an end that is no list's own ends each list before its
+        # rows, so every list of the attempt misses the sell alike; the stray count shows it, and nothing is sent.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref="", total_quantity=Decimal(100)),
+                SimpleNamespace(status="Submitted"))
+        loop = self.started()
+        self.withheld_only(loop)
+        self.fake.open_orders = [sell]
+        ask = self.fake.req_all_open_orders
+
+        def ended_early():
+            self.fake.callbacks.open_order_end()
+            ask()
+
+        with mock.patch.object(self.fake, "req_all_open_orders", ended_early):
+            loop.step()
+        self.assertEqual((self.full(), self.planned()), ([], []))
+        self.assertEqual(loop.outbox.load(), [])
+        self.assertTrue(loop.ready())
+
     def test_a_row_naming_no_account_stops_the_adapter_and_sends_no_snapshot(self):
         # ADR 0025 point 5: unlike a read that fails, it is an order or trade nobody can place in an account.
         working = (7, contract(), order(account=""), SimpleNamespace(status="Submitted"))
