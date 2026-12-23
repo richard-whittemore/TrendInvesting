@@ -7,10 +7,8 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
@@ -68,16 +66,18 @@ type item struct {
 // engine marked refused (strategy.input.refused version 1): it counted
 // nothing from it, so it is in no figure, never ends an order and clears
 // nothing (docs/manual/engine.md, "A venue report the engine refuses").
-// Exactly one payload pointer is set; reason is the engine's, masked.
+// Exactly one payload pointer is set. inputID is the report's envelope ID,
+// the one thing of it a view prints (withheld).
 type refusedReport struct {
-	inputType, reason string
-	fill              *fill
-	lifecycle         *lifecycle
-	retired           *event.OrderRetiredPayload
-	cleared           *event.RebalanceClearedPayload
+	inputType, inputID string
+	fill               *fill
+	lifecycle          *lifecycle
+	retired            *event.OrderRetiredPayload
+	cleared            *event.RebalanceClearedPayload
 }
 
-// instrument is the refused report's instrument, empty for a clearance.
+// instrument is the refused report's instrument, empty for a clearance. It
+// selects rows; it is never printed.
 func (r refusedReport) instrument() string {
 	switch {
 	case r.fill != nil:
@@ -90,57 +90,34 @@ func (r refusedReport) instrument() string {
 	return ""
 }
 
-// detail names the refused report, its type and the IDs it carries, with
-// every account number in it masked:
-// a refused report can name another account, in a decision ID
-// (targets-decided:<account>:<time>) or a note as well as its reason
-// (ADR 0028).
-func (r refusedReport) detail() string { return maskAccounts(r.words()) }
+// withheld is what a view prints in place of anything a refused report
+// recorded: its identifiers, its account and the engine's reason. Any of
+// them can name another account, inside a longer identifier or escaped in
+// the engine's reason, so none is printed, masked or not
+// (docs/manual/journal-query.md, "Refused reports"; ADR 0028; fail closed,
+// AGENTS.md).
+const withheld = "(withheld)"
 
-// words names the refused report as recorded.
-func (r refusedReport) words() string {
-	switch {
-	case r.fill != nil:
-		orderID := "-"
-		if r.fill.limit != nil {
-			orderID = r.fill.limit.ClientOrderID
-		}
-		return fmt.Sprintf("%s: %s %s, fill_id=%s, client_order_id=%s", r.inputType, r.fill.Kind, event.FormatQuantity(r.fill.Quantity, r.fill.QuantityScale), r.fill.id(), orderID)
-	case r.lifecycle != nil:
-		return fmt.Sprintf("%s: %s, %s", r.inputType, r.lifecycle.Status, r.lifecycle.Note)
-	case r.retired != nil:
-		return fmt.Sprintf("%s: %s", r.inputType, r.retired.ClientOrderID)
-	default:
-		// A clearance: the one payload left.
-		return fmt.Sprintf("%s: %s: %s", r.inputType, r.cleared.DecisionID, strings.Join(r.cleared.ClientOrderIDs, ";"))
-	}
-}
+// withheldInput is withheld with the input's envelope ID, by which the
+// report is found in the journal's own lines.
+func withheldInput(inputID string) string { return withheld + ", input " + inputID }
 
-// asRefused is it, a report the engine marked refused for reason, moved out
-// of every payload a view counts or lists as accepted.
-func (it item) asRefused(inputType, reason string) item {
-	it.rejected = &refusedReport{inputType: inputType, reason: reason, fill: it.fill, lifecycle: it.lifecycle, retired: it.retired, cleared: it.cleared}
+// asRefused is it, a report the engine marked refused, its envelope ID
+// inputID, moved out of every payload a view counts or lists as accepted.
+func (it item) asRefused(inputType, inputID string) item {
+	it.rejected = &refusedReport{inputType: inputType, inputID: inputID, fill: it.fill, lifecycle: it.lifecycle, retired: it.retired, cleared: it.cleared}
 	it.fill, it.lifecycle, it.retired, it.cleared = nil, nil, nil, nil
 	return it
 }
 
 // accountColumn is the account a row prints for it. A report the engine
 // refused can name another account than the journal's, so its account is
-// masked as its reason is (docs/manual/engine.md, "A venue report the engine
-// refuses"; ADR 0028).
+// withheld.
 func (it item) accountColumn() string {
 	if it.rejected != nil {
-		return maskAccounts(dash(it.account))
+		return withheld
 	}
 	return dash(it.account)
-}
-
-// maskAccounts masks every IBKR account number in a recorded refusal's
-// reason, keeping its last two characters so two accounts can still be told
-// apart: a reason can name another account's number
-// (docs/live-trading/lessons-2026-10.md L12; ADR 0028).
-func maskAccounts(s string) string {
-	return accountid.Replace(s, func(id string) string { return "<account …" + id[len(id)-2:] + ">" })
 }
 
 // fill is one execution in either fill version the queries read: a Turtle
@@ -156,10 +133,12 @@ type fill struct {
 	Price         float64
 	Commission    float64
 
-	outcome, reason string
+	outcome string
 	// marked is whether an engine mark names this report, readable or
-	// not: the report may be one it refused.
-	marked bool
+	// not: the report may be one it refused, so fills prints none of its
+	// identifiers, only inputID, its envelope ID (withheld).
+	marked  bool
+	inputID string
 
 	turtle *event.FillPayload
 	limit  *event.TargetWeightFillPayload
@@ -324,7 +303,7 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			return nil, fmt.Errorf("%s: record %d: %w", j.Name, record.Sequence, err)
 		}
 		if mark, marked := evidence.marks[i]; marked && !fillsTable && mark.Damaged == nil {
-			items = append(items, it.asRefused(env.Type, maskAccounts(mark.Reason)))
+			items = append(items, it.asRefused(env.Type, env.ID))
 			continue
 		}
 		if it.split != nil {
@@ -363,8 +342,9 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			it.fill.outcome = "not recorded"
 			if mark, marked := evidence.marks[i]; marked {
 				it.fill.marked = true
+				it.fill.inputID = env.ID
 				if mark.Damaged == nil {
-					it.fill.outcome, it.fill.reason = "refused", maskAccounts(mark.Reason)
+					it.fill.outcome = "refused"
 				}
 				items = append(items, it)
 				continue

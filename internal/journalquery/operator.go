@@ -15,7 +15,7 @@ import (
 // run's approval with the state it starts from (ADR 0027, amended
 // 2026-10-17), and a rebalance clearance (ADR 0026, point 5), each with who
 // recorded it and why, to the second. A clearance the engine marked refused
-// cleared nothing, and says so with the engine's reason, masked
+// cleared nothing, and says so with all it recorded withheld but its input ID
 // (docs/manual/engine.md, "A venue report the engine refuses").
 func Operator(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
@@ -40,11 +40,7 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 				p := it.cleared
 				row = []string{"rebalance-cleared", fmt.Sprintf("cleared %s: %s", p.DecisionID, strings.Join(p.ClientOrderIDs, ";")), p.Operator, p.Detail}
 			case it.rejected != nil && it.rejected.cleared != nil:
-				p := it.rejected.cleared
-				// A refused clearance can name another account, in its
-				// decision ID or its detail too, so every cell is masked
-				// (ADR 0028).
-				row = []string{"rebalance-cleared", maskAccounts(fmt.Sprintf("refused, not cleared %s: %s: %s", p.DecisionID, strings.Join(p.ClientOrderIDs, ";"), it.rejected.reason)), maskAccounts(p.Operator), maskAccounts(p.Detail)}
+				row = []string{"rebalance-cleared", "refused, not cleared: " + withheldInput(it.rejected.inputID), withheld, withheld}
 			case it.approved != nil:
 				p := it.approved
 				// An IRA approval states its rebalance in progress, Boost's

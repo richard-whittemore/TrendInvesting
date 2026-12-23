@@ -23,8 +23,9 @@ func markOf(n, inputType string) rec {
 		event.InputRefusedPayload{InputID: n, InputType: inputType, Reason: "report for account DU1234567 refused"})
 }
 
-// maskedReason is markOf's reason as journal-query prints it.
-const maskedReason = "report for account <account …67> refused"
+// withheldInput is what journal-query prints for anything input n recorded,
+// as the engine refused it (docs/manual/journal-query.md, "Refused reports").
+func withheldInput(n string) string { return "(withheld), input " + n }
 
 // inBothFormats loads recs as a durable log and as an end-of-run journal.
 func inBothFormats(t *testing.T, recs ...rec) map[string][]journalquery.Journal {
@@ -90,13 +91,13 @@ func TestARefusedFillIsInNoFigure(t *testing.T) {
 				t.Errorf("refusals seq = %s, want 2,6 (%v)", got, refusals.Rows)
 			}
 			for row := range refusals.Rows {
-				if cell(refusals, row, "event") != "report-refused" || cell(refusals, row, "reason") != maskedReason || !strings.Contains(cell(refusals, row, "detail"), event.FillEventType) {
+				if cell(refusals, row, "event") != "report-refused" || cell(refusals, row, "reason") != "(withheld)" || cell(refusals, row, "detail") != event.FillEventType+": "+withheldInput("e"+cell(refusals, row, "seq")) {
 					t.Errorf("refusals row %d = %v", row, refusals.Rows[row])
 				}
 			}
 			fills, err := journalquery.Fills(js, journalquery.Filter{})
-			if err != nil || len(fills.Rows) != 3 || cell(fills, 0, "reason") != maskedReason {
-				t.Errorf("fills = %v %v, want the masked reason", fills.Rows, err)
+			if err != nil || len(fills.Rows) != 3 || cell(fills, 0, "reason") != withheldInput("e2") {
+				t.Errorf("fills = %v %v, want the reason withheld", fills.Rows, err)
 			}
 		})
 	}
@@ -125,7 +126,7 @@ func TestARefusedEndReportIsNoEnd(t *testing.T) {
 				t.Fatalf("orders events = %v, want %v", got, want)
 			}
 			for row := 1; row < 3; row++ {
-				if note := cell(orders, row, "note"); !strings.Contains(note, "c1") || !strings.HasSuffix(note, "refused by the engine: "+maskedReason) {
+				if note := cell(orders, row, "note"); note != "refused by the engine: "+withheldInput("e"+cell(orders, row, "seq")) {
 					t.Errorf("row %d note = %q", row, note)
 				}
 			}
@@ -149,11 +150,11 @@ func TestARefusedClearanceIsNotPrintedAsCleared(t *testing.T) {
 			if err != nil || len(operator.Rows) != 1 {
 				t.Fatalf("operator: %v %v", operator.Rows, err)
 			}
-			if action := cell(operator, 0, "action"); action != "refused, not cleared d1: c1: "+maskedReason {
+			if action := cell(operator, 0, "action"); action != "refused, not cleared: "+withheldInput("e1") {
 				t.Errorf("action = %q", action)
 			}
 			refusals, err := journalquery.Refusals(js, journalquery.Filter{})
-			if err != nil || len(refusals.Rows) != 1 || cell(refusals, 0, "instrument") != "-" || cell(refusals, 0, "detail") != event.RebalanceClearedEventType+": d1: c1" {
+			if err != nil || len(refusals.Rows) != 1 || cell(refusals, 0, "instrument") != "(withheld)" || cell(refusals, 0, "detail") != event.RebalanceClearedEventType+": "+withheldInput("e1") {
 				t.Errorf("refusals = %v %v", refusals.Rows, err)
 			}
 			// A clearance has no instrument, so an instrument filter drops it.
@@ -209,7 +210,7 @@ func TestADamagedMarkIsRefused(t *testing.T) {
 		"version 1 naming no cause": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
 			stamped{payload: event.InputRefusedPayload{InputID: "e2", InputType: event.FillEventType, Reason: "refused"}, uncaused: true})}, nil},
 		"version 2 naming no cause": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt,
-			stamped{payload: event.InputProcessingFailedPayload{InputID: "e2", InputType: event.FillEventType, Outcome: "refused", Reason: "refused"}, uncaused: true})}, nil},
+			stamped{payload: event.InputProcessingFailedPayload{InputID: "e2", InputType: event.FillEventType, Outcome: event.OutcomeProcessingFailed, Reason: "refused"}, uncaused: true})}, nil},
 		"stating two outcomes": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt,
 			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","outcome":"refused","reason":"broken","outcome":"`+event.OutcomeProcessingFailed+`"}`))}, nil},
 	} {
@@ -417,8 +418,8 @@ func TestARefusedReportsAccountIsMasked(t *testing.T) {
 	for name, js := range inBothFormats(t, foreign, markOf("e1", event.FillEventType)) {
 		t.Run(name, func(t *testing.T) {
 			refusals, err := journalquery.Refusals(js, journalquery.Filter{})
-			if err != nil || len(refusals.Rows) != 1 || cell(refusals, 0, "account") != "<account …21>" {
-				t.Errorf("refusals = %v %v, want the account masked", refusals.Rows, err)
+			if err != nil || len(refusals.Rows) != 1 || cell(refusals, 0, "account") != "(withheld)" {
+				t.Errorf("refusals = %v %v, want the account withheld", refusals.Rows, err)
 			}
 			if refusals, err := journalquery.Refusals(js, journalquery.Filter{Account: "I"}); err != nil || len(refusals.Rows) != 0 {
 				t.Errorf("refusals of account I = %v %v, want none", refusals.Rows, err)
@@ -459,8 +460,8 @@ func TestARefusedClearanceMasksEveryAccount(t *testing.T) {
 						t.Errorf("%s: column %s = %q, want the account masked", report, table.Columns[i], v)
 					}
 				}
-				if account := cell(table, 0, "account"); account != "<account …21>" {
-					t.Errorf("%s: account = %q, want it masked", report, account)
+				if account := cell(table, 0, "account"); account != "(withheld)" {
+					t.Errorf("%s: account = %q, want it withheld", report, account)
 				}
 			}
 		})
@@ -744,5 +745,99 @@ func TestALateRefusedFillIsInTheSelection(t *testing.T) {
 				t.Errorf("reconcile from March 6: %v, want the late refused fill stated", err)
 			}
 		})
+	}
+}
+
+// TestARefusedReportPrintsNothingItRecorded: a report the engine refused can
+// name another account anywhere, inside a longer identifier or escaped in
+// the engine's reason, so no view prints its identifiers, account or reason:
+// each prints "(withheld)" and the input's ID (docs/manual/journal-query.md,
+// "Refused reports"; ADR 0028; fail closed, AGENTS.md).
+func TestARefusedReportPrintsNothingItRecorded(t *testing.T) {
+	d := at(time.March, 2)
+	fillRec := limitFill("one", "buy", 3, 0, d)
+	fp := fillRec.payload.(event.TargetWeightFillPayload)
+	fp.AccountID, fp.ClientOrderID, fp.FillID, fp.InstrumentID = "DU7654321", "orderDU7654321", "fillDU7654321", "xDU7654321"
+	fillRec.payload = fp
+	status := lifecycleRec("canceled", d)
+	sp := status.payload.(event.LimitOrderLifecyclePayload)
+	sp.ClientOrderID, sp.OrderID = "cDU7654321", "oDU7654321"
+	status.payload = sp
+	cleared := rec{journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, wireAt,
+		event.RebalanceClearedPayload{AccountID: "DU7654321", AsOf: wireAt, DecisionID: "dDU7654321", ClientOrderIDs: []string{"cDU7654321"}, Operator: "oDU7654321", Detail: "hDU7654321"}}
+	escaped := func(n, inputType string) rec {
+		return dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+			event.InputRefusedPayload{InputID: n, InputType: inputType, Reason: `account "\tDU7654321" is not this engine's`})
+	}
+	for name, js := range inBothFormats(t, fillRec, escaped("e1", event.FillEventType), status, escaped("e3", event.OrderLifecycleEventType),
+		cleared, escaped("e5", event.RebalanceClearedEventType)) {
+		t.Run(name, func(t *testing.T) {
+			for report, query := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
+				"fills": journalquery.Fills, "refusals": journalquery.Refusals, "orders": journalquery.Orders, "operator": journalquery.Operator,
+			} {
+				table, err := query(js, journalquery.Filter{})
+				if err != nil || len(table.Rows) == 0 {
+					t.Fatalf("%s: %v %v", report, table.Rows, err)
+				}
+				for _, row := range table.Rows {
+					line := strings.Join(row, " ")
+					if strings.Contains(line, "7654321") || !strings.Contains(line, "(withheld)") || !strings.Contains(line, "input e") {
+						t.Errorf("%s: row %v, want only (withheld) and the input ID", report, row)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestADamagedMarkPrintsNoTextItRecorded: a damaged mark's verdict prints
+// none of the mark's own text, an escaped key or an invalid value
+// included, at either version (docs/manual/journal-query.md, "Refused
+// reports"; ADR 0028).
+func TestADamagedMarkPrintsNoTextItRecorded(t *testing.T) {
+	d := at(time.March, 2)
+	for name, payload := range map[string]struct {
+		version uint32
+		raw     string
+	}{
+		"version 1 escaped key": {event.InputRefusedSchemaVersion, `{"input_id":"e1","input_type":"` + event.FillEventType + `","reason":"refused","\tDU7654321":"x"}`},
+		"version 2 escaped key": {event.InputProcessingFailedVersion, `{"input_id":"e1","input_type":"` + event.FillEventType + `","outcome":"refused","reason":"refused","\tDU7654321":"x"}`},
+		"version 2 bad outcome": {event.InputProcessingFailedVersion, `{"input_id":"e1","input_type":"` + event.FillEventType + `","outcome":"\tDU7654321","reason":"refused"}`},
+		"version 1 bad type":    {event.InputRefusedSchemaVersion, `{"input_id":"e1","input_type":"\tDU7654321","reason":"refused"}`},
+		"version 2 bad type":    {event.InputProcessingFailedVersion, `{"input_id":"e1","input_type":"\tDU7654321","outcome":"refused","reason":"refused"}`},
+	} {
+		mark := dec(event.InputRefusedEventType, payload.version, wireAt, json.RawMessage(payload.raw))
+		for format, js := range inBothFormats(t, limitFill("one", "buy", 3, 0, d), mark) {
+			for report, query := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
+				"orders": journalquery.Orders, "refusals": journalquery.Refusals, "totals": journalquery.Totals,
+				"positions": journalquery.Positions, "reconcile": journalquery.Reconcile, "operator": journalquery.Operator,
+			} {
+				_, err := query(js, journalquery.Filter{})
+				if err == nil || !strings.Contains(err.Error(), "refusal mark") || strings.Contains(err.Error(), "7654321") {
+					t.Errorf("%s/%s/%s: %v, want the damaged mark refused with none of its text", name, format, report, err)
+				}
+			}
+		}
+	}
+}
+
+// TestAProcessingFailureNamingNoCauseIsDamage: an otherwise valid
+// processing-failure mark naming no cause is not one the engine wrote
+// (replay.Stamp), so every view, fills included, reports damage, never a
+// processing failure, and says it names no cause (ADR 0027).
+func TestAProcessingFailureNamingNoCauseIsDamage(t *testing.T) {
+	d := at(time.March, 2)
+	mark := dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt,
+		stamped{payload: event.InputProcessingFailedPayload{InputID: "e2", InputType: event.FillEventType, Outcome: event.OutcomeProcessingFailed, Reason: "broken"}, uncaused: true})
+	for format, js := range inBothFormats(t, limitFill("one", "buy", 3, 0, d), limitFill("two", "buy", 2, 0, d), mark) {
+		for report, query := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
+			"orders": journalquery.Orders, "refusals": journalquery.Refusals, "totals": journalquery.Totals, "fills": journalquery.Fills,
+			"positions": journalquery.Positions, "reconcile": journalquery.Reconcile, "operator": journalquery.Operator,
+		} {
+			_, err := query(js, journalquery.Filter{})
+			if err == nil || errors.Is(err, journal.ErrProcessingFailed) || !strings.Contains(err.Error(), "names no cause, not the input e2 it follows") {
+				t.Errorf("%s/%s: %v, want damage naming no cause", format, report, err)
+			}
+		}
 	}
 }

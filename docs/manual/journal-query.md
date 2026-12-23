@@ -52,12 +52,12 @@ Reports:
 | Report | Answers |
 | --- | --- |
 | `orders` | orders planned, released and refused, trades skipped (sized but not ordered), order lifecycle changes, and orders retired without being sent |
-| `fills` | fill reports with quantity (negative for a sell), price, commission, client order ID, execution ID, engine response and refusal reason |
+| `fills` | fill reports with quantity (negative for a sell), price, commission, client order ID, execution ID and engine response; a report the engine may have refused prints its IDs `(withheld)` and its input ID |
 | `refusals` | refused orders, withheld sales back to 98%, engine-state changes (degraded, halted), and each fill, order status, retirement or clearance the engine refused (`report-refused`) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
 | `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, a split and its cash in lieu move it as the engine does, and a Turtle delisting closes it (below) |
 | `reconcile` | whether the fills agree with the account snapshots recorded in the journal; it fails, rather than report a clean result, when the log is empty or has a torn (uncommitted) tail, any journal compared nothing, fills came after an account's last snapshot (`-allow-trailing-fills` accepts those), or the selection holds a fill the engine refused, which it never reconciles. This is not the engine's morning reconciliation; the [glossary](glossary.md) ("Reconciled, reconciliation") tells the three apart |
-| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. It shows requested actions, including refused instructions. A clearance the engine marked refused (from rules 1.43.0) reads `refused, not cleared`, with the engine's reason and every account number in its row (account, decision ID, detail) masked; beyond that it gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
+| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. It shows requested actions, including refused instructions. A clearance the engine marked refused (from rules 1.43.0) reads `refused, not cleared: (withheld), input <ID>`, with its account, operator and detail `(withheld)` ([Refused reports](#refused-reports)); beyond that it gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
 
 Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `-to 2026-12-31` (UTC dates, both ends inclusive of the whole day) and
@@ -125,9 +125,11 @@ and check IBKR's open orders. Read the `engine` column.
 
 - `accepted` means the engine accepted the report. Count each execution ID
   once for that order. A repeated accepted report appears once.
-- `refused` means the engine marked this report as refused. The `reason`
-  column gives its words, with any account number masked to its last two
-  characters (`<account …67>`). Keep the log private. A refused report has its own row even if the same execution
+- `refused` means the engine marked this report as refused. Its instrument,
+  client order ID and execution ID print `(withheld)`, and `reason` gives
+  only the input's ID (`(withheld), input e5`): find that record in the log
+  to read the IDs to match at IBKR ([Refused reports](#refused-reports)).
+  Keep the log private. A refused report has its own row even if the same execution
   arrived again. IBKR may have made the trade. Rules 1.43.0 also used this
   mark when the engine counted a report and then failed
   ([engine](engine.md#a-report-counted-before-the-engine-failed)).
@@ -169,7 +171,9 @@ another (the engine always records the input it follows),
 two marks on one input, a mark with no reason, a mark with any field its
 version does not declare (exactly `input_id`, `input_type` and `reason`, and
 `outcome` at version 2, in that letter case) or stating one twice, or one
-recorded as an input. Any account number in a field it quotes is masked.
+recorded as an input. The message names the mark's record and the input it
+follows, and quotes nothing the mark recorded
+([Refused reports](#refused-reports)).
 Whether the engine counted that report is not known.
 `fills` still lists the file, with every unmarked fill, and the fill beside
 such a mark, `not recorded`, never `refused`; if the file also holds a
@@ -183,11 +187,10 @@ record named (`record N: ...`), as for any record whose values are not valid:
 journal-query checks a record before it reads its mark.
 
 Each report the engine refused is listed by `refusals` as `report-refused`,
-with the engine's reason (masked) and, in `detail`, the report's type and IDs.
-A refused report can name another account in any identifier, so `fills`,
-`orders` and `refusals` mask account numbers in its instrument, client order
-ID and execution ID too, and `totals` makes no `TOTAL` row for an account
-only a refused report names.
+with its account, instrument and reason `(withheld)` and, in `detail`, the
+report's type and input ID (`execution.fill: (withheld), input e5`), and
+`totals` makes no `TOTAL` row for an account only a refused report names
+([Refused reports](#refused-reports)).
 
 Why was an order not sent, and did the engine change state?
 
@@ -215,8 +218,9 @@ placed by hand. A released sell has ended in the log when it shows a
 `accepted` executions in `fills` for that ID cover the full quantity. A
 status or retirement the engine refused shows as
 `engine-refused-lifecycle-canceled`, `engine-refused-retired` and so on, with
-`refused by the engine:` and its reason at the end of the note, with any
-account number in the note masked. From rules 1.44.0 it changed nothing, so
+its account and instrument `(withheld)` and a note of
+`refused by the engine: (withheld), input <ID>`
+([Refused reports](#refused-reports)). From rules 1.44.0 it changed nothing, so
 the order keeps the state it had before. An order not yet ended stays
 unfinished; one already ended (a late cancellation after a complete fill,
 say) stays ended
@@ -415,8 +419,21 @@ reports disagreements or fills no snapshot covers yet.
 | `...: no anchor given: an absent registry entry is not agreement with a final record hash` | Exits 1: an empty `-final-hash` is not a pass. | Give the value of `artefacts.final_record_hash` from the run's registry entry, or leave the flag off. |
 | `...: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: ...` | Every report but `fills` refuses the file; `fills` lists it with every unmarked fill `not recorded`, or refuses it too when it also holds a version 2 processing failure ("Example questions", above). | Leave the log unchanged. Read `fills` and the log's own lines, check every open order and execution at IBKR, and open an issue with the record named. |
 | `N fills not yet covered by a snapshot` | Prints the table of what was compared, then exits with status 1: those fills came after the account's last snapshot, so nothing has checked them. | Run it again after the next snapshot, or give `-allow-trailing-fills` when you accept that those fills are unchecked. |
-| `N fill(s) the engine refused are not reconciled: IBKR may still have made them ...` (also after a disagreement) | Prints the table of what was compared, then exits with status 1, with or without `-allow-trailing-fills`: the engine's book leaves a refused fill out, but IBKR may still have made the trade, and the log cannot tell. | Find each refused fill with `fills` (engine `refused`) and check its execution ID against IBKR's own trade records; if IBKR made it, follow the engine's runbook for a refused report ([engine](engine.md#a-venue-report-the-engine-refuses)). |
+| `N fill(s) the engine refused are not reconciled: IBKR may still have made them ...` (also after a disagreement) | Prints the table of what was compared, then exits with status 1, with or without `-allow-trailing-fills`: the engine's book leaves a refused fill out, but IBKR may still have made the trade, and the log cannot tell. | Find each refused fill with `fills` (engine `refused`), read its execution ID from the log record its input ID names, and check it against IBKR's own trade records; if IBKR made it, follow the engine's runbook for a refused report ([engine](engine.md#a-venue-report-the-engine-refuses)). |
 | The `reconcile` table with rows marked `DISAGREES`, then `N disagreement(s) between the fills and the account snapshots` | Prints the whole table, then exits with the error. It does not decide which side is right. | Investigate before trusting either the fills or the snapshot: compare with IBKR (`docs/runbooks/reconciliation.md`). |
+
+### Refused reports
+
+A report the engine refused can name another account anywhere: in its account
+field, inside a longer identifier, or escaped in the engine's reason. So no
+report prints anything a refused report recorded, masked or not: its account,
+instrument, client order ID, execution ID, decision ID, operator, detail and
+the engine's reason each print `(withheld)`, with the input's envelope ID
+(`(withheld), input e5`) so you can find the record in the log. The same holds
+for a fill beside a mark that cannot be paired. A refusal mark that cannot be
+read is named by its record and the input it follows, with its text withheld;
+a version 2 processing failure says `state needs investigation` the same way.
+The log itself keeps every value: keep it private (ADR 0028).
 
 ## What it reads, and what it does not
 

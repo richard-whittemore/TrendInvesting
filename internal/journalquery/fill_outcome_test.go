@@ -35,7 +35,7 @@ func TestFillsIdentifyEachOrderAndRefusedExecution(t *testing.T) {
 			}
 			for row, want := range []map[string]string{
 				{"client_order_id": "c-one", "fill_id": "one", "quantity": "3", "engine": "accepted", "reason": "-"},
-				{"client_order_id": "c-two", "fill_id": "two", "quantity": "2", "engine": "refused", "reason": "already terminal"},
+				{"client_order_id": "(withheld)", "fill_id": "(withheld)", "quantity": "2", "engine": "refused", "reason": "(withheld), input e5"},
 			} {
 				for column, value := range want {
 					if got := cell(fills, row, column); got != value {

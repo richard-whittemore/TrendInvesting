@@ -15,8 +15,8 @@ import (
 // asked for), the order lifecycle changes it recorded, and the released
 // orders retired without being sent (ADR 0026, point 2, "Boost", amended
 // 2026-10-22), for the records that pass f. An order status or retirement
-// the engine marked refused is listed with "engine-refused-" before its event
-// and the engine's reason, masked, in its note: it did not end the order
+// the engine marked refused is listed with "engine-refused-" before its event,
+// its instrument, account and note withheld: it did not end the order
 // (docs/manual/engine.md, "A venue report the engine refuses").
 func Orders(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
@@ -34,7 +34,7 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 			var price float64
 			refusal := ""
 			if r := it.rejected; r != nil {
-				it.lifecycle, it.retired, refusal = r.lifecycle, r.retired, r.reason
+				it.lifecycle, it.retired, refusal = r.lifecycle, r.retired, r.inputID
 			}
 			switch {
 			case it.planned != nil:
@@ -70,16 +70,12 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 			default:
 				continue
 			}
-			if refusal != "" {
-				// A refused report can name another account in its IDs or
-				// detail, not only its reason (ADR 0028).
-				event, note = "engine-refused-"+event, maskAccounts(note+"; refused by the engine: "+refusal)
-			}
 			if !f.keep(it, instrument) {
 				continue
 			}
 			if refusal != "" {
-				instrument = maskAccounts(instrument)
+				// Selected by what it recorded, printed withheld.
+				event, instrument, note = "engine-refused-"+event, withheld, "refused by the engine: "+withheldInput(refusal)
 			}
 			t.Rows = append(t.Rows, []string{
 				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), it.accountColumn(), instrument,
@@ -93,8 +89,8 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 // Refusals lists the orders the risk gate refused, the sales back to 98% it
 // withheld (a lapse included), and the engine-state changes (degraded,
 // halted) for the records that pass f, and each fill, order status,
-// retirement or clearance the engine marked refused, with its reason masked
-// (docs/manual/engine.md, "A venue report the engine refuses"). A refused
+// retirement or clearance the engine marked refused, with all it recorded
+// withheld but its input ID (docs/manual/engine.md, "A venue report the engine refuses"). A refused
 // clearance has no instrument, so an instrument filter drops it. An engine-state
 // change with no instrument scope covers the whole engine, so an instrument
 // filter keeps it.
@@ -128,7 +124,7 @@ func Refusals(journals []Journal, f Filter) (Table, error) {
 				if !f.keep(it, r.instrument()) {
 					continue
 				}
-				row = []string{maskAccounts(dash(r.instrument())), "report-refused", r.reason, r.detail()}
+				row = []string{withheld, "report-refused", withheld, r.inputType + ": " + withheldInput(r.inputID)}
 			case it.engine != nil:
 				p := it.engine
 				if !engineInScope(p.ScopeInstrumentIDs, f.Instrument) || !f.keepAccount(it) || !f.keepTime(it.at) {

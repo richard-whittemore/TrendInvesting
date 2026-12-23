@@ -49,7 +49,7 @@ type fillEvidence struct {
 // fillOutcomes pairs marks before filtering or collapsing redeliveries.
 // If a mark names the wrong input, even the unmarked report it names may
 // have been refused. No unmarked fill in that file can prove acceptance.
-// Account numbers in either verdict are masked (ADR 0028).
+// Neither verdict prints any text the mark recorded (withheldMark).
 func fillOutcomes(j Journal) fillEvidence {
 	var entries []journal.Entry
 	version := j.Header.StrategyVersion
@@ -75,11 +75,12 @@ func fillOutcomes(j Journal) fillEvidence {
 		if entry.Kind == journal.KindInput {
 			input = i
 		}
+		seq := j.Records[i].Sequence
 		var damage error
 		if entry.Kind != journal.KindDecision && entry.Envelope.Type == event.InputRefusedEventType {
-			damage = fmt.Errorf("record %d: %s %s is recorded as an input, so which report it refuses is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)
+			damage = fmt.Errorf("record %d: a refusal mark is recorded as an input, so which report it refuses is not known", seq)
 		} else if why := undeclared(entry.Envelope, entries, input); why != "" {
-			damage = fmt.Errorf("record %d: %s %s %s, so which report it refuses, and how, is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID, why)
+			damage = fmt.Errorf("record %d: the refusal mark %s, so which report it refuses, and how, is not known", seq, why)
 			// journal.Refusals may have read this mark as a plain verdict on
 			// the input before it; no report may print that verdict (fail
 			// closed, AGENTS.md; ADR 0027).
@@ -87,28 +88,41 @@ func fillOutcomes(j Journal) fillEvidence {
 				evidence.marks[input] = journal.Refusal{Damaged: damage}
 			}
 		} else if mark, marked := evidence.marks[i]; marked && mark.Damaged != nil {
-			damage = fmt.Errorf("record %d: %w", j.Records[i].Sequence, mark.Damaged)
+			damage = withheldMark{seq: seq, input: entry.Envelope.ID, err: mark.Damaged}
 		}
 		switch {
 		case damage == nil:
 		case errors.Is(damage, journal.ErrProcessingFailed):
 			if evidence.failed == nil {
-				evidence.failed = masked{damage}
+				evidence.failed = damage
 			}
 		case evidence.unpaired == nil:
-			evidence.unpaired = masked{damage}
+			evidence.unpaired = damage
 		}
 	}
 	evidence.recorded = evidence.unpaired == nil && evidence.failed == nil && recordsRefusals(version)
 	return evidence
 }
 
-// masked is err with every account number in its text masked; errors.Is and
-// errors.As still see err (ADR 0028).
-type masked struct{ err error }
+// withheldMark is a mark journal.Refusals could not read, or read as a
+// processing failure, naming only its record and the input it follows: its
+// text quotes what the mark recorded, which can name another account in any
+// form, so it is never printed (docs/manual/journal-query.md, "Refused
+// reports"; ADR 0028). errors.Is and errors.As still see err.
+type withheldMark struct {
+	seq   uint64
+	input string
+	err   error
+}
 
-func (m masked) Error() string { return maskAccounts(m.err.Error()) }
-func (m masked) Unwrap() error { return m.err }
+func (w withheldMark) Error() string {
+	if errors.Is(w.err, journal.ErrProcessingFailed) {
+		// The sentinel's own words, never the mark's.
+		return fmt.Sprintf("record %d: %v: the refusal mark on input %s says the engine counted it and then failed (its text withheld)", w.seq, journal.ErrProcessingFailed, w.input)
+	}
+	return fmt.Sprintf("record %d: the refusal mark on input %s is damaged (its text withheld), so which report it refuses, and how, is not known", w.seq, w.input)
+}
+func (w withheldMark) Unwrap() error { return w.err }
 
 // markFields is each mark version's declared fields, in the case they are
 // recorded in (event.InputRefusedPayload, event.InputProcessingFailedPayload).
@@ -120,8 +134,9 @@ var markFields = map[uint32][]string{
 // undeclared is why mark, a refusal mark, is not read strictly, or "": a
 // field its version does not declare (in any other case too), a field stated
 // twice, or an envelope naming no causing input or another than the one it
-// follows (the engine stamps the input's ID, replay.Stamp). The JSON decoders match keys ignoring case and keep the last of
-// two, so any such mark is damaged rather than read as a verdict (fail
+// follows (the engine stamps the input's ID, replay.Stamp). It quotes none
+// of the mark's text (withheldMark). The JSON decoders match keys ignoring
+// case and keep the last of two, so any such mark is damaged rather than read as a verdict (fail
 // closed, AGENTS.md; ADR 0027). A version this build does not read, or a
 // payload that is not an object, is left to journal.Refusals, which refuses
 // it.
@@ -133,17 +148,19 @@ func undeclared(mark event.Envelope, entries []journal.Entry, input int) string 
 	seen := map[string]bool{}
 	for _, key := range topLevelKeys(mark.Payload) {
 		if !slices.Contains(declared, key) {
-			// Masked before quoting, which could join an account number
-			// to the escape before it (ADR 0028).
-			return fmt.Sprintf("states field %q, which its version does not declare", maskAccounts(key))
+			return "states a field its version does not declare"
 		}
 		if seen[key] {
-			return fmt.Sprintf("states field %q twice", maskAccounts(key))
+			return "states a field twice"
 		}
 		seen[key] = true
 	}
 	if input >= 0 && mark.CausationID != entries[input].Envelope.ID {
-		return fmt.Sprintf("names %s as its cause, not the input %s it follows", mark.CausationID, entries[input].Envelope.ID)
+		if mark.CausationID == "" {
+			return fmt.Sprintf("names no cause, not the input %s it follows", entries[input].Envelope.ID)
+		}
+		// The cause it names is the mark's own text, so it is not quoted.
+		return fmt.Sprintf("names another cause than the input %s it follows", entries[input].Envelope.ID)
 	}
 	return ""
 }

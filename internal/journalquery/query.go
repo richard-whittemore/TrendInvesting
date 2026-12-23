@@ -138,16 +138,16 @@ func Fills(journals []Journal, f Filter) (Table, error) {
 			if it.fill.limit != nil {
 				orderID = it.fill.limit.ClientOrderID
 			}
-			instrument, fillID := it.fill.InstrumentID, it.fill.id()
+			instrument, fillID, reason := it.fill.InstrumentID, it.fill.id(), "-"
 			if it.fill.marked {
 				// A report the engine may have refused can name another
-				// account in any identifier (ADR 0028).
-				instrument, orderID, fillID = maskAccounts(instrument), maskAccounts(orderID), maskAccounts(fillID)
+				// account in any identifier (withheld).
+				instrument, orderID, fillID, reason = withheld, withheld, withheld, withheldInput(it.fill.inputID)
 			}
 			t.Rows = append(t.Rows, []string{
 				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), instrument, it.fill.Kind,
 				event.FormatQuantity(signedQuantity(it.fill.Kind, it.fill.Quantity), it.fill.QuantityScale), money(it.fill.Price), money(it.fill.Commission),
-				orderID, fillID, it.fill.outcome, dash(it.fill.reason),
+				orderID, fillID, it.fill.outcome, reason,
 			})
 		}
 	}
