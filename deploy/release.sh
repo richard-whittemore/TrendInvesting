@@ -184,15 +184,19 @@ test -z "$(printf '%s\n' "$programs" | tr ' ' '\n' | sort | uniq -d)" || die "th
 
 # check_tags DIR: DIR/.tags, when there is one, has one well-formed line for
 # each program DIR/checksums.txt lists and no other: a lost line would
-# otherwise read as a program held back.
+# otherwise read as a program held back. A line naming this release must
+# carry its own digest (server.md, Installing by class).
 check_tags() {
+  local own
   if test ! -e "$1/.tags" && test ! -L "$1/.tags"; then return 0; fi
   if test -L "$1/.tags" || test ! -f "$1/.tags"; then
     echo "the tag list $1/.tags must be a regular file, not a link" >&2
     return 1
   fi
-  awk 'NR == FNR { want[$2] = 1; next }
+  own=$(basename "$1") || return 1
+  awk -v own="$own" 'NR == FNR { want[$2] = $1; next }
     NF != 3 || !($1 in want) || seen[$1]++ || $2 !~ /^[A-Za-z0-9._-]+$/ || ($3 != "none" && ($3 !~ /^[0-9a-f]+$/ || length($3) != 64)) { bad = 1 }
+    $2 == own && $3 "" != want[$1] { bad = 1 }
     END { for (p in want) if (!(p in seen)) bad = 1; exit bad }' "$1/checksums.txt" "$1/.tags" && return 0
   echo "the tag list $1/.tags is damaged" >&2
   return 1
@@ -965,10 +969,16 @@ lock=$releases/.lock
 mkdir "$lock" 2>/dev/null || die "another ti-release is running or provision.sh holds $lock; run sudo ti-release --status and check both before clearing a stale lock (docs/runbooks/lightsail-deployment.md, Upgrading)"
 trap cleanup_release EXIT
 printf '%s\n' "$$" >"$lock/pid" || die "cannot record the holder of $lock; nothing installed"
-# A build kept at .replaced by an earlier failed save is the only copy: refuse,
-# before the full exit trap (which clears .replaced) exists, until it is moved.
+# Refuse before the full exit trap can clear .replaced. Moving it back
+# into an existing folder would nest the old copy inside the new one
+# (docs/runbooks/lightsail-deployment.md, If a release fails part way).
 if test -e "$releases/.replaced"; then
-  die "ALERT: a kept build (tag $(kept_tag)) was left at $releases/.replaced by an earlier failed save; move it to $releases/<that tag> (or to a dot-prefixed name such as $releases/.aside-<that tag>) by hand first; nothing installed"
+  kept=$(kept_tag)
+  alert="ALERT: a kept build (tag $kept) was left at $releases/.replaced by an earlier failed save"
+  if test -d "$releases/$kept"; then
+    die "$alert; move it aside to an unused dot-prefixed name (in $releases, for example, sudo mv .replaced .aside-$kept); nothing installed"
+  fi
+  die "$alert; move it to $releases/<that tag> (or to a dot-prefixed name such as $releases/.aside-<that tag>) by hand first; nothing installed"
 fi
 keep_replaced=0
 trap 'close_window; cleanup_release full' EXIT
@@ -1844,7 +1854,13 @@ if test "$mode" = release; then
   # previous goes first, as current_build expects.
   if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"
-  flush_finished "$tag" || die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
+  if ! flush_finished "$tag"; then
+    recovery="Check the disk, then"
+    if test -d "$releases/.replaced"; then
+      recovery="Check the disk. To retry, first move $releases/.replaced aside (docs/runbooks/lightsail-deployment.md, If a release fails part way), then"
+    fi
+    die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. $recovery finish it: sudo ti-release$(finish_flag) $tag"
+  fi
   keep_replaced=0
   end_moves
   # The copies kept with $cur stay with it while it is the previous build, so a

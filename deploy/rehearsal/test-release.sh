@@ -1117,6 +1117,7 @@ expect "bin untouched by the refused release" "echo ti-engine v1.1.0" "$(install
 # The tag of the kept build is recorded beside it, and the refusal names it.
 expect "the kept build's tag is recorded beside it" v1.0.0 "$(cat "$TI_PREFIX/releases/.replaced/TAG" 2>/dev/null || echo none)"
 grep -q "(tag v1.0.0)" "$work/out" || fail "the refusal does not name the kept build's tag: $(cat "$work/out")"
+says "the kept build's folder is missing" "move it to $TI_PREFIX/releases/<that tag>"
 
 # --status is read-only: it prints the tags and what is kept, takes no lock
 # and works while an engine unit is mid-restart.
@@ -2045,14 +2046,12 @@ export TI_UNIT_DIR=$work/units
 for known in none ti-cpu-steal ti-network-watchdog both; do
   rm -f "$work/units/ti-reporter@.service"
   fresh_server
-  expect "a first release" 0 "$(run --engine v1.0.0)"
-  expect "a second release" 0 "$(run --engine v1.1.0)"
-  kept=$TI_PREFIX/releases/v1.0.0
   text=$known
   if test "$known" = both; then text="ti-cpu-steal|ti-network-watchdog"; fi
-  fake_program "$kept/ti-reporter" "echo ti-reporter v1.0.0 $text"
-  { grep -v ' ti-reporter$' "$kept/checksums.txt"; printf '%s  ti-reporter\n' "$(sha "$kept/ti-reporter")"; } >"$work/sums"
-  mv "$work/sums" "$kept/checksums.txt"
+  fake_program "$work/rel/v1.0.0/ti-reporter" "echo ti-reporter v1.0.0 $text"
+  reseal v1.0.0
+  expect "a first release" 0 "$(run --engine v1.0.0)"
+  expect "a second release" 0 "$(run --engine v1.1.0)"
   printf '[Service]\nExecStart=/x/ti-reporter -resolve-units ti-memory.service,%s\n' "$watch_units" >"$work/units/ti-reporter@.service"
   if test "$known" = both; then
     expect "a rollback to a reporter that knows the watch units" 0 "$(run --rollback)"
@@ -2066,6 +2065,7 @@ for known in none ti-cpu-steal ti-network-watchdog both; do
   expect "a rollback with no current build" 1 "$(run --rollback)"
   grep -q "current build's folder is missing" "$work/out" || fail "the refusal with no current build does not say so: $(cat "$work/out")"
 done
+make_release v1.0.0
 # Installing a tag by name has the same check, made before anything changes: an
 # older tag is refused, also as a server's first release, and a newer one that
 # knows the names installs.
@@ -2682,8 +2682,13 @@ expect "save an auto-only build" 0 "$(run --auto-only v1.0.0)"
 cp "$TI_PREFIX/releases/v1.0.0/.tags" "$work/auto-tags"
 expect "same tag not flushed" 1 "$(FAKE_SYNC_FAIL="releases/current v1.0.0 marked v1.0.0" synced v1.0.0)"
 says "same tag not flushed" "could not be forced to disk"
+says "same tag not flushed" "first move $TI_PREFIX/releases/.replaced aside (docs/runbooks/lightsail-deployment.md, If a release fails part way)"
+says "same tag not flushed" "finish it: sudo ti-release v1.0.0"
 expect "the mark after the same tag not flushed" marked "$(marked)"
 cmp -s "$work/auto-tags" "$TI_PREFIX/releases/.replaced/.tags" || fail "failed final flush lost the saved auto-only build"
+expect "retry with both copies of the tag" 1 "$(run v1.0.0)"
+says "retry with both copies of the tag" "mv .replaced .aside-v1.0.0"
+if grep -Fq "move it to $TI_PREFIX/releases/" "$work/out"; then fail "retry suggests moving .replaced into the existing folder"; fi
 
 for what in install rollback put-back; do
   fresh_server
@@ -2966,6 +2971,7 @@ fresh_server
 run v1.0.0 >/dev/null
 expect "a whole install not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
 says "a whole install not flushed" "finish it: sudo ti-release v1.1.0"
+if grep -Fq ".replaced" "$work/out"; then fail "a new tag suggests moving a nonexistent .replaced"; fi
 run --status >/dev/null
 says "status after a whole install not flushed" "until sudo ti-release <tag> completes"
 : >"$TI_PREFIX/releases/installing"
@@ -3011,8 +3017,42 @@ expect "the same --engine tag" 0 "$(synced --engine v1.0.0)"
 says "the same --engine tag" "nothing to do"
 expect "the engine's mark after the same tag" "done" "$(pending)"
 
-# Matching installed bytes and .tags cannot finish an engine install if
-# the saved generation is inconsistent (server.md, Installing by class).
+# A saved tag cannot claim the older weekend programs as its own, even
+# when their hashes match bin (server.md, Installing by class).
+fresh_server
+expect "install the target engine" 0 "$(run --engine v1.1.0)"
+expect "install older weekend programs" 0 "$(run v1.0.0)"
+expect "upgrade only the auto programs" 0 "$(run --auto-only v1.1.0)"
+expect "leave the target engine pending" 1 "$(FAKE_SYNC_FAIL="bin/ti-engine v1.2.0 *" synced --engine v1.2.0)"
+expect "the engine's mark before relabelling" pending "$(pending)"
+on "before relabelling" v1.1.0 v1.0.0 v1.1.0
+saved=$TI_PREFIX/releases/v1.1.0
+awk '/^ti-gateway-/ { $2 = "v1.1.0" } { print }' "$saved/.tags" >"$work/relabelled"
+mv "$work/relabelled" "$saved/.tags"
+for flag in '' --engine; do
+  description="same tag ${flag:-without flags} with relabelled weekend programs"
+  expect "$description" 1 "$(run ${flag:+"$flag"} v1.1.0)"
+  says "$description" "the tag list $saved/.tags is damaged"
+  says "$description" "kept copy of the current build"
+  expect "$description: engine's mark" pending "$(pending)"
+  on "$description" v1.1.0 v1.0.0 v1.1.0
+done
+
+# Matching installed bytes and .tags cannot excuse an inconsistent saved
+# generation or finish an engine install (server.md, Installing by class).
+for marker in missing six; do
+  fresh_server
+  expect "finish the install before a $marker marker" 0 "$(run v1.0.0)"
+  saved=$TI_PREFIX/releases/v1.0.0
+  if test "$marker" = missing; then rm "$saved/.programs"; else echo six >"$saved/.programs"; fi
+  for flag in '' --auto-only; do
+    description="same tag ${flag:-without flags} with a $marker marker"
+    expect "$description" 1 "$(run ${flag:+"$flag"} v1.0.0)"
+    says "$description" "kept copy of the current build"
+    if grep -Fq "nothing to do" "$work/out"; then fail "$description reports nothing to do"; fi
+  done
+done
+
 for marker in missing six; do
   fresh_server
   expect "install the engine before a $marker marker" 0 "$(run --engine v1.0.0)"
@@ -3021,6 +3061,7 @@ for marker in missing six; do
   saved=$TI_PREFIX/releases/v1.0.0
   if test "$marker" = missing; then rm "$saved/.programs"; else echo six >"$saved/.programs"; fi
   expect "same --engine tag with a $marker marker" 1 "$(run --engine v1.0.0)"
+  says "same --engine tag with a $marker marker" "kept copy of the current build"
   expect "the engine's mark after a $marker marker" pending "$(pending)"
 done
 
