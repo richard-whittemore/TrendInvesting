@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -407,6 +408,28 @@ func TestTheCommittedShadowLogsPassOnThisBuild(t *testing.T) {
 	}
 	if !strings.Contains(report, "PASS") {
 		t.Errorf("the report does not pass:\n%s", report)
+	}
+}
+
+// TestTheVerdictCheckAcceptsThisBuildsReport: the strict verdict check the
+// release and the nightly run apply (scripts/shadow-replay/verdict.py) takes
+// this build's own report of the committed logs as a PASS, so a change to the
+// report's wording that the check does not follow fails here, before merge,
+// not in the next release (docs/manual/shadow-replay.md, "In the release and
+// nightly on main").
+func TestTheVerdictCheckAcceptsThisBuildsReport(t *testing.T) {
+	args := []string{"-repo", filepath.Join("..", "..")}
+	if _, err := os.Stat(shadowLogsExpected); err == nil {
+		args = append(args, "-expected", shadowLogsExpected)
+	}
+	report, err := shadowReplayOf(t, append(args, shadowLogsDir)...)
+	if err != nil {
+		t.Fatalf("shadow-replay of the committed logs = %v\n%s", err, report)
+	}
+	check := exec.Command("python3", filepath.Join("..", "..", "scripts", "shadow-replay", "verdict.py"))
+	check.Stdin = strings.NewReader(report)
+	if out, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("verdict.py refused this build's passing report: %v %s\n%s", err, out, report)
 	}
 }
 
