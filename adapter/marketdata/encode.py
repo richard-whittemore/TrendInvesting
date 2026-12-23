@@ -215,7 +215,8 @@ def record_retraction(directory, day, reason, recorded_at=None, now=_now):
 
     ``recorded_at`` None means now. Any other value must be in the one fetch
     time shape load_retractions takes (_fetched_at); one that is empty or
-    in another shape is refused as Malformed and nothing is written."""
+    in another shape is refused as Malformed and nothing is written
+    (docs/manual/market-data.md, "Checking recordings before an upgrade")."""
     if not nyse_calendar.is_trading_day(day):
         raise ValueError("{} is not a session by the NYSE rules, so there is nothing to retract".format(day))
     if not reason:
