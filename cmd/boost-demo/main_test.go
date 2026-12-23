@@ -3,19 +3,25 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 const demoConfig = "../../deploy/etc/engines/boost.config"
@@ -185,5 +191,129 @@ func TestDemoRefusesBadArguments(t *testing.T) {
 		if err := run(args, &bytes.Buffer{}); err == nil {
 			t.Errorf("run(%v) succeeded", args)
 		}
+	}
+}
+
+// writeConfig writes a copy of the demo's Boost configuration with edit
+// applied to its decoded fields, and returns its path.
+func writeConfig(t *testing.T, edit func(map[string]any)) string {
+	t.Helper()
+	raw, err := os.ReadFile(demoConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	edit(fields)
+	out, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "edited.config")
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// writeHeader writes a durable log holding only a header naming the run
+// identity the engine would compute for the configuration at configPath,
+// its strategy version stamped "demo-test", after edit.
+func writeHeader(t *testing.T, configPath string, edit func(*journal.LogHeader)) string {
+	t.Helper()
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := targetweight.LoadConfiguration(configPath, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := journal.NewLogHeader(event.TargetWeightConfigurationHash(cfg),
+		event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "demo-test"))
+	edit(&header)
+	line, err := json.Marshal(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "run.log")
+	if err := os.WriteFile(path, append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// countingSocket listens where the demo would dial and counts every
+// connection, closing each at once so a demo that dials fails rather than
+// waits.
+func countingSocket(t *testing.T) (path string, connections func() int64) {
+	t.Helper()
+	root, ok := os.LookupEnv("TI_TEST_SOCKET_DIR")
+	if !ok || root == "" { // set but empty is unset
+		root = "/tmp"
+	}
+	dir, err := os.MkdirTemp(root, "demo-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path = filepath.Join(dir, "engine.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			count.Add(1)
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = listener.Close(); <-done })
+	return path, count.Load
+}
+
+func keep(*journal.LogHeader) {}
+
+// TestDemoRefusesAConfigurationThatIsNotTheLogsBoostDryRunBeforeConnecting:
+// the demo forwards synthetic inputs under the adapter's source, so it runs
+// only against a Boost dry-run, and only with the configuration whose
+// identity the engine's durable log names (ADR 0026, point 6; ADR 0016).
+// Each case is refused before anything dials the engine.
+func TestDemoRefusesAConfigurationThatIsNotTheLogsBoostDryRunBeforeConnecting(t *testing.T) {
+	paper := writeConfig(t, func(f map[string]any) { f["mode"] = "paper"; f["account_id"] = "DU0000000" })
+	momentum := "../engine/testdata/momentum-dry-run.json"
+	unknownField := writeConfig(t, func(f map[string]any) { f["not_a_field"] = true })
+	for _, tc := range []struct {
+		name, config, log, want string
+	}{
+		{"a paper configuration", paper, writeHeader(t, paper, keep), `mode "paper"`},
+		{"a Momentum configuration", momentum, writeHeader(t, momentum, keep), `strategy "momentum"`},
+		{"a configuration the log does not name", demoConfig,
+			writeHeader(t, demoConfig, func(h *journal.LogHeader) { h.ConfigurationHash = "sha256:" + strings.Repeat("0", 64) }), "configuration hash"},
+		{"a log of another strategy version", demoConfig,
+			writeHeader(t, demoConfig, func(h *journal.LogHeader) {
+				h.StrategyVersion = event.ComposeStrategyVersion("boost", "0.0.1", "demo-test")
+			}), "strategy version"},
+		{"a configuration with a field this build does not know", unknownField, writeHeader(t, demoConfig, keep), "not_a_field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket, connections := countingSocket(t)
+			err := run([]string{"-socket", socket, "-log", tc.log, "-config", tc.config, "-sessions", "1"}, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("run: %v, want a refusal naming %q", err, tc.want)
+			}
+			if n := connections(); n != 0 {
+				t.Errorf("the demo dialed the engine %d times before refusing", n)
+			}
+		})
 	}
 }
