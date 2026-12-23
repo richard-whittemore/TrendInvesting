@@ -190,7 +190,12 @@ its execution reports. The proposal is the conservative reading: a
 sale's proceeds count only when a complete read after the execution
 shows cash risen by at least those proceeds (net of commission) from the
 read before it, and a filled buy's reservation is released only when a
-complete read shows cash fallen by at least its cost. Anything less
+complete read shows cash fallen by at least its cost. An observed change
+is used at most once: the reservations it releases (and the proceeds it
+counts) together may not exceed it, so ten filled buys cannot each be
+released by one fall that covers three, and a manual buy, fee or
+withdrawal in the same gap releases nothing. The Boost holdings test
+below uses holdings the same once-only way. Anything less
 keeps the buy reserved and the proceeds uncounted, and a buy that then
 does not fit stops and pages. How IBKR's cash moves after a fill must be
 proved on paper with a sell-then-buy basket before this is relied on
