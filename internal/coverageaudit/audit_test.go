@@ -262,10 +262,15 @@ func profile(t *testing.T, root string) string {
 	return path
 }
 
+// optionalEnvInputs are environment variables tests under internal/ read
+// when set. A new optional variable belongs here.
+var optionalEnvInputs = []string{"TI_GOLDEN_DIR"}
+
 // profileArgs are the nested go test arguments that write the profile to path.
+// -count=1 keeps a package's cached result from replaying counters from an
+// input Go cannot see, such as a script a test runs through a shell
+// (docs/development.md, "The uncovered-branch audit").
 func profileArgs(path string) []string {
-	// -count=1: a package's cached result could replay counters from inputs Go
-	// cannot see, such as a script a test runs through a shell.
 	return []string{"test", "-count=1", "-covermode=count", "-coverprofile=" + path, auditedPackages}
 }
 
@@ -282,6 +287,11 @@ func registerProfileInputs(t *testing.T, root string) {
 	for _, kv := range os.Environ() {
 		key, _, _ := strings.Cut(kv, "=")
 		os.Getenv(key)
+	}
+	// Optional inputs the audited tests read, registered even while unset so
+	// setting one later changes the key.
+	for _, key := range optionalEnvInputs {
+		os.LookupEnv(key)
 	}
 	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -385,7 +395,8 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 	}
 	// The wildcard can omit a whole package when all its files are excluded.
 	// Reading directories here also makes additions visible to Go's test cache.
-	if err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, entry fs.DirEntry, err error) error {
+	internalDir := filepath.Join(root, "internal")
+	if err := filepath.WalkDir(internalDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -399,7 +410,7 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 			}
 			// The wildcard matches a vendor directory itself but no package
 			// beneath it.
-			if filepath.Base(filepath.Dir(path)) == "vendor" {
+			if path != internalDir && filepath.Base(filepath.Dir(path)) == "vendor" {
 				return filepath.SkipDir
 			}
 			info, err := os.Stat(filepath.Join(path, "go.mod"))

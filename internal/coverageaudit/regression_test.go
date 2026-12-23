@@ -446,6 +446,21 @@ func TestAuditSkipsNonPackageDirectories(t *testing.T) {
 	}
 }
 
+// TestAuditChecksPackagesDirectlyInVendor keeps Go's terminal vendor
+// exception: the wildcard still matches a package named vendor, and a
+// checkout folder named vendor does not hide internal/
+// (docs/development.md, "The uncovered-branch audit").
+func TestAuditChecksPackagesDirectlyInVendor(t *testing.T) {
+	t.Run("package in vendor", func(t *testing.T) {
+		requireAuditFailure(t, "ignored-source:internal/x/vendor/only.go://go:build race\n\npackage vendor\n",
+			"internal/x/vendor: omitted by go list")
+	})
+	t.Run("checkout named vendor", func(t *testing.T) {
+		requireAuditFailure(t, "ignored-source:vendor-checkout/internal/raceonly/only.go://go:build race\n\npackage raceonly\n",
+			"internal/raceonly: omitted by go list")
+	})
+}
+
 // TestIgnoredSourceScenariosIgnoreUserSettings exercises both paths with a
 // foreign workspace and flags in the format saved by go env -w
 // (docs/development.md, "The uncovered-branch audit").
@@ -570,6 +585,11 @@ func TestGeneratedProfileRegistersCacheInputs(t *testing.T) {
 	// The nested run inherits the environment, so each variable is part of the key.
 	if !strings.Contains(string(raw), "getenv COVERAGE_AUDIT_CACHE_PROBE\n") {
 		t.Errorf("parent test did not register the inherited environment with Go's test cache")
+	}
+	// An optional input the audited tests read must be registered while unset,
+	// so setting it later changes the key.
+	if !strings.Contains(string(raw), "getenv TI_GOLDEN_DIR\n") {
+		t.Errorf("parent test did not register the unset TI_GOLDEN_DIR with Go's test cache")
 	}
 }
 
@@ -827,6 +847,12 @@ func TestCoverageAuditFailure(t *testing.T) {
 		setIgnoredSourceEnv(t)
 		file, source, _ := strings.Cut(input, ":")
 		root := auditRoot(t)
+		if vendored, ok := strings.CutPrefix(file, "vendor-checkout/"); ok {
+			file = vendored
+			root = filepath.Join(root, "vendor")
+			writeAuditFixture(t, root, "go.mod", "module "+strings.TrimSuffix(modulePath, "/")+"\n")
+			writeAuditFixture(t, root, "internal/sample/doc.go", "package sample\n")
+		}
 		writeAuditFixture(t, root, file, source)
 		uncoveredBlocks(t, root, writeAuditFixture(t, root, "coverage.out", "mode: count\n"))
 		return
