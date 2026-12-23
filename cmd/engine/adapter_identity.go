@@ -19,11 +19,11 @@ type adapterIdentity struct {
 	sourceByType map[string]string
 }
 
-// servingIdentity returns the identity check every run of c serves its
-// socket under, whatever its mode. A resumed run serves under the check too,
-// but the records a resume recovers and a shadow replay re-decides never pass
-// the wire guard: their sources are recorded evidence and are not judged
-// again (AGENTS.md rule 6).
+// servingIdentity returns the socket identity check for every mode, including
+// resumed runs (ADR 0025, point 3). Recorded inputs bypass the wire guard in
+// both resume and shadow replay. Resume alone runs a separate preflight,
+// checkRecordedApproval, which refuses to restore state from an approval the
+// engine did not record (docs/manual/restart.md, "Resuming after a crash").
 func servingIdentity(c composition) *adapterIdentity {
 	return &adapterIdentity{
 		adapter: c.adapter,
