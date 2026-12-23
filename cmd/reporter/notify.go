@@ -434,30 +434,61 @@ func matchAccountLiteral(text, id string, match func(start, end int)) {
 	}
 }
 
-// maskInWordAccounts merges overlapping matches before replacing them
-// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
-// A known number can extend past the eight-digit U match, and a paper
-// match can extend past a known number. Neither may shorten the other.
-func maskInWordAccounts(text string, accounts []string) string {
-	return redactSpans(text, accountSpans(text, accounts), func(gap string) string { return gap })
-}
+// spanFiller stands in for a masked span while later passes read the text,
+// keeping every offset: it is not a letter or digit, so like the redaction
+// marker it ends a token and starts no account match.
+const spanFiller byte = 0
 
-// accountSpans indexes the in-word and configured account matches in text
-// by start offset, plus every occurrence of each extra literal such as a
-// redacted key, so overlapping matches merge into one redaction (ADR 0028).
-// It returns nil when nothing matches.
+// accountSpans indexes, by start offset, every span of text the phone copy
+// masks, in the order the manual gives (docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone"; internal/accountid): whole-token account
+// numbers, then the account-shaped tail of each Go escape, then paper and
+// live numbers inside words, each later pass reading the text with the
+// earlier spans blanked, so an escape is skipped before account matching
+// and no in-word match can start inside it. Every occurrence of each
+// configured account and of each extra literal, such as a redacted key, is
+// found in the original text, so overlapping matches merge into one
+// redaction and none can cut another short (ADR 0028). It returns nil when
+// nothing matches. Blanking and merging are linear in the length of text.
 func accountSpans(text string, accounts []string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
 	// matches at every position. Only the longest match at each start matters.
 	var ends []int
+	seen := []byte(text)
 	record := func(start, end int) {
 		if ends == nil {
 			ends = make([]int, len(text))
 		}
 		ends[start] = max(ends[start], end)
 	}
-	for _, loc := range inWordAccount.FindAllStringIndex(text, -1) {
-		if accountid.Is(text[loc[0]:loc[1]]) {
+	// Whole tokens are disjoint, and so are escapes, so blanking them is
+	// linear; literal matches can overlap and are not blanked.
+	blank := func(start, end int) {
+		record(start, end)
+		for i := start; i < end; i++ {
+			seen[i] = spanFiller
+		}
+	}
+	// accountid owns the whole-token rule: the bytes it replaced are the spans.
+	blanked := accountid.Replace(text, func(id string) string { return strings.Repeat(string(rune(spanFiller)), len(id)) })
+	for start := 0; start < len(text); start++ {
+		if blanked[start] == text[start] {
+			continue
+		}
+		end := start
+		for end < len(text) && blanked[end] != text[end] {
+			end++
+		}
+		blank(start, end)
+		start = end
+	}
+	for _, loc := range escapedToken.FindAllIndex(seen, -1) {
+		if cut := escapedAccountTail(string(seen[loc[0]:loc[1]])); cut >= 0 {
+			blank(loc[0]+cut, loc[1])
+		}
+	}
+	for _, loc := range inWordAccount.FindAllIndex(seen, -1) {
+		if accountid.Is(string(seen[loc[0]:loc[1]])) {
 			record(loc[0], loc[1])
 		}
 	}
@@ -474,11 +505,35 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	return ends
 }
 
-// redactSpans replaces each merged span from accountSpans with one
-// redaction and passes the text between spans through gap.
-func redactSpans(text string, ends []int, gap func(string) string) string {
+// escapedAccountTail returns the offset in token, a backslash and the run of
+// letters and digits after it, where its account-shaped tail starts, or -1
+// (ADR 0028; docs/manual/alerts-and-dashboard.md, "Account numbers on the
+// phone"). A Go escape strconv parses ends before the tail. One it cannot
+// parse (a JSON surrogate, a C-style escape) fails closed: the first
+// account-shaped tail is masked.
+func escapedAccountTail(token string) int {
+	if _, _, tail, err := strconv.UnquoteChar(token, 0); err == nil {
+		if accountid.Is(tail) {
+			return len(token) - len(tail)
+		}
+		return -1
+	}
+	for i := 2; i < len(token); i++ {
+		if accountid.Is(token[i:]) {
+			return i
+		}
+	}
+	return -1
+}
+
+// redactSpans replaces each merged span with one redaction, so no digit of
+// an overlapping account is left (docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone"; internal/accountid). ends must come from
+// accountSpans on this same, unchanged text: an index from any other text
+// masks the wrong bytes.
+func redactSpans(text string, ends []int) string {
 	if ends == nil {
-		return gap(text)
+		return text
 	}
 	var masked strings.Builder
 	end := 0
@@ -487,12 +542,12 @@ func redactSpans(text string, ends []int, gap func(string) string) string {
 			continue
 		}
 		if start >= end {
-			masked.WriteString(gap(text[end:start]))
+			masked.WriteString(text[end:start])
 			masked.WriteString(report.Redacted)
 		}
 		end = max(end, stop)
 	}
-	masked.WriteString(gap(text[end:]))
+	masked.WriteString(text[end:])
 	return masked.String()
 }
 
@@ -510,33 +565,16 @@ func phoneCopy(a report.Alert, configured ...string) report.Alert {
 		accounts = append([]string{a.AccountID}, configured...)
 	}
 	mask := func(text string) string {
-		text = accountid.Replace(text, func(string) string { return report.Redacted })
-		text = escapedToken.ReplaceAllStringFunc(text, func(token string) string {
-			_, _, tail, err := strconv.UnquoteChar(token, 0)
-			if err == nil {
-				if accountid.Is(tail) {
-					return strings.TrimSuffix(token, tail) + report.Redacted
-				}
-				return token
-			}
-			// An escape strconv cannot parse (a JSON surrogate, a C-style escape) fails
-			// closed: the first account-shaped tail is masked (ADR 0028).
-			for i := 2; i < len(token); i++ {
-				if accountid.Is(token[i:]) {
-					return token[:i] + report.Redacted
-				}
-			}
-			return token
-		})
-		return maskInWordAccounts(text, accounts)
+		return redactSpans(text, accountSpans(text, accounts))
 	}
 	field := mask
 	if a.Key != "" && mask(a.Key) != a.Key {
 		key := a.Key
-		// Key occurrences and account matches are found in the original
-		// text and merged, so a key cannot cut an account short (ADR 0028).
+		// Key occurrences are found with the account matches in the same
+		// text and merged, so a key cannot cut an account short and the
+		// rest of the text is masked exactly as without the key (ADR 0028).
 		field = func(text string) string {
-			return redactSpans(text, accountSpans(text, accounts, key), mask)
+			return redactSpans(text, accountSpans(text, accounts, key))
 		}
 		a.Key = report.Redacted
 	}

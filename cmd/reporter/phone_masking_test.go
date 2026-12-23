@@ -279,6 +279,41 @@ func TestPhoneSendersMaskConfiguredAccountOverlappingKey(t *testing.T) {
 	}
 }
 
+// A redacted key leaves the rest of the text masked as it would be without
+// the key: a whole-token account longer than the in-word live match is masked
+// in full, never cut short (internal/accountid; alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestRedactedKeyMasksWholeTokenAccountInFull(t *testing.T) {
+	const key = "order:DU0000001"
+	for _, account := range []string{"U123456789", "U1234567890123", "DU123456789012"} {
+		body := key + " and " + account
+		got := phoneCopy(report.Alert{Key: key, Body: body}).Body
+		if want := "[redacted] and [redacted]"; got != want {
+			t.Errorf("%s: got %q, want %q", account, got, want)
+		}
+	}
+}
+
+// A redacted key does not change how a Go escape is read: the escape is
+// skipped before account matching, so the account after it is masked and
+// the escape's last hex digit is kept, as without the key (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestRedactedKeyKeepsEscapeBeforeAccount(t *testing.T) {
+	const key = "order:DU0000001"
+	for _, tc := range []struct{ body, want string }{
+		{`\x1DU0000003`, `\x1D[redacted]`},
+		{`\x1DF0000004`, `\x1D[redacted]`},
+		{`\u001DU0000003`, `\u001D[redacted]`},
+		{`\x1DUPLICATE`, `\x1DUPLICATE`},
+	} {
+		plain := phoneCopy(report.Alert{Key: "status:boost", Body: tc.body}).Body
+		got := phoneCopy(report.Alert{Key: key, Body: key + " " + tc.body}).Body
+		if plain != tc.want || got != report.Redacted+" "+tc.want {
+			t.Errorf("%s: got %q with the key redacted and %q without, want %q", tc.body, got, plain, tc.want)
+		}
+	}
+}
+
 func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
 	t.Helper()
 	a := report.Alert{
