@@ -176,7 +176,22 @@ def _order_state(pending, cid, ident, marks):
             relay.NEVER_SENT: "recorded as never sent", None: "unmarked"}[mark]
 
 
-def _handover(pending, path, current):
+def _trusted_log(path):
+    """The engine log at path as read_engine_log gives it, once its record hash chain holds.
+
+    A log whose chain breaks is not the engine's committed history, so its
+    releases are never reported (ADR 0027); ResolveRefused, as relay's verified
+    run walk raises it, otherwise.
+    """
+    found = relay._committed_groups(path)
+    if found.chain_break is not None and found.chain_break <= len(found.record_hashes):
+        raise relay.ResolveRefused(
+            "the engine's durable log {} breaks its record hash chain at sequence {}: its releases are not "
+            "read (docs/runbooks/durable-log.md)".format(path, found.chain_break))
+    return relay.read_engine_log(path)
+
+
+def _handover(pending, path, current, unread=None):
     """Describe all orders for the waiting input, including any a failed record leaves in doubt."""
     try:
         waiting = pending.load()
@@ -198,7 +213,8 @@ def _handover(pending, path, current):
         return warning + f"pending {pending.path} has no usable ID to check for released orders"
     prefix = f"pending input {ident}"
     if current is None:
-        return warning + f"{prefix}: released orders could not be judged against the engine log"
+        why = f": {unread}" if unread is not None else ""
+        return warning + f"{prefix}: released orders could not be judged against the engine log{why}"
 
     if not any(i.id == ident for i in current.inputs):
         try:
@@ -208,7 +224,7 @@ def _handover(pending, path, current):
                 if earlier.committed:
                     # EarlierRun.unsent omits sent and broker-confirmed orders.
                     # Read the entire group for the same report as this run's.
-                    current = relay.read_engine_log(os.path.join(os.path.dirname(path), earlier.log))
+                    current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
         except (relay.ResolveRefused, relay.HandoverRecordInvalid, OSError) as err:
             return warning + f"{prefix}: the earlier run could not be identified: {err}"
 
@@ -239,10 +255,11 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
         if not refusals:
             return
 
+    unread = None
     try:
-        current = relay.read_engine_log(engine_log_path)
-    except (relay.ResolveRefused, OSError):
-        current = None
+        current = _trusted_log(engine_log_path)
+    except (relay.ResolveRefused, OSError) as err:
+        current, unread = None, err
 
     if failed_load is not None:
         lines = [str(failed_load)]
@@ -254,7 +271,7 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
             other = [where for where in locations[refusal.ident] if where != refusal.where]
             copies = "; also in " + ", ".join(other) if other else ""
             lines.append(f"{refusal.where}: {ident}: {refusal.why}; {_log_view(refusal, committed)}{copies}")
-    risk = _handover(pending, engine_log_path, current)
+    risk = _handover(pending, engine_log_path, current, unread)
     if risk:
         lines.append(risk)
     files = [pending.path, outbox.path, pending.handover_path, pending.decisions_path]

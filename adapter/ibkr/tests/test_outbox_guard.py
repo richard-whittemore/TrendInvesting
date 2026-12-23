@@ -403,6 +403,23 @@ class StartTests(unittest.TestCase):
                                        "check IBKR for these orders first")
                 self.assertNotIn("unmarked", message)
 
+    def test_a_log_whose_record_chain_breaks_is_not_read_for_released_orders(self):
+        for source in ("current", "earlier"):
+            with self.subTest(source=source):
+                loop = self.released()
+                path = self.engine.path
+                if source == "earlier":
+                    log, self.engine = self.site.fresh_run()
+                    self.loop = self.site.loop(engine=self.engine, engine_log=log)
+                data = Path(path).read_text()
+                hashes = [json.loads(line)["record"]["record_hash"] for line in data.splitlines()
+                          if "record" in json.loads(line)]
+                Path(path).write_text(data.replace(hashes[-1], "sha256:" + "a" * 64))
+                self.assertIsNotNone(relay._committed_groups(str(path)).chain_break)
+                message = self.refused("tick", "breaks its record hash chain")
+                self.assertNotIn("check IBKR for these orders first", message)
+                self.assertNotIn("released no orders", message)
+
     def test_earlier_run_cannot_be_identified(self):
         loop = self.fresh()
         self.waiting(reading(excess=0))
