@@ -2118,9 +2118,11 @@ yet recorded is reported as missing.
 
 The command reads every grouped and universe recording named for a day in
 that span and checks its digest, its kind and session against its name, the
-raw `adjusted` flag and each bar's New York date, that each universe file's
-reference rows are well formed and list no ticker with two reference types,
-and that a day's two files agree. It names each NYSE session with neither file and no recorded
+raw `adjusted` flag, each bar's New York date and that no bar row has a
+missing, blank or repeated ticker, that each universe file's reference rows
+are well formed and list no ticker with two reference types, and that a
+day's two files agree. It does not check that a universe file lists at least
+one reference ticker, which the IRA's job requires of a session it encodes. It names each NYSE session with neither file and no recorded
 retraction, so an empty or wrong folder fails. It goes on past a failure so
 every problem is named, and ends with "N recordings checked, M failed". It
 does not check bar values, splits, dividends, sectors or the written

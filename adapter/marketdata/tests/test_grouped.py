@@ -201,6 +201,21 @@ class VerifyTest(unittest.TestCase):
             self.assertIn("conflicting reference types for A", failed[0])
             self.assertIn("different bars", failed[1])
 
+    def test_a_missing_or_repeated_bar_ticker_is_reported_as_the_jobs_refuse_it(self):
+        # iter_sessions refuses a bar row whose ticker is missing, blank or
+        # repeated, so the pre-upgrade check must name it too (manual,
+        # Market data, "Checking recordings before an upgrade").
+        first = rows()[0]
+        for bad in (dict(first), dict(first, T=""), {k: v for k, v in first.items() if k != "T"}):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                bars = rows() + [bad]
+                self.write(d, dict(recording(), bars=bars))
+                self.write(d, dict(recording("universe"), bars=bars))
+                checked, failed = encode.verify_recordings(d, DAY, DAY)
+                self.assertEqual(checked, 2)
+                self.assertEqual(len(failed), 2, failed)
+                self.assertTrue(all("missing or repeated ticker" in f for f in failed), failed)
+
     def test_files_outside_the_span_are_not_read(self):
         before, after = DAY - dt.timedelta(days=1), DAY + dt.timedelta(days=1)
         with tempfile.TemporaryDirectory() as d:

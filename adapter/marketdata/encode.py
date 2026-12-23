@@ -289,14 +289,28 @@ def _read_bar_recording(directory, name, listing, kind, day):
     return rec
 
 
+def _check_bar_tickers(path, rec):
+    """Raise Malformed when a bar row of rec has a missing, blank or repeated
+    ticker, as iter_sessions refuses it."""
+    seen = set()
+    for row in rec["bars"]:
+        ticker = row.get("T")
+        if not isinstance(ticker, str) or not ticker or ticker in seen:
+            raise Malformed("{} holds a missing or repeated ticker {!r}".format(path, ticker))
+        seen.add(ticker)
+
+
 def verify_recordings(directory, first, last):
     """(files checked, [failure]) for the grouped and universe recordings of
     first..last in ``directory``: each file named for a day in the span is
     read and checked as iter_sessions checks it (digest, kind, session, the
-    raw adjusted flag and each bar's New York date). A universe file's
-    reference rows, which iter_sessions does not check, are checked by
-    _reference_types, as the momentum stream checks them (well formed, no
-    ticker listed with two types). A day with both files is checked for
+    raw adjusted flag, each bar's New York date, and no bar row with a
+    missing, blank or repeated ticker). A universe file's reference rows,
+    which iter_sessions does not check, are checked by _reference_types
+    (well formed, no ticker listed with two types). The momentum stream's
+    other universe checks (at least one reference ticker, each row's close
+    and volume, sectors) are not made here. A day
+    with both files is checked for
     agreement, and each NYSE session with neither file and no
     recorded retraction is named, so an empty or wrong folder fails. It does
     not check bar values, splits, dividends, sectors or the streams.
@@ -335,6 +349,7 @@ def verify_recordings(directory, first, last):
             try:
                 rec = _read_bar_recording(directory, name, None, kind, day)
                 good[kind] = sorted(map(record.canonical, rec["bars"]))
+                _check_bar_tickers(os.path.join(directory, name), rec)
                 if kind == "universe":   # reported apart, so a bar disagreement is still named
                     _reference_types(day, rec)
             except Exception as e:   # any failure is reported; the check never stops at the first
