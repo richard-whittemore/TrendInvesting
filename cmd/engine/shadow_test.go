@@ -312,23 +312,37 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		}
 		return path
 	}
+	// A .log link whose target is gone is a log missing when it is opened,
+	// not a damaged one: copying the logs again is the remedy.
+	dangling := func() string {
+		dir := t.TempDir()
+		if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, "run.log")); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
 	broken := bytes.Replace(good, []byte(`"source":"ibkr"`), []byte(`"source":"ibkq"`), 1)
 	if bytes.Equal(broken, good) {
 		t.Fatal("the fixture log holds no adapter input to alter")
 	}
 	for name, tc := range map[string]struct {
 		path, want string
+		missing    bool
 	}{
-		"missing":         {filepath.Join(t.TempDir(), "absent.log"), "cannot be replayed"},
-		"empty":           {write("empty.log", nil), "cannot be replayed"},
-		"header cut":      {write("header.log", good[:40]), "cannot be replayed"},
-		"chain broken":    {write("broken.log", broken), "damaged"},
-		"folder, no logs": {t.TempDir(), "holds no durable log"},
+		"missing":               {filepath.Join(t.TempDir(), "absent.log"), "cannot be replayed", true},
+		"empty":                 {write("empty.log", nil), "cannot be replayed", false},
+		"header cut":            {write("header.log", good[:40]), "cannot be replayed", false},
+		"chain broken":          {write("broken.log", broken), "damaged", false},
+		"folder, no logs":       {t.TempDir(), "holds no durable log", true},
+		"folder, dangling link": {dangling(), "cannot be replayed", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			report, err := shadowReplayOf(t, tc.path)
 			if err == nil || !strings.Contains(report, tc.want) || !strings.Contains(report, "FAIL") || strings.Contains(report, "PASS") {
 				t.Fatalf("shadow-replay = %v, want a failure saying %q:\n%s", err, tc.want, report)
+			}
+			if strings.Contains(report, "Copy the complete running logs and re-run.") != tc.missing {
+				t.Errorf("want advice to copy running logs only for missing logs:\n%s", report)
 			}
 		})
 	}
@@ -924,5 +938,21 @@ func TestTheShadowReplayComposesThroughTheRegistry(t *testing.T) {
 	want := map[string]int{event.TargetWeightStrategyBoost: 1, event.TargetWeightStrategyMomentum: 1}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("the registry composed %v, want %v", calls, want)
+	}
+}
+
+// TestAHeaderOnlyLogWithAnUnreadableVersionIsNoRun: a header-only log whose
+// strategy version cannot be read fails, and alone it is still no log
+// holding a run, so the report asks for the running logs too
+// (docs/manual/shadow-replay.md, "Reading the result").
+func TestAHeaderOnlyLogWithAnUnreadableVersionIsNoRun(t *testing.T) {
+	recovery := recoverFile(t, boostDryRunLog(t))
+	header := recovery.Header
+	header.StrategyVersion = "boost"
+	headerOnly := rewriteLog(t, "start.log", recovery, header, func(int) bool { return false }, nil)
+	report, err := shadowReplayOf(t, headerOnly)
+	if err == nil || !strings.Contains(report, "strategy version cannot be read") || !strings.Contains(report, "no durable log holding a run was given") ||
+		!strings.Contains(report, "Copy the complete running logs and re-run.") {
+		t.Fatalf("a header-only log with an unreadable version, alone: %v\n%s", err, report)
 	}
 }

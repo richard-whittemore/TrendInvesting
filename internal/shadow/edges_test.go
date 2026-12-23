@@ -151,6 +151,69 @@ type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
 
+// TestFailureAdviceMatchesTheCause checks the final verdict against
+// docs/manual/shadow-replay.md, "Reading the result" and "Declaring an
+// expected difference". A declaration cannot repair missing evidence.
+func TestFailureAdviceMatchesTheCause(t *testing.T) {
+	const (
+		repair   = "Repair the defect or obtain complete, valid evidence."
+		review   = "Fix unintended differences. Declare only reviewed, intentional changes."
+		copyLogs = "Copy the complete running logs and re-run."
+	)
+	current := LogReport{Name: "run.log", Strategy: "boost", Account: "joint", Run: Run{Sessions: []string{"2026-01-05"}}}
+	unreadable := LogReport{Name: "damaged.log", Failure: "the log cannot be read"}
+	missing := LogReport{Name: "missing.log", Failure: "no such file", Missing: true}
+	empty := LogReport{Name: "ira.log", Strategy: "momentum", Account: "trad-ira"}
+	changed := current
+	changed.Run.Differences = []Difference{{Kind: KindChanged}}
+	stopped := current
+	stopped.Run.Stopped = "duplicate input"
+	refused := current
+	refused.Run.UnmatchedRefusedCloses = []string{"2026-01-06"}
+	refused.Run.Differences = []Difference{{Kind: KindChanged, Declared: &Declaration{}}}
+	unrecorded := current
+	unrecorded.Run.Stopped = "input not recorded"
+	unrecorded.Run.Differences = []Difference{{Kind: KindNotRecorded}}
+	rehashed := empty
+	rehashed.Undeclarable = true
+	rehashed.Run.Stopped = "configuration hash mismatch"
+	rehashed.Run.Differences = []Difference{{Kind: KindConfiguration}}
+	unnamed := LogReport{Name: "old.log", OlderRules: true, Failure: "cannot read account"}
+
+	for _, tc := range []struct {
+		name   string
+		logs   []LogReport
+		advice string
+	}{
+		{"no log", nil, copyLogs},
+		{"no session", []LogReport{current, empty}, copyLogs},
+		{"missing file beside a valid run", []LogReport{current, missing}, copyLogs},
+		{"unreadable log", []LogReport{unreadable}, repair},
+		{"stopped replay", []LogReport{stopped}, repair},
+		{"refused close with declared difference", []LogReport{refused}, repair},
+		{"older log missing account", []LogReport{current, unnamed}, repair},
+		{"input not recorded", []LogReport{unrecorded}, repair},
+		{"configuration hash mismatch", []LogReport{rehashed}, repair + " " + copyLogs},
+		{"undeclared difference", []LogReport{changed}, review},
+		{"multiple causes", []LogReport{changed, unreadable, missing}, repair + " " + review + " " + copyLogs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			pass, err := WriteReport(&out, "b", tc.logs)
+			text := out.String()
+			lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+			last := lines[len(lines)-1]
+			if err != nil || pass || strings.Count(text, "\nFAIL: ") != 1 || !strings.HasPrefix(last, "FAIL: ") {
+				t.Fatalf("want a single final FAIL line, got %v, %v\n%s", pass, err, text)
+			}
+			want := "Do not approve installing this build. " + tc.advice + " (docs/manual/shadow-replay.md)"
+			if !strings.HasSuffix(last, want) {
+				t.Errorf("want advice %q, got %q", want, last)
+			}
+		})
+	}
+}
+
 func TestTheReportStatesRefusalsStopsAndUnusedDeclarations(t *testing.T) {
 	logs := []LogReport{{Name: "a.log", Strategy: "momentum", Account: "trad-ira", Mode: "paper", Torn: &journal.TornTail{Offset: 100, Length: 7},
 		Run: Run{Records: 4, Inputs: 2, Decisions: 2, Sessions: []string{"2026-01-05"}, Refusals: 2}}}
