@@ -331,10 +331,51 @@ func TestAnInstanceGatewaysTitleTakesItsInstancesInstruction(t *testing.T) {
 		{"host: IB Gateway (trad-ira) is logged out", "sudo systemctl restart ti-gateway@trad-ira"},
 		{"host: IB Gateway (trad-ira) is logged out", "/var/lib/ti-gateway-trad-ira/login-failures"},
 		{"host: IB Gateway (trad-ira) reset wait", "Let the bounded reset wait finish."},
-		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "sudo systemctl restart ti-gateway@trad-ira"},
+		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
 	} {
 		if got := WhatToDo(c.title); !strings.Contains(got, c.want) {
 			t.Errorf("%q: %q lacks %q", c.title, got, c.want)
+		}
+	}
+}
+
+// TestTheUnreachablePageRefusesAHandRestartFirst: no check the owner can run
+// by hand yet shows that the healer is not on its way to its own adapter
+// start or that no adapter is handing an order over (queued starts, earlier
+// rows, a lost hand-over record), so the page fails closed unconditionally:
+// it opens with the refusal, then reads this Gateway's own healer journal
+// for diagnosis, waits for the healer inside a window and otherwise stops for
+// the developer, for the joint Gateway and an instance's alike. A healer
+// stand-down row is never a pointer to a procedure with restart steps
+// (server.md, "The Gateway is logged out").
+func TestTheUnreachablePageRefusesAHandRestartFirst(t *testing.T) {
+	const refusal = "Do not restart the Gateway or start the adapters yourself."
+	for _, c := range []struct{ title, journal string }{
+		{"host: IB Gateway is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service"},
+		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service"},
+	} {
+		got := WhatToDo(c.title)
+		if !strings.HasPrefix(got, refusal) {
+			t.Errorf("%q: %q does not open with the refusal", c.title, got)
+		}
+		last := 0
+		for _, next := range []string{c.journal, "inside a window wait for the healer", "otherwise stop and tell the developer", "give them the healer's row"} {
+			i := strings.Index(got, next)
+			if i < last {
+				t.Errorf("%q: %q lacks %q after the refusal, in order", c.title, got, next)
+			}
+			last = max(last, i)
+		}
+		if strings.Contains(got, "heal@*") {
+			t.Errorf("%q: %q reads every Gateway's healer", c.title, got)
+		}
+		if regexp.MustCompile(`(?i)server\.md|the Gateway is logged out|follow[^.]*(Gateway healer|server manual)`).MatchString(got) {
+			t.Errorf("%q: %q points to the healer's procedure", c.title, got)
+		}
+		for _, restart := range []string{"systemctl restart", "systemctl start", "restart only after", "hand-over check showing", "reset-failed", "vetoed", "approve any phone prompt"} {
+			if strings.Contains(got, restart) {
+				t.Errorf("%q: %q still gives a hand restart (%q)", c.title, got, restart)
+			}
 		}
 	}
 }

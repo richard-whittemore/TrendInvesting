@@ -83,6 +83,14 @@ each piece does, which decision backs it, and what can go wrong. Its table
   at the end of the report. An invalid report fails the nightly run. In a
   release it blocks `ti-release --engine`, and the other programs still
   install without `--engine`.
+- **A missing balance is unreadable, never zero.** If a reconciliation or
+  broker snapshot leaves its total cash, net liquidation or excess liquidity
+  out, or sends it as `null`, the engine counts that figure as unreadable and
+  uses the rest of the record. It refuses a snapshot that leaves net
+  liquidation out but states IBKR's figure at the read. It also refuses a
+  record of either kind that repeats a top-level field; a field repeated
+  inside a nested row, such as a position, is not yet refused
+  (`docs/manual/reconciliation.md`).
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
@@ -134,8 +142,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   one, it takes its IBKR session back and pages once. Each listens on the
   server's loopback only, behind a port guard (`ti-gateway-guard.service`).
   Each waits out IBKR's nightly reset and scheduled maintenance, and a
-  **healer** restarts it once when IBKR's connection never returns after a
-  scheduled window.
+  **healer** can restart it once after a scheduled window if the connection
+  stays down and its safety checks pass. If IBKR's servers are unreachable
+  from a logged-in Gateway, do not restart it or start its adapter by hand.
+  Read that Gateway's healer journal, wait for the healer during a scheduled
+  window and otherwise stop and tell the developer.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled

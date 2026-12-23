@@ -48,6 +48,9 @@ const acknowledgeAlert = `Run operator acknowledge with the full key, looking it
 // manual, as a phone shows it (a link's text without its target, no backticks
 // or bold). Pushover, the size-capped channel, sends this sentence in place
 // of the full text (docs/manual/alerts-and-dashboard.md, "Pushover details").
+// The IBKR-unreachable page opens with the refusal, then gives the healer
+// journal for diagnosis, the scheduled wait and the developer hand-off.
+// The stand-down explanation stays in the manual ("Pushover details").
 // A row whose cell gives one clause per value of the title's last value (a
 // margin cushion's level, a withheld sale's reason) has them in by, keyed by
 // that value, after the cell's first sentence in do when the cell opens with
@@ -180,7 +183,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: %s session used by another login",
 		"Stop using that username elsewhere.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
-		"Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then sudo systemctl restart ti-gateway, approve any phone prompt and start the affected adapters (server.md, “Gateway healer”).", nil, nil},
+		"Do not restart the Gateway or start the adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row).", nil, nil},
 }
 
 // whatToDoFallback is what to do for a title the table does not know: find
@@ -254,13 +257,13 @@ var whatToDoMatchers = func() []titleMatcher {
 var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)\)`)
 
 // WhatToDo returns what the owner does now about an alert with this title:
-// the first sentence of its manual row (whatToDo), or, for a title the table
-// does not know, where in the manual to find its row. A per-instance
-// Gateway's title takes the joint Gateway's sentence with that instance's
-// unit and login-failures file, and an open alert re-sent at the reporter's
-// start, its title beginning StateAtStartTitle, takes its own alert's
-// (alerts-and-dashboard.md, the state at reporter start row). It is never
-// empty.
+// the first sentence of its manual row (whatToDo), or the instructions through the
+// developer hand-off for the IBKR-unreachable notice ("Pushover details").
+// For an unknown title it says where in the manual to find its row.
+// A per-instance Gateway uses its own unit, healer journal and login-failures
+// file. An open alert re-sent at the reporter's start (StateAtStartTitle)
+// keeps its own instructions (alerts-and-dashboard.md, the state at reporter
+// start row). The result is never empty.
 func WhatToDo(title string) string {
 	title = strings.TrimPrefix(title, StateAtStartTitle)
 	instance := ""
@@ -273,6 +276,7 @@ func WhatToDo(title string) string {
 		do = strings.NewReplacer(
 			"/var/lib/ti-gateway/login-failures", "/var/lib/ti-gateway-"+instance+"/login-failures",
 			"systemctl restart ti-gateway", "systemctl restart ti-gateway@"+instance,
+			"journalctl -u ti-gateway-heal@ti-adapter-boost.service.service", "journalctl -u ti-gateway-heal@ti-adapter@"+instance+".service.service",
 		).Replace(do)
 	}
 	return do
