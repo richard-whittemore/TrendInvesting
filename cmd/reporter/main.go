@@ -228,15 +228,22 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		return errors.Join(append(failures, err)...)
 	}
 	// A channel start time ahead of the clock was written before the clock
-	// stepped back. Kept, it would hide later one-shot alerts as history, so
-	// it is dropped: the channel then takes the log's undelivered alerts, or a
-	// new start time if it has delivered nothing, noisy and never silent
+	// stepped back. Kept, it would hide later one-shot alerts as history;
+	// dropped, a channel with no delivery yet would take a new start time
+	// and hide the earlier ones. It becomes the zero time, so the channel
+	// takes the whole log's undelivered alerts, noisy and never silent
 	// (docs/manual/server.md, "After a clock step"; ADR 0019, "Alerting").
-	// Escalation deadlines live in sent and may be ahead by design.
+	// Escalation deadlines live in sent and may be ahead by design. The
+	// note names only a plain channel name: a damaged one could hold a
+	// receipt (alerts-and-dashboard.md, "The delivery rules").
 	for _, name := range slices.Sorted(maps.Keys(baselines)) {
 		if at := baselines[name]; at.After(sampledAt) {
-			delete(baselines, name)
-			_, _ = fmt.Fprintf(out, "reporter: %s's start time %s is ahead of the clock (the clock stepped back); dropped, so %s is sent the log's undelivered alerts\n", name, at.UTC().Format(time.RFC3339), name)
+			baselines[name] = time.Time{}
+			shown := "a channel"
+			if plainChannelName(name) {
+				shown = name
+			}
+			_, _ = fmt.Fprintf(out, "reporter: %s's start time %s is ahead of the clock (the clock stepped back); %s is sent the whole log's undelivered alerts\n", shown, at.UTC().Format(time.RFC3339), shown)
 		}
 	}
 	// A maintenance window is open for this firing only if it was open when
@@ -1046,6 +1053,20 @@ func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 		}
 	}
 	return d, nil
+}
+
+// plainChannelName reports whether name is a short lower-case channel
+// name, safe to print.
+func plainChannelName(name string) bool {
+	if name == "" || len(name) > 32 {
+		return false
+	}
+	for _, r := range name {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func unreadableState(path string, cause error) error {

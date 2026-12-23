@@ -99,12 +99,50 @@ func TestFutureChannelBaselineIsDroppedWithANote(t *testing.T) {
 	if !strings.Contains(out.String(), "ntfy's start time 2024-01-02T22:00:00Z is ahead of the clock") {
 		t.Errorf("want a note naming the dropped start time, got %q", out.String())
 	}
+	refusals := func() int {
+		n := 0
+		for _, m := range r.to("ntfy.private.test") {
+			if strings.Contains(strings.ToLower(m), "refus") {
+				n++
+			}
+		}
+		return n
+	}
+	if refusals() != 1 {
+		t.Errorf("want the log's order refusal sent once, got %d", refusals())
+	}
 	_, _, _, starts, err := loadState(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if at, ok := starts["ntfy"]; ok && at.After(now) {
-		t.Errorf("start time still ahead of the clock: %v", at)
+	if at, ok := starts["ntfy"]; !ok || !at.IsZero() {
+		t.Errorf("want a start time that takes the whole log, got %v (present %t)", at, ok)
+	}
+	if err := run(args, twoChannels(), func() time.Time { return now.Add(time.Minute) }, io.Discard, &http.Client{Transport: r}); err != nil {
+		t.Fatal(err)
+	}
+	if refusals() != 1 {
+		t.Errorf("the refusal was sent again after the restart: %d", refusals())
+	}
+}
+
+// A damaged channel name is never printed: it could hold a receipt
+// (alerts-and-dashboard.md, "The delivery rules").
+func TestFutureBaselineNoteHidesAnUnknownChannelName(t *testing.T) {
+	withBaseline(t)
+	journal := writeJournal(t, t.TempDir())
+	path := filepath.Join(t.TempDir(), "boost.reporter.json")
+	raw := `{"keys":[],"baselines":{"receipt:pushover:FakeReceipt:1|old":"2024-01-02T22:00:01Z"}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	args := []string{"-journal", journal, "-state", path, "-channel", "ntfy"}
+	if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: &relay{sent: map[string][]string{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "FakeReceipt") || !strings.Contains(out.String(), "a channel's start time") {
+		t.Errorf("want the note without the damaged name, got %q", out.String())
 	}
 }
 

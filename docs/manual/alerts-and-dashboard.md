@@ -794,8 +794,9 @@ The delivery rules:
   stand alone. Repeat counts must be zero or positive and leave room for
   one more repeat. A channel start time later than the start of this
   firing is not refused: it was written before the clock stepped back, so
-  the reporter drops it with a note and the channel is sent the log's
-  undelivered alerts (see "After a clock step" in the server chapter). A
+  the reporter replaces it with a start time that takes the whole log,
+  notes it, and the channel is sent the log's undelivered alerts (see
+  "After a clock step" in the server chapter). A
   future escalation deadline is valid.
 
   The reporter leaves the refused file untouched and exits with an error
