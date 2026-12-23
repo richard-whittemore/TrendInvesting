@@ -120,8 +120,9 @@ func firstApproval(entries []journal.Entry) (event.Envelope, bool) {
 }
 
 // soleApproval checks that Boost's only approval, if present, is the engine's
-// second input and matches the opening configuration's hash (ADR 0027,
-// amended 2026-10-17).
+// second input and states the latch for the opening configuration's account
+// and hash (ADR 0027, amended 2026-10-17 and note of 2026-10-28).
+// The log keeps even a refused approval.
 // An adapter cannot supply the engine's source (ADR 0025, point 3).
 func soleApproval(entries []journal.Entry, logName string) (int, error) {
 	first, inputs := -1, 0
@@ -143,6 +144,20 @@ func soleApproval(entries []journal.Entry, logName string) (int, error) {
 		}
 		if env.ConfigurationHash != config.Envelope.ConfigurationHash {
 			return -1, fmt.Errorf("engine: %s holds run approval %s with a different configuration hash from its configuration input %s (ADR 0027, amended 2026-10-17)", logName, env.ID, config.Envelope.ID)
+		}
+		approval, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
+		if err != nil {
+			return -1, fmt.Errorf("engine: run approval %s in %s is invalid at schema version %d (ADR 0027): %w", env.ID, logName, env.SchemaVersion, err)
+		}
+		account, err := logAccount(entries, logName)
+		if err != nil {
+			return -1, fmt.Errorf("engine: %s holds run approval %s but its configuration input %s names no readable account (ADR 0027, amended 2026-10-17)", logName, env.ID, config.Envelope.ID)
+		}
+		if approval.AccountID != account {
+			return -1, fmt.Errorf("engine: %s holds run approval %s for another account, %q, but its configuration names %q (ADR 0027, amended 2026-10-17)", logName, env.ID, approval.AccountID, account)
+		}
+		if approval.StrategyID() != event.TargetWeightStrategyBoost {
+			return -1, fmt.Errorf("engine: %s holds run approval %s stating an IRA's momentum state, but a Boost run requires its latch (ADR 0027, note of 2026-10-28)", logName, env.ID)
 		}
 		first = i
 	}

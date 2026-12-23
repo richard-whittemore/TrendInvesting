@@ -392,21 +392,46 @@ func TestTheLogsOwnAccountDecides(t *testing.T) {
 	}
 }
 
-// TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch: an IRA
-// approval states no latch, so it is refused for a Boost log; a log holding
-// only an IRA approval ends with no latch from it.
+// An IRA approval is invalid for Boost whether proposed or already
+// recorded. Only a Momentum run can accept it (ADR 0027, note of 2026-10-28).
 func TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch(t *testing.T) {
 	ira := event.OperatorRunApprovedPayload{AccountID: "joint", Momentum: &event.MomentumStateInForce{}}
 	if err := restart.CheckApprovedLatch(nil, ira, "run-1.log"); err == nil || !strings.Contains(err.Error(), "no latch") {
 		t.Errorf("an IRA approval for a Boost log: %v", err)
 	}
-	approval := recorded(t, journal.KindInput, "operator-run-approved:x", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion,
-		event.OperatorRunApprovedPayload{AccountID: iraLogAccount, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("b", 64),
-			ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 2, 14, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{}})
-	approval.Envelope.Source, approval.Envelope.Sequence = "engine", 2
-	end, err := restart.ReadEndState(started(approval), iraLogAccount, "run-1.log")
-	if err != nil || end.Latched || end.Momentum {
-		t.Errorf("a log holding only an IRA approval: %+v, %v", end, err)
+	ira.PreviousLog, ira.PreviousLogFinalHash = "run-0.log", "sha256:"+strings.Repeat("b", 64)
+	ira.ApprovedBy, ira.ApprovedAt = "owner", time.Date(2025, time.January, 2, 14, 0, 0, 0, time.UTC)
+	if _, err := restart.ReadEndState(started(approvalEntry(t, ira)), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "momentum state") {
+		t.Errorf("a Boost log holding an IRA approval: %v, want a refusal naming the momentum state", err)
+	}
+	run, _ := newHandlerRunAwaiting(t)
+	run.approve("approval:ira", run.hash, nil)
+	entries := run.recorder.Entries()
+	end, err := restart.ReadEndState(entries, iraLogAccount, "run-1.log")
+	if err != nil || end.Latched || !end.Momentum {
+		t.Errorf("a Momentum log holding an accepted IRA approval: %+v, %v", end, err)
+	}
+	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
+		t.Errorf("an accepted IRA approval should supply no latch: %v", err)
+	}
+}
+
+// The IRA's acceptance identifies the input but cannot replace its payload
+// when reading inherited state (ADR 0027, note of 2026-10-28; ADR 0015).
+func TestAnAcceptedIRAApprovalMustStillDecode(t *testing.T) {
+	run, _ := newHandlerRunAwaiting(t)
+	run.approve("approval:ira", run.hash, nil)
+	entries := run.recorder.Entries()
+	entries[1].Envelope.Payload = json.RawMessage(`{}`)
+	stated := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Boost: event.BoostStateInForce{Latched: new(true)}, IncidentID: incidentID}
+	for reader, err := range map[string]error{
+		"CheckApprovedLatch":   restart.CheckApprovedLatch(entries, stated, "run-1.log"),
+		"CheckIncidentInForce": restart.CheckIncidentInForce(entries, stated, "run-1.log"),
+		"CheckSaleAttempt":     restart.CheckSaleAttempt(entries, stated, "run-1.log"),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "approval:ira in run-1.log") {
+			t.Errorf("%s = %v, want a refusal naming the damaged approval", reader, err)
+		}
 	}
 }
 
