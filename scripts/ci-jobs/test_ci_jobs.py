@@ -51,8 +51,8 @@ def jobs(workflow, comments=False):
 
 
 def needed(workflow):
-    # Blank and comment lines inside the list do not end it, as in YAML.
-    block = re.search(r"^    needs:\n((?:(?:      - [a-z0-9-]+|[ \t]*(?:#.*)?)(?:\n|$))+)",
+    # Blank lines inside the list do not end it, as in YAML; jobs() has already dropped comment lines.
+    block = re.search(r"^    needs:\n((?:(?:      - [a-z0-9-]+|[ \t]*)(?:\n|$))+)",
                       "\n".join(jobs(workflow)["go"]), re.M).group(1)
     return re.findall(r"- ([a-z0-9-]+)", block)
 
@@ -563,8 +563,9 @@ def plain_form_refusal(workflow):
     if re.findall(r"(?m)^jobs\b.*$", workflow) != ["jobs:"] or re.search(r"(?m)^(?:[{\[]|---|\.\.\.)", workflow):
         return ("only one plain 'jobs:' line and no top-level flow or document marker may start the jobs "
                 "section")
-    head, _, section = workflow.partition("\njobs:\n")
-    first = head.count("\n") + 3
+    # A leading newline lets a jobs: on the first line be found like any other.
+    head, _, section = ("\n" + workflow).partition("\njobs:\n")
+    first = head.count("\n") + 2
     block_indent = None
     for number, line in enumerate(section.split("\n"), first):
         text = line.lstrip()
@@ -1357,13 +1358,22 @@ jobs:
         self.assertEqual(plain_form_refusal(changed), f"line {line}: a quote, '{{' or '[' outside "
                          "a block scalar in jobs: refuses the file")
 
-    def test_the_gating_needs_list_reads_past_blank_lines_and_comments(self):
+    def test_the_gating_needs_list_reads_past_blank_lines(self):
         workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         expected = needed(workflow)
+        self.assertEqual(set(expected), set(jobs(workflow)) - {"go", "deploy-amd64-shard"})
         first = re.search(r"(?m)^      - [a-z0-9-]+\n", workflow[workflow.index("\n    needs:\n"):])
         start = workflow.index("\n    needs:\n") + first.end()
-        changed = workflow[:start] + "\n      # the rest\n" + workflow[start:]
-        self.assertEqual(needed(changed), expected)
+        for gap in ("\n", "      \n", "\t\n", "      # the rest\n"):
+            with self.subTest(gap=gap):
+                self.assertEqual(needed(workflow[:start] + gap + workflow[start:]), expected)
+
+    def test_a_jobs_line_at_the_top_of_the_file_is_still_scanned(self):
+        for value in ('"echo ok"', "{a: b}"):
+            with self.subTest(value=value):
+                workflow = f"jobs:\n  build:\n    steps:\n      - run: {value}\n"
+                self.assertEqual(plain_form_refusal(workflow), "line 4: a quote, '{' or '[' outside a block "
+                                 "scalar in jobs: refuses the file")
 
     def test_only_one_plain_jobs_line_can_start_the_jobs_section(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
