@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"math"
 	"os"
 	"os/exec"
@@ -12,9 +13,48 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 )
 
 const demoConfig = "../../deploy/etc/engines/boost.config"
+
+func TestDemoSessionCloses(t *testing.T) {
+	// Dates and New York hours from adapter/marketdata/tests/testdata/nyse_sessions.json.
+	days, err := sessions(530)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byDate := make(map[string]string)
+	for _, at := range days {
+		byDate[at.UTC().Format(time.DateOnly)] = at.UTC().Format(time.TimeOnly)
+	}
+	for _, tc := range []struct{ day, wantUTC string }{
+		{"2025-01-02", "21:00:00"},
+		{"2025-01-09", ""},
+		{"2026-07-10", "20:00:00"},
+		{"2026-12-18", "21:00:00"},
+		{"2026-12-24", "18:00:00"},
+		{"2026-12-25", ""},
+		{"2026-12-28", "21:00:00"},
+		{"2027-01-01", ""},
+		{"2027-01-04", "21:00:00"},
+	} {
+		t.Run(tc.day, func(t *testing.T) {
+			if got := byDate[tc.day]; got != tc.wantUTC {
+				t.Errorf("UTC close = %q, want %q", got, tc.wantUTC)
+			}
+		})
+	}
+}
+
+func TestDemoRefusesUnsupportedSessionsBeforeConnecting(t *testing.T) {
+	args := []string{"-sessions", "3000", "-socket", "unused", "-log", "unused", "-config", demoConfig}
+	if err := run(args, &bytes.Buffer{}); !errors.Is(err, nysecalendar.ErrOutOfRange) {
+		t.Fatalf("want calendar error, got %v", err)
+	}
+}
 
 // startEngine builds cmd/engine stamped, as the Makefile does, starts it in
 // dry-run with a durable log, and returns the log's path and a stop function
