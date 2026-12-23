@@ -278,6 +278,41 @@ func TestBookCashFaultOmitsOnlyTheCashResidual(t *testing.T) {
 	}
 }
 
+// A faulted book with no recorded anchor (a first snapshot refused for a
+// required balance) is no baseline: a broker holding is not shown as a
+// residual against it (ADR 0019, "Explained means").
+func TestFaultedBookWithoutAnchorShowsNoPositionResidual(t *testing.T) {
+	book := &reconcile.Book{AsOf: closeAt, Fault: "the account snapshot has no settled cash"}
+	obs := observed(512.3, held("SPY", 10))
+	r := classify(t, book, nil, obs)
+	if r.Classification != event.ReconciliationUnverifiable || r.Action != event.ReconciliationActionHalt {
+		t.Fatalf("want an unverifiable halt, got %+v", r)
+	}
+	if strings.Contains(r.Detail, "residual") || !strings.Contains(r.Detail, "no settled cash") {
+		t.Errorf("detail %q, want the fault and no residual", r.Detail)
+	}
+}
+
+// A symbol change no target-weight book applies leaves both instruments'
+// residuals out: the new symbol's holding rests on the same skipped change
+// (ADR 0019, "Explained means").
+func TestSkippedSymbolChangeOmitsTheNewInstrumentsResidual(t *testing.T) {
+	change := reconcile.CorporateActionChange("rename", event.CorporateActionPayload{
+		Kind: event.CorporateActionKindSymbolChange, InstrumentID: "TLT", NewInstrumentID: "TLTX", EffectiveAt: closeAt.Add(time.Hour),
+	})
+	obs := observed(512.3, held("SPY", 146), held("TLTX", 20))
+	r := classify(t, iraBook(), []reconcile.Change{change}, obs)
+	if r.Classification != event.ReconciliationUnverifiable || r.Action != event.ReconciliationActionHalt {
+		t.Fatalf("want an unverifiable halt, got %+v", r)
+	}
+	if strings.Contains(r.Detail, "TLTX") || strings.Contains(r.Detail, "TLT:") {
+		t.Errorf("detail %q names a residual of the skipped symbol change", r.Detail)
+	}
+	if !strings.Contains(r.Detail, "SPY: book 147, expected 147, broker 146 (residual -1)") {
+		t.Errorf("detail %q, want the SPY residual", r.Detail)
+	}
+}
+
 func TestSkippedChangeOmitsItsPositionAndCashResiduals(t *testing.T) {
 	at := closeAt.Add(time.Hour)
 	fill := reconcile.FillChange(event.TargetWeightFillPayload{

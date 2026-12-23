@@ -115,6 +115,10 @@ type Change struct {
 	// change while comparing cash, and ignores it when it does not. Share
 	// counts are int64 already; their arithmetic is checked as it is applied.
 	CashFault string
+	// NewInstrumentID is a symbol change's new instrument, so a change the
+	// book cannot apply also leaves that instrument's residual unshown
+	// (ADR 0019, "Explained means").
+	NewInstrumentID string
 	// TransactionID is a transfer's IBKR transaction ID, which orders
 	// transfers of the same time as the Flex reader writes them (as of, then
 	// transaction ID), and a cost's, by which a commission posting is matched
@@ -210,7 +214,7 @@ func OrderFillChanges(fills []event.TargetWeightFillPayload) []Change {
 // ratio and credits its cash in lieu (ADRs 0023 and 0024). Any other kind
 // keeps its kind, which Classify cannot apply.
 func CorporateActionChange(id string, p event.CorporateActionPayload) Change {
-	c := Change{ID: id, Kind: p.Kind, InstrumentID: p.InstrumentID, At: p.EffectiveAt, Currency: p.Currency}
+	c := Change{ID: id, Kind: p.Kind, InstrumentID: p.InstrumentID, NewInstrumentID: p.NewInstrumentID, At: p.EffectiveAt, Currency: p.Currency}
 	var err error
 	switch p.Kind {
 	case event.CorporateActionKindDividend:
@@ -562,10 +566,13 @@ func Reconcile(book *Book, changes []Change, inputID string, obs event.Reconcili
 // lack the evidence to show in its detail (ADR 0019, "Explain changes by
 // causing events"). The journal's components remain available for audit.
 type comparisonFaults struct {
-	reasons   []string
-	stale     bool
-	cash      bool
-	positions map[string]bool
+	reasons []string
+	stale   bool
+	// noBaseline is a faulted book with no recorded anchor: it holds no
+	// positions to compare, so no position residual is evidence.
+	noBaseline bool
+	cash       bool
+	positions  map[string]bool
 }
 
 // skip records a change the book could not apply (ADR 0019, "Explained
@@ -574,11 +581,14 @@ type comparisonFaults struct {
 func (f *comparisonFaults) skip(c Change, reason string) {
 	f.reasons = append(f.reasons, reason)
 	f.cash = true
-	if c.InstrumentID != "" {
+	for _, id := range []string{c.InstrumentID, c.NewInstrumentID} {
+		if id == "" {
+			continue
+		}
 		if f.positions == nil {
 			f.positions = make(map[string]bool)
 		}
-		f.positions[c.InstrumentID] = true
+		f.positions[id] = true
 	}
 }
 
@@ -610,6 +620,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 	}
 	if book.Fault != "" {
 		faults.cash = true
+		faults.noBaseline = book.AnchorID == ""
 		faults.reasons = append(faults.reasons, book.Fault)
 	}
 	cashRead := false
@@ -887,7 +898,7 @@ func finish(r event.ReconciliationResultPayload, faults comparisonFaults, parts 
 			events[id] = true
 		}
 		switch {
-		case c.Explained || faults.stale || faults.positions[c.InstrumentID]:
+		case c.Explained || faults.stale || faults.noBaseline || faults.positions[c.InstrumentID]:
 		case c.Component == event.ReconciliationComponentCash:
 			if faults.cash {
 				continue

@@ -195,8 +195,10 @@ The rules are strict on purpose:
   beside the difference (`deposits and withdrawals` only when there was one). But two activities the journal has not recorded that cancel
   each other out (a $12.30 fee and a $12.30 credit, say) leave the total
   unchanged, so they are **not detected**, and a recorded dividend does not
-  prove that nothing else moved. The detail states this limit whenever it
-  reports a cash difference, including on an unverifiable result.
+  prove that nothing else moved. A comparison's detail states this limit
+  whenever it compares cash, an unverifiable one whenever it reports a cash
+  difference. A later settlement of pending cash names its remaining
+  difference without repeating it.
   Matching each cash activity to one of IBKR's own activity rows
   is not built yet.
 
@@ -261,9 +263,12 @@ signed residual is IBKR's quantity minus the quantity expected after
 journalled changes. A cash difference includes the parts of the expected
 balance and the limit of comparing one net total.
 
-If the observation predates the book, the alert shows no residuals. If a
+If the observation predates the book, or the book is a refused first
+snapshot with nothing recorded to compare against, the alert shows no
+residuals. If a
 fault prevents the engine from applying a journalled change, it leaves out
-the residual for that instrument and the cash difference. For example, if
+the residual for that instrument (for a symbol change, the new symbol's
+too) and the cash difference. For example, if
 the engine cannot convert a TLT fill's value to cents, it can still show a
 SPY difference. A fault in the book's cash or an unknown cutoff for cash
 postings rules out only the cash comparison. The journal keeps the
