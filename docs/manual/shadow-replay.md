@@ -273,8 +273,9 @@ fresh-run approval.
   nightly run and `make check` all pass with `-expected` when it exists.
   A declaration there must name its `session` and one exact `record_id`
   (no trailing `*`). It covers exactly one difference. If the same record
-  changes in two logs, add one entry per log so a single entry can never
-  hide a second, unintended change. The committed logs are never rewritten,
+  changes in two logs, add one entry per log, so a single entry never
+  covers a second difference unseen; a resumed log's copy of the log it
+  resumed counts as a log of its own. The committed logs are never rewritten,
   so a broader declaration would exempt every later change of that kind
   in that log for as long as its rules version is current. `make check`
   refuses a broader one (`TestTheCommittedDeclarationsAreNarrow`).
@@ -450,6 +451,11 @@ A declaration naming one `session` and one exact `record_id` covers
 log or another log fails the replay unless another declaration covers it.
 If the same record is meant to change in two logs, list the declaration
 twice, once per log.
+A resumed run's log begins with a copy of the log it resumed (ADR 0027 §6),
+so a difference before the crash appears again in every log of the resume
+chain. Each copy needs its own exact entry; for copied server logs, a
+declaration without `session`, or with a `record_id` prefix, may be used
+instead.
 A declaration that omits either field or ends its `record_id` in `*` still
 covers every matching difference.
 
