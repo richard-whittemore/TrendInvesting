@@ -30,7 +30,8 @@ class MemoryRecordTests(unittest.TestCase):
                                  at=(START + timedelta(days=day, minutes=minute)).isoformat(),
                                  schedule={"ti-memory.timer": "OnCalendar=*-*-* *:0/5:00 UTC"},
                                  units={"ti-engine@roth-ira.service":
-                                        dict(current_bytes=current, peak_bytes=600, active_state="active")},
+                                        dict(current_bytes=current, peak_bytes=600, active_state="active",
+                                             load_state="loaded")},
                                  server=dict(total_bytes=2048, available_bytes=2048-current,
                                              used_bytes=current)))
         self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -50,6 +51,33 @@ class MemoryRecordTests(unittest.TestCase):
         self.assertEqual((unit["peak_bytes"], unit["median_bytes"], unit["sampled_peak_bytes"]), (600, 300, 500))
         self.assertEqual(report["samples_per_day"], {f"2026-10-{day}": 3 for day in range(19, 26)})
         self.assertIn("OnCalendar=", report["schedules"][0]["schedule"]["ti-memory.timer"])
+
+    def test_a_week_of_rows_the_sampler_wrote_is_accepted_by_the_report(self):
+        spec = importlib.util.spec_from_file_location("memory", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        def systemctl(*args):
+            if args[0] == "cat":
+                return "[Timer]\nOnCalendar=*-*-* *:0/5:00 UTC\n"
+            if args[0] == "show":
+                return "LoadState=loaded\nActiveState=active\nMemoryCurrent=512\nMemoryPeak=768\n"
+            return ""
+
+        proc = self.record.parent / "proc"
+        proc.mkdir()
+        (proc / "stat").write_text("cpu  90 0 0 0 0 0 0 10 0 0\n")
+        meminfo = proc / "meminfo"
+        meminfo.write_text("MemTotal: 2048 kB\nMemAvailable: 1024 kB\n")
+        for day in range(7):
+            module.sample(self.record, "2026-10-19", now=START + timedelta(days=day),
+                          systemctl=systemctl, meminfo=meminfo, proc=proc)
+        rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+        self.assertEqual([row["cpu"] for row in rows], [dict(total_ticks=100, steal_ticks=10)] * 7)
+        result = self.report()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["samples_per_day"],
+                         {f"2026-10-{day}": 1 for day in range(19, 26)})
 
     def test_schedule_change_and_revert_keep_times_and_samples_after_sorting(self):
         self.samples()
@@ -316,6 +344,22 @@ class CpuStealTests(unittest.TestCase):
         self.said.clear()
         self.assertFalse(self.read(0))
         self.assertEqual(json.loads(self.state.read_text())["last"]["total_ticks"], 2**64 - 1)
+        self.assertNotIn("corrupt", self.said[-1])
+        # The next run reads the saved value back and accepts it.
+        self.assertFalse(self.check())
+        self.assertNotIn("corrupt", self.said[-1])
+
+    def test_a_tick_total_above_the_64_bit_maximum_from_valid_counters_is_still_a_reading(self):
+        # Each /proc counter fits 64 bits; their sum need not.
+        largest = 2**64 - 1
+        self.uptime += 300
+        self.write()
+        (self.proc / "stat").write_text(f"cpu  {largest} {largest} 0 0 0 0 0 0 0 0\n")
+        self.state.unlink()
+        self.assertFalse(self.check())
+        self.assertEqual(json.loads(self.state.read_text())["last"]["total_ticks"], 2 * largest)
+        self.said.clear()
+        self.assertFalse(self.check())
         self.assertNotIn("corrupt", self.said[-1])
 
     def test_a_blank_boot_identity_is_an_unreadable_reading(self):
