@@ -300,6 +300,27 @@ value; it is never sent as zero. Times are whole seconds. If IBKR could not
 answer the time after the read, the read is not bounded by IBKR's clock and
 every component is unreadable.
 
+The engine reads these records the same way when a field is missing. A
+total cash, net liquidation or excess liquidity that a record leaves out, or
+sends as `null`, counts as **unreadable**, exactly as if the adapter had
+listed it. It never counts as zero, and the rest of the record is still used
+(ADR 0019, "An unavailable balance is not zero"). So a reconciliation
+without its cash halts a cash-bearing book as unverifiable, and a snapshot
+without net liquidation withholds the sale back to 98% as
+`broker-values-unreadable` rather than raising a false urgent alarm. The
+engine refuses two records outright:
+
+- a broker snapshot that leaves net liquidation out but states IBKR's figure
+  at the read (`read_net_liquidation`), as it refuses one that lists net
+  liquidation unreadable beside that figure;
+- any record of either kind that states a top-level field twice, including
+  in another letter case. The engine would otherwise use whichever copy came
+  last.
+
+The journal keeps the record's bytes as they arrived. No writer in this
+project sends a missing balance or a repeated field, so these rules guard
+against a faulty producer. They are not part of normal running.
+
 Two conservative choices, both of which can only make a sale smaller:
 
 - an open order's remaining quantity is its total quantity, since IBKR's
