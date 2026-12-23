@@ -413,7 +413,11 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 // and a crash resume copies (ADR 0027, section 6), else its first committed
 // input's ID and recorded time, as the log writes it (RFC 3339 with
 // nanoseconds). A log that does not begin with an input names no run, and
-// no settlement is read as its (fail closed, AGENTS.md).
+// no settlement is read as its (fail closed, AGENTS.md). The identity is
+// not unique to a run: a fresh run's approval ID derives from the log it
+// follows, so two fresh runs approved after one log share it, in the
+// adapter's rendering as in this one (docs/manual/engine.md, "A settlement also names
+// the run").
 func runIdentity(entries []journal.Entry) (string, bool) {
 	for _, entry := range entries {
 		if entry.Kind == journal.KindInput && entry.Envelope.Type == event.OperatorRunApprovedEventType {

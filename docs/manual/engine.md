@@ -662,6 +662,10 @@ input's ID and recorded time. `operator approve -never-sent` and the fresh
 run's start check refuse a settlement that names any other run, even when the
 log's file name, the input and the order match: it is not that run's release,
 and a sale that was sent must never be tried again.
+One limit: a fresh run's approval is named by the log it follows, so two
+fresh runs approved after the same log (a run whose approval was refused,
+quarantined and approved again) share one name. Run `settle-ended-run` for
+the run you approve, never reuse a settlement file written for another.
 
 *Logs written before rules version 1.42.0.* The engine that wrote them accepted
 such a retirement. `operator approve` and the reporter still read every log by

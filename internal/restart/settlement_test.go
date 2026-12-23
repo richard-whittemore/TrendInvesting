@@ -209,7 +209,9 @@ func TestTheEngineChecksTheApprovalsSettlements(t *testing.T) {
 
 // TestReadSettlementsReadsTheAdaptersLinesStrictly: the adapter's
 // settlement file is read strictly, one settlement a line, every key
-// stated and none unknown; anything else refuses, naming the file and the
+// stated once and none unknown; anything else, a key stated twice among
+// them, since two runs or two orders in one line name no single release,
+// refuses, naming the file and the
 // line, rather than being read as no settlement (fail closed, AGENTS.md).
 func TestReadSettlementsReadsTheAdaptersLinesStrictly(t *testing.T) {
 	line := func(s event.NeverSentSettlement) string {
@@ -236,6 +238,15 @@ func TestReadSettlementsReadsTheAdaptersLinesStrictly(t *testing.T) {
 		"retirement not an object":  {strings.Replace(good, `"retirement":{`, `"retirement":5,"x":{`, 1) + "\n", "line 1"},
 		"a retirement key missing":  {strings.Replace(good, `"side":"sell",`, "", 1) + "\n", "retirement.side"},
 		"a value of the wrong type": {strings.Replace(good, `"quantity":5`, `"quantity":"5"`, 1) + "\n", "line 1"},
+		"a run stated twice":        {strings.Replace(good, `"log"`, `"run":"operator-run-approved:run-0","log"`, 1) + "\n", `"run" twice`},
+		"a retirement key twice":    {strings.Replace(good, `"side":"sell"`, `"side":"buy","side":"sell"`, 1) + "\n", `"retirement.side" twice`},
+		"a key twice in a list":     {`{"evidence":[{"x":1,"x":2}]}` + "\n", `"evidence.x" twice`},
+		"no comma between keys":     {`{"evidence":1 "log":2}` + "\n", "line 1"},
+		"an object cut short":       {`{"evidence":"a"` + "\n", "line 1"},
+		"no comma in a list":        {`{"evidence":[1 2]}` + "\n", "line 1"},
+		"a list cut short":          {`{"evidence":["a"` + "\n", "line 1"},
+		"a list":                    {`{"evidence":["a"]}` + "\n", "states no input_id"},
+		"a key in other capitals":   {strings.Replace(good, `"log"`, `"Run":"operator-run-approved:run-0","log"`, 1) + "\n", "Run"},
 	} {
 		if _, err := restart.ReadSettlements([]byte(c.raw), "p.never-sent"); err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "p.never-sent") {
 			t.Errorf("%s: ReadSettlements = %v, want a refusal naming %q in p.never-sent", name, err, c.want)
@@ -254,10 +265,11 @@ func approvedRun(t *testing.T) []journal.Entry {
 	return started(append([]journal.Entry{approval}, endedWithAnUnsentSale(t)...)...)
 }
 
-// TestASettlementNamesTheRunThatReleasedTheOrder: the adapter names the run
-// whose order it settles by that run's identity (adapter/ibkr/relay.py
-// run_identity, adapter/marketdata/engine_log.py identity): the log's own
-// run approval, else its first committed input's ID and recorded time. A
+// TestASettlementNamesTheRunThatReleasedTheOrder: a never-sent settlement
+// names the run whose order it settles by that run's identity, the log's
+// own run approval, which every fresh run records and a crash resume copies
+// (ADR 0027, section 6), else its first committed input's ID and recorded
+// time, as the adapter writes it (adapter/ibkr/relay.py run_identity). A
 // settlement naming any other run is not of this log's release, even when
 // its log's file name, input and order match, so it refuses the reading by
 // name, never retires the order (fail closed, AGENTS.md).
@@ -306,9 +318,18 @@ func TestASettlementNamesTheRunThatReleasedTheOrder(t *testing.T) {
 	if _, err := restart.ReadEndState(unapproved, "joint", "run-1.log", neverSent("joint-sale-1"), wrong); err == nil || !strings.Contains(err.Error(), wrong.Run) {
 		t.Errorf("mixed settlements: ReadEndState = %v, want a refusal naming run %q", err, wrong.Run)
 	}
-	// A log with no committed input names no run.
+	// A log with no committed input names no run, so it refuses by that
+	// name rather than by the order it never released.
 	s := neverSent("joint-sale-1")
-	if _, err := restart.ReadEndState(nil, "joint", "run-1.log", s); err == nil {
-		t.Error("empty log: ReadEndState accepted a settlement, want it refused")
+	for _, entries := range [][]journal.Entry{nil, unapproved[1:]} {
+		_, err := restart.ReadEndState(entries, "joint", "run-1.log", s)
+		if err == nil || !strings.Contains(err.Error(), "begins with no committed input") || !strings.Contains(err.Error(), s.Run) || !strings.Contains(err.Error(), "run-1.log") {
+			t.Errorf("a log of %d entries beginning with no input: ReadEndState = %v, want a refusal naming no committed input, run %q and run-1.log", len(entries), err, s.Run)
+		}
+		carried := event.OperatorRunApprovedPayload{AccountID: "joint", PreviousLog: "run-1.log", IncidentInForce: &event.IncidentInForce{
+			IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false), SaleRetiredAttempts: 1, SaleSettlements: []event.NeverSentSettlement{s}}}
+		if err := restart.CheckSaleAttempt(entries, carried, "run-1.log"); err == nil || !strings.Contains(err.Error(), "begins with no committed input") || !strings.Contains(err.Error(), s.Run) {
+			t.Errorf("a log of %d entries beginning with no input: CheckSaleAttempt = %v, want the approval's settlement refused naming no committed input and run %q", len(entries), err, s.Run)
+		}
 	}
 }

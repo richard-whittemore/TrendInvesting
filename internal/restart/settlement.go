@@ -41,8 +41,13 @@ func ReadSettlements(raw []byte, fileName string) ([]event.NeverSentSettlement, 
 }
 
 // readSettlement decodes one line strictly: one JSON object (json.Unmarshal
-// refuses anything after it), every key stated, none unknown.
+// refuses anything after it), every key stated once, none unknown. A key
+// stated twice is refused, never read as its last value: a line naming two
+// runs or two orders names no single release (fail closed, AGENTS.md).
 func readSettlement(line []byte) (event.NeverSentSettlement, error) {
+	if err := statedOnce(json.NewDecoder(bytes.NewReader(line)), ""); err != nil {
+		return event.NeverSentSettlement{}, err
+	}
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(line, &keys); err != nil {
 		return event.NeverSentSettlement{}, err
@@ -62,6 +67,44 @@ func readSettlement(line []byte) (event.NeverSentSettlement, error) {
 		return event.NeverSentSettlement{}, err
 	}
 	return s, nil
+}
+
+// statedOnce reads one JSON value from decoder and refuses an object, at
+// any depth, that states a key twice, prefix naming where it sits. A value
+// that is not JSON refuses too, here or, for a closing token cut short, in
+// the json.Unmarshal after it.
+func statedOnce(decoder *json.Decoder, prefix string) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	switch token {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for decoder.More() {
+			key, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			name, _ := key.(string)
+			if seen[name] {
+				return fmt.Errorf("it states %q twice; a settlement states each key once", prefix+name)
+			}
+			seen[name] = true
+			if err := statedOnce(decoder, prefix+name+"."); err != nil {
+				return err
+			}
+		}
+		_, _ = decoder.Token() // a closing token cut short is json.Unmarshal's to refuse
+	case json.Delim('['):
+		for decoder.More() {
+			if err := statedOnce(decoder, prefix); err != nil {
+				return err
+			}
+		}
+		_, _ = decoder.Token() // a closing token cut short is json.Unmarshal's to refuse
+	}
+	return nil
 }
 
 // stated refuses keys that leave out any of want, or state one it does not
