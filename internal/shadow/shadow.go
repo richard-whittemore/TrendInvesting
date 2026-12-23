@@ -93,7 +93,9 @@ type Run struct {
 	// Differences so no declaration covers the refusal itself
 	// (docs/manual/shadow-replay.md, "Reading the result").
 	UnmatchedRefusedInputs []Difference
-	// Stopped says why the replay ended before the log's last input.
+	// Stopped says why the replay stopped at an input instead of comparing
+	// the log to its end; a stopped log fails (docs/manual/shadow-replay.md,
+	// "Reading the result").
 	Stopped string
 }
 

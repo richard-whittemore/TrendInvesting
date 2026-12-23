@@ -110,6 +110,11 @@ func TestACandidateProcessingFailureStopsTheReplay(t *testing.T) {
 	if !strings.Contains(report, "stopped: "+want) {
 		t.Fatalf("want the stop named:\n%s", report)
 	}
+	// The input and decision counts are of the groups reached, so a stopped
+	// log labels them as such (docs/manual/shadow-replay.md, "Reading the result").
+	if !strings.Contains(report, "decision(s) reached before the stop") {
+		t.Fatalf("want the counts labelled as reached before the stop:\n%s", report)
+	}
 }
 
 // TestAMarkWithANonCanonicalKeyIsNotEvidence: encoding/json matches keys

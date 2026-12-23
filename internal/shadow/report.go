@@ -300,7 +300,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			why = append(why, "no durable log holding a run was given")
 		}
 		if t.failed > 0 {
-			why = append(why, fmt.Sprintf("%d log(s) cannot be replayed or were not replayed to their end", t.failed))
+			why = append(why, fmt.Sprintf("%d log(s) cannot be replayed or their replay stopped", t.failed))
 		}
 		if t.undeclared > 0 {
 			why = append(why, fmt.Sprintf("%d undeclared difference(s)", t.undeclared))
@@ -366,7 +366,13 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 	if n := len(r.Sessions); n > 0 {
 		span = fmt.Sprintf("%d session(s), %s to %s", n, r.Sessions[0], r.Sessions[n-1])
 	}
-	line("  %d record(s): %d input(s) and %d decision(s), over %s", r.Records, r.Inputs, r.Decisions, span)
+	// Inputs and Decisions count the groups reached, so a stopped replay
+	// labels them as such (docs/manual/shadow-replay.md, "Reading the result").
+	reached := ""
+	if r.Stopped != "" {
+		reached = " reached before the stop"
+	}
+	line("  %d record(s): %d input(s) and %d decision(s)%s, over %s", r.Records, r.Inputs, r.Decisions, reached, span)
 	if l.Torn != nil {
 		line("  left out a torn tail of %d byte(s) at byte %d: an input whose write a crash interrupted, or the end of a copy taken while the engine ran; it was never committed and none of its decisions was released, so the records before it were replayed, as a resume trusts them (ADR 0027)", l.Torn.Length, l.Torn.Offset)
 	}

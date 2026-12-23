@@ -299,7 +299,8 @@ fresh-run approval.
 The report has one paragraph per log: the strategy, the account (masked),
 the mode, the rules version its header records, the build that recorded it
 and the candidate re-deciding it, and how many records, inputs and
-decisions it holds. Its session count and span (`over N session(s), A to
+decisions it holds; when the replay stopped, the input and decision counts
+are those it reached before the stop, and say so. Its session count and span (`over N session(s), A to
 B`) cover only the closes the candidate recorded and accepted, not every
 close the log holds. The paragraph lists refusals as described below,
 then gives each decision difference its own line.
