@@ -68,11 +68,16 @@ inside a value could pass for a job or step.
 
 `scripts/ci-jobs/requirements.txt` pins the version and PyPI SHA-256 of the
 single pure Python wheel. It requires Python 3.9 or later and no other
-packages. On first use
-`scripts/ci-jobs/run.sh` installs it with pip
-`--require-hashes --only-binary :all: --no-deps` into
+packages. On first use `scripts/ci-jobs/run.sh` caches the wheel under
 `~/.cache/trendinvesting/` by default. Set `TI_TOOLS_CACHE` to move it.
-The runner and test module both require the pinned version.
+Every run checks the cached bytes against the pinned SHA-256 with Python's
+`hashlib`. A missing wheel in an existing entry or a hash mismatch stops
+the run. The runner installs a copy of the checked bytes with
+`pip install --no-index` into a fresh private directory named for the
+version and wheel hash. Both download and install use
+`--require-hashes --only-binary :all: --no-deps`. Only the fresh install
+goes on `PYTHONPATH`. The runner and test module both require the pinned
+version. The runner removes the install on exit.
 
 Dependabot doesn't see this pin. To bump it by hand, choose a release
 at least two weeks old, check that the pure Python wheel still has no

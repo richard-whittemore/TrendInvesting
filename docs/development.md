@@ -286,12 +286,22 @@ adapter suites, when `go` differs in any line but a comment from the job the
 test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
-The gating check reads `go.needs` from the parsed YAML. It still compares
-the required job and deploy summary line by line and counts a `run:`
-command only in the job's `steps:` sequence. Keep six spaces before each
-step dash in `go-amd64`. Text inside a block scalar such as `name: |` cannot
-supply a step. Write `if:` with no whitespace before the colon. The
-download checks below also refuse whitespace before a key's colon.
+The gating check compares the parsed job IDs with `go.needs`. The only
+exceptions are `go` itself and `deploy-amd64-shard`, which gates the deploy
+summary. An underscore in an ID or a comment after its colon makes no
+difference. The check reads conditions, settings and commands from each
+job and its own `steps` sequence. A multiline name cannot supply a job,
+and a dash inside an environment value cannot separate a command from
+its `if`. Use lowercase letters and hyphens for workflow, job and step
+keys, starting with a letter. This spelling rule does not apply to job IDs.
+The entire parsed `go` job and deploy summary must match their
+expected definitions, including the shell commands.
+
+Separate layout checks use the parser's boundaries to compare the required
+job, deploy summary and deploy test step line by line, ignoring blank lines
+and whole-line comments. Keep six spaces before each step dash in
+`go-amd64`. Write `if:` with no whitespace before the colon. The download
+checks below also refuse whitespace before a key's colon.
 
 The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
 `COVERAGE_MIN` variable in the environment, the one in `ci.yml` included, does
@@ -334,8 +344,12 @@ does not fail a run. The versions and checksums are unchanged by this.
   keys without `#`, merge keys (`<<`) or whitespace before the colon.
 
   The guard reads each step's parsed `run` value and compares the download
-  count with the raw text. A quoted command cannot hide a download and a
-  multiline step name cannot supply one. Keep the literal block layout
+  count with the raw text. It checks for both spaces and tabs after
+  `curl` or `wget`, including a tab decoded from `\t` in a quoted value.
+  Either word anywhere in a command outside the recognised download form
+  fails the check, even a quoted executable or a second command following
+  a valid fetch. A multiline step name cannot supply a download.
+  Keep the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
   The checksum check must immediately follow the fetch.
@@ -411,10 +425,15 @@ does not fail a run. The versions and checksums are unchanged by this.
   `verifying` when a checksum database lookup times out or returns a 502.
   Those failures get another try. For public modules Go checks `go.sum`
   first and consults the signed checksum database if the sum is missing.
-- Ruff, ruamel.yaml and mutmut use `pip install --retries 5` for failed connections.
-  `--require-hashes` still refuses a mismatched file.
+- Ruff and mutmut use `pip install --retries 5` for failed connections.
+  The workflow runner uses `pip download --retries 5` to cache the
+  ruamel.yaml wheel. Every run checks the wheel's SHA-256 against
+  `scripts/ci-jobs/requirements.txt` before installing a verified copy
+  into a fresh private directory with `pip install --no-index`.
+  A mismatched cache entry stops the run. All these pip commands use
+  `--require-hashes`.
 
-Each Go try and each Ruff or ruamel.yaml install, including pip's retries, run under
+Each Go try, Ruff install and ruamel.yaml download or install, including pip's retries, runs under
 `timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
 The Go script reports which try timed out (124) or was killed (137) on stderr.
 The mutmut install has no deadline of its own yet. In CI it relies on the

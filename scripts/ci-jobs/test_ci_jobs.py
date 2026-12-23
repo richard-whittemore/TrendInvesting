@@ -1,6 +1,5 @@
 """Check CI coverage, the required job and retried downloads (docs/development.md, "What CI runs" and
-"Retried downloads"). The gating checks compare the Makefile and job layout as text. Dependencies and
-download steps come from the parsed workflows."""
+"Retried downloads"). Read the Makefile as text and job boundaries from the parsed workflows."""
 import json
 import os
 from pathlib import Path
@@ -45,23 +44,17 @@ def checks(makefile, target):
 
 
 def jobs(workflow):
-    """{job name: its lines}, comments left out for the exact gating-job comparisons."""
-    lines = [line for line in workflow.split("\njobs:\n", 1)[1].splitlines()
-             if not line.lstrip().startswith("#")]
-    found, name = {}, None
-    for line in lines:
-        heading = re.fullmatch(r"  ([a-z0-9-]+):", line)
-        if heading:
-            name = heading.group(1)
-            found[name] = []
-        elif name:
-            found[name].append(line)
-    return found
+    """The workflow's jobs, keyed by their parsed IDs (docs/development.md, "What CI runs")."""
+    return load_workflow(workflow, plain_keys=False)["jobs"]
 
 
 def needed(workflow):
     """The required job's direct dependencies (docs/development.md, "What CI runs")."""
-    needs = ruamel.yaml.YAML(typ="safe", pure=True).load(workflow)["jobs"]["go"]["needs"]
+    return dependencies(jobs(workflow))
+
+
+def dependencies(found):
+    needs = found["go"]["needs"]
     if isinstance(needs, str):
         return [needs]
     if not isinstance(needs, list) or not all(isinstance(name, str) for name in needs):
@@ -69,22 +62,35 @@ def needed(workflow):
     return needs
 
 
+def unsafe_make_scope(scope):
+    """Require recognised key spellings and no inherited make flags (docs/development.md, "What CI runs")."""
+    if not all(re.fullmatch(r"[a-z][a-z-]*", key) for key in scope):
+        return True
+    env = scope.get("env", {})
+    return not isinstance(env, dict) or "MAKEFLAGS" in env
+
+
+def make_steps(job):
+    """Steps whose make failures reach the gate (docs/development.md, "What CI runs")."""
+    if job.keys() & {"if", "continue-on-error", "defaults", "container"} or unsafe_make_scope(job):
+        return []
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return []
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("run", ""), str):
+            return []
+        if unsafe_make_scope(step) or "MAKEFLAGS" in step.get("run", ""):
+            return []
+    excluded = {"if", "continue-on-error", "working-directory", "shell", "uses"}
+    return [step for step in steps if not step.keys() & excluded]
+
+
 def targets_run(job):
-    """The make targets a job always runs, each as a step's whole command. A job or step with a condition, or one
-    whose failure is ignored or could be hidden (by its shell, its container or make's own flags), runs none."""
-    job_fields = mapping_fields((line for line in job if line.strip()), "    ")
-    if not job_fields or job_fields.keys() & {"if", "continue-on-error", "defaults", "container"}:
-        return set()
-    # Only split the steps sequence. Block scalar contents stay with their key (docs/development.md, "What CI runs").
-    steps = job_fields.get("steps", "")
-    if not steps.startswith("\n  - ") or "MAKEFLAGS" in "\n".join(job):
-        return set()
+    """Only count a make target when it is the whole command (docs/development.md, "What CI runs")."""
     found = set()
-    for step in re.split(r"(?m)(?=^  - )", steps)[1:]:
-        fields = step_fields(step)
-        if not fields or fields.keys() & {"if", "continue-on-error", "working-directory", "shell"}:
-            continue
-        target = RUN.fullmatch(fields.get("run", ""))
+    for step in make_steps(job):
+        target = RUN.fullmatch(step.get("run", ""))
         if target:
             found.add(target.group(1))
     return found
@@ -93,7 +99,7 @@ def targets_run(job):
 # The only keys a shard's job may hold, and its test step whole: a key spelled any other way, a condition among
 # them, is then refused without having to be recognised.
 SHARD_JOB_KEYS = ["name", "strategy", "concurrency", "runs-on", "steps"]
-SHARD_TEST_STEP = """name: Run the deploy tests
+SHARD_TEST_STEP = """      - name: Run the deploy tests
         run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}"""
 
 DEPLOY_GATE = """    concurrency:
@@ -123,35 +129,37 @@ DEPLOY_GATE = """    concurrency:
 """
 
 
+def expected_deploy_gate():
+    return jobs("jobs:\n  deploy-amd64:\n" + DEPLOY_GATE)["deploy-amd64"]
+
+
 def deploy_targets(found):
-    """Only count the matrix when its whole strategy and its always-running gate match the expected form."""
-    gate = [line for line in found["deploy-amd64"] if line.strip()]
-    job = [line for line in found["deploy-amd64-shard"] if line.strip()]
-    if gate != DEPLOY_GATE.splitlines() or "    name: deploy-amd64-shard (${{ matrix.shard }})" not in job:
+    """Count the matrix only with its complete test step and always-running gate (docs/development.md, "What CI runs")."""
+    gate = found["deploy-amd64"]
+    job = found["deploy-amd64-shard"]
+    if gate != expected_deploy_gate():
         return set()
-    keys = [line[4:].split(":", 1)[0] for line in job if re.match(r"    \S", line)]
-    if keys != SHARD_JOB_KEYS or SHARD_TEST_STEP.splitlines() not in [
-            step.splitlines() for step in re.split(r"(?m)^      - ", "\n".join(job))]:
+    if list(job) != SHARD_JOB_KEYS or job["name"] != "deploy-amd64-shard (${{ matrix.shard }})":
         return set()
-    # Job keys start at four spaces. Keep every more deeply indented line, including unexpected matrix keys.
-    strategy = re.findall(r"^    strategy:.*(?:\n {5}.*)*", "\n".join(job), re.M)
-    if strategy != [
-            "    strategy:\n      fail-fast: false\n      matrix:\n        shard:\n" + "\n".join(
-                "          - " + n for n in SHARD_IDS)]:
+    if job["strategy"] != {"fail-fast": "false", "matrix": {"shard": list(SHARD_IDS)}}:
         return set()
-    return set().union(*(targets_run([line.replace("${{ matrix.shard }}", n) for line in job]) for n in SHARD_IDS))
+    test = jobs("jobs:\n  shard:\n    steps:\n" + SHARD_TEST_STEP)["shard"]["steps"][0]
+    if test not in make_steps(job):
+        return set()
+    return set(SHARDS)
 
 
 def unrun(makefile, workflow):
-    """make check's targets that no job `go` needs runs: all of them, if a setting of the whole workflow could hide a
-    failure."""
-    found = jobs(workflow)
-    if re.search(r"(?m)^defaults:|MAKEFLAGS", workflow.split("\njobs:\n", 1)[0]):
-        found = dict.fromkeys(found, [])
-    dependencies = needed(workflow)
-    run = set().union(*(targets_run(found[name]) for name in dependencies))
-    if "deploy-amd64" in dependencies:
-        run.update(deploy_targets(found))
+    """make check's targets that no job required by go runs (docs/development.md, "What CI runs")."""
+    document = load_workflow(workflow, plain_keys=False)
+    found = document["jobs"]
+    required = dependencies(found)
+    run = set()
+    if "defaults" not in document and not unsafe_make_scope(document):
+        for name in required:
+            run.update(targets_run(found[name]))
+        if "deploy-amd64" in required:
+            run.update(deploy_targets(found))
     covered = set().union(*(checks(makefile, target) for target in run))
 
     def missing(target):
@@ -190,19 +198,22 @@ GATE = """    if: always()
 
 
 def required_check(workflow):
-    """The required check's lines, comments and blank lines left out."""
-    return [line for line in jobs(workflow)["go"] if line.strip()]
+    """The actual required job, including every command (docs/development.md, "What CI runs")."""
+    return jobs(workflow)["go"]
 
 
 def expected_check():
-    """The lines required_check must give: the job that fails unless every job in RESULTS passed. Compare them whole,
-    since a line added anywhere in the job could make it pass regardless."""
+    """The job that fails unless every job in RESULTS passed (docs/development.md, "What CI runs")."""
+    return jobs("jobs:\n  go:\n" + expected_check_text() + "\n")["go"]
+
+
+def expected_check_text():
     return GATE.format(
         needs="\n".join("      - " + job for job in RESULTS),
         env="\n".join("          {}: ${{{{ needs.{}.result }}}}".format(var, job) for job, var in RESULTS.items()),
         tests="\n".join('          test "${}" = success'.format(var) for job, var in RESULTS.items()
                         if job != ON_PULL_REQUESTS),
-        on_pull_requests=RESULTS[ON_PULL_REQUESTS]).splitlines()
+        on_pull_requests=RESULTS[ON_PULL_REQUESTS])
 
 
 # The folder and start folder of each suite adapter-test must run.
@@ -221,7 +232,7 @@ def adapter_suites(makefile):
 class CIJobsTest(unittest.TestCase):
     def setUp(self):
         self.makefile = (ROOT / "Makefile").read_text()
-        self.workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
 
     def changed(self, text, old, new):
         self.assertEqual(text.count(old), 1, old)
@@ -232,6 +243,14 @@ class CIJobsTest(unittest.TestCase):
 
     def test_the_required_check_is_exactly_the_one_expected(self):
         self.assertEqual(required_check(self.workflow), expected_check())
+
+    def test_gating_job_layout(self):
+        found = jobs(self.workflow)
+        self.assertEqual(found["go"].lines, expected_check_text().splitlines())
+        self.assertEqual(found["deploy-amd64"].lines, DEPLOY_GATE.splitlines())
+        self.assertIn(SHARD_TEST_STEP.splitlines(), [step.lines for step in found["deploy-amd64-shard"]["steps"]])
+        for step in found["go-amd64"]["steps"]:
+            self.assertEqual(step.prefix, "      - ")
 
     def test_make_check_runs_every_expected_check(self):
         self.assertEqual(set(CHECKS) - checks(self.makefile, "check-run"), set())
@@ -256,7 +275,50 @@ class CIJobsTest(unittest.TestCase):
                 self.assertNotEqual(required_check(self.changed(self.workflow, old, new)), expected_check())
 
     def test_every_job_is_needed_by_the_required_check(self):
-        self.assertEqual(set(jobs(self.workflow)) - {"go", "deploy-amd64-shard"}, set(needed(self.workflow)))
+        found = jobs(self.workflow)
+        self.assertEqual(set(found) - {"go", "deploy-amd64-shard"}, set(dependencies(found)))
+
+    def test_new_jobs_cannot_escape_go_needs(self):
+        for heading in ("extra_check:", "extra-check: # also required"):
+            with self.subTest(heading=heading):
+                job = f"  {heading}\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+                workflow = self.changed(self.workflow, "  go:\n", job + "  go:\n")
+                found = jobs(workflow)
+                self.assertEqual(set(found) - {"go", "deploy-amd64-shard"} - set(dependencies(found)),
+                                 {heading.split(":")[0]})
+
+    def test_a_multiline_env_value_cannot_hide_a_step_condition(self):
+        run = "        run: ./scripts/isolated-tmp/run.sh make check-main\n"
+        workflow = self.changed(self.workflow, run, run + """        env:
+          NOTE: "Example
+      - name: End"
+        if: github.event_name == 'push'
+""")
+        self.assertIn("ci-jobs-test", unrun(self.makefile, workflow))
+
+    def test_a_quoted_step_name_cannot_replace_a_gating_job(self):
+        workflow = self.changed(self.workflow, "run: make adapter-test", "run: echo skipped") + """
+      - run: echo hi
+        name: "Report
+  go-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make adapter-test
+  #"
+"""
+        self.assertEqual(targets_run(jobs(workflow)["go-arm64"]), set())
+
+    def test_a_quoted_step_name_cannot_restore_a_weakened_gate(self):
+        workflow = self.changed(self.workflow, 'test "$AMD64_RESULT" = success', "true") + (
+            "      - run: echo hi\n        name: 'Report\n  go:\n" + expected_check_text() + "\n  #'\n")
+        self.assertNotEqual(required_check(workflow), expected_check())
+
+    def test_a_non_lowercase_condition_cannot_be_overlooked(self):
+        for heading, key in (("  marketdata-amd64:\n", "    IF: false\n"),
+                             ("      - name: Run the market-data suite\n", "        Continue-on-error: true\n")):
+            with self.subTest(key=key):
+                workflow = self.changed(self.workflow, heading, heading + key)
+                self.assertEqual(unrun(self.makefile, workflow), {"marketdata-full-test"})
 
     def test_a_check_no_job_runs_is_found(self):
         makefile = re.sub(r"(?m)^(check-run: check-main .*)$", r"\1 new-check", self.makefile)
@@ -300,14 +362,13 @@ class CIJobsTest(unittest.TestCase):
 
     def test_only_the_build_shard_caches_go(self):
         job = jobs(self.workflow)["deploy-amd64-shard"]
-        self.assertEqual([line.strip() for line in job if line.strip().startswith("cache:")],
-                         ["cache: ${{ matrix.shard == 1 }}"])
+        self.assertEqual([step["with"]["cache"] for step in job["steps"] if "cache" in step.get("with", {})],
+                         ["${{ matrix.shard == 1 }}"])
 
     def check_summary(self, result, pages, passes):
-        gate = [line for line in jobs(self.workflow)["deploy-amd64"] if line.strip()]
-        self.assertEqual(gate, DEPLOY_GATE.splitlines())
-        self.assertEqual(gate[-2].strip(), "run: |")
-        command = gate[-1].strip()
+        gate = jobs(self.workflow)["deploy-amd64"]
+        self.assertEqual(gate, expected_deploy_gate())
+        command = gate["steps"][-1]["run"]
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "deploy-jobs.json").write_text(json.dumps(pages))
             run = subprocess.run(["sh", "-ec", command], cwd=ROOT, capture_output=True, text=True,
@@ -402,6 +463,7 @@ class CIJobsTest(unittest.TestCase):
                          (job, job + "    container: example\n"),
                          (job, job + "    env:\n      MAKEFLAGS: -i\n"),
                          (step, step + "        env:\n          MAKEFLAGS: -i\n"),
+                         (step, '      - run: echo MAKEFLAGS=-i >> "$GITHUB_ENV"\n' + step),
                          ("\nenv:\n", "\nenv:\n  MAKEFLAGS: -i\n"),
                          ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
             with self.subTest(new=new):
@@ -473,7 +535,8 @@ class CoverageFloorTest(unittest.TestCase):
 
 
 # Download commands and the settings allowed before the Go fetch (docs/development.md, "Retried downloads").
-DOWNLOAD = re.compile(r"(?m)^[ \t]*(?:run: )?(?:curl|wget) ")
+DOWNLOAD_TOOL = re.compile(r"\b(?:curl|wget)\b")
+DOWNLOAD = re.compile(r"(?m)^[ \t]*(?:run: )?(?:curl|wget)[ \t]")
 PREFETCH_ENV = {"COVERAGE_MIN", "GOTOOLCHAIN", "SHELLCHECK_VERSION", "SHELLCHECK_SHA256"}
 PREFETCH_INPUTS = {
     "actions/checkout": {"persist-credentials"},
@@ -538,45 +601,6 @@ def refused(workflow):
     return [name for name, pattern in REFUSED.items() if pattern.search(workflow)]
 
 
-def step_fields(step):
-    """Read one plain block mapping step (docs/development.md, "What CI runs"), or None for any other layout.
-
-    Deeper lines belong to the value, even when they look like run keys.
-    """
-    marker = re.match(r" +- +(?=\S)", step)
-    if not marker:
-        return None
-    indent = " " * marker.end()
-    return mapping_fields((indent + step[marker.end():]).splitlines(), indent)
-
-
-def mapping_fields(lines, indent):
-    """Read direct keys at indent (docs/development.md, "What CI runs").
-
-    Deeper lines and sequence items aligned with the key belong to its value.
-    """
-    fields = {}
-    key = None
-    for line in lines:
-        # A comment no deeper than the keys cannot be part of a value; a deeper one stays with its value.
-        if line.lstrip().startswith("#") and len(line) - len(line.lstrip()) <= len(indent):
-            continue
-        if not line.startswith(indent):
-            return None
-        text = line[len(indent):]
-        if key and text.startswith((" ", "- ")):
-            fields[key] += "\n" + text
-            continue
-        field = re.fullmatch(r"([a-z][a-z-]*):(?:[ \t]+(.*))?", text)
-        if not field:
-            return None
-        key = field[1]
-        if key in fields:
-            return None
-        fields[key] = field[2] or ""
-    return fields
-
-
 class WorkflowScalar(str):
     """Keep a scalar's spelling and layout for the literal checks (docs/development.md, "Retried downloads")."""
 
@@ -589,7 +613,19 @@ class WorkflowScalar(str):
         return value
 
 
-class FlowMapping(dict):
+class WorkflowMapping(dict):
+    """Use the parser's source span for separate layout checks (docs/development.md, "What CI runs")."""
+
+    def __init__(self, node, fields):
+        super().__init__(fields)
+        start = node.start_mark
+        line = start.index - start.column
+        self.prefix = start.buffer[line:start.index]
+        self.lines = [s for s in start.buffer[line:node.end_mark.index].splitlines()
+                      if s.strip() and not s.lstrip().startswith("#")]
+
+
+class FlowMapping(WorkflowMapping):
     """Identify inline mappings where the guard requires a block step."""
 
 
@@ -600,9 +636,14 @@ class WorkflowConstructor(ruamel.yaml.constructor.SafeConstructor):
         if isinstance(node, ruamel.yaml.nodes.ScalarNode):
             # A run command such as true must stay shell text, not become a Python boolean.
             return WorkflowScalar(node)
-        if isinstance(node, ruamel.yaml.nodes.MappingNode) and node.flow_style:
-            return FlowMapping(self.construct_mapping(node, deep=True))
+        if isinstance(node, ruamel.yaml.nodes.MappingNode):
+            mapping = FlowMapping if node.flow_style else WorkflowMapping
+            return mapping(node, self.construct_mapping(node, deep=True))
         return super().construct_object(node, deep=deep)
+
+
+class PlainKeyConstructor(WorkflowConstructor):
+    """Enforce the additional key spelling rules in docs/development.md, "Retried downloads"."""
 
     def construct_mapping(self, node, deep=False):
         for key, _ in node.value:
@@ -613,10 +654,10 @@ class WorkflowConstructor(ruamel.yaml.constructor.SafeConstructor):
         return super().construct_mapping(node, deep=deep)
 
 
-def load_workflow(workflow):
+def load_workflow(workflow, *, plain_keys=True):
     """Load one document after the whole-file refusals (docs/development.md, "Retried downloads")."""
     yaml = ruamel.yaml.YAML(typ="safe", pure=True)
-    yaml.Constructor = WorkflowConstructor
+    yaml.Constructor = PlainKeyConstructor if plain_keys else WorkflowConstructor
     yaml.allow_duplicate_keys = False
     document = yaml.load(workflow)
     if not isinstance(document, dict) or not isinstance(document.get("jobs"), dict):
@@ -711,8 +752,10 @@ class DownloadRetryTest(unittest.TestCase):
                 if not isinstance(step, dict) or not isinstance(step.get("run", ""), str):
                     return count, ["invalid step"]
                 command = step.get("run")
-                if not command or not DOWNLOAD.search(command):
+                if not command or not DOWNLOAD_TOOL.search(command):
                     continue
+                if DOWNLOAD_TOOL.search(DOWNLOAD.sub("", command)):
+                    bad.append(f"line {command.line + 1}: unrecognised download command")
                 if not command.literal_block or raw[command.line] not in ("        run: |", "      - run: |"):
                     bad.append(f"line {command.line + 1}: download outside run: |")
                 found += self.check_download_block(command, bad)
@@ -774,6 +817,7 @@ class DownloadRetryTest(unittest.TestCase):
           echo "${EXAMPLE_SHA256}  example.tar.gz" | sha256sum -c -
 """ % fetch
         self.assertEqual(self.downloads(workflow), (1, []))
+        self.assertTrue(self.downloads(workflow + '          "wget" https://example.org/file\n')[1])
         for changed in (fetch + " && exit 0", fetch + " || true", fetch + "; exit 0",
                         "exit 0\n          " + fetch):
             with self.subTest(changed=changed):
@@ -784,6 +828,14 @@ class DownloadRetryTest(unittest.TestCase):
                 hidden = workflow.replace(fetch, before + "\n          " + fetch) + "          " + after + "\n"
                 self.assertTrue(self.downloads(hidden)[1])
         self.assertTrue(self.downloads(workflow.replace("run: |", "run: >"))[1])
+
+    def test_unrecognised_download_commands_are_refused(self):
+        for tool in ("curl", "wget"):
+            for command in (rf'"{tool}\thttps://example.org/file"', f"\"'{tool}' https://example.org/file\"",
+                            f"echo done && {tool} https://example.org/file"):
+                with self.subTest(command=command):
+                    workflow = self.TOOLS + f"      - run: {command}\n"
+                    self.assertTrue(self.downloads(workflow)[1])
 
     def test_a_download_must_belong_to_a_literal_run_step(self):
         workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
@@ -962,16 +1014,36 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertIn(old, workflow)
                 self.assertNotEqual(self.downloads(workflow.replace(old, new))[1], [])
 
-    def test_every_pip_install_retries_and_requires_hashes(self):
+    def test_every_pip_download_and_install_retries_and_requires_hashes(self):
         for path, pattern in (("scripts/ruff/ruff.sh", r"-m pip install"),
+                              ("scripts/ci-jobs/run.sh", r"-m pip download"),
                               ("scripts/ci-jobs/run.sh", r"-m pip install"),
                               ("scripts/mutation/run.py", r'"pip", "install"')):
-            with self.subTest(path=path):
+            with self.subTest(path=path, pattern=pattern):
                 text = (ROOT / path).read_text()
+                self.assertRegex(text, pattern)
                 start = re.search(pattern, text).start()
                 command = text[start:start + 250]
                 self.assertRegex(command, r'--retries(", "| )5\b')
                 self.assertIn("--require-hashes", command)
+
+    def test_a_tampered_cache_is_refused_even_at_the_pinned_version(self):
+        version = ruamel.yaml.__version__
+        key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "requirements.txt").write_text(requirements)
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            cache = Path(folder, f"ruamel-yaml-{version}-{key}")
+            (cache / "ruamel").mkdir(parents=True)
+            (cache / "ruamel/yaml.py").write_text(f"__version__ = '{version}'\n")
+            (cache / f"ruamel_yaml-{version}-py3-none-any.whl").write_bytes(b"tampered")
+            run = subprocess.run(["sh", runner], env=dict(os.environ, TI_TOOLS_CACHE=folder,
+                                 PIP_NO_INDEX="1", PIP_FIND_LINKS=""), capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("SHA-256 mismatch", run.stderr)
 
     def test_ci_jobs_requires_the_pinned_parser_even_when_run_directly(self):
         with tempfile.TemporaryDirectory() as folder:
