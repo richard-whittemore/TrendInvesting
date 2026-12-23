@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,46 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
+
+// Once the gate has changed its books, even a failure stamping its result
+// must be recorded as counted (ADR 0027, note of 2026-12-17).
+func TestCountedObservationFailureIsNeverARefusal(t *testing.T) {
+	check := func(t *testing.T, h *targetweight.Handler, in event.Envelope, reason string) {
+		t.Helper()
+		out, err := h.Apply(t.Context(), in)
+		var failed *event.ProcessingFailedError
+		if !errors.As(err, &failed) || failed.Refused || !strings.Contains(err.Error(), reason) {
+			t.Errorf("got %v, want a counted failure for %q", err, reason)
+		}
+		if len(out) != 1 || out[0].Type != event.InputRefusedEventType || out[0].SchemaVersion != event.InputProcessingFailedVersion {
+			t.Fatal("want only the version 2 processing failure")
+		}
+		var mark event.InputProcessingFailedPayload
+		decode(t, out[0], &mark)
+		if mark.InputID != in.ID || mark.InputType != in.Type || mark.Outcome != event.OutcomeProcessingFailed || !strings.Contains(mark.Reason, reason) {
+			t.Errorf("wrong failure mark %+v", mark)
+		}
+	}
+	t.Run("broker snapshot", func(t *testing.T) {
+		h, s := bookedBoost(t)
+		// Both balances are finite but the alarm's ratio overflows.
+		p := borrowing(sessionEnd(1))
+		p.NetLiquidation, p.ExcessLiquidity = 0.5, -math.MaxFloat64
+		check(t, h, s.broker(t, "broker", p), "ratio must be finite")
+	})
+	t.Run("reconciliation", func(t *testing.T) {
+		h, s, at := bookedIRA(t)
+		mustApply(t, h, flexStatusInput(t, s, event.FlexStateRead, "20250102", at.Add(30*time.Minute)))
+		p := observation(iraAccount, 10, 1500)
+		p.AsOf = newYorkDay("2025-01-03").Add(15 * time.Hour)
+		mustApply(t, h, reconciliationInput(t, s, "first", p))
+		// A collision between the first reading's reconciliation ID and
+		// the second input ID makes its result name itself as a repeat.
+		first := p.ReconciliationID
+		p.AsOf, p.ReconciliationID = p.AsOf.Add(time.Hour), "reconnect:1"
+		check(t, h, reconciliationInput(t, s, first, p), "a repeat names an earlier reading")
+	})
+}
 
 // refusedReports are one of each venue report whose refusal is recorded,
 // each naming an order no run released, for account.

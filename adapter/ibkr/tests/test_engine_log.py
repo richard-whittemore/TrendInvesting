@@ -86,6 +86,15 @@ class EngineLogTests(unittest.TestCase):
         self.assertEqual({(i.refused, i.damaged) for i in read_engine_log(str(TESTDATA / "engine_log.jsonl")).inputs},
                          {(None, None)})
 
+    def test_a_refused_observation_is_not_a_damaged_report(self):
+        for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
+            with self.subTest(kind=kind):
+                self.write(log_group(1, [("input", kind, version, {}),
+                                         refusal("e:1", kind, "wrong account")]))
+                item, = read_engine_log(str(self.path)).inputs
+                self.assertEqual((item.refused, item.damaged), ("wrong account", None))
+                self.assertFalse(journalled_reports(str(self.path)).refused)
+
     def test_a_damaged_mark_is_kept_as_damage_never_as_a_refusal_or_a_count(self):
         close, fill = ("input", "market.session.closed", 1, {"period_end": "x"}), ("input", "execution.fill", 5,
                                                                                   fill_payload("e.1.01"))

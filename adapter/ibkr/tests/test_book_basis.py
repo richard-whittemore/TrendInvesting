@@ -62,6 +62,20 @@ class BookBasisTests(unittest.TestCase):
         daily, unexplained = previous_close(str(self.root / "a.log"))
         self.assertEqual((daily.fills, unexplained.fills), ([FILL], [FILL]))
 
+    def test_a_refused_reconciliation_supplies_no_cash(self):
+        path = str(self.root / "a.log")
+        engine = LoggedEngine(path, approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        commit(engine, "b1:account.snapshot", kind="account.snapshot", version=3, payload={
+            "as_of": "2027-01-13T21:00:00Z", "positions": []})
+        ident = "b1:account.reconciliation"
+        engine.decisions[ident] = [{"type": "strategy.input.refused", "schema_version": 1, "payload": {
+            "input_id": ident, "input_type": "account.reconciliation", "reason": "wrong account"}}]
+        commit(engine, ident, kind="account.reconciliation", payload={
+            "as_of": "2027-01-13T21:00:00Z", "total_cash": 90.0, "unreadable": []})
+        daily, unexplained = previous_close(path)
+        self.assertIsNone(daily.cash)
+        self.assertEqual(unexplained.cash, Decimal("100.0"))
+
     def test_a_fresh_run_reads_back_to_the_earlier_runs_last_snapshot(self):
         first = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         snapshot(first, "b1", {"SPY": 2}, 90.0)

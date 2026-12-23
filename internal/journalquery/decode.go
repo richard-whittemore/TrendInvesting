@@ -309,6 +309,7 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 				continue
 			}
 			return nil, fmt.Errorf("%s: line %d: unsupported refusal mark schema version", j.Name, it.line)
+		case event.BrokerSnapshotEventType, event.ReconciliationEventType: // Only the paired mark below is read.
 		default:
 			continue
 		}

@@ -359,10 +359,9 @@ LIFECYCLE_FRACTIONAL_VERSION = kinds.ORDER_LIFECYCLE_FRACTIONAL[1]
 LIFECYCLE_TERMINAL = kinds.LIFECYCLE_TERMINAL
 # The fields of one acknowledged late fill, as acknowledge_late_fill writes it.
 LATE_FILL_FIELDS = ("after", "at", "exec_id", "reason")
-# The engine's record that it refused a fill, lifecycle report, retirement or
-# clearance (internal/event InputRefusedPayload), and the first target-weight
-# rules version that writes it: a log of earlier rules holds none whatever
-# its engine refused.
+# The engine first marked refused venue reports and clearances at 1.43.0,
+# then broker snapshots and reconciliations at 1.46.0 (docs/manual/restart.md):
+# a log of earlier rules holds none whatever its engine refused.
 REFUSED_TYPE, REFUSED_VERSION = kinds.INPUT_REFUSED
 REFUSED_FIELDS = ("input_id", "input_type", "reason")
 # The same record saying the engine counted the report and then failed, which
@@ -371,7 +370,8 @@ PROCESSING_FAILED_VERSION = kinds.INPUT_PROCESSING_FAILED[1]
 PROCESSING_FAILED_FIELDS = ("input_id", "input_type", "outcome", "reason")
 PROCESSING_FAILED = "processing_failed"
 # The inputs whose refusal the engine records (internal/event RecordsRefusal).
-MARKED_TYPES = (FILL_TYPE, LIFECYCLE_TYPE, RETIRED_TYPE, "operator.rebalance.cleared")
+MARKED_TYPES = (FILL_TYPE, LIFECYCLE_TYPE, RETIRED_TYPE, "operator.rebalance.cleared",
+                kinds.BROKER_SNAPSHOT[0], kinds.RECONCILIATION[0])
 REFUSALS_FROM_RULES = (1, 43, 0)
 
 # The strategies those engines run (internal/event, TargetWeightStrategyBoost and TargetWeightStrategyMomentum).

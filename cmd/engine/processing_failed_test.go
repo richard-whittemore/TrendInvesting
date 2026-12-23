@@ -148,6 +148,59 @@ func TestAProcessingFailureOnAnOperatorRecordStopsTheRun(t *testing.T) {
 	}
 }
 
+// refusedObservationLog records a snapshot and its refused reconciliation,
+// or a refused broker snapshot, through the normal adapter connection.
+func refusedObservationLog(t *testing.T, kind string, payload json.RawMessage) options {
+	t.Helper()
+	opts := boostOptions(t, t.TempDir())
+	stop := startEngine(t, opts)
+	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
+	at := boostSession(0)
+	version := event.BrokerSnapshotSchemaVersion
+	if kind == event.ReconciliationEventType {
+		version = event.ReconciliationSchemaVersion
+		feed.send(event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, "a:account.snapshot", at,
+			event.AccountPositionsSnapshotPayload{AccountID: feed.account, AsOf: at, NetLiquidation: 1000, Currency: "USD"})
+	}
+	if err := feed.trySend(kind, version, "a:"+kind, at, payload); err == nil {
+		t.Fatal("observation accepted")
+	}
+	_ = feed.client.Close()
+	var failed *event.ProcessingFailedError
+	if err := stop(); !errors.As(err, &failed) || !failed.Refused {
+		t.Fatalf("want the refusal to stop the run, got %v", err)
+	}
+	return opts
+}
+
+func TestDamagedObservationMarkBlocksResumeBeforeCreatingALog(t *testing.T) {
+	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
+		opts := refusedObservationLog(t, kind, json.RawMessage(`{}`))
+		log := recoverFile(t, opts.logPath)
+		for name, damage := range map[string]func(*event.Envelope){
+			"version": func(m *event.Envelope) { m.SchemaVersion = 99 },
+			"payload": func(m *event.Envelope) { m.Payload = json.RawMessage(`[]`) },
+			"id": func(m *event.Envelope) {
+				m.Payload = json.RawMessage(strings.Replace(string(m.Payload), "a:"+kind, "other", 1))
+			},
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				resume := opts
+				resume.resumePath = rewriteLog(t, "run.log", log, log.Header, nil, func(g []journal.Entry) {
+					if g[0].Envelope.Type == kind {
+						m := &g[1].Envelope
+						damage(m)
+						m.PayloadHash = event.HashPayload(m.Payload)
+					}
+				})
+				resume.logPath = filepath.Join(filepath.Dir(resume.resumePath), "second.log")
+				resume.outPath = filepath.Join(t.TempDir(), "second.jsonl")
+				refuse(t, "damaged observation mark", resume, "-resume refuses this log")
+			})
+		}
+	}
+}
+
 // TestALogHoldingAProcessingFailureIsNotResumed: resuming would serve again
 // from books the failure left unfinished, so the start is refused before a new
 // log is made, and the way on is a fresh run (ADR 0027, note of 2026-12-17).

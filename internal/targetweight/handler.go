@@ -417,6 +417,8 @@ import (
 //     broker snapshot or reconciliation now stops the run durably with a
 //     strategy.input.refused version 1 record (docs/manual/restart.md).
 //     A journal holding such a record can decide differently here.
+//     This stays at 1.46.0 because the only logs written by a 1.46.0
+//     build are the committed shadow logs, which CI replays.
 const RulesVersion = "1.46.0"
 
 // source names this handler on every envelope it emits.

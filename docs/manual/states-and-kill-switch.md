@@ -688,7 +688,12 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   `broker snapshot record could not be read`, for each run of them in a row.
   The reporter checks the record itself. From rules 1.46.0 the engine marks
   a refused snapshot or reconciliation and [stops the run](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
-  Even the sale back to 98% cannot follow. A refusal stops the adapter until
+  When the snapshot's mark confirms the refusal, the page tells you the
+  engine stopped. Even the sale back to 98% cannot follow. Earlier logs
+  leave the refusal uncertain. If the listing cannot be read or repeats
+  a field, the reporter treats every order already released as possibly
+  listed, so a later retirement cannot erase the attempt.
+  A refusal stops the adapter until
   a person has settled it ("What can go wrong", below).
 - **A reading that clears the alarm** lapses the waiting sale.
 - **Later evidence wins, by when it was read.** A reading no later than the

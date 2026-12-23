@@ -75,7 +75,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   [shadow replay](docs/manual/shadow-replay.md#reading-the-result)).
   Under current rules, any undeclared difference blocks installation.
   A candidate refusal without the required evidence also blocks it, even
-  when every decision matches. Logs recorded under older rules versions
+  when every decision matches. If the candidate refuses a broker snapshot
+  or reconciliation, replay stops at that input and fails the current log
+  even if the refusal matches. Logs recorded under older rules versions
   block it only if an account has no session
   compared, a log names no account, a configuration input or decision has
   a strategy identity difference, or the candidate's strategy identity
@@ -95,7 +97,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   inside a nested row, such as a position, still passes that check. Under
   rules 1.46.0 a refusal of either record stops the run for investigation.
   The [durable log](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
-  keeps the refusal beside the input and blocks resume.
+  keeps the refusal beside the input and blocks resume, even if the mark
+  is unreadable. If the reconciliation paired with the latest account
+  snapshot was refused, a fresh run needs a starting book checked at IBKR.
+  An undecodable paired reconciliation blocks approval even with that book.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or

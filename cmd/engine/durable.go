@@ -119,9 +119,10 @@ var errDifferentConfigurationInput = errors.New("engine: the durable log opens w
 // recorded by another configuration or build, or one opening with a
 // different configuration input from the one this invocation composed (a
 // different -config or -as-of). It runs before this process creates its own
-// log, so a refused restart leaves nothing new behind. It refuses too a log
-// whose engine counted a venue report and then failed: resumed, it would go on
-// from the books that failure left unfinished (ADR 0027, note of 2026-12-17).
+// log, so a refused restart leaves nothing new behind. A counted input
+// followed by failure, multiple marks on one input, or a refused broker
+// snapshot or reconciliation (even with a damaged mark) also blocks resume
+// (resumeRefusal, docs/manual/restart.md).
 func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, configEnvelope event.Envelope) error {
 	if recovery.Header != logHeader {
 		// A changed start is the operator's to correct whatever else differs,
@@ -147,8 +148,13 @@ func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, conf
 	return resumeRefusal(recovery.Entries)
 }
 
-// resumeRefusal reports the earliest mark that prevents a restart, in
-// recording order on every read (docs/manual/restart.md).
+// resumeRefusal takes the earliest blocking input in recording order so
+// every read reports the same stop. A processing failure leaves unfinished
+// books and multiple marks leave the count unknown (docs/manual/engine.md,
+// "A report counted before the engine failed" and "A report marked more
+// than once"). A refused observation can hide an order or a reason to halt,
+// even if its mark is unreadable (docs/manual/restart.md, "When the engine
+// refuses a broker snapshot or reconciliation").
 func resumeRefusal(entries []journal.Entry) error {
 	refusals := journal.Refusals(entries)
 	for _, i := range slices.Sorted(maps.Keys(refusals)) {
@@ -159,7 +165,10 @@ func resumeRefusal(entries []journal.Entry) error {
 		if errors.Is(refusal.Damaged, journal.ErrMoreThanOneMark) {
 			return fmt.Errorf("engine: -resume refuses this log, which marks one report more than once, so whether its engine counted the report is unknown (docs/manual/engine.md, \"A report marked more than once\"): %w", refusal.Damaged)
 		}
-		if in := entries[i].Envelope; event.RefusalStopsRun(in.Type) && refusal.Reason != "" {
+		if in := entries[i].Envelope; event.RefusalStopsRun(in.Type) {
+			if refusal.Damaged != nil {
+				return fmt.Errorf("engine: -resume refuses this log, whose mark on %s %s cannot be read (docs/manual/restart.md): %w", in.Type, in.ID, refusal.Damaged)
+			}
 			return fmt.Errorf("engine: -resume refuses this log, whose engine stopped at %s %s (docs/manual/restart.md): %s", in.Type, in.ID, refusal.Reason)
 		}
 	}

@@ -351,6 +351,12 @@ The journal keeps the record's bytes as they arrived. No writer in this
 project sends a missing balance or a repeated field, so these rules guard
 against a faulty producer. They are not part of normal running.
 
+From rules 1.46.0 the engine marks a refused broker snapshot or
+reconciliation and [stops](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+The adapter uses no cash from a refused reconciliation, even when
+`total_cash` is readable. If it was paired with the latest account
+snapshot, check the book at IBKR and state it in the fresh run's approval.
+
 Two conservative choices, both of which can only make a sale smaller:
 
 - an open order's remaining quantity is its total quantity, since IBKR's

@@ -55,7 +55,7 @@ in place of recorded values.
 | --- | --- |
 | `orders` | orders planned, released and refused, trades skipped (sized but not ordered), order lifecycle changes, and orders retired without being sent |
 | `fills` | fill reports with quantity (negative for a sell), price, commission, client order ID, execution ID and engine response |
-| `refusals` | refused orders, withheld sales back to 98%, engine-state changes (degraded, halted), and each fill, order status, retirement or clearance the engine refused (`report-refused`) |
+| `refusals` | refused orders, withheld sales back to 98%, engine-state changes (degraded, halted), and each fill, order status, retirement, clearance, broker snapshot or reconciliation the engine marked refused (`report-refused`) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
 | `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, a split and its cash in lieu move it as the engine does, and a Turtle delisting closes it (below) |
 | `reconcile` | whether the fills agree with the account snapshots recorded in the journal; it fails, rather than report a clean result, when the log is empty or has a torn (uncommitted) tail, any journal compared nothing, fills came after an account's last snapshot (`-allow-trailing-fills` accepts those), or the selection holds a fill the engine refused, which it never reconciles. This is not the engine's morning reconciliation; the [glossary](glossary.md) ("Reconciled, reconciliation") tells the three apart |
@@ -219,6 +219,8 @@ explanation, such as `line 2: invalid record payload (withheld)`.
 
 `refusals` lists each paired refusal as `report-refused`. Use its file line
 to read the original report privately ([Refused reports](#refused-reports)).
+For a broker snapshot or reconciliation the row comes from the paired
+mark even when the observation itself cannot be decoded.
 
 Why was an order not sent, and did the engine change state?
 

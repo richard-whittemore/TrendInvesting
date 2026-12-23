@@ -870,6 +870,33 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 	}
 }
 
+func TestRefusedReconciliationIsNeverCashEvidence(t *testing.T) {
+	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
+		map[string]string{"account_id": "joint"})
+	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
+		event.ReconciliationPayload{AccountID: "other", Unreadable: []string{}, TotalCash: 100})
+	mark := recorded(t, journal.KindDecision, "mark", event.InputRefusedEventType, event.InputRefusedSchemaVersion,
+		event.InputRefusedPayload{InputID: reading.Envelope.ID, InputType: reading.Envelope.Type, Reason: "wrong account"})
+	end, err := restart.ReadEndState(started(snapshot, reading, mark), "joint", "run.log")
+	if err != nil || !end.LatestSnapshotMissingCash {
+		t.Errorf("missing cash = %v, err = %v, want a stated book required", end.LatestSnapshotMissingCash, err)
+	}
+	if _, err := restart.ReadEndState(started(snapshot, reading, atVersion(mark, 99)), "joint", "run.log"); err == nil || !strings.Contains(err.Error(), "run.log") {
+		t.Errorf("damaged mark = %v, want refusal naming the log", err)
+	}
+	approval := event.OperatorRunApprovedPayload{AccountID: "joint"}
+	if err := restart.CheckPendingCash(started(snapshot, reading, mark), approval, "run.log"); err == nil || !strings.Contains(err.Error(), "starting book") {
+		t.Errorf("approval without book = %v, want a refusal", err)
+	}
+	approval.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+	if err := restart.CheckPendingCash(started(snapshot, reading, mark), approval, "run.log"); err != nil {
+		t.Errorf("a stated book supersedes refused cash: %v", err)
+	}
+	if err := restart.CheckPendingCash(started(snapshot, reading, atVersion(mark, 99)), approval, "run.log"); err == nil {
+		t.Error("a stated book bypassed a damaged mark")
+	}
+}
+
 func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
 		map[string]string{"account_id": "joint"})
@@ -1089,13 +1116,9 @@ func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
 	}
 }
 
-// TestARecordTheReporterCannotDecodeNamesNoOrder: a release or a listing that
-// does not decode changes nothing SaleRetirements holds, where the
-// approval's own reading refuses the log over it. A release it cannot read
-// leaves the order's retirement not applied, and so does a venue's report or
-// execution it cannot read, which may be about any order released, as the
-// engine reads it (event.VenueReportNames; fail closed, AGENTS.md).
-func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
+// An unreadable listing may name any order already released, as a venue
+// report can (event.VenueReportNames, ADR 0019, one attempt per incident).
+func TestUnreadableEvidenceCannotRetireAReleasedSale(t *testing.T) {
 	const sale = "joint-sale-1"
 	var p event.OrderRetiredPayload
 	if err := json.Unmarshal(retiredEntry(t, sale).Envelope.Payload, &p); err != nil {
@@ -1111,15 +1134,15 @@ func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 	if r.Retire("retired:1", p) {
 		t.Error("a retirement of an order whose release does not decode was applied")
 	}
-	r.Observe(saleReleased(t, sale).Envelope)
-	r.Observe(broken(saleListed(t, sale)))
-	if !r.Retire("retired:2", p) {
-		t.Error("a retirement of a released order no readable record names was not applied")
-	}
-	for name, record := range map[string]journal.Entry{"report": saleReported(t, sale), "execution": fillOf(t, sale, "joint")} {
+	listing := saleListed(t, sale).Envelope
+	listing.Payload = append(listing.Payload[:len(listing.Payload)-1], `,"open_orders":[]}`...)
+	for name, record := range map[string]event.Envelope{
+		"report": broken(saleReported(t, sale)), "execution": broken(fillOf(t, sale, "joint")),
+		"listing": broken(saleListed(t, sale)), "duplicate listing": listing,
+	} {
 		r := restart.NewSaleRetirements("joint")
 		r.Observe(saleReleased(t, sale).Envelope)
-		r.Observe(broken(record))
+		r.Observe(record)
 		if r.Retire("retired:3", p) {
 			t.Errorf("a retirement after a venue's %s that does not decode was applied", name)
 		}

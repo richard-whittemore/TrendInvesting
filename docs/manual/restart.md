@@ -48,16 +48,26 @@ counts nothing from it and applies no later decision, settlement, clearance
 or retirement. Sending the input again cannot restart the run.
 
 **Leave the log unchanged.** The refusal blocks `-resume` before it creates
-a log. If replay encounters the failure while rebuilding, it stops even
-when the input alone matches the recorded group. Check holdings, cash,
-executions and open orders at IBKR and follow the
+a log. A damaged mark beside either input also blocks resume, even if
+the reason cannot be read. If replay encounters the failure while
+rebuilding, it stops even when the input alone matches the recorded
+group. Check holdings, cash, executions and open orders at IBKR and follow the
 [durable log runbook](../runbooks/durable-log.md) before approving a fresh run.
 
 `operator approve` refuses a broker snapshot with a repeated top-level
 field, even when there is no incident sale. A second `open_orders` list
-could hide an order on the first. Approval also fails if the reconciliation
-paired with the latest account snapshot cannot be decoded. Stating the
-starting book cannot bypass either check.
+could hide an order on the first. The reporter treats an unreadable listing
+as possibly naming every order already released. It cannot establish that
+an incident sale was never sent.
+
+`operator approve` checks the reconciliation paired with the latest
+account snapshot. The engine makes the same check at startup, even for
+an approval you write by hand. If that reading is marked refused, its
+cash cannot be used. State the
+[starting book](#what-the-approval-says) you checked at IBKR. If the
+reading cannot be decoded or its mark is damaged, approval fails even
+with a stated book. A stated book cannot bypass the repeated-field check
+on a broker snapshot either.
 
 ## What the approval says
 
@@ -129,9 +139,9 @@ the adapter. When the previous log's latest `account.snapshot` input, whatever
 account it names (as the adapter reads it), has no reconciliation of the same reading with total cash read,
 `operator approve -log` refuses to write an approval unless you state the
 starting book. The pairing replaces the input ID's final `:account.snapshot`
-with `:account.reconciliation`; the paired input must not list `total-cash`
-in `unreadable`. A refused snapshot is still a recorded input and counts
-for this rule, even when it has no decisions. This applies to both Boost
+with `:account.reconciliation`. The paired input must not list `total-cash`
+in `unreadable` or carry a refusal mark. A refused account snapshot still
+counts for this rule, even when it has no decisions. This applies to both Boost
 and momentum. The adapter would refuse that snapshot as the previous close,
 so a fresh run without a stated book would hold no book and halt on its
 first reading. First define
@@ -369,7 +379,7 @@ runbook"); the section is named where there is one.
 | `... ended halted, but the approval carries its incident in force as degraded: a restart never loosens Halted`, or `... a restart never narrows a Degraded scope` (also `... does not name the order <id>`, when the approval leaves out an order the incident's scope names) | Refuses: a restart never loosens the state. | Carry it at least as tightly as the log ended: `operator approve` copies the orders into `scope_order_ids`. |
 | `... ended degraded on orders an earlier approval could not state, but the approval's incident in force does not say so (orders_unknown)` | Refuses: the incident came from an approval at schema version 6 or earlier, so every instrument stays frozen until you clear it. Only an IRA's log reaches this: a Boost log that old is refused under the rules version check first. | Write the approval again with `operator approve`, which sets `orders_unknown`, or clear the incident. |
 | `the approval's incident in force places the order <id> on <instrument>, but ... does not` | Refuses: an order placed on the wrong instrument would leave its own free to trade. | Write the approval again with `operator approve`, without hand edits. Leaving an order out of `scope_order_instruments` is always accepted: it freezes every instrument. |
-| `<id> in ... is at schema version <n>, not one of [...] this build reads`, or an order record that `cannot be read back` (read when the incident names an order) | Refuses: a record of the state, the last decision (which states Boost's latch), a reconciliation result (which may leave a cash difference pending), one that may place the incident's order, or one that may be the incident's one sale back to 98% (planned, released or withheld) is never passed over. `operator approve` refuses the same way, and also for a kill switch or for the cash reading paired with the latest account snapshot. A decision below version 7 is refused too: those are from builds before 2026-10-22. | Use the build that wrote the log, or a newer one. The cash reading is the adapter's record, not the engine's: if the adapter was newer than the engine, use the `operator` of the engine build that matches that adapter. |
+| `<id> in ... is at schema version <n>, not one of [...] this build reads`, or an order record that `cannot be read back` (read when the incident names an order) | Refuses: a record of the state, the last decision (which states Boost's latch), a reconciliation result (which may leave a cash difference pending), the cash reading paired with the latest account snapshot, one that may place the incident's order, or one that may be the incident's one sale back to 98% (planned, released or withheld) is never passed over. `operator approve` refuses the same way, and also for a kill switch. A decision below version 7 is refused too: those are from builds before 2026-10-22. | Use the build that wrote the log, or a newer one. The cash reading is the adapter's record, not the engine's: if the adapter was newer than the engine, use the `operator` of the engine build that matches that adapter. |
 | `the approval clears incident "...", but ... ended ... in incident ...: an approval clears only that incident, by its ID`, or `the approval carries incident "..." in force, but ... the incident in force is that one, under its ID` | Refuses, naming the log's incident: the continued incident's ID, or else the ID of the first `strategy.engine.state` record out of Normal. | Use that ID. |
 | `the approval clears incident "...", but ... records no incident: it ended normal`, or `the approval carries incident "..." in force, but ... records no incident: it ended normal` | Refuses: there is nothing to clear or continue. | Write `"incident_id": ""` and `"incident_in_force": null`. |
 | `... records an attempt of incident ...'s one sale back to 98% ..., but the approval states it not attempted` | Refuses: the new run would try the sale again, and the rule is one attempt per incident (ADR 0019, amended 2026-10-15). You may state a hand sale once the attempt can be read. | Write the approval again with `operator approve`, without hand edits and without `-sale-attempted`: the tool takes the recorded attempt from the log and carries it attempted (it refuses the flag here, since the log already records the attempt) ([operator](operator.md), "An approval"). |

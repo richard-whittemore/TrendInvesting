@@ -138,7 +138,7 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 	if end.PendingCash, err = pendingCashAtEnd(entries, logName); err != nil {
 		return EndState{}, err
 	}
-	if end.LatestSnapshotMissingCash, err = latestSnapshotMissingCash(entries, logName); err != nil {
+	if end.LatestSnapshotMissingCash, _, err = latestSnapshotMissingCash(entries, logName); err != nil {
 		return EndState{}, err
 	}
 	var lastKillAt time.Time
@@ -165,44 +165,54 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 	return end, nil
 }
 
-// latestSnapshotMissingCash reads the previous close's paired cash evidence
+// latestSnapshotMissingCash reports whether the previous close lacks cash
+// evidence and whether its paired reconciliation was explicitly refused
 // (docs/manual/reconciliation.md; ADR 0019 and ADR 0027). Pairing replaces
 // only the final :account.snapshot suffix with :account.reconciliation;
-// inputs count even without decisions, and only total-cash unread blocks it.
+// an input without decisions still counts, but a refused reading supplies
+// no cash. Decode it first so a refusal cannot hide ambiguous evidence.
 // The latest snapshot is taken whatever account it names, as the adapter's
 // book basis takes it: a log is one account's.
-func latestSnapshotMissingCash(entries []journal.Entry, logName string) (bool, error) {
-	byID := make(map[string]event.Envelope)
+func latestSnapshotMissingCash(entries []journal.Entry, logName string) (missing, refused bool, err error) {
+	byID := make(map[string]int)
 	var latest *event.Envelope
-	for _, entry := range entries {
+	for i, entry := range entries {
 		if entry.Kind != journal.KindInput {
 			continue
 		}
 		env := entry.Envelope
-		byID[env.ID] = env
+		if env.Type == event.ReconciliationEventType {
+			byID[env.ID] = i
+		}
 		if env.Type == event.AccountSnapshotEventType {
 			latest = &env
 		}
 	}
 	if latest == nil {
-		return false, nil
+		return false, false, nil
 	}
 	if !strings.HasSuffix(latest.ID, ":"+event.AccountSnapshotEventType) {
-		return true, nil
+		return true, false, nil
 	}
 	paired := strings.TrimSuffix(latest.ID, event.AccountSnapshotEventType) + event.ReconciliationEventType
-	reading, ok := byID[paired]
+	i, ok := byID[paired]
 	if !ok {
-		return true, nil
+		return true, false, nil
 	}
+	reading := entries[i].Envelope
 	if err := checkVersion(reading, event.ReconciliationVersions(), logName); err != nil {
-		return false, err
+		return false, false, err
 	}
 	var p event.ReconciliationPayload
 	if err := json.Unmarshal(reading.Payload, &p); err != nil {
-		return false, fmt.Errorf("engine: decode %s in %s: %w", reading.ID, logName, err)
+		return false, false, fmt.Errorf("engine: decode %s in %s: %w", reading.ID, logName, err)
 	}
-	return !p.Readable(event.ReconciliationComponentCash), nil
+	mark := journal.Refusals(entries)[i]
+	if mark.Damaged != nil {
+		return false, false, fmt.Errorf("engine: %s in %s: %w", reading.ID, logName, mark.Damaged)
+	}
+	refused = mark.Reason != ""
+	return refused || !p.Readable(event.ReconciliationComponentCash), refused, nil
 }
 
 // saleAttempt is what saleAttemptAtEnd reads of an incident's one sale back
@@ -673,14 +683,20 @@ func NewSaleRetirements(account string) SaleRetirements {
 }
 
 // Observe records what env says of an order a retirement may name
-// (retirements.observe). One that does not decode says nothing here; the
-// approval's own reading refuses the log over it.
+// (retirements.observe). An unreadable broker listing could name any order
+// already released, so none can be retired as never sent (ADR 0019,
+// amended 2026-10-17, reading 4). Approval refuses the log outright.
 func (s SaleRetirements) Observe(env event.Envelope) {
 	kind := journal.KindInput
 	if env.Type == event.OrderReleasedEventType {
 		kind = journal.KindDecision
 	}
-	_ = s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+	err := s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+	if err != nil && env.Type == event.BrokerSnapshotEventType {
+		for id := range s.r.released {
+			s.r.named[id] = true
+		}
+	}
 }
 
 // Retire reports whether the engine applies retirement p, journalled as input
@@ -857,12 +873,19 @@ func pendingRefusal(logName string, pending []PendingCashRead) error {
 		logName, strings.Join(named, "; "))
 }
 
-// CheckPendingCash refuses an approval that states no starting book when the
-// approved log leaves a pending cash difference undecided: a fresh run starts
-// with none pending, so the difference would be forgotten; the starting book
-// the owner checked in IBKR supersedes it (ADR 0019, amended 2026-10-21).
+// CheckPendingCash requires a checked starting book for a refused paired
+// reconciliation or an undecided cash difference, which a fresh run would
+// forget (ADR 0019, amended 2026-10-21). Even a stated book cannot bypass
+// decoding the paired reading (docs/manual/restart.md).
 // logName names the approved log in a refusal.
 func CheckPendingCash(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
+	_, refused, err := latestSnapshotMissingCash(entries, logName)
+	if err != nil {
+		return err
+	}
+	if refused && approval.StartingBook == nil {
+		return fmt.Errorf("restart: %s marks the reconciliation paired with the latest account snapshot refused; state the starting book you checked in IBKR (docs/manual/restart.md)", logName)
+	}
 	pending, err := pendingCashAtEnd(entries, logName)
 	if err != nil || len(pending) == 0 || approval.StartingBook != nil {
 		return err

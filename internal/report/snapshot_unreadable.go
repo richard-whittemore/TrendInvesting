@@ -61,30 +61,37 @@ type unreadableSnapshots struct {
 
 // unread applies a broker snapshot record e that does not read, for reason
 // err, to the alerts so far: the first of a run is one page, and the rest of
-// the run adds nothing. The engine's log marks no refusal of a broker snapshot
-// (event.RecordsRefusal), so the record itself is the only evidence. The
+// the run adds nothing. From rules 1.46.0 the engine marks a refused
+// snapshot and stops (docs/manual/restart.md). Only its own version 1
+// mark proves that stop. Earlier logs carry no such evidence. The
 // account it names, if any, is not trusted: it pages whichever that is (ADR
 // 0019, "Alerting": fail toward telling a person).
-func (u *unreadableSnapshots) unread(out []Alert, e event.Envelope, err error) []Alert {
+func (u *unreadableSnapshots) unread(out []Alert, e event.Envelope, err error, refused bool) []Alert {
 	if u.inUnread {
 		return out
 	}
 	u.inUnread = true
 	u.unreadPages = append(u.unreadPages, len(out))
-	return append(out, u.unreadAlert(e, err))
+	return append(out, u.unreadAlert(e, err, refused))
 }
 
 // unreadAlert states the record and what may rest on it. Its public text
 // leaves out why the record does not read, which can state a figure
 // (docs/live-trading/plan.md section 7). The key carries the record's place in
 // the log, so a record delivered again in a later run of them is a new page.
-func (u *unreadableSnapshots) unreadAlert(e event.Envelope, err error) Alert {
+func (u *unreadableSnapshots) unreadAlert(e event.Envelope, err error, refused bool) Alert {
+	status := "The engine makes the same checks, so it should have refused the record too, but the log does not say whether it did. If it did, the adapter has stopped"
 	effect := ""
-	if u.boost {
+	if refused {
+		status = "The engine marked the snapshot refused and stopped. Resume is blocked (docs/manual/restart.md). The adapter has stopped"
+		if u.boost {
+			effect = " The margin alarm got no reading and no sale back to 98% can follow in this run. Watch Excess Liquidity in IBKR's own app."
+		}
+	} else if u.boost {
 		effect = " The margin alarm then got no reading from it and a sale back to 98% that comes due has only an earlier snapshot to go by, so watch Excess Liquidity in IBKR's own app."
 	}
-	text := fmt.Sprintf("The log holds broker snapshot record %s, recorded at %s, which the reporter cannot read, so it cannot tell you what the snapshot says, or whether it lists a value IBKR did not give. The engine makes the same checks, so it should have refused the record too, but the log does not say whether it did. If it did, the adapter has stopped with the record in its pending file, sends nothing more for the account, and every start stops again until a person has settled it: docs/manual/ibkr-adapter.md, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", and, once the owner has approved a fresh run of the engine, the row \"awaits its reply from an earlier engine run\", which has the command. Starting the adapter again does not settle it.%s The adapter is built never to send such a record, so this is a fault in itself: check that the engine, the adapter and the reporter are from the same release, and look at the adapter's journal. This page changes nothing the engine does, and comes once until a broker snapshot reads.",
-		e.ID, e.RecordedAt.UTC().Format(time.RFC3339), effect)
+	text := fmt.Sprintf("The log holds broker snapshot record %s, recorded at %s, which the reporter cannot read, so it cannot tell you what the snapshot says, or whether it lists a value IBKR did not give. %s with the record in its pending file, sends nothing more for the account, and every start stops again until a person has settled it: docs/manual/ibkr-adapter.md, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", and, once the owner has approved a fresh run of the engine, the row \"awaits its reply from an earlier engine run\", which has the command. Starting the adapter again does not settle it.%s The adapter is built never to send such a record, so this is a fault in itself: check that the engine, the adapter and the reporter are from the same release, and look at the adapter's journal. This page changes nothing the engine does, and comes once until a broker snapshot reads.",
+		e.ID, e.RecordedAt.UTC().Format(time.RFC3339), status, effect)
 	return Alert{
 		Key: fmt.Sprintf("%s:%s:%d@%s", KindSnapshotRecordUnread, e.ID, e.Sequence, u.account), Kind: KindSnapshotRecordUnread, Severity: Urgent, AccountID: u.account, At: e.EventTime, Standing: true,
 		Title:      fmt.Sprintf("%s: broker snapshot record could not be read", u.account),

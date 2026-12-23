@@ -46,6 +46,28 @@ func columnOf(t journalquery.Table, column string) []string {
 	return out
 }
 
+func TestRefusalsListsUnreadableObservations(t *testing.T) {
+	for _, in := range []rec{
+		{journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, wireAt, json.RawMessage(`{"open_orders":[],"open_orders":[]}`)},
+		{journal.KindInput, event.ReconciliationEventType, event.ReconciliationSchemaVersion, wireAt, json.RawMessage(`{"total_cash":123,"total_cash":456}`)},
+	} {
+		const version = "boost/1.46.0+test"
+		mark := markOf("e1", in.typ)
+		for name, raw := range map[string][]byte{
+			"log":     buildLogVersion(t, version, false, in, mark),
+			"journal": buildVersion(t, version, in, mark),
+		} {
+			t.Run(in.typ+"/"+name, func(t *testing.T) {
+				got, err := journalquery.Refusals([]journalquery.Journal{load(t, name, raw)}, journalquery.Filter{})
+				if err != nil || len(got.Rows) != 1 || cell(got, 0, "seq") != "1" || cell(got, 0, "event") != "report-refused" ||
+					cell(got, 0, "reason") != "(withheld)" || cell(got, 0, "detail") != "(withheld)" {
+					t.Errorf("got %v, %v, want the withheld refusal at the input", got.Rows, err)
+				}
+			})
+		}
+	}
+}
+
 // TestARefusedFillIsInNoFigure: the engine counted nothing from a fill it
 // refused (ADR 0027; docs/manual/engine.md, "A venue report the engine
 // refuses"), so totals, positions and reconcile count it nowhere, and a

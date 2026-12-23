@@ -413,6 +413,22 @@ func TestApprovalPreviousCloseCash(t *testing.T) {
 	}
 }
 
+func TestApprovalExplainsRefusedCashNeedsAStatedBook(t *testing.T) {
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "run.log"), filepath.Join(dir, "approval.json")
+	reading := approvalReading(t, "a", true)
+	mark := event.Envelope{ID: "input-refused:" + reading.ID, Type: event.InputRefusedEventType, SchemaVersion: event.InputRefusedSchemaVersion,
+		Payload: encoded(t, event.InputRefusedPayload{InputID: reading.ID, InputType: reading.Type, Reason: "wrong account"})}
+	endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{reading.ID: mark}, approvalReading(t, "a", false), reading)
+	args := []string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}
+	if _, err := invoke(t, args...); err == nil || !strings.Contains(err.Error(), "refused the reconciliation") || !strings.Contains(err.Error(), "-cash") {
+		t.Fatalf("approval = %v, want the refusal and how to state the book", err)
+	}
+	if _, err := invoke(t, append(args, "-positions", "", "-cash", "1000", "-currency", "USD")...); err != nil {
+		t.Errorf("approval with a checked book: %v", err)
+	}
+}
+
 func TestApprovalUnpairedSnapshotAcceptsStatedBook(t *testing.T) {
 	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
 		for _, positions := range []string{"SPY=7", ""} {
