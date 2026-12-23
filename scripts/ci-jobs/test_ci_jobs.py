@@ -509,7 +509,10 @@ def step_fields(step):
 
 
 def mapping_fields(lines, indent):
-    """Read direct keys at indent, keeping deeper lines with their values (docs/development.md, "Retried downloads")."""
+    """Read direct keys at indent (docs/development.md, "Retried downloads").
+
+    Deeper lines and sequence items aligned with the key belong to its value.
+    """
     fields = {}
     key = None
     for line in lines:
@@ -519,7 +522,7 @@ def mapping_fields(lines, indent):
         if not line.startswith(indent):
             return None
         text = line[len(indent):]
-        if key and text.startswith(" "):
+        if key and text.startswith((" ", "- ")):
             fields[key] += "\n" + text
             continue
         field = re.fullmatch(r"([a-z][a-z-]*):(?:[ \t]+(.*))?", text)
@@ -534,10 +537,11 @@ def mapping_fields(lines, indent):
 
 def literal_settings(value, allowed):
     """Only named settings with simple one-line values (docs/development.md, "Retried downloads")."""
+    value = "\n".join(line for line in value.split("\n") if not line.lstrip().startswith("#"))
     if value.startswith("{") and value.endswith("}") and "\n" not in value:
         entries = value[1:-1].split(",")
     elif value.startswith("\n"):
-        entries = [line for line in value.splitlines()[1:] if not line.lstrip().startswith("#")]
+        entries = value.splitlines()[1:]
     else:
         return False
     seen = set()
@@ -850,6 +854,9 @@ class DownloadRetryTest(unittest.TestCase):
         job_fields = mapping_fields(lines, "    ")
         if not job_fields or "steps" not in job_fields or lines.count("    steps:") != 1:
             return False
+        # A container can set PATH before the fetch (docs/development.md, "Retried downloads").
+        if "container" in job_fields:
+            return False
         workflow_fields = mapping_fields([line for line in header.splitlines() if line.strip()], "")
         for scope in (workflow_fields, job_fields):
             if scope is None or ("env" in scope and not literal_settings(scope["env"], PREFETCH_ENV)):
@@ -957,6 +964,17 @@ jobs:
                     self.assertTrue(self.has_go_prefetch(changed.replace(key, "READY"), "tools", "make mutation"))
                     self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
 
+    def test_go_prefetch_refuses_a_job_container(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        job = "  mutation:\n"
+        self.assertEqual(workflow.count(job), 1)
+        for container in ("    container:\n      image: ubuntu:24.04\n      env:\n        PATH: ./bin:/usr/bin:/bin\n",
+                          "    container: {image: ubuntu:24.04, env: {PATH: ./bin}}\n"):
+            with self.subTest(container=container):
+                changed = workflow.replace(job, job + container)
+                self.assertEqual(refused(changed), [])
+                self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
     def test_go_prefetch_allows_only_literal_inherited_settings(self):
         workflow = self.TOOLS.replace("    steps:", "    steps:\n      - run: true")
         for entry in ("${{ 'BASH_ENV' }}: scripts/setup.sh", "PATH: bin", "PATH: './bin:/usr/bin:/bin'",
@@ -976,6 +994,17 @@ jobs:
         workflow = self.TOOLS.replace("jobs:", "env: {GOTOOLCHAIN: local, COVERAGE_MIN: '80.0'}\njobs:")
         workflow = workflow.replace("  tools:", '  tools:\n    env:\n      SHELLCHECK_VERSION: "0.11.0"')
         self.assertTrue(self.has_go_prefetch(workflow, "tools", "make mutation"))
+
+    def test_go_prefetch_ignores_whole_line_comments_in_settings(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for old, new in (("    steps:", "    env: {GOTOOLCHAIN: local}\n      # note\n    steps:"),
+                         ("        with:\n          persist-credentials: false",
+                          "        with: {persist-credentials: false}\n          # note"),
+                         ("env:\n  GOTOOLCHAIN: local", "env:\n  # note\n  GOTOOLCHAIN: local")):
+            with self.subTest(new=new):
+                self.assertEqual(workflow.count(old), 1)
+                changed = workflow.replace(old, new)
+                self.assertTrue(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
     def test_go_prefetch_refuses_dynamic_env_mappings(self):
         for env in ("env: ${{ fromJSON(vars.SETTINGS) }}", "env : {PATH: ./bin}",
@@ -1144,6 +1173,16 @@ jobs:
                 (root / "Makefile").write_text(rule + "\n")
                 with patch(__name__ + ".ROOT", root):
                     self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
+
+    def test_go_prefetch_reads_step_dashes_aligned_with_steps(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        head, steps, body = workflow.partition("    steps:\n")
+        self.assertTrue(steps)
+        aligned = head + steps + re.sub(r"(?m)^  ", "", body)
+        self.assertTrue(self.has_go_prefetch(aligned, "mutation", "make mutation"))
+        self.assertFalse(self.has_go_prefetch("- run: true\n" + aligned, "mutation", "make mutation"))
+        early = aligned.replace(steps, steps + "    - run: make mutation\n")
+        self.assertFalse(self.has_go_prefetch(early, "mutation", "make mutation"))
 
     def test_go_prefetch_reads_commands_at_the_steps_key_column(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")

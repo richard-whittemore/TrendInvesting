@@ -340,16 +340,20 @@ does not fail a run. The versions and checksums are unchanged by this.
   followed by a colon). Write top-level keys at column one and the checked
   job's keys at four spaces, using lowercase letters and hyphens and
   starting with a letter. Write `steps:` alone as a direct key of that job.
-  Text inside a multiline job name cannot supply its steps.
+  Align the step dashes with `steps:` or indent them deeper. Text inside
+  a multiline job name cannot supply its steps.
 
+  The guard refuses `container` on the checked job because a container
+  can change `PATH` before the fetch.
   At workflow level and on the checked job, `env` allows only
   `COVERAGE_MIN`, `GOTOOLCHAIN`, `SHELLCHECK_VERSION` and `SHELLCHECK_SHA256`.
   For these settings and the action inputs below, use a nonempty block
   mapping or a single-line mapping in braces. Write each key once, unquoted,
   followed by a colon and whitespace. Use one-line literal values made of
   ASCII letters, digits, dots, underscores or hyphens, optionally in single
-  or double quotes. Keep comments on separate lines. Expressions cannot
-  supply a mapping, key or value.
+  or double quotes. Keep comments on separate lines. When reading `env`
+  and `with` mappings, the guard ignores whole-line comments. Expressions
+  cannot supply a mapping, key or value.
 
   From the first step through the expected `make check-main` or
   `make mutation` step **inclusive**, use block mappings. Align each
