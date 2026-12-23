@@ -81,6 +81,24 @@ class MemoryRecordTests(unittest.TestCase):
                 self.assertIn("duplicate observation timestamp", result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_a_counter_beyond_64_bits_or_a_non_text_state_refuses_the_report(self):
+        for key, value in (("current_bytes", 2**64), ("peak_bytes", 10**400), ("active_state", ["active"])):
+            with self.subTest(key=key):
+                self.samples()
+                rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+                rows[0]["units"]["ti-engine@roth-ira.service"][key] = value
+                self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                result = self.report()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid record line 1", result.stderr)
+                self.assertEqual(result.stdout, "")
+        self.samples()
+        rows = [json.loads(line) for line in self.record.read_text().splitlines()]
+        rows[0]["server"] = dict(total_bytes=2**64, available_bytes=0, used_bytes=2**64)
+        self.record.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        result = self.report()
+        self.assertIn("invalid record line 1", result.stderr)
+
     def test_each_missing_day_fails_loudly(self):
         for day in range(7):
             with self.subTest(day=day):
@@ -206,7 +224,16 @@ class CpuStealTests(unittest.TestCase):
                dict(good, high_seconds=10**400), dict(good, low_seconds=10**400)]
         bad += [dict(good, last=dict(good["last"], **{key: value})) for key, value in
                 (("boot", 1), ("uptime", "x"), ("uptime", float("nan")), ("uptime", 10**400), ("total_ticks", None),
-                 ("total_ticks", 1.5), ("steal_ticks", True), ("steal_ticks", -1))]
+                 ("total_ticks", 1.5), ("steal_ticks", True), ("steal_ticks", -1),
+                 # Beyond a 64-bit /proc counter, and more steal than all CPU time.
+                 ("total_ticks", 2**64), ("steal_ticks", 2**64),
+                 ("steal_ticks", good["last"]["total_ticks"] + 1))]
+        # Totals the writer never produces: both running at once, an open
+        # episode already low for long enough to end, a closed one already high
+        # for long enough to open.
+        steal = self.memory.STEAL_SECONDS
+        bad += [dict(good, high_seconds=60, low_seconds=60), dict(good, episode=True, low_seconds=steal),
+                dict(good, episode=False, high_seconds=steal)]
         for record in bad:
             with self.subTest(record=record):
                 self.said.clear()
@@ -215,6 +242,13 @@ class CpuStealTests(unittest.TestCase):
                 # The page carries the run's last line, so that line names the cause.
                 self.assertIn("corrupt", self.said[-1])
                 self.assertEqual([self.read(5) for _ in range(3)], [True, True, False])
+
+    def test_a_record_nested_too_deep_to_decode_is_corrupt(self):
+        depth = 10**6
+        self.state.write_text("[" * depth + "]" * depth)
+        self.assertTrue(self.read(5), "an episode may have been open, so it is taken as open")
+        self.assertIn("corrupt", self.said[-1])
+        self.assertEqual([self.read(5) for _ in range(3)], [True, True, False])
 
     def test_a_record_emptied_during_an_episode_does_not_end_it(self):
         self.read(58), self.read(58)

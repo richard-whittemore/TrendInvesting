@@ -70,10 +70,15 @@ def cpu_ticks(proc=Path("/proc")):
 def steal_state(text):
     """The saved steal record's four values; ValueError when it is malformed.
 
-    An integer too large for a float is malformed too: math.isfinite raises
-    OverflowError on it, which would otherwise escape the corrupt-record
-    path (docs/live-trading/lessons-2026-10.md L8: a failed reading is
-    visible, never a crash or a zero).
+    Malformed includes every form steal() never writes, so each takes the
+    corrupt-record path rather than a crash or a silently trusted value
+    (docs/live-trading/lessons-2026-10.md L8: a failed reading is visible,
+    never a crash or a zero):
+    - an integer too large for a float (math.isfinite raises OverflowError)
+      or JSON nested too deep to decode (RecursionError);
+    - a tick counter beyond 64 bits, or more steal ticks than total ticks;
+    - totals no run leaves: high and low both running, an open episode whose
+      low run already reached STEAL_SECONDS, or a closed one whose high run did.
     """
     def number(value):
         try:
@@ -81,15 +86,21 @@ def steal_state(text):
         except OverflowError:
             return False
 
-    state = json.loads(text)
+    try:
+        state = json.loads(text)
+    except RecursionError:
+        raise ValueError("nested too deep") from None
     if not isinstance(state, dict):
         raise ValueError("not an object")
     last, high, low, episode = (state.get(key) for key in ("last", "high_seconds", "low_seconds", "episode"))
     if not (number(high) and number(low) and type(episode) is bool):
         raise ValueError("malformed totals")
+    if (high > 0 and low > 0) or (episode and low >= STEAL_SECONDS) or (not episode and high >= STEAL_SECONDS):
+        raise ValueError("inconsistent totals")
     if last is not None and not (isinstance(last, dict) and isinstance(last.get("boot"), str)
                                  and number(last.get("uptime"))
-                                 and all(valid_bytes(last.get(key)) for key in ("total_ticks", "steal_ticks"))):
+                                 and all(valid_bytes(last.get(key)) for key in ("total_ticks", "steal_ticks"))
+                                 and last["steal_ticks"] <= last["total_ticks"]):
         raise ValueError("malformed last reading")
     return last, high, low, episode
 
@@ -208,7 +219,8 @@ def sample(record, week_start, *, now=None, systemctl=run_systemctl, meminfo=Pat
 
 
 def valid_bytes(value):
-    return type(value) is int and value >= 0
+    """A counter as the kernel and systemd keep it: an int in [0, 2**64)."""
+    return type(value) is int and 0 <= value < 2**64
 
 
 def stats(values):
@@ -250,6 +262,8 @@ def report(record, week_start):
                     for key in ("current_bytes", "peak_bytes"):
                         if unit[key] is not None and not valid_bytes(unit[key]):
                             raise ValueError("invalid unit counter")
+                    if not isinstance(unit["active_state"], str):
+                        raise ValueError("invalid unit state")
                 rows.append((at, row))
                 days[at.date().isoformat()] += 1
             except (ValueError, KeyError, TypeError, AttributeError) as err:
