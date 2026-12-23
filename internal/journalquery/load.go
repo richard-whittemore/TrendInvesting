@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -136,16 +137,33 @@ func LoadFrom(name string, r io.Reader) (Journal, error) {
 	br := bufio.NewReaderSize(r, headerPeek)
 	head, err := br.Peek(headerPeek)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return Journal{}, fmt.Errorf("%s: read: %w", name, err)
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, err))
 	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
 		return loadDurableLogFrom(name, br)
 	}
 	data, err := io.ReadAll(br)
 	if err != nil {
-		return Journal{}, fmt.Errorf("%s: read: %w", name, err)
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, err))
 	}
 	return Load(name, data)
+}
+
+// readCause shortens a read error whose whole message is a read path error
+// naming the file being read, so the refusal names the path once; an error that
+// adds context of its own (a wrapper with text, a join of several), states
+// another operation or names another path is kept whole. The original error stays
+// reachable through errors.Is and errors.As (docs/manual/journal-query.md,
+// "What can go wrong, and what the tool does").
+func readCause(name string, err error) error {
+	var pathErr *fs.PathError
+	// The messages match only when err adds no text of its own to the path
+	// error, and the operation is the read the refusal already names, so
+	// nothing but the repeated operation and path is dropped.
+	if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != name || pathErr.Err == nil || err.Error() != pathErr.Error() {
+		return err
+	}
+	return withheldError{pathErr.Err.Error(), err}
 }
 
 // distinct refuses journals that hold one run's history twice, which a

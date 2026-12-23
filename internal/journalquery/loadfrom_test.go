@@ -3,6 +3,9 @@ package journalquery_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"reflect"
 	"strings"
 	"testing"
@@ -63,6 +66,67 @@ func TestLoadFromRefusesAFileThatCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestLoadFromNamesThePathOnceOnReadFailure(t *testing.T) {
+	fault := errors.New("disk fault")
+	pathErr := &fs.PathError{Op: "read", Path: "run.log", Err: fault}
+	// Cross the header peek during a read of either kind of file.
+	long := bytes.Repeat([]byte("x"), 70<<10)
+	for _, tc := range []struct {
+		name   string
+		prefix []byte
+		want   string
+	}{
+		{"peek", nil, "run.log: read: disk fault"},
+		{"whole file", long, "run.log: read: disk fault"},
+		{"durable log", append(buildLog(t, false), long...), "run.log: refused, the durable log cannot be read: disk fault"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := journalquery.LoadFrom(pathErr.Path, ioMultiFault(tc.prefix, pathErr))
+			var got *fs.PathError
+			if !errors.Is(err, fault) || !errors.As(err, &got) || got != pathErr {
+				t.Fatalf("LoadFrom lost the path error or its cause: %v", err)
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("LoadFrom error = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestLoadFromKeepsReadContextItCannotShorten shortens only a read error
+// whose message is a read path error naming the file given: any other
+// context, another operation or a different path stays in the refusal whole.
+func TestLoadFromKeepsReadContextItCannotShorten(t *testing.T) {
+	fault := errors.New("disk fault")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"joined", errors.Join(errors.New("checksum fault"), &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: checksum fault\nread run.log: disk fault"},
+		{"wrapped", fmt.Errorf("mount lost: %w", &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: mount lost: read run.log: disk fault"},
+		// A wrapper that adds no text has the path error's message: shortening
+		// it drops only the repeated operation and path.
+		{"transparent wrap", fmt.Errorf("%w", &fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: disk fault"},
+		{"single join", errors.Join(&fs.PathError{Op: "read", Path: "run.log", Err: fault}),
+			"run.log: read: disk fault"},
+		{"other operation", &fs.PathError{Op: "seek", Path: "run.log", Err: fault},
+			"run.log: read: seek run.log: disk fault"},
+		{"other path", &fs.PathError{Op: "read", Path: "/mnt/other.log", Err: fault},
+			"run.log: read: read /mnt/other.log: disk fault"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := journalquery.LoadFrom("run.log", ioMultiFault(nil, tc.err))
+			if err == nil || err.Error() != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("LoadFrom error = %v, want %q wrapping the read error", err, tc.want)
+			}
+		})
+	}
+}
+
 // ioMultiFault reads prefix, then fails with fault.
 func ioMultiFault(prefix []byte, fault error) *faultReader {
 	return &faultReader{rest: prefix, fault: fault}
@@ -80,4 +144,56 @@ func (f *faultReader) Read(p []byte) (int, error) {
 	n := copy(p, f.rest)
 	f.rest = f.rest[n:]
 	return n, nil
+}
+
+// TestAReadFaultInADurableLogIsNotReportedAsDamage keeps inaccessible
+// evidence apart from damaged evidence: a fault after the header of a
+// durable log says the log cannot be read, never that it does not verify
+// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
+func TestAReadFaultInADurableLogIsNotReportedAsDamage(t *testing.T) {
+	fault := errors.New("disk fault")
+	// A log longer than the stream's peek, so the fault comes after the
+	// log has been recognised as a durable log and recovery has begun.
+	var recs []rec
+	for len(buildLog(t, false, recs...)) < 80<<10 {
+		recs = append(recs, durableRecs()...)
+	}
+	committed := buildLog(t, false, recs...)
+	if _, err := journalquery.LoadFrom("run.log", bytes.NewReader(committed)); err != nil {
+		t.Fatalf("the whole log is refused: %v", err)
+	}
+	_, err := journalquery.LoadFrom("run.log", ioMultiFault(committed[:72<<10], fault))
+	if !errors.Is(err, fault) || strings.Contains(err.Error(), "does not verify") || !strings.Contains(err.Error(), "cannot be read: disk fault") {
+		t.Fatalf("LoadFrom of a durable log failing after its header = %v, want a read refusal naming the fault", err)
+	}
+}
+
+// TestAReadFaultAfterAWholeDurableLogIsRefused: a fault in place of the end
+// of the file is never read as the end of the log, so the log is refused,
+// never reported from what was read (ADR 0027). A log longer than the
+// stream's peek reaches durable-log recovery, which reports the fault as a
+// read fault, never as a log that does not verify.
+func TestAReadFaultAfterAWholeDurableLogIsRefused(t *testing.T) {
+	fault := errors.New("disk fault")
+	committed := buildLog(t, false, durableRecs()...)
+	var recs []rec
+	for len(buildLog(t, false, recs...)) < 80<<10 {
+		recs = append(recs, durableRecs()...)
+	}
+	long := buildLog(t, false, recs...)
+	for name, r := range map[string]io.Reader{
+		"after the whole log": ioMultiFault(committed, fault),
+		"one byte at a time":  iotest.OneByteReader(ioMultiFault(committed, fault)),
+		"after a long log":    ioMultiFault(long, fault),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := journalquery.LoadFrom("run.log", r); !errors.Is(err, fault) {
+				t.Fatalf("LoadFrom = %v, want the read fault", err)
+			}
+		})
+	}
+	_, err := journalquery.LoadFrom("run.log", ioMultiFault(long, fault))
+	if !errors.Is(err, fault) || strings.Contains(err.Error(), "does not verify") || !strings.Contains(err.Error(), "durable log cannot be read: disk fault") {
+		t.Fatalf("LoadFrom of a long durable log failing at its end = %v, want a read refusal naming the fault", err)
+	}
 }
