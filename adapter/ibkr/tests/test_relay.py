@@ -1292,6 +1292,24 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2026-10-16"})
         self.assert_broker_confirmation_survives_restart(Restarts(log, decisions), inp, ["tw-1", "tw-2"])
 
+    def test_earlier_stop_cannot_lose_a_later_broker_confirmation(self):
+        inp = dict(envelope(0), event_time="2026-10-16T14:00:00Z", recorded_at="2026-10-16T14:00:00Z")
+        connect = Restarts({}, {"session:0": [released("tw-1"), released("tw-2")]})
+        self.pending.save(inp)
+        self.pending.record_refusal(inp["id"], "tw-1", "no contract")
+        resolve(self.pending, "tw-1", "never-sent", "no trace", today=TODAY)
+        self.pending.mark("tw-2", "handing-over")
+        resolve(self.pending, "tw-2", "resend", "no trace", today=date(2026, 10, 16))
+        relay = self.relay(connect, broker=holding(open_orders=["tw-1"], executions=["tw-2"]))
+        with self.assertRaisesRegex(NeverSentAtBroker, "tw-1"):
+            relay.exchange(inp)
+        relay.close()
+        stopped = self.pending.handovers()
+        resolve(self.pending, "tw-1", "sent", "confirmed", today=TODAY)
+        self.relay(connect, broker=holding()).exchange(inp)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(stopped, {"tw-1": "at-broker", "tw-2": "sent"})
+
     def assert_broker_confirmation_survives_restart(self, connect, inp, expected_sent):
         relay = self.relay(connect, broker=holding(open_orders=["tw-1"]),
                            send=CrashingSender(self.sent, crash_on=["tw-2"]))
@@ -1486,13 +1504,51 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.SENT})
         self.assertEqual([d["decision"] for d in self.pending.decisions()], ["resend", "sent"])
 
-    def test_sent_withdraws_resend_before_reading_decisions_for_a_retry(self):
-        self.stopped_hand_over(allow_resend=True)
+    def test_sent_read_failure_stops_resend_until_the_record_can_be_checked(self):
+        connect = self.stopped_hand_over(allow_resend=True)
         with mock.patch.object(self.pending, "decisions", side_effect=OSError("read failed")):
             with self.assertRaisesRegex(OSError, "read failed"):
                 resolve(self.pending, "tw-1", "sent", "IBKR shows it cancelled", today=date(2026, 10, 16))
-        self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.AT_BROKER})
+        self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.HANDING_OVER})
         self.assertEqual([d["decision"] for d in self.pending.decisions()], ["resend"])
+        relay = self.relay(connect)
+        with self.assertRaises(HandoverUnconfirmed):
+            relay.exchange(envelope(1))
+        relay.close()
+        self.assertEqual(len(self.sent), 1)
+        resolve(self.pending, "tw-1", "sent", "cancelled", today=TODAY)
+        self.assertEqual([d["decision"] for d in self.pending.decisions()], ["resend", "sent"])
+
+    def test_failed_decision_read_cannot_turn_a_conflict_into_an_interrupted_sent(self):
+        for resend in (True, False):
+            with self.subTest(resend=resend):
+                self.pending = PendingInput(str(Path(self.dir.name) / str(resend)))
+                connect = self.stopped_hand_over(allow_resend=resend)
+                self.pending.record_decision(dict(INPUTLESS_SENT, input_id="session:0"))
+                before = self.pending.decisions()
+                with mock.patch.object(self.pending, "decisions", side_effect=OSError("read failed")):
+                    with self.assertRaisesRegex(OSError, "read failed"):
+                        resolve(self.pending, "tw-1", "sent", "cancelled", today=TODAY)
+                self.assertEqual(self.pending.decisions(), before)
+                self.assert_refused_unchanged(lambda: resolve(self.pending, "tw-1", "sent", "checked", today=TODAY))
+                relay = self.relay(connect)
+                self.assert_refused_unchanged(lambda: relay.exchange(envelope(1)))
+                relay.close()
+
+    def test_finding_refusals_name_the_decisions_file_and_physical_line(self):
+        for problem in ("no usable input ID", "contradicts"):
+            with self.subTest(problem=problem):
+                path = Path(self.pending.decisions_path)
+                path.write_text("\n", encoding="utf-8")
+                if problem == "contradicts":
+                    self.pending.record_decision(dict(INPUTLESS_SENT, input_id="session:0"))
+                    self.pending.record_decision(dict(INPUTLESS_SENT, input_id="session:0", decision="resend"))
+                else:
+                    self.pending.record_decision(INPUTLESS_SENT)
+                with self.assertRaisesRegex(HandoverRecordInvalid, problem) as raised:
+                    self.pending.decisions()
+                line = 3 if problem == "contradicts" else 2
+                self.assertIn("{} line {}".format(path, line), str(raised.exception))
 
     def test_interrupted_sent_refuses_conflicts_even_before_the_finding(self):
         self.stopped_hand_over(allow_resend=True)
@@ -1505,17 +1561,20 @@ class RelayTests(unittest.TestCase):
                 resolve(self.pending, "tw-1", decision, "no open order", today=date(2026, 10, 16))
         self.assertEqual([d["decision"] for d in self.pending.decisions()], ["resend"])
 
-    def queued_retirement_before_mark(self):
+    def queued_retirement_before_mark(self, after_decision=False):
         connect = self.stopped_hand_over(allow_resend=True)
         today = date(2026, 10, 16)
         cutoff = self.recorded_session_relay(connect, today, now=datetime(2026, 10, 16, 19, 56, tzinfo=timezone.utc))
-        with mock.patch.object(self.pending, "record_decision", side_effect=OSError("retirement stopped")):
+        stop = "mark" if after_decision else "record_decision"
+        with mock.patch.object(self.pending, stop, side_effect=OSError("retirement stopped")):
             with self.assertRaisesRegex(OSError, "retirement stopped"):
                 cutoff.exchange(envelope(1))
         cutoff.close()
         outbox = Outbox(self.pending.path + OUTBOX_SUFFIX)
         self.assertEqual([e["id"] for e in outbox.load()], ["order-retired:tw-1"])
         self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2026-10-16"})
+        self.assertEqual([d["decision"] for d in self.pending.decisions()],
+                         ["resend", "retired"] if after_decision else ["resend"])
         return connect, outbox
 
     def test_sent_strikes_a_retirement_queued_before_the_resend_was_marked_never_sent(self):
@@ -1525,6 +1584,18 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {"tw-1": relay_module.SENT})
         self.relay(connect).exchange(envelope(1))
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"])
+
+    def test_failed_sent_read_cannot_bypass_a_queued_retirement_on_restart(self):
+        connect, outbox = self.queued_retirement_before_mark(after_decision=True)
+        with mock.patch.object(self.pending, "decisions", side_effect=OSError("read failed")):
+            with self.assertRaisesRegex(OSError, "read failed"):
+                resolve(self.pending, "tw-1", "sent", "confirmed", today=TODAY)
+        relay = self.relay(connect, broker=holding(open_orders=["tw-1"]))
+        self.assert_refused_unchanged(lambda: relay.exchange(envelope(1)))
+        relay.close()
+        resolve(self.pending, "tw-1", "sent", "confirmed", today=TODAY)
+        self.assertEqual(outbox.load(), [])
+        self.assertEqual(self.pending.decisions()[-1]["decision"], "sent")
 
     def test_retirement_beside_completed_sent_is_refused_before_dispatch(self):
         for state in ("mark alone", "completed", "cleared", "broker finding after clear"):
@@ -1547,19 +1618,81 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(connect.engines, [])
                 relay.close()
 
-    def test_restart_refuses_retirement_beside_resend_even_on_a_broker_match(self):
+    def test_restart_finishes_retirement_before_using_resend_permission(self):
         for recorded in (False, True):
             with self.subTest(recorded=recorded):
                 self.pending = PendingInput(str(Path(self.dir.name) / str(recorded)))
-                connect, outbox = self.queued_retirement_before_mark()
-                if recorded:
-                    entry, = outbox.load()
-                    p = entry["payload"]
-                    self.pending.record_decision(dict(INPUTLESS_SENT, input_id="session:0", decision="retired",
-                                                      reason=p["detail"], retired=p["reason"], retired_by=p["retired_by"]))
+                connect, outbox = self.queued_retirement_before_mark(after_decision=recorded)
+                queued = outbox.load()
+                relay = self.relay(connect, broker=holding(), send=Sending(self.fail, check=self.fail))
+                with mock.patch.object(self.pending, "clear", side_effect=OSError("before clear")):
+                    with self.assertRaisesRegex(OSError, "before clear"):
+                        relay.exchange(envelope(1))
+                self.assertEqual(self.pending.handovers(), {"tw-1": "never-sent"})
+                relay.exchange(envelope(1))
+                relay.close()
+                self.assertEqual(outbox.load(), queued)
+                self.assertEqual([d["decision"] for d in self.pending.decisions()], ["resend", "retired"])
+                self.assertIn("tw-1", self.pending.settled_orders().ended)
+
+    def test_broker_match_supersedes_interrupted_resend_retirement(self):
+        for recorded in (False, True):
+            with self.subTest(recorded=recorded):
+                self.pending = PendingInput(str(Path(self.dir.name) / str(recorded)))
+                connect, outbox = self.queued_retirement_before_mark(after_decision=recorded)
                 relay = self.relay(connect, broker=holding(open_orders=["tw-1"]))
+                with self.assertRaisesRegex(NeverSentAtBroker, "settled as never sent"):
+                    relay.exchange(envelope(1))
+                relay.close()
+                self.assertEqual(self.pending.handovers(), {"tw-1": "at-broker"})
+                self.assertEqual(self.pending.decisions()[-1]["decision"], "at-broker")
+                self.assertEqual(outbox.load(), [])
+                self.assertNotIn("tw-1", self.pending.settled_orders().ended)
+                restarted = self.relay(connect)
+                with self.assertRaises(NeverSentAtBroker):
+                    restarted.exchange(envelope(1))
+                restarted.close()
+                resolve(self.pending, "tw-1", "sent", "confirmed", today=TODAY)
+                self.pending.clear()
+                self.assertNotIn("tw-1", self.pending.settled_orders().ended)
+
+    def test_resend_retirement_refuses_conflicting_finding_or_malformed_entry(self):
+        for problem in ("sent", "at-broker", "wrong order", "wrong quantity", "wrong time", "wrong permission"):
+            with self.subTest(problem=problem):
+                self.pending = PendingInput(str(Path(self.dir.name) / problem))
+                connect, outbox = self.queued_retirement_before_mark(after_decision=True)
+                if problem in ("sent", "at-broker"):
+                    self.pending.record_decision(dict(INPUTLESS_SENT, input_id="session:0", decision=problem))
+                elif problem == "wrong permission":
+                    self.pending.mark("tw-1", "resend:2026-10-17")
+                else:
+                    entry, = outbox.load()
+                    entry["payload"].update({"wrong order": {"client_order_id": "tw-2"},
+                                             "wrong quantity": {"quantity": 8},
+                                             "wrong time": {"retired_at": "2026-10-16T12:00:00Z"}}[problem])
+                    Path(outbox.path).write_text(json.dumps([entry]), encoding="utf-8")
+                relay = self.relay(connect)
                 self.assert_refused_unchanged(lambda: relay.exchange(envelope(1)))
                 relay.close()
+
+    def test_reused_order_id_retirement_reaches_engine_after_input_clears(self):
+        for kind in ("sent", "at-broker"):
+            with self.subTest(kind=kind):
+                self.pending = PendingInput(str(Path(self.dir.name) / kind))
+                self.pending.record_decision(dict(INPUTLESS_SENT, decision=kind, input_id="session:1"))
+                self.pending.save(envelope(2))
+                relay_module.retire_order(self.pending, released("tw-1")["payload"], "session over", "cutoff",
+                                          "adapter", RETIRED_AT, TODAY, "session:2")
+                self.pending.clear()
+                outbox = Outbox(self.pending.path + OUTBOX_SUFFIX)
+                entry, = outbox.load()
+                connect = Restarts({}, {})
+                relay = self.relay(connect, settled=lambda inp: outbox.strike(inp["id"]))
+                relay.exchange(dict(entry, type=entry["event_type"]))
+                relay.close()
+                self.assertEqual(connect.engines[0].asked, [entry["id"]])
+                self.assertEqual(outbox.load(), [])
+                self.assertEqual(self.sent, [])
 
     def test_sent_refuses_mismatched_retirement_in_either_direction(self):
         for named, payload in (("tw-1", "tw-2"), ("tw-2", "tw-1")):

@@ -101,6 +101,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   never sent, until a fresh check passes or the pre-close cut-off retires
   it; a hand-over by which IBKR's answer is more than 2 minutes old sends
   nothing and stops for a person (ADR 0026; `docs/manual/order-lifecycle.md`).
+- On [re-delivery](docs/manual/redelivery.md), the adapter records broker
+  matches across the reply before sending another order. `resolve --sent`
+  records the owner's finding with the same write that withdraws a resend
+  permission. A restart finishes an interrupted session-cutoff retirement
+  without resending. Conflicting records stop the adapter for a person.
 - An account read at a start or reconnect that IBKR answers without the
   positions or the cash, with **no order due**, makes the adapter **wait and
   read again** (1, 5, 15, then every 30 minutes; nothing is sent meanwhile)

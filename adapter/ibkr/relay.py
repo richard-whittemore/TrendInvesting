@@ -235,8 +235,9 @@ DECIDE_RETIRED = "retired"
 # The relay or owner found a never-sent order at IBKR. Only the relay's
 # own observation carries BROKER_OBSERVATION (docs/manual/redelivery.md, "What it does").
 DECIDE_AT_BROKER = "at-broker"
-# Keep the recorded wording so a restart can distinguish a broker match
-# from an unfinished --sent (docs/manual/redelivery.md, "What it does").
+# Record format for the relay's own at-broker reason. Never reword it:
+# _sent_pending compares it byte for byte to distinguish an unfinished
+# --sent (docs/manual/redelivery.md, "What it does").
 BROKER_OBSERVATION = "IBKR shows an open order or execution under its tag"
 RECORDED_DECISIONS = DECISIONS + (DECIDE_RETIRED, DECIDE_AT_BROKER)
 # The recorded decisions that settle an order as never sent.
@@ -846,11 +847,14 @@ class PendingInput:
                 raise HandoverRecordInvalid("{} line {} is not a decision as relay.py resolve writes one".format(
                     self.decisions_path, n))
             cid, kind, source = decision["client_order_id"], decision["decision"], decision.get("input_id")
-            if kind in (DECIDE_SENT, DECIDE_AT_BROKER):
-                _require_finding_input(cid, source)
-                findings.add((cid, source))
-            elif _is_text(source) and (cid, source) in findings:
-                raise _conflicting_record(cid, "a later {} decision contradicts a sent finding".format(kind))
+            try:
+                if kind in (DECIDE_SENT, DECIDE_AT_BROKER):
+                    _require_finding_input(cid, source)
+                    findings.add((cid, source))
+                elif _is_text(source) and (cid, source) in findings:
+                    raise _conflicting_record(cid, "a later {} decision contradicts a sent finding".format(kind))
+            except HandoverRecordInvalid as err:
+                raise HandoverRecordInvalid("{} line {}: {}".format(self.decisions_path, n, err)) from None
             decisions.append(decision)
         return decisions
 
@@ -1435,9 +1439,14 @@ class Relay:
             self._require_held()
             self._pending.save(envelope)
         reply = self._ask(envelope)
-        broker = None
         releases = list(released_orders(reply))
         input_id = envelope.get("id")
+        broker = None
+        unmatched = []
+        stop = None
+        # Record the whole snapshot before acting on any unmatched order
+        # or stopping for a contradiction. A cancellation may hide a later
+        # match on restart (docs/manual/redelivery.md, "What it does").
         for order in releases:
             cid = order["client_order_id"]
             mark = marks.get(cid)
@@ -1448,49 +1457,41 @@ class Relay:
                 continue
             if broker is None:
                 broker = _tags(self._broker_orders())
-            if mark == AT_BROKER or decided == DECIDE_AT_BROKER:
-                # Only --sent lifts the stop, whatever IBKR shows now
-                # (docs/manual/redelivery.md, "What it does").
-                with self._step:
-                    self._require_held()
+            found = mark == AT_BROKER or decided == DECIDE_AT_BROKER
+            if not found and cid not in broker:
+                if mark != NEVER_SENT:
+                    unmatched.append(order)
+                continue
+            with self._step:
+                self._require_held()
+                if found or mark == NEVER_SENT:
+                    # Only --sent lifts the stop, whatever IBKR shows now
+                    # (docs/manual/redelivery.md, "What it does").
                     _record_at_broker(self._pending, cid, input_id, self._now(), self._today(), decisions)
-                raise NeverSentAtBroker(cid, unfinished=_sent_pending(mark, last))
-            if mark is None:
-                # A retirement a stop left unmarked is finished before the
-                # order could be judged sendable again: the engine is told it
-                # was never sent, so it never is. Finished under the step, as
-                # every edit of the record is, so never after close released
-                # the lock (Relay.close), and judged on what IBKR shows first.
+                elif mark == HANDING_OVER or not _finish_retirement(
+                        self._pending, order, input_id, self._now(), self._today(), True, decisions,
+                        resending=mark is not None):
+                    self._pending.mark(cid, SENT)
+                    self._sent.add(cid)
+                    continue
+            if stop is None:
+                stop = NeverSentAtBroker(cid, unfinished=_sent_pending(mark, last))
+        if stop is not None:
+            raise stop
+
+        for order in unmatched:
+            cid = order["client_order_id"]
+            if cid in self._sent:
+                continue
+            mark = marks.get(cid)
+            # Finish a retirement under the lock before judging the order
+            # sendable, even if a dated permission survived the cutoff.
+            if mark is None or resend_date(mark):
                 with self._step:
                     self._require_held()
                     if _finish_retirement(self._pending, order, input_id, self._now(), self._today(),
-                                          cid in broker, decisions):
-                        mark = AT_BROKER if cid in broker else NEVER_SENT
-            if mark == AT_BROKER:
-                # IBKR showed it: only the owner's --sent lifts the stop.
-                raise NeverSentAtBroker(cid)
-            if mark == NEVER_SENT:
-                # Honoured only once IBKR shows no order or execution under
-                # its tag: the settlement says it never left the process.
-                # The broker's word is recorded first, under the step, so no
-                # later settlement reads the order as never sent.
-                if cid in broker:
-                    with self._step:
-                        self._require_held()
-                        _record_at_broker(self._pending, cid, input_id, self._now(), self._today(), decisions)
-                    raise NeverSentAtBroker(cid)
-                continue
-            if cid in broker:
-                # Except for orders settled as never sent, mark every order
-                # IBKR shows as sent (unmarked, handing over or holding a
-                # resend permission). A later order can stop this reply and
-                # a cancellation can hide the match on restart
-                # (docs/manual/redelivery.md, "What it does").
-                with self._step:
-                    self._require_held()
-                    self._pending.mark(cid, SENT)
-                self._sent.add(cid)
-                continue
+                                          False, decisions, resending=mark is not None):
+                        continue
             if mark == HANDING_OVER:
                 raise HandoverUnconfirmed(cid)
             if mark is not None:
@@ -1804,16 +1805,19 @@ def _resolve(pending, client_order_id, decision, reason, today, engine_log_path=
         raise ResolveRefused("order {} is not in the hand-over record {}; check the client order ID".format(
             client_order_id, pending.handover_path))
     if decision == DECIDE_SENT and (mark in (HANDING_OVER, NEVER_SENT, AT_BROKER) or resend_date(mark) is not None):
-        _require_finding_input(client_order_id, recorded["input_id"])
-        # Reject conflicting evidence before changing it. A read failure
-        # must still leave the owner's finding on disk in place of a resend
-        # permission (docs/manual/redelivery.md, "What it does").
+        # On a failed read, suspend a resend as for an expired permission.
+        # Its dated decision remains, and HANDING_OVER still conflicts with
+        # a prior finding. AT_BROKER would turn that conflict into an
+        # interrupted --sent (ADR 0027 §4).
         try:
             decisions = _checked_decisions(pending, marks, resolving=client_order_id)
         except OSError:
-            if mark != AT_BROKER:
-                pending.mark(client_order_id, AT_BROKER)
+            if resend_date(mark):
+                pending.mark(client_order_id, HANDING_OVER)
             raise
+        if mark in (NEVER_SENT, AT_BROKER):
+            _identify_settlement(pending, decisions, recorded)
+        _require_finding_input(client_order_id, recorded["input_id"])
         if mark != AT_BROKER:
             pending.mark(client_order_id, AT_BROKER)
         last = _last_decided(decisions, client_order_id, recorded["input_id"])
@@ -1844,6 +1848,26 @@ def _resolve(pending, client_order_id, decision, reason, today, engine_log_path=
                     client_order_id, today, committed or "unknown"))
         pending.record_decision(recorded)
         pending.mark(client_order_id, RESEND + today.isoformat())
+
+
+def _identify_settlement(pending, decisions, finding):
+    """Bind a correction to the release in both ended-run records (ADR 0027 §4).
+
+    The waiting input may be unrelated or already cleared. A retry after
+    the at-broker mark must identify the same release as the first attempt.
+    """
+    cid = finding["client_order_id"]
+    entries = [e for e in pending.never_sent() if e["retirement"]["client_order_id"] == cid]
+    history = [d for d in decisions if d["client_order_id"] == cid]
+    prior = next((d for d in reversed(history) if d["decision"] not in (DECIDE_SENT, DECIDE_AT_BROKER)), {})
+    if not entries and "log" not in prior:
+        return
+    if (len(entries) != 1 or prior.get("decision") != DECIDE_NEVER_SENT
+            or not _is_run(prior.get("run")) or any(prior.get(k) != entries[0][k] for k in RUN_FIELDS)
+            or history[-1].get("input_id") != prior["input_id"]
+            or history[-1].get("run", prior["run"]) != prior["run"]):
+        raise _conflicting_record(cid, "ended-run settlement does not identify one releasing input")
+    finding.update(input_id=prior["input_id"], run=prior["run"])
 
 
 def _plain(order):
@@ -1898,8 +1922,8 @@ def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_
     pending.mark(cid, NEVER_SENT)
 
 
-def _finish_retirement(pending, order, input_id, now, today, at_broker, decisions):
-    """Finish a retirement of cid that a stop left unmarked, and say whether one was begun.
+def _finish_retirement(pending, order, input_id, now, today, at_broker, decisions, *, resending):
+    """Finish a retirement missing its final mark, and say whether one was begun.
 
     retire_order records the retirement for the engine first (the outbox),
     then among the decisions, then marks the order never sent. A stop
@@ -1936,7 +1960,7 @@ def _finish_retirement(pending, order, input_id, now, today, at_broker, decision
     retired = [d for d in decisions
                if d.get("client_order_id") == cid and d.get("decision") == DECIDE_RETIRED]
     own = any(d.get("input_id") == input_id for d in retired)
-    unknown = not own and bool(retired) and not retired[-1].get("input_id")
+    unknown = not resending and not own and bool(retired) and not retired[-1].get("input_id")
     begun = own or unknown
     outbox = Outbox(pending.path + OUTBOX_SUFFIX)
     entries = {e["id"]: e for e in outbox.load()}
@@ -1944,6 +1968,14 @@ def _finish_retirement(pending, order, input_id, now, today, at_broker, decision
     entry = this_input or entries.get(RETIRED_ID + cid)
     if not begun and entry is None:
         return False
+    if resending:
+        # Only a session cutoff can retire a permitted resend. Check the
+        # queued order against the committed reply before using either
+        # record (ADR 0026, "The adapter").
+        release = _plain(order)
+        fields = ("account_id", "instrument_id", "side", "quantity", "quantity_scale", "limit_price")
+        if entry is None or any(entry["payload"].get(k) != release.get(k) for k in fields):
+            raise _conflicting_record(cid, "queued retirement conflicts with sent or resend record")
     if at_broker:
         # IBKR shows the order, so it was never retired, whatever was queued
         # (ADR 0026, amended 2026-10-22, "The adapter"; fail closed, AGENTS.md).
@@ -2025,19 +2057,50 @@ def _require_finding_input(cid, input_id):
         raise _conflicting_record(cid, "sent finding has no usable input ID")
 
 
+def _consistent_retirement(entry, decisions, mark, input_id, findings):
+    """Verify an apparent retirement conflict against its release (ADR 0026, "The adapter").
+
+    Order IDs recur across runs. The relay copies the retirement time,
+    reason, detail and retiring identity into both records. Only a cutoff
+    interrupted before its decision can lack that decision beside a resend.
+    """
+    if mark == SENT or not _is_queued_retirement(entry):
+        return False
+    p = entry["payload"]
+    cid = p["client_order_id"]
+    named = RETIRED_ID + cid
+    history = [d for d in decisions if d["client_order_id"] == cid]
+    sources = [d.get("input_id") for d in history if d["decision"] == DECIDE_RETIRED
+               and d.get("at") == p["retired_at"] and d.get("retired") == p["reason"]
+               and d.get("reason") == p["detail"] and d.get("retired_by") == p["retired_by"]]
+    if mark is None:
+        return (len(sources) == 1 and _is_text(sources[0]) and INPUT_ID_SHAPE.fullmatch(sources[0])
+                and sources[0] not in findings and entry["id"] in (named, named + ":" + sources[0]))
+    if not resend_date(mark) or not input_id or entry["id"] != named or p["reason"] != RETIRED_SESSION_OVER:
+        return False
+    current = [d for d in history if d.get("input_id") == input_id]
+    if sources:
+        if sources != [input_id] or current[-1]["decision"] != DECIDE_RETIRED:
+            return False
+        current.pop()
+    return (bool(current) and current[-1]["decision"] == DECIDE_RESEND
+            and current[-1].get("session_date") == mark[len(RESEND):])
+
+
 def _checked_decisions(pending, marks, resolving=None):
     """Refuse conflicting hand-over evidence before dispatch or settlement (ADR 0027 §4).
 
     A current --sent can stop with a retirement still queued only before
-    its final SENT mark. Only the owner can withdraw a resend permission
-    during an interrupted retirement (docs/manual/redelivery.md, "What it does").
+    its final SENT mark. A session cutoff can leave the dated permission
+    in place until _finish_retirement completes the queued retirement.
     """
     decisions = pending.decisions()
     if not decisions and not marks:
         return decisions
     waiting = pending.load()
     input_id = waiting.get("id") if isinstance(waiting, dict) else None
-    conflicts = {cid for cid, mark in marks.items() if mark == SENT or (resend_date(mark) and cid != resolving)}
+    conflicts = {cid: set() for cid, mark in marks.items()
+                 if mark == SENT or (cid != resolving and (mark == HANDING_OVER or resend_date(mark)))}
     for d in decisions:
         cid, kind = d["client_order_id"], d["decision"]
         if kind not in (DECIDE_SENT, DECIDE_AT_BROKER):
@@ -2048,12 +2111,15 @@ def _checked_decisions(pending, marks, resolving=None):
             if mark == HANDING_OVER or resend_date(mark) or (mark == NEVER_SENT and kind == DECIDE_SENT):
                 raise _conflicting_record(cid, "sent finding conflicts with mark {!r}".format(mark))
         if input_id is None or (mark is None and (kind == DECIDE_SENT or not current)):
-            conflicts.add(cid)
-    if conflicts:
-        for entry in Outbox(pending.path + OUTBOX_SUFFIX).load():
-            if entry["event_type"] == RETIRED_TYPE or entry["id"].startswith(RETIRED_ID):
-                for cid in sorted(_orders_retired(entry) & conflicts):
-                    raise _conflicting_record(cid, "queued retirement conflicts with sent or resend record")
+            conflicts.setdefault(cid, set()).add(d["input_id"])
+    if not conflicts:
+        return decisions
+    for entry in Outbox(pending.path + OUTBOX_SUFFIX).load():
+        if entry["event_type"] != RETIRED_TYPE and not entry["id"].startswith(RETIRED_ID):
+            continue
+        for cid in sorted(_orders_retired(entry) & conflicts.keys()):
+            if not _consistent_retirement(entry, decisions, marks.get(cid), input_id, conflicts[cid]):
+                raise _conflicting_record(cid, "queued retirement conflicts with sent or resend record")
     return decisions
 
 

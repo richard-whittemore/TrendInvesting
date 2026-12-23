@@ -104,6 +104,33 @@ Two things the morning check never sees, so check them yourself:
   the market is open). The checks after each fill and before each order
   that ADR 0019 asks for are not built (only the start, reconnect and daily-delivery reconciliations are).
 
+## Conflicting hand-over records
+
+Use these steps when [re-delivery](../manual/redelivery.md) says to
+keep the adapter stopped and have a person check the records against IBKR.
+
+1. Leave the affected adapter stopped. Save the exact message and copies
+   of the pending file and its `.run`, `.handover`, `.handover.decisions`,
+   `.never-sent` and `.outbox` files where present. Preserve the originals.
+   Do not resend, place a replacement by hand or approve a fresh run
+   with a disputed settlement.
+2. In the correct IBKR account, the owner checks open orders, cancelled
+   and expired orders, executions and the audit trail for every day since
+   release. Match `orderRef` to the client order ID. Check both IDs if the
+   outbox entry and its payload disagree. Record the times, quantities,
+   fills and final status. Empty current lists cannot rule out a cancellation.
+3. Give the developer the evidence and the named decisions line, counting
+   blank lines. Locate every decision for that ID. Match its input and run
+   to the committed release in the [engine log](durable-log.md). Compare
+   the hand-over mark, settlement and queued retirement, including the
+   retirement time. An order ID alone can name releases in different runs.
+4. The owner and developer must establish which release reached IBKR
+   and account for every queued retirement before restarting. There is
+   no safe command to set aside a conflicting decision. Never edit or
+   remove a line or restore an old outbox. Keep the adapter stopped for
+   a reviewed repair that preserves the evidence if the conflict remains
+   or any release is uncertain.
+
 ## Recover
 
 **No command records a missed event today.** There is no way to tell the

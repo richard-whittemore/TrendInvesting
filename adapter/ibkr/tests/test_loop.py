@@ -3496,7 +3496,7 @@ class LoopTests(unittest.TestCase):
             with self.subTest(waiting=waiting):
                 self.setUp()
                 pending = PendingInput(self.pending)
-                self.committed_by_the_first_run("session:1")
+                releasing = self.committed_by_the_first_run("session:1")
                 pending.record_refusal("session:1", "tw-paper-1", "no contract ID")
                 resolve(pending, "tw-paper-1", "never-sent", "IBKR shows nothing under tw-paper-1", today=SESSION)
                 pending.clear()
@@ -3507,6 +3507,43 @@ class LoopTests(unittest.TestCase):
                 [line] = pending.never_sent()
                 self.assertEqual((line["input_id"], line["evidence"], line["retirement"]["client_order_id"]),
                                  ("session:1", "never-sent", "tw-paper-1"))
+                resolve(pending, "tw-paper-1", "sent", "IBKR shows it cancelled", today=SESSION)
+                finding = pending.decisions()[-1]
+                self.assertEqual((finding["decision"], finding["input_id"], finding["run"]),
+                                 ("sent", "session:1", line["run"]))
+                self.assertEqual(self.settle_ended_run(), 0)
+                self.assertEqual(pending.never_sent(), [])
+                pending.clear()
+                relay = relay_module.Relay(connect=lambda: self.engine, sender=SimpleNamespace(check=self.fail, send=self.fail),
+                                           pending=pending, to_request=lambda order, session: order, today=lambda: SESSION,
+                                           broker_orders=lambda: SimpleNamespace(open_orders=[], executions=[]),
+                                           limit_check=relay_module.UNCHECKED)
+                self.addCleanup(relay.close)
+                relay.exchange(releasing)
+
+    def test_sent_refuses_ambiguous_settlement_without_using_the_waiting_input(self):
+        self.committed_by_the_first_run("session:1")
+        pending = PendingInput(self.pending)
+        self.assertEqual(self.settle_ended_run(), 0)
+        line, = pending.never_sent()
+        pending.clear()
+        self.committed_by_the_first_run("session:2")
+        pending.mark("tw-paper-1", "never-sent")
+        before = pending.decisions(), pending.handovers()
+        other = dict(line, input_id="session:3")
+        for entries in ([line, other], [other], []):
+            with self.subTest(entries=entries):
+                pending.write_never_sent(entries)
+                with self.assertRaisesRegex(HandoverRecordInvalid, "tw-paper-1.*stop.*person"):
+                    resolve(pending, "tw-paper-1", "sent", "IBKR shows it cancelled", today=SESSION)
+                self.assertEqual((pending.decisions(), pending.handovers()), before)
+        pending.write_never_sent([line])
+        pending.record_decision({"client_order_id": "tw-paper-1", "decision": "at-broker",
+                                 "input_id": "session:2", "reason": relay_module.BROKER_OBSERVATION})
+        pending.mark("tw-paper-1", "at-broker")
+        with self.assertRaisesRegex(HandoverRecordInvalid, "tw-paper-1.*stop.*person"):
+            resolve(pending, "tw-paper-1", "sent", "IBKR shows it cancelled", today=SESSION)
+        self.assertEqual(pending.decisions()[-1]["decision"], "at-broker")
 
     def test_settle_ended_run_strikes_every_retirement_queued_for_the_ended_run(self):
         # A retirement the relay queued for the ended run's engine and never
