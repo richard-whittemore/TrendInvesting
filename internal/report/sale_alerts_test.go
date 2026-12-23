@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -861,5 +862,217 @@ func TestAnUrgentAlarmWhoseSaleWaitsSaysSo(t *testing.T) {
 	s.out[len(s.out)-1].Payload = []byte(`{`)
 	if _, err := report.Alerts(s.out, "boost"); err == nil {
 		t.Error("Alerts accepted a corrupt withheld sale")
+	}
+}
+
+// disputedSale is a sale cancelled after 5 of 20, a late 15 and a
+// conflicting resend under the late fill's ID: its count is disputed.
+func disputedSale(t *testing.T) *stream {
+	t.Helper()
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "first", "sale", 5)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(3, "late", "sale", 15)
+	s.twFill(4, "late", "sale", 5)
+	s.out[len(s.out)-1].ID = "resent"
+	return s
+}
+
+// A report not read on a sale whose count is disputed never calls the sale
+// complete (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+func TestUnreadReportOnADisputedSaleNeverReadsComplete(t *testing.T) {
+	s := disputedSale(t)
+	got, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := ofKind(got, report.KindVenueReportUnread)
+	if len(pages) == 0 {
+		t.Fatalf("want an unread report page, got %+v", got)
+	}
+	for _, p := range pages {
+		if strings.Contains(p.Body, "the log shows the sale complete") || !strings.Contains(p.Body, "Check IBKR") {
+			t.Errorf("a disputed sale read as complete: %s", p.Body)
+		}
+	}
+}
+
+// A fill notice states no firm remainder, and no completion, when a later
+// record in the same log ends the order or disputes its count
+// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+func TestFillNoticeSettlesOnTheWholeLog(t *testing.T) {
+	cases := map[string]func(*testing.T) *stream{
+		"disputed": disputedSale,
+		"ended": func(t *testing.T) *stream {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+			return s
+		},
+	}
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			notices := ofKind(alertsOf(t, build(t)), report.KindSaleFilled)
+			if len(notices) == 0 {
+				t.Fatal("want fill notices")
+			}
+			for _, n := range notices {
+				if strings.Contains(n.Body, "still to fill") || strings.Contains(n.Body, "the sale is complete") || !strings.Contains(n.Body, "IBKR") {
+					t.Errorf("%s: a firm figure survives a later record: %s", n.Key, n.Body)
+				}
+			}
+		})
+	}
+}
+
+// The phone's short advice for a fill notice never says do nothing nor
+// promises a later failure alert: a late fill after the order ended gets no
+// further page (docs/manual/alerts-and-dashboard.md, "What triggers an
+// alert").
+func TestFillNoticePhoneAdviceSaysCheckIBKR(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(2, "late", "sale", 5)
+	notices := ofKind(alertsOf(t, s), report.KindSaleFilled)
+	if len(notices) != 1 {
+		t.Fatalf("want one late fill notice, got %+v", notices)
+	}
+	phone := report.WhatToDoAbout(notices[0])
+	if strings.HasPrefix(phone, "Nothing") || strings.Contains(phone, "alert follows") || !strings.Contains(phone, "Check IBKR") {
+		t.Errorf("phone advice for a late partial fill: %s", phone)
+	}
+}
+
+// The envelope-only reader applies nothing of a fill the log marks refused
+// to its simulated gate, so a later accepted fill still counts, and the sale
+// stays in doubt (docs/manual/alerts-and-dashboard.md, "What triggers an
+// alert").
+func TestEnvelopeReaderAppliesNoRefusedFill(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.twFill(1, "refused", "sale", 20)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:refused", day(1),
+		event.InputRefusedPayload{InputID: "refused", InputType: event.FillEventType, Reason: "the engine refused it"})
+	s.twFill(2, "accepted", "sale", 5)
+	s.lifecycle(2, "ended", "sale", event.OrderLifecycleStatusCanceled)
+	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
+	if len(failed) != 1 {
+		t.Fatalf("want one failed sale, got %+v", failed)
+	}
+	checkUnreconciledSale(t, failed[0], "counted 5 of 20", "15 unfilled")
+}
+
+// The envelope-only reader raises no sale failure from a cancellation the
+// log marks refused (docs/manual/alerts-and-dashboard.md, "What triggers an
+// alert").
+func TestEnvelopeReaderRaisesNoFailureFromARefusedCancellation(t *testing.T) {
+	s := newStream(t)
+	s.salePlanned(0, "sale")
+	s.saleReleased(0, "sale", true)
+	s.lifecycle(1, "refused", "sale", event.OrderLifecycleStatusCanceled)
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:refused", day(1),
+		event.InputRefusedPayload{InputID: "refused", InputType: event.OrderLifecycleEventType, Reason: "the engine refused it"})
+	if failed := ofKind(alertsOf(t, s), report.KindSaleFailed); len(failed) != 0 {
+		t.Errorf("a refused cancellation raised %+v", failed)
+	}
+}
+
+// A mark the envelope-only reader cannot trust, at a version it does not
+// read or naming an input other than its own, names every input, so no
+// fill counts firmly (ADR 0015; fail closed, AGENTS.md).
+func TestAnUntrustedRefusalMarkNamesEveryInput(t *testing.T) {
+	cases := map[string]func(*stream){
+		"unknown version": func(s *stream) {
+			s.add(event.InputRefusedEventType, 99, "input-refused:x", day(1),
+				event.InputRefusedPayload{InputID: "other", InputType: event.FillEventType, Reason: "r"})
+		},
+		"another input": func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:x", day(1),
+				event.InputRefusedPayload{InputID: "other", InputType: event.FillEventType, Reason: "r"})
+			s.out[len(s.out)-1].CausationID = "first"
+		},
+	}
+	for name, mark := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.twFill(1, "first", "sale", 5)
+			mark(s)
+			// Only the envelope-only reader: the journal's refuses such a mark.
+			got, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range ofKind(got, report.KindSaleFilled) {
+				if strings.Contains(n.Body, "still to fill") {
+					t.Errorf("an untrusted mark left a firm remainder: %s", n.Body)
+				}
+			}
+		})
+	}
+}
+
+// A terminal report on a released sale that the engine refused, or that
+// does not read, may mean IBKR ended the order, so a later fill notice
+// states no firm remainder (docs/manual/alerts-and-dashboard.md, "What
+// triggers an alert").
+func TestARefusedOrUnreadableEndLeavesNoFirmRemainder(t *testing.T) {
+	for _, name := range []string{"refused", "unreadable"} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale")
+			s.saleReleased(0, "sale", true)
+			s.lifecycle(1, "end", "sale", event.OrderLifecycleStatusCanceled)
+			if name == "refused" {
+				s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(1),
+					event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: "the engine refused it"})
+			} else {
+				s.rewrite(len(s.out)-1, map[string]any{"client_order_id": "sale", "status": 7})
+			}
+			s.twFill(2, "first", "sale", 5)
+			got, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			notices := ofKind(got, report.KindSaleFilled)
+			if len(notices) != 1 {
+				t.Fatalf("want one fill notice, got %+v", got)
+			}
+			if strings.Contains(notices[0].Body, "still to fill") || !strings.Contains(notices[0].Body, "IBKR") {
+				t.Errorf("a firm remainder after a refused or unreadable end: %s", notices[0].Body)
+			}
+		})
+	}
+}
+
+// A late fill of the incident's sale the approval carries in is no fill of
+// an ordinary carried order: the earlier run's count is stale, so it puts
+// this log's released sales in doubt (docs/manual/alerts-and-dashboard.md,
+// "What triggers an alert").
+func TestCarriedSaleFillPutsSalesInDoubt(t *testing.T) {
+	s := newStream(t)
+	s.approveIncidentAt(0, 7, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{"carried"}, nil)
+	var p event.OperatorRunApprovedPayload
+	if err := json.Unmarshal(s.out[len(s.out)-1].Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	p.IncidentInForce.SaleClientOrderID = "carried"
+	s.rewrite(len(s.out)-1, p)
+	s.salePlanned(1, "sale")
+	s.saleReleased(1, "sale", true)
+	s.twFill(1, "first", "sale", 6)
+	s.lifecycle(2, "end", "sale", event.OrderLifecycleStatusCanceled)
+	s.twFill(3, "carried-fill", "carried", 4)
+	failed := ofKind(alertsOf(t, s), report.KindSaleFailed)
+	if len(failed) != 1 || strings.Contains(failed[0].Body, "14 unfilled in the log") || !strings.Contains(failed[0].Body, "Check IBKR") {
+		t.Fatalf("a carried sale's fill left the sale firm: %+v", failed)
 	}
 }

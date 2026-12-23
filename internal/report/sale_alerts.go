@@ -123,6 +123,13 @@ func (sl *sale) unknownOutcome(account, instance string, incident *incidentSale)
 		sl.released.ClientOrderID, sl.released.InstrumentID, handSaleSteps(account, instance, incident.adviceFor(sl.planned.Tag)))
 }
 
+// complete reports whether the log shows the sale filled in full with
+// nothing disputing the count; any doubt is not completion (fail closed,
+// AGENTS.md).
+func (sl *sale) complete() bool {
+	return sl.filled >= sl.released.Quantity && !sl.disputed && !sl.unmatchedFill
+}
+
 // completeOutcome is what a refused report on a sale the log shows filled in
 // full can mean: more shares sold than planned, never an unfilled sale (ADR
 // 0019, amended 2026-10-15).
@@ -146,7 +153,7 @@ func (sl *sale) completeOutcome() string {
 // (docs/manual/alerts-and-dashboard.md, "What triggers an alert"). Never
 // trust a partially decoded order ID. A readable fill for a planned order
 // that is not a sale (in planned) says nothing about any sale.
-func (s sales) fill(account string, e event.Envelope, accepted, decided bool, planned map[string]bool, counted map[string]string) (Alert, bool) {
+func (s sales) fill(account string, e event.Envelope, accepted, decided bool, planned map[string]bool, counted map[string]string) (func() Alert, bool) {
 	var p event.TargetWeightFillPayload
 	err := read(e, targetWeightFillVersions, &p)
 	sl := s[p.ClientOrderID]
@@ -154,7 +161,7 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 		if !s.reused(counted, p) && decided && accepted && p.AccountID == account {
 			counted[p.FillID] = p.ClientOrderID
 		}
-		return Alert{}, false
+		return nil, false
 	}
 	if err != nil || sl == nil || sl.released == nil {
 		for _, candidate := range s {
@@ -163,57 +170,60 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, pl
 				candidate.unmatchedFill = true
 			}
 		}
-		return Alert{}, false
+		return nil, false
 	}
 	if s.reused(counted, p) {
-		return Alert{}, false
+		return nil, false
 	}
 	if !decided {
 		sl.unreconciled, sl.disputed = true, true
-		return Alert{}, false
+		return nil, false
 	}
 	if p.AccountID != account {
 		sl.unreconciled = true
-		return Alert{}, false
+		return nil, false
 	}
 	if counted, ok := sl.fills[p.FillID]; ok {
 		if !counted.SameExecution(p) {
 			sl.unreconciled, sl.disputed = true, true
 		}
-		return Alert{}, false
+		return nil, false
 	}
 	if p.QuantityScale != sl.released.QuantityScale || p.Quantity > sl.released.Quantity-sl.filled {
 		sl.unreconciled = true
-		return Alert{}, false
+		return nil, false
 	}
 	if !accepted {
 		sl.unreconciled = true
-		return Alert{}, false
+		return nil, false
 	}
 	counted[p.FillID] = p.ClientOrderID
 	sl.fills[p.FillID] = p
 	sl.filled += p.Quantity
-	want := sl.released.Quantity
-	filled, wanted := event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale)
-	// A firm remainder only while the order may still fill and nothing
-	// disputes the count (docs/manual/alerts-and-dashboard.md, "What
-	// triggers an alert").
-	var state string
-	switch {
-	case sl.unreconciled:
-		state = "but the reported fill quantities cannot be reconciled, so Check IBKR for this order and all its executions"
-	case sl.filled >= want:
-		state = "the sale is complete"
-	case sl.failed:
-		state = "but IBKR has already ended the order, so the rest may never fill; Check IBKR for its executions before acting"
-	default:
-		state = fmt.Sprintf("%s still to fill", event.FormatQuantity(want-sl.filled, p.QuantityScale))
-	}
-	return Alert{
-		Key: "sale-filled:" + e.ID + "@" + account, Kind: KindSaleFilled, Severity: Routine, AccountID: account, At: e.EventTime,
-		Title: fmt.Sprintf("%s: sale back to 98%% filled %s of %s (%s)", account, filled, wanted, p.InstrumentID),
-		Body: fmt.Sprintf("Order %s sold %s %s at %.2f at %s (fill %s): %s of %s filled, %s.",
-			p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Price, p.FilledAt.UTC().Format(time.RFC3339), p.FillID, filled, wanted, state),
+	want, got := sl.released.Quantity, sl.filled
+	filled, wanted := event.FormatQuantity(got, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale)
+	// The notice is written once the whole log is read: a firm remainder
+	// only while the order may still fill and nothing in the log disputes
+	// the count, and completion only while nothing disputes it
+	// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+	return func() Alert {
+		var state string
+		switch {
+		case sl.unreconciled:
+			state = "but the reported fill quantities cannot be reconciled, so Check IBKR for this order and all its executions"
+		case got >= want:
+			state = "the sale is complete"
+		case sl.failed:
+			state = "but IBKR has already ended the order, so the rest may never fill; Check IBKR for its executions before acting"
+		default:
+			state = fmt.Sprintf("%s still to fill", event.FormatQuantity(want-got, p.QuantityScale))
+		}
+		return Alert{
+			Key: "sale-filled:" + e.ID + "@" + account, Kind: KindSaleFilled, Severity: Routine, AccountID: account, At: e.EventTime,
+			Title: fmt.Sprintf("%s: sale back to 98%% filled %s of %s (%s)", account, filled, wanted, p.InstrumentID),
+			Body: fmt.Sprintf("Order %s sold %s %s at %.2f at %s (fill %s): %s of %s filled, %s.",
+				p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Price, p.FilledAt.UTC().Format(time.RFC3339), p.FillID, filled, wanted, state),
+		}
 	}, true
 }
 
@@ -268,7 +278,7 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 	}
 	// A full count is completion only when nothing disputes the count; an
 	// excess fill still leaves the sale complete (more sold, not less).
-	if sl.filled == want && !sl.disputed && !sl.unmatchedFill {
+	if sl.complete() {
 		a.Title = fmt.Sprintf("%s: sale back to 98%% complete after IBKR reported %s (%s)", account, p.Status, p.InstrumentID)
 		a.Body += " Including late fills, the sale is complete in the log. Do not place another order. Verify the executions at IBKR."
 		return a

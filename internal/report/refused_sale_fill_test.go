@@ -237,10 +237,11 @@ func TestAFillTheEngineRefusesCountsNothingTowardTheSale(t *testing.T) {
 				cancelErr := r.status(50, o, event.OrderLifecycleStatusCanceled)
 				alerts, unread = r.readAlerts(path.journal)
 				failed := ofKind(alerts, report.KindSaleFailed)
-				// Only the journal can tell that the engine refused this
-				// matching cancellation of an unsent order (ADR 0026).
-				if path.journal && cancelErr != nil {
-					if len(failed) != 0 || len(unread) != 2 {
+				// The engine refused this matching cancellation of an unsent
+				// order (ADR 0026): the journal reads its verdict, the
+				// envelope-only reader its mark, so neither raises a failure.
+				if cancelErr != nil {
+					if len(failed) != 0 || path.journal && len(unread) != 2 {
 						t.Errorf("refused cancellation: failures %+v, unread %+v", failed, unread)
 					}
 					return

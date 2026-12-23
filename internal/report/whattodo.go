@@ -134,9 +134,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale back to 98%% released, not sent (%s)",
 		"If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR.", nil, &byHand{}},
 	{"%s: sale back to 98%% filled %s of %s (%s)",
-		"Nothing, unless it stops partway: then a sale back to 98% failed alert follows.", nil, &byHand{exempt: map[string]allowance{
-			"": {"it tells of the alert that follows a stopped sale, and orders no sale", []string{"a sale back to 98% failed alert"}},
-		}}},
+		"Check IBKR for this order and its executions before acting: a fill after IBKR ended the order, or one whose count is in doubt, may bring no further alert.", nil, nil},
 	{"%s: sale back to 98%% failed (%s, %s)",
 		"Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale (\"Selling by hand safely\", step 1; the kill switch does not stop the sale back to 98%).", nil, &byHand{}},
 	{"%s: sale back to 98%% complete after IBKR reported %s (%s)",

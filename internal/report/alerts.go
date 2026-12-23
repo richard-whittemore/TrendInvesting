@@ -381,8 +381,17 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		incident.retirements.Observe(e)
 		engineReads, decided := reports.accepted[i]
 		if engine != nil {
-			engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
 			decided = !marks.names(e.ID)
+			if e.Type == event.FillEventType && !decided {
+				// A fill the log marks refused, or may, applies nothing to the
+				// simulated gate and reserves no fill ID, but still names its
+				// order (refusedReport); the sale stays in doubt (fill,
+				// undecided).
+				engine.refusedReport(e)
+				engineReads = false
+			} else {
+				engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
+			}
 		}
 		switch e.Type {
 		case event.AccountSnapshotEventType:
@@ -421,8 +430,11 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			inForce, ordersUnknown = nil, false
 			incident.approved(p.IncidentInForce)
 			if in := p.IncidentInForce; in != nil {
-				for _, id := range append(slices.Clone(in.ScopeOrderIDs), in.SaleClientOrderID) {
-					if id != "" {
+				// The incident's own sale is not one: a late fill of it makes
+				// the earlier run's count stale, so it reads as unmatched and
+				// puts this log's sales in doubt (sales.fill).
+				for _, id := range in.ScopeOrderIDs {
+					if id != "" && id != in.SaleClientOrderID {
 						plannedIDs[id] = true
 					}
 				}
@@ -578,12 +590,29 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		case event.FillEventType:
 			// An unread fill raises no sale alert. UnreadReportAlerts
 			// pages it (ADR 0019, "Alerting").
-			if a, ok := pending.fill(account, e, engineReads, decided, plannedIDs, countedFills); ok {
-				out = append(out, a)
+			if write, ok := pending.fill(account, e, engineReads, decided, plannedIDs, countedFills); ok {
+				text[len(out)] = write
+				out = append(out, Alert{})
 			}
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
-			if !engineReads || read(e, lifecycleVersions, &p) != nil {
+			// A report that does not read may have ended any released sale,
+			// and one the engine refused (or the log marks refused) ends
+			// nothing but may have ended the sale it names: either leaves
+			// that sale in doubt, so no notice states a firm remainder
+			// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+			if read(e, lifecycleVersions, &p) != nil {
+				for _, sl := range pending {
+					if sl.released != nil {
+						sl.unreconciled = true
+					}
+				}
+				continue
+			}
+			if !engineReads || engine != nil && marks.ids[e.ID] {
+				if sl := pending[p.ClientOrderID]; sl != nil && sl.released != nil && p.Terminal() {
+					sl.unreconciled = true
+				}
 				continue
 			}
 			if sl := pending.lifecycle(p); sl != nil {
@@ -1678,10 +1707,13 @@ func refusalMarksOf(envelopes []event.Envelope) refusalMarks {
 		if e.Type != event.InputRefusedEventType {
 			continue
 		}
+		// Only a mark at a version this build reads, naming the input it
+		// was caused by when it says, is trusted (ADR 0015).
 		var p struct {
 			InputID string `json:"input_id"`
 		}
-		if json.Unmarshal(e.Payload, &p) != nil || p.InputID == "" {
+		supported := e.SchemaVersion == event.InputRefusedSchemaVersion || e.SchemaVersion == event.InputProcessingFailedVersion
+		if !supported || json.Unmarshal(e.Payload, &p) != nil || p.InputID == "" || (e.CausationID != "" && e.CausationID != p.InputID) {
 			m.all = true
 			continue
 		}
