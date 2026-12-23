@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -428,8 +429,8 @@ func TestSuppliedProfileRejectsBuildDependentSources(t *testing.T) {
 // TestAuditSkipsNonPackageDirectories distinguishes trees outside the Go
 // wildcard from build-dependent packages (docs/development.md, "The uncovered-branch audit").
 func TestAuditSkipsNonPackageDirectories(t *testing.T) {
-	t.Parallel()
-	for _, dir := range []string{"testdata", "_skip", ".hidden", "nested"} {
+	setIgnoredSourceEnv(t)
+	for _, dir := range []string{"testdata", "_skip", ".hidden", "nested", "vendor/example.org/p"} {
 		t.Run(dir, func(t *testing.T) {
 			root := auditRoot(t)
 			base := "internal/x/" + dir + "/"
@@ -548,7 +549,7 @@ func TestGeneratedProfileRegistersCacheInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(executable, "-test.run=^TestGeneratedProfileRegistersCacheInputs$", "-test.testlogfile="+log)
-	cmd.Env = append(os.Environ(), fixtureEnv+"="+root, profileEnv+"=", "GOENV=off", "GOWORK=off", "GOFLAGS=-p=2")
+	cmd.Env = append(os.Environ(), fixtureEnv+"="+root, profileEnv+"=", "COVERAGE_AUDIT_CACHE_PROBE=1", "GOENV=off", "GOWORK=off", "GOFLAGS=-p=2")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generate fixture profile: %v\n%s", err, out)
 	}
@@ -561,6 +562,38 @@ func TestGeneratedProfileRegistersCacheInputs(t *testing.T) {
 		if !strings.Contains(string(raw), "stat "+path) && !strings.Contains(string(raw), "open "+path) {
 			t.Errorf("parent test did not register %s with Go's test cache", name)
 		}
+	}
+	// A directory listing is what makes an added or deleted file change the key.
+	if dir := filepath.Join(root, "docs", "manual") + "\n"; !strings.Contains(string(raw), "open "+dir) {
+		t.Errorf("parent test did not register the docs/manual listing with Go's test cache")
+	}
+	// The nested run inherits the environment, so each variable is part of the key.
+	if !strings.Contains(string(raw), "getenv COVERAGE_AUDIT_CACHE_PROBE\n") {
+		t.Errorf("parent test did not register the inherited environment with Go's test cache")
+	}
+}
+
+// TestRegisterProfileInputsToleratesDanglingLinks registers a symbolic link
+// itself, so a broken link in a local environment cannot stop the audit
+// (docs/development.md, "The uncovered-branch audit").
+func TestRegisterProfileInputsToleratesDanglingLinks(t *testing.T) {
+	root := auditRoot(t)
+	if err := os.MkdirAll(filepath.Join(root, ".venv", "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "missing"), filepath.Join(root, ".venv", "bin", "python")); err != nil {
+		t.Fatal(err)
+	}
+	registerProfileInputs(t, root)
+}
+
+// TestNestedProfileRunBypassesTestCache keeps the nested run from replaying a
+// cached package result whose inputs Go cannot see, such as a script a test
+// runs through a shell (docs/development.md, "The uncovered-branch audit").
+func TestNestedProfileRunBypassesTestCache(t *testing.T) {
+	args := profileArgs("out")
+	if !slices.Contains(args, "-count=1") {
+		t.Fatalf("nested go test arguments %q lack -count=1", args)
 	}
 }
 

@@ -253,7 +253,7 @@ func profile(t *testing.T, root string) string {
 	}
 	registerProfileInputs(t, root)
 	path := filepath.Join(t.TempDir(), "audit.out")
-	cmd := exec.Command("go", "test", "-covermode=count", "-coverprofile="+path, auditedPackages)
+	cmd := exec.Command("go", profileArgs(path)...)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), childEnv+"=1", "GOTOOLCHAIN=local")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -262,13 +262,27 @@ func profile(t *testing.T, root string) string {
 	return path
 }
 
+// profileArgs are the nested go test arguments that write the profile to path.
+func profileArgs(path string) []string {
+	// -count=1: a package's cached result could replay counters from inputs Go
+	// cannot see, such as a script a test runs through a shell.
+	return []string{"test", "-count=1", "-covermode=count", "-coverprofile=" + path, auditedPackages}
+}
+
 // registerProfileInputs makes the nested run's repository inputs visible to
 // Go's test cache (docs/development.md, "The uncovered-branch audit"). Tests
 // under internal/ also read adapter fixtures, deployment files and manuals.
-// WalkDir registers directory listings for additions and removals, and Stat
-// registers edits to existing files, including go.mod and go.sum.
+// WalkDir registers directory listings for additions and removals, and Lstat
+// registers edits to existing files, including go.mod and go.sum. Lstat
+// registers a symbolic link itself, so a broken link cannot stop the audit;
+// any other walk or stat error still does. Each inherited environment
+// variable is read so the nested run's environment is part of the key.
 func registerProfileInputs(t *testing.T, root string) {
 	t.Helper()
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		os.Getenv(key)
+	}
 	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -277,7 +291,7 @@ func registerProfileInputs(t *testing.T, root string) {
 			return filepath.SkipDir
 		}
 		if !entry.IsDir() {
-			_, err = os.Stat(path)
+			_, err = os.Lstat(path)
 		}
 		return err
 	}); err != nil {
@@ -381,6 +395,11 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 			// not hide a package (docs/development.md, "The uncovered-branch audit").
 			name := entry.Name()
 			if name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
+			// The wildcard matches a vendor directory itself but no package
+			// beneath it.
+			if filepath.Base(filepath.Dir(path)) == "vendor" {
 				return filepath.SkipDir
 			}
 			info, err := os.Stat(filepath.Join(path, "go.mod"))
