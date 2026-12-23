@@ -17,10 +17,13 @@
 # The candidate tree is this checkout, so each declaration's ADR or manual
 # section is looked up in it; the committed declarations file is passed
 # only when it exists, since the engine refuses an empty one. The engine's
-# report is printed, and in a GitHub Actions run also written to the run's
-# summary page; the engine's exit status is this script's, so any
-# undeclared difference, or a log it cannot replay, fails the step that
-# runs it (fail closed, AGENTS.md rule 5).
+# report alone is printed on standard output, the checks and messages on
+# standard error, the engine's own standard error included, and in a GitHub
+# Actions run the report and this check's result are also written to the
+# run's summary page. Preserve a non-zero engine status. Even on exit 0 the
+# report must end in a single complete PASS and the engine's standard error
+# hold no verdict line, and neither may hold unreadable text (verdict.py;
+# fail closed, AGENTS.md rule 5).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -45,17 +48,36 @@ if command -v sha256sum >/dev/null 2>&1; then check=(sha256sum -c); else check=(
 
 args=(shadow-replay -repo "$root")
 if test -f "$logs/expected.json"; then args+=(-expected "$logs/expected.json"); fi
-report=$(mktemp)
-trap 'rm -f "$report"' EXIT
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 status=0
-"$engine" "${args[@]}" "$logs" >"$report" 2>&1 || status=$?
-cat "$report"
+"$engine" "${args[@]}" "$logs" >"$tmp/report" 2>"$tmp/messages" || status=$?
+cat "$tmp/messages" >&2
+cat "$tmp/report"
+# The report is judged alone, and the engine's standard error must hold no
+# verdict line, so a message cannot join or hide a FAIL.
+verdict=FAIL
+if test "$status" -ne 0; then
+  why="the engine exited $status"
+elif ! python3 "$root/scripts/shadow-replay/verdict.py" <"$tmp/report"; then
+  why="engine exited 0 but the report lacks a single complete final PASS or holds unreadable text"
+elif ! python3 "$root/scripts/shadow-replay/verdict.py" --none <"$tmp/messages"; then
+  why="engine exited 0 but its standard error holds a verdict line or unreadable text"
+else
+  verdict=PASS
+fi
 if test -n "${GITHUB_STEP_SUMMARY:-}"; then
   {
     echo '### Shadow replay of the committed synthetic logs'
     echo '```text'
-    cat "$report"
+    cat "$tmp/report"
     echo '```'
+    echo "Result of this check: $verdict"
+    if test "$verdict" = FAIL; then echo "($why)"; fi
   } >>"$GITHUB_STEP_SUMMARY"
 fi
-exit "$status"
+if test "$status" -ne 0; then exit "$status"; fi
+if test "$verdict" != PASS; then
+  echo "replay-committed-logs: $why" >&2
+  exit 1
+fi
