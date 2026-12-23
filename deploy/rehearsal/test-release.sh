@@ -12,6 +12,17 @@
 # that record their calls; no network, no root, no systemd. The fake programs
 # are ELF headers for this machine followed by text, never executed.
 set -euo pipefail
+
+# With no argument run every section. Each shard starts this script afresh,
+# so a section must set up its own server (docs/development.md, "What CI runs").
+if test "$#" -gt 1; then echo "usage: $0 [section]" >&2; exit 2; fi
+wanted=${1-all}
+matched=false
+section() {
+  if test "$wanted" != all && test "$wanted" != "$1"; then return 1; fi
+  matched=true
+}
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 script=$repo/deploy/release.sh
@@ -286,6 +297,35 @@ all_are() { # description build: every program in bin is that build's
   for p in $programs; do expect "$1: $p" "echo $p $2" "$(installed "$p")"; done
 }
 
+says() { grep -Fq -- "$2" "$work/out" || fail "$1 does not say '$2': $(cat "$work/out")"; }
+
+# A build saved by the six-program ti-release (marker "six", no
+# ti-gateway-heal or universe-rank: those were installed by provision.sh
+# services) is a valid build to upgrade from, roll back to and put back; every
+# program it lists is still checked (docs/manual/server.md, "Installing a
+# release").
+make_six() { # TAG: the saved build as the six-program ti-release kept it
+  local d=$TI_PREFIX/releases/$1
+  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
+  grep -v -e ti-gateway-heal -e universe-rank "$d/checksums.txt" >"$work/six" && mv "$work/six" "$d/checksums.txt"
+  printf 'six\n' >"$d/.programs"
+  rm -f "$d/.tags"
+}
+
+# The six-program ti-release, installing a release built from the eight-name
+# list, keeps that release's whole checksums.txt but only its own six
+# programs: a listed ti-gateway-heal or universe-rank whose file is absent is
+# not carried, so the build is still valid to upgrade from, roll back to and
+# put back (docs/manual/server.md, "Installing a release").
+make_six_full_sums() { # TAG: the saved build with all eight checksum lines
+  local d=$TI_PREFIX/releases/$1
+  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
+  printf 'six\n' >"$d/.programs"
+  rm -f "$d/.tags"
+}
+
+if section engine; then
+
 # Engine installation is an explicit fresh-run step (ADR 0027 §6;
 # docs/manual/server.md, Installing a release).
 fresh_server
@@ -426,7 +466,6 @@ pair() {
   expect "$1: the engine" "echo ti-engine $2" "$(installed ti-engine)"
   expect "$1: operator" "echo operator $3" "$(installed operator)"
 }
-says() { grep -Fq -- "$2" "$work/out" || fail "$1 does not say '$2': $(cat "$work/out")"; }
 fresh_server
 expect "a plain release over another engine build" 0 "$(run v1.0.0)"
 pair "a plain release over another engine build" hand hand
@@ -733,6 +772,10 @@ expect "without gh the install is refused" nonzero "$(nonzero "$(TI_GH=$work/stu
 grep -q "gh" "$work/out" || fail "the refusal without gh does not name gh: $(cat "$work/out")"
 expect "bin untouched without gh" "echo ti-engine hand" "$(installed ti-engine)"
 not_current "no release recorded without gh" v1.0.0
+
+fi
+
+if section verification; then
 
 # The shadow-replay result blocks the engine and nothing else
 # (docs/manual/shadow-replay.md, "In the release and nightly on main"): --engine
@@ -1176,6 +1219,10 @@ if grep -q "ALERT" "$work/out"; then fail "a false ALERT during a legitimate swa
 test -d "$TI_PREFIX/releases/.replaced" && test -d "$TI_PREFIX/releases/.lock" || fail "the refused run disturbed the lock or .replaced"
 rm -rf "$TI_PREFIX/releases/.lock" "$TI_PREFIX/releases/.replaced"
 
+fi
+
+if section rollback; then
+
 # Initial snapshots restore only valid one-line BUILD identities
 # (docs/manual/server.md, Installing a build).
 for identity in missing empty slash overlong nul trailing-nul extra-newline embedded-newline non-ascii valid no-newline boundary; do
@@ -1441,18 +1488,6 @@ grep -v ti-gateway-start "$work/rel/v1.3.0/checksums.txt" >"$work/five" && mv "$
 expect "a freshly fetched release without the sixth program is refused" nonzero "$(nonzero "$(run --engine v1.3.0)")"
 make_release v1.3.0
 
-# A build saved by the six-program ti-release (marker "six", no
-# ti-gateway-heal or universe-rank: those were installed by provision.sh
-# services) is a valid build to upgrade from, roll back to and put back; every
-# program it lists is still checked (docs/manual/server.md, "Installing a
-# release").
-make_six() { # TAG: the saved build as the six-program ti-release kept it
-  local d=$TI_PREFIX/releases/$1
-  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
-  grep -v -e ti-gateway-heal -e universe-rank "$d/checksums.txt" >"$work/six" && mv "$work/six" "$d/checksums.txt"
-  printf 'six\n' >"$d/.programs"
-  rm -f "$d/.tags"
-}
 # A rollback to it puts back the ti-gateway-heal and universe-rank that were
 # installed before the upgrade, and drops the kept copies once put back.
 fresh_server
@@ -1591,17 +1626,6 @@ expect "the previous ti-gateway-heal is put back after the failed upgrade" "echo
 expect "the previous universe-rank is put back after the failed upgrade" "echo universe-rank previous" "$(installed universe-rank)"
 expect "the six-program reporter is put back after the failed upgrade" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
 
-# The six-program ti-release, installing a release built from the eight-name
-# list, keeps that release's whole checksums.txt but only its own six
-# programs: a listed ti-gateway-heal or universe-rank whose file is absent is
-# not carried, so the build is still valid to upgrade from, roll back to and
-# put back (docs/manual/server.md, "Installing a release").
-make_six_full_sums() { # TAG: the saved build with all eight checksum lines
-  local d=$TI_PREFIX/releases/$1
-  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
-  printf 'six\n' >"$d/.programs"
-  rm -f "$d/.tags"
-}
 fresh_server
 run --engine v1.0.0 >/dev/null
 make_six_full_sums v1.0.0
@@ -1828,6 +1852,10 @@ if command -v actionlint >/dev/null 2>&1; then
   (cd "$repo" && actionlint .github/workflows/release-tag.yml) || fail "actionlint rejects the tag workflow"
 fi
 
+fi
+
+if section maintenance; then
+
 # The maintenance window (docs/manual/server.md, "Installing a release"): a
 # release opens a window sized to its own worst case, waits for the 1-to-3
 # minutes after a 5-minute mark so no reporter firing lands on a program being
@@ -2012,6 +2040,8 @@ expect "a second release" 0 "$(run --engine v1.1.0)"
 expect "a rollback with the older reporter unit" 0 "$(run --rollback)"
 unset TI_UNIT_DIR
 
+fi
+
 # Installing by class and the tag each program is on (docs/manual/server.md,
 # "Installing by class").
 class_programs() { "$script" --programs | awk -v c="$1" '$2 == c { print $1 }'; }
@@ -2046,6 +2076,10 @@ asks() {
 }
 wednesday=2026-12-16T16:00:00Z saturday=2026-12-19T16:00:00Z
 auto_names=$(xargs <<<"$auto") weekend_names=$(xargs <<<"$weekend")
+
+old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
+
+if section classes; then
 
 # A weekday install moves the auto class and leaves the rest; the weekend
 # programs stay due until Saturday's install of the same tag.
@@ -2123,7 +2157,6 @@ done
 # A server from before the tags: the release's own programs are known by their
 # checksums, and the hand-built engine and operator are unknown. A program that
 # is not the recorded build's is unknown too, so the decision refuses.
-old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
 fresh_server
 run v1.0.0 >/dev/null
 run v1.1.0 >/dev/null
@@ -2341,6 +2374,11 @@ for at in current moved; do
     test ! -e "$TI_PREFIX/releases/v1.1.0/$kept" || fail "a rollback writes $at with the used copy $kept still there"
   done
 done
+
+fi
+
+if section state; then
+
 # A run killed at any of its state writes never leaves current naming a build
 # that is not the one installed once the next run has looked: --status says
 # which build is in, and either build installs whole and rolls back to the other
@@ -2543,6 +2581,10 @@ rm -r "$TI_PREFIX/releases/.lock"
 run v1.1.0 >/dev/null
 expect "rollback once the current tag is back" 0 "$(run --rollback)"
 on "rollback once the current tag is back" v1.0.0 v1.0.0
+
+fi
+
+if section durability; then
 
 # The mark is on disk before the first program is replaced, and everything a
 # finished run leaves is on disk before the mark goes, so a power cut never
@@ -2963,6 +3005,10 @@ for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback"
   says "ti-release $args" "usage:"
 done
 
+fi
+
+if section confirm; then
+
 # --confirm asks a program once more just before anything is replaced
 # (docs/manual/server.md, "Asking again before the swap").
 unset TI_RELEASE_CONFIRM_WAIT
@@ -3242,5 +3288,8 @@ for args in "--confirm" "--confirm $confirm" "v1.1.0 --confirm" "--confirm $conf
   says "ti-release $args" "usage:"
 done
 
+fi
+
+if ! "$matched"; then echo "test-release: unknown section $wanted" >&2; exit 2; fi
 if test "$failures" -ne 0; then echo "$failures failure(s)" >&2; exit 1; fi
 echo "test-release: ok"
