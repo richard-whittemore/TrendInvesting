@@ -140,7 +140,7 @@ type pythonStandIn struct {
 }
 
 func (p pythonStandIn) Run(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
-	if name == "python3" {
+	if filepath.Base(name) == "python3" {
 		return p.pip.Run(ctx, dir, env, name, args...)
 	}
 	return p.inner.Run(ctx, dir, env, name, args...)
