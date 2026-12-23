@@ -63,7 +63,9 @@ type gatewayEvidence struct {
 	// Only IBC can establish a logout for a journal outage. Loss evidence
 	// can disappear without proving either logout or recovery (server.md,
 	// "The Gateway is logged out").
-	ibcOut          bool
+	ibcOut bool
+	// ibkrUnreachable selects wording only, from this firing's evidence; it
+	// never changes detection or persists (docs/manual/server.md, "Gateway healer").
 	ibkrUnreachable bool
 	// recoveredAt is the time of the newest positive event the journals show:
 	// IBC's completed login when it is IBC's newest login event, or the
