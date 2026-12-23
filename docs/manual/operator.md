@@ -609,12 +609,15 @@ ADR 0026, point 5). A restart
 mid-rebalance sends nothing for that decision time until you clear it, so a
 log that ends mid-rebalance prints the rebalance, its phase (`sells-working`:
 its sells were working and its buys never planned; `buys-working`: its buys
-were working) and the clearance to record. End each order at IBKR before the
-fresh run starts, and record the clearance before you start the adapter (the
-runbook's "A restart mid-rebalance" has the steps):
+were working), the clearance to record, and the order to do it in. The fresh
+run refuses IBKR's report on those orders and the adapter stops, so every
+order must have ended at IBKR **before** the adapter starts on the fresh run.
+The message numbers the steps of the runbook's "A restart mid-rebalance",
+which has the detail (when a check fails, and what differs if an engine is
+still running):
 
 ```
-run-2026-10-30.log ends mid-rebalance: targets-decided:<account>:2026-10-30T20:00:00Z, decided at 2026-10-30T20:00:00Z, sells-working, orders <id>, <id> not terminal; the fresh run sends nothing for it, and decides no later month, until you deal with each order at IBKR and clear it with `operator rebalance-cleared -decision targets-decided:<account>:2026-10-30T20:00:00Z -orders <id>,<id>` (docs/runbooks/missed-rebalance.md)
+run-2026-10-30.log ends mid-rebalance: targets-decided:<account>:2026-10-30T20:00:00Z, decided at 2026-10-30T20:00:00Z, sells-working, orders <id>, <id> not terminal; the fresh run sends nothing for it, and decides no later month, until it is cleared. It refuses IBKR's report on these orders and the adapter stops, so every order must have ended at IBKR before the adapter starts on the fresh run. In this order: (1) keep the adapter and the engine stopped, stopping the adapter first; (2) end every order of the program's at IBKR, until none is open or cancel-pending, then wait for the end of the session; (3) check each IBKR execution against `journal-query fills` on the run that released the orders; if any trade is unmatched, uncertain, refused or not recorded, do not clear or restart; (4) write the approval, as this command does; if 1 to 3 were not done, do them before step 5; (5) start the fresh run's engine with it, leaving the adapter stopped; (6) record `operator rebalance-cleared -decision targets-decided:<account>:2026-10-30T20:00:00Z -orders <id>,<id>`; (7) start the adapter (docs/runbooks/missed-rebalance.md, "A restart mid-rebalance")
 ```
 
 The engine checks the approval's rebalance against the log before it starts

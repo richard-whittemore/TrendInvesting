@@ -1249,6 +1249,27 @@ func TestAnIRAApprovalStatesTheRebalanceInProgress(t *testing.T) {
 	if strings.Contains(out, "latched") {
 		t.Errorf("printed %q: an IRA has no latch", out)
 	}
+	// The order of the runbook's "A restart mid-rebalance": every order has
+	// ended at IBKR before the adapter starts on the fresh run, which would
+	// otherwise refuse IBKR's report on it and stop the adapter.
+	rest := out
+	for _, step := range []string{
+		"every order must have ended at IBKR before the adapter starts on the fresh run",
+		"(1) keep the adapter and the engine stopped, stopping the adapter first",
+		"(2) end every order of the program's at IBKR, until none is open or cancel-pending, then wait for the end of the session",
+		"(3) check each IBKR execution against `journal-query fills` on the run that released the orders; if any trade is unmatched, uncertain, refused or not recorded, do not clear or restart",
+		"(4) write the approval, as this command does",
+		"(5) start the fresh run's engine with it, leaving the adapter stopped",
+		"(6) record `operator rebalance-cleared -decision " + decision + " -orders " + strings.Join(orders, ",") + "`",
+		"(7) start the adapter",
+		`docs/runbooks/missed-rebalance.md, "A restart mid-rebalance"`,
+	} {
+		_, after, found := strings.Cut(rest, step)
+		if !found {
+			t.Fatalf("printed %q, want it to say %q after the steps before it", out, step)
+		}
+		rest = after
+	}
 }
 
 // TestAnIRAFirstRunsApprovalStatesNoRebalance: -strategy momentum writes an
