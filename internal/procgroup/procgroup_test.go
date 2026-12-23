@@ -35,10 +35,12 @@ func TestAPidBeyondPidTIsRefused(t *testing.T) {
 		t.Errorf("a signal was sent to target %d", target)
 		return nil
 	}
-	// Held as uint64 so the test compiles where int is 32 bits; a value no
-	// int can hold there is not a pid any caller could pass.
+	// Held as uint64 so the test compiles where int is 32 bits. There no int
+	// holds a pid beyond pid_t, and math.MaxInt is math.MaxInt32, a valid
+	// target checked below, so only the values beyond pid_t that an int can
+	// hold are tried.
 	for _, wide := range []uint64{math.MaxInt32 + 1, 1<<32 + 1, 1 << 32, math.MaxInt} {
-		if wide > math.MaxInt {
+		if wide <= math.MaxInt32 || wide > math.MaxInt {
 			continue
 		}
 		pid := int(wide)
