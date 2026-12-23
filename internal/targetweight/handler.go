@@ -1077,9 +1077,10 @@ func (h *Handler) decodeApproval(in event.Envelope) (event.OperatorRunApprovedPa
 }
 
 // DecodeRecordedBoostApproval checks the approval against the opening
-// configuration and requires Boost's latch (ADR 0026, point 5; ADR 0027,
-// note of 2026-10-28). Callers check startup position. Recovery reads
-// version 1 as recorded, but a fresh run cannot start from it (ADR 0015).
+// configuration and the fresh gate's restore rules (ADR 0019, ADR 0027).
+// The recorded decoder requires exactly one strategy's state, so excluding
+// Momentum leaves a non-nil Boost latch (ADR 0026, point 5). Callers check
+// startup position. Only recovery reads version 1 (ADR 0015).
 func DecodeRecordedBoostApproval(in event.Envelope, configurationHash, accountID string) (event.OperatorRunApprovedPayload, error) {
 	p, err := decodeApprovalForAccount(in, configurationHash, accountID)
 	if err != nil {
@@ -1091,6 +1092,7 @@ func DecodeRecordedBoostApproval(in event.Envelope, configurationHash, accountID
 	return p, nil
 }
 
+// decodeApprovalForAccount validates a recorded approval for the configured account and hash (ADR 0027).
 func decodeApprovalForAccount(in event.Envelope, configurationHash, accountID string) (event.OperatorRunApprovedPayload, error) {
 	// Read by the approval's own decoder, the rule the engine checked the
 	// file by, so a key left out (a momentum state with no

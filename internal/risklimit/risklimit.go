@@ -496,14 +496,8 @@ func (g *Gate) RestoreState(id string, p event.EngineStatePayload, schemaVersion
 // first engine-state record, tags its one sale back to 98%, as RestoreState's
 // first record out of Normal does.
 func (g *Gate) RestoreIncidentState(incidentID, state string, instrumentIDs, cashComponents, orderIDs []string) error {
-	scoped := len(instrumentIDs)+len(cashComponents)+len(orderIDs) > 0
-	switch {
-	case state == event.EngineStateHalted && scoped:
-		return errors.New("risklimit: an approved Halted incident covers the whole account and names no scope")
-	case state == event.EngineStateDegraded && !scoped:
-		return errors.New("risklimit: an approved Degraded incident names its scope instruments, orders or cash components")
-	case state != event.EngineStateHalted && state != event.EngineStateDegraded:
-		return fmt.Errorf("risklimit: an approved incident's state %q is not degraded or halted", state)
+	if err := event.ValidateIncidentScope(state, instrumentIDs, cashComponents, orderIDs); err != nil {
+		return fmt.Errorf("risklimit: %w", err)
 	}
 	return g.tighten(incidentID, state, instrumentIDs, orderIDs, cashComponents)
 }

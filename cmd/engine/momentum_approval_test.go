@@ -202,6 +202,37 @@ func TestAFreshIRARunAfterAStartCutShortReadsThatLogsConfiguration(t *testing.T)
 	}
 }
 
+// Even when an earlier IRA run supplies the state, the cut-short start
+// the owner approves must belong to this account and strategy (ADR 0027 §6).
+func TestFreshMomentumRunRefusesAForeignCutShortStart(t *testing.T) {
+	for name, want := range map[string]string{"account": "DUOTHER", "strategy": "boost"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			first, cfg := paperMomentumOptions(t, dir)
+			if err := startEngine(t, first)(); err != nil {
+				t.Fatal(err)
+			}
+			cut := cfg
+			if name == "account" {
+				cut.AccountID = "DUOTHER"
+			} else {
+				cut = boostConfiguration(t, boostConfigPath)
+				cut.Mode, cut.AccountID = cfg.Mode, cfg.AccountID
+			}
+			writeCutShortStart(t, dir, writeJSON(t, "cut.json", cut), time.Date(2025, time.January, 3, 21, 0, 0, 0, time.UTC))
+			fresh := first
+			fresh.asOf = "2025-01-06T21:00:00Z"
+			fresh.logPath, fresh.outPath = filepath.Join(dir, "fresh.log"), filepath.Join(dir, "fresh.journal")
+			fresh.approvalPath = writeJSON(t, "approval.json", event.OperatorRunApprovedPayload{
+				AccountID: cfg.AccountID, PreviousLog: "cut.log", PreviousLogFinalHash: recoverFile(t, filepath.Join(dir, "cut.log")).FinalRecordHash,
+				ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 6, 13, 0, 0, 0, time.UTC),
+				Momentum: &event.MomentumStateInForce{},
+			})
+			refuse(t, name, fresh, want)
+		})
+	}
+}
+
 // TestAPaperFirstStartCutShortIsResumedNotApprovedWithoutABook: a paper
 // account's first run that crashed before its approval was recorded holds
 // its configuration alone, and no earlier run holds more. A fresh run
@@ -213,6 +244,35 @@ func TestAPaperFirstStartCutShortIsResumedNotApprovedWithoutABook(t *testing.T) 
 	dir := t.TempDir()
 	path, _ := paperIRA(t)
 	asOf := time.Date(2025, time.January, 2, 21, 0, 0, 0, time.UTC)
+	writeCutShortStart(t, dir, path, asOf)
+	recovery := recoverFile(t, filepath.Join(dir, "cut.log"))
+	approval := event.OperatorRunApprovedPayload{
+		AccountID: "DUIRA", PreviousLog: "cut.log", PreviousLogFinalHash: recovery.FinalRecordHash,
+		ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 3, 13, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{},
+	}
+	fresh := func(name string, a event.OperatorRunApprovedPayload) options {
+		opts := momentumOptions(t, dir)
+		opts.mode, opts.configPath, opts.asOf = modePaper, path, "2025-01-03T21:00:00Z"
+		opts.logPath, opts.outPath = filepath.Join(dir, name+".log"), filepath.Join(dir, name+".journal")
+		opts.approvalPath = writeJSON(t, name+".json", a)
+		return opts
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := run(ctx, fresh("no-book", approval), io.Discard)
+	cancel()
+	if err == nil || !strings.Contains(err.Error(), "-resume") || !strings.Contains(err.Error(), "starting book") {
+		t.Fatalf("a hand-written approval with no book after a paper first start cut short: %v, want a refusal naming -resume", err)
+	}
+	withBook := approval
+	withBook.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"}
+	if err := startEngine(t, fresh("with-book", withBook))(); err != nil {
+		t.Fatalf("an approval stating the starting book: %v", err)
+	}
+}
+
+// writeCutShortStart records only the opening configuration (ADR 0027 §6).
+func writeCutShortStart(t *testing.T, dir, path string, asOf time.Time) {
+	t.Helper()
 	comp, err := compose(path, "test-build", asOf)
 	if err != nil {
 		t.Fatal(err)
@@ -229,27 +289,4 @@ func TestAPaperFirstStartCutShortIsResumedNotApprovedWithoutABook(t *testing.T) 
 		t.Fatal(err)
 	}
 	_ = file.Close()
-	recovery := recoverFile(t, filepath.Join(dir, "cut.log"))
-	approval := event.OperatorRunApprovedPayload{
-		AccountID: "DUIRA", PreviousLog: "cut.log", PreviousLogFinalHash: recovery.FinalRecordHash,
-		ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 3, 13, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{},
-	}
-	fresh := func(name string, a event.OperatorRunApprovedPayload) options {
-		opts := momentumOptions(t, dir)
-		opts.mode, opts.configPath, opts.asOf = modePaper, path, "2025-01-03T21:00:00Z"
-		opts.logPath, opts.outPath = filepath.Join(dir, name+".log"), filepath.Join(dir, name+".journal")
-		opts.approvalPath = writeJSON(t, name+".json", a)
-		return opts
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err = run(ctx, fresh("no-book", approval), io.Discard)
-	cancel()
-	if err == nil || !strings.Contains(err.Error(), "-resume") || !strings.Contains(err.Error(), "starting book") {
-		t.Fatalf("a hand-written approval with no book after a paper first start cut short: %v, want a refusal naming -resume", err)
-	}
-	withBook := approval
-	withBook.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"}
-	if err := startEngine(t, fresh("with-book", withBook))(); err != nil {
-		t.Fatalf("an approval stating the starting book: %v", err)
-	}
 }

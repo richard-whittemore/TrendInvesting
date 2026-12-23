@@ -38,6 +38,22 @@ func readConfiguration(entries []journal.Entry, logName string, fields any) (str
 	return env.ID, nil
 }
 
+// CheckCutShortStart checks the identity of the log the owner approved
+// when an earlier run supplies the state in force (ADR 0027 §6).
+func CheckCutShortStart(entries []journal.Entry, accountID, strategyID, logName string) error {
+	var cfg struct {
+		AccountID  string `json:"account_id"`
+		StrategyID string `json:"strategy_id"`
+	}
+	if _, err := readConfiguration(entries, logName, &cfg); err != nil {
+		return err
+	}
+	if cfg.AccountID != accountID || cfg.StrategyID != strategyID {
+		return fmt.Errorf("engine: %s is a cut-short start for account %q and strategy %q, expected account %q and strategy %q (ADR 0027 §6)", logName, cfg.AccountID, cfg.StrategyID, accountID, strategyID)
+	}
+	return nil
+}
+
 // IsMomentumLog reports whether entries were recorded by a momentum run:
 // its configuration input names strategy_id "momentum" (ADR 0026, point 6).
 // A log with no target-weight configuration, a Boost or a Turtle one, is

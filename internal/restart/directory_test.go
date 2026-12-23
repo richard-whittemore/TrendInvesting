@@ -97,6 +97,26 @@ func TestAStartCutShortHoldsNothingPastItsConfiguration(t *testing.T) {
 	}
 }
 
+// An approved start must identify the same account and strategy even
+// when it holds no state (ADR 0027 §6).
+func TestCheckCutShortStartRequiresTheRunsConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		entries           []journal.Entry
+		account, strategy string
+	}{
+		{nil, "joint", event.TargetWeightStrategyBoost},
+		{started(), "DUOTHER", event.TargetWeightStrategyBoost},
+		{started(), "joint", event.TargetWeightStrategyMomentum},
+	} {
+		if err := restart.CheckCutShortStart(tc.entries, tc.account, tc.strategy, "cut.log"); err == nil {
+			t.Errorf("accepted %v for %s/%s", tc.entries, tc.account, tc.strategy)
+		}
+	}
+	if err := restart.CheckCutShortStart(started(), "joint", event.TargetWeightStrategyBoost, "cut.log"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestAnAttemptAtAStartIsALogOfThatStartHoldingNothingPastIt: recorded
 // under the same configuration and build, opening with the same
 // configuration input, if anything; and a log opens with a start when its

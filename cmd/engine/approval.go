@@ -291,9 +291,9 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 			return nil, err
 		}
 		// The approval names latest even when an older run supplies the
-		// latch. Both logs must belong to this Boost account (ADR 0027 §6).
-		if stateLog != latest && comp.strategyID == event.TargetWeightStrategyBoost {
-			if err := restart.CheckApprovedLatch(recovery.Entries, approval, latest); err != nil {
+		// latch or rebalance in progress (ADR 0027 §6).
+		if stateLog != latest {
+			if err := restart.CheckCutShortStart(recovery.Entries, comp.accountID, comp.strategyID, latest); err != nil {
 				return nil, err
 			}
 		}

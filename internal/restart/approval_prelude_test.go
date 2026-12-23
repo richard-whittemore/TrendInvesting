@@ -11,6 +11,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // boostApproval is a recorded Boost approval stating latched and carrying
@@ -174,6 +175,40 @@ func TestRecoveryRefusesABoostRunsRejectedApproval(t *testing.T) {
 			}
 			stated := boostApprovalPayload(true, *tc.offered.IncidentInForce.SaleAttempted)
 			checkBoostRefusal(t, entries, stated, id, run.errs[id].Error())
+		})
+	}
+}
+
+// The handler and every reader must enforce the fresh gate's restore
+// checks before taking any state from an approval (ADR 0019, ADR 0027).
+func TestBoostRecoverySharesTheGatesRestoreRefusals(t *testing.T) {
+	cfg := boostConfiguration(t)
+	for _, name := range []string{"incident", "sale"} {
+		t.Run(name, func(t *testing.T) {
+			gate, err := targetweight.NewGate(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			offered := boostApprovalPayload(true, true)
+			incident := offered.IncidentInForce
+			if name == "incident" {
+				incident.ScopeInstrumentIDs = []string{"SPY"} // Halted covers the whole account.
+				err = gate.RestoreIncident(*incident)
+			} else {
+				incident.SaleRetiredAttempts = -1
+				err = gate.RestoreSaleAttempt(incident.IncidentID, *incident.SaleAttempted, incident.SaleRetiredAttempts)
+			}
+			if err == nil {
+				t.Fatal("the gate restored invalid state")
+			}
+			run := newConfiguredHandlerRun(t, cfg, true)
+			id := "approval:" + name
+			run.apply(id, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, run.hash, offered.ApprovedAt, offered)
+			reason := strings.TrimPrefix(err.Error(), "risklimit: ")
+			if got := run.errs[id]; got == nil || !strings.Contains(got.Error(), reason) {
+				t.Errorf("handler = %v, want the gate's refusal %q", got, reason)
+			}
+			checkBoostRefusal(t, run.recorder.Entries(), boostApprovalPayload(true, true), id, reason)
 		})
 	}
 }
@@ -351,12 +386,15 @@ func TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading(t *testing.T) {
 	snapshot := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "snapshot", Type: event.AccountSnapshotEventType, Source: "adapter"}}
 	wrongConfig := configurationEntry()
 	wrongConfig.Envelope.Sequence = 2
+	lateConfig := configurationEntry()
+	lateConfig.Envelope.Payload = []byte(`{"strategy_id":"boost"}`)
 	for name, entries := range map[string][]journal.Entry{
 		"wrong configuration sequence": {wrongConfig, approval(func(*journal.Entry) {})},
 		"wrong approval sequence":      {configurationEntry(), approval(func(e *journal.Entry) { e.Envelope.Sequence = 3 })},
 		"intervening input":            {configurationEntry(), snapshot, approval(func(*journal.Entry) {})},
 		"first in the log":             {approval(func(*journal.Entry) {})},
 		"after another input":          {snapshot, approval(func(*journal.Entry) {})},
+		"late configuration":           {snapshot, approval(func(*journal.Entry) {}), lateConfig},
 		"recorded as a decision":       {configurationEntry(), approval(func(e *journal.Entry) { e.Kind = journal.KindDecision })},
 		"delivered by the adapter":     {configurationEntry(), approval(func(e *journal.Entry) { e.Envelope.Source = "adapter" })},
 	} {
@@ -365,18 +403,7 @@ func TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading(t *testing.T) {
 				AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(false)},
 				IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false)},
 			}
-			for what, err := range map[string]error{
-				"CheckApprovedLatch":   restart.CheckApprovedLatch(entries, stated, "run-1.log"),
-				"CheckIncidentInForce": restart.CheckIncidentInForce(entries, stated, "run-1.log"),
-				"CheckSaleAttempt":     restart.CheckSaleAttempt(entries, stated, "run-1.log"),
-			} {
-				if err == nil || !strings.Contains(err.Error(), "operator-run-approved:misplaced") || !strings.Contains(err.Error(), "ADR 0027") {
-					t.Errorf("%s = %v, want a refusal naming the approval and citing ADR 0027", what, err)
-				}
-			}
-			if _, err := restart.ReadEndState(entries, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "operator-run-approved:misplaced") {
-				t.Errorf("ReadEndState = %v, want a refusal naming the approval", err)
-			}
+			checkBoostRefusal(t, entries, stated, "operator-run-approved:misplaced", "at input sequence")
 		})
 	}
 }

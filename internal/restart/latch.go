@@ -11,7 +11,8 @@ import (
 
 // CheckApprovedLatch requires the approved log to belong to the approval's
 // account and name Boost (ADR 0027, ADR 0029). It checks the latch against
-// the log's last strategy.targets.decided's latched_after,
+// the log's last strategy.targets.decided's latched_after (only a decision
+// by this run, since recovery inputs have no acceptance record, ADR 0027),
 // or, when that run decided nothing, the latch its own approval stated (ADR
 // 0026, point 5: the latch is restored, never recomputed). A log with
 // neither leaves the approval's latch as the fresh run's start. Both records
@@ -57,7 +58,11 @@ func latchAtEnd(entries []journal.Entry, accountID, logName string) (latched boo
 		env := entries[i].Envelope
 		switch {
 		case env.Type == event.TargetsDecidedEventType:
-			latched, err := decidedLatch(env, logName)
+			if entries[i].Kind != journal.KindDecision {
+				return false, env, false, fmt.Errorf("engine: %s in %s is a recovery input whose acceptance cannot be established (ADR 0027)", env.ID, logName)
+			}
+			config, _ := configurationInput(entries) // approvalStrategy read this input.
+			latched, err := decidedLatch(env, config.ConfigurationHash, accountID, logName)
 			return latched, env, err == nil, err
 		case i == start.approval:
 			return start.latched, env, true, nil
@@ -70,9 +75,13 @@ func latchAtEnd(entries []journal.Entry, accountID, logName string) (latched boo
 // read as readDecision reads a decision (ADR 0015). Every version states it,
 // so a record that leaves it out or null refuses: the latch is restored,
 // never assumed (ADR 0026, point 5).
-func decidedLatch(env event.Envelope, logName string) (bool, error) {
-	if _, err := readDecision[event.TargetsDecidedPayload](env, event.TargetsDecidedVersions(), logName); err != nil {
+func decidedLatch(env event.Envelope, configurationHash, accountID, logName string) (bool, error) {
+	p, err := readDecision[event.TargetsDecidedPayload](env, event.TargetsDecidedVersions(), logName)
+	if err != nil {
 		return false, err
+	}
+	if p.AccountID != accountID || p.StrategyID != event.TargetWeightStrategyBoost || env.ConfigurationHash != configurationHash {
+		return false, fmt.Errorf("engine: %s in %s does not match the opening Boost configuration for %q: decision account %q, strategy %q, configuration hash %q (ADR 0026, point 5)", env.ID, logName, accountID, p.AccountID, p.StrategyID, env.ConfigurationHash)
 	}
 	var stated struct {
 		Boost struct {
@@ -119,6 +128,9 @@ func approvalStrategy(entries []journal.Entry, logName string) (string, error) {
 	}
 	approval, ok := firstApproval(entries)
 	if ok {
+		if entries[0].Kind != journal.KindInput || entries[0].Envelope.Type != event.TargetWeightConfigurationEventType {
+			return "", fmt.Errorf("engine: %s holds run approval %s at input sequence %d but does not open with a target-weight configuration input (ADR 0027)", logName, approval.ID, approval.Sequence)
+		}
 		logName = fmt.Sprintf("%s holding run approval %s", logName, approval.ID)
 	}
 	if err != nil {
@@ -137,6 +149,7 @@ func firstApproval(entries []journal.Entry) (event.Envelope, bool) {
 	return event.Envelope{}, false
 }
 
+// boostStart identifies the account and any latch inherited at startup (ADR 0026, point 5).
 type boostStart struct {
 	account  string
 	approval int // index of the approval, or -1 when the run had none
@@ -150,14 +163,6 @@ type boostStart struct {
 // An adapter cannot supply the engine's source (ADR 0025, point 3).
 func soleApproval(entries []journal.Entry, logName string) (boostStart, error) {
 	start := boostStart{approval: -1}
-	account, err := logAccount(entries, logName)
-	if err != nil {
-		if approval, ok := firstApproval(entries); ok {
-			return start, fmt.Errorf("engine: %s holds run approval %s but its configuration input %s names no readable account (ADR 0027, amended 2026-10-17): %w", logName, approval.ID, entries[0].Envelope.ID, err)
-		}
-		return start, fmt.Errorf("engine: the Boost configuration in %s names no readable account (ADR 0027): %w", logName, err)
-	}
-	start.account = account
 	inputs := 0
 	for i, entry := range entries {
 		env := entry.Envelope
@@ -175,11 +180,23 @@ func soleApproval(entries []journal.Entry, logName string) (boostStart, error) {
 			!engineInput(config) || config.Envelope.Type != event.TargetWeightConfigurationEventType || config.Envelope.Sequence != 1 {
 			return boostStart{approval: -1}, fmt.Errorf("engine: %s holds run approval %s at input sequence %d; expected Boost's configuration and approval as the first two inputs from the engine, at sequences 1 and 2 (ADR 0027, amended 2026-10-17)", logName, env.ID, env.Sequence)
 		}
-		approval, err := targetweight.DecodeRecordedBoostApproval(env, config.Envelope.ConfigurationHash, account)
+		start.approval = i
+	}
+	account, err := logAccount(entries, logName)
+	if err != nil {
+		if start.approval >= 0 {
+			return boostStart{approval: -1}, fmt.Errorf("engine: %s holds run approval %s but its configuration input %s names no readable account (ADR 0027, amended 2026-10-17): %w", logName, entries[start.approval].Envelope.ID, entries[0].Envelope.ID, err)
+		}
+		return start, fmt.Errorf("engine: the Boost configuration in %s names no readable account (ADR 0027): %w", logName, err)
+	}
+	start.account = account
+	if start.approval >= 0 {
+		env := entries[start.approval].Envelope
+		approval, err := targetweight.DecodeRecordedBoostApproval(env, entries[0].Envelope.ConfigurationHash, account)
 		if err != nil {
 			return boostStart{approval: -1}, fmt.Errorf("engine: run approval %s in %s at schema version %d (ADR 0027): %w", env.ID, logName, env.SchemaVersion, err)
 		}
-		start.approval, start.latched = i, *approval.Boost.Latched
+		start.latched = *approval.Boost.Latched
 	}
 	return start, nil
 }

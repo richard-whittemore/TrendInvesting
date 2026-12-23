@@ -74,6 +74,59 @@ func TestAnApprovedLatchIsTheOneTheApprovedLogEndsWith(t *testing.T) {
 	}
 }
 
+// A refused recovery input stays in the log without an acceptance record
+// (ADR 0027). Only this run's own decision can supply a new latch (ADR 0026, point 5).
+func TestBoostLatchRequiresTheRunsOwnDecision(t *testing.T) {
+	approval := boostApprovalPayload(false, false)
+	run := newConfiguredHandlerRun(t, boostConfiguration(t), true)
+	run.apply("approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, run.hash, approval.ApprovedAt, approval)
+	run.mustRead("approval")
+	decision := decidedEntry(t, true)
+	other := edited(t, decision, decision.Envelope.SchemaVersion, func(p map[string]any) { p["account_id"] = "DUOTHER" })
+	refused := func(id string, env event.Envelope) []journal.Entry {
+		t.Helper()
+		run.apply(id, env.Type, env.SchemaVersion, run.hash, approval.ApprovedAt, env.Payload)
+		if err := run.errs[id]; err == nil || !strings.Contains(err.Error(), "never after an approval") {
+			t.Fatalf("handler = %v, want a refused recovery after approval", err)
+		}
+		return run.recorder.Entries()
+	}
+	foreignHash := decision
+	foreignHash.Envelope.ConfigurationHash = run.hash
+	ira := decidedRecord(t, janDecision)
+	ira = edited(t, ira, ira.Envelope.SchemaVersion, func(p map[string]any) {
+		p["account_id"] = "joint"
+		p["boost"] = map[string]bool{"latched_after": false}
+	})
+	ira.Envelope.ConfigurationHash = ""
+	for _, tc := range []struct {
+		name    string
+		entries []journal.Entry
+		reason  string
+	}{
+		{"refused input", refused("recovery", other.Envelope), "acceptance cannot be established"},
+		{"same-account input", refused("same-account", decision.Envelope), "acceptance cannot be established"},
+		{"other account", started(other), "does not match the opening Boost configuration"},
+		{"other strategy", started(ira), "does not match the opening Boost configuration"},
+		{"other hash", started(foreignHash), "does not match the opening Boost configuration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := tc.entries
+			id := entries[len(entries)-1].Envelope.ID
+			stated := boostApprovalPayload(true, false)
+			_, readErr := restart.ReadEndState(entries, "joint", "run-1.log")
+			for reader, err := range map[string]error{
+				"ReadEndState":       readErr,
+				"CheckApprovedLatch": restart.CheckApprovedLatch(entries, stated, "run-1.log"),
+			} {
+				if err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "run-1.log") || !strings.Contains(err.Error(), tc.reason) {
+					t.Errorf("%s = %v, want a refusal naming %s in run-1.log", reader, err, id)
+				}
+			}
+		})
+	}
+}
+
 // TestAVersion1ApprovalInTheApprovedLogStaysReadable: the approved log is
 // evidence recorded earlier, so its approval is read at the schema version it
 // was recorded at (ADR 0015). A version 1 approval, which could not state an

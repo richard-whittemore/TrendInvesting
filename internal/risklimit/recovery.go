@@ -1,7 +1,6 @@
 package risklimit
 
 import (
-	"errors"
 	"fmt"
 	"time"
 
@@ -168,11 +167,8 @@ func (g *Gate) checkRecovery(r Recovery) error {
 
 // checkSaleAttempt is RestoreSaleAttempt's check.
 func (g *Gate) checkSaleAttempt(a RestoredSaleAttempt) error {
-	switch {
-	case a.IncidentID == "":
-		return errors.New("risklimit: a restored sale attempt must name its incident")
-	case a.Retired < 0:
-		return fmt.Errorf("risklimit: incident %q's restored retired sale attempts %d are fewer than none", a.IncidentID, a.Retired)
+	if err := event.ValidateRestoredSaleAttempt(a.IncidentID, a.Retired); err != nil {
+		return fmt.Errorf("risklimit: %w", err)
 	}
 	if _, ok := g.attempts[a.IncidentID]; ok {
 		return fmt.Errorf("risklimit: incident %q's sale attempt is restored once, before its sale is attempted", a.IncidentID)

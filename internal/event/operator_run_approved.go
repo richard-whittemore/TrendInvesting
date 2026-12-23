@@ -277,6 +277,33 @@ type IncidentInForce struct {
 	SaleSettlements []NeverSentSettlement `json:"sale_settlements,omitempty"`
 }
 
+// ValidateIncidentScope checks the state and scope a fresh gate can
+// restore from an approval (ADR 0019, "The state survives a restart").
+func ValidateIncidentScope(state string, instruments, cash, orders []string) error {
+	scoped := len(instruments)+len(cash)+len(orders) > 0
+	switch {
+	case state == EngineStateHalted && scoped:
+		return errors.New("incident in force: a halted state covers the whole account and names no scope")
+	case state == EngineStateDegraded && !scoped:
+		return errors.New("incident in force: a degraded state names its scope instruments, orders or cash components: scope is never inferred from absence")
+	case state != EngineStateHalted && state != EngineStateDegraded:
+		return fmt.Errorf("incident in force: state %q is not %q or %q; the state in force is stated, never assumed (ADR 0019, amended 2026-09-24)", state, EngineStateDegraded, EngineStateHalted)
+	}
+	return nil
+}
+
+// ValidateRestoredSaleAttempt checks the incident and retirement count a
+// fresh gate can restore (ADR 0019, amended 2026-10-15).
+func ValidateRestoredSaleAttempt(incidentID string, retired int) error {
+	if incidentID == "" {
+		return errors.New("incident in force needs its incident id")
+	}
+	if retired < 0 {
+		return fmt.Errorf("incident in force: sale retired attempts %d is fewer than none", retired)
+	}
+	return nil
+}
+
 // Validate checks the account, the previous log's name and hash, who
 // approved and when, and that the state in force is stated: Boost's latch,
 // and for an incident in force, whether its sale was attempted.
@@ -314,24 +341,14 @@ func (p OperatorRunApprovedPayload) Validate() error {
 		errs = append(errs, errors.New("boost latched is required: the latch in force is stated, never assumed (ADR 0026, point 5)"))
 	}
 	if in := p.IncidentInForce; in != nil {
-		switch in.IncidentID {
-		case "":
-			errs = append(errs, errors.New("incident in force needs its incident id"))
-		case p.IncidentID:
+		if err := ValidateRestoredSaleAttempt(in.IncidentID, in.SaleRetiredAttempts); err != nil {
+			errs = append(errs, err)
+		}
+		if in.IncidentID != "" && in.IncidentID == p.IncidentID {
 			errs = append(errs, fmt.Errorf("incident %q cannot be both the one the approval clears and the one in force", in.IncidentID))
 		}
-		scoped := len(in.ScopeInstrumentIDs)+len(in.ScopeCashComponents)+len(in.ScopeOrderIDs) > 0
-		switch in.State {
-		case EngineStateHalted:
-			if scoped {
-				errs = append(errs, errors.New("incident in force: a halted state covers the whole account and names no scope"))
-			}
-		case EngineStateDegraded:
-			if !scoped {
-				errs = append(errs, errors.New("incident in force: a degraded state names its scope instruments, orders or cash components: scope is never inferred from absence"))
-			}
-		default:
-			errs = append(errs, fmt.Errorf("incident in force: state %q is not %q or %q; the state in force is stated, never assumed (ADR 0019, amended 2026-09-24)", in.State, EngineStateDegraded, EngineStateHalted))
+		if err := ValidateIncidentScope(in.State, in.ScopeInstrumentIDs, in.ScopeCashComponents, in.ScopeOrderIDs); err != nil {
+			errs = append(errs, err)
 		}
 		errs = append(errs, ascendingIDs("incident in force: scope instrument id", in.ScopeInstrumentIDs)...)
 		errs = append(errs, ascendingIDs("incident in force: scope cash component", in.ScopeCashComponents)...)
@@ -344,9 +361,6 @@ func (p OperatorRunApprovedPayload) Validate() error {
 			errs = append(errs, errors.New("incident in force: sale attempted is required (ADR 0019, amended 2026-10-15: one attempt per incident)"))
 		case !*in.SaleAttempted && in.SaleClientOrderID != "":
 			errs = append(errs, fmt.Errorf("incident in force: sale client order %q names an attempt, but the sale is stated as not attempted", in.SaleClientOrderID))
-		}
-		if in.SaleRetiredAttempts < 0 {
-			errs = append(errs, fmt.Errorf("incident in force: sale retired attempts %d is fewer than none", in.SaleRetiredAttempts))
 		}
 		errs = append(errs, p.settlementErrors()...)
 	}
