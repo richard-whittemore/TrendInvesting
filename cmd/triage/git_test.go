@@ -645,6 +645,32 @@ func TestThePrePushCheckReadsFileNamesAndRefusesBinaries(t *testing.T) {
 	}
 }
 
+// TestThePrePushCheckReadsAddedLinesThatBeginWithPlusSigns: an added line
+// whose own text begins "++" appears in the diff as "+++...", the shape of a
+// file header. The check reads every line the diff marks as added, headers
+// included, so such a line is never passed over (the pre-push identifier
+// check, docs/manual/alerts-and-dashboard.md,
+// the triage job's step 4).
+func TestThePrePushCheckReadsAddedLinesThatBeginWithPlusSigns(t *testing.T) {
+	w, _, _ := gitWorld(t)
+	ctx := context.Background()
+	dir, err := w.Prepare(ctx, "triage/alert-47")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Remove(ctx, dir)
+	write(t, dir, "internal/x/x.go", fixedCode)
+	write(t, dir, "internal/x/x_test.go", fixedTest)
+	write(t, dir, "internal/x/testdata/plus.txt", "++DU7654321\n")
+	if err := w.Gate(ctx, dir, []string{"internal/x/x_test.go", "internal/x/testdata/plus.txt"}, []string{"internal/x/x.go"}, "t"); err != nil {
+		t.Fatal(err)
+	}
+	added, err := w.Added(ctx, dir)
+	if err != nil || !strings.Contains(added, "++DU7654321") {
+		t.Fatalf("added %q, err %v: a line beginning with plus signs was not read", added, err)
+	}
+}
+
 // TestAGateCommandsChildrenAreKilledWithIt: a command past its time is
 // killed with every process it started, and its output read only to a
 // bound, so a child holding the output open never hangs the job.

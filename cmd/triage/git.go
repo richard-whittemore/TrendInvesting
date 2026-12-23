@@ -421,8 +421,12 @@ func (w *gitWorkspace) Added(ctx context.Context, dir string) (string, error) {
 		}
 		b.WriteString(path + "\n")
 	}
+	// Every line the diff marks with "+" is read, the "+++" file headers
+	// included: an added line whose own text begins "++" looks exactly like a
+	// header, and reading a header too only re-reads a path already read
+	// above (docs/manual/alerts-and-dashboard.md, the triage job's step 4).
 	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+		if strings.HasPrefix(line, "+") {
 			b.WriteString(line + "\n")
 		}
 	}

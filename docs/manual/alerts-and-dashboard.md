@@ -1558,7 +1558,8 @@ passes:
    even one long before the end the job keeps. **Green.** In the gate, at the fix's commit, it
    runs `-check-cmd` (default `make check`), which must **pass**.
 4. It checks the commits' messages, every path they add, rename or remove,
-   and every added line with the reporter's identifier rules, and pushes
+   and every added line (one whose own text begins with plus signs
+   included) with the reporter's identifier rules, and pushes
    nothing that holds an account id, a token, a secret or a host name, or
    any binary file, which no line check can read.
 5. It pushes the branch `triage/alert-<issue>` to the code repository
