@@ -1,0 +1,216 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/transport"
+)
+
+func TestRecordingFailureStopsTheGuard(t *testing.T) {
+	for _, kind := range []string{"invalid", "counted", "append", "ceiling", "collision"} {
+		for _, cancelDuring := range []bool{false, true} {
+			for _, prior := range []bool{false, true} {
+				if kind == "collision" && !prior {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/cancel=%t/prior=%t", kind, cancelDuring, prior), func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
+					id := "adapter:2"
+					if kind == "collision" {
+						id = operatorRecord(t, at).ID
+					}
+					disk := &failingRecordingLog{}
+					handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+						if in.ID != id || in.Source != "test-adapter" {
+							return nil, nil
+						}
+						if cancelDuring {
+							cancel()
+						}
+						if kind == "ceiling" || kind == "collision" {
+							return make([]event.Envelope, journal.MaxEmissionsPerInput+1), nil
+						}
+						var err error
+						if kind == "append" {
+							disk.fail = true
+						}
+						if kind == "counted" {
+							err = &event.ProcessingFailedError{InputID: id, InputType: in.Type, Err: errors.New("counted")}
+						}
+						return []event.Envelope{stubEnvelope("valid"), {}}, err
+					})
+					log, err := journal.CreateLog(disk, journal.NewLogHeader(flexHash, "test"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					r := journal.NewDurableRecorder(handler, log, journal.DefaultMaxRecords)
+					engine, err := replay.New(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					inbox := directInbox(t, r, flexHash)
+					guard := &wireGuard{}
+					decide := newDecider(guard, engine, r, "test", flexHash, inbox)
+					if _, err := decide(ctx, adapterInput(t, "adapter:1", 1, flexHash)); err != nil {
+						t.Fatal(err)
+					}
+					last := uint64(1)
+					if prior {
+						writeOperatorRecord(t, inbox.dir, at)
+						last++
+					}
+					reply, err := decide(ctx, adapterInput(t, id, 2, flexHash))
+					guard.awaitIdle()
+					cause := guard.failure()
+					if reply.ID != "" || err == nil || cause == nil || !strings.Contains(cause.Error(), "the run stops") {
+						t.Fatalf("reply=%q, err=%v, stop=%v", reply.ID, err, cause)
+					}
+					var ceiling *journal.EmissionLimitError
+					var counted *event.ProcessingFailedError
+					for _, e := range []error{err, cause} {
+						var durability *journal.DurabilityError
+						if errors.As(e, &durability) != (kind == "append") {
+							t.Errorf("durability cause: %v", e)
+						}
+						if errors.Is(e, context.Canceled) != cancelDuring || errors.As(e, &counted) != (kind == "counted") {
+							t.Errorf("lost causes: %v", e)
+						}
+						if kind == "ceiling" || kind == "collision" {
+							if !errors.As(e, &ceiling) {
+								t.Errorf("lost ceiling: %v", e)
+							}
+						} else if !strings.Contains(e.Error(), "emission 1") {
+							t.Errorf("lost stamp failure: %v", e)
+						}
+					}
+					if kind == "invalid" || kind == "counted" {
+						last++
+					}
+					var seq *transport.SequencedError
+					if prior && (!errors.As(err, &seq) || seq.Sequence != last) {
+						t.Errorf("reply error = %v, want sequence %d", err, last)
+					}
+					if kind == "collision" {
+						if c, ok := r.Committed(id); !ok || c.Sent != 0 {
+							t.Errorf("operator group overwritten: %+v", c)
+						}
+					}
+					if _, err := decide(t.Context(), adapterInput(t, "later", last+1, flexHash)); !errors.Is(err, cause) {
+						t.Errorf("later input: %v", err)
+					}
+					// The end-of-run journal retains an unflushed group (ADR 0027).
+					if kind == "append" {
+						last++
+					}
+					if got := len(inputIDs(r)); uint64(got) != last {
+						t.Errorf("recorded %d inputs, want %d", got, last)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestRecordingFailureRejectsMismatchedCommit(t *testing.T) {
+	for _, field := range []string{"sequence", "content"} {
+		t.Run(field, func(t *testing.T) {
+			r := journal.NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) { return nil, nil }))
+			engine, err := replay.New(replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if field == "sequence" {
+					in.Sequence++
+				} else {
+					in.Source = "different"
+				}
+				return r.Apply(ctx, in)
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			guard := &wireGuard{}
+			decide := newDecider(guard, engine, r, "test", flexHash, nil)
+			if reply, err := decide(t.Context(), adapterInput(t, "adapter:1", 1, flexHash)); err == nil || guard.failure() == nil || reply.ID != "" {
+				t.Errorf("reply=%q, err=%v, stop=%v", reply.ID, err, guard.failure())
+			}
+		})
+	}
+}
+
+func TestRecordingFailureDoesNotCountDelivery(t *testing.T) {
+	for i, kind := range []string{"operator", "transfer", "cost", "status"} {
+		for _, cancelDuring := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/cancel=%t", kind, cancelDuring), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				logPath, ledgerPath := instanceDirs(t, "joint")
+				failAt := uint64(i + 2)
+				handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+					if in.Sequence == failAt {
+						if cancelDuring {
+							cancel()
+						}
+						return []event.Envelope{stubEnvelope("prefix"), {}}, nil
+					}
+					return nil, nil
+				})
+				engine, r, err := durableWiring(t, logPath, flexHash, handler, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := engine.Apply(t.Context(), adapterInput(t, "configuration", 1, flexHash)); err != nil {
+					t.Fatal(err)
+				}
+				inbox := directInbox(t, r, flexHash)
+				writeOperatorRecord(t, inbox.dir, time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC))
+				writeFile(t, ledgerPath, ledgerRecord("T1"))
+				writeFile(t, filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl"), costRecord("C1", false))
+				writeFile(t, ledgerPath+".status.json", readStatus)
+				ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ledger.recorder = r
+				guard := &wireGuard{ledger: ledger}
+				decide := newDecider(guard, engine, r, "test", flexHash, inbox)
+				_, err = decide(ctx, adapterInput(t, "adapter:2", 2, flexHash))
+				if errors.Is(err, context.Canceled) != cancelDuring || errors.Is(guard.failure(), context.Canceled) != cancelDuring {
+					t.Errorf("cancellation missing: reply=%v, stop=%v", err, guard.failure())
+				}
+				var seq *transport.SequencedError
+				if !errors.As(err, &seq) || seq.Sequence != failAt || guard.failure() == nil || !strings.Contains(guard.failure().Error(), "emission 1") {
+					t.Errorf("err=%v, stop=%v, want stop through sequence %d", err, guard.failure(), failAt)
+				}
+				if len(inbox.delivered)+len(ledger.delivered) != i || len(inputIDs(r)) != i+2 {
+					t.Errorf("inbox=%v, ledger=%v, inputs=%v", inbox.delivered, ledger.delivered, inputIDs(r))
+				}
+				if notes, err := os.ReadDir(inbox.notes); err != nil || len(notes) != min(i, 1) {
+					t.Errorf("notes=%v, err=%v", notes, err)
+				}
+			})
+		}
+	}
+}
+
+type failingRecordingLog struct {
+	memoryLog
+	fail bool
+}
+
+func (l *failingRecordingLog) Sync() error {
+	if l.fail {
+		return errors.New("flush failed")
+	}
+	return nil
+}

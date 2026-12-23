@@ -256,12 +256,9 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 }
 
 // apply delivers r at sequence next, returning the sequence after it.
-// Whether r was delivered is the recorder's to say, not the error's: the
-// replay engine moves past next on any error, and the recorder refuses an
-// input of its own (its record bound, its emission ceiling, a failed write)
-// without appending it (ADR 0027). An input the recorder took was
-// journalled, and a refusal of it, by the handler, is noted beside r; one it
-// did not take is returned as failed and leaves r pending. One the handler
+// Delivery requires a commit and a complete recording (ADR 0027). A
+// committed prefix spends the sequence but earns no delivery or refusal
+// note. An ordinary handler refusal is noted beside r. One the handler
 // counted and then failed on (event.ProcessingFailedError) is delivered, and
 // returned as failed too, so the run stops (ADR 0027, note of 2026-12-17).
 func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inboxRecord, next uint64) (after uint64, failed error) {
@@ -274,6 +271,9 @@ func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inbo
 		return next, fmt.Errorf("engine: operator record %s was not delivered, so it stays in the inbox and is delivered at the next start: %w", name, err)
 	}
 	after = next + 1
+	if b.recorder.Failed() {
+		return after, fmt.Errorf("engine: operator record %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", name, next, err)
+	}
 	b.delivered[r.ID] = true
 	b.report("engine: recorded operator input %s at sequence %d", r.ID, after-1)
 	b.markDelivered(name, fmt.Sprintf("it is journalled at sequence %d", after-1))

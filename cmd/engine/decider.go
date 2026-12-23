@@ -158,9 +158,10 @@ type wireGuard struct {
 // bound or its emission ceiling), or records were delivered first and so
 // moved it, or a record could not be delivered, g is poisoned and the run
 // stops with the cause (stopWith), whether or not any record was delivered.
+// A recording failure stops the run even if a valid prefix committed or
+// the decision was cancelled (ADR 0027, "What counts as a clean stop").
 // When records were delivered first, the error states the last sequence
-// recorded, the last record's (transport.SequencedError). Resumed, the log
-// ends there, and the adapter's next input continues from it.
+// committed (transport.SequencedError).
 //
 // An envelope the identity check refuses (adapterIdentity; ADR 0025, point 3)
 // also stops the run, with nothing recorded and no sequence spent. So does an
@@ -188,19 +189,34 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	}
 	before, _ := engine.Next()
 	at, err := g.applyLocked(ctx, engine, input, inbox)
-	poisoned := g.poisoned != nil && !g.refusedByRecorder(engine, recorder, input.ID, before, at)
-	// Stopped whether or not the decision was abandoned meanwhile; one already
-	// stopping (an operator record's failure) keeps its cause.
-	if failed := new(event.ProcessingFailedError); errors.As(err, &failed) && g.failure() == nil {
-		_ = g.stopWith(fmt.Errorf("engine: the run stops for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", err))
-	}
-	if poisoned {
+	if g.failure() != nil {
+		// A failed inbox or Flex delivery already stopped the run.
 		return journal.Committed{}, false, false, err
 	}
-	if committed, ok = recorder.Committed(input.ID); ok {
-		recorder.NoteSent(input.ID, input.Sequence)
-		committed.Sent = input.Sequence
-		return committed, true, true, err
+	committed, ok = recorder.Committed(input.ID)
+	// An intervening delivery may have taken the ID. Only the input
+	// applied at this sequence can supply its reply (ADR 0027 §4).
+	mismatch := ok && !sameInput(committed.Input, input, committed.Input.Sequence == at)
+	if ok && !mismatch && recorder.Failed() {
+		err = fmt.Errorf("engine: %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", input.ID, at, err)
+		if at != input.Sequence {
+			err = &transport.SequencedError{Sequence: at, Err: err}
+		}
+		return journal.Committed{}, false, false, g.stopWith(err)
+	}
+	if !recorder.Failed() && !mismatch {
+		abandoned := g.poisoned != nil
+		if failed := new(event.ProcessingFailedError); errors.As(err, &failed) {
+			_ = g.stopWith(fmt.Errorf("engine: the run stops for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", err))
+		}
+		if abandoned {
+			return journal.Committed{}, false, false, err
+		}
+		if ok {
+			recorder.NoteSent(input.ID, input.Sequence)
+			committed.Sent = input.Sequence
+			return committed, true, true, err
+		}
 	}
 	if err == nil {
 		err = fmt.Errorf("engine: input %s was applied but not committed, so it has no reply", input.ID)
@@ -208,30 +224,13 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	// Spent means this exchange moved the cursor. A sequence the engine
 	// refused as non-contiguous (a duplicated or stale one) leaves it where
 	// it was and spends nothing, so that refusal alone never stops the run.
-	if next, _ := engine.Next(); next > before || at != input.Sequence {
+	if next, _ := engine.Next(); recorder.Failed() || mismatch || next > before || at != input.Sequence {
 		err = g.stopWith(fmt.Errorf("%w (%s was given sequence %d and not recorded; the run stops, so its log ends at sequence %d)", err, input.ID, at, at-1))
 		if at != input.Sequence {
 			err = deliveredThrough(err, at, input.ID)
 		}
 	}
 	return journal.Committed{}, false, false, err
-}
-
-// refusedByRecorder reports, for a call that left g poisoned with no cause
-// to stop the run, whether the recorder refused the input inputID of its
-// own, after the engine had begun applying it at sequence at: the sequence
-// was spent and nothing recorded. The call's context was cancelled meanwhile,
-// by the decision's deadline or by the run being stopped, and that must not
-// hide the refusal, which stops the run with an error as it does without it
-// (ADR 0027, amended 2026-12-15, "What counts as a clean stop"). An input the
-// engine had not begun applying spends nothing, so it is not one.
-func (g *wireGuard) refusedByRecorder(engine *replay.Engine, recorder *journal.Recorder, inputID string, before, at uint64) bool {
-	if g.failure() != nil {
-		return false
-	}
-	_, recorded := recorder.Committed(inputID)
-	next, _ := engine.Next()
-	return !recorded && next > before && next > at
 }
 
 // defaultStopGrace is how long a recorded cause waits for the reply
@@ -312,25 +311,26 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, inpu
 	defer g.wg.Done()
 
 	sent := input.Sequence
+	stopDelivery := func(sequence uint64, failed error) (uint64, error) {
+		// Even a failed delivery may have committed an input. Report
+		// the last committed sequence and keep both causes (ADR 0027).
+		cause := errors.Join(failed, ctx.Err())
+		if sequence != sent {
+			cause = deliveredThrough(cause, sequence, input.ID)
+		}
+		return sequence, g.stopWith(cause)
+	}
 	if inbox != nil {
 		sequence, failed := inbox.deliver(ctx, engine, input)
 		if failed != nil {
-			if sequence != sent {
-				// Records before the failed one were journalled: the reply
-				// states the last sequence recorded, theirs.
-				return sequence, deliveredThrough(g.stopWith(failed), sequence, input.ID)
-			}
-			return sequence, g.stopWith(failed)
+			return stopDelivery(sequence, failed)
 		}
 		input.Sequence = sequence
 	}
 	if g.ledger != nil {
 		sequence, failed := g.ledger.deliver(ctx, engine, input)
 		if failed != nil {
-			if sequence != sent {
-				return sequence, deliveredThrough(g.stopWith(failed), sequence, input.ID)
-			}
-			return sequence, g.stopWith(failed)
+			return stopDelivery(sequence, failed)
 		}
 		input.Sequence = sequence
 	}
