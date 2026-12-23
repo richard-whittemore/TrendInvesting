@@ -30,6 +30,17 @@ procedure. An upgrade is always a new run.
    read it. On **FAIL**, stop here and leave
    the old engine running ([shadow replay](../manual/shadow-replay.md), "At
    a fresh-run approval").
+   **If the build changes Boost's rules version**, check the joint
+   account now, while the old engine runs ([restart](../manual/restart.md),
+   "Before installing a build that changes Boost's rules version"). The new
+   build refuses every Boost log whose approval was recorded under the old
+   rules, so `operator approve -log` (step 7) writes nothing for Boost, and
+   an approval the old build wrote before the install is refused by the new
+   engine's own start check. Boost can then start only as a first run, which
+   states the boost not latched and no incident. Go on only if the latest
+   log shows the boost not latched and no incident in force (not Degraded or
+   Halted). If either is not so, **stop here and hold the install**, with
+   the old engine running, until it is so. An IRA's log is not affected.
 2. **Wait for the end of a session.** Do not upgrade with a session in
    progress or an order working that the old engine placed and has not seen
    settle.
@@ -54,7 +65,14 @@ procedure. An upgrade is always a new run.
    cash and open orders are compared and the baseline is journalled before any
    trading decision.
 7. **Approve the fresh run** as described in “Start a fresh run after an earlier one” below, then **start a fresh run** with `-mode` as before, a new `-log` path, and no
-   `-resume`. The new log begins with its own configuration input.
+   `-resume`. The new log begins with its own configuration input. For
+   Boost after a rules version change (checked at step 1), approve a first
+   run instead: a first run's approval is refused while the state directory
+   holds an earlier run, so first set Boost's logs aside as in "An
+   unrecoverable log", steps 1 and 2 (read its warning about the logs the
+   adapter still needs; if one of those would be set aside, hold the
+   install), then `operator approve -first-run` with the book you
+   reconciled at step 6 ([operator](../manual/operator.md)).
 8. **Check** the new run's first session against the broker before leaving it
    unattended.
 
@@ -155,7 +173,10 @@ The engine reads its settings from
 3. Write the approval, for example `approval-<new TI_RUN>.json` in the
    account's state directory. First define
    [`engine_account`](../manual/operator.md#reading-the-account) and replace
-   `<instance>` with `boost` or `trad-ira`. `sudo -u ti-trader operator approve -log
+   `<instance>` with `boost` or `trad-ira`. (For Boost on a build that
+   changed its rules version since that log, this refuses with `does not
+   establish the current Boost rules`: see "Upgrading the build", steps 1
+   and 7.) `sudo -u ti-trader operator approve -log
    <latest>.log -account "$(engine_account <instance>)" -by owner -out <file>` writes it from the log, with the final
    hash, the latch and the incident in force read from the log itself, and
    `-clear-incident <id>` clears the incident instead
