@@ -492,6 +492,8 @@ func TestOrderReportsLearnListingsReadsEachRow(t *testing.T) {
 		"instrument null":           `[{"client_order_id":"tw-a","instrument_id":null}]`,
 		"instrument empty":          `[{"client_order_id":"tw-a","instrument_id":""}]`,
 		"instrument blank":          `[{"client_order_id":"tw-a","instrument_id":"  "}]`,
+		"client order id padded":    `[{"client_order_id":" tw-a","instrument_id":"AAA"}]`,
+		"instrument padded":         `[{"client_order_id":"tw-a","instrument_id":"AAA "}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := event.NewOrderReports()

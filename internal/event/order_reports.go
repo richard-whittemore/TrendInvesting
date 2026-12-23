@@ -223,7 +223,8 @@ type listedRow struct {
 // listingRows reads a broker snapshot's account and open-order rows, each
 // on its own; ok is false when the account or the list cannot be read, the
 // account is blank, or the list is missing, null or marked unreadable. A
-// row is readable only with both identifying fields present and not blank:
+// row is readable only with both identifying fields present, not blank and
+// unpadded (exactID):
 // anything less is no evidence that a particular
 // order was sent, and blocks retirement across the account instead (ADR
 // 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md).
@@ -244,10 +245,18 @@ func listingRows(in Envelope) (account string, rows []listedRow, ok bool) {
 			InstrumentID  string `json:"instrument_id"`
 		}
 		err := json.Unmarshal(raw, &l)
-		readable := err == nil && strings.TrimSpace(l.ClientOrderID) != "" && strings.TrimSpace(l.InstrumentID) != ""
+		readable := err == nil && exactID(l.ClientOrderID) && exactID(l.InstrumentID)
 		rows = append(rows, listedRow{l.ClientOrderID, l.InstrumentID, readable})
 	}
 	return p.AccountID, rows, true
+}
+
+// exactID says whether an identifier in a listing row can be matched
+// exactly: present, not blank and with no surrounding space. A padded one
+// would match no order, so it is no evidence that a particular order was
+// sent (ADR 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md).
+func exactID(id string) bool {
+	return id != "" && strings.TrimSpace(id) == id
 }
 
 // Refused reads, from a venue's report in that the run refused, only which

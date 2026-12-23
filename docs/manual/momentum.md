@@ -273,10 +273,15 @@ order and any fills at IBKR before following the [restart procedure](restart.md)
 Other orders that never went out can still be retired.
 
 Each row of the list is read on its own. A row the engine cannot read, or
-one with no client order ID or no instrument, may be any of the account's
-orders, so then none of them can be retired as never sent. A snapshot whose
-account or open-order list cannot be read may be about any order, so none
-can be retired. An order IBKR lists after its retirement was accepted
+one with no client order ID or no instrument, or with a space before or
+after either, may be any of the account's orders, so then none of them can
+be retired as never sent. A snapshot whose account or open-order list cannot
+be read, or that marks the list unreadable, may be about any order, so none
+can be retired; one such reading, say while the Gateway reconnects, is
+enough. Such an order stays in the rebalance in progress. In IBKR confirm
+that no open order exists for the account from any client, then end the
+rebalance as `docs/runbooks/missed-rebalance.md`, "A stuck rebalance
+(rebalance-in-progress)", says. An order IBKR lists after its retirement was accepted
 reached IBKR after all: the engine refuses that snapshot and the adapter
 stops. The log then cannot start a fresh run, the reporter refuses it, and
 the dashboard's sell page says to reconcile (see
