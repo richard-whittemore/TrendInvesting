@@ -275,15 +275,14 @@ func TestDeliveredRecordTakingTheAdapterIDStopsBeforeApply(t *testing.T) {
 	}
 }
 
-// A pending operator or Flex record whose ID the log already holds, from an
-// earlier adapter input or an earlier record, is not applied: the run stops
-// before it, reporting the last sequence committed, and nothing after it is
-// applied, so the log holds one group per ID (ADR 0027, amendment
-// "re-delivery on request").
+// When an earlier adapter input holds a pending record's ID, the run
+// stops before that record and reports the last sequence committed.
+// Nothing after it is applied, so the log holds one group per ID
+// (ADR 0027, amendment "re-delivery on request").
 func TestAPendingRecordWhoseIDIsCommittedStopsBeforeApply(t *testing.T) {
 	first := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
 	second, third := first.Add(time.Hour), first.Add(2*time.Hour)
-	for _, kind := range []string{"operator", "copy", "flex"} {
+	for _, kind := range []string{"operator", "flex"} {
 		t.Run(kind, func(t *testing.T) {
 			logPath, ledgerPath := instanceDirs(t, "joint")
 			applied := false
@@ -301,17 +300,12 @@ func TestAPendingRecordWhoseIDIsCommittedStopsBeforeApply(t *testing.T) {
 			guard := &wireGuard{}
 			// taken is the ID the colliding record carries; the earliest
 			// record is delivered first, at sequence 2.
-			taken := operatorRecord(t, first).ID
+			var taken string
 			switch kind {
 			case "operator":
 				taken = operatorRecord(t, second).ID
 				writeOperatorRecord(t, inbox.dir, second)
 				writeOperatorRecord(t, inbox.dir, third)
-			case "copy":
-				rec := operatorRecord(t, first)
-				if err := os.WriteFile(filepath.Join(inbox.dir, "zz-copy.json"), rec.Encode(), 0o600); err != nil {
-					t.Fatal(err)
-				}
 			case "flex":
 				taken = "ibkr-flex:T1"
 				writeFile(t, ledgerPath, ledgerRecord("T1"))
@@ -325,11 +319,7 @@ func TestAPendingRecordWhoseIDIsCommittedStopsBeforeApply(t *testing.T) {
 			writeOperatorRecord(t, inbox.dir, first)
 			firstID := operatorRecord(t, first).ID
 			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
-			adapterID := taken
-			if kind == "copy" {
-				adapterID = "adapter:1"
-			}
-			if _, err := engine.Apply(t.Context(), adapterInput(t, adapterID, 1, flexHash)); err != nil {
+			if _, err := engine.Apply(t.Context(), adapterInput(t, taken, 1, flexHash)); err != nil {
 				t.Fatal(err)
 			}
 			reply, err := decide(t.Context(), adapterInput(t, "adapter:2", 2, flexHash))
@@ -344,11 +334,11 @@ func TestAPendingRecordWhoseIDIsCommittedStopsBeforeApply(t *testing.T) {
 			if !errors.As(err, &seq) || seq.Sequence != 2 || !strings.Contains(err.Error(), "through sequence 2") {
 				t.Errorf("reply error = %v, want it to state sequence 2 as the last committed", err)
 			}
-			want := []string{adapterID, firstID}
+			want := []string{taken, firstID}
 			if got := inputIDs(r); strings.Join(got, ",") != strings.Join(want, ",") {
 				t.Errorf("inputs = %v, want %v", got, want)
 			}
-			if kind == "operator" && inbox.delivered[operatorRecord(t, third).ID] {
+			if _, delivered := inbox.delivered[operatorRecord(t, third).ID]; kind == "operator" && delivered {
 				t.Error("a record after the collision was delivered")
 			}
 		})

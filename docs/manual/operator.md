@@ -151,12 +151,31 @@ starting a run with its log in another folder, does not replay old
 instructions that have a marker. An instruction without one (its recording
 failed part-way) is skipped only while a log holding it stays in the
 engine's log folder: quarantine that log, or start in another folder, and it
-can be delivered again, so move or delete its inbox file first. Leave the
-markers in place. A second inbox file holding the same instruction, found
-in the same exchange, or an instruction whose ID the log already holds,
-stops the run before it is recorded again ([engine](engine.md), "which the
-log already holds"); a copy found in a later exchange, or at the next
-start, is marked delivered and skipped.
+can be delivered again, so move its inbox file aside unchanged first. Leave
+the markers in place.
+
+If a second file contains the same instruction, the engine marks that file
+`.delivered` too and skips it. This works even when both files arrive
+together. The marker points to the original input. Check that input for a
+refusal before assuming the instruction took effect.
+
+**If two files disagree under one ID**, the engine stops. For example,
+engaging and releasing the switch for the same account at the same second
+give the same ID. The error names the conflicting file, the ID, and the log
+and sequence of the original input. The engine leaves the conflicting file
+pending without a `.delivered` or `.refused` note. Renaming it leaves the
+ID unchanged. Files before it in name order are delivered first; files
+after it are left without a note until the next start, even a copy or a
+file the engine cannot read. A file dated more than five minutes ahead
+whose ID is already recorded is this conflict, not a refusal for its time.
+
+Stop the adapter and [check which switch is in force](#checking-the-switch).
+Compare the named file with the original log entry. Keep both unchanged
+and [investigate the conflict](engine.md#when-two-inputs-share-an-id).
+Once you know which instruction you intended, move the conflicting file
+out of the inbox for safekeeping. If you still need a change, use the
+operator tool with the current time to give it a new ID. Never add a note
+by hand.
 
 Your instructions count in the order of the times they state (ADR 0019,
 amendment of 2026-10-17, "operator instructions count in the order of the
@@ -173,7 +192,12 @@ it. The engine refuses it. Record it again with the current time. Up to five min
 engine may run on machines whose clocks differ by that much.
 
 A file the engine cannot read (hand-edited, damaged, or holding more than
-one record) is never used.
+one record) is never used. What it holds cannot be told, so it could
+repeat or contradict an instruction already recorded: the engine stops at
+that file with no note, as for two files that disagree, and the files after
+it wait. A file the system will not let the engine open (its permissions,
+say) stops the engine the same way at its turn in name order. Either way
+the files before it are delivered first.
 The engine refuses a record file without recording it if a field name
 appears twice or uses the wrong capitalization, even inside the payload.
 One the engine refuses (for another account, backdated before a later kill
@@ -962,19 +986,20 @@ nothing when it refuses.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
+| `engine: operator record <file>: ID <id> conflicts with the input in <log> at sequence <n>` | The run stops. The file is still pending and has no note. | Stop the adapter, check the original instruction and follow [the inbox steps](#the-operator-inbox) before restarting. |
 | No `.delivered` marker for the file in the engine's notes folder | The file may still be waiting for the next adapter input, or the engine may have refused it or failed to write the marker | Check the engine's output and notes for the file name and the durable log for the input. If you cannot confirm the switch, [stop the adapter first](#checking-the-switch) |
 | `.delivered` marker in the notes folder and no `.refused` note | The engine journalled the instruction. It can still have refused it and failed to write the note | Check for `engine: refused operator record <file>` in the engine's output. For a switch, [check which one is in force](#checking-the-switch) |
 | `.delivered` and a `.refused` note saying `kill switch for account "..."; this gate is "<account>"` | Recorded with no effect. The account differs from the running engine's | Follow [Checking the switch](#checking-the-switch). Check the instance and its installed configuration against the run before using [the command above](#the-kill-switch) again |
 | `.refused`: `kill switch <id> states <time>, earlier than <id>, already applied ...` | Recorded with no effect: backdated with `-at` before a kill switch already applied | Record it again with the current time |
 | `.refused`: `... states <time>, later than now (...) by more than the 5m0s the clocks may differ ...` | Never recorded: any instruction more than five minutes ahead of the engine's clock | Record it again with the current time |
-| `.refused`: `operator: decode the operator record: ...` (or `... record (it claims <id>): ...`), `... duplicate field ...`, `... unknown field ... (field names are case-sensitive)`, `... payload: ...`, `... has more after the record ...`, `... is not the record its payload makes ... edited or damaged ...`, or an unknown type or schema version | Never recorded: the file was edited or damaged, or written by another build | Record the instruction again with the tool; never edit inbox files |
+| `engine: operator record <file> cannot be decoded (operator: decode the operator record: ...)` (or `... record (it claims <id>): ...`), `... duplicate field ...`, `... unknown field ... (field names are case-sensitive)`, `... payload: ...`, `... has more after the record ...`, `... is not the record its payload makes ... edited or damaged ...`, or an unknown type or schema version, on the engine's output | No note; the run stops at that file: it was edited or damaged, or written by another build, and could repeat or contradict a recorded instruction | Stop the adapter and keep the file. Compare it with the log as for [two files that disagree](#the-operator-inbox), then move it out of the inbox unchanged and record the instruction again with the tool if you still mean it; never edit inbox files. Then restart as the row below for a record the engine cannot read says |
 | `.refused`: `acknowledgement ... is for account "..."; this run decides "<account>"` | Recorded with no effect; the alert keeps repeating | [Acknowledge again](#acknowledging-an-alert) with the whole key and the installed account matching the part after the last `@` |
 | The alert keeps repeating after a delivered acknowledgement with no `.refused` note | The account or key may be wrong | Check the engine output for a refusal and verify the full key against the live incident. If the phone shows `[redacted]`, [find the full key on the server](alerts-and-dashboard.md#account-numbers-on-the-phone). [Acknowledge again](#acknowledging-an-alert) if wrong |
 | `.refused`: `... names orders [...], but the orders not terminal are [...]`, `names <id>, but the rebalance in progress is <id>`, or `no rebalance is in progress ...` | Recorded with no effect | Clear again naming exactly the decision and orders the note lists |
 | `.refused`: `targetweight: clearance <id> names order <id>, which is not an order this run released that the venue has not ruled on; Boost clears only an order the adapter never sent`, or `... which the venue has already named as order <n> ...`, or `... which decision <id> did not release`, or `... is for account "..."` | A clearance sent to the Boost engine that it will not read: the order is not one awaiting IBKR's word (already ruled on, in dry-run none is ever listed), IBKR has named it so it was sent, another decision released it, or the account is wrong. Recorded with no effect | Check with `journal-query orders` and IBKR's app which orders are open. Clear again naming exactly the decision that released the order and an order the adapter never sent; if IBKR has named it, do not clear it, wait for its verdict |
 | `engine: operator record <file> was not delivered, so it stays in the inbox and is delivered at the next start: ...` on the engine's output | No note; the run stops: the log is full (the most records a run holds) | Start a fresh run ([restart](restart.md)); the instruction is recorded first |
 | `engine: recording failed, so the run stops; recover the log to see where it ends: ...` on the engine's output | No note; the run stops: the disk failed while a record was written or flushed | Recover the log to see where it ends ([restart](restart.md#resuming-after-a-crash)) |
-| `engine: list the operator inbox <inbox>, so a kill switch in it could wait unread: ...`, `engine: read the operator record <file>, which could be a kill switch, so the run cannot decide with it unread: ...` or `engine: list the engine's operator notes <folder>, which say which records are settled, so the inbox cannot be read safely: ...` | The run stops with that error: it may be a kill switch, so nothing is decided with it unread | Fix the folder's or the file's owner or mode (`ti-operator:ti-trader`, `0750` for the folder, `0640` for a record; the notes folder is the engine's, `0700`), then resume the run ([restart](restart.md)) |
+| `engine: list the operator inbox <inbox>, so a kill switch in it could wait unread: ...`, `engine: read the operator record <file>, which could be a kill switch, so the run cannot decide with it unread: ...` or `engine: list the engine's operator notes <folder>, which say which records are settled, so the inbox cannot be read safely: ...` | The run stops with that error: it may be a kill switch, so nothing is decided with it unread. Files before it may have been recorded first | Fix the folder's or the file's owner or mode (`ti-operator:ti-trader`, `0750` for the folder, `0640` for a record; the notes folder is the engine's, `0700`). If the error ends `nothing was recorded in this exchange`, resume the run ([restart](restart.md)). If it says `recorded through sequence`, earlier instructions took the sequence the adapter's pending input names, so its retry would be out of order: preserve the adapter's [pending file and outbox](redelivery.md), keep the adapter stopped, and investigate as for [two inputs that share an ID](engine.md#when-two-inputs-share-an-id), step 3 |
 | `engine: note the refusal of <file> at <note>: ...` | The record was refused (no effect), but its note was not written, so an unjournalled file could be read again at the next start | Check the disk and the notes folder (the engine's own, `0700`). As root, move the record out of the inbox before the next start (`sudo mkdir -p /var/lib/trend-investing/engines/<instance>/operator-old && sudo mv /var/lib/trend-investing/engines/<instance>/operator/<file> /var/lib/trend-investing/engines/<instance>/operator-old/`, where `<instance>` is the engine instance, the name of its configuration file (`boost`, `trad-ira` or `roth-ira`), and `<file>` is the file the error names; `operator-old` sits beside the inbox, as in the upgrade step above): one refused for a time more than five minutes ahead would be delivered once that time has passed. Record the instruction again with the current time if you still mean it |
 | `engine: mark <file> delivered at ...: ...` | The instruction is in the log, but its marker could not be written | Check the disk; the log entry stands, and the engine does not record it twice |
 | The engine will not start: `engine: the operator inbox: ...` or `... is not a directory` | Nothing runs | The provisioner creates the folder and the engine's service file passes it as `-operator`: recreate it as "The operator inbox" says, or run `sudo deploy/provision.sh services` again. On a host the provisioner did not set up, correct the `-operator` path you pass |
@@ -1024,7 +1049,8 @@ Tests: `TestTheKillSwitchIsRecordedInTheInbox`,
 `TestARecordTheEngineCouldNotReadIsRefused`,
 `TestARecordIsReadableThroughTheInboxsGroup` (`cmd/operator`, what the
 tool records); `TestTheOperatorsKillSwitchStopsAndReleasesOrders`,
-`TestAnOperatorInputIsDeliveredOnce`,
+`TestAnOperatorInputIsDeliveredOnce`, `TestOperatorID`,
+`TestHistoricalOperatorCopyConflictsWithCurrentAdapter`,
 `TestAnOperatorRecordTheEngineRefusesIsNoted`,
 `TestALogFailureWhileDeliveringAnOperatorRecordLeavesItForTheNextStart`,
 `TestADeliveredRecordIsMarkedSoAMovedLogCannotRedeliverIt`,

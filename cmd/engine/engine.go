@@ -304,6 +304,9 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		if err := checkResumable(recovery, runHeader, configEnvelope); err != nil {
 			return err
 		}
+		if err := checkRecoveredInputs(opts.resumePath, recovery.Entries); err != nil {
+			return err
+		}
 		// The approval the log records is checked as a fresh run's is, and
 		// the handler is told to wait for it, so a resume whose replay leaves
 		// it unapproved decides nothing (checkRecordedApproval; ADR 0027,
