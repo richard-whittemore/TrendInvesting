@@ -352,9 +352,9 @@ does not fail a run. The versions and checksums are unchanged by this.
   quoted or flow value is read, so none can supply or hide a job or
   step boundary. A key may not contain `#`. Write a list as a block
   sequence (`- item` lines) and a command that needs quotes as a block
-  scalar. Put the `|` or `>` and any modifiers on the same line as the
-  key or list dash. A header on its own could continue a plain value.
-  For `- |` or `- >`, indent the contents past the header character.
+  scalar. Put the `|` or `>` and any modifiers on the same line as its
+  key. A header on its own, or after a bare list dash (`- |`), could
+  continue a plain value, so it refuses the file.
 
   Write a condition that needs quotes inside `${{ }}`. The guard strips
   comments first, then reads each expression as one plain word. An expression
@@ -395,10 +395,11 @@ does not fail a run. The versions and checksums are unchanged by this.
     The only allowed actions and their optional `with` keys are
     `actions/checkout` (`persist-credentials`), `actions/setup-go`
     (`go-version-file`, `cache`) and `actions/setup-python` (`python-version`).
-    For `python-version`, use a full version with a patch number
-    (`python-version: 3.12.8`) or another one-line plain literal that
-    YAML will not read as a number. Neither a `>-` block nor an
-    expression works here.
+    `python-version` must be a one-line plain literal; neither a `>-`
+    block nor an expression works here. The guard does not check how
+    YAML reads it: `3.12` (as in `mutation.yml`) reads as the number
+    3.12 and works, but `3.10` reads as 3.1. Write a version that ends
+    in zero with its patch number, such as `3.10.16`.
   - A `run` step with optional `name`, `id` and `if` and no other keys.
     Use simple `true`, `echo` or `printf` commands. The guard refuses a first
     `printf` argument starting with `-v` after shell quote removal, a line

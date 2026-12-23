@@ -51,7 +51,9 @@ def jobs(workflow, comments=False):
 
 
 def needed(workflow):
-    block = re.search(r"^    needs:\n((?:      - [a-z0-9-]+\n?)+)", "\n".join(jobs(workflow)["go"]), re.M).group(1)
+    # Blank and comment lines inside the list do not end it, as in YAML.
+    block = re.search(r"^    needs:\n((?:(?:      - [a-z0-9-]+|[ \t]*(?:#.*)?)(?:\n|$))+)",
+                      "\n".join(jobs(workflow)["go"]), re.M).group(1)
     return re.findall(r"- ([a-z0-9-]+)", block)
 
 
@@ -555,7 +557,7 @@ def plain_form_refusal(workflow):
     Outside block scalars, comments and ${{ }} expressions, a quote, '{' or '[' anywhere refuses the whole file:
     quoted and flow values are the forms a line scanner could misread as job or step boundaries. An expression
     holding a brace, a key separator, a comment start or an unbalanced quote, or followed directly by #, refuses
-    it too. A key cannot contain # and a block header must follow a key or list dash on the same line.
+    it too. A key cannot contain # and a block header must be a key's value on the same line.
     """
     # The jobs section must start at its one plain key, or quoted text could hold a second jobs: line.
     if re.findall(r"(?m)^jobs\b.*$", workflow) != ["jobs:"] or re.search(r"(?m)^(?:[{\[]|---|\.\.\.)", workflow):
@@ -575,12 +577,16 @@ def plain_form_refusal(workflow):
         # YAML starts a comment only at a # after whitespace; strip it before reading expressions.
         text = re.sub(r"[ \t]#.*$", "", text)
         expressions = EXPRESSION.findall(text)
+        # A key is read before expressions are replaced, so a # inside one cannot hide in a key.
+        key = re.match(r"(?:-[ \t]+)*(.*?):(?:[ \t]+|$)", text)
         hidden = "}}#" in text or any(re.search(r":[ \t]", e) or e.count("'") % 2 or e.count('"') % 2
                                       for e in expressions)
         # A placeholder keeps the expression's place, so text around it is read as it stands.
         text = EXPRESSION.sub("x", text)
         if hidden or re.search(r"""['"{\[]""", text):
             return f"line {number}: a quote, '{{' or '[' outside a block scalar in jobs: refuses the file"
+        if key and "#" in key[1]:
+            return f"line {number}: a key in jobs: may not contain '#'"
         item = re.match(r"(?:-[ \t]+)+", text)
         if item:
             text = text[item.end():]
@@ -591,9 +597,9 @@ def plain_form_refusal(workflow):
                 return f"line {number}: a key in jobs: may not contain '#'"
             text = text[field.end():]
         if re.fullmatch(r"[|>](?:[+-]?[1-9]?|[1-9][+-])", text.rstrip()):
-            # A header on its own could be a continuation of a plain value.
-            if not (field or item):
-                return f"line {number}: a block scalar must follow a key or dash on the same line"
+            # A header on its own, or after a bare dash, could be a continuation of a plain value.
+            if not field:
+                return f"line {number}: a block scalar must be the value of a key on the same line"
             block_indent = indent
     return None
 
@@ -1308,6 +1314,8 @@ jobs:
                               ('      - run: ${{ github.ref == "main }}\n', 1),
                               ("      - run: ${{ x # text }}\n", 1),
                               ("      - name: ${{ format('Report {0}', github.run_id) }}\n        run: echo done\n", 1),
+                              ("      - name: ${{ 'a{b' }}\n        run: echo done\n", 1),
+                              ("      - name: ${{ 'a}b' }}\n        run: echo done\n", 1),
                               ('      - name: done\n        env:\n          NOTE ${{ github.run_id }}#: "y\n', 3),
                               ('      - run: ${{ x: "y }}\n', 1)):
             with self.subTest(added=added):
@@ -1324,6 +1332,38 @@ jobs:
                 changed = workflow + f"      - run: echo done\n        env:\n          A#B:{value}\n"
                 self.assertEqual(plain_form_refusal(changed), f"line {line}: a key in jobs: may not contain '#'")
                 self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_a_block_scalar_as_a_bare_list_item_refuses_the_file(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        line = workflow.count("\n") + 2
+        changed = workflow + "      - run: echo done\n        args:\n          - |\n            it's [a] {b}\n"
+        self.assertEqual(plain_form_refusal(changed),
+                         f"line {line + 1}: a block scalar must be the value of a key on the same line")
+
+    def test_a_hash_inside_an_expression_in_a_key_refuses_the_file(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        line = workflow.count("\n") + 3
+        changed = workflow + "      - run: echo done\n        env:\n          A${{ 'B#C' }}: ready\n"
+        self.assertEqual(plain_form_refusal(changed), f"line {line}: a key in jobs: may not contain '#'")
+        self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+        # The same expression in a value is read as text.
+        self.assertIsNone(plain_form_refusal(workflow + "      - run: echo done\n        env:\n"
+                                             "          A: ${{ 'B#C' }}\n"))
+
+    def test_a_block_scalar_on_a_list_items_first_key_ends_at_its_sibling_key(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        line = workflow.count("\n") + 3
+        changed = workflow + '      - name: |\n          Report\n        run: echo "ready"\n'
+        self.assertEqual(plain_form_refusal(changed), f"line {line}: a quote, '{{' or '[' outside "
+                         "a block scalar in jobs: refuses the file")
+
+    def test_the_gating_needs_list_reads_past_blank_lines_and_comments(self):
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        expected = needed(workflow)
+        first = re.search(r"(?m)^      - [a-z0-9-]+\n", workflow[workflow.index("\n    needs:\n"):])
+        start = workflow.index("\n    needs:\n") + first.end()
+        changed = workflow[:start] + "\n      # the rest\n" + workflow[start:]
+        self.assertEqual(needed(changed), expected)
 
     def test_only_one_plain_jobs_line_can_start_the_jobs_section(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
@@ -1344,7 +1384,6 @@ jobs:
         for added in ("      # it's {a} [b]\n",
                       "      - run: echo done # it's [b]\n",
                       "      - run: echo a#b\n",
-                      "      - |\n          it's [a] {b}\n",
                       "      - run: echo ${{ github.run_id }}\n",
                       "      - run: |\n          echo \"{it's}\" [b]\n"):
             with self.subTest(added=added):
@@ -1364,7 +1403,7 @@ jobs:
     def test_a_standalone_block_header_cannot_hide_a_plain_continuation(self):
         workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
         line = workflow.count("\n") + 2
-        for header in ("|", ">", "|2-", ">+2 # folded"):
+        for header in ("|", ">", "|2-", ">+2 # folded", "- |", "- >"):
             with self.subTest(header=header):
                 changed = workflow + f"""      - name: Report
           {header}
@@ -1372,7 +1411,7 @@ jobs:
         run: echo done
 """
                 self.assertEqual(plain_form_refusal(changed),
-                                 f"line {line}: a block scalar must follow a key or dash on the same line")
+                                 f"line {line}: a block scalar must be the value of a key on the same line")
                 self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
     def test_go_prefetch_ignores_quotes_inside_block_scalars_and_comments(self):
