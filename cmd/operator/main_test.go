@@ -1249,26 +1249,34 @@ func TestAnIRAApprovalStatesTheRebalanceInProgress(t *testing.T) {
 	if strings.Contains(out, "latched") {
 		t.Errorf("printed %q: an IRA has no latch", out)
 	}
-	// The order of the runbook's "A restart mid-rebalance": every order has
-	// ended at IBKR before the adapter starts on the fresh run, which would
+	// The whole message, so that no instruction can be added, dropped or
+	// moved: the steps and their order are the runbook's "A restart
+	// mid-rebalance", for an engine already stopped, and every order has ended
+	// at IBKR before the adapter starts on the fresh run, which would
 	// otherwise refuse IBKR's report on it and stop the adapter.
-	rest := out
-	for _, step := range []string{
-		"every order must have ended at IBKR before the adapter starts on the fresh run",
-		"(1) keep the adapter and the engine stopped, stopping the adapter first",
-		"(2) end every order of the program's at IBKR, until none is open or cancel-pending, then wait for the end of the session",
-		"(3) check each IBKR execution against `journal-query fills` on the run that released the orders; if any trade is unmatched, uncertain, refused or not recorded, do not clear or restart",
-		"(4) write the approval, as this command does",
-		"(5) start the fresh run's engine with it, leaving the adapter stopped",
-		"(6) record `operator rebalance-cleared -decision " + decision + " -orders " + strings.Join(orders, ",") + "`",
-		"(7) start the adapter",
-		`docs/runbooks/missed-rebalance.md, "A restart mid-rebalance"`,
-	} {
-		_, after, found := strings.Cut(rest, step)
-		if !found {
-			t.Fatalf("printed %q, want it to say %q after the steps before it", out, step)
-		}
-		rest = after
+	clearance := "operator rebalance-cleared -decision " + decision + " -orders " + strings.Join(orders, ",")
+	expected := "run-1.log ends mid-rebalance: " + decision + ", decided at 2025-01-31T21:00:00Z, buys-working, orders " + strings.Join(orders, ", ") +
+		" not terminal; the fresh run sends nothing for it, and decides no later month, until it is cleared; it ended normal\n" +
+		"The fresh run refuses IBKR's report on these orders and the adapter stops, so every order must have ended at IBKR before the adapter starts on the fresh run. " +
+		"The steps below are for an engine that is already stopped. If the engine is still running, do not follow them: see \"If the engine is running the rebalance it released itself\" " +
+		"or \"If the engine is running a fresh run whose approval carried the rebalance in\" in docs/runbooks/missed-rebalance.md, \"A restart mid-rebalance\". " +
+		"If the engine is already stopped, in this order: " +
+		"(1) keep the adapter and the engine stopped, stopping the adapter first; " +
+		"(2) end every order of the program's at IBKR, until none is open or cancel-pending, then wait for the end of the session; " +
+		"(3) check each IBKR execution against `journal-query fills` on the run that released the orders: match the order reference to `client_order_id` and the execution ID to `fill_id`, " +
+		"compare shares for each match, count each execution once and only if `engine` says `accepted`, and check again that IBKR shows no open order; " +
+		"if either ID is uncertain, a row says `refused` or `not recorded`, or either side has an unmatched trade, do not clear or restart: keep the adapter stopped and ask the developer; " +
+		"(4) write the approval, as this command does; if steps 1 to 3 were not done before this approval, do them, then write the approval again " +
+		"(with any stated book read in IBKR after step 2) to a new output file, before step 5; " +
+		"(5) start the fresh run's engine with the approval, leaving the adapter stopped; " +
+		"(6) record `" + clearance + "`, with the inbox and account as in \"A stuck rebalance\"; " +
+		"(7) start the adapter\n" +
+		"wrote " + path + ": start the fresh run with -approval " + path + " (docs/runbooks/durable-log.md, \"Restarting an engine\")\n"
+	if out != expected {
+		t.Errorf("printed %q, want %q", out, expected)
+	}
+	if strings.Count(out, "start the adapter") != 1 || !strings.Contains(out, "(7) start the adapter\n") {
+		t.Errorf("printed %q: only the last step starts the adapter", out)
 	}
 }
 
