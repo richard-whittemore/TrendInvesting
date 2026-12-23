@@ -372,17 +372,18 @@ func dialEngine(t *testing.T, socketPath string) *transport.Client {
 func TestAResumedEngineRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
 	for name, record := range map[string]struct {
 		typ     string
+		reason  string // what the record's own refusal must say; empty: not checked here
 		payload func(o event.OrderReleasedPayload, at time.Time) (any, uint32)
 	}{
-		"a fill past the order's shares": {event.FillEventType, func(o event.OrderReleasedPayload, at time.Time) (any, uint32) {
+		"a fill past the order's shares": {event.FillEventType, "past its", func(o event.OrderReleasedPayload, at time.Time) (any, uint32) {
 			fill := event.TargetWeightFillPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, FillID: "past", InstrumentID: o.InstrumentID,
 				Side: o.Side, QuantityScale: o.QuantityScale, Quantity: o.Quantity + 1, Price: o.LimitPrice, FilledAt: at}
 			return fill, fill.SchemaVersion()
 		}},
-		"a fill at an unknown version": {event.FillEventType, func(o event.OrderReleasedPayload, _ time.Time) (any, uint32) {
+		"a fill at an unknown version": {event.FillEventType, "", func(o event.OrderReleasedPayload, _ time.Time) (any, uint32) {
 			return map[string]any{"client_order_id": o.ClientOrderID}, 99
 		}},
-		"a status report at an unknown version": {event.OrderLifecycleEventType, func(o event.OrderReleasedPayload, _ time.Time) (any, uint32) {
+		"a status report at an unknown version": {event.OrderLifecycleEventType, "", func(o event.OrderReleasedPayload, _ time.Time) (any, uint32) {
 			return map[string]any{"client_order_id": o.ClientOrderID}, 99
 		}},
 	} {
@@ -425,7 +426,12 @@ func TestAResumedEngineRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
 						}
 					}
 					payload, version := record.payload(order, at)
-					refused(record.typ, version, "bad-record", next, payload)
+					// The record must be refused for its own fault (an overfill for
+					// the overfill case), not for a schema or scale the payload got
+					// wrong, or the retirement below proves nothing.
+					if why := refused(record.typ, version, "bad-record", next, payload); !strings.Contains(why, record.reason) {
+						t.Fatalf("the record was refused with %q, want a refusal that says %q", why, record.reason)
+					}
 					retirement := event.OrderRetiredPayload{
 						AccountID: order.AccountID, ClientOrderID: order.ClientOrderID, InstrumentID: order.InstrumentID, Side: order.Side,
 						QuantityScale: order.QuantityScale, Quantity: order.Quantity, LimitPrice: order.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over",

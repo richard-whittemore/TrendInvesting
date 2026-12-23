@@ -124,10 +124,11 @@ refuses fractional orders over its API, so it buys whole shares. A pick worth
 less than one share is skipped and its money stays in cash for the month. See
 [momentum](momentum.md).
 
-**D7-L** (minimum lot). A whole-share rule for an IRA: a pick one share of
-which costs more than its target is replaced by the next stock. The
-Traditional IRA does not run it (it runs **D7-F**); the Roth IRA's example
-configuration still names it. See [minimum lot](momentum-minimum-lot.md).
+**D7-L** (minimum lot). A retired whole-share rule for an IRA: a pick one
+share of which costs more than its target was replaced by the next stock.
+The engine refuses it at start and keeps it only to replay recorded logs;
+an IRA runs **D7-F**. The Roth IRA's example configuration still names it.
+See [minimum lot](momentum-minimum-lot.md).
 
 **Dashboard.** A web page, `ti-dashboard`, listening on `127.0.0.1:8088` on
 the server only, that shows the daily summary, one section per account. See

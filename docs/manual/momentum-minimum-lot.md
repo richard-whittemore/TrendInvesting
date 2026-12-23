@@ -8,8 +8,9 @@ below only to replay recorded logs (ADR 0026). Leave those logs unchanged.
 Traditional IRA uses a one-share increment because IBKR refuses fractional
 orders over its API. A buy worth less than one share is skipped
 (`below-increment`). Its money stays in cash and no other stock takes its place.
-If a holding's target falls below one share and outside the rebalance band,
-the engine trims it in whole shares.
+A sell outside the rebalance band is rounded down to whole shares too. If
+that leaves nothing (one share held against a target of half a share, say),
+the sell is skipped as `below-increment` and the holding stays.
 
 ## How to read a D7-L decision
 

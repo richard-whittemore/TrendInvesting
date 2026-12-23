@@ -72,8 +72,12 @@ for it. In **dry-run**, which the demo uses, the engine marks every order
      runs only the strategies in its one list, today `boost` and
      `momentum`, and has no fallback (ADR 0029, point 2), whatever the mode;
    - a Momentum file sets `execution.share_quantity` to `"minimum-lot"`.
-     Only D7-F (`"fractional"`) is accepted at start. The engine can still
-     replay [D7-L](momentum-minimum-lot.md) logs.
+     Only D7-F (`"fractional"`) is accepted at start. The shadow replay
+     can still read recorded [D7-L](momentum-minimum-lot.md) logs, but a
+     crashed D7-L run cannot be resumed by this build: `-resume` loads the
+     file first, and a D7-F file does not match the D7-L log. Resume it
+     with the build and configuration it started under, or move to D7-F
+     with a reconciled, approved fresh run ([restart](restart.md)).
    - the durable log or the journal it is told to write already exists
      (a run name is never reused);
    - another engine of the instance is running: before it reads your
@@ -141,7 +145,9 @@ and would wait on an unsent sell for ever, withholding every later month as
 sold, and size every later sell smaller. So in dry-run, and only in dry-run,
 the engine, momentum or Boost, records its own **synthetic** terminal report
 for each order it releases:
-an `execution.order.lifecycle` record at version 3, marked
+an `execution.order.lifecycle` record at version 3 for a whole-share
+order (Boost), or version 5 for a fractional-scale one (a D7-F momentum
+IRA), marked
 `"synthetic": true`, status `canceled`, with no venue order id and a message
 saying it was never sent. The record comes straight after the release, in
 the same decision. A momentum rebalance then plans its buys at the same
@@ -290,6 +296,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `-resume refuses build "...-dirty"` | Refuses to resume on a build that names uncommitted changes without its tree fingerprint. | Rebuild from a committed tree; see [restart](restart.md). |
 | `-mode X does not match the configuration's mode "Y"` | Refuses: the mode is part of the hashed configuration. | Make `TI_MODE` in `/etc/trend-investing/engines/<instance>.env` match the `mode` in `<instance>.config` beside it. Both are the server's own files: edit them there, since `provision.sh` keeps them and only puts the shipped ones beside them as `.example`. A changed configuration is a new run. |
 | `strategy_id "..." is not a live strategy: the engine runs only boost or momentum` | Refuses to start; writes nothing. The configuration names a strategy the engine does not run, and there is no fallback strategy (ADR 0029, point 2). | Correct `strategy_id` in the server's `/etc/trend-investing/engines/<instance>.config` (`boost` for the joint account, `momentum` for an IRA). |
+| `the configuration in ...: D7-L (execution.share_quantity "minimum-lot") is retired. Only D7-F ("fractional") is accepted` | Refuses to start; writes nothing. D7-L is retired ([minimum lot](momentum-minimum-lot.md)), and this build does not resume a crashed D7-L run either. | Set `execution.share_quantity` to `"fractional"` with `fractional_increment` `"1"` in the server's `/etc/trend-investing/engines/<instance>.config`, as `trad-ira.config` has. That is a new run: record a fresh-run approval after reconciling ([restart](restart.md)). To resume a crashed D7-L run, use the build and configuration it started under. |
 | `-mode live is refused until the limited-live gate` | Refuses: no live order goes out before that gate. | Nothing. Use dry-run or paper ([paper trading](paper-trading.md)). |
 | `the configuration in ... is invalid: ... mode paper names account "...", but an IBKR paper account ID begins "DU"` (or the reverse for live) | Refuses: a paper run is bound to a paper account and a live run to a live one. | Correct `account_id` or `mode` in the server's `/etc/trend-investing/engines/<instance>.config`. Never put your account number in the repository, which is public. |
 | `read the configuration`, `decode the target-weight configuration in ...`, or `the configuration in ... is invalid` | Refuses: the file is missing, is not JSON, has a key the engine does not know, or breaks a rule (each broken rule is listed). | Fix the server's `/etc/trend-investing/engines/<instance>.config`, comparing it with the shipped `<instance>.config.example` beside it. For an IRA, `glide birth value must be YYYY-MM ...` means your birth month is not filled in yet ([momentum](momentum.md), "Starting the Traditional IRA's engine in dry-run"). |

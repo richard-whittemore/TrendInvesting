@@ -625,8 +625,10 @@ The same steps are rehearsed in a container by `deploy/rehearse.sh`, and in
   `TestRoundingSlackHeldUntilLastExecution`; in `internal/event`
   `TestDefaultCashBufferAppliesOnlyToAMomentumConfigurationWithoutOne`; in
   `internal/report` `TestShippedIRAUsesFractionalShares`; in `cmd/engine`
-  `TestFractionalEngineMonth`. No test reads the buffer out of the shipped
-  `trad-ira.config`, and none runs increment 1, buffer and slack together.
+  `TestFractionalEngineMonth`. `TestADryRunEngineDecidesASyntheticIRAMonthAndStopsCleanly`
+  runs increment 1, the default buffer and the rounding slack together in
+  one synthetic month, but does not check each one's effect on sizing or
+  the reserve. No test reads the buffer out of the shipped `trad-ira.config`.
 - The rule, in `internal/targetweight/momentum`:
   `TestRankUniverseKeepsCommonStockAtOrAboveTheFloorByDollarVolume`,
   `TestScoreNeeds253ClosesNot252`,
