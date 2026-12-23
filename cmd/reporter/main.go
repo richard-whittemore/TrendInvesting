@@ -31,11 +31,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -967,6 +970,101 @@ func notDelivering(setAside []channelFault) string {
 	return "Channels not delivering: " + strings.Join(names, "; ") + "\n"
 }
 
+// deliveryChannel returns the channel or bookkeeping prefix of a channelKey,
+// or "" if either part is missing. The alert itself may contain pipes
+// (alerts-and-dashboard.md, "The delivery rules").
+func deliveryChannel(key string) string {
+	channel, alert, _ := strings.Cut(key, "|")
+	if alert == "" {
+		return ""
+	}
+	return channel
+}
+
+// decodeDeliveryState checks the delivery layout and indexes its keys in
+// an empty seen map (alerts-and-dashboard.md, "The delivery rules"). Discard
+// the index on error. Every writer includes
+// keys, even when empty. Optional fields may be absent, but a JSON null
+// anywhere would silently decode as a zero value.
+func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
+	rejectNull := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
+		if dec.PeekKind() == jsontext.KindNull {
+			return errors.New("unexpected null in delivery state")
+		}
+		return errors.ErrUnsupported
+	})
+	var d delivered
+	if err := jsonv2.Unmarshal(raw, &d, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(rejectNull)); err != nil {
+		// The decoder's text can quote account numbers and emergency
+		// receipts (alerts-and-dashboard.md, "The delivery rules").
+		var offset int64
+		if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
+			offset = syntax.ByteOffset
+		} else if semantic, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+			offset = semantic.ByteOffset
+		}
+		return delivered{}, fmt.Errorf("invalid delivery state JSON at byte offset %d", offset)
+	}
+	if d.Keys == nil {
+		return delivered{}, errors.New("missing keys array")
+	}
+	for _, key := range d.Keys {
+		if deliveryChannel(key) == "" {
+			return delivered{}, errors.New("invalid delivery key")
+		}
+		seen[key] = true
+	}
+	for key := range d.Sent {
+		channel := deliveryChannel(key)
+		if channel == "" {
+			return delivered{}, errors.New("invalid send time key")
+		}
+		// Receipts and their pending cancellations are kept as keys only;
+		// pruning a receipt forgets its key, so a send time under one would
+		// outlive it and be refused at the next firing
+		// (alerts-and-dashboard.md, "The delivery rules").
+		if keysOnlyChannel(channel) {
+			return delivered{}, errors.New("send time for a receipt or cancellation")
+		}
+		// Paging, maintenance and failed-unit bookkeeping can precede a
+		// delivery or survive it. A channel send always records both.
+		if channel == "observed" || channel == "escalation" || channel == "handled" ||
+			strings.HasPrefix(channel, heldPrefix) || strings.HasPrefix(channel, "run:") || strings.HasPrefix(channel, "reminded:") {
+			continue
+		}
+		if !seen[key] {
+			return delivered{}, errors.New("send time without a matching delivery key")
+		}
+	}
+	for key, count := range d.Repeats {
+		channel := deliveryChannel(key)
+		if channel == "" {
+			return delivered{}, errors.New("invalid repeat count key")
+		}
+		// A repeat count under a receipt would outlive the pruned receipt
+		// and keep its credential (alerts-and-dashboard.md, "The delivery
+		// rules").
+		if keysOnlyChannel(channel) {
+			return delivered{}, errors.New("repeat count for a receipt or cancellation")
+		}
+		if count < 0 || count == math.MaxInt {
+			return delivered{}, errors.New("repeat count out of range")
+		}
+	}
+	return d, nil
+}
+
+// keysOnlyChannel reports a Pushover emergency receipt or its pending
+// cancellation, which the state keeps in keys only
+// (alerts-and-dashboard.md, "The delivery rules").
+func keysOnlyChannel(channel string) bool {
+	return strings.HasPrefix(channel, "receipt:") || strings.HasPrefix(channel, "cancel:")
+}
+
+func unreadableState(path string, cause error) error {
+	return fmt.Errorf("reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open (%s): %w", path, cause)
+}
+
 // loadState reads the delivered channel keys, when each was last sent and
 // how many repeats each has taken. A key with no send time (a state file
 // written before repeats) is due for its repeat at once, if it repeats; a key
@@ -980,12 +1078,9 @@ func loadState(path string) (seen map[string]bool, sent map[string]time.Time, re
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("reporter: read state: %w", err)
 	}
-	var d delivered
-	if err := json.Unmarshal(raw, &d); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open: %w", err)
-	}
-	for _, k := range d.Keys {
-		seen[k] = true
+	d, err := decodeDeliveryState(raw, seen)
+	if err != nil {
+		return nil, nil, nil, nil, unreadableState(path, err)
 	}
 	for k, at := range d.Sent {
 		sent[k] = at

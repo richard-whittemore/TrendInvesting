@@ -92,11 +92,8 @@ func (b *asideBench) want(t *testing.T, when, title string, open ...bool) {
 // key that begins with prefix.
 func keeps(t *testing.T, path, prefix string) bool {
 	t.Helper()
-	seen, _, _, _, err := loadState(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for k := range seen {
+	d, _ := deliveryFixture(t, path)
+	for _, k := range d.Keys {
 		if strings.HasPrefix(k, channelKey(issuesChannel, prefix)) {
 			return true
 		}

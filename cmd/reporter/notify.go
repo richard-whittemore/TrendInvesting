@@ -174,6 +174,13 @@ func buildSenders(channels string, getenv func(string) string, client *http.Clie
 			p.warn = out
 		}
 		if err != nil {
+			// The state file is JSON, which cannot hold a name that is not
+			// UTF-8: such a name is kept quoted, so its fault keys read back
+			// the same at the next firing and the working channels still
+			// deliver (ADR 0019, "Alerting").
+			if !utf8.ValidString(name) {
+				name = strconv.Quote(name)
+			}
 			faults = append(faults, channelFault{channel: name, err: err})
 			continue
 		}
