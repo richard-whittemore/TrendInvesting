@@ -48,14 +48,23 @@ if ! grep -Fq "ruff.sh: failed to remove $work/cache/ruff-install." "$work/err";
 fi
 
 # The diagnostic must not end the wrapper either when stderr is a pipe whose
-# reader has gone (SIGPIPE): the stand-in rm waits until the reader exits.
-printf '#!/bin/sh\nsleep 1\nexit 1\n' > "$work/rm"
-rm -f "$work/status"
-{ st=0; PATH="$work:$PATH" TI_TOOLS_CACHE="$work/cache" "$here/ruff.sh" "$work/good.py" 2>&1 >/dev/null || st=$?; echo "$st" > "$work/status"; } | :
-if test "$(cat "$work/status" 2>/dev/null)" != 124; then
-  echo "test-ruff: expected timeout status 124 with a closed stderr pipe, got $(cat "$work/status" 2>/dev/null)" >&2
-  exit 1
-fi
+# reader has gone (SIGPIPE). The read end is closed before the wrapper starts
+# and SIGPIPE is reset to its default, so the case can't pass by timing or by
+# an inherited ignored signal. The rm stand-in above still fails.
+python3 - "$here/ruff.sh" "$work/good.py" "$work" <<'EOF'
+import os
+import subprocess
+import sys
+
+wrapper, target, work = sys.argv[1:]
+read_end, write_end = os.pipe()
+os.close(read_end)
+env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"], TI_TOOLS_CACHE=work + "/cache")
+status = subprocess.run([wrapper, target], stdout=subprocess.DEVNULL, stderr=write_end, env=env, restore_signals=True).returncode
+if status != 124:
+    print(f"test-ruff: expected timeout status 124 with a closed stderr pipe, got {status}", file=sys.stderr)
+    sys.exit(1)
+EOF
 
 if "$here/ruff.sh" "$work/bad.py" > "$work/out" 2>&1; then
   echo "test-ruff: an unused import passed the adapter lint" >&2
