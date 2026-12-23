@@ -28,6 +28,8 @@ def _content(item, where):
         return item.get("type"), item.get("schema_version"), item.get("payload")
     if "envelope" in item:
         envelope = item["envelope"]
+        if not isinstance(envelope, dict):
+            return None, None, envelope
         return envelope.get("type"), envelope.get("schema_version"), envelope.get("payload")
     return item.get("event_type"), item.get("schema_version"), item.get("payload")
 
@@ -62,6 +64,9 @@ def margin_pair(item, where):
     Use the read-time balance on a close valuation (BrokerSnapshotPayload.AlarmNetLiquidation,
     ADR 0019). Only an explicitly unreadable component can carry a placeholder zero.
     """
+    if "envelope" in item and where != "pending" and not isinstance(item["envelope"], dict):
+        # Fail closed (AGENTS.md): an envelope that is not an object states no kind to pass.
+        raise CannotJudge("envelope must be a JSON object")
     kind, version, payload = _content(item, where)
     if kind == BROKER_SNAPSHOT_TYPE:
         versions = SNAPSHOT_VERSIONS
@@ -131,7 +136,12 @@ def start_refusals(pending, outbox, delivery):
             refusals.append(Refusal(ident, where, why, _content(item, source)))
 
     waiting = pending.load()
-    if waiting is not None:
+    if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
+        # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
+        where = f"pending {pending.path}"
+        refusals.append(Refusal(None, where, f"cannot be judged: holds {json.dumps(waiting)[:40]}, not an input object",
+                                None))
+    elif waiting is not None:
         judge(waiting, "pending", f"pending {pending.path}")
     for index, entry in enumerate(outbox.load(), 1):
         judge(entry, "outbox", f"outbox {outbox.path} element {index}")
@@ -181,6 +191,8 @@ def _handover(pending, path, current):
         warning = f"handover marks could not be read: {err}. "
     if waiting is None:
         return warning.rstrip()
+    if not isinstance(waiting, dict):
+        return warning + f"pending {pending.path} is not an input object: released orders could not be checked"
     ident = waiting.get("id")
     if not relay._is_text(ident):
         return warning + f"pending {pending.path} has no usable ID to check for released orders"

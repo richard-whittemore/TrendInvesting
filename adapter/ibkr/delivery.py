@@ -712,9 +712,12 @@ class Deliverer:
     def scan_staged_at_start(self, visit):
         """Visit every line this run could resume, before a move can strike copies (ADR 0027).
 
-        _finish can queue a QUEUING file again from zero. For a QUEUED
-        file with more to deliver, check its prefix as well as its rest.
-        _scan verifies the recorded digest and length even on a refusal.
+        _finish queues a QUEUING file already recorded again from zero; one
+        never queued it rebuilds from a fresh reading and never reads, so that
+        file is not visited (a stop between its write and the record's restage
+        leaves a new file under the old digest). For a QUEUED file with more
+        to deliver, check its prefix as well as its rest. _scan verifies the
+        recorded digest and length even on a refusal.
         """
         batches = self.record.load()
         if not batches:
@@ -724,6 +727,13 @@ class Deliverer:
             return
         if batch["state"] != QUEUING and not (batch["state"] == QUEUED and _remaining(batch)):
             return
+        if batch["state"] == QUEUING:
+            try:
+                rebuilt = self._never_queued(batch)
+            except (ResolveRefused, OSError):
+                rebuilt = False  # an unread engine log proves nothing: judge the file (fail closed, AGENTS.md)
+            if rebuilt:
+                return
 
         line = 0
 
@@ -1024,14 +1034,18 @@ class Deliverer:
         """Whether the engine has committed an account snapshot: its book, which a reconciliation is classified against."""
         return any(i.event_type == ACCOUNT_SNAPSHOT_TYPE for i in read_engine_log(self._engine_log_path).inputs)
 
-    def _finish(self, batch):
-        """Settle a batch a stop left QUEUING; True once it is QUEUED (or DROPPED, an earlier run's)."""
+    def _never_queued(self, batch):
+        """Whether a QUEUING batch's snapshot and reconciliation are neither in the outbox nor committed."""
         recorded = {e["id"] for e in self._outbox.load()}
         # The reconciliation is in every batch, its snapshots withheld when
         # the reading is unverified (_entries), so it marks a batch queued.
         queued_by = (batch["snapshot"], _derived(batch["snapshot"], RECONCILIATION_TYPE))
         committed = {i.id for i in read_engine_log(self._engine_log_path).inputs}
-        if not any(i in recorded or i in committed for i in queued_by):
+        return not any(i in recorded or i in committed for i in queued_by)
+
+    def _finish(self, batch):
+        """Settle a batch a stop left QUEUING; True once it is QUEUED (or DROPPED, an earlier run's)."""
+        if self._never_queued(batch):
             if batch["run"] != self.run:
                 # Never recorded or sent, and its run is not running: the run
                 # now running has its own stream from its warm-up.

@@ -78,6 +78,8 @@ PY_NOT_COVERED = {
     "masking.py": "masks account numbers in text; decides no order",
     "order_id_mark.py": "on the send path: saves each order ID as used before the order is placed, and refuses a start whose saved mark "
         "cannot be read; not mutated yet",
+    "outbox_guard.py": "on the send path: refuses a start whose saved margin readings could be redelivered unjudged; "
+        "not mutated yet",
     "probe.py": "reads logs after an install; sends no order",
     "quantities.py": "on the send path: converts shares and units for the sender; small, and reached through the covered files' tests, "
         "but its own lines are not mutated",
