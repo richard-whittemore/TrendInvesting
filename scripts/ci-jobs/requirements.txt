@@ -1,0 +1,7 @@
+# ruamel.yaml, the workflow parser (docs/dependency-policy.md, "ruamel.yaml").
+# Installed by scripts/ci-jobs/run.sh with pip --require-hashes
+# --only-binary :all: --no-deps. The pure Python wheel has no required
+# dependencies. PyPI's published SHA-256 for ruamel_yaml-0.19.1-py3-none-any.whl
+# (released 2026-01-02), read 2026-12-23.
+ruamel.yaml==0.19.1 \
+    --hash=sha256:27592957fedf6e0b62f281e96effd28043345e0e66001f97683aa9a40c667c93
