@@ -14,9 +14,11 @@ import (
 // ordered and the note gives the reason and the shares the rule
 // asked for), the order lifecycle changes it recorded, and the released
 // orders retired without being sent (ADR 0026, point 2, "Boost", amended
-// 2026-10-22), for the records that pass f. An order status or retirement
-// the engine marked refused did not end the order. Marked files show only
-// positions and fixed verdicts (docs/manual/journal-query.md, "Refused reports").
+// 2026-10-22), for the records that pass f. The query never treats a marked
+// status or retirement as ending the order, even under rules 1.43.0, when
+// the engine could have counted it before failing (journal.Refusals).
+// Marked files show only positions and fixed verdicts
+// (docs/manual/journal-query.md, "Refused reports").
 func Orders(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err

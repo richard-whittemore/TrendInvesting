@@ -49,8 +49,10 @@ type fillEvidence struct {
 // fillOutcomes pairs marks before filtering or collapsing redeliveries.
 // If a mark names the wrong input, even the unmarked report it names may
 // have been refused. No unmarked fill in that file can prove acceptance.
-// Only line positions identify the mark and input (docs/manual/journal-query.md, "Refused reports").
-func fillOutcomes(j Journal) fillEvidence {
+// A mark beside an input the engine never marks refuses every view
+// (docs/manual/engine.md, "A venue report the engine refuses"). Only line
+// positions identify the mark and input (docs/manual/journal-query.md, "Refused reports").
+func fillOutcomes(j Journal) (fillEvidence, error) {
 	var entries []journal.Entry
 	version := j.Header.StrategyVersion
 	if j.Recovery != nil {
@@ -83,6 +85,8 @@ func fillOutcomes(j Journal) fillEvidence {
 			damage = fmt.Errorf("line %d: a refusal mark is recorded as an input", line)
 		case input < 0:
 			damage = fmt.Errorf("line %d: the refusal mark has no preceding input", line)
+		case !event.RecordsRefusal(entries[input].Envelope.Type):
+			return fillEvidence{}, fmt.Errorf("%s: line %d: refusal mark on unsupported input type at input line %d", j.Name, line, j.markedLines[input])
 		default:
 			cause := j.markedLines[input]
 			mark := evidence.marks[input]
@@ -108,7 +112,7 @@ func fillOutcomes(j Journal) fillEvidence {
 		}
 	}
 	evidence.recorded = evidence.unpaired == nil && evidence.failed == nil && recordsRefusals(version)
-	return evidence
+	return evidence, nil
 }
 
 // markFields is each mark version's declared fields, in the case they are

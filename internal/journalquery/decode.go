@@ -63,10 +63,10 @@ type item struct {
 	rejected *refusedReport
 }
 
-// refusedReport is a fill, an order status, a retirement or a clearance the
-// engine marked refused (strategy.input.refused version 1): it counted
-// nothing from it, so it is in no figure, never ends an order and clears
-// nothing (docs/manual/engine.md, "A venue report the engine refuses").
+// refusedReport holds a fill, order status, retirement or clearance marked
+// refused at version 1. The query excludes it from figures, order endings
+// and clearances even under rules 1.43.0, which also marked reports counted
+// before a failure (docs/manual/engine.md, "A report counted before the engine failed").
 // Exactly one payload pointer is set.
 type refusedReport struct {
 	fill      *fill
@@ -158,6 +158,13 @@ type seenFill struct {
 	payload fill
 }
 
+// misplacedFill identifies a target-weight execution recorded outside an
+// input (docs/manual/engine.md, "A venue report the engine refuses").
+func misplacedFill(r *journal.Record) bool {
+	return r.Kind != journal.KindInput && r.Envelope.Type == event.FillEventType &&
+		slices.Contains(event.TargetWeightFillVersions(), r.Envelope.SchemaVersion)
+}
+
 // decode reads j for every view but the fills table. A report the engine
 // marked refused is read as a refusedReport, before redeliveries are
 // collapsed, so a refused fill never stands as the first delivery of an
@@ -173,7 +180,10 @@ func decode(j Journal) ([]item, error) {
 // paired leaves every unmarked fill "not recorded" (docs/manual/journal-query.md). A
 // refusal must never hide a later accepted delivery of the same fill ID.
 func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
-	evidence := fillOutcomes(j)
+	evidence, err := fillOutcomes(j)
+	if err != nil {
+		return nil, err
+	}
 	var items []item
 	fills := map[string]seenFill{}
 	splits := map[string]item{}
@@ -185,6 +195,9 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 		var err error
 		switch env.Type {
 		case event.FillEventType:
+			if misplacedFill(&record) {
+				return nil, fmt.Errorf("%s: line %d: target-weight fill must be an input", j.Name, it.line)
+			}
 			it.fill, err = readFill(env)
 			if it.fill != nil && it.fill.limit != nil {
 				it.at, it.account = it.fill.limit.FilledAt, it.fill.limit.AccountID
@@ -343,7 +356,7 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 				items = append(items, it)
 				continue
 			}
-			if evidence.recorded && record.Kind == journal.KindInput && it.fill.limit != nil {
+			if evidence.recorded && it.fill.limit != nil {
 				it.fill.outcome = "accepted"
 			}
 

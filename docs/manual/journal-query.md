@@ -167,6 +167,20 @@ short by it: compare with IBKR. On logs before rules 1.43.0, which mark
 nothing, they count every recorded fill. They cannot settle that question
 either.
 
+**Every report, including `fills`, refuses the whole file** in either of
+these cases, even when a filter would hide the record.
+
+- A target-weight `execution.fill` (version 5 or 6) has a kind other than
+  `input`. The error identifies the fill's line, even if the file has no
+  refusal marks. A decision cannot supply a second copy of a refused trade.
+- A refusal mark is grouped with an input other than a fill, order status,
+  retirement or rebalance clearance. The [engine](engine.md#a-venue-report-the-engine-refuses)
+  marks only those four types. The error identifies the mark's line and
+  the input's line.
+
+Both errors give only file locations and a fixed explanation. Keep the
+file unchanged and inspect those lines privately.
+
 Every report but `fills` refuses a file holding a refusal mark it cannot pair
 with its report (`the engine's refusal mark cannot be paired with its report`):
 a mark naming another input, or whose envelope names no causing input or
@@ -444,8 +458,10 @@ prices withheld. Files without marks keep their normal rows. Because
 if **any** supplied file has a mark.
 
 When reporting a damaged mark or processing failure, the tool gives the
-mark's line and, for a grouped decision, the preceding input's line. A mark before the first input
-has no preceding input. A paired version 2 failure says
+mark's line and, for a grouped decision, the preceding input's line.
+A mark before the first input has no preceding input. The error
+`unsupported refusal mark schema version` gives only the mark's line.
+A paired version 2 failure says
 `state needs investigation`. Errors never quote the recorded reason or
 validation text from a marked file. Reconciliation still reports counts of
 disagreements, refused fills and unchecked fills. Keep the original file

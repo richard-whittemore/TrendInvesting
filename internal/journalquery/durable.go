@@ -48,7 +48,7 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 	for i, entry := range recovery.Entries {
 		loaded.Records = append(loaded.Records, journal.Record{Sequence: uint64(i + 1), Kind: entry.Kind, Envelope: entry.Envelope})
 	}
-	if loaded.hasMark() {
+	if loaded.needsLines() {
 		// The header and each preceding group's commit occupy one line
 		// apiece (ADR 0027). Only committed inputs start groups.
 		line := 2

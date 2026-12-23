@@ -34,9 +34,9 @@ type Journal struct {
 	Header    journal.Header
 	LogHeader journal.LogHeader
 	Records   []journal.Record
-	// markedLines holds physical line numbers only for files with a refusal
-	// mark. Load and LoadFrom set it before any selection or validation of
-	// report payloads (docs/manual/journal-query.md, "Refused reports").
+	// markedLines holds physical line numbers for files with a refusal mark
+	// or a misplaced fill. Load and LoadFrom set it before selecting or
+	// validating report payloads (docs/manual/journal-query.md, "Refused reports").
 	markedLines []int
 	// Recovery is a durable log's recovery, nil for an end-of-run journal,
 	// so a reader that needs the log's final record hash does not recover
@@ -48,11 +48,12 @@ type Journal struct {
 	Verification *journal.Verification
 }
 
-// hasMark includes misplaced and unreadable marks before any payload is
-// interpreted (docs/manual/journal-query.md, "Refused reports").
-func (j Journal) hasMark() bool {
+// needsLines identifies files requiring line-only diagnostics before any
+// payload is interpreted (docs/manual/journal-query.md, "Refused reports").
+func (j Journal) needsLines() bool {
 	for i := range j.Records {
-		if j.Records[i].Envelope.Type == event.InputRefusedEventType {
+		r := &j.Records[i]
+		if r.Envelope.Type == event.InputRefusedEventType || misplacedFill(r) {
 			return true
 		}
 	}
@@ -96,7 +97,7 @@ func Load(name string, data []byte) (Journal, error) {
 		verification, err = journal.VerifyRecords(header, records)
 		if err == nil {
 			j := Journal{Name: name, Header: header, Records: records, Verification: &verification}
-			if j.hasMark() {
+			if j.needsLines() {
 				j.markedLines = journalLines(data)
 			}
 			return j, nil
@@ -104,9 +105,19 @@ func Load(name string, data []byte) (Journal, error) {
 	}
 	var broken *journal.ChainBrokenError
 	if errors.As(err, &broken) {
-		return Journal{}, withheldError{fmt.Sprintf("%s: refused, the hash chain does not verify: broken at record %d (line %d)", name, broken.Sequence, journalLines(data)[broken.Sequence-1]), err}
+		location := chainBreakLocation(broken.Sequence, records, journalLines(data))
+		return Journal{}, withheldError{fmt.Sprintf("%s: refused, the hash chain does not verify: broken at %s", name, location), err}
 	}
 	return Journal{}, withheldError{name + ": refused, the journal does not verify", err}
+}
+
+// chainBreakLocation adds a physical line only when it can match the
+// reported sequence to that record in the damaged journal (ADR 0017).
+func chainBreakLocation(sequence uint64, records []journal.Record, lines []int) string {
+	if sequence == 0 || sequence > uint64(len(lines)) || sequence > uint64(len(records)) || records[sequence-1].Sequence != sequence {
+		return fmt.Sprintf("record %d", sequence)
+	}
+	return fmt.Sprintf("record %d (line %d)", sequence, lines[sequence-1])
 }
 
 // headerPeek is how much of a file LoadFrom looks at to tell a durable log

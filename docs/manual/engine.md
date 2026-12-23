@@ -411,6 +411,10 @@ strategies do. The refusal still reaches the adapter, which still stops.
   unmarked fills show `not recorded` and every other query refuses the file.
   A version 2 mark also stops `fills`. An unpaired mark takes precedence
   over a processing failure.
+- Every `journal-query` report refuses the whole file if a target-weight
+  fill is recorded as a decision or a refusal mark is grouped with any
+  input outside the four report types above. The error gives the fill's
+  line or the lines of the mark and its input, without quoting the records.
 - Journal-query's `totals`, `positions` and `reconcile` count no refused
   fill, and `reconcile` fails on any selection holding one, even one whose
   execution was later redelivered and accepted; `orders` lists a refused status or retirement as `engine-refused-...`,

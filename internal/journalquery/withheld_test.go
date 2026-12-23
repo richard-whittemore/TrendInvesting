@@ -59,6 +59,58 @@ func TestRefusedEnvelopeIDsGiveWayToFileLines(t *testing.T) {
 	}
 }
 
+// A decision cannot deliver a target-weight execution, even one with the
+// same ID as a refused input (docs/manual/engine.md, "A venue report the engine refuses").
+func TestTargetWeightFillMustBeAnInput(t *testing.T) {
+	fill := limitFill("DU0000000", "buy", 3, 0, wireAt)
+	decision := fill
+	decision.kind = journal.KindDecision
+	fractional := scaledFill("DU0000000", "other", "buy", 3, 10000, wireAt)
+	fractional.kind = journal.KindDecision
+	for name, c := range map[string]struct {
+		records []rec
+		line    int
+	}{
+		"refused":  {[]rec{wireInput(), fill, markOf("e2", fill.typ), decision}, 5},
+		"unmarked": {[]rec{wireInput(), fill, fractional}, 4},
+	} {
+		for format, js := range inBothFormats(t, c.records...) {
+			line := c.line
+			if format == "log" {
+				line++
+			}
+			want := fmt.Sprintf("%s: line %d: target-weight fill must be an input", format, line)
+			for view, query := range allViews {
+				tab, err := query(js, journalquery.Filter{})
+				if err == nil || err.Error() != want || len(tab.Rows) != 0 {
+					t.Errorf("%s/%s/%s: got %d rows and %v, want only %q", name, format, view, len(tab.Rows), err, want)
+				}
+			}
+		}
+	}
+}
+
+// Only the four reports in docs/manual/engine.md, "A venue report the
+// engine refuses", can carry a refusal, even on an otherwise skipped input.
+func TestRefusalOnAnotherInputTypeRefusesTheFile(t *testing.T) {
+	for _, input := range []rec{snap(wireAt), wireInput()} {
+		const id = "input:DU0000000"
+		for format, js := range inBothFormats(t, limitFill("one", "buy", 3, 0, wireAt), identified(input, id), markOf(id, input.typ)) {
+			line := 3
+			if format == "log" {
+				line++
+			}
+			want := fmt.Sprintf("%s: line %d: refusal mark on unsupported input type at input line %d", format, line+1, line)
+			for view, query := range allViews {
+				tab, err := query(js, journalquery.Filter{})
+				if err == nil || err.Error() != want || len(tab.Rows) != 0 {
+					t.Errorf("%s/%s/%s: got %d rows and %v, want only %q", input.typ, format, view, len(tab.Rows), err, want)
+				}
+			}
+		}
+	}
+}
+
 func TestMarkDiagnosticsNameOnlyMarkAndInputLines(t *testing.T) {
 	const id = "fill:DU0000000"
 	input := identified(limitFill("first", "buy", 3, 0, wireAt), id)
