@@ -11,9 +11,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// The link-only notice's remedy lives in one place, the server manual's
-// "Gateway healer" section; the other chapters point to it and never repeat
-// advice that has gone stale (docs/manual/server.md, "Gateway healer").
+// The unreachable notice itself gives the refusal, diagnostic journal,
+// scheduled wait and developer hand-off (docs/manual/alerts-and-dashboard.md,
+// "Pushover details"). No part of it sends the owner to a restart procedure.
 func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 	read := func(file string) string {
 		raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", file))
@@ -22,11 +22,8 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 		}
 		return strings.Join(strings.Fields(string(raw)), " ")
 	}
-	server := read("server.md")
-	if !strings.Contains(server, "## The Gateway is logged out") {
-		t.Fatal("server.md lacks the heading targeted by the Gateway healer link")
-	}
-	_, overview, ok := strings.Cut(read("alerts-and-dashboard.md"), "The link-only notice reports")
+	alerts := read("alerts-and-dashboard.md")
+	_, overview, ok := strings.Cut(alerts, "The link-only notice reports")
 	if !ok {
 		t.Fatal("alerts-and-dashboard.md lacks the link-only notice overview")
 	}
@@ -38,21 +35,40 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 	// healer journal is read for diagnosis, the owner waits for the healer
 	// inside a window and otherwise tells the developer (server.md, "The
 	// Gateway is logged out").
-	for _, want := range []string{"Do not restart the Gateway or start the adapters yourself.", "Read the healer journal", "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service", "inside a scheduled IBKR window, wait for the Gateway healer", "otherwise stop and tell the developer", "give them the healer's row", "[The Gateway is logged out](server.md#the-gateway-is-logged-out)"} {
+	for _, want := range []string{
+		"Do not restart the Gateway or start the adapters yourself.",
+		"Read the healer journal",
+		"journalctl -u ti-gateway-heal@ti-adapter-boost.service.service",
+		"journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service",
+		"inside a scheduled IBKR window, wait for the Gateway healer",
+		"otherwise stop and tell the developer",
+		"give them the healer's row",
+	} {
 		if !strings.Contains(overview, want) {
 			t.Errorf("alerts-and-dashboard.md lacks overview remedy %q", want)
 		}
 	}
 	refuseNoRestart(t, "alerts-and-dashboard.md's link-only overview", overview)
 	// The IRA's restart command belongs to its logged-out alert only.
-	if alerts := read("alerts-and-dashboard.md"); strings.Contains(alerts, "The IRA's remedy names") || !strings.Contains(alerts, "The IRA's logged-out alert, and only that alert, names `sudo systemctl restart ti-gateway@trad-ira`") {
+	if strings.Contains(alerts, "The IRA's remedy names") || !strings.Contains(alerts, "The IRA's logged-out alert, and only that alert, names `sudo systemctl restart ti-gateway@trad-ira`") {
 		t.Error("alerts-and-dashboard.md does not scope the IRA's restart command to its logged-out alert")
 	}
 	// The command is the Gateway unit the healer restarts (gatewayheal.GatewayUnit).
 	restart := "sudo systemctl restart " + strings.TrimSuffix(gatewayheal.GatewayUnit, ".service")
 	const logout = "The Gateway is logged out"
 	section := manualSection(t, "server.md", logout)
-	for _, want := range []string{"Inside a scheduled IBKR window", "**Do not restart the Gateway by hand for this notice**, inside a window or out of one", "do not start or restart the affected adapters either", "stop and tell the developer", "give them the healer's newest row", "for diagnosis only", "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service", "only when an adapter stops at the end of a scheduled window"} {
+	for _, want := range []string{
+		"**After `guard-unreadable`.** If an IBKR-unreachable notice is open",
+		"**What you do when paged for a logout.**",
+		"Inside a scheduled IBKR window",
+		"**Do not restart the Gateway by hand for this notice**, inside a window or out of one",
+		"do not start or restart the affected adapters either",
+		"stop and tell the developer",
+		"give them the healer's newest row",
+		"for diagnosis only",
+		"journalctl -u ti-gateway-heal@ti-adapter-boost.service.service",
+		"only when an adapter stops at the end of a scheduled window",
+	} {
 		requireIn(t, section, logout, regexp.QuoteMeta(want), "the link-only remedy "+want)
 	}
 	// No hand-restart procedure for the IBKR-unreachable notice: no check the
@@ -68,18 +84,29 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 		t.Fatal("server.md lacks the end of the IBKR-unreachable notice's part")
 	}
 	refuseNoRestart(t, "server.md's IBKR-unreachable part", unreachable)
+	requireRecoveryJournals(t, unreachable)
+	if strings.Contains(alerts, "its page carries the cell's whole remedy") {
+		t.Error("Pushover details still says the page includes the stand-down explanation")
+	}
 	// Every row that names the notice, in every chapter, gives the page's own
 	// remedy and no restart, and so does the page itself, for the joint
 	// Gateway and an instance's (docs/manual/alerts-and-dashboard.md,
 	// "Pushover details").
 	title := namesTitle("%s: IB Gateway is logged in but IBKR's servers are unreachable")
 	do := strings.TrimSuffix(report.WhatToDo("synthetic: IB Gateway is logged in but IBKR's servers are unreachable"), ".")
+	server := manualSection(t, "server.md", "What can go wrong, and what happens then")
+	if !title.MatchString(server) {
+		t.Fatal("server.md lacks the IBKR-unreachable troubleshooting row")
+	}
 	named := 0
 	for _, row := range manualRows(t, repoRoot(t)) {
-		if cs := cells(row); len(cs) < 2 || !title.MatchString(cs[0]) {
+		if !title.MatchString(row) {
 			continue
 		}
 		named++
+		if strings.Contains(server, strings.Join(strings.Fields(row), " ")) {
+			requireRecoveryJournals(t, row)
+		}
 		if !strings.Contains(plainText(row), do) {
 			t.Errorf("a row naming the IBKR-unreachable notice lacks the page's remedy %q: %s", do, row)
 		}
@@ -122,9 +149,6 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 	requireIn(t, row, wrong, regexp.QuoteMeta("never restart the Gateway by hand while that row is `"+reasons[0]+"`, `"+reasons[1]+"`, `"+reasons[2]+"` or `"+reasons[3]+"`"), "that a hand restart must not override the healer's refusals")
 	for _, file := range []string{"server.md", "ibkr-adapter.md", "alerts-and-dashboard.md"} {
 		text := read(file)
-		if file != "server.md" && !strings.Contains(text, "Gateway healer") {
-			t.Errorf("%s does not point to the server manual's Gateway healer section", file)
-		}
 		for _, old := range []string{"For the IBKR-unreachable notice, let the scheduled window finish", "Let the scheduled window finish; the Gateway healer", "Let the scheduled window finish. The Gateway healer", "outside any scheduled IBKR window", "reporter can also page Gateway logged out", "The healer acts only at a scheduled window's end |"} {
 			if strings.Contains(text, old) {
 				t.Errorf("%s retains obsolete link-only notice %q", file, old)
@@ -139,16 +163,106 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 // healer").
 func refuseNoRestart(t *testing.T, what, text string) {
 	t.Helper()
+	if m := unsafeAdvice(text); m != "" {
+		t.Errorf("%s gives restart advice or points to a procedure (%q)", what, m)
+	}
 	text = plainText(text)
 	if !regexp.MustCompile(`(?i)do not restart the Gateway`).MatchString(text) {
 		t.Errorf("%s does not refuse a hand restart: %s", what, text)
-	}
-	if m := regexp.MustCompile(`(?i)follow[^.]*(Gateway healer|server manual)`).FindString(text); m != "" {
-		t.Errorf("%s points to the healer's procedure (%q)", what, m)
 	}
 	for _, command := range []string{"systemctl restart", "systemctl start", "reset-failed"} {
 		if strings.Contains(text, command) {
 			t.Errorf("%s still gives %q", what, command)
 		}
+	}
+}
+
+// Check link targets before plainText removes them. Exclude only the
+// refusal itself so a later instruction cannot undo it.
+func unsafeAdvice(text string) string {
+	if m := regexp.MustCompile(`(?i)server\.md|the Gateway is logged out|follow[^.]*(Gateway healer|server manual)`).FindString(text); m != "" {
+		return m
+	}
+	text = strings.NewReplacer(
+		"Do not restart the Gateway or start the adapters yourself.", "",
+		"Do not restart the Gateway by hand for this notice", "",
+		"do not start or restart the affected adapters either", "",
+	).Replace(plainText(text))
+	return regexp.MustCompile(`(?i)\b(re)?start (the )?(affected )?(Gateway|adapters?)\b`).FindString(text)
+}
+
+func TestUnreachableRemedyRejectsRestartAdvice(t *testing.T) {
+	for _, advice := range []string{
+		`follow server.md, “Gateway healer”`,
+		`Remedy (docs/manual/server.md, "The Gateway is logged out")`,
+		`See [the steps](server.md#the-gateway-is-logged-out)`,
+		"Restart the Gateway by hand.",
+		"Then start the adapter.",
+	} {
+		if unsafeAdvice("Do not restart the Gateway or start the adapters yourself. "+advice) == "" {
+			t.Errorf("accepted %q after the refusal", advice)
+		}
+	}
+}
+
+func requireRecoveryJournals(t *testing.T, text string) {
+	t.Helper()
+	for _, pair := range []string{
+		"Boost: `journalctl -u ti-gateway.service` and `journalctl -u ti-adapter-boost.service`",
+		"Traditional IRA: `journalctl -u ti-gateway@trad-ira.service` and `journalctl -u ti-adapter@trad-ira.service`",
+	} {
+		if !strings.Contains(text, pair) {
+			t.Errorf("server.md's unreachable remedy lacks recovery journals for %s", pair)
+		}
+	}
+}
+
+// The adapter's stop and troubleshooting tables can be reached from a
+// failed-unit page while the same Gateway's unreachable notice is open
+// (docs/manual/ibkr-adapter.md, "Scheduled interruptions and stopping during a wait").
+func TestAdapterRecoveryDefersToUnreachableNotice(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "ibkr-adapter.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tables, ok := strings.Cut(string(raw), "## Every stop, and the command that settles it\n")
+	if !ok {
+		t.Fatal("missing adapter stops table")
+	}
+	recovery := regexp.MustCompile(`(?i)\b(re)?start|stood down|stands?[ -]down|gateway-heal|IBKR's servers are unreachable|MaintenanceExpired|RelayCloseTimeout`)
+	const precedence = "An open IBKR-unreachable notice takes precedence: stop for the developer."
+	var maintenance, timeout bool
+	for _, line := range strings.Split(tables, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "|") || !recovery.MatchString(line) {
+			continue
+		}
+		cs := cells(line)
+		if len(cs) < 3 {
+			t.Fatalf("incomplete adapter row: %s", line)
+		}
+		// Incomplete-reading alerts keep their diagnostic phone sentence
+		// first (alerts-and-dashboard.md, "Pushover details"). No recovery
+		// instruction may precede the refusal.
+		remedy := plainText(cs[2])
+		if strings.HasPrefix(remedy, "Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook)") {
+			remedy = strings.TrimSpace(strings.TrimPrefix(remedy, firstSentence(remedy)))
+		}
+		if !strings.HasPrefix(remedy, precedence) {
+			t.Errorf("adapter row %.70q lacks notice precedence before recovery", cs[0])
+		}
+		if strings.Contains(cs[0], "MaintenanceExpired") {
+			maintenance = true
+			if strings.Contains(line, "heal@*") ||
+				!strings.Contains(remedy, "journalctl -u ti-gateway-heal@ti-adapter-boost.service.service") ||
+				!strings.Contains(remedy, "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service") {
+				t.Error("MaintenanceExpired must read only the affected Gateway's healer journal")
+			}
+		}
+		if strings.Contains(cs[0], "RelayCloseTimeout") {
+			timeout = true
+		}
+	}
+	if !maintenance || !timeout {
+		t.Fatal("missing MaintenanceExpired or RelayCloseTimeout row")
 	}
 }

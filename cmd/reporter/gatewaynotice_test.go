@@ -22,10 +22,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// followHealer matches a pointer that sends the owner to the Gateway healer's
-// procedure, whose stand-down steps restart the Gateway and start the adapter
-// (server.md, "Gateway healer").
-var followHealer = regexp.MustCompile(`(?i)follow[^.]*Gateway healer`)
+// The unreachable remedy must not refer the owner to a restart procedure
+// (docs/manual/alerts-and-dashboard.md, "Pushover details").
+var restartProcedure = regexp.MustCompile(`(?i)server\.md|the Gateway is logged out|follow[^.]*(Gateway healer|server manual)`)
 
 func gatewayNoticeStep(t *testing.T, g standInGateway, path string, at time.Time, recorder *policyRecorder, adapters ...string) {
 	t.Helper()
@@ -151,7 +150,7 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 						t.Errorf("%s gives %q before the refusal: %s", c.name, later, c.message)
 					}
 				}
-				if strings.Contains(c.message, "follow server.md") || followHealer.MatchString(c.message) {
+				if restartProcedure.MatchString(c.message) {
 					t.Errorf("%s still points to the healer's procedure: %s", c.name, c.message)
 				}
 				if strings.Contains(c.message, "heal@*") || strings.Contains(c.message, "ti-gateway-heal@ti-adapter-boost.service.service") != (c.name[:5] == "joint") {

@@ -128,8 +128,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   one, it takes its IBKR session back and pages once. Each listens on the
   server's loopback only, behind a port guard (`ti-gateway-guard.service`).
   Each waits out IBKR's nightly reset and scheduled maintenance, and a
-  **healer** restarts it once when IBKR's connection never returns after a
-  scheduled window.
+  **healer** can restart it once after a scheduled window if the connection
+  stays down and its safety checks pass. If IBKR's servers are unreachable
+  from a logged-in Gateway, do not restart it or start its adapter by hand.
+  Read that Gateway's healer journal, wait for the healer during a scheduled
+  window and otherwise stop and tell the developer.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled

@@ -359,7 +359,7 @@ func TestTheUnreachablePageRefusesAHandRestartFirst(t *testing.T) {
 			t.Errorf("%q: %q does not open with the refusal", c.title, got)
 		}
 		last := 0
-		for _, next := range []string{c.journal, "inside a window wait for the healer", "otherwise tell the developer", "give them the healer's row"} {
+		for _, next := range []string{c.journal, "inside a window wait for the healer", "otherwise stop and tell the developer", "give them the healer's row"} {
 			i := strings.Index(got, next)
 			if i < last {
 				t.Errorf("%q: %q lacks %q after the refusal, in order", c.title, got, next)
@@ -369,7 +369,7 @@ func TestTheUnreachablePageRefusesAHandRestartFirst(t *testing.T) {
 		if strings.Contains(got, "heal@*") {
 			t.Errorf("%q: %q reads every Gateway's healer", c.title, got)
 		}
-		if regexp.MustCompile(`(?i)follow[^.]*Gateway healer`).MatchString(got) {
+		if regexp.MustCompile(`(?i)server\.md|the Gateway is logged out|follow[^.]*(Gateway healer|server manual)`).MatchString(got) {
 			t.Errorf("%q: %q points to the healer's procedure", c.title, got)
 		}
 		for _, restart := range []string{"systemctl restart", "systemctl start", "restart only after", "hand-over check showing", "reset-failed", "vetoed", "approve any phone prompt"} {
