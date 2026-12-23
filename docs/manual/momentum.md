@@ -123,11 +123,9 @@ missing SPY close in the window withholds it as `missing-bars`. The
 backtest treated both as risk-on; live trading refuses to guess (ADR 0026,
 point 8).
 
-**8. Whole shares (D7-L).** A pick one share of which costs more than its
-target value is skipped, and the next eligible stock takes its place; a pick
-you already hold is kept instead, with no order that month
-(`held-one-lot-short`). If nothing is affordable the month is withheld
-(`all-unaffordable`). All of it is in [minimum lot](momentum-minimum-lot.md).
+**8. Share quantity (D7-F).** A costly share does not change the picks.
+If a buy rounds down to zero, its money stays in cash. The engine substitutes
+another stock only when replaying old [minimum-lot](momentum-minimum-lot.md) logs.
 
 **9. The bond sleeve.** The whole book above is scaled to (1 - b) of the
 account, and 98% of b goes half to IEF and half to SHY, where b is the bond
@@ -136,7 +134,7 @@ target, the sum ([glide path](glide-path.md)).
 
 The decision record (`strategy.targets.decided`) lists every one of the
 500 with its rank, score, volatility, sector, status and weight, the
-risk-off reading, the glide figures and the minimum-lot figures, so the
+risk-off reading and the glide figures, so the
 month can be read back in full from the run's journal (one JSON line per
 record). `journal-query` has no report of decisions; its `orders` and
 `refusals` reports list what followed ([journal-query](journal-query.md)).
@@ -160,8 +158,7 @@ section 5; ADR 0026, point 2):
    left alone between 3% and 5%.
 5. Under D7-F, every quantity is rounded **toward zero** to the configured
    fractional increment (`1` share in `trad-ira.config`, ADR 0026,
-   amendment of 2026-11-29). D7-L rounds
-   to whole shares. A trade that rounds to nothing is recorded as
+   amendment of 2026-11-29). A trade that rounds to nothing is recorded as
    `strategy.order.skipped` with its reason, never dropped silently.
 6. No sell is larger than the holding minus every sell already working. The
    planner and the gate's book take the same count, the gate's: the engine's
@@ -237,7 +234,7 @@ section 5; ADR 0026, point 2):
    releases each buy by (rules version 1.41.0 on). The sum is kept in binary
    floating point, so buys that cost the cash to the cent go whole only when
    the sum does not land a hair above it. When it does, they are scaled like
-   any others, and under whole shares (D7-L) rounding down can then take a
+   any others. In old D7-L logs, rounding down could then take a
    share from every buy: 7 shares at $1.03 and 26 at $3.09, with $2 fees
    each, cost $91.55, and against $91.55 of cash 6 and 25 are bought. If the
    scaled whole-share buys are themselves still a hair over, the last buy
@@ -246,10 +243,9 @@ section 5; ADR 0026, point 2):
    the cash covers.
    This scaling is not in the backtest.
 
-Every order is a DAY limit order at the band's edge, in decimal shares
-under D7-F and whole shares under D7-L, with a
-client order ID made from the decision, the instrument and the side, as for
-Boost ([boost](boost.md#the-one-order)).
+Every order is a DAY limit order at the band's edge. D7-F records quantities
+in decimal shares. As for [Boost](boost.md#the-one-order), the decision,
+instrument and side determine the client order ID.
 
 While any order of a rebalance is still working, the next month's decision
 is withheld (`rebalance-in-progress`) and nothing more is sent, until IBKR
@@ -438,8 +434,9 @@ Each account paper-trades on its own paper login (2026-11-03, superseding the
 2026-10-29 sequencing on one paper account).
 The real IRA is No Borrow Margin with fractional trading enabled, and the
 shipped IRA configuration uses D7-F with an increment of one share (ADR 0026, D7-F amendment and
-amendment of 2026-11-29). The minimum-lot rule is kept for whole-share
-accounts only ([minimum lot](momentum-minimum-lot.md)).
+amendment of 2026-11-29). Only D7-F is accepted at start. The engine
+refuses `"minimum-lot"` (D7-L) and keeps that rule only to replay
+[recorded logs](momentum-minimum-lot.md).
 
 With D7-F (`execution.share_quantity: "fractional"`), the engine plans
 fractional quantities for both phases. It divides each trade value by the
@@ -454,7 +451,7 @@ The adapter reads IBKR quantities as exact decimals, refuses more than four
 decimal places, and journals the scale with the integer units. The reporter,
 dashboard and probe read these records; an account configured for whole
 shares refuses a fractional holding. The paper gate still controls sending.
-D7-L remains available and keeps its whole-share behavior, as does Boost.
+Boost keeps its whole-share behavior.
 
 **IBKR refuses fractional orders over the API.** On 2026-11-29 an IBKR
 what-if order (checked and priced by IBKR, never placed) on the Traditional
@@ -544,7 +541,7 @@ latest decision and any `missing-mark` refusal.
 | Alert `<account>: rebalance withheld (missing-bars)` (urgent): a held or targeted instrument, or SPY in its 200-close window, has no bar, or the month's last session never closed | The month is withheld; nothing is ordered. Explained in [engine](engine.md), "What can go wrong" | Fix the feed. The next month decides as usual; there is no mid-month catch-up (`docs/runbooks/missed-rebalance.md`) |
 | Alert `<account>: rebalance withheld (stale-account-snapshot)` (urgent) | No account snapshot as of the close: withheld. See [engine](engine.md), "What can go wrong" | Check the adapter and the Gateway (`docs/runbooks/gateway-login.md`) |
 | Alert `<account>: rebalance withheld (missing-universe)`, `(histories-missing)` or `(labels-missing)` (urgent) | The month is withheld, the book kept. Explained in [momentum universe](momentum-universe.md), "What can go wrong" | As that chapter says |
-| Alert `<account>: rebalance withheld (all-unaffordable)` (urgent), or a trade recorded as skipped | No pick could be bought in whole shares, or a trade rounded to no share. Explained in [minimum lot](momentum-minimum-lot.md), "What can go wrong" | As that chapter says |
+| A trade is too small to place | The order rounded down to zero, either before or after scaling buys to fit the budget. | Check the value and increment in [the skip record](momentum-minimum-lot.md). |
 | `rebalance-in-progress`. Alert `<account>: rebalance withheld (rebalance-in-progress)` (urgent): last month's rebalance is still working | The month's decision is withheld and nothing more is sent until IBKR reports every order of the rebalance finished or you clear it. An order settled `--never-sent` never finishes, so it holds the next rebalance until you clear it ([paper trading](paper-trading.md), the row "The link stayed down past the end of the order's day") | `docs/runbooks/missed-rebalance.md`; [operator](operator.md), "A rebalance clearance" |
 | The sells finish but `journal-query orders` shows smaller buys than planned, or a buy recorded as skipped | The buys were scaled down to fit the cash; a buy left with no share is recorded as skipped | Nothing; the next month decides afresh |
 | `journal-query orders` shows a sell failed or was cancelled part-filled | The buys wait for every sell to finish, then are budgeted under `execution.cash_rule`; the selected `total-cash` choice includes only these sells' realised proceeds net of commission (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). Nothing is ever borrowed. When the last sell ends by IBKR's end-of-day cancel, the buys released after the close are retired as session over, never sent the next day, however late the adapter receives the cancel (after midnight, at a weekend, on a holiday): they are dated by the sell's own session and retired before the adapter's hard-limit check, so the adapter goes on, and the next decision plans afresh; so are buys released within 5 minutes before the close (your decision of 2026-12-10) ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept") | Check the order at IBKR; for buys retired as session over, nothing more |
@@ -628,8 +625,11 @@ The same steps are rehearsed in a container by `deploy/rehearse.sh`, and in
   `TestRoundingSlackHeldUntilLastExecution`; in `internal/event`
   `TestDefaultCashBufferAppliesOnlyToAMomentumConfigurationWithoutOne`; in
   `internal/report` `TestShippedIRAUsesFractionalShares`; in `cmd/engine`
-  `TestFractionalEngineMonth`. No test reads the buffer out of the shipped
-  `trad-ira.config`, and none runs increment 1, buffer and slack together.
+  `TestFractionalEngineMonth`. `TestADryRunEngineDecidesASyntheticIRAMonthAndStopsCleanly`
+  runs increment 1, the default buffer and the rounding slack together in
+  one synthetic month, but does not check each one's effect on sizing or
+  the reserve. `internal/parity` `TestTheD7FSizingCheckIsTheShippedTradIRAConfig`
+  reads the buffer out of the shipped `trad-ira.config` and checks it.
 - The rule, in `internal/targetweight/momentum`:
   `TestRankUniverseKeepsCommonStockAtOrAboveTheFloorByDollarVolume`,
   `TestScoreNeeds253ClosesNot252`,

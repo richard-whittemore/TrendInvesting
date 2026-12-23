@@ -272,7 +272,12 @@ account.
   urgent "the reporter cannot read the journal" alert naming the problem,
   still checks the heartbeat (unless the file is missing altogether or the calendar cannot answer, and then the alert says "The heartbeat is NOT checked" and why), sends nothing else from the file, and exits
   with the error. The dashboard says "journal does not verify" when the file's fingerprints fail, and
-  "journal unavailable" for any other record it cannot read.
+  "journal unavailable" for any other record it cannot read. If opening or
+  reading the journal fails, the reporter leaves the host directory out of
+  both the alert and its incident key. If the file cannot be opened, both
+  include the file name so a missing log from a later run gets its own alert.
+  After an upgrade from a version that included the directory in the key,
+  an opening failure still in progress can alert once more.
 - An input that fails (a bar, an account snapshot, a fill) is skipped and
   counted. The log keeps inputs the engine itself refused, so stopping for one
   would silence every later alert. An account snapshot is also skipped when
@@ -1644,7 +1649,8 @@ passes:
    even one long before the end the job keeps. **Green.** In the gate, at the fix's commit, it
    runs `-check-cmd` (default `make check`), which must **pass**.
 4. It checks the commits' messages, every path they add, rename or remove,
-   and every added line with the reporter's identifier rules, and pushes
+   and every added line (one whose own text begins with plus signs
+   included) with the reporter's identifier rules, and pushes
    nothing that holds an account id, a token, a secret or a host name, or
    any binary file, which no line check can read.
 5. It pushes the branch `triage/alert-<issue>` to the code repository
@@ -1949,8 +1955,10 @@ only the current log is read whole, and only while the tie lasts. An earlier run
 for its fingerprint and its share of the equity history, and read again only
 when its size or modification time changes; the current log is read afresh on
 every request, as a stream, so the page's memory follows the records it shows
-and not a second copy of the file. A read that fails part-way shows "journal
-unavailable", never "journal does not verify". The triage job's extract of the
+and not a second copy of the file. A read that fails or stalls part-way shows
+"journal unavailable". If reading the first records fails while the page
+looks for the current run, the next request retries even if the file's size
+and modification time are unchanged. The triage job's extract of the
 log (`/api/journal-slice`) still reads the log whole.
 
 If a link cannot be followed (an earlier log is missing, was changed, is
@@ -2676,7 +2684,7 @@ and whether the alert is urgent:
 | `missing-bars`, `stale-account-snapshot` | urgent (missing data) | [engine](engine.md) |
 | `missing-universe`, `histories-missing` | urgent (missing data) | [momentum universe](momentum-universe.md) |
 | `labels-missing` | urgent | [momentum universe](momentum-universe.md) |
-| `all-unaffordable` | urgent | [momentum minimum lot](momentum-minimum-lot.md) |
+| `all-unaffordable` (retired D7-L only: seen in a recorded log, never from a run this build starts) | urgent | [momentum minimum lot](momentum-minimum-lot.md) |
 | `no-eligible-names`, `insufficient-trend-history` | routine | [momentum](momentum.md) |
 | `rebalance-in-progress` | routine | [momentum](momentum.md) |
 

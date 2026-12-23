@@ -55,7 +55,7 @@ cp "$repo/adapter/marketdata/tests/testdata/boost-fixture.log" "$dist/boost-fixt
 # The synthetic month the IRA engine replays (cmd/engine/testdata; invented
 # prices only), as the server's demonstration replays it.
 cp "$repo/cmd/engine/testdata/momentum-month.jsonl" "$dist/momentum-month.jsonl"
-cp "$repo/cmd/engine/testdata/momentum-dry-run.json" "$dist/momentum-dry-run.json"
+cp "$repo/cmd/engine/testdata/momentum-d7f-dry-run.json" "$dist/momentum-d7f-dry-run.json"
 # operator carries the engine's stamp: services installs it only beside the
 # engine build it came with (docs/manual/server.md, Installing a build).
 for tool in engine:ti-engine operator:operator; do
