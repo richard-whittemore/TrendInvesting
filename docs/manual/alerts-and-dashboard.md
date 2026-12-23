@@ -916,11 +916,14 @@ such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
 `bad\nDU0000002` as `bad\n[redacted]`. This check works even without a
 journal read and covers other accounts too.
 
-Inside a longer word the reporter looks only for an account number it
-knows. It uses the alert's account field if it has the shape of an IBKR
-number, and the configured account number if the reporter learned it from
-the journal on this run. Host and instance names such as `node1` stay
-readable unless they match one of these checks.
+Inside a longer word, such as a delivery ID, the reporter masks any IBKR
+paper or live account number (`DU`, `DF` or `U` followed by seven or eight
+digits, as in `xDU0000002y`), with or without a journal read. It also masks
+the alert's account field if that has the shape of an IBKR number, and the
+configured account number if it learned it from the journal on this run.
+Host and instance names such as `node1` stay readable unless they match one
+of these checks. When an escape cannot be parsed (a JSON surrogate pair or
+`\e`), the reporter still masks an account number that follows it.
 
 If the reporter finds an account number in a key, it replaces the whole
 key with `[redacted]` wherever it appears.

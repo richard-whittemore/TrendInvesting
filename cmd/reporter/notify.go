@@ -398,6 +398,11 @@ func withPhoneAccount(senders []sender, account string) {
 // from the account number immediately after it (ADR 0028).
 var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 
+// inWordAccount is the IBKR paper (DU, DF) and live (U) account number
+// shape, matched even inside a word such as a delivery ID, so a number
+// glued to letters fails closed with or without a journal (ADR 0028).
+var inWordAccount = regexp.MustCompile(`D[UF]\d{6,8}|U\d{7,8}`)
+
 // phoneCopy masks account numbers in the title, body, public body and account
 // sent to ntfy and Pushover, including whole tokens after Go escapes (ADR 0028,
 // docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
@@ -415,11 +420,22 @@ func phoneCopy(a report.Alert, configured ...string) report.Alert {
 		text = accountid.Replace(text, func(string) string { return report.Redacted })
 		text = escapedToken.ReplaceAllStringFunc(text, func(token string) string {
 			_, _, tail, err := strconv.UnquoteChar(token, 0)
-			if err == nil && accountid.Is(tail) {
-				return strings.TrimSuffix(token, tail) + report.Redacted
+			if err == nil {
+				if accountid.Is(tail) {
+					return strings.TrimSuffix(token, tail) + report.Redacted
+				}
+				return token
+			}
+			// An escape strconv cannot parse (a JSON surrogate, a C-style escape) fails
+			// closed: the first account-shaped tail is masked (ADR 0028).
+			for i := 2; i < len(token); i++ {
+				if accountid.Is(token[i:]) {
+					return token[:i] + report.Redacted
+				}
 			}
 			return token
 		})
+		text = inWordAccount.ReplaceAllString(text, report.Redacted)
 		for _, id := range accounts {
 			if strings.ContainsAny(id, "0123456789") {
 				text = strings.ReplaceAll(text, id, report.Redacted)

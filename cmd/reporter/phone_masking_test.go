@@ -164,10 +164,36 @@ func TestPhoneAccountBoundariesAfterEscapes(t *testing.T) {
 		key := "order:" + escape + "DU0000002"
 		body := key + " " + escape + "U0000003 prefixDU0000002 " + escape + "prefixDU0000002"
 		got := phoneCopy(report.Alert{Key: key, Body: body})
-		want := "[redacted] " + escape + "[redacted] prefixDU0000002 " + escape + "prefixDU0000002"
+		want := "[redacted] " + escape + "[redacted] prefix[redacted] " + escape + "prefix[redacted]"
 		if got.Key != report.Redacted || got.Body != want {
 			t.Errorf("%s: got key %q and body %q, want masked key and %q", escape, got.Key, got.Body, want)
 		}
+	}
+}
+
+// Escapes that strconv cannot parse, such as a JSON surrogate pair or a
+// C-style escape, must not let an account number through: masking fails
+// closed (ADR 0028; alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksAccountAfterUnparsableEscapes(t *testing.T) {
+	for _, escape := range []string{`\ud83d\ude00`, `\U0011ffff`, `\400`, `\0`, `\e`} {
+		body := "order " + escape + "DU0000002 and " + escape + "U0000003"
+		got := phoneCopy(report.Alert{Body: body}).Body
+		if strings.Contains(got, "DU0000002") || strings.Contains(got, "U0000003") {
+			t.Errorf("%s: account number reached the phone copy: %q", escape, got)
+		}
+		if want := "order " + escape + "[redacted] and " + escape + "[redacted]"; got != want {
+			t.Errorf("%s: got %q, want %q", escape, got, want)
+		}
+	}
+}
+
+// An IBKR number glued inside a word, such as a delivery ID, is masked
+// even when no journal has named the configured account (ADR 0028;
+// alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksAccountInsideWordsWithoutJournal(t *testing.T) {
+	got := phoneCopy(report.Alert{Body: "delivery xDU1234567y and aU7654321b and DF0000004z"}).Body
+	if want := "delivery x[redacted]y and a[redacted]b and [redacted]z"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

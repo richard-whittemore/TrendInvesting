@@ -160,8 +160,8 @@ copy. The reporter also sends the daily summary to ntfy and pings Healthchecks.
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
 numbers immediately after an escape such as `\n` in a quoted order ID.
-Inside longer words it can mask only numbers known from the alert's account
-field or this run's journal. It replaces any key containing a detected
+Inside longer words it masks the IBKR paper and live number shapes (DU, DF,
+U and seven or eight digits) and any number known from this run's journal. It replaces any key containing a detected
 number with `[redacted]`. For a repeating
 alert, [find the full key on the server](docs/manual/alerts-and-dashboard.md#account-numbers-on-the-phone)
 to acknowledge it.
