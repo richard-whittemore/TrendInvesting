@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
-	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // createLogFile creates the file this process streams its durable log to,
@@ -126,6 +124,9 @@ var errDifferentConfigurationInput = errors.New("engine: the durable log opens w
 // snapshot or reconciliation (even with a damaged mark) also blocks resume
 // (resumeRefusal, docs/manual/restart.md).
 func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, configEnvelope event.Envelope) error {
+	if err := resumeRefusal(recovery.Entries); err != nil {
+		return err
+	}
 	if recovery.Header != logHeader {
 		// A changed start is the operator's to correct whatever else differs,
 		// so it outranks the build-upgrade procedure.
@@ -147,18 +148,19 @@ func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, conf
 	if !bytes.Equal(event.CanonicalEnvelopeBytes(recovery.Entries[0].Envelope), event.CanonicalEnvelopeBytes(configEnvelope)) {
 		return errDifferentConfigurationInput
 	}
-	return resumeRefusal(recovery.Entries)
+	return nil
 }
 
-// resumeRefusal checks for a refused observation, then takes the earliest
-// blocking report in recording order. A processing failure leaves unfinished
-// books and multiple marks leave the count unknown (docs/manual/engine.md,
+// resumeRefusal checks for invalid marks and refused observations before
+// taking the earliest blocking report in recording order. A processing
+// failure leaves unfinished books and multiple marks leave the count
+// unknown (docs/manual/engine.md,
 // "A report counted before the engine failed" and "A report marked more
 // than once"). A refused observation can hide an order or a reason to halt,
 // even if its mark is unreadable (docs/manual/restart.md, "When the engine
 // refuses a broker snapshot or reconciliation").
 func resumeRefusal(entries []journal.Entry) error {
-	if err := observationRefusal(entries); err != nil {
+	if err := refusalStop(entries); err != nil {
 		return fmt.Errorf("engine: -resume refuses this log: %w", err)
 	}
 	refusals := journal.Refusals(entries)
@@ -174,37 +176,25 @@ func resumeRefusal(entries []journal.Entry) error {
 	return nil
 }
 
-// observationRefusal blocks both starts on a mark beside or naming an
-// observation (docs/manual/restart.md). Inspect every mark, even if its
-// group belongs to another input or only its input ID or type survived.
-func observationRefusal(entries []journal.Entry) error {
-	stop := func(kind, id, reason string) error {
-		return fmt.Errorf("the run stopped for a person at %s %s: %s. Do not quarantine the log or restart. See docs/manual/restart.md", kind, id, reason)
-	}
-	misplaced, _ := restart.MisplacedRefusalMarks(entries)
+// refusalStop blocks both starts on a refused observation or any mark
+// that cannot be verified in its own group (docs/manual/restart.md).
+func refusalStop(entries []journal.Entry) error {
 	var input event.Envelope
 	for _, entry := range entries {
 		e := entry.Envelope
 		if entry.Kind == journal.KindInput {
 			input = e
-			if err := misplaced[e.ID]; err != nil && event.RefusalStopsRun(e.Type) {
-				return stop(e.Type, e.ID, err.Error())
-			}
 		}
 		if e.Type != event.InputRefusedEventType {
 			continue
 		}
-		var mark event.InputRefusedPayload
-		err := json.Unmarshal(e.Payload, &mark)
-		if event.RefusalStopsRun(input.Type) {
-			if err == nil && mark.InputID == input.ID && mark.InputType == input.Type && mark.Reason != "" {
-				return stop(input.Type, input.ID, mark.Reason)
-			}
-			return stop(input.Type, input.ID, "inspect mark "+e.ID)
+		reason, err := event.RefusalMarkReason(input, e)
+		if entry.Kind != journal.KindDecision || err != nil {
+			reason = "inspect invalid mark " + e.ID
+		} else if !event.RefusalStopsRun(input.Type) {
+			continue
 		}
-		if event.RefusalStopsRun(mark.InputType) {
-			return stop(mark.InputType, mark.InputID, "inspect misplaced mark "+e.ID)
-		}
+		return fmt.Errorf("the run stopped for a person at %s %s: %s. Do not start on this log. Do not quarantine the log. See docs/manual/restart.md", input.Type, input.ID, reason)
 	}
 	return nil
 }

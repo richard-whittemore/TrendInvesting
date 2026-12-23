@@ -388,9 +388,9 @@ JournalledReports = namedtuple("JournalledReports", ("fills", "ended", "refused"
 SettledOrders = namedtuple("SettledOrders", ("ended", "fills"))
 # One committed input in the engine's durable log, and the log as the adapter
 # reads it (read_engine_log). refused is the engine's reason for refusing the input, as
-# the log marks it, else None; damaged says why a mark in its group cannot be
-# read, so whether the engine counted the input is unknown, or that the engine
-# counted it and then failed, so its state is unknown, else None.
+# the log marks it, else None. damaged records conflicting marks or a
+# processing failure on an order report or clearance. An invalid mark
+# stops the read itself (docs/manual/restart.md).
 CommittedInput = namedtuple("CommittedInput", ("id", "event_type", "schema_version", "sequence", "payload", "refused",
                                                "damaged"), defaults=(None, None))
 # One committed risk.order.released decision: the sequence of the input whose
@@ -2879,7 +2879,9 @@ def journalled_reports(path):
     refused = {}
     header, groups = _committed_groups(path)[:2]
     for group in groups:
-        reason = _refusal_reason(path, group)
+        reason, damage = _mark(path, group)
+        if damage is not None:
+            raise ResolveRefused(damage)
         for at, kind, envelope in group:
             if _is_synthetic(kind, envelope):
                 continue
@@ -2899,77 +2901,51 @@ def journalled_reports(path):
                              _records_refusals(header["strategy_version"]))
 
 
-def _refusal_reason(path, group):
-    """The engine's reason for refusing a committed group's input, None when the group records no refusal.
+def _mark(path, group):
+    """Read a committed group's mark as CommittedInput's (refused, damaged).
 
-    A record of it not exactly as the engine writes one, or naming another
-    input than its group's, is refused (fail closed, AGENTS.md): passed
-    over, it would leave a refused fill read as counted. So is one saying the
-    engine counted the report and then failed (ADR 0027, note of 2026-12-17):
-    read as a refusal, it would leave a counted fill out. So is a second mark
-    on one input, whatever either mark says: the engine records at most one.
+    Check every mark against its own input before discarding decisions.
+    Any invalid mark or marked observation stops the reader immediately
+    (docs/manual/restart.md). For other reports, keep a processing failure
+    or conflicting marks as damage (docs/manual/engine.md).
     """
-    reason = None
     source = group[0][2]
-    marks = [at for at, _, envelope in group if envelope["type"] == REFUSED_TYPE]
-    if len(marks) > 1:
-        raise _unreadable(path, marks[1], "its group's input carries more than one {} mark, and the engine records "
-                                          "at most one, so whether it counted the report is unknown (docs/manual/"
-                                          "engine.md, \"A report marked more than once\")".format(REFUSED_TYPE))
+    marks = []
     for at, kind, envelope in group:
         if envelope["type"] != REFUSED_TYPE:
             continue
         payload = envelope["payload"]
         failed = envelope["schema_version"] == PROCESSING_FAILED_VERSION
         if (kind != LOG_DECISION or envelope["schema_version"] not in (REFUSED_VERSION, PROCESSING_FAILED_VERSION)
+                or envelope.get("causation_id") != source["id"]
                 or not isinstance(payload, dict)
                 or tuple(sorted(payload)) != (PROCESSING_FAILED_FIELDS if failed else REFUSED_FIELDS)
                 or failed and payload["outcome"] != PROCESSING_FAILED
                 or (payload["input_id"], payload["input_type"]) != (source["id"], source["type"])
                 or source["type"] not in MARKED_TYPES
                 or not _is_text(payload["reason"]) or not payload["reason"].strip()):
-            raise _unreadable(path, at, "it is not a {} version {} or {} decision on its own group's input, as the "
-                                        "engine records one".format(REFUSED_TYPE, REFUSED_VERSION,
-                                                                    PROCESSING_FAILED_VERSION))
-        if failed:
-            raise _unreadable(path, at, "its state needs investigation: the engine counted {} {} and then failed: {} "
-                                        "(docs/manual/engine.md, \"A report counted before the engine failed\")".format(
-                                            payload["input_type"], payload["input_id"], payload["reason"]))
-        if source["type"] in OBSERVATIONS:
-            raise _unreadable(path, at, "the engine refused {} {} and stopped for a person. Do not start on this log. "
-                                        "Do not quarantine the log. See docs/manual/restart.md".format(
-                                            source["type"], source["id"]))
-        reason = payload["reason"]
-    return reason
-
-
-def _mark(path, group, groups=None):
-    """What a committed group's mark says of its input, as CommittedInput's (refused, damaged).
-
-    A damaged mark is kept as damage, so each reader that judges an order by
-    it fails closed. A mark beside or naming an observation stops the
-    reader itself, even in another input's group (docs/manual/restart.md).
-    A follower needs the whole log only to resolve a misplaced input ID.
-    """
-    try:
-        return _refusal_reason(path, group), None
-    except ResolveRefused as err:
-        source = group[0][2]
-        if source["type"] in OBSERVATIONS:
-            raise
-        for _, _, record in group:
-            if record["type"] != REFUSED_TYPE or not isinstance(record["payload"], dict):
-                continue
-            mark = record["payload"]
-            if mark.get("input_type") in OBSERVATIONS:
-                raise
-            named = mark.get("input_id")
-            if _is_text(named) and named != source["id"]:
-                if groups is None:
-                    groups = _committed_groups(path).groups
-                if any(g[0][2]["id"] == named and g[0][2]["type"] in OBSERVATIONS for g in groups):
-                    raise
-        return None, str(err)
+            detail = "invalid {} mark for this group's input".format(REFUSED_TYPE)
+        elif source["type"] in OBSERVATIONS:
+            detail = ("the engine counted {} {} and then failed" if failed else "the engine refused {} {}").format(
+                source["type"], source["id"])
+        else:
+            marks.append((at, failed, payload["reason"]))
+            continue
+        raise ResolveRefused("the engine's durable log {} at line {}: {}. The run stopped for a person. "
+                             "Do not start on this log. Do not quarantine the log. See docs/manual/restart.md"
+                             .format(path, at, detail))
+    if not marks:
+        return None, None
+    if len(marks) > 1:
+        return None, str(_unreadable(path, marks[1][0], "its group's input carries more than one {} mark, and the engine "
+                                     "records at most one, so whether it counted the report is unknown (docs/manual/"
+                                     'engine.md, "A report marked more than once")'.format(REFUSED_TYPE)))
+    at, failed, reason = marks[0]
+    if failed:
+        return None, str(_unreadable(path, at, "its state needs investigation: the engine counted {} {} and then "
+                                     'failed: {} (docs/manual/engine.md, "A report counted before the engine failed")'
+                                     .format(source["type"], source["id"], reason)))
+    return reason, None
 
 
 def _records_refusals(strategy_version):
@@ -3112,7 +3088,7 @@ def run_chain(path):
     while True:
         # Check before run_logs can drop an older run (docs/manual/restart.md).
         for group in groups:
-            _mark(current, group, groups)
+            _mark(current, group)
         approvals = [envelope for group in groups for _, kind, envelope in group
                      if kind == LOG_INPUT and envelope["type"] == RUN_APPROVED]
         if len(approvals) > 1:
@@ -3327,7 +3303,7 @@ def read_engine_log(path):
     for group in groups:
         envelope = group[0][2]
         inputs.append(CommittedInput(envelope["id"], envelope["type"], envelope["schema_version"],
-                                     envelope["sequence"], envelope["payload"], *_mark(path, group, groups)))
+                                     envelope["sequence"], envelope["payload"], *_mark(path, group)))
         released.extend(ReleasedOutput(envelope["sequence"], decision["payload"]) for _, kind, decision in group
                         if kind == LOG_DECISION and decision["type"] == RELEASED)
     last = max((i.sequence for i in inputs), default=0)

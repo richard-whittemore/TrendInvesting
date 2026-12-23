@@ -234,6 +234,13 @@ func resumeApproval(opts options, comp composition) (*event.OperatorRunApprovedP
 	if err != nil {
 		return nil, err
 	}
+	// These starts can return advice before checkResumable runs. Never
+	// recommend another start on an invalid mark (docs/manual/restart.md).
+	if recovery.Stopped || restart.CutShort(recovery) {
+		if err := refusalStop(recovery.Entries); err != nil {
+			return nil, fmt.Errorf("engine: -resume refuses this log: %w", err)
+		}
+	}
 	// Before the checks of the approval and, in run, of the build, the
 	// configuration and -as-of, which advise resuming with other settings.
 	if recovery.Stopped {
@@ -292,6 +299,11 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 		return nil, fmt.Errorf("engine: the approval in %s names %s with final record hash %s, but that log's final record hash is %s; the approval must be of the log as it stands",
 			opts.approvalPath, latest, approval.PreviousLogFinalHash, recovery.FinalRecordHash)
 	}
+	// Check even a single record before treating it as a configuration
+	// from a cut-short start (docs/manual/restart.md).
+	if err := refusalStop(recovery.Entries); err != nil {
+		return nil, fmt.Errorf("engine: -approval refuses %s: %w", latest, err)
+	}
 	entries, stateLog := recovery.Entries, latest
 	if restart.CutShort(recovery) {
 		if entries, stateLog, err = stateBefore(opts, latest); err != nil {
@@ -307,11 +319,6 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 			return nil, fmt.Errorf("engine: %s is this account's first start, cut short before its approval was recorded, and no earlier run holds more, so a -mode %s run after it would start from a book nobody checked: resume %s with -resume and the first run's approval (`operator approve -first-run`), or state the starting book in this approval (-positions, -cash, -currency) (ADR 0027, the restart model)",
 				latest, opts.mode, latest)
 		}
-	}
-	// A cut-short log holds at most its configuration, so only the log
-	// supplying the state can carry a mark (docs/manual/restart.md).
-	if err := observationRefusal(entries); err != nil {
-		return nil, fmt.Errorf("engine: -approval refuses %s: %w", stateLog, err)
 	}
 	// The state in force a fresh run cannot recompute: Boost's latch, or an
 	// IRA's rebalance in progress (ADR 0026, point 5).
@@ -458,6 +465,9 @@ func stateBefore(opts options, named string) ([]journal.Entry, string, error) {
 		recovery, err := recoverLogFile(prefix + logs[i])
 		if err != nil {
 			return nil, "", err
+		}
+		if err := refusalStop(recovery.Entries); err != nil {
+			return nil, "", fmt.Errorf("engine: -approval refuses %s: %w", logs[i], err)
 		}
 		if !restart.CutShort(recovery) {
 			return recovery.Entries, logs[i], nil

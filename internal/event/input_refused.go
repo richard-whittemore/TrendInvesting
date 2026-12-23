@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -114,6 +115,39 @@ func (p InputProcessingFailedPayload) Validate() error {
 		return fmt.Errorf("invalid input processing failed payload: %w", err)
 	}
 	return nil
+}
+
+// RefusalMarkReason checks a refusal or processing failure against its own
+// input before restart (docs/manual/restart.md). Read the exact field names
+// after checking the original bytes for duplicates. Both versions require
+// every field, and none may be supplied by a case-insensitive alias.
+func RefusalMarkReason(input, mark Envelope) (string, error) {
+	if err := refuseDuplicateKeys(mark.Payload, "refusal mark"); err != nil {
+		return "", err
+	}
+	var fields map[string]string
+	if err := json.Unmarshal(mark.Payload, &fields); err != nil {
+		return "", err
+	}
+	id, typ, reason := fields["input_id"], fields["input_type"], fields["reason"]
+	if mark.CausationID != input.ID || id != input.ID || typ != input.Type {
+		return "", errors.New("the refusal does not match its group's input")
+	}
+	var err error
+	switch {
+	case mark.SchemaVersion == InputRefusedSchemaVersion && len(fields) == 3:
+		p := InputRefusedPayload{InputID: id, InputType: typ, Reason: reason}
+		err = p.Validate()
+	case mark.SchemaVersion == InputProcessingFailedVersion && len(fields) == 4:
+		p := InputProcessingFailedPayload{InputID: id, InputType: typ, Reason: reason, Outcome: fields["outcome"]}
+		err = p.Validate()
+	default:
+		return "", errors.New("expected a version 1 refusal or version 2 processing failure")
+	}
+	if err != nil {
+		return "", err
+	}
+	return reason, nil
 }
 
 // ProcessingFailedError stops the driver after an unfinished update to the

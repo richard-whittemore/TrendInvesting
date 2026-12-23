@@ -23,7 +23,28 @@ engine_log = relay_module.engine_log
 TESTDATA = Path(__file__).resolve().parent / "testdata"
 
 
-class EngineLogTests(unittest.TestCase):
+class RefusalChecks(unittest.TestCase):
+    def assert_stopped(self, error):
+        message = str(error)
+        self.assertIn("stopped for a person", message)
+        self.assertIn("Do not start on this log. Do not quarantine the log. See docs/manual/restart.md", message)
+        self.assertNotIn("durable-log.md", message)
+        self.assertNotIn("engine.md", message)
+
+    def assert_mark_stops_readers(self, followed=None):
+        path = str(self.path)
+        followed = followed or FollowedEngineLog(path)
+        messages = []
+        for read in (followed.read, lambda: read_engine_log(path), lambda: list(relay_module.run_chain(path)),
+                     lambda: journalled_reports(path)):
+            with self.assertRaises(ResolveRefused) as caught:
+                read()
+            self.assert_stopped(caught.exception)
+            messages.append(str(caught.exception))
+        self.assertEqual(len(set(messages)), 1)
+
+
+class EngineLogTests(RefusalChecks):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
@@ -112,22 +133,23 @@ class EngineLogTests(unittest.TestCase):
                     approval = run_approval("joint", previous.name, final_hash(previous), starting_book=({}, 1000))
                     self.path.write_text(chained([log_header()] + log_group(1, [("input", "operator.run.approved", 3,
                                                                                approval)])))
-                    with self.assertRaisesRegex(ResolveRefused, "previous.log"):
+                    with self.assertRaisesRegex(ResolveRefused, "previous.log") as caught:
                         relay_module.run_logs(str(self.path), today=date(2026, 10, 22))
+                    self.assert_stopped(caught.exception)
 
-    def test_a_damaged_mark_is_kept_as_damage_never_as_a_refusal_or_a_count(self):
+    def test_a_damaged_mark_stops_the_readers_even_on_a_fill(self):
         close, fill = ("input", "market.session.closed", 1, {"period_end": "x"}), ("input", "execution.fill", 5,
                                                                                   fill_payload("e.1.01"))
         for name, entries in (("another input", [fill, refusal("e:9")]), ("another type", [fill, refusal(
                 "e:1", "execution.order.lifecycle")]), ("no reason", [fill, refusal("e:1", reason=" ")]),
                 ("not a report", [close, refusal("e:1", "market.session.closed")]),
                 ("damaged then whole", [fill, refusal("e:9"), refusal("e:1")]),
-                ("refused twice", [fill, refusal("e:1"), refusal("e:1", reason="another reason")])):
+                ("no ID", [fill, ("decision", "strategy.input.refused", 1, {"input_type": "execution.fill"})]),
+                ("no type", [fill, ("decision", "strategy.input.refused", 1, {"input_id": "e:1"})]),
+                ("bad ID", [fill, refusal([])]), ("bad type", [fill, refusal("e:1", {})])):
             with self.subTest(name):
-                self.write(log_group(1, entries))
-                item, = read_engine_log(str(self.path)).inputs
-                self.assertIsNone(item.refused)
-                self.assertIn("strategy.input.refused", item.damaged)
+                self.path.write_text(chained([log_header()] + log_group(1, entries)))
+                self.assert_mark_stops_readers()
 
     def test_a_second_mark_in_any_order_is_named_as_more_than_one_mark(self):
         # docs/manual/engine.md, "A report marked more than once".
@@ -140,6 +162,10 @@ class EngineLogTests(unittest.TestCase):
                             ("refused twice", [refusal("e:1"), refusal("e:1")])):
             with self.subTest(name):
                 self.write(log_group(1, [fill] + marks))
+                if damaged in marks:
+                    self.path.write_text(chained([log_header()] + log_group(1, [fill] + marks)))
+                    self.assert_mark_stops_readers()
+                    continue
                 item, = read_engine_log(str(self.path)).inputs
                 self.assertIsNone(item.refused)
                 self.assertIn("more than one strategy.input.refused mark", item.damaged)
@@ -158,17 +184,59 @@ class EngineLogTests(unittest.TestCase):
         with self.assertRaisesRegex(ResolveRefused, "state needs investigation"):
             journalled_reports(path)
 
-    def test_a_processing_failure_not_as_the_engine_records_one_is_damage_too(self):
+    def test_an_invalid_processing_failure_stops_the_readers(self):
         fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
         good = {"input_id": "e:1", "input_type": "execution.fill", "outcome": "processing_failed", "reason": "no buys"}
         for name, version, payload in (("another input", 2, dict(good, input_id="e:9")), ("another outcome", 2, dict(
                 good, outcome="refused")), ("an extra field", 2, dict(good, extra=1)), ("a version unknown", 3, good),
                 ("at a refusal's version", 1, good)):
             with self.subTest(name):
-                self.write(log_group(1, [fill, ("decision", "strategy.input.refused", version, payload)]))
-                item, = read_engine_log(str(self.path)).inputs
-                self.assertIsNone(item.refused)
-                self.assertIn("not a strategy.input.refused", item.damaged)
+                mark = ("decision", "strategy.input.refused", version, payload)
+                self.path.write_text(chained([log_header()] + log_group(1, [fill, mark])))
+                self.assert_mark_stops_readers()
+
+    def test_duplicate_refusal_fields_stop_the_readers_in_either_order(self):
+        fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
+        for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
+            prefix = [log_header()] + log_group(1, [("input", kind, version, {})])
+            mark = refusal("e:2")
+            group = log_group(2, [fill, mark])
+            self.path.write_text(chained(prefix + group))
+            self.assertEqual(read_engine_log(str(self.path)).inputs[-1].refused, mark[3]["reason"])
+            self.assertEqual(FollowedEngineLog(str(self.path)).read().next_sequence, 3)
+            self.assertEqual(len(list(relay_module.run_chain(str(self.path)))), 1)
+            raw = json.dumps(mark[3], separators=(",", ":"))
+            for key, value in (("input_id", "e:1"), ("input_type", kind), ("reason", "again")):
+                extra = json.dumps({key: value}, separators=(",", ":"))
+                for before in (True, False):
+                    with self.subTest(kind=kind, field=key, first=before):
+                        duplicate = extra[:-1] + "," + raw[1:] if before else raw[:-1] + "," + extra[1:]
+                        lines = group.copy()
+                        lines[1] = lines[1].replace(raw, duplicate).replace(
+                            hashlib.sha256(raw.encode()).hexdigest(), hashlib.sha256(duplicate.encode()).hexdigest())
+                        self.path.write_text(chained(prefix + lines))
+                        self.assertIsNone(engine_log.read(self.path).chain_break)
+                        self.assert_mark_stops_readers()
+
+    def test_refusal_causation_must_name_its_groups_input(self):
+        fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
+        for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
+            prefix = [log_header()] + log_group(1, [("input", kind, version, {})])
+            for cause in ('"causation_id":"e:1",', ''):
+                for mark in (refusal("e:2"), ("decision", "strategy.input.refused", 1, {"input_type": "execution.fill"})):
+                    with self.subTest(kind=kind, cause=cause, mark=mark):
+                        group = log_group(2, [fill, mark])
+                        group[1] = group[1].replace('"causation_id":"e:2",', cause)
+                        self.path.write_text(chained(prefix + group))
+                        self.assert_mark_stops_readers()
+
+    def test_a_refusal_recorded_as_an_input_stops_the_readers(self):
+        for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
+            with self.subTest(kind=kind):
+                mark = ("input", "strategy.input.refused", 1, {"input_id": "e:1"})
+                self.path.write_text(chained([log_header()] + log_group(1, [("input", kind, version, {})])
+                                             + log_group(2, [mark])))
+                self.assert_mark_stops_readers()
 
     def test_a_mark_in_a_group_not_yet_committed_is_not_read_without_its_input(self):
         self.write(log_group(1, [("input", "execution.fill", 5, fill_payload("e.1.01")), refusal("e:1")],
@@ -252,7 +320,7 @@ def _input(engine, n, event_type="market.session.closed"):
             "payload": payload}
 
 
-class FollowedLogTests(unittest.TestCase):
+class FollowedLogTests(RefusalChecks):
     """The send loop's reading of the engine's log, parsing only what was appended since its last read, is the
     full read's answer for every log, and refuses every log the full read refuses."""
 
@@ -299,6 +367,30 @@ class FollowedLogTests(unittest.TestCase):
         self.assertEqual(str(caught.exception), str(whole.exception))
         return caught.exception
 
+    def test_an_id_only_mark_stops_on_commit_in_both_append_orders_even_with_a_shared_id(self):
+        fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
+        path = Path(self.path)
+        for kind, version in (relay_module.kinds.BROKER_SNAPSHOT, relay_module.kinds.RECONCILIATION):
+            for first in (True, False):
+                for shared in (True, False):
+                    with self.subTest(kind=kind, mark_first=first, shared=shared):
+                        fill_seq, obs_seq = (1, 3) if first else (2, 1)
+                        obs = log_group(obs_seq, [("input", kind, version, {})])
+                        named = "e:{}".format(fill_seq if shared else obs_seq)
+                        obs[0] = obs[0].replace('"id":"e:{}"'.format(obs_seq), '"id":"{}"'.format(named))
+                        mark = ("decision", "strategy.input.refused", 1, {"input_id": named})
+                        prefix = [log_header()] + ([] if first else obs)
+                        path.write_text(chained(prefix))
+                        followed = FollowedEngineLog(self.path)
+                        followed.read()
+                        lines = prefix + log_group(fill_seq, [fill, mark])
+                        path.write_text(chained(lines))
+                        self.assert_mark_stops_readers(followed)
+                        self.assertFalse(followed.holds(named))
+                        if first:
+                            path.write_text(chained(lines + obs))
+                            self.assert_mark_stops_readers(followed)
+
     def test_a_misplaced_observation_mark_stops_both_readers(self):
         unrelated = ("input", "market.session.closed", 1, {})
         path = Path(self.path)
@@ -309,7 +401,7 @@ class FollowedLogTests(unittest.TestCase):
                 damaged = chained(prefix + log_group(2, [unrelated, mark]))
                 with self.subTest(kind=kind, payload=payload, read="initial"):
                     path.write_text(damaged)
-                    self.refused_alike(FollowedEngineLog(self.path))
+                    self.assert_stopped(self.refused_alike(FollowedEngineLog(self.path)))
                 for change, before in (("append", prefix), ("rewrite", [log_header()] + log_group(1, [unrelated]))):
                     with self.subTest(kind=kind, payload=payload, read=change):
                         path.write_text(chained(before))
@@ -334,7 +426,7 @@ class FollowedLogTests(unittest.TestCase):
                     Path(self.path).write_text(chained(prefix + log_group(2, [("input", kind, version, {}), mark])))
                     self.refused_alike(followed)
                     self.assertFalse(followed.holds("e:1"))
-                    self.refused_alike(FollowedEngineLog(self.path))
+                    self.assert_stopped(self.refused_alike(FollowedEngineLog(self.path)))
 
     def test_each_read_is_the_full_reads_answer_and_parses_only_the_lines_appended(self):
         followed = FollowedEngineLog(self.path)

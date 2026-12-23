@@ -204,11 +204,6 @@ type BrokerSnapshotPayload struct {
 // is stamped at its read time (ADR 0019, amended 2026-10-18).
 const CashDriftBound = 0.01
 
-// CheckBrokerSnapshotKeys rejects repeated top-level snapshot keys (ADR 0019).
-func CheckBrokerSnapshotKeys(raw []byte) error {
-	return refuseDuplicateKeys(raw, "broker snapshot payload")
-}
-
 // UnmarshalJSON decodes the snapshot and requires market_open to be stated as
 // a boolean: omitted or null it would read as false, a closed market, and
 // silence the alarm's missing-reading rule (plan.md section 5). A missing or
@@ -222,7 +217,7 @@ func CheckBrokerSnapshotKeys(raw []byte) error {
 // snapshot is refused, so an as-of-close snapshot is not rewritten into
 // another.
 func (p *BrokerSnapshotPayload) UnmarshalJSON(raw []byte) error {
-	if err := CheckBrokerSnapshotKeys(raw); err != nil {
+	if err := refuseDuplicateKeys(raw, "broker snapshot payload"); err != nil {
 		return err
 	}
 	type plain BrokerSnapshotPayload

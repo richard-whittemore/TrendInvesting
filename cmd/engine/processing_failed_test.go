@@ -30,7 +30,7 @@ func failedRecord(t *testing.T, id, inputType string) event.Envelope {
 		t.Fatal(err)
 	}
 	e := stubEnvelope("input-processing-failed:" + id)
-	e.Type, e.SchemaVersion = event.InputRefusedEventType, event.InputProcessingFailedVersion
+	e.Type, e.SchemaVersion, e.CausationID = event.InputRefusedEventType, event.InputProcessingFailedVersion, id
 	e.Payload, e.PayloadHash = payload, event.HashPayload(payload)
 	return e
 }
@@ -255,8 +255,134 @@ func TestMisplacedObservationMarkBlocksBothStarts(t *testing.T) {
 					next.asOf = boostSession(4).Format(time.RFC3339)
 					next.approvalPath = writeApproval(t, dir, filepath.Base(path), recoverFile(t, path).FinalRecordHash, false)
 				}
-				refuse(t, mode, next, "the run stopped for a person at "+kind)
+				refuse(t, mode, next, "the run stopped for a person")
 			})
+		}
+	}
+}
+
+// A mark must stand on its own group, even before another input with
+// the ID it names arrives (docs/manual/restart.md).
+func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
+	comp, err := compose(boostConfigPath, "test-build", boostSession(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := func(id, kind string) journal.Entry {
+		e := comp.configEnvelope
+		e.ID, e.Type, e.Payload = id, kind, json.RawMessage(`{}`)
+		e.PayloadHash = event.HashPayload(e.Payload)
+		return journal.Entry{Kind: journal.KindInput, Envelope: e}
+	}
+	fill := input("fill", event.FillEventType)
+	mark := func(raw, cause string, version uint32) journal.Entry {
+		m := input("mark", event.InputRefusedEventType)
+		m.Kind = journal.KindDecision
+		m.Envelope.SchemaVersion, m.Envelope.CausationID = version, cause
+		m.Envelope.Payload = json.RawMessage(raw)
+		m.Envelope.PayloadHash = event.HashPayload(m.Envelope.Payload)
+		return m
+	}
+	const good = `{"input_id":"fill","input_type":"execution.fill","reason":"bad"}`
+	check := func(t *testing.T, valid bool, entries ...journal.Entry) {
+		t.Helper()
+		log := journal.Recovery{Header: logHeader(comp), Entries: append([]journal.Entry{{Kind: journal.KindInput, Envelope: comp.configEnvelope}}, entries...)}
+		for i := range log.Entries {
+			log.Entries[i].Envelope.Sequence = uint64(i + 1)
+		}
+		path := rewriteLog(t, "first.log", log, log.Header, nil, nil)
+		recovered := recoverFile(t, path)
+		dir := filepath.Dir(path)
+		opts := boostOptions(t, dir)
+		opts.approvalPath = writeApproval(t, dir, filepath.Base(path), recovered.FinalRecordHash, false)
+		_, approvalErr := checkApproval(opts, comp, dir, filepath.Base(path))
+		for start, err := range map[string]error{"approval": approvalErr, "resume": checkResumable(recovered, log.Header, comp.configEnvelope)} {
+			if valid {
+				if err != nil {
+					t.Errorf("%s: %v", start, err)
+				}
+				continue
+			}
+			const advice = "Do not start on this log. Do not quarantine the log. See docs/manual/restart.md"
+			if err == nil || !strings.Contains(err.Error(), "stopped for a person") ||
+				!strings.Contains(err.Error(), advice) || strings.Contains(err.Error(), "durable-log.md") ||
+				strings.Contains(err.Error(), "engine.md") {
+				t.Errorf("%s: got %v, want a stop for a person without quarantine", start, err)
+			}
+		}
+	}
+	t.Run("ordinary refusal", func(t *testing.T) { check(t, true, fill, mark(good, "fill", 1)) })
+	for name, m := range map[string]journal.Entry{
+		"missing causation": mark(good, "", 1),
+		"missing ID":        mark(`{"input_type":"execution.fill","reason":"bad"}`, "fill", 1),
+		"unreadable ID":     mark(`{"input_id":[],"input_type":"execution.fill","reason":"bad"}`, "fill", 1),
+		"unreadable type":   mark(`{"input_id":"fill","input_type":{},"reason":"bad"}`, "fill", 1),
+		"other ID":          mark(strings.Replace(good, `"fill"`, `"unknown"`, 1), "fill", 1),
+		"extra field":       mark(`{"extra":1,`+good[1:], "fill", 1),
+		"wrong case":        mark(strings.Replace(good, "input_id", "INPUT_ID", 1), "fill", 1),
+		"missing reason":    mark(`{"input_id":"fill","input_type":"execution.fill"}`, "fill", 1),
+		"duplicate reason":  mark(`{"reason":"again",`+good[1:], "fill", 1),
+		"unknown version":   mark(good, "fill", 99),
+		"wrong outcome":     mark(`{"outcome":"wrong",`+good[1:], "fill", 2),
+		"duplicate outcome": mark(`{"outcome":"wrong","outcome":"processing_failed",`+good[1:], "fill", 2),
+	} {
+		t.Run(name, func(t *testing.T) { check(t, false, fill, m) })
+	}
+	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
+		obs := input("obs", kind)
+		idOnly := mark(`{"input_id":"obs"}`, "fill", 1)
+		standalone := idOnly
+		standalone.Kind = journal.KindInput
+		standalone.Envelope.CausationID = ""
+		shared := input("obs", event.FillEventType)
+		sameID := mark(`{"input_id":"obs"}`, "obs", 1)
+		for name, entries := range map[string][]journal.Entry{
+			"standalone":                 {obs, standalone},
+			"mark first":                 {fill, idOnly, obs},
+			"observation first":          {obs, fill, idOnly},
+			"shared ID first":            {shared, sameID, obs},
+			"shared ID last":             {obs, shared, sameID},
+			"wrong causation":            {obs, fill, mark(good, "obs", 1)},
+			"wrong causation without ID": {obs, fill, mark(`{"input_type":"execution.fill"}`, "obs", 1)},
+			"duplicate ID first":         {obs, fill, mark(`{"input_id":"obs",`+good[1:], "fill", 1)},
+			"duplicate ID last":          {obs, fill, mark(good[:len(good)-1]+`,"input_id":"obs"}`, "fill", 1)},
+			"duplicate type first":       {obs, fill, mark(`{"input_type":"`+kind+`",`+good[1:], "fill", 1)},
+			"duplicate type last":        {obs, fill, mark(good[:len(good)-1]+`,"input_type":"`+kind+`"}`, "fill", 1)},
+		} {
+			t.Run(kind+"/"+name, func(t *testing.T) { check(t, false, entries...) })
+		}
+	}
+}
+
+// A single input is normally a configuration. A refusal in its place
+// must stop the start before it can be mistaken for a cut-short run.
+func TestStandaloneRefusalCannotBeSkippedAsACutShortStart(t *testing.T) {
+	comp, err := compose(boostConfigPath, "test-build", boostSession(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := comp.configEnvelope
+	m.ID, m.Type, m.SchemaVersion = "mark", event.InputRefusedEventType, event.InputRefusedSchemaVersion
+	m.Payload = json.RawMessage(`{"input_id":"obs"}`)
+	m.PayloadHash = event.HashPayload(m.Payload)
+	log := journal.Recovery{Header: logHeader(comp), Entries: []journal.Entry{{Kind: journal.KindInput, Envelope: m}}}
+	path := rewriteLog(t, "latest.log", log, log.Header, nil, nil)
+	recovered := recoverFile(t, path)
+	dir := filepath.Dir(path)
+	previous := filepath.Join(dir, "previous.log")
+	craftedLog(t, previous, comp)
+	before := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(previous, before, before); err != nil {
+		t.Fatal(err)
+	}
+	opts := boostOptions(t, dir)
+	opts.approvalPath = writeApproval(t, dir, filepath.Base(path), recovered.FinalRecordHash, false)
+	_, approvalErr := checkApproval(opts, comp, dir, filepath.Base(path))
+	opts.resumePath, opts.approvalPath = path, ""
+	refuse(t, "resume before checking for a pending approval", opts, "Do not quarantine the log. See docs/manual/restart.md")
+	for start, err := range map[string]error{"approval": approvalErr, "resume": checkResumable(recovered, log.Header, comp.configEnvelope)} {
+		if err == nil || !strings.Contains(err.Error(), "Do not quarantine the log. See docs/manual/restart.md") {
+			t.Errorf("%s: got %v, want the mark to stop the start", start, err)
 		}
 	}
 }
@@ -408,7 +534,7 @@ func TestTheResumeRefusalIsTheSameForEveryRead(t *testing.T) {
 	}
 	a := journal.Entry{Kind: journal.KindDecision, Envelope: failedRecord(t, "a", event.FillEventType)}
 	b := journal.Entry{Kind: journal.KindDecision, Envelope: failedRecord(t, "b", event.FillEventType)}
-	plain := journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{Type: event.InputRefusedEventType, SchemaVersion: event.InputRefusedSchemaVersion,
+	plain := journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{Type: event.InputRefusedEventType, CausationID: "c", SchemaVersion: event.InputRefusedSchemaVersion,
 		Payload: json.RawMessage(`{"input_id":"c","input_type":"execution.fill","reason":"plain"}`)}}
 	entries := []journal.Entry{input("a"), a, a, input("b"), b, input("c"), plain}
 	for range 50 {
