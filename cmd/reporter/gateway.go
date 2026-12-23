@@ -386,8 +386,10 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	}
 	// A failed save fails the firing but cannot withhold a due page
 	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
-	saveErr := errors.Join(pruneErr, record())
-	retErr = errors.Join(retErr, saveErr)
+	// The warning reports only this save: it writes the whole state, so it
+	// supersedes a failed prune save.
+	saveErr := record()
+	retErr = errors.Join(retErr, pruneErr, saveErr)
 	// A maintenance window records the outage and pages nothing, reminders
 	// included. It does not move the outage's start, so the ten minutes still
 	// count from it: an outage already that old pages at the first firing after
@@ -419,8 +421,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	a = target.present(a)
 	if saveErr != nil {
 		// Pushover omits the body and selects its instructions from the
-		// title after the host's colon. Keep that part intact.
-		const warning = "Gateway state could not be saved. A reminder may repeat or clocks may restart."
+		// title after the host's colon, so the warning must contain no colon
+		// (alerts-and-dashboard.md, "Pushover details").
+		const warning = "Gateway state could not be saved. A reminder may repeat or clocks may restart, and no all-clear may follow the login, so acknowledge this page by hand."
 		a.Title = warning + " " + a.Title
 		a.Body += " " + warning
 	}

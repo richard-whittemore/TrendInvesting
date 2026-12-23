@@ -139,7 +139,11 @@ still sends the page under the usual routing rules. The full notice and
 the Pushover page both warn that the save failed. The firing reports the
 write error and the incident stays open. On the next working firing, a
 reminder may repeat or the incident's clocks may restart. Only deliveries
-missing from the saved record can repeat early.
+missing from the saved record can repeat early. A page whose delivery was
+never saved may get no all-clear if the Gateway logs in again first, so
+the warning asks you to acknowledge that page by hand. The warning is
+reported only when the last save before the page failed. Once the Gateway
+is back, its all-clear waits for the first firing whose save works.
 
 The instance reads its restart times directly from
 `/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without

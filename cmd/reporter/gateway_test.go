@@ -185,8 +185,21 @@ func TestAGatewayLoggedOutPastTheThresholdPagesOnBothChannelsOnce(t *testing.T) 
 // A failed save cannot withhold a due page or change its instructions
 // (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
 func TestGatewayPagesWhenStateSaveFails(t *testing.T) {
-	for _, prune := range []bool{false, true} {
-		t.Run(fmt.Sprintf("prune=%t", prune), func(t *testing.T) {
+	// failing says which numbered state write fails; warned says whether the
+	// last save before the page failed, the only one the warning reports.
+	cases := []struct {
+		name    string
+		prune   bool
+		failing func(write int) bool
+		warned  bool
+	}{
+		{"clock save fails", false, func(int) bool { return true }, true},
+		{"only the prune save fails", true, func(w int) bool { return w == 2 }, false},
+		{"prune and clock saves fail", true, func(w int) bool { return w >= 2 }, true},
+	}
+	for _, tc := range cases {
+		prune := tc.prune
+		t.Run(tc.name, func(t *testing.T) {
 			start := tuesday(12, 0)
 			path := filepath.Join(t.TempDir(), "gateway.json")
 			h := hostGateway{Since: &start}
@@ -213,7 +226,7 @@ func TestGatewayPagesWhenStateSaveFails(t *testing.T) {
 			syncFile = func(f *os.File) error {
 				if f.Name() != filepath.Dir(path) {
 					writes++
-					if !prune || writes == 2 {
+					if tc.failing(writes) {
 						return writeErr
 					}
 				}
@@ -230,9 +243,12 @@ func TestGatewayPagesWhenStateSaveFails(t *testing.T) {
 			}
 			a := p.alerts[0]
 			for _, message := range []string{a.Body, pushoverMessage(a)} {
-				for _, want := range []string{"state could not be saved", "reminder may repeat", "clocks may restart", "sudo systemctl restart ti-gateway"} {
-					if !strings.Contains(message, want) {
-						t.Errorf("missing %q in %s", want, message)
+				if !strings.Contains(message, "sudo systemctl restart ti-gateway") {
+					t.Errorf("instructions changed: %s", message)
+				}
+				for _, want := range []string{"state could not be saved", "reminder may repeat", "clocks may restart", "acknowledge this page by hand"} {
+					if strings.Contains(message, want) != tc.warned {
+						t.Errorf("warning %q present=%t, want %t, in %s", want, !tc.warned, tc.warned, message)
 					}
 				}
 			}
@@ -242,9 +258,9 @@ func TestGatewayPagesWhenStateSaveFails(t *testing.T) {
 			}
 			gatewayNoticeStep(t, g, path, at.Add(5*time.Minute), p)
 			gatewayNoticeStep(t, g, path, at.Add(10*time.Minute), p)
-			want := 2 // Only a lost delivery record can cause one repeat.
-			if prune {
-				want = 1
+			want := 1
+			if tc.warned {
+				want = 2 // Only a lost delivery record can cause one repeat.
 			}
 			if len(p.alerts) != want {
 				t.Errorf("after writes recover, got %d total pages, want %d", len(p.alerts), want)

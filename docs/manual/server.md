@@ -1853,7 +1853,10 @@ page due at that check. Both the full notice and the Pushover page warn
 you about the failed save. The check reports the write error and leaves
 the outage open. At the next successful check, a reminder may repeat or
 the outage clocks may restart if the reporter lost those updates. Deliveries
-it saved keep their usual reminder interval.
+it saved keep their usual reminder interval. If the page's delivery was
+never saved and the Gateway logs in again first, no all-clear may follow:
+acknowledge that page by hand, as its warning says. After a login, the
+all-clear waits for the first check whose save works.
 
 **After a clock step.** If the server's clock is set back (a bad clock at
 boot, then a time correction), the journals can hold lines dated later than
