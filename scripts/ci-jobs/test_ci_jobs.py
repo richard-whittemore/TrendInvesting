@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from test_deploy_shards import SHARD_IDS, SHARDS, read_makefile, shard_rules
 
@@ -430,6 +431,70 @@ class CoverageFloorTest(unittest.TestCase):
                 self.assertIn("not a plain number", run.stderr)
 
 
+# Setup and extraction commands in the pinned linter installs (docs/development.md, "Retried downloads").
+DOWNLOAD = re.compile(r"(?m)^[ \t]*(?:run: )?(?:curl|wget) ")
+DOWNLOAD_SETUP = {"set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/bin"', 'cd "$RUNNER_TEMP"',
+                  "tar -xJf shellcheck.tar.xz", 'mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/'}
+SHELLCHECK_INSTALL = DOWNLOAD_SETUP | {
+    'curl --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSLo shellcheck.tar.xz '
+    '"https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/'
+    'shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"',
+    'echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -',
+    'echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"',
+}
+
+
+def download_settings(workflow):
+    """Workflow settings, settings of jobs with downloads, and the download steps themselves."""
+    for section in re.split(r"(?m)(?=^[^\s#])", workflow):
+        if not section.startswith("jobs:"):
+            yield section
+            continue
+        for job in re.split(r"(?m)(?=^  \S)", section):
+            if not DOWNLOAD.search(job):
+                continue
+            for block in re.split(r"(?m)(?=^    \S|^      -)", job):
+                if not block.startswith("      -") or DOWNLOAD.search(block):
+                    yield block
+
+
+def step_fields(step):
+    """Read one plain block mapping. Deeper lines belong to the value, even when they look like run keys."""
+    marker = re.match(r" +- +(?=\S)", step)
+    if not marker:
+        return None
+    indent = " " * marker.end()
+    fields = {}
+    key = None
+    for line in (indent + step[marker.end():]).splitlines():
+        if not line.startswith(indent):
+            return None
+        text = line[len(indent):]
+        if key and text.startswith(" "):
+            fields[key] += "\n" + text
+            continue
+        field = re.fullmatch(r"""([a-z][a-z-]*|'run'|"run") *:(?:[ \t]+(.*))?""", text)
+        if not field:
+            return None
+        key = field[1].strip("'\"")
+        if key in fields:
+            return None
+        fields[key] = field[2] or ""
+    return fields
+
+
+def go_setup(command):
+    """Only literal setup commands may run before the retried fetch (docs/development.md, "Retried downloads")."""
+    commands = command.splitlines()[1:] if command.startswith("|\n") else [command]
+    for line in commands:
+        line = line.strip()
+        if line == "true" or line in SHELLCHECK_INSTALL:
+            continue
+        if not re.fullmatch(r"""(?:echo|printf)(?: +[A-Za-z0-9_.,% '"\\-]+)?""", line):
+            return False
+    return True
+
+
 class DownloadRetryTest(unittest.TestCase):
     """Every fetch of a pinned linter or tool is tried again after a failure, and a checksum mismatch still fails
     (docs/development.md, "Retried downloads")."""
@@ -448,10 +513,12 @@ class DownloadRetryTest(unittest.TestCase):
         unsafe = re.compile(r"""continue-on-error|(?:^(?:-\s+)?|[{,]\s*)['"]?shell['"]?\s*:|\bset\b.*\+[A-Za-z]*e"""
                             r"|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b")
         bad = [line for line in lines if unsafe.search(line)]
+        # Refuse explicit and quoted keys at block and flow boundaries instead of decoding shell overrides.
+        nonplain = re.compile(r"""(?:^(?:-\s+)?|[{,]\s*)[?'"]""")
+        bad.extend(line.strip() for block in download_settings(workflow) for line in block.splitlines()
+                   if not line.lstrip().startswith("#") and nonplain.search(line.strip()))
         # Only the workflow's setup and extraction commands may precede a fetch.
         # A conditional or here-document could otherwise hide the whole fetch/check pair.
-        setup = {"set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/bin"', 'cd "$RUNNER_TEMP"',
-                 "tar -xJf shellcheck.tar.xz", 'mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/'}
         start = None
         errexit = False
         for number, line in enumerate(lines):
@@ -461,7 +528,7 @@ class DownloadRetryTest(unittest.TestCase):
                 errexit = False
             if line == "set -euo pipefail" and start is not None:
                 errexit = True
-            if re.match(r"(run: )?(curl|wget) ", line):
+            if DOWNLOAD.match(line):
                 found += 1
                 # The URL must end the command. A shell list can return success before sha256sum runs.
                 fetch = re.fullmatch(r"curl --retry 3 --retry-delay 5 --retry-all-errors "
@@ -470,7 +537,7 @@ class DownloadRetryTest(unittest.TestCase):
                 check = fetch and 'echo "${{{}_SHA256}}  {}" | sha256sum -c -'.format(fetch[2].upper(), fetch[1])
                 before = {cmd for cmd in lines[start:number] if cmd and not cmd.startswith("#")}
                 verified = fetch and number + 1 < len(lines) and lines[number + 1] == check
-                if not errexit or before - setup or not verified:
+                if not errexit or before - DOWNLOAD_SETUP or not verified:
                     bad.append(line)
                 start = number + 2
         return found, bad
@@ -525,6 +592,33 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertTrue(self.downloads(workflow.replace(heading, replacement))[1])
         self.assertTrue(self.downloads(workflow.replace(setup, "        run: |\n"))[1])
 
+    def test_download_settings_require_plain_keys(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = "      - name: Install pinned shellcheck\n"
+        lint = "  workflow-and-shell-lint:\n"
+        self.assertEqual(workflow.count(step), 1)
+        for key in ("? shell\n        ", r'"sh\u0065ll"', "'id'"):
+            with self.subTest(step_key=key):
+                value = "install" if key == "'id'" else "'bash -n {0}'"
+                changed = workflow.replace(step, step + f"        {key}: {value}\n")
+                self.assertTrue(self.downloads(changed)[1])
+        for key in ("? shell", r'"sh\u0065ll"', '"working-directory"'):
+            defaults = "defaults: {run: {" + key + ": 'bash -n {0}'}}\n"
+            for heading, replacement in (("jobs:\n", defaults + "jobs:\n"), (lint, lint + "    " + defaults)):
+                with self.subTest(heading=heading, defaults_key=key):
+                    self.assertEqual(workflow.count(heading), 1)
+                    self.assertTrue(self.downloads(workflow.replace(heading, replacement))[1])
+
+    def test_unrelated_keys_do_not_change_the_download_shell(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = "  go-arm64:\n"
+        step = "      - name: Install pinned shellcheck\n"
+        for heading, replacement in ((job, job + "    defaults: {run: {'working-directory': '.'}}\n"),
+                                     (step, "      - 'run': echo ready\n" + step)):
+            with self.subTest(heading=heading):
+                self.assertEqual(workflow.count(heading), 1)
+                self.assertEqual(self.downloads(workflow.replace(heading, replacement)), (3, []))
+
     def test_an_ignored_checksum_failure_is_found(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         check = 'echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -\n'
@@ -561,28 +655,35 @@ class DownloadRetryTest(unittest.TestCase):
 
     def has_go_prefetch(self, workflow, job, first_use):
         """Require an unconditional download before first use (docs/development.md, "Retried downloads")."""
-        body = "\n".join(line for line in jobs(workflow)[job] if line.strip())
-        steps = re.split(r"(?m)^      -[ \t]+", body)[1:]
-        run_field = re.compile(r"""(?m)^(?: {8,})?['"]?run['"]?[ \t]*: *(.*(?:\n {9}.*)*)""")
-        pinned = re.compile(r"\bgo\s+tool\s+(?:staticcheck|golangci-lint|govulncheck|gremlins)\b")
-        # Makefile's check runs check-run in its recipe, outside the prerequisite graph.
-        tool_targets = {"staticcheck", "golangci", "vuln", "mutation", "check"}
+        lines = [line for line in jobs(workflow)[job] if line.strip()]
+        if lines.count("    steps:") != 1:
+            return False
+        body = "\n".join(lines[lines.index("    steps:") + 1:])
+        marker = re.match(r" {4,}-", body)
+        if not marker:
+            return False
         fetched = False
-        for step in steps:
-            for command in run_field.findall(step):
-                command = re.sub(r"[ \t]+#.*$", "", command).strip()
-                target = RUN.fullmatch(command)
-                if target and "make " + target[1] == first_use:
-                    return fetched
-                if not target and re.search(r"\bmake\b", command):
+        for step in re.split(r"(?m)(?=^" + marker[0] + ")", body)[1:]:
+            fields = step_fields(step)
+            if not fields:
+                return False
+            if "run" not in fields:
+                if "uses" not in fields:
                     return False
-                if not fetched:
-                    if pinned.search(command):
-                        return False
-                    if target and checks(read_makefile(ROOT), target[1]) & tool_targets:
-                        return False
-            if re.fullmatch(r"(?:name: .+\n        )?run: \./scripts/go-mod-download\.sh", step.rstrip()):
-                fetched = True
+                continue
+            command = fields["run"]
+            if not fetched:
+                if command == "./scripts/go-mod-download.sh" and fields.keys() <= {"name", "run"}:
+                    fetched = True
+                elif not go_setup(command):
+                    return False
+                continue
+            command = re.sub(r"[ \t]+#.*$", "", command).strip()
+            target = RUN.fullmatch(command)
+            if target and "make " + target[1] == first_use:
+                return True
+            if not target and re.search(r"\bmake\b", command):
+                return False
         return False
 
     def test_a_conditional_go_prefetch_does_not_count(self):
@@ -632,10 +733,62 @@ jobs:
         self.assertEqual(workflow.count(fetch), 1)
         for command in ("make staticcheck", "go tool staticcheck ./...", "make golangci", "make vuln",
                         "make mutation", "make check", "./scripts/isolated-tmp/run.sh make lint",
-                        "go tool golangci-lint run ./...", "go tool govulncheck ./...", "go tool gremlins unleash"):
+                        "go tool golangci-lint run ./...", "go tool govulncheck ./...", "go tool gremlins unleash",
+                        "go tool honnef.co/go/tools/cmd/staticcheck ./...", "go tool -C . staticcheck ./...",
+                        "go tool -modfile=tools.mod golangci-lint run", "go mod download", "go mod tidy -diff",
+                        "go build ./...", "make deps", "python3 scripts/mutation/run.py", "./scripts/other.sh",
+                        "echo $(go version)", "printf ready; make build", "unknown-command",
+                        "|\n          set -euo pipefail\n          go build ./..."):
             with self.subTest(command=command):
                 early = workflow.replace(fetch, f"      - run: {command}\n" + fetch)
                 self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
+
+    def test_only_plain_setup_steps_may_precede_the_go_prefetch(self):
+        workflow = (ROOT / ".github/workflows/mutation.yml").read_text()
+        fetch = "      - name: Download Go modules and pinned tools\n"
+        self.assertEqual(workflow.count(fetch), 1)
+        for step in ("- {run: make staticcheck}", "- {run: go tool staticcheck ./...}",
+                     "- {name: Early, run: make check}", "- ? run\n        : make mutation",
+                     r'- "r\u0075n": make mutation', "- 'name': Early\n        run: true",
+                     "- run: &early echo setup", "- run: *early", "-  name: Early\n         run: go build",
+                     "-\n        run: make check", "- run: python3 scripts/mutation/run.py --only go"):
+            with self.subTest(step=step):
+                early = workflow.replace(fetch, f"      {step}\n" + fetch)
+                self.assertFalse(self.has_go_prefetch(early, "mutation", "make mutation"))
+        for step in ("- run: echo ready", "- 'run': printf '%s' ready", '- "run": true',
+                     "- run: |\n          echo setup\n          printf '%s' ready",
+                     "-  name: Early\n         env:\n           run: make mutation\n         run: echo setup"):
+            with self.subTest(step=step):
+                early = workflow.replace(fetch, f"      {step}\n" + fetch)
+                self.assertTrue(self.has_go_prefetch(early, "mutation", "make mutation"))
+
+    def test_no_make_rule_can_run_before_the_go_prefetch(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        fetch = "      - name: Download Go modules and pinned tools\n"
+        self.assertEqual(workflow.count(fetch), 1)
+        early = workflow.replace(fetch, "      - run: make fast\n" + fetch)
+        for rule in ("fast: staticcheck # fast lint", "fast:  staticcheck", "fast:\n\tgo tool staticcheck ./...",
+                     "fast:\n\t$(MAKE) staticcheck"):
+            with self.subTest(rule=rule), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "Makefile").write_text(rule + "\n")
+                with patch(__name__ + ".ROOT", root):
+                    self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
+
+    def test_go_prefetch_reads_commands_at_the_steps_key_column(self):
+        workflow = (ROOT / ".github/workflows/mutation.yml").read_text()
+        fetch = "- name: Download Go modules and pinned tools\n        run:"
+        self.assertEqual(workflow.count(fetch), 1)
+        for spaces in (2, 4):
+            with self.subTest(spaces=spaces):
+                wide = "-" + " " * spaces + "name: Download Go modules and pinned tools\n" + " " * (7 + spaces) + "run:"
+                self.assertTrue(self.has_go_prefetch(workflow.replace(fetch, wide), "mutation", "make mutation"))
+        command = "        run: make mutation"
+        self.assertEqual(workflow.count(command), 1)
+        for key in ("run", "'run'", '"run"'):
+            with self.subTest(env_key=key):
+                skipped = workflow.replace(command, f"          {key}: make mutation\n        run: echo skipped")
+                self.assertFalse(self.has_go_prefetch(skipped, "mutation", "make mutation"))
 
     def test_the_jobs_that_run_go_tools_fetch_them_first_with_retries(self):
         for workflow, job, first_use in (("ci.yml", "go-amd64", "make check-main"),

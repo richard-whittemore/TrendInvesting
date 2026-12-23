@@ -301,13 +301,21 @@ does not fail a run. The versions and checksums are unchanged by this.
 
 - The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
   --retry-all-errors --connect-timeout 30 --max-time 300`. Use the default
-  shell and start each download block with `set -euo pipefail`. The checksum
-  check must immediately follow the fetch. The URL ends the curl command so
-  the shell cannot exit successfully between the fetch and the check.
+  shell and start each download block with `set -euo pipefail`. Write keys in
+  download steps and applicable workflow and job defaults as plain YAML keys.
+  The guard refuses explicit (`?`), quoted and escaped keys because they can
+  hide a shell override. The checksum check must immediately follow the fetch.
+  The URL ends the curl command so the shell cannot exit successfully between
+  the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
-  `scripts/go-mod-download.sh` in an unconditional step. It tries
-  `go mod download` up to three times, waiting 5 s and then 10 s.
+  `./scripts/go-mod-download.sh` in an unconditional step. Through that step,
+  use block mappings and align each step's keys with its first key after
+  the dash. Only the step's own `run` is a command. Before the fetch, the
+  guard accepts action steps, the pinned shellcheck setup and simple
+  `true`, `echo` or `printf` commands. Run all Go commands, all make targets
+  (including `deps`) and repository scripts after the fetch.
+  The script tries `go mod download` up to three times, waiting 5 s and then 10 s.
   It stops immediately on `checksum mismatch`, `checksum error`,
   `SECURITY ERROR`, `missing go.sum entry` or `malformed go.sum`. Go also says
   `verifying` when a checksum database lookup times out or returns a 502.
