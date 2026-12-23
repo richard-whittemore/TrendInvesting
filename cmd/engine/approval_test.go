@@ -1108,7 +1108,7 @@ func TestAFreshRunApprovedAfterASettledNeverSentSaleSellsUnderTheNextAttemptsID(
 	previous := craftedLog(t, filepath.Join(dir, "run-1.log"), comp, halted, sale, released)
 
 	settlement := event.NeverSentSettlement{
-		Log: "run-1.log", Run: "config@" + boostSession(0).Format(time.RFC3339), InputID: "session:1", Evidence: event.NeverSentUnmarked,
+		Log: "run-1.log", Run: comp.configEnvelope.ID + "@" + comp.configEnvelope.RecordedAt.Format(time.RFC3339Nano), InputID: "session:1", Evidence: event.NeverSentUnmarked,
 		Retirement: event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: first, InstrumentID: "SPY", Side: event.OrderSideSell,
 			Quantity: 1, LimitPrice: 99, Reason: event.OrderRetiredByOwnerReason, Detail: "the run ended before the adapter sent it",
 			RetiredBy: "owner", RetiredAt: time.Date(2026, time.October, 17, 12, 0, 0, 0, time.UTC)},

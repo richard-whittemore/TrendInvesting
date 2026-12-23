@@ -304,7 +304,7 @@ func TestRefusedRetirementLeavesSaleAttempted(t *testing.T) {
 	retired := retiredEntry(t, sale)
 	t.Run("settlement after marked retirement", func(t *testing.T) {
 		entries := append(slices.Clone(released), retired, refusalMark(t, retired))
-		settlement := neverSent(sale)
+		settlement := startedNeverSent(sale)
 		end, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", settlement)
 		if err == nil || !strings.Contains(err.Error(), "settlement of order "+sale) || !strings.Contains(err.Error(), "marks its retirement as refused") {
 			t.Errorf("ReadEndState: attempted=%v retired=%d err=%v, want settlement of %s refused", end.SaleAttempted, end.SaleRetiredAttempts, err, sale)
@@ -519,28 +519,28 @@ func TestDamagedMarkOnASettledOrder(t *testing.T) {
 		t.Helper()
 		entries := append(endedWithAnUnsentSale(t), tail...)
 		approval := saleApproval(false, 1)
-		approval.IncidentInForce.SaleSettlements = []event.NeverSentSettlement{neverSent(sale)}
+		approval.IncidentInForce.SaleSettlements = []event.NeverSentSettlement{startedNeverSent(sale)}
 		if err := restart.CheckSaleAttempt(started(entries...), approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
 			t.Errorf("CheckSaleAttempt = %v, want unreadable sale attempt in run-1.log", err)
 		}
 	}
 	t.Run("release input", func(t *testing.T) {
 		entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, sale), wrong}
-		if _, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", neverSent(sale)); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
+		if _, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", startedNeverSent(sale)); err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
 			t.Errorf("ReadEndState = %v, want unreadable sale attempt in run-1.log", err)
 		}
 		checkStart(t, wrong)
 	})
 	t.Run("unrelated mark before release", func(t *testing.T) {
 		entries := []journal.Entry{saleReported(t, "unknown"), wrong, sessionInput(t, "session:1"), saleReleased(t, sale)}
-		if _, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", neverSent(sale)); err != nil {
+		if _, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", startedNeverSent(sale)); err != nil {
 			t.Errorf("ReadEndState = %v, want the settlement accepted", err)
 		}
 	})
 	for _, input := range []journal.Entry{retiredEntry(t, sale), fillOf(t, sale, "joint"), saleReported(t, sale)} {
 		t.Run(input.Envelope.Type, func(t *testing.T) {
 			entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, sale), input, wrong}
-			_, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", neverSent(sale))
+			_, err := restart.ReadEndState(started(entries...), "joint", "run-1.log", startedNeverSent(sale))
 			if err == nil || !strings.Contains(err.Error(), "the sale attempt in run-1.log cannot be read back") {
 				t.Errorf("ReadEndState = %v, want unreadable sale attempt in run-1.log", err)
 			}

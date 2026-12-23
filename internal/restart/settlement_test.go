@@ -12,19 +12,23 @@ import (
 )
 
 // sessionInput is the input whose committed reply released the decisions
-// after it.
+// after it, recorded a second after its session's close.
 func sessionInput(t *testing.T, id string) journal.Entry {
-	return recorded(t, journal.KindInput, id, event.SessionClosedEventType, event.SessionClosedSchemaVersion, event.SessionClosedPayload{
+	entry := recorded(t, journal.KindInput, id, event.SessionClosedEventType, event.SessionClosedSchemaVersion, event.SessionClosedPayload{
 		PeriodEnd: time.Date(2026, time.October, 17, 20, 0, 0, 0, time.UTC), InstrumentIDs: []string{"SPY"},
 	})
+	entry.Envelope.RecordedAt = time.Date(2026, time.October, 17, 20, 0, 1, 0, time.UTC)
+	return entry
 }
 
 // neverSent is the adapter's settlement, for the ended run of run-1.log, of
 // order client, a sale of 5 SPY at 90 that input session:1 released and the
-// adapter never sent.
+// adapter never sent. Its run is endedWithAnUnsentSale's identity: that log
+// holds no approval, so it is named by its first input, session:1, and that
+// input's recorded time.
 func neverSent(client string) event.NeverSentSettlement {
 	return event.NeverSentSettlement{
-		Log: "run-1.log", Run: "operator-run-approved:run-0.log", InputID: "session:1", Evidence: event.NeverSentUnmarked,
+		Log: "run-1.log", Run: "session:1@2026-10-17T20:00:01Z", InputID: "session:1", Evidence: event.NeverSentUnmarked,
 		Retirement: event.OrderRetiredPayload{
 			AccountID: "joint", ClientOrderID: client, InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90,
 			Reason: event.OrderRetiredByOwnerReason, Detail: "the run ended before the adapter sent it", RetiredBy: "owner",
@@ -236,5 +240,75 @@ func TestReadSettlementsReadsTheAdaptersLinesStrictly(t *testing.T) {
 		if _, err := restart.ReadSettlements([]byte(c.raw), "p.never-sent"); err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "p.never-sent") {
 			t.Errorf("%s: ReadSettlements = %v, want a refusal naming %q in p.never-sent", name, err, c.want)
 		}
+	}
+}
+
+// approvedRun is endedWithAnUnsentSale as a fresh run: the configuration,
+// then its own run approval, operator-run-approved:run-1, then the run.
+func approvedRun(t *testing.T) []journal.Entry {
+	approval := approvalEntry(t, event.OperatorRunApprovedPayload{
+		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+		ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC), Boost: event.BoostStateInForce{Latched: new(false)},
+	})
+	approval.Envelope.ID = "operator-run-approved:run-1"
+	return started(append([]journal.Entry{approval}, endedWithAnUnsentSale(t)...)...)
+}
+
+// TestASettlementNamesTheRunThatReleasedTheOrder: the adapter names the run
+// whose order it settles by that run's identity (adapter/ibkr/relay.py
+// run_identity, adapter/marketdata/engine_log.py identity): the log's own
+// run approval, else its first committed input's ID and recorded time. A
+// settlement naming any other run is not of this log's release, even when
+// its log's file name, input and order match, so it refuses the reading by
+// name, never retires the order (fail closed, AGENTS.md).
+func TestASettlementNamesTheRunThatReleasedTheOrder(t *testing.T) {
+	unapproved := endedWithAnUnsentSale(t)
+	unapprovedRun := "session:1@2026-10-17T20:00:01Z"
+	approved := approvedRun(t)
+	for _, c := range []struct {
+		name    string
+		entries []journal.Entry
+		run     string
+		ok      bool
+	}{
+		{"the approved run", approved, "operator-run-approved:run-1", true},
+		{"an unapproved run, by its first input", unapproved, unapprovedRun, true},
+		{"another approval", approved, "operator-run-approved:run-0", false},
+		{"the approved run's first input", approved, "configuration@0001-01-01T00:00:00Z", false},
+		{"an approval naming an unapproved run", unapproved, "operator-run-approved:run-1", false},
+		{"another first input", unapproved, "session:2@2026-10-17T20:00:01Z", false},
+		{"another recorded time", unapproved, "session:1@2026-10-17T20:00:02Z", false},
+		{"the same time written otherwise", unapproved, "session:1@2026-10-17T20:00:01+00:00", false},
+		{"no recorded time", unapproved, "session:1", false},
+	} {
+		s := neverSent("joint-sale-1")
+		s.Run = c.run
+		end, err := restart.ReadEndState(c.entries, "joint", "run-1.log", s)
+		switch {
+		case c.ok && (err != nil || end.SaleAttempted):
+			t.Errorf("%s: ReadEndState = %+v %v, want the sale settled", c.name, end, err)
+		case !c.ok && (err == nil || !strings.Contains(err.Error(), c.run) || !strings.Contains(err.Error(), "run-1.log")):
+			t.Errorf("%s: ReadEndState = %v, want a refusal naming run %q and run-1.log", c.name, err, c.run)
+		}
+		if c.ok {
+			continue
+		}
+		carried := event.OperatorRunApprovedPayload{AccountID: "joint", PreviousLog: "run-1.log", IncidentInForce: &event.IncidentInForce{
+			IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false), SaleRetiredAttempts: 1, SaleSettlements: []event.NeverSentSettlement{s}}}
+		if err := restart.CheckSaleAttempt(c.entries, carried, "run-1.log"); err == nil || !strings.Contains(err.Error(), c.run) {
+			t.Errorf("%s: CheckSaleAttempt = %v, want the approval's settlement refused naming run %q", c.name, err, c.run)
+		}
+	}
+	// One settlement of another run refuses the reading, even beside one of
+	// this run.
+	wrong := neverSent("joint-sale-1")
+	wrong.Run = "operator-run-approved:run-0"
+	if _, err := restart.ReadEndState(unapproved, "joint", "run-1.log", neverSent("joint-sale-1"), wrong); err == nil || !strings.Contains(err.Error(), wrong.Run) {
+		t.Errorf("mixed settlements: ReadEndState = %v, want a refusal naming run %q", err, wrong.Run)
+	}
+	// A log with no committed input names no run.
+	s := neverSent("joint-sale-1")
+	if _, err := restart.ReadEndState(nil, "joint", "run-1.log", s); err == nil {
+		t.Error("empty log: ReadEndState accepted a settlement, want it refused")
 	}
 }
