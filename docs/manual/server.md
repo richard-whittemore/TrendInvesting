@@ -1555,8 +1555,10 @@ recovery runs on the server at a time.
 | A restart is needed, but a relay is active or a hand-over is unresolved | `order-busy`: nothing; read and settle the adapter's evidence through the existing procedure |
 | The busy-order check itself cannot be made (a missing adapter folder, a permission or file fault) | `guard-unreadable`: nothing; the journal line names the fault, which is a server problem to fix, not an order. Recover as "After `guard-unreadable`", below, says |
 
-**After `guard-unreadable`.** The healer does not try again, so the Gateway and
-the adapter wait for you. The hand-over record of an adapter is
+**After `guard-unreadable`.** If an IBKR-unreachable notice is open for this
+Gateway, stop and tell the developer. Do not perform the steps below.
+The healer does not try again, so the Gateway and the adapter wait for you.
+The hand-over record of an adapter is
 `/var/lib/trend-investing/adapters/<account>/pending.json.handover`. If the
 folder or its `pending.json.handover` file was lost, or you cannot tell, stop
 here: leave the adapter stopped, do not restart the Gateway, check IBKR's order
@@ -1765,17 +1767,34 @@ wording and remedy regardless of what the adapters report.
 For the IBKR-unreachable notice, IBKR's servers have been unreachable from a
 logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
 included). Inside a scheduled IBKR window the adapter waits and the Gateway
-healer restarts the Gateway when the window ends; outside a window, check
-IBKR's system status, then restart the Gateway.
+healer restarts the Gateway when the window ends.
 The notice names the affected accounts by the adapters with unresolved loss
 evidence; it does not establish other accounts' trading status. The **Gateway
 healer** acts only when an adapter stops at the end of a scheduled window,
-subject to its safety gates and restart limit. Here, check IBKR's system status,
-then restart the Gateway (`sudo systemctl restart ti-gateway`), approve a phone
-prompt if one comes, and start the affected adapters as described in
-[Gateway login](../runbooks/gateway-login.md). Check `journalctl -u ti-gateway`
-and the adapters' journals for recovery. This link-only notice calls for a
-restart; waiting alone need not recover the Gateway.
+subject to its safety gates and restart limit, and only after an exit 3 with
+the restart remedy: a scheduled expiry whose close timed out exits 1, and the
+healer records `other-exit` without checking hand-overs, so it may not have
+run for this outage at all. Here, first read this Gateway's own healer
+journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`; for an instance,
+`ti-gateway-heal@ti-adapter@<account>.service.service`), not every healer's:
+healers share one lock and their rows do not name their adapter. Its newest
+row for this outage is for diagnosis only. A `login-problem`, `order-busy`,
+`guard-unreadable` or `owner-stopped` row says why the healer stood down; for
+this notice it never authorizes a hand restart.
+Inside a scheduled IBKR window, wait for the healer. Otherwise stop and tell
+the developer, and give them the healer's newest row for this outage.
+
+**Do not restart the Gateway by hand for this notice**, inside a window or out of one,
+and do not start or restart the affected adapters either: stop and tell the developer. No check the owner can
+run by hand yet closes the cases that make a hand restart unsafe here: a healer
+start queued behind an inactive unit, an adapter start earlier in the outage
+than the healer's newest row, and a hand-over record that may be lost. Any of
+them can let an adapter hand an order over across the restart.
+
+Check for recovery in both journals for the affected account only.
+
+- Boost: `journalctl -u ti-gateway.service` and `journalctl -u ti-adapter-boost.service`
+- Traditional IRA: `journalctl -u ti-gateway@trad-ira.service` and `journalctl -u ti-adapter@trad-ira.service`
 
 Only matching login, reset-wait and start-state evidence participates in Gateway
 state: `Unrecognized Username or Password`, `LoginState is LOGGED_OUT`,
@@ -2023,7 +2042,8 @@ samples both Gateways as it does the engines and the adapters, so a unit
 that is failed and stays down pages at its next firing as a failed unit ("A
 failed unit").
 
-**What you do when paged:**
+**What you do when paged for a logout.** If an IBKR-unreachable notice is
+open for this Gateway, stop and tell the developer. Do not follow these steps.
 
 1. Check `sudo ti-gateway-login`, then try that login on IBKR's website. If it is refused, the
    password changed or the login is locked: fix it there (IBKR phones, not
@@ -2387,7 +2407,7 @@ window is open the failure is recorded and nothing is sent.
 | The Sunday phone prompt is missed | IBC exits, the unit starts it again after 30 seconds, and a new prompt arrives each time; nothing reaches IBKR meanwhile | Approve the next prompt (`docs/runbooks/gateway-login.md`) |
 | `ti-gateway` failed and stays down (the page `<host>: ti-gateway.service failed`); `journalctl -u ti-gateway` names the login file, reports a line number or says "login retries stopped" | Staging in `ExecStartPre` exits 64 before rendering if the login file is missing, empty or for the wrong trading mode, or if a line lacks `=` or has an unknown key. systemd retries after 30 seconds, up to three starts in ten minutes. The renderer in `ExecStart` exits 78 for a missing username or password, 64 for an invalid value such as a bad `TWS_READONLY_API` setting, or 65 if IBC's template lacks a required key. Exit 77: the program stopped the retries (3 login attempts within 24 hours without an accepted login, or a counter it could not trust, or IBC output it could not watch), so IBKR cannot lock the login. IBKR's nightly session reset around 00:10 ET (longer on Friday nights) can also refuse a password that just worked. From 23:40 to 01:00 ET the unit waits it out internally: the journal says "gateway-start: reset wait: login refused at HH:MM ET inside IBKR's nightly reset hour; waiting Nm until HH:MM ET (consumed reset allowances M of 4 in 24h)". There are at most 4 uncounted reset refusals in any rolling 24 hours, then the three counted refusals (at most seven in any rolling 24 hours without an accepted login). Restarting resumes the remaining wait; journal failures cannot skip it. At the fifth reset refusal or 01:00 ET, whichever comes first, counted retries resume; if the bound is then reached, exit 77 stops the unit and the next reporter firing pages the failed unit (the separate logged-out page can arrive earlier, as explained above). The unit does not restart on exit 64, 65, 77 or 78 from its start program, because none fixes itself. Its `OnFailure=` hook pages it at once, as for any failed unit, and the reporter holds back the outside heartbeat while it stays down | For the login file: check `sudo ti-gateway-login`, then fill in or correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), then `sudo systemctl reset-failed ti-gateway` and `sudo systemctl start ti-gateway` (`docs/runbooks/gateway-login.md`). For exit 65, the installed IBC does not match the program: run `sudo deploy/provision.sh gateway` and tell the developer if it stays. After a nightly reset, recover by hand after 01:00 ET: `sudo systemctl start ti-gateway.service`, wait for "Login has completed" in the journal, then `sudo systemctl start ti-adapter-boost.service`. If the journal says "login retries stopped", check the selected login and clear the counter as below before starting. For "login retries stopped": check the selected login on IBKR's website, delete `/var/lib/ti-gateway/login-failures`, then `sudo systemctl start ti-gateway` ("The Gateway is logged out", above) |
 | `<host>: IB Gateway is logged out` (or `journalctl -u ti-gateway` says "Unrecognized Username or Password" or "login retries stopped") | IBKR refused the login, typically after the nightly restart, and IBC left the dialog open. During the nightly reset window (23:40 to 01:00 ET), there are at most 4 uncounted reset refusals in any rolling 24 hours, of up to 15 minutes each, capped at 01:00 ET; restarts resume a persisted wait. After those, or outside the window, the start program stops IBC and systemd starts it again, at most 3 login attempts of any kind within 24 hours (two retries; IBKR locks at 10); then the unit stops with exit 77 and stays down. Class: operational. After the ten-minute detection grace outside restart windows, paging follows the escalation and shared schedule rules above. A current, uninterrupted reset-wait line from this night before 01:00 ET produces a quiet notice instead. Adapter 1100/2110 without restoration for at least three continuous hours uses this same incident, with the IBKR-unreachable title below when IBC shows a completed login and no later logout | Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete `/var/lib/ti-gateway/login-failures`; then run `sudo systemctl restart ti-gateway` (server, "The Gateway is logged out") |
-| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational. IBC's newest login event is a completed login; adapter 1100/2110 evidence meets the same three-hour rule. The host Gateway incident key, detection grace, routing, reminders and resolution are unchanged | Inside a scheduled IBKR window, wait: the Gateway healer restarts the Gateway when the window ends if the adapter exits with the restart remedy, subject to its gates and restart limit. Outside a window, check IBKR's system status, then restart the Gateway (`sudo systemctl restart ti-gateway`). Check `journalctl -u ti-gateway`, the adapter journal and `journalctl -u 'ti-gateway-heal@*'`; follow the `gateway-heal:` row in “Gateway healer” above if recovery is refused or fails; approve a phone prompt if one comes |
+| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational. IBC's newest login event is a completed login; adapter 1100/2110 evidence meets the same three-hour rule. The host Gateway incident key, detection grace, routing, reminders and resolution are unchanged | Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. Inside a scheduled IBKR window the Gateway healer restarts the Gateway when the window ends if the adapter exits with the restart remedy, subject to its gates and restart limit. A stand-down row (`login-problem`, `order-busy`, `guard-unreadable`, `owner-stopped`) is diagnosis only. Check both journals for the affected account for recovery. Boost: `journalctl -u ti-gateway.service` and `journalctl -u ti-adapter-boost.service`. Traditional IRA: `journalctl -u ti-gateway@trad-ira.service` and `journalctl -u ti-adapter@trad-ira.service`. |
 | `<host>: IB Gateway reset wait` | Class: operational. Among matching start/reset-state evidence, the newest state records a refused-login reset wait on this night between 23:40 and the first 01:00 ET, strictly newer than the newest completed-login timestamp. An interrupted wait does not count; unrelated gateway-start diagnostics do not change the state. ntfy and the alerts repository receive one scheduled IBKR interruption notice; Pushover receives none during the wait | Let the bounded reset wait finish. At 01:00 ET ordinary logout detection and paging resume |
 | The IBKR password is wrong | Outside the nightly reset window (23:40 to 01:00 ET), the refused login is retried at most twice (3 attempts in all; any start counts, so after a good login fewer), then the unit stops, so IBKR cannot lock the login; you are paged | Check `sudo ti-gateway-login` and correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), delete `/var/lib/ti-gateway/login-failures`, start it again (`docs/runbooks/gateway-login.md`) |
 | The journal of `ti-data` or `ti-reporter@boost` says "waiting for the account's first run" (the unit is not failed) | No engine run has been started, so there is nothing to record or report. The data job writes nothing; the reporter sends no alert and, if nothing else is wrong, pings the heartbeat. Nothing is paged ("The reporter before the first run", above) | Start the Boost engine once (`docs/runbooks/durable-log.md`, "Restarting an engine") |
