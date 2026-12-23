@@ -216,6 +216,26 @@ class VerifyTest(unittest.TestCase):
                 self.assertEqual(len(failed), 2, failed)
                 self.assertTrue(all("missing or repeated ticker" in f for f in failed), failed)
 
+    def test_a_recording_whose_fetch_time_the_jobs_refuse_is_reported(self):
+        for bad in (None, "", "2026-03-10 21:00:00", "yesterday"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                self.write(d, dict(recording(), fetched_at=bad))
+                checked, failed = encode.verify_recordings(d, DAY, DAY)
+                self.assertEqual(checked, 1)
+                self.assertEqual(len(failed), 1, failed)
+                self.assertIn("fetch time", failed[0])
+
+    def test_a_repeated_ticker_does_not_hide_a_reference_conflict_in_the_same_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            bars = rows() + [dict(rows()[0])]
+            self.write(d, dict(recording("universe"), bars=bars, tickers=[
+                {"ticker": "A", "type": "CS"}, {"ticker": "A", "type": "ETF"}]))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(failed), 2, failed)
+            self.assertIn("missing or repeated ticker", failed[0])
+            self.assertIn("conflicting reference types for A", failed[1])
+
     def test_files_outside_the_span_are_not_read(self):
         before, after = DAY - dt.timedelta(days=1), DAY + dt.timedelta(days=1)
         with tempfile.TemporaryDirectory() as d:

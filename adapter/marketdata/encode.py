@@ -304,8 +304,8 @@ def verify_recordings(directory, first, last):
     """(files checked, [failure]) for the grouped and universe recordings of
     first..last in ``directory``: each file named for a day in the span is
     read and checked as iter_sessions checks it (digest, kind, session, the
-    raw adjusted flag, each bar's New York date, and no bar row with a
-    missing, blank or repeated ticker). A universe file's reference rows,
+    raw adjusted flag, each bar's New York date, the fetch time, and no bar
+    row with a missing, blank or repeated ticker). A universe file's reference rows,
     which iter_sessions does not check, are checked by _reference_types
     (well formed, no ticker listed with two types). The momentum stream's
     other universe checks (at least one reference ticker, each row's close
@@ -346,14 +346,23 @@ def verify_recordings(directory, first, last):
             failed.append("{}: the exchange-cancelled session {} has bar recordings".format(directory, day))
         for kind, name in sorted(days[day].items()):
             checked += 1
+            path = os.path.join(directory, name)
             try:
                 rec = _read_bar_recording(directory, name, None, kind, day)
                 good[kind] = sorted(map(record.canonical, rec["bars"]))
-                _check_bar_tickers(os.path.join(directory, name), rec)
-                if kind == "universe":   # reported apart, so a bar disagreement is still named
-                    _reference_types(day, rec)
             except Exception as e:   # any failure is reported; the check never stops at the first
-                failed.append("{}: {}: {}".format(os.path.join(directory, name), type(e).__name__, e))
+                failed.append("{}: {}: {}".format(path, type(e).__name__, e))
+                continue
+            # Each further check is reported apart, so one problem in a file
+            # does not hide another, nor a bar disagreement between the two.
+            checks = [lambda: _check_bar_tickers(path, rec), lambda: _fetched_at(rec, path)]
+            if kind == "universe":
+                checks.append(lambda: _reference_types(day, rec))
+            for check in checks:
+                try:
+                    check()
+                except Exception as e:
+                    failed.append("{}: {}: {}".format(path, type(e).__name__, e))
         if len(good) == 2 and good["grouped"] != good["universe"]:
             failed.append("{}: the grouped and universe recordings of {} hold different bars".format(
                 os.path.join(directory, days[day]["universe"]), day))
