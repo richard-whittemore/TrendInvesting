@@ -317,7 +317,7 @@ func (e *DisagreementError) Error() string {
 // fills are allowed: the engine's book leaves a refused fill out, but IBKR
 // may still have made the trade, and no snapshot in the journal can say
 // which refused execution it covers, so the code cannot tell whether one
-// agrees and does not pass it (docs/manual/journal-query.md, "Fills"; fail
+// agrees and does not pass it (docs/manual/journal-query.md, "Example questions"; fail
 // closed, AGENTS.md). Trailing counts the accepted fills no snapshot has
 // covered yet, when they were not allowed.
 type RefusedFillsError struct{ Count, Trailing int }
@@ -399,17 +399,28 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 				c.instrument, event.FormatQuantity(c.fills, c.it.snapshot.QuantityScale), event.FormatQuantity(c.snapshot, c.it.snapshot.QuantityScale), status,
 			})
 		}
+		// A refused fill is kept whatever account it names: the engine may
+		// have refused it for naming another, and which account IBKR booked
+		// it to is not known (fail closed, AGENTS.md).
+		here := 0
+		for _, it := range decoded[i] {
+			if it.rejected != nil && it.rejected.fill != nil && f.keepInstrument(it.rejected.fill.InstrumentID) && f.keepTime(it.at) {
+				here++
+			}
+		}
+		refused += here
 		if compared == 0 {
-			return Table{}, fmt.Errorf("reconcile compared nothing in %s: no account snapshot after the baseline met the selection, so no fills there were checked against the broker's positions", j.Name)
+			nothing := fmt.Errorf("reconcile compared nothing in %s: no account snapshot after the baseline met the selection, so no fills there were checked against the broker's positions", j.Name)
+			if here > 0 {
+				// The table, kept with the error (KeepsTable), holds no
+				// comparison from this journal.
+				return t, fmt.Errorf("%w; %w", &RefusedFillsError{Count: here}, nothing)
+			}
+			return Table{}, nothing
 		}
 		for _, s := range tail {
 			if f.keep(s.it, s.instrument) {
 				trailing++
-			}
-		}
-		for _, it := range decoded[i] {
-			if it.rejected != nil && it.rejected.fill != nil && f.keep(it, it.rejected.fill.InstrumentID) {
-				refused++
 			}
 		}
 	}

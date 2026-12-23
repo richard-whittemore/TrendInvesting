@@ -145,9 +145,14 @@ IBKR may still have made a refused trade, and no snapshot in the log can say
 which refused execution it covers, so `reconcile` does not reconcile refused
 fills: when the selection holds any, it prints the table of what it compared
 and exits with status 1 and `N fill(s) the engine refused are not
-reconciled`, wherever they fall and whatever account they name, and
-`-allow-trailing-fills` does not accept them. Check each one against IBKR's
-own trade records. On a rules 1.43.0 log a marked fill may
+reconciled`, wherever they fall and whatever account they name (an
+`-account` selection keeps a refused fill naming another account), and
+`-allow-trailing-fills` does not accept them. When the selection compared
+nothing, it says that too. The failure holds for any selection holding a
+refused fill, even one whose execution was later redelivered and accepted:
+nothing in the log marks a refusal as checked. Check each one against IBKR's
+own trade records; once checked, narrow the selection past it (`-from`,
+`-to` or `-instrument`) to reconcile the rest. On a rules 1.43.0 log a marked fill may
 have been one the engine counted and then failed on, so these figures can be
 short by it: compare with IBKR. On logs before rules 1.43.0, which mark
 nothing, they count every recorded fill. They cannot settle that question
@@ -156,9 +161,12 @@ either.
 Every report but `fills` refuses a file holding a refusal mark it cannot pair
 with its report (`the engine's refusal mark cannot be paired with its report`):
 a mark naming another input, two marks on one input, a mark with no reason, a
-mark stating one of its fields twice (in any letter case), or one recorded as
+mark stating one of its fields twice (in any letter case, as Go's JSON
+decoding folds it), a version 1 mark stating an outcome, or one recorded as
 an input. Whether the engine counted that report is not known.
-`fills` still lists the file, with every unmarked fill `not recorded`. Such a
+`fills` still lists the file, with every unmarked fill `not recorded`, and
+the fill beside a mark stating a field twice or a version 1 outcome
+`not recorded` too, never `refused`. Such a
 mark outranks a version 2 processing failure in the same file: only a single
 failure paired with its own report reads as one the engine counted.
 

@@ -85,6 +85,11 @@ func (f Filter) keepQuantity(it item) bool {
 		return f.keep(it, it.retired.InstrumentID)
 	case it.skipped != nil:
 		return f.keep(it, it.skipped.InstrumentID)
+	case it.rejected != nil:
+		// A refused report is in no figure, but its quantities still declare
+		// its account's scale (ADR 0026, D7-F), as quantityScale reads them.
+		r := it.rejected
+		return f.keepQuantity(item{account: it.account, at: it.at, fill: r.fill, lifecycle: r.lifecycle, retired: r.retired})
 	default:
 		return false
 	}

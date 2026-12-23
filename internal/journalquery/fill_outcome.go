@@ -61,12 +61,23 @@ func fillOutcomes(j Journal) fillEvidence {
 	evidence := fillEvidence{marks: journal.Refusals(entries)}
 	// Refusals reads only decisions. A mark filed as an input cannot
 	// establish which report was refused (ADR 0027).
+	input := -1
 	for i, entry := range entries {
+		if entry.Kind == journal.KindInput {
+			input = i
+		}
 		var damage error
 		if entry.Kind != journal.KindDecision && entry.Envelope.Type == event.InputRefusedEventType {
 			damage = fmt.Errorf("record %d: %s %s is recorded as an input, so which report it refuses is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)
-		} else if entry.Envelope.Type == event.InputRefusedEventType && repeatsAField(entry.Envelope.Payload) {
-			damage = fmt.Errorf("record %d: %s %s states one of its fields twice, so which report it refuses, and how, is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)
+		} else if entry.Envelope.Type == event.InputRefusedEventType && (repeatsAField(entry.Envelope.Payload) ||
+			entry.Envelope.SchemaVersion == event.InputRefusedSchemaVersion && statesAnOutcome(entry.Envelope.Payload)) {
+			damage = fmt.Errorf("record %d: %s %s states one of its fields twice, or an outcome its version has not, so which report it refuses, and how, is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)
+			// journal.Refusals read this mark as a plain verdict on the
+			// input before it; no report may print that verdict (fail
+			// closed, AGENTS.md; ADR 0027).
+			if input >= 0 {
+				evidence.marks[input] = journal.Refusal{Damaged: damage}
+			}
 		} else if mark, marked := evidence.marks[i]; marked && mark.Damaged != nil {
 			damage = fmt.Errorf("record %d: %w", j.Records[i].Sequence, mark.Damaged)
 		}
@@ -92,29 +103,52 @@ func (m masked) Error() string { return maskAccounts(m.err.Error()) }
 func (m masked) Unwrap() error { return m.err }
 
 // repeatsAField is whether payload, a refusal mark, states a top-level field
-// twice, in any letter case. The JSON decoders keep the last of two equal
-// keys and match keys in any case, so such a mark could name one input and
-// be read as another's refusal; it is damaged instead (fail closed,
-// AGENTS.md; ADR 0027). The payload is valid JSON (event.Envelope.Validate);
-// one that is not an object is left to the mark's own decoding, which
-// refuses it.
+// twice under Unicode simple case folding (strings.EqualFold), the rule
+// encoding/json matches keys by. The JSON decoders keep the last of two
+// equal keys, so such a mark could name one input and be read as another's
+// refusal; it is damaged instead (fail closed, AGENTS.md; ADR 0027). The
+// payload is valid JSON (event.Envelope.Validate); one that is not an object
+// is left to the mark's own decoding, which refuses it.
 func repeatsAField(payload []byte) bool {
+	keys := topLevelKeys(payload)
+	for i := range keys {
+		for _, earlier := range keys[:i] {
+			if strings.EqualFold(keys[i], earlier) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// statesAnOutcome is whether payload, a refusal mark, has an outcome field.
+// A version 1 mark has none (event.InputRefusedPayload), and its decoding
+// ignores one, so a version 1 mark stating one is damaged rather than read
+// as a plain refusal (fail closed, AGENTS.md; ADR 0027).
+func statesAnOutcome(payload []byte) bool {
+	for _, key := range topLevelKeys(payload) {
+		if strings.EqualFold(key, "outcome") {
+			return true
+		}
+	}
+	return false
+}
+
+// topLevelKeys is the keys of payload's top-level object, in order, or none
+// when payload is not an object.
+func topLevelKeys(payload []byte) []string {
 	d := json.NewDecoder(bytes.NewReader(payload))
 	if t, _ := d.Token(); t != json.Delim('{') {
-		return false
+		return nil
 	}
-	seen := map[string]bool{}
+	var keys []string
 	for d.More() {
 		// In valid JSON an object's member is a string key and a value.
 		t, _ := d.Token()
 		key, _ := t.(string)
-		folded := strings.ToLower(key)
-		if seen[folded] {
-			return true
-		}
-		seen[folded] = true
+		keys = append(keys, key)
 		var value json.RawMessage
 		_ = d.Decode(&value)
 	}
-	return false
+	return keys
 }

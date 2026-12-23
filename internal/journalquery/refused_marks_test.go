@@ -186,6 +186,14 @@ func TestADamagedMarkIsRefused(t *testing.T) {
 			json.RawMessage(`{"input_id":"e1","input_type":"`+event.FillEventType+`","reason":"refused","input_id":"e2"}`))}, nil},
 		"naming two inputs in another case": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
 			json.RawMessage(`{"input_id":"e1","input_type":"`+event.FillEventType+`","reason":"refused","Input_ID":"e2"}`))}, nil},
+		// encoding/json matches keys by Unicode simple folding, under which
+		// U+017F is an s.
+		"stating its reason twice under folding": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","reason":"refused","rea\u017fon":"second"}`))}, nil},
+		// A version 1 mark has no outcome; one stating a processing failure
+		// contradicts itself (ADR 0027).
+		"version 1 stating a processing failure": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","reason":"refused","outcome":"`+event.OutcomeProcessingFailed+`"}`))}, nil},
 		"not an object": {[]rec{first, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt, json.RawMessage(`["e1"]`))}, nil},
 		"stating two outcomes": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt,
 			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","outcome":"refused","reason":"broken","outcome":"`+event.OutcomeProcessingFailed+`"}`))}, nil},
@@ -199,6 +207,16 @@ func TestADamagedMarkIsRefused(t *testing.T) {
 					_, err := query(js, journalquery.Filter{})
 					if err == nil || !strings.Contains(err.Error(), "refusal mark") || c.want != nil && !errors.Is(err, c.want) {
 						t.Errorf("%s: %v, want the damaged mark refused", report, err)
+					}
+				}
+				// fills still lists the file, but gives no definite verdict
+				// beside a damaged mark.
+				fills, err := journalquery.Fills(js, journalquery.Filter{})
+				if err == nil {
+					for _, engine := range columnOf(fills, "engine") {
+						if engine != "not recorded" {
+							t.Errorf("fills = %v, want every fill not recorded", fills.Rows)
+						}
 					}
 				}
 			})
@@ -303,7 +321,7 @@ func TestALaterRefusedDeliveryLeavesTheAcceptedExecution(t *testing.T) {
 // execution it covers, so reconcile never passes a selection holding a
 // refused fill: it states the fills it did not reconcile, wherever they fall
 // and whatever account they name, and -allow-trailing-fills does not accept
-// them (docs/manual/journal-query.md, "Fills"; fail closed, AGENTS.md).
+// them (docs/manual/journal-query.md, "Example questions"; fail closed, AGENTS.md).
 func TestARefusedFillIsNotReconciled(t *testing.T) {
 	d := at(time.March, 2)
 	foreign := limitFill("one", "buy", 3, 0, d)
@@ -336,6 +354,12 @@ func TestARefusedFillIsNotReconciled(t *testing.T) {
 			foreign, markOf("e2", event.FillEventType),
 			cashSnap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
 		}},
+		// The refusal outranks the empty comparison: the operator is still
+		// sent to IBKR.
+		"with nothing compared": {recs: []rec{
+			cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+			limitFill("one", "sell", 10, 0, d), markOf("e2", event.FillEventType),
+		}},
 		"beside a disagreement": {disagrees: true, recs: []rec{
 			cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
 			limitFill("one", "sell", 10, 0, d), markOf("e2", event.FillEventType),
@@ -344,7 +368,9 @@ func TestARefusedFillIsNotReconciled(t *testing.T) {
 	} {
 		for format, js := range inBothFormats(t, c.recs...) {
 			t.Run(name+"/"+format, func(t *testing.T) {
-				for _, f := range []journalquery.Filter{{}, {AllowTrailingFills: true}} {
+				// An account filter keeps a refused fill naming another
+				// account: which account IBKR booked it to is not known.
+				for _, f := range []journalquery.Filter{{}, {AllowTrailingFills: true}, {Account: "I"}} {
 					_, err := journalquery.Reconcile(js, f)
 					if err == nil || !strings.Contains(err.Error(), "1 fill(s) the engine refused are not reconciled") || strings.Contains(err.Error(), "DU7654321") {
 						t.Errorf("reconcile %+v: %v, want the refused fill stated as not reconciled", f, err)
@@ -472,7 +498,7 @@ func TestARefusedReportNamesNoAccountOfTheJournal(t *testing.T) {
 // TestARefusedReportStillDeclaresItsScale: a refused report is in no figure,
 // but its quantities still declare its account's scale, so whole shares
 // after fractional units are refused as they are for an accepted report
-// (docs/manual/journal-query.md, "Fractional quantities"; ADR 0026, D7-F).
+// (docs/manual/journal-query.md, "Running it"; ADR 0026, D7-F).
 func TestARefusedReportStillDeclaresItsScale(t *testing.T) {
 	d := at(time.March, 2)
 	for name, js := range inBothFormats(t,

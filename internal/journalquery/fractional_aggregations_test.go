@@ -108,6 +108,11 @@ func TestFractionalTotalsIncludeSelectedAccountsWithoutFills(t *testing.T) {
 		{"no-fill-in-date-range", "", "2026-03-01", "2026-03-31", []rec{
 			scaledSnapshot("synthetic", 72500, 10000, d), scaledFill("synthetic", "later", "buy", 1, 10000, at(time.April, 2)),
 		}},
+		// A refused report is in no figure but still declares its
+		// account's scale (ADR 0026, D7-F).
+		{"refused-fill-only-in-date-range", "", "2026-04-01", "2026-04-30", []rec{
+			scaledSnapshot("synthetic", 72500, 10000, d), scaledFill("synthetic", "later", "buy", 1, 10000, at(time.April, 2)), markOf("e2", event.FillEventType),
+		}},
 		{"no-fill-in-instrument", "BBB", "", "", []rec{
 			scaledSnapshot("synthetic", 72500, 10000, d), scaledFill("synthetic", "other", "buy", 1, 10000, d),
 		}},

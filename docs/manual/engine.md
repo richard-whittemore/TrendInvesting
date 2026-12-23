@@ -413,7 +413,8 @@ strategies do. The refusal still reaches the adapter, which still stops.
   failure paired alone with its report; beside a mark that cannot be paired,
   the unpaired mark is what is reported.
 - Journal-query's `totals`, `positions` and `reconcile` count no refused
-  fill; `orders` lists a refused status or retirement as `engine-refused-...`,
+  fill, and `reconcile` fails on any selection holding one, even one whose
+  execution was later redelivered and accepted; `orders` lists a refused status or retirement as `engine-refused-...`,
   not as an end; `operator` lists a refused clearance as `refused, not
   cleared`; `refusals` lists every refused report (`report-refused`).
 - The comparison after the close, the daily summary and the state page at
