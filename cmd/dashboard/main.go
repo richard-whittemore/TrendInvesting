@@ -530,7 +530,8 @@ func loadOne(path, warning, ledger, ledgerInstance, instance, benchmark string, 
 	defer func() { _ = f.Close() }()
 	read := &faultRecorder{r: f}
 	_, entries, recovery, err := report.LoadEntriesWithRecoveryFrom(read)
-	if read.faulted {
+	var readErr *journal.LogReadError
+	if read.faulted || errors.As(err, &readErr) {
 		return account{}, errors.New("read journal")
 	}
 	if err != nil {

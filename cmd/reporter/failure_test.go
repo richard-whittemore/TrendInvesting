@@ -142,6 +142,9 @@ func TestAMissingJournalPathIsAlertedOnceWithoutAHeartbeatCheck(t *testing.T) {
 	if !strings.Contains(all, "missing.journal: the reporter cannot read the journal") || strings.Contains(all, "no engine heartbeat") || strings.Contains(all, "The heartbeat is still checked") || !strings.Contains(all, "The heartbeat is NOT checked: the journal file has no modification time") {
 		t.Fatalf("want the refusal alert and no heartbeat alert:\n%s", all)
 	}
+	if !strings.Contains(all, `"dedup_key":"journal-refused:missing.journal:`) || strings.Contains(all, dir) {
+		t.Fatalf("want a refusal alert and incident key without the host directory:\n%s", all)
+	}
 	sent := count(r.to("incidents.test"), "cannot read the journal")
 	if err := run(args, environment, now, &bytes.Buffer{}, client); err == nil {
 		t.Fatal("the failure must be returned on every run")

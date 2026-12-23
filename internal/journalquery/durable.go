@@ -36,8 +36,13 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 		// A file that cannot be read is inaccessible evidence, not damaged
 		// evidence: the refusal names the read fault, which holds no
 		// recorded content (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
-		if reader.fault != nil {
-			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, readCause(name, reader.fault))
+		fault := reader.fault
+		var readErr *journal.LogReadError
+		if errors.As(err, &readErr) {
+			fault = readErr
+		}
+		if fault != nil {
+			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, readCause(name, fault))
 		}
 		message := name + ": refused, the durable log does not verify"
 		var damage *journal.LogDamageError
@@ -80,10 +85,21 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 type faultReader struct {
 	r     io.Reader
 	fault error
+	empty int
 }
 
 func (f *faultReader) Read(p []byte) (int, error) {
 	n, err := f.r.Read(p)
+	// Match bufio's limit even when io.ReadAll reads past the header peek
+	// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
+	if n == 0 && err == nil {
+		f.empty++
+		if f.empty >= 100 {
+			err = io.ErrNoProgress
+		}
+	} else {
+		f.empty = 0
+	}
 	if err != nil && err != io.EOF && f.fault == nil {
 		f.fault = err
 	}

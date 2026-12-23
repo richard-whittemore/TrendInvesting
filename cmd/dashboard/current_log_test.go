@@ -25,10 +25,19 @@ type faultyFile struct {
 	left int
 	// joined has the fault joined beside io.EOF.
 	joined bool
+	stall  bool
+	empty  int
 }
 
 func (f *faultyFile) Read(p []byte) (int, error) {
 	if f.left == 0 {
+		if f.stall {
+			if f.empty == 100 {
+				return 0, io.EOF
+			}
+			f.empty++
+			return 0, nil
+		}
 		fault := error(&fs.PathError{Op: "read", Path: f.f.Name(), Err: errors.New("input/output error")})
 		if f.joined {
 			fault = errors.Join(io.EOF, fault)
@@ -111,7 +120,7 @@ func TestACurrentLogWhoseReadFailsPartWayIsUnavailable(t *testing.T) {
 	}
 	committed := strings.LastIndex(strings.TrimRight(string(raw), "\n"), "\n") + 1
 	for name, tc := range currentLogSources(path) {
-		for cut, left := range map[string]int{"at once": 0, "inside a record": committed - 20, "between records": committed, "at the end, joined with io.EOF": len(raw)} {
+		for cut, left := range map[string]int{"at once": 0, "inside a record": committed - 20, "between records": committed, "at the end, joined with io.EOF": len(raw), "stall": len(raw)} {
 			t.Run(name+", "+cut, func(t *testing.T) {
 				opened := 0
 				logs := newLogCache(os.ReadFile, func(p string) (io.ReadCloser, error) {
@@ -122,7 +131,7 @@ func TestACurrentLogWhoseReadFailsPartWayIsUnavailable(t *testing.T) {
 					}
 					// Only a bare io.EOF is the end of the file (the io.Reader
 					// contract): a fault joined beside it is a read fault.
-					return &faultyFile{f: f, left: left, joined: left == len(raw)}, nil
+					return &faultyFile{f: f, left: left, joined: left == len(raw), stall: cut == "stall"}, nil
 				})
 				h := newHandlerCached(tc.src, "SPY", logs)
 				body := get(h, http.MethodGet, "/api/summary.json").Body.String()

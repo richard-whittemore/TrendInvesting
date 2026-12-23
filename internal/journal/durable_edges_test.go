@@ -109,7 +109,8 @@ func TestRecoverLogReportsAReadFailure(t *testing.T) {
 		"records": {prefix: append([]byte(nil), header...)},
 	} {
 		_, err := journal.RecoverLog(reader)
-		if !errors.Is(err, errWrite) {
+		var fault *journal.LogReadError
+		if !errors.As(err, &fault) || !errors.Is(err, errWrite) {
 			t.Fatalf("%s: RecoverLog() error = %v, want the read failure", name, err)
 		}
 	}
@@ -159,7 +160,8 @@ func TestRecoverLogRefusesAReadThatMakesNoProgress(t *testing.T) {
 
 	whole := logBytes(t, group(1, 2))
 	got, err := journal.RecoverLog(&stallingReader{rest: whole, empty: 100})
-	if !errors.Is(err, io.ErrNoProgress) {
+	var fault *journal.LogReadError
+	if !errors.As(err, &fault) || !errors.Is(err, io.ErrNoProgress) {
 		t.Fatalf("RecoverLog() error = %v, want io.ErrNoProgress", err)
 	}
 	if got.Header != (journal.LogHeader{}) || len(got.Entries) != 0 {

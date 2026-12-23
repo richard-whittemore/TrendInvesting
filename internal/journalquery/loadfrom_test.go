@@ -8,11 +8,13 @@ import (
 	"io"
 	"io/fs"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
 )
 
@@ -165,7 +167,8 @@ func TestAReadFaultInADurableLogIsNotReportedAsDamage(t *testing.T) {
 		t.Fatalf("the whole log is refused: %v", err)
 	}
 	_, err := journalquery.LoadFrom("run.log", ioMultiFault(committed[:72<<10], fault))
-	if !errors.Is(err, fault) || strings.Contains(err.Error(), "does not verify") || !strings.Contains(err.Error(), "cannot be read: disk fault") {
+	var readErr *journal.LogReadError
+	if !errors.As(err, &readErr) || !errors.Is(err, fault) || strings.Contains(err.Error(), "does not verify") || !strings.Contains(err.Error(), "cannot be read: disk fault") {
 		t.Fatalf("LoadFrom of a durable log failing after its header = %v, want a read refusal naming the fault", err)
 	}
 }
@@ -278,21 +281,38 @@ func (r *joinedEOFReader) Read(p []byte) (int, error) {
 }
 
 // TestAReadThatMakesNoProgressIsRefused: a reader that returns neither bytes
-// nor an error, read after read, is a fault bufio reports as
+// nor an error, read after read, is refused with
 // io.ErrNoProgress; only a bare io.EOF is the end of the file, so the file is
 // refused with an empty Journal (docs/manual/journal-query.md, "What can go
 // wrong, and what the tool does").
 func TestAReadThatMakesNoProgressIsRefused(t *testing.T) {
-	data := build(t, append([]rec{snap(at(time.March, 2))}, durableRecs()...)...)
-	if _, err := journalquery.LoadFrom("run.log", bytes.NewReader(data)); err != nil {
-		t.Fatalf("the whole file is refused: %v", err)
-	}
-	got, err := journalquery.LoadFrom("run.log", &stallingReader{rest: data, empty: 100})
-	if !errors.Is(err, io.ErrNoProgress) || strings.Contains(err.Error(), "does not verify") {
-		t.Fatalf("LoadFrom = %v, want a read refusal naming io.ErrNoProgress", err)
-	}
-	if !reflect.DeepEqual(got, journalquery.Journal{}) {
-		t.Fatalf("LoadFrom refused with %+v, want an empty Journal", got)
+	short := build(t, append([]rec{snap(at(time.March, 2))}, durableRecs()...)...)
+	recs := slices.Repeat(durableRecs(), 50)
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"peek", short, "run.log: read:"},
+		{"whole journal", build(t, recs...), "run.log: read:"},
+		{"streaming log", buildLog(t, false, recs...), "durable log cannot be read:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name != "peek" && len(tc.data) <= 64<<10 {
+				t.Fatal("file too short to stall after the peek")
+			}
+			r := io.MultiReader(&stallingReader{empty: 99}, &stallingReader{rest: tc.data, empty: 99})
+			if _, err := journalquery.LoadFrom("run.log", r); err != nil {
+				t.Fatalf("the whole file with progress between short stalls is refused: %v", err)
+			}
+			got, err := journalquery.LoadFrom("run.log", &stallingReader{rest: tc.data, empty: 100})
+			if !errors.Is(err, io.ErrNoProgress) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "does not verify") {
+				t.Fatalf("LoadFrom = %v, want a read refusal naming io.ErrNoProgress", err)
+			}
+			if !reflect.DeepEqual(got, journalquery.Journal{}) {
+				t.Fatal("LoadFrom returned a partial journal")
+			}
+		})
 	}
 }
 

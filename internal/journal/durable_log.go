@@ -303,6 +303,16 @@ type TornTail struct {
 	Records int
 }
 
+// LogReadError reports a failed read during recovery, including a stalled
+// read. The log may be intact (docs/runbooks/durable-log.md, "A log that
+// cannot be read").
+type LogReadError struct {
+	Err error
+}
+
+func (e *LogReadError) Error() string { return e.Err.Error() }
+func (e *LogReadError) Unwrap() error { return e.Err }
+
 // LogDamageError reports a durable log that is damaged in a way a crash
 // during an Append cannot cause. Nothing is recovered from it: the bytes a
 // repair would drop may hold a committed group whose orders were sent.
@@ -351,7 +361,8 @@ func (r Recovery) JournalHeader() (Header, error) {
 // and valid and whose chain is intact, then optionally a torn tail of
 // complete valid record lines of one uncommitted group followed by at most
 // one final fragment with no newline. The torn tail is reported, not
-// recovered. Anything else returns a *LogDamageError.
+// recovered. A failed read returns a *LogReadError. Damage after a valid
+// header returns a *LogDamageError.
 //
 // One final fragment is no torn tail: exactly the mark of a clean stop for
 // the last commit, with no record after that commit, is reported as Stopped,
@@ -547,7 +558,7 @@ func readLogLine(r *bufio.Reader, guard *readFaultGuard) (logLineRead, error) {
 	for {
 		chunk, err := r.ReadSlice('\n')
 		if guard.fault != nil {
-			return logLineRead{}, guard.fault
+			return logLineRead{}, &LogReadError{Err: guard.fault}
 		}
 		line.n += int64(len(chunk))
 		if !line.tooLong {
@@ -569,7 +580,7 @@ func readLogLine(r *bufio.Reader, guard *readFaultGuard) (logLineRead, error) {
 		case err == io.EOF:
 			return line, nil
 		default:
-			return logLineRead{}, err
+			return logLineRead{}, &LogReadError{Err: err}
 		}
 	}
 }

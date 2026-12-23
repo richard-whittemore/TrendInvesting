@@ -65,10 +65,11 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 	defer func() { _ = file.Close() }()
 	reader := &faultRecordingReader{r: file}
 	recovery, err := journal.RecoverLog(reader)
+	var readErr *journal.LogReadError
 	switch {
 	case err == nil:
 		return recovery, nil
-	case reader.fault != nil:
+	case reader.fault != nil || errors.As(err, &readErr):
 		return journal.Recovery{}, fmt.Errorf("engine: resume from %s: %w", path, err)
 	}
 	return journal.Recovery{}, &unrecoverableLogError{path: path, err: err}

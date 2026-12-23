@@ -271,7 +271,9 @@ account.
   urgent "the reporter cannot read the journal" alert naming the problem,
   still checks the heartbeat (unless the file is missing altogether or the calendar cannot answer, and then the alert says "The heartbeat is NOT checked" and why), sends nothing else from the file, and exits
   with the error. The dashboard says "journal does not verify" when the file's fingerprints fail, and
-  "journal unavailable" for any other record it cannot read.
+  "journal unavailable" for any other record it cannot read. If opening or
+  reading the journal fails, the reporter leaves the host directory out of
+  both the alert and its incident key.
 - An input that fails (a bar, an account snapshot, a fill) is skipped and
   counted. The log keeps inputs the engine itself refused, so stopping for one
   would silence every later alert. An account snapshot is also skipped when
@@ -1863,8 +1865,8 @@ only the current log is read whole, and only while the tie lasts. An earlier run
 for its fingerprint and its share of the equity history, and read again only
 when its size or modification time changes; the current log is read afresh on
 every request, as a stream, so the page's memory follows the records it shows
-and not a second copy of the file. A read that fails part-way shows "journal
-unavailable", never "journal does not verify". The triage job's extract of the
+and not a second copy of the file. A read that fails or stalls part-way shows
+"journal unavailable". The triage job's extract of the
 log (`/api/journal-slice`) still reads the log whole.
 
 If a link cannot be followed (an earlier log is missing, was changed, is

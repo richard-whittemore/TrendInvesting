@@ -763,7 +763,7 @@ var openJournal = func(path string) (io.ReadCloser, error) { return os.Open(path
 func readJournal(path, instance string, now time.Time, ackWithin time.Duration, seen map[string]bool) (history report.History, envelopes []event.Envelope, account string, alerts []report.Alert, err error) {
 	f, err := openJournal(path)
 	if err != nil {
-		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal: %w", err)
+		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal: %w", withoutPath(err))
 	}
 	defer func() { _ = f.Close() }()
 	read := &faultRecorder{r: pathlessReader{f}}
@@ -868,10 +868,14 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 	return journal.RecoverLog(pathlessReader{f})
 }
 
-// withoutPath is err reduced to its cause when it is a path error.
+// withoutPath strips the host path from an alert (ADR 0019, "Alerting").
+// Only a bare io.EOF may signal the end of a read (io.Reader).
 func withoutPath(err error) error {
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
+		if errors.Is(pathErr.Err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
 		return pathErr.Err
 	}
 	return err
