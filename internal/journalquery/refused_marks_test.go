@@ -195,6 +195,15 @@ func TestADamagedMarkIsRefused(t *testing.T) {
 		"version 1 stating a processing failure": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
 			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","reason":"refused","outcome":"`+event.OutcomeProcessingFailed+`"}`))}, nil},
 		"not an object": {[]rec{first, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt, json.RawMessage(`["e1"]`))}, nil},
+		// A mark is read strictly against its version's declared fields
+		// (event.InputRefusedPayload): any other field, in any case, is
+		// damage, as is an envelope naming another causing input.
+		"version 1 with an undeclared field": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","reason":"refused","note":"x"}`))}, nil},
+		"version 1 with a field in another case": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+			json.RawMessage(`{"input_id":"e2","INPUT_TYPE":"`+event.FillEventType+`","reason":"refused"}`))}, nil},
+		"naming another cause": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+			stamped{payload: event.InputRefusedPayload{InputID: "e2", InputType: event.FillEventType, Reason: "refused"}, causation: "e1"})}, nil},
 		"stating two outcomes": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt,
 			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","outcome":"refused","reason":"broken","outcome":"`+event.OutcomeProcessingFailed+`"}`))}, nil},
 	} {
@@ -236,9 +245,9 @@ func failureOf(n, inputType string) rec {
 // processing failure paired with its own report says the engine counted it
 // (journal.Refusals). One beside a refusal of the same report, or naming
 // another report, leaves whether the engine counted anything unknown, so
-// every report but fills refuses with the damage verdict, never claiming a
-// count, and fills shows every fill "not recorded"; account numbers stay
-// masked in either verdict (fail closed, AGENTS.md; ADR 0028).
+// every report, fills too, refuses with the damage verdict, never claiming
+// a count; account numbers stay masked in either verdict (fail closed,
+// AGENTS.md; ADR 0028).
 func TestAGroupedDamageVerdictOutranksAProcessingFailure(t *testing.T) {
 	d := at(time.March, 2)
 	first := limitFill("one", "buy", 3, 0, d)
@@ -272,8 +281,8 @@ func TestAGroupedDamageVerdictOutranksAProcessingFailure(t *testing.T) {
 					}
 					return
 				}
-				if err != nil || len(fills.Rows) != 1 || cell(fills, 0, "engine") != "not recorded" {
-					t.Errorf("fills = %v %v, want the fill not recorded", fills.Rows, err)
+				if err == nil || !strings.Contains(err.Error(), "refusal mark") || strings.Contains(err.Error(), "DU1234567") {
+					t.Errorf("fills = %v %v, want the damage verdict, masked", fills.Rows, err)
 				}
 			})
 		}
@@ -473,7 +482,7 @@ func TestARefusedOrderReportMasksItsNote(t *testing.T) {
 // TestARefusedReportNamesNoAccountOfTheJournal: a report the engine refused
 // for naming another account does not make the journal one of two accounts,
 // so a record naming no account is still the journal's own and an account
-// filter keeps it (docs/manual/journal-query.md, "-account").
+// filter keeps it (docs/manual/journal-query.md, "Running it").
 func TestARefusedReportNamesNoAccountOfTheJournal(t *testing.T) {
 	d := at(time.March, 2)
 	foreign := limitFill("two", "buy", 3, 0, d)
@@ -530,5 +539,138 @@ func TestReconcileErrorsKeepTheirTable(t *testing.T) {
 		if got := journalquery.KeepsTable(c.err); got != c.want {
 			t.Errorf("KeepsTable(%v) = %t, want %t", c.err, got, c.want)
 		}
+	}
+}
+
+// foreignFill is limitFill naming another account, DU7654321, in its account
+// and in every identifier.
+func foreignFill(id string, quantity, scale int64, when time.Time) rec {
+	r := scaledFill("DU7654321", id, "buy", quantity, scale, when)
+	p := r.payload.(event.TargetWeightFillPayload)
+	p.InstrumentID, p.ClientOrderID, p.FillID = "DU7654321", "c-DU7654321-"+id, "f-DU7654321-"+id
+	r.payload = p
+	return r
+}
+
+// TestFractionalTotalsShowNoAccountOfARefusedReport: a refused report
+// declares its scale but makes no TOTAL row, and the mixed-scale refusal
+// masks its account (ADR 0028; docs/manual/engine.md, "A venue report the
+// engine refuses").
+func TestFractionalTotalsShowNoAccountOfARefusedReport(t *testing.T) {
+	d := at(time.March, 2)
+	for name, js := range inBothFormats(t,
+		scaledSnapshot("I", 50000, event.FractionalQuantityScale, at(time.March, 1)),
+		scaledFill("I", "one", "buy", 10000, event.FractionalQuantityScale, d),
+		foreignFill("two", 10000, event.FractionalQuantityScale, d), markOf("e3", event.FillEventType),
+	) {
+		t.Run(name, func(t *testing.T) {
+			totals, err := journalquery.Totals(js, journalquery.Filter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, account := range columnOf(totals, "account") {
+				if account != "I" {
+					t.Errorf("totals = %v, want only account I", totals.Rows)
+				}
+			}
+		})
+	}
+	for name, js := range inBothFormats(t,
+		foreignFill("one", 10000, event.FractionalQuantityScale, d), markOf("e1", event.FillEventType),
+		foreignFill("two", 1, 0, d), markOf("e3", event.FillEventType),
+	) {
+		t.Run("mixed/"+name, func(t *testing.T) {
+			if _, err := journalquery.Totals(js, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "mixed quantity scales") || strings.Contains(err.Error(), "DU7654321") {
+				t.Errorf("totals: %v, want the mixed scales refused, masked", err)
+			}
+		})
+	}
+}
+
+// TestARefusedReportMasksEveryIdentifier: a report the engine refused can
+// name another account in any identifier, so fills, refusals and orders
+// print none of them in full (ADR 0028).
+func TestARefusedReportMasksEveryIdentifier(t *testing.T) {
+	d := at(time.March, 2)
+	status := lifecycleRec("canceled", d)
+	p := status.payload.(event.LimitOrderLifecyclePayload)
+	p.InstrumentID = "DU7654321"
+	status.payload = p
+	for name, js := range inBothFormats(t, foreignFill("one", 3, 0, d), markOf("e1", event.FillEventType), status, markOf("e3", event.OrderLifecycleEventType)) {
+		t.Run(name, func(t *testing.T) {
+			for report, query := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
+				"fills": journalquery.Fills, "refusals": journalquery.Refusals, "orders": journalquery.Orders,
+			} {
+				table, err := query(js, journalquery.Filter{})
+				if err != nil || len(table.Rows) == 0 {
+					t.Fatalf("%s: %v %v", report, table.Rows, err)
+				}
+				for _, row := range table.Rows {
+					if strings.Contains(strings.Join(row, " "), "DU7654321") {
+						t.Errorf("%s: row %v, want every account number masked", report, row)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestReconcileCountsRefusedFillsOfEveryJournal: with several journals,
+// one that compared nothing does not hide another's refused fill, in
+// either order (docs/manual/journal-query.md, "Example questions").
+func TestReconcileCountsRefusedFillsOfEveryJournal(t *testing.T) {
+	d := at(time.March, 2)
+	a := load(t, "a", buildVersion(t, markVersion,
+		cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		limitFill("one", "sell", 10, 0, d), markOf("e2", event.FillEventType),
+		cashSnap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 10})))
+	b := load(t, "b", buildVersion(t, markVersion, cashSnap(at(time.January, 2), event.AccountPosition{InstrumentID: "AAA", Quantity: 10})))
+	for name, js := range map[string][]journalquery.Journal{"refused first": {a, b}, "refused last": {b, a}} {
+		t.Run(name, func(t *testing.T) {
+			table, err := journalquery.Reconcile(js, journalquery.Filter{})
+			var notReconciled *journalquery.RefusedFillsError
+			if !errors.As(err, &notReconciled) || notReconciled.Count != 1 || !strings.Contains(err.Error(), "compared nothing in b") || len(table.Rows) != 1 {
+				t.Errorf("reconcile = %v %v, want the refused fill and the empty journal both stated", table.Rows, err)
+			}
+		})
+	}
+}
+
+// TestReconcileStatesADisagreementBesideAnEmptyJournal: a journal that
+// compared nothing does not hide another's disagreement, and the table of
+// what was compared is kept.
+func TestReconcileStatesADisagreementBesideAnEmptyJournal(t *testing.T) {
+	a := load(t, "a", buildVersion(t, markVersion,
+		cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		cashSnap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 4})))
+	b := load(t, "b", buildVersion(t, markVersion, cashSnap(at(time.January, 2), event.AccountPosition{InstrumentID: "AAA", Quantity: 10})))
+	table, err := journalquery.Reconcile([]journalquery.Journal{a, b}, journalquery.Filter{})
+	var disagreement *journalquery.DisagreementError
+	if !errors.As(err, &disagreement) || !strings.Contains(err.Error(), "compared nothing in b") || !journalquery.KeepsTable(err) || len(table.Rows) != 1 {
+		t.Errorf("reconcile = %v %v, want the disagreement and the empty journal both stated", table.Rows, err)
+	}
+}
+
+// TestALateRefusedFillIsInTheSelection: a refused fill recorded on a day
+// the selection holds is counted, whatever execution time it states.
+func TestALateRefusedFillIsInTheSelection(t *testing.T) {
+	late := limitFill("one", "sell", 10, 0, at(time.March, 2))
+	late.payload = stamped{payload: late.payload, recorded: at(time.March, 6)}
+	from, err := journalquery.NewFilter("", "", "2026-03-06", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, js := range inBothFormats(t,
+		cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		cashSnap(at(time.March, 5), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		late, markOf("e3", event.FillEventType),
+		cashSnap(at(time.March, 7), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+	) {
+		t.Run(name, func(t *testing.T) {
+			var notReconciled *journalquery.RefusedFillsError
+			if _, err := journalquery.Reconcile(js, from); !errors.As(err, &notReconciled) || notReconciled.Count != 1 {
+				t.Errorf("reconcile from March 6: %v, want the late refused fill stated", err)
+			}
+		})
 	}
 }

@@ -74,6 +74,7 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 				// A refused report can name another account in its IDs or
 				// detail, not only its reason (ADR 0028).
 				event, note = "engine-refused-"+event, maskAccounts(note+"; refused by the engine: "+refusal)
+				instrument = maskAccounts(instrument)
 			}
 			if !f.keep(it, instrument) {
 				continue
@@ -125,7 +126,7 @@ func Refusals(journals []Journal, f Filter) (Table, error) {
 				if !f.keep(it, r.instrument()) {
 					continue
 				}
-				row = []string{dash(r.instrument()), "report-refused", r.reason, r.detail()}
+				row = []string{maskAccounts(dash(r.instrument())), "report-refused", r.reason, r.detail()}
 			case it.engine != nil:
 				p := it.engine
 				if !engineInScope(p.ScopeInstrumentIDs, f.Instrument) || !f.keepAccount(it) || !f.keepTime(it.at) {

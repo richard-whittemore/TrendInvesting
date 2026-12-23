@@ -146,9 +146,12 @@ which refused execution it covers, so `reconcile` does not reconcile refused
 fills: when the selection holds any, it prints the table of what it compared
 and exits with status 1 and `N fill(s) the engine refused are not
 reconciled`, wherever they fall and whatever account they name (an
-`-account` selection keeps a refused fill naming another account), and
-`-allow-trailing-fills` does not accept them. When the selection compared
-nothing, it says that too. The failure holds for any selection holding a
+`-account` selection keeps a refused fill naming another account; `-from`
+and `-to` keep one when either the time it states or the time it was
+recorded is in range, since a late report states an earlier time), and
+`-allow-trailing-fills` does not accept them. With several journals it
+counts every journal's refused fills. When a journal compared nothing, it
+says that too, after the table of the others. The failure holds for any selection holding a
 refused fill, even one whose execution was later redelivered and accepted:
 nothing in the log marks a refusal as checked. Check each one against IBKR's
 own trade records; once checked, narrow the selection past it (`-from`,
@@ -160,13 +163,14 @@ either.
 
 Every report but `fills` refuses a file holding a refusal mark it cannot pair
 with its report (`the engine's refusal mark cannot be paired with its report`):
-a mark naming another input, two marks on one input, a mark with no reason, a
-mark stating one of its fields twice (in any letter case, as Go's JSON
-decoding folds it), a version 1 mark stating an outcome, or one recorded as
-an input. Whether the engine counted that report is not known.
-`fills` still lists the file, with every unmarked fill `not recorded`, and
-the fill beside a mark stating a field twice or a version 1 outcome
-`not recorded` too, never `refused`. Such a
+a mark naming another input, or whose envelope names another causing input,
+two marks on one input, a mark with no reason, a mark with any field its
+version does not declare (exactly `input_id`, `input_type` and `reason`, and
+`outcome` at version 2, in that letter case) or stating one twice, or one
+recorded as an input. Whether the engine counted that report is not known.
+`fills` still lists the file, with every unmarked fill, and the fill beside
+such a mark, `not recorded`, never `refused`; if the file also holds a
+version 2 processing failure, `fills` refuses it too. Such a
 mark outranks a version 2 processing failure in the same file: only a single
 failure paired with its own report reads as one the engine counted.
 
@@ -177,6 +181,10 @@ journal-query checks a record before it reads its mark.
 
 Each report the engine refused is listed by `refusals` as `report-refused`,
 with the engine's reason (masked) and, in `detail`, the report's type and IDs.
+A refused report can name another account in any identifier, so `fills`,
+`orders` and `refusals` mask account numbers in its instrument, client order
+ID and execution ID too, and `totals` makes no `TOTAL` row for an account
+only a refused report names.
 
 Why was an order not sent, and did the engine change state?
 
@@ -396,13 +404,13 @@ reports disagreements or fills no snapshot covers yet.
 | `...: record N: corporate action "..." conflicts with record M, which used the same id for another split` | Refuses: one corporate action id stating two different splits. | Keep the file; open an issue with both records. |
 | `...: record N: the fill takes ... past the largest position that can be reported (int64 overflow)` (or a rename that overflows) | Refuses rather than print a wrong figure. | Open an issue: no real position is that large. |
 | `reconcile refused: ... holds no committed record`, `... ends after record N (byte B), followed by K bytes not committed (yet): if the engine is still writing, read it again once it has finished; otherwise the log was cut short`, or `... records input (...) after the run was stopped ...` | `reconcile` prints no table. A log with nothing committed, a log whose last group was never committed (a crash, or read while the engine was mid-write) or a journal or log with input after the adapter recorded that the run stopped (a delisting, say) cannot stand as the whole run, so comparing it would pass for a check it was not. The other reports still read what is committed. | A live engine mid-append shows the same state: read it again once the engine has finished writing, or use the run's other file. If it stays cut short, keep it as evidence and treat the run as unreconciled; compare with IBKR (`docs/runbooks/reconciliation.md`). |
-| `reconcile compared nothing in <journal>: no account snapshot after the baseline met the selection ...` | Exits with status 1 and prints no table: no fill in that journal was checked against any broker figure, which is not a pass. With several journals, one that compares nothing fails the whole run. | Widen `-account`, `-instrument`, `-from` and `-to`, or name only journals that hold a snapshot after the account's first. Before the first snapshot after the baseline (a first paper order, say) this is the expected result: it is no evidence yet. |
+| `reconcile compared nothing in <journal>: no account snapshot after the baseline met the selection ...` | Exits with status 1: no fill in that journal was checked against any broker figure, which is not a pass. With several journals, one that compares nothing fails the whole run; it prints no table unless the selection also holds a disagreement or a refused fill, when it prints the other journals' table and states those too. | Widen `-account`, `-instrument`, `-from` and `-to`, or name only journals that hold a snapshot after the account's first. Before the first snapshot after the baseline (a first paper order, say) this is the expected result: it is no evidence yet. |
 | `...: the end-of-run journal's final record hash is ... but the registry recorded ..., so this is not the registered run's complete end-of-run journal` | With `-final-hash`: the journal does not end on the hash the run registry recorded, so it is another run's file or has lost records from its end. Exits 1, prints no table. | Find the registered run's own journal; keep this one as evidence. |
 | `...: the registry anchors the end-of-run journal's final record hash; this file is a durable log` | With `-final-hash`: a durable log's chain is its own and no registry anchors it, so it is the wrong kind of file for this check, not necessarily an incomplete one. Exits 1, prints no table. | Leave `-final-hash` off for a durable log, or give the run's end-of-run journal. |
 | `-final-hash belongs to reconcile` | Refuses before reading any file: no other report checks an anchor. | Give `-final-hash` only with `reconcile`. |
 | `-final-hash names one run's final record hash, so name exactly one journal with it` | Refuses before reading any file: one anchor belongs to one run. | Name exactly one journal. |
 | `...: no anchor given: an absent registry entry is not agreement with a final record hash` | Exits 1: an empty `-final-hash` is not a pass. | Give the value of `artefacts.final_record_hash` from the run's registry entry, or leave the flag off. |
-| `...: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: ...` | Every report but `fills` refuses the file; `fills` lists it with every unmarked fill `not recorded` ("Example questions", above). | Leave the log unchanged. Read `fills` and the log's own lines, check every open order and execution at IBKR, and open an issue with the record named. |
+| `...: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: ...` | Every report but `fills` refuses the file; `fills` lists it with every unmarked fill `not recorded`, or refuses it too when it also holds a version 2 processing failure ("Example questions", above). | Leave the log unchanged. Read `fills` and the log's own lines, check every open order and execution at IBKR, and open an issue with the record named. |
 | `N fills not yet covered by a snapshot` | Prints the table of what was compared, then exits with status 1: those fills came after the account's last snapshot, so nothing has checked them. | Run it again after the next snapshot, or give `-allow-trailing-fills` when you accept that those fills are unchecked. |
 | `N fill(s) the engine refused are not reconciled: IBKR may still have made them ...` (also after a disagreement) | Prints the table of what was compared, then exits with status 1, with or without `-allow-trailing-fills`: the engine's book leaves a refused fill out, but IBKR may still have made the trade, and the log cannot tell. | Find each refused fill with `fills` (engine `refused`) and check its execution ID against IBKR's own trade records; if IBKR made it, follow the engine's runbook for a refused report ([engine](engine.md#a-venue-report-the-engine-refuses)). |
 | The `reconcile` table with rows marked `DISAGREES`, then `N disagreement(s) between the fills and the account snapshots` | Prints the whole table, then exits with the error. It does not decide which side is right. | Investigate before trusting either the fills or the snapshot: compare with IBKR (`docs/runbooks/reconciliation.md`). |

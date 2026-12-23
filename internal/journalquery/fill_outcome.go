@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,6 +41,9 @@ type fillEvidence struct {
 	// failed is the first mark under journal.ErrProcessingFailed, a single
 	// processing failure paired with its own report, or nil.
 	failed error
+	// failureMarked is whether the file holds any mark at
+	// event.InputProcessingFailedVersion, paired or not.
+	failureMarked bool
 }
 
 // fillOutcomes pairs marks before filtering or collapsing redeliveries.
@@ -59,6 +63,11 @@ func fillOutcomes(j Journal) fillEvidence {
 		}
 	}
 	evidence := fillEvidence{marks: journal.Refusals(entries)}
+	for _, entry := range entries {
+		if entry.Envelope.Type == event.InputRefusedEventType && entry.Envelope.SchemaVersion == event.InputProcessingFailedVersion {
+			evidence.failureMarked = true
+		}
+	}
 	// Refusals reads only decisions. A mark filed as an input cannot
 	// establish which report was refused (ADR 0027).
 	input := -1
@@ -69,11 +78,10 @@ func fillOutcomes(j Journal) fillEvidence {
 		var damage error
 		if entry.Kind != journal.KindDecision && entry.Envelope.Type == event.InputRefusedEventType {
 			damage = fmt.Errorf("record %d: %s %s is recorded as an input, so which report it refuses is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)
-		} else if entry.Envelope.Type == event.InputRefusedEventType && (repeatsAField(entry.Envelope.Payload) ||
-			entry.Envelope.SchemaVersion == event.InputRefusedSchemaVersion && statesAnOutcome(entry.Envelope.Payload)) {
-			damage = fmt.Errorf("record %d: %s %s states one of its fields twice, or an outcome its version has not, so which report it refuses, and how, is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)
-			// journal.Refusals read this mark as a plain verdict on the
-			// input before it; no report may print that verdict (fail
+		} else if why := undeclared(entry.Envelope, entries, input); why != "" {
+			damage = fmt.Errorf("record %d: %s %s %s, so which report it refuses, and how, is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID, why)
+			// journal.Refusals may have read this mark as a plain verdict on
+			// the input before it; no report may print that verdict (fail
 			// closed, AGENTS.md; ADR 0027).
 			if input >= 0 {
 				evidence.marks[input] = journal.Refusal{Damaged: damage}
@@ -102,36 +110,40 @@ type masked struct{ err error }
 func (m masked) Error() string { return maskAccounts(m.err.Error()) }
 func (m masked) Unwrap() error { return m.err }
 
-// repeatsAField is whether payload, a refusal mark, states a top-level field
-// twice under Unicode simple case folding (strings.EqualFold), the rule
-// encoding/json matches keys by. The JSON decoders keep the last of two
-// equal keys, so such a mark could name one input and be read as another's
-// refusal; it is damaged instead (fail closed, AGENTS.md; ADR 0027). The
-// payload is valid JSON (event.Envelope.Validate); one that is not an object
-// is left to the mark's own decoding, which refuses it.
-func repeatsAField(payload []byte) bool {
-	keys := topLevelKeys(payload)
-	for i := range keys {
-		for _, earlier := range keys[:i] {
-			if strings.EqualFold(keys[i], earlier) {
-				return true
-			}
-		}
-	}
-	return false
+// markFields is each mark version's declared fields, in the case they are
+// recorded in (event.InputRefusedPayload, event.InputProcessingFailedPayload).
+var markFields = map[uint32][]string{
+	event.InputRefusedSchemaVersion:    {"input_id", "input_type", "reason"},
+	event.InputProcessingFailedVersion: {"input_id", "input_type", "outcome", "reason"},
 }
 
-// statesAnOutcome is whether payload, a refusal mark, has an outcome field.
-// A version 1 mark has none (event.InputRefusedPayload), and its decoding
-// ignores one, so a version 1 mark stating one is damaged rather than read
-// as a plain refusal (fail closed, AGENTS.md; ADR 0027).
-func statesAnOutcome(payload []byte) bool {
-	for _, key := range topLevelKeys(payload) {
-		if strings.EqualFold(key, "outcome") {
-			return true
-		}
+// undeclared is why mark, a refusal mark, is not read strictly, or "": a
+// field its version does not declare (in any other case too), a field stated
+// twice, or an envelope naming another causing input than the one it
+// follows. The JSON decoders match keys ignoring case and keep the last of
+// two, so any such mark is damaged rather than read as a verdict (fail
+// closed, AGENTS.md; ADR 0027). A version this build does not read, or a
+// payload that is not an object, is left to journal.Refusals, which refuses
+// it.
+func undeclared(mark event.Envelope, entries []journal.Entry, input int) string {
+	declared, known := markFields[mark.SchemaVersion]
+	if mark.Type != event.InputRefusedEventType || !known {
+		return ""
 	}
-	return false
+	seen := map[string]bool{}
+	for _, key := range topLevelKeys(mark.Payload) {
+		if !slices.Contains(declared, key) {
+			return fmt.Sprintf("states field %q, which its version does not declare", key)
+		}
+		if seen[key] {
+			return fmt.Sprintf("states field %q twice", key)
+		}
+		seen[key] = true
+	}
+	if input >= 0 && mark.CausationID != "" && mark.CausationID != entries[input].Envelope.ID {
+		return fmt.Sprintf("names %s as its cause, not the input %s it follows", mark.CausationID, entries[input].Envelope.ID)
+	}
+	return ""
 }
 
 // topLevelKeys is the keys of payload's top-level object, in order, or none

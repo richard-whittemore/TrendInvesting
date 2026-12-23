@@ -138,10 +138,16 @@ func Fills(journals []Journal, f Filter) (Table, error) {
 			if it.fill.limit != nil {
 				orderID = it.fill.limit.ClientOrderID
 			}
+			instrument, fillID := it.fill.InstrumentID, it.fill.id()
+			if it.fill.marked {
+				// A report the engine may have refused can name another
+				// account in any identifier (ADR 0028).
+				instrument, orderID, fillID = maskAccounts(instrument), maskAccounts(orderID), maskAccounts(fillID)
+			}
 			t.Rows = append(t.Rows, []string{
-				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), it.fill.InstrumentID, it.fill.Kind,
+				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), instrument, it.fill.Kind,
 				event.FormatQuantity(signedQuantity(it.fill.Kind, it.fill.Quantity), it.fill.QuantityScale), money(it.fill.Price), money(it.fill.Commission),
-				orderID, it.fill.id(), it.fill.outcome, dash(it.fill.reason),
+				orderID, fillID, it.fill.outcome, dash(it.fill.reason),
 			})
 		}
 	}
@@ -197,13 +203,20 @@ func Totals(journals []Journal, f Filter) (Table, error) {
 	perAccount := false
 	scales := map[string]int64{}
 	for _, items := range decoded {
+		own := namedAccounts(items)
 		for _, it := range items {
 			if !f.keepQuantity(it) {
 				continue
 			}
 			scale, _ := it.quantityScale()
-			scales[it.account] = max(scales[it.account], scale)
 			perAccount = perAccount || it.recordedScale != 0
+			if it.rejected != nil && !own[it.account] {
+				// A refused report naming an account its journal does not
+				// declares a scale but makes no TOTAL row: that account may
+				// be another's (ADR 0028).
+				continue
+			}
+			scales[it.account] = max(scales[it.account], scale)
 		}
 	}
 	type key struct {

@@ -24,6 +24,9 @@ type item struct {
 	journal string
 	seq     uint64
 	at      time.Time
+	// recordedAt is when the record was written, which for a late report
+	// can be long after the time it states.
+	recordedAt time.Time
 	// account is the account the record belongs to: its own, where the
 	// payload names one, otherwise the journal's single account (see
 	// attributeAccounts), otherwise empty.
@@ -154,6 +157,9 @@ type fill struct {
 	Commission    float64
 
 	outcome, reason string
+	// marked is whether an engine mark names this report, readable or
+	// not: the report may be one it refused.
+	marked bool
 
 	turtle *event.FillPayload
 	limit  *event.TargetWeightFillPayload
@@ -200,7 +206,7 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 	delistings := map[string]item{}
 	for i, record := range j.Records {
 		env := record.Envelope
-		it := item{journal: j.Name, seq: record.Sequence, at: env.EventTime}
+		it := item{journal: j.Name, seq: record.Sequence, at: env.EventTime, recordedAt: env.RecordedAt}
 		var err error
 		switch env.Type {
 		case event.FillEventType:
@@ -356,6 +362,7 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 		if it.fill != nil {
 			it.fill.outcome = "not recorded"
 			if mark, marked := evidence.marks[i]; marked {
+				it.fill.marked = true
 				if mark.Damaged == nil {
 					it.fill.outcome, it.fill.reason = "refused", maskAccounts(mark.Reason)
 				}
@@ -381,7 +388,10 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 	// A damaged mark outranks a processing failure: with one, whether the
 	// engine counted any report is not known, so nothing says it counted
 	// one (journal.Refusals; fail closed, AGENTS.md).
-	if !fillsTable && evidence.unpaired != nil {
+	// A processing failure says a person must investigate the log's state
+	// (event.InputProcessingFailedPayload), so fills too refuses a file
+	// holding one beside a damaged mark (fail closed, AGENTS.md).
+	if evidence.unpaired != nil && (!fillsTable || evidence.failureMarked) {
 		return nil, fmt.Errorf("%s: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: %w", j.Name, evidence.unpaired)
 	}
 	if evidence.unpaired == nil && evidence.failed != nil {
@@ -604,7 +614,7 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 			}
 			it.recordedScale = scale
 			if previous, seen := journalScales[it.account]; seen && previous != scale && previous != 0 {
-				return nil, fmt.Errorf("%s: record %d: account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", j.Name, it.seq, dash(it.account), previous, scale)
+				return nil, fmt.Errorf("%s: record %d: account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", j.Name, it.seq, it.accountColumn(), previous, scale)
 			}
 			journalScales[it.account] = scale
 			if scale > scales[it.account] {

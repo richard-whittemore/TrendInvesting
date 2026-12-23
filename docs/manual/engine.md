@@ -407,9 +407,10 @@ strategies do. The refusal still reaches the adapter, which still stops.
   reason, account numbers masked. Match both the client order ID and the
   execution ID at IBKR. Count only `accepted` rows. If a refusal cannot be
   paired with its input, unmarked fills show `not recorded`, and every other
-  journal-query report refuses the file. Account numbers are masked in the
-  refused report's reason and account column and in a damaged mark's
-  message. Every query refuses a version 2
+  journal-query report refuses the file (`fills` too, if the file also holds a
+  processing failure). Account numbers are masked in the
+  refused report's reason, account column and identifiers (instrument,
+  client order ID, execution ID) and in a damaged mark's message. Every query refuses a version 2
   failure paired alone with its report; beside a mark that cannot be paired,
   the unpaired mark is what is reported.
 - Journal-query's `totals`, `positions` and `reconcile` count no refused

@@ -369,6 +369,10 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 	}
 	t := Table{Columns: []string{"journal", "seq", "time", "account", "instrument", "fills", "snapshot", "status"}}
 	disagreements, trailing, refused := 0, 0, 0
+	// empties is each journal that compared nothing. Every journal is still
+	// read, so the refused fills of all of them are counted (fail closed,
+	// AGENTS.md).
+	var empties []error
 	for _, j := range journals {
 		if why := j.Incomplete(); why != "" {
 			return Table{}, fmt.Errorf("reconcile refused: %s", why)
@@ -404,19 +408,16 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 		// it to is not known (fail closed, AGENTS.md).
 		here := 0
 		for _, it := range decoded[i] {
-			if it.rejected != nil && it.rejected.fill != nil && f.keepInstrument(it.rejected.fill.InstrumentID) && f.keepTime(it.at) {
+			// A late report states a time long before it was recorded, so
+			// either time in the selection keeps it.
+			if it.rejected != nil && it.rejected.fill != nil && f.keepInstrument(it.rejected.fill.InstrumentID) && (f.keepTime(it.at) || f.keepTime(it.recordedAt)) {
 				here++
 			}
 		}
 		refused += here
 		if compared == 0 {
-			nothing := fmt.Errorf("reconcile compared nothing in %s: no account snapshot after the baseline met the selection, so no fills there were checked against the broker's positions", j.Name)
-			if here > 0 {
-				// The table, kept with the error (KeepsTable), holds no
-				// comparison from this journal.
-				return t, fmt.Errorf("%w; %w", &RefusedFillsError{Count: here}, nothing)
-			}
-			return Table{}, nothing
+			empties = append(empties, fmt.Errorf("reconcile compared nothing in %s: no account snapshot after the baseline met the selection, so no fills there were checked against the broker's positions", j.Name))
+			continue
 		}
 		for _, s := range tail {
 			if f.keep(s.it, s.instrument) {
@@ -426,6 +427,18 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 	}
 	if f.AllowTrailingFills {
 		trailing = 0
+	}
+	if len(empties) > 0 {
+		nothing := errors.Join(empties...)
+		// The table, kept with the error (KeepsTable), holds what the other
+		// journals compared.
+		switch {
+		case disagreements > 0:
+			return t, fmt.Errorf("%w; %w", &DisagreementError{Count: disagreements, Trailing: trailing, Refused: refused}, nothing)
+		case refused > 0:
+			return t, fmt.Errorf("%w; %w", &RefusedFillsError{Count: refused, Trailing: trailing}, nothing)
+		}
+		return Table{}, nothing
 	}
 	if disagreements > 0 {
 		return t, &DisagreementError{Count: disagreements, Trailing: trailing, Refused: refused}

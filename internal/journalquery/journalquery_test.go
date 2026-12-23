@@ -34,13 +34,20 @@ func buildVersion(t *testing.T, version string, recs ...rec) []byte {
 	var entries []journal.Entry
 	var start, end time.Time
 	for i, r := range recs {
-		raw, err := json.Marshal(r.payload)
+		payload, causation, recorded := r.payload, "", r.at
+		if w, ok := payload.(stamped); ok {
+			payload, causation = w.payload, w.causation
+			if !w.recorded.IsZero() {
+				recorded = w.recorded
+			}
+		}
+		raw, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)
 		}
 		entries = append(entries, journal.Entry{Kind: r.kind, Envelope: event.Envelope{
 			ID: fmt.Sprintf("e%d", i+1), Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
-			EventTime: r.at, RecordedAt: r.at, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
+			EventTime: r.at, RecordedAt: recorded, CausationID: causation, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
 			PayloadHash: event.HashPayload(raw), Payload: raw,
 		}})
 		if r.kind == journal.KindInput {
@@ -91,6 +98,14 @@ func plannedPayload(instrument, side string) event.OrderPlannedPayload {
 		AccountID: "A", Tag: "t", ClientOrderID: "c", InstrumentID: instrument, Side: side, Phase: side, OrderType: event.OrderTypeLimit,
 		Quantity: 1, LimitPrice: 3, NetLiquidation: 1, ReferencePrice: 3, PriceBand: 0.05,
 	}
+}
+
+// stamped is a payload whose envelope states a causing input or a time
+// recorded other than its rec's own.
+type stamped struct {
+	payload   any
+	causation string
+	recorded  time.Time
 }
 
 func dec(typ string, schema uint32, when time.Time, p any) rec {
@@ -434,13 +449,20 @@ func buildLogVersion(t *testing.T, version string, uncommitted bool, recs ...rec
 	t.Helper()
 	var groups [][]journal.Entry
 	for i, r := range recs {
-		raw, err := json.Marshal(r.payload)
+		payload, causation, recorded := r.payload, "", r.at
+		if w, ok := payload.(stamped); ok {
+			payload, causation = w.payload, w.causation
+			if !w.recorded.IsZero() {
+				recorded = w.recorded
+			}
+		}
+		raw, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)
 		}
 		e := journal.Entry{Kind: r.kind, Envelope: event.Envelope{
 			ID: fmt.Sprintf("e%d", i+1), Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
-			EventTime: r.at, RecordedAt: r.at, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
+			EventTime: r.at, RecordedAt: recorded, CausationID: causation, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
 			PayloadHash: event.HashPayload(raw), Payload: raw,
 		}}
 		if r.kind == journal.KindInput {
