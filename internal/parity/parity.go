@@ -199,8 +199,12 @@ type MonthCounts struct {
 	Counts map[string]int
 }
 
-// Pass reports whether every check held.
+// Pass reports whether every check held. A report of no checks compared
+// nothing, so, like an empty check, it proves nothing and fails.
 func (r Report) Pass() bool {
+	if len(r.Checks) == 0 {
+		return false
+	}
 	for _, c := range r.Checks {
 		if !c.Pass() {
 			return false

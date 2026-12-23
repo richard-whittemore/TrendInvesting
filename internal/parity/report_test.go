@@ -101,3 +101,22 @@ func TestAFailingCheckThatComparedNothingSaysSo(t *testing.T) {
 		t.Errorf("report:\n%s", got)
 	}
 }
+
+// TestAReportOfNoChecksFails: a report that compared nothing proves nothing,
+// so it fails, as an empty check does; a check that may be empty still
+// passes inside a report that has it (fail closed, AGENTS.md).
+func TestAReportOfNoChecksFails(t *testing.T) {
+	if (parity.Report{}).Pass() {
+		t.Error("an empty report passed")
+	}
+	if parity.Merge().Pass() {
+		t.Error("an empty merge passed")
+	}
+	if !strings.Contains((parity.Report{}).Markdown(), "**Overall: FAIL**") {
+		t.Error("an empty report's page does not say FAIL")
+	}
+	empty := parity.Report{Checks: []parity.Check{{Run: "FU", Name: parity.CheckDifferences, MayBeEmpty: true}}}
+	if !empty.Pass() {
+		t.Error("a report whose one check may be empty failed")
+	}
+}
