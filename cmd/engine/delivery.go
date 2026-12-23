@@ -1,0 +1,77 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+)
+
+// deliveredInputs keeps the first journalled input under each ID and
+// where to find it. Resumes may copy the same input into several logs.
+type deliveredInputs map[string]loggedInput
+
+type loggedInput struct {
+	input event.Envelope
+	log   string
+}
+
+// deliveryContent returns what the file supplied, including the exact
+// payload bytes. Only the sequence and the two run stamps are assigned
+// by the engine (ADR 0027, "re-delivery on request").
+func deliveryContent(in event.Envelope) []byte {
+	in.Sequence, in.StrategyVersion, in.ConfigurationHash = 0, "", ""
+	return event.CanonicalEnvelopeBytes(in)
+}
+
+func (original loggedInput) check(in event.Envelope) error {
+	if !bytes.Equal(deliveryContent(original.input), deliveryContent(in)) {
+		return fmt.Errorf("ID %s conflicts with the input in %s at sequence %d", in.ID, original.log, original.input.Sequence)
+	}
+	return nil
+}
+
+// restore checks each source's history before the run can start. An ID
+// naming two different inputs has no safe interpretation (ADR 0027).
+func (d deliveredInputs) restore(log, source string, entries []journal.Entry) error {
+	for _, entry := range entries {
+		in := entry.Envelope
+		if entry.Kind != journal.KindInput || in.Source != source {
+			continue
+		}
+		if original, ok := d[in.ID]; ok {
+			if err := original.check(in); err != nil {
+				return fmt.Errorf("engine: %s input in %s at sequence %d: %w", source, log, in.Sequence, err)
+			}
+			continue
+		}
+		d[in.ID] = loggedInput{input: in, log: log}
+	}
+	return nil
+}
+
+// lookup checks both the original and the current recorder. An operator
+// copy may match an earlier run while another source now holds its ID.
+// Check again before applying a queued input, since another record in
+// this exchange may have taken the ID (ADR 0027).
+func (d deliveredInputs) lookup(in event.Envelope, recorder *journal.Recorder, log string) (loggedInput, bool, error) {
+	original, found := d[in.ID]
+	if found {
+		if err := original.check(in); err != nil {
+			return loggedInput{}, false, err
+		}
+	}
+	if recorder != nil {
+		if group, ok := recorder.Committed(in.ID); ok {
+			current := loggedInput{input: group.Input, log: log}
+			if err := current.check(in); err != nil {
+				return loggedInput{}, false, err
+			}
+			if !found {
+				return current, true, nil
+			}
+		}
+	}
+	return original, found, nil
+}

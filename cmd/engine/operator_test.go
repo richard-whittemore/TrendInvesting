@@ -1143,7 +1143,7 @@ func TestAFailedDeliveryStatesTheLastSequenceRecorded(t *testing.T) {
 		}
 	}
 	inbox := &operatorInbox{
-		dir: dir, notes: t.TempDir(), delivered: map[string]bool{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
+		dir: dir, notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
 		recorder: recorder, out: io.Discard, strategyVersion: "test", configurationHash: hash,
 	}
 	adapter := record(at.Add(3*time.Hour)).Envelope(2, "test", hash)
@@ -1199,7 +1199,7 @@ func TestAnInputMovedByAnOperatorInputIsAnsweredAgain(t *testing.T) {
 func directInbox(t *testing.T, recorder *journal.Recorder, hash string) *operatorInbox {
 	t.Helper()
 	return &operatorInbox{
-		dir: t.TempDir(), notes: t.TempDir(), delivered: map[string]bool{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
+		dir: t.TempDir(), notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
 		recorder: recorder, out: io.Discard, strategyVersion: "test", configurationHash: hash,
 	}
 }

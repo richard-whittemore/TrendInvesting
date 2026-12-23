@@ -61,9 +61,9 @@ const flexCostsName = "costs.jsonl"
 type flexLedger struct {
 	path      string
 	accountID string
-	// delivered holds the IDs of the ledger records and statuses journalled
-	// in this run.
-	delivered map[string]bool
+	// Transfers, costs and statuses share one ID space in this run.
+	delivered deliveredInputs
+	logName   string
 	// said is the last refusal said for the ledger and for the status, so
 	// each is said once until it changes.
 	saidLedger, saidCosts, saidStatus string
@@ -105,14 +105,13 @@ func openFlexLedger(opts options, comp composition, recovered *journal.Recovery,
 		return nil, fmt.Errorf("engine: the Flex ledger %s is instance %s's, but this engine's state folder is %s's: a ledger is read only by its own instance's engine (docs/manual/reconciliation.md)", opts.cashLedger, instance, state)
 	}
 	l := &flexLedger{
-		path: opts.cashLedger, accountID: comp.accountID, delivered: map[string]bool{}, out: out,
+		path: opts.cashLedger, accountID: comp.accountID, logName: filepath.Base(opts.logPath),
+		delivered: deliveredInputs{}, out: out,
 		strategyVersion: comp.strategyVersion, configurationHash: comp.configurationHash,
 	}
 	if recovered != nil {
-		for _, entry := range recovered.Entries {
-			if entry.Kind == journal.KindInput && entry.Envelope.Source == event.FlexSource {
-				l.delivered[entry.Envelope.ID] = true
-			}
+		if err := l.delivered.restore(filepath.Base(opts.resumePath), event.FlexSource, recovered.Entries); err != nil {
+			return nil, err
 		}
 	}
 	return l, nil
@@ -126,8 +125,16 @@ func openFlexLedger(opts options, comp composition, recovered *journal.Recovery,
 // and a reading that finishes between the reads only adds records, never a
 // coverage the delivered records lack (ADR 0019, amended 2026-10-21 and
 // 2026-12-04).
-func (l *flexLedger) pending() []event.Envelope {
+func (l *flexLedger) pending() ([]event.Envelope, error) {
 	var out []event.Envelope
+	queue := func(in event.Envelope) error {
+		if _, ok := l.delivered[in.ID]; ok {
+			_, err := l.skipCopy(in)
+			return err
+		}
+		out = append(out, in)
+		return nil
+	}
 	rawStatus, statusRead := l.read(l.path+flexStatusSuffix, &l.saidStatus)
 	if raw, ok := l.read(l.path, &l.saidLedger); ok {
 		records, err := event.DecodeFlexLedger(raw)
@@ -136,8 +143,8 @@ func (l *flexLedger) pending() []event.Envelope {
 		} else {
 			l.saidLedger = ""
 			for _, r := range records {
-				if !l.delivered[r.ID] {
-					out = append(out, l.envelope(r.ID, event.CashMovementEventType, event.CashMovementTransferVersion, r.Payload.AsOf, r.Payload))
+				if err := queue(l.envelope(r.ID, event.CashMovementEventType, event.CashMovementTransferVersion, r.Payload.AsOf, r.Payload)); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -149,8 +156,8 @@ func (l *flexLedger) pending() []event.Envelope {
 		} else {
 			l.saidCosts = ""
 			for _, r := range records {
-				if !l.delivered[r.ID] {
-					out = append(out, l.envelope(r.ID, event.CostEventType, event.CostSchemaVersion, r.Payload.AsOf, r.Payload))
+				if err := queue(l.envelope(r.ID, event.CostEventType, event.CostSchemaVersion, r.Payload.AsOf, r.Payload)); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -162,12 +169,29 @@ func (l *flexLedger) pending() []event.Envelope {
 		} else {
 			l.saidStatus = ""
 			id := "ibkr-flex-status:" + status.CheckedAt.UTC().Format(time.RFC3339) + ":" + status.State + ":" + status.CoveredTo
-			if !l.delivered[id] {
-				out = append(out, l.envelope(id, event.FlexStatusEventType, event.FlexStatusSchemaVersion, status.CheckedAt, status))
+			if err := queue(l.envelope(id, event.FlexStatusEventType, event.FlexStatusSchemaVersion, status.CheckedAt, status)); err != nil {
+				return nil, err
 			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+// skipCopy identifies the file that supplied a conflict. Transfers and
+// costs can carry the same ID, so the ID alone is ambiguous (ADR 0027).
+func (l *flexLedger) skipCopy(in event.Envelope) (bool, error) {
+	_, found, err := l.delivered.lookup(in, l.recorder, l.logName)
+	if err == nil {
+		return found, nil
+	}
+	path := l.path
+	switch in.Type {
+	case event.CostEventType:
+		path = filepath.Join(filepath.Dir(l.path), flexCostsName)
+	case event.FlexStatusEventType:
+		path += flexStatusSuffix
+	}
+	return false, fmt.Errorf("engine: Flex input %s in %s: %w, so it is not applied and the run stops", in.Type, path, err)
 }
 
 // read returns the file at path, or false when it is not there yet or
@@ -221,20 +245,25 @@ func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input e
 	if !ok || next != input.Sequence {
 		return input.Sequence, nil
 	}
-	for _, in := range l.pending() {
+	pending, err := l.pending()
+	if err != nil {
+		return next, err
+	}
+	for _, in := range pending {
 		select {
 		case <-ctx.Done():
 			return next, nil
 		default:
 		}
 		in.Sequence = next
-		// One group per input ID (ADR 0027, amendment "re-delivery on
-		// request"): a record whose ID the log already holds is not applied.
-		if taken, ok := l.recorder.Committed(in.ID); ok {
-			return next, fmt.Errorf("engine: Flex input %s has an ID the log already holds at sequence %d, so it is not applied and the run stops", in.ID, taken.Input.Sequence)
+		if skip, err := l.skipCopy(in); err != nil {
+			return next, err
+		} else if skip {
+			continue
 		}
 		_, err := engine.Apply(ctx, in)
-		if committed, ok := l.recorder.Committed(in.ID); !ok || committed.Input.Sequence != next {
+		committed, ok := l.recorder.Committed(in.ID)
+		if !ok || committed.Input.Sequence != next {
 			if err == nil {
 				err = errors.New("the recorder did not take it")
 			}
@@ -248,7 +277,7 @@ func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input e
 		if l.recorder.Failed() {
 			return next + 1, fmt.Errorf("engine: Flex input %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", in.ID, next, err)
 		}
-		l.delivered[in.ID] = true
+		l.delivered[in.ID] = loggedInput{input: committed.Input, log: l.logName}
 		_, _ = fmt.Fprintf(l.out, "engine: recorded Flex input %s at sequence %d\n", in.ID, next)
 		if err != nil {
 			_, _ = fmt.Fprintf(l.out, "engine: the run refused Flex input %s: %v\n", in.ID, err)

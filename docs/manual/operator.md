@@ -151,12 +151,28 @@ starting a run with its log in another folder, does not replay old
 instructions that have a marker. An instruction without one (its recording
 failed part-way) is skipped only while a log holding it stays in the
 engine's log folder: quarantine that log, or start in another folder, and it
-can be delivered again, so move or delete its inbox file first. Leave the
-markers in place. A second inbox file holding the same instruction, found
-in the same exchange, or an instruction whose ID the log already holds,
-stops the run before it is recorded again ([engine](engine.md), "which the
-log already holds"); a copy found in a later exchange, or at the next
-start, is marked delivered and skipped.
+can be delivered again, so move its inbox file aside unchanged first. Leave
+the markers in place.
+
+If a second file contains the same instruction, the engine marks that file
+`.delivered` too and skips it. This works even when both files arrive
+together. The marker points to the original input. Check that input for a
+refusal before assuming the instruction took effect.
+
+**If two files disagree under one ID**, the engine stops. For example,
+engaging and releasing the switch for the same account at the same second
+give the same ID. The error names the conflicting file, the ID, and the log
+and sequence of the original input. The engine leaves the conflicting file
+pending without a `.delivered` or `.refused` note. Renaming it leaves the
+ID unchanged.
+
+Stop the adapter and [check which switch is in force](#checking-the-switch).
+Compare the named file with the original log entry. Keep both unchanged
+and [investigate the conflict](engine.md#when-two-inputs-share-an-id).
+Once you know which instruction you intended, move the conflicting file
+out of the inbox for safekeeping. If you still need a change, use the
+operator tool with the current time to give it a new ID. Never add a note
+by hand.
 
 Your instructions count in the order of the times they state (ADR 0019,
 amendment of 2026-10-17, "operator instructions count in the order of the
@@ -950,6 +966,7 @@ nothing when it refuses.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
+| `engine: operator record <file>: ID <id> conflicts with the input in <log> at sequence <n>` | The run stops. The file is still pending and has no note. | Stop the adapter, check the original instruction and follow [the inbox steps](#the-operator-inbox) before restarting. |
 | No `.delivered` marker for the file in the engine's notes folder | The file may still be waiting for the next adapter input, or the engine may have refused it or failed to write the marker | Check the engine's output and notes for the file name and the durable log for the input. If you cannot confirm the switch, [stop the adapter first](#checking-the-switch) |
 | `.delivered` marker in the notes folder and no `.refused` note | The engine journalled the instruction. It can still have refused it and failed to write the note | Check for `engine: refused operator record <file>` in the engine's output. For a switch, [check which one is in force](#checking-the-switch) |
 | `.delivered` and a `.refused` note saying `kill switch for account "..."; this gate is "<account>"` | Recorded with no effect. The account differs from the running engine's | Follow [Checking the switch](#checking-the-switch). Check the instance and its installed configuration against the run before using [the command above](#the-kill-switch) again |
@@ -1012,7 +1029,8 @@ Tests: `TestTheKillSwitchIsRecordedInTheInbox`,
 `TestARecordTheEngineCouldNotReadIsRefused`,
 `TestARecordIsReadableThroughTheInboxsGroup` (`cmd/operator`, what the
 tool records); `TestTheOperatorsKillSwitchStopsAndReleasesOrders`,
-`TestAnOperatorInputIsDeliveredOnce`,
+`TestAnOperatorInputIsDeliveredOnce`, `TestOperatorID`,
+`TestHistoricalOperatorCopyConflictsWithCurrentAdapter`,
 `TestAnOperatorRecordTheEngineRefusesIsNoted`,
 `TestALogFailureWhileDeliveringAnOperatorRecordLeavesItForTheNextStart`,
 `TestADeliveredRecordIsMarkedSoAMovedLogCannotRedeliverIt`,
