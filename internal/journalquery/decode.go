@@ -87,8 +87,15 @@ func (r refusedReport) instrument() string {
 	return ""
 }
 
-// detail names the refused report: its type and the IDs it carries.
-func (r refusedReport) detail() string {
+// detail names the refused report, its type and the IDs it carries, with
+// every account number in it masked:
+// a refused report can name another account, in a decision ID
+// (targets-decided:<account>:<time>) or a note as well as its reason
+// (ADR 0028).
+func (r refusedReport) detail() string { return maskAccounts(r.words()) }
+
+// words names the refused report as recorded.
+func (r refusedReport) words() string {
 	switch {
 	case r.fill != nil:
 		orderID := "-"
@@ -406,11 +413,14 @@ func attributeAccounts(items []item) {
 
 // namedAccounts is the set of accounts the records themselves name. It is the
 // one rule for how many accounts a journal has: attribution and the fill
-// replay both read it.
+// replay both read it. A report the engine refused is left out: the engine
+// refuses one for naming another account (docs/manual/engine.md, "A venue
+// report the engine refuses"), which does not make that account the
+// journal's.
 func namedAccounts(items []item) map[string]bool {
 	seen := map[string]bool{}
 	for _, it := range items {
-		if it.account != "" {
+		if it.account != "" && it.rejected == nil {
 			seen[it.account] = true
 		}
 	}
@@ -671,6 +681,11 @@ func (it item) quantityScale() (int64, bool) {
 	case it.cashInLieu != nil:
 		// A cash-in-lieu decision counts whole engine shares (ADR 0023).
 		return 0, true
+	case it.rejected != nil:
+		// A refused report is in no figure, but its quantities still
+		// declare its account's scale (ADR 0026, D7-F).
+		r := it.rejected
+		return item{fill: r.fill, lifecycle: r.lifecycle, retired: r.retired}.quantityScale()
 	default:
 		return 0, false
 	}

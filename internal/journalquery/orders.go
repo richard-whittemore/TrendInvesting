@@ -71,7 +71,9 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 				continue
 			}
 			if refusal != "" {
-				event, note = "engine-refused-"+event, note+"; refused by the engine: "+refusal
+				// A refused report can name another account in its IDs or
+				// detail, not only its reason (ADR 0028).
+				event, note = "engine-refused-"+event, maskAccounts(note+"; refused by the engine: "+refusal)
 			}
 			if !f.keep(it, instrument) {
 				continue

@@ -56,8 +56,8 @@ Reports:
 | `refusals` | refused orders, withheld sales back to 98%, engine-state changes (degraded, halted), and each fill, order status, retirement or clearance the engine refused (`report-refused`) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
 | `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, a split and its cash in lieu move it as the engine does, and a Turtle delisting closes it (below) |
-| `reconcile` | whether the fills agree with the account snapshots recorded in the journal; it fails, rather than report a clean result, when the log is empty or has a torn (uncommitted) tail, any journal compared nothing, or fills came after an account's last snapshot (`-allow-trailing-fills` accepts those). This is not the engine's morning reconciliation; the [glossary](glossary.md) ("Reconciled, reconciliation") tells the three apart |
-| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. It shows requested actions, including refused instructions. A clearance the engine marked refused (from rules 1.43.0) reads `refused, not cleared`, with the engine's reason; beyond that it gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
+| `reconcile` | whether the fills agree with the account snapshots recorded in the journal; it fails, rather than report a clean result, when the log is empty or has a torn (uncommitted) tail, any journal compared nothing, fills came after an account's last snapshot (`-allow-trailing-fills` accepts those), or the selection holds a fill the engine refused, which it never reconciles. This is not the engine's morning reconciliation; the [glossary](glossary.md) ("Reconciled, reconciliation") tells the three apart |
+| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. It shows requested actions, including refused instructions. A clearance the engine marked refused (from rules 1.43.0) reads `refused, not cleared`, with the engine's reason and every account number in its row (account, decision ID, detail) masked; beyond that it gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
 
 Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `-to 2026-12-31` (UTC dates, both ends inclusive of the whole day) and
@@ -141,10 +141,13 @@ Only count `accepted` rows. Never clear an order while either ID or any
 execution is in doubt. `totals`, `positions` and `reconcile` leave out every
 fill the engine marked refused, as the engine's own book does, and count a
 valid delivery of the same execution, before or after the refused one, once.
-IBKR may still have made a refused trade, so `reconcile` can then show the
-account differing by its shares at the next snapshot; until a snapshot covers
-it, a refused fill counts toward `N fills not yet covered by a snapshot (K of
-them refused by the engine, ...)`. On a rules 1.43.0 log a marked fill may
+IBKR may still have made a refused trade, and no snapshot in the log can say
+which refused execution it covers, so `reconcile` does not reconcile refused
+fills: when the selection holds any, it prints the table of what it compared
+and exits with status 1 and `N fill(s) the engine refused are not
+reconciled`, wherever they fall and whatever account they name, and
+`-allow-trailing-fills` does not accept them. Check each one against IBKR's
+own trade records. On a rules 1.43.0 log a marked fill may
 have been one the engine counted and then failed on, so these figures can be
 short by it: compare with IBKR. On logs before rules 1.43.0, which mark
 nothing, they count every recorded fill. They cannot settle that question
@@ -152,8 +155,9 @@ either.
 
 Every report but `fills` refuses a file holding a refusal mark it cannot pair
 with its report (`the engine's refusal mark cannot be paired with its report`):
-a mark naming another input, two marks on one input, a mark with no reason, or
-one recorded as an input. Whether the engine counted that report is not known.
+a mark naming another input, two marks on one input, a mark with no reason, a
+mark stating one of its fields twice (in any letter case), or one recorded as
+an input. Whether the engine counted that report is not known.
 `fills` still lists the file, with every unmarked fill `not recorded`. Such a
 mark outranks a version 2 processing failure in the same file: only a single
 failure paired with its own report reads as one the engine counted.
@@ -192,11 +196,15 @@ placed by hand. A released sell has ended in the log when it shows a
 `accepted` executions in `fills` for that ID cover the full quantity. A
 status or retirement the engine refused shows as
 `engine-refused-lifecycle-canceled`, `engine-refused-retired` and so on, with
-`refused by the engine:` and its reason at the end of the note: it changed
-nothing, so the order keeps the state it had before. An order not yet ended
-stays unfinished; one already ended (a late cancellation after a complete
-fill, say) stays ended
-([engine](engine.md#a-venue-report-the-engine-refuses)). On logs before rules
+`refused by the engine:` and its reason at the end of the note, with any
+account number in the note masked. From rules 1.44.0 it changed nothing, so
+the order keeps the state it had before. An order not yet ended stays
+unfinished; one already ended (a late cancellation after a complete fill,
+say) stays ended
+([engine](engine.md#a-venue-report-the-engine-refuses)). On a rules 1.43.0
+log the same mark may be a report the engine counted and then failed on (a
+retirement, say), so such a row does not establish the order's state there:
+check the order at IBKR. On logs before rules
 1.43.0 nothing is marked, so an end row there is what was recorded, not
 proof the engine accepted it. `lifecycle-cancel-pending` may still fill. And with the adapter
 stopped, nothing IBKR does reaches the journal. So the check before any sale
@@ -387,7 +395,8 @@ reports disagreements or fills no snapshot covers yet.
 | `-final-hash names one run's final record hash, so name exactly one journal with it` | Refuses before reading any file: one anchor belongs to one run. | Name exactly one journal. |
 | `...: no anchor given: an absent registry entry is not agreement with a final record hash` | Exits 1: an empty `-final-hash` is not a pass. | Give the value of `artefacts.final_record_hash` from the run's registry entry, or leave the flag off. |
 | `...: the engine's refusal mark cannot be paired with its report, so whether the engine counted the report is not known: ...` | Every report but `fills` refuses the file; `fills` lists it with every unmarked fill `not recorded` ("Example questions", above). | Leave the log unchanged. Read `fills` and the log's own lines, check every open order and execution at IBKR, and open an issue with the record named. |
-| `N fills not yet covered by a snapshot` (with `K of them refused by the engine, which IBKR may still have made`) | Prints the table of what was compared, then exits with status 1: those fills came after the account's last snapshot, so nothing has checked them. | Run it again after the next snapshot, or give `-allow-trailing-fills` when you accept that those fills are unchecked. |
+| `N fills not yet covered by a snapshot` | Prints the table of what was compared, then exits with status 1: those fills came after the account's last snapshot, so nothing has checked them. | Run it again after the next snapshot, or give `-allow-trailing-fills` when you accept that those fills are unchecked. |
+| `N fill(s) the engine refused are not reconciled: IBKR may still have made them ...` (also after a disagreement) | Prints the table of what was compared, then exits with status 1, with or without `-allow-trailing-fills`: the engine's book leaves a refused fill out, but IBKR may still have made the trade, and the log cannot tell. | Find each refused fill with `fills` (engine `refused`) and check its execution ID against IBKR's own trade records; if IBKR made it, follow the engine's runbook for a refused report ([engine](engine.md#a-venue-report-the-engine-refuses)). |
 | The `reconcile` table with rows marked `DISAGREES`, then `N disagreement(s) between the fills and the account snapshots` | Prints the whole table, then exits with the error. It does not decide which side is right. | Investigate before trusting either the fills or the snapshot: compare with IBKR (`docs/runbooks/reconciliation.md`). |
 
 ## What it reads, and what it does not

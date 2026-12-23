@@ -1,6 +1,8 @@
 package journalquery
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -63,6 +65,8 @@ func fillOutcomes(j Journal) fillEvidence {
 		var damage error
 		if entry.Kind != journal.KindDecision && entry.Envelope.Type == event.InputRefusedEventType {
 			damage = fmt.Errorf("record %d: %s %s is recorded as an input, so which report it refuses is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)
+		} else if entry.Envelope.Type == event.InputRefusedEventType && repeatsAField(entry.Envelope.Payload) {
+			damage = fmt.Errorf("record %d: %s %s states one of its fields twice, so which report it refuses, and how, is not known", j.Records[i].Sequence, entry.Envelope.Type, entry.Envelope.ID)
 		} else if mark, marked := evidence.marks[i]; marked && mark.Damaged != nil {
 			damage = fmt.Errorf("record %d: %w", j.Records[i].Sequence, mark.Damaged)
 		}
@@ -86,3 +90,31 @@ type masked struct{ err error }
 
 func (m masked) Error() string { return maskAccounts(m.err.Error()) }
 func (m masked) Unwrap() error { return m.err }
+
+// repeatsAField is whether payload, a refusal mark, states a top-level field
+// twice, in any letter case. The JSON decoders keep the last of two equal
+// keys and match keys in any case, so such a mark could name one input and
+// be read as another's refusal; it is damaged instead (fail closed,
+// AGENTS.md; ADR 0027). The payload is valid JSON (event.Envelope.Validate);
+// one that is not an object is left to the mark's own decoding, which
+// refuses it.
+func repeatsAField(payload []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(payload))
+	if t, _ := d.Token(); t != json.Delim('{') {
+		return false
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		// In valid JSON an object's member is a string key and a value.
+		t, _ := d.Token()
+		key, _ := t.(string)
+		folded := strings.ToLower(key)
+		if seen[folded] {
+			return true
+		}
+		seen[folded] = true
+		var value json.RawMessage
+		_ = d.Decode(&value)
+	}
+	return false
+}

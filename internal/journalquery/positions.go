@@ -1,6 +1,7 @@
 package journalquery
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -140,13 +141,6 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 			s := step{it, it.fill.InstrumentID, it.fill.Kind, it.fill.QuantityScale, change, book[it.fill.InstrumentID]}
 			steps = append(steps, s)
 			pending[it.account] = append(pending[it.account], s)
-		case it.rejected != nil && it.rejected.fill != nil:
-			// A fill the engine refused moves no book, but IBKR may still
-			// have made the trade, so until a snapshot covers it it is
-			// unchecked, as any fill is (docs/manual/journal-query.md; fail
-			// closed, AGENTS.md).
-			r := it.rejected.fill
-			pending[it.account] = append(pending[it.account], step{it, r.InstrumentID, "refused", r.QuantityScale, 0, books[it.account][r.InstrumentID]})
 		case it.renamed != nil:
 			// The holding continues under the new id without a fill (ADR
 			// 0024), in every account that holds it.
@@ -303,29 +297,59 @@ func Positions(journals []Journal, f Filter) (Table, error) {
 // DisagreementError reports fills and snapshots that do not agree. Reconcile
 // returns it together with the full table, so the rows are never hidden.
 // Trailing counts the fills that no snapshot has covered yet, when they were
-// not allowed.
-type DisagreementError struct{ Count, Trailing int }
+// not allowed, and Refused the fills the engine refused, which are never
+// reconciled (RefusedFillsError).
+type DisagreementError struct{ Count, Trailing, Refused int }
 
 func (e *DisagreementError) Error() string {
 	msg := fmt.Sprintf("%d disagreement(s) between the fills and the account snapshots", e.Count)
 	if e.Trailing > 0 {
 		msg += fmt.Sprintf("; %d fills not yet covered by a snapshot", e.Trailing)
 	}
+	if e.Refused > 0 {
+		msg += "; " + refusedFills(e.Refused)
+	}
 	return msg
+}
+
+// RefusedFillsError reports fills the engine refused in the selection.
+// Reconcile returns it together with the full table, whether or not trailing
+// fills are allowed: the engine's book leaves a refused fill out, but IBKR
+// may still have made the trade, and no snapshot in the journal can say
+// which refused execution it covers, so the code cannot tell whether one
+// agrees and does not pass it (docs/manual/journal-query.md, "Fills"; fail
+// closed, AGENTS.md). Trailing counts the accepted fills no snapshot has
+// covered yet, when they were not allowed.
+type RefusedFillsError struct{ Count, Trailing int }
+
+func (e *RefusedFillsError) Error() string {
+	msg := refusedFills(e.Count)
+	if e.Trailing > 0 {
+		msg += fmt.Sprintf("; %d fills not yet covered by a snapshot", e.Trailing)
+	}
+	return msg + "; the comparisons above leave them out"
+}
+
+func refusedFills(n int) string {
+	return fmt.Sprintf("%d fill(s) the engine refused are not reconciled: IBKR may still have made them, so check each against IBKR's own trade records (journal-query fills lists them as refused)", n)
+}
+
+// KeepsTable is whether err is one Reconcile returns together with its full
+// table, so a caller prints the rows before it fails and hides nothing.
+func KeepsTable(err error) bool {
+	var disagreement *DisagreementError
+	var refused *RefusedFillsError
+	var trailing *TrailingFillsError
+	return errors.As(err, &disagreement) || errors.As(err, &refused) || errors.As(err, &trailing)
 }
 
 // TrailingFillsError reports fills recorded after the last snapshot of their
 // account. Reconcile returns it together with the full table: what was
 // compared agrees, but a pass would cover fills no snapshot has checked.
-// Refused counts those the engine refused, which IBKR may still have made.
-type TrailingFillsError struct{ Count, Refused int }
+type TrailingFillsError struct{ Count int }
 
 func (e *TrailingFillsError) Error() string {
-	refused := ""
-	if e.Refused > 0 {
-		refused = fmt.Sprintf(" (%d of them refused by the engine, which IBKR may still have made)", e.Refused)
-	}
-	return fmt.Sprintf("%d fills not yet covered by a snapshot%s: the comparisons above agree, but those fills have not been checked against the broker's positions (use -allow-trailing-fills to accept this)", e.Count, refused)
+	return fmt.Sprintf("%d fills not yet covered by a snapshot: the comparisons above agree, but those fills have not been checked against the broker's positions (use -allow-trailing-fills to accept this)", e.Count)
 }
 
 // Reconcile compares, at every account snapshot after the account's first,
@@ -336,7 +360,9 @@ func (e *TrailingFillsError) Error() string {
 // baseline in the selection, is an error in words and no table (ADR 0017,
 // ADR 0027). Fills recorded after an account's last snapshot are not yet
 // checked, so they are reported as a *TrailingFillsError with the table unless
-// f.AllowTrailingFills accepts them.
+// f.AllowTrailingFills accepts them. Fills the engine refused are never
+// reconciled: any in the selection make a *RefusedFillsError, or join a
+// *DisagreementError, with the table.
 func Reconcile(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
@@ -379,9 +405,11 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 		for _, s := range tail {
 			if f.keep(s.it, s.instrument) {
 				trailing++
-				if s.kind == "refused" {
-					refused++
-				}
+			}
+		}
+		for _, it := range decoded[i] {
+			if it.rejected != nil && it.rejected.fill != nil && f.keep(it, it.rejected.fill.InstrumentID) {
+				refused++
 			}
 		}
 	}
@@ -389,10 +417,13 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 		trailing = 0
 	}
 	if disagreements > 0 {
-		return t, &DisagreementError{Count: disagreements, Trailing: trailing}
+		return t, &DisagreementError{Count: disagreements, Trailing: trailing, Refused: refused}
+	}
+	if refused > 0 {
+		return t, &RefusedFillsError{Count: refused, Trailing: trailing}
 	}
 	if trailing > 0 {
-		return t, &TrailingFillsError{Count: trailing, Refused: refused}
+		return t, &TrailingFillsError{Count: trailing}
 	}
 	return t, nil
 }

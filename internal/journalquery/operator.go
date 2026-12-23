@@ -41,7 +41,10 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 				row = []string{"rebalance-cleared", fmt.Sprintf("cleared %s: %s", p.DecisionID, strings.Join(p.ClientOrderIDs, ";")), p.Operator, p.Detail}
 			case it.rejected != nil && it.rejected.cleared != nil:
 				p := it.rejected.cleared
-				row = []string{"rebalance-cleared", fmt.Sprintf("refused, not cleared %s: %s: %s", p.DecisionID, strings.Join(p.ClientOrderIDs, ";"), it.rejected.reason), p.Operator, p.Detail}
+				// A refused clearance can name another account, in its
+				// decision ID or its detail too, so every cell is masked
+				// (ADR 0028).
+				row = []string{"rebalance-cleared", maskAccounts(fmt.Sprintf("refused, not cleared %s: %s: %s", p.DecisionID, strings.Join(p.ClientOrderIDs, ";"), it.rejected.reason)), maskAccounts(p.Operator), maskAccounts(p.Detail)}
 			case it.approved != nil:
 				p := it.approved
 				// An IRA approval states its rebalance in progress, Boost's
@@ -82,7 +85,7 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 				continue
 			}
 			t.Rows = append(t.Rows, append([]string{
-				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format(time.RFC3339), dash(it.account),
+				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format(time.RFC3339), it.accountColumn(),
 			}, row...))
 		}
 	}

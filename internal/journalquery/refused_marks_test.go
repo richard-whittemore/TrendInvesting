@@ -1,6 +1,7 @@
 package journalquery_test
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -76,8 +77,10 @@ func TestARefusedFillIsInNoFigure(t *testing.T) {
 			if err != nil || len(positions.Rows) != 1 || cell(positions, 0, "position") != "13" {
 				t.Errorf("positions = %v %v, want one fill leaving 13", positions.Rows, err)
 			}
-			if _, err := journalquery.Reconcile(js, journalquery.Filter{}); err != nil {
-				t.Errorf("reconcile: %v", err)
+			reconcile, err := journalquery.Reconcile(js, journalquery.Filter{})
+			var notReconciled *journalquery.RefusedFillsError
+			if !errors.As(err, &notReconciled) || notReconciled.Count != 2 || len(reconcile.Rows) != 1 || cell(reconcile, 0, "status") != "ok" {
+				t.Errorf("reconcile = %v %v, want the accepted fill checked and both refused fills stated as not reconciled", reconcile.Rows, err)
 			}
 			refusals, err := journalquery.Refusals(js, journalquery.Filter{})
 			if err != nil {
@@ -177,6 +180,15 @@ func TestADamagedMarkIsRefused(t *testing.T) {
 		"two marks on one input":  {[]rec{first, markOf("e1", event.FillEventType), markOf("e1", event.FillEventType)}, journal.ErrMoreThanOneMark},
 		"recorded as an input":    {[]rec{first, asInput}, nil},
 		"with no reason recorded": {[]rec{first, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt, event.InputRefusedPayload{InputID: "e1", InputType: event.FillEventType})}, nil},
+		// The JSON decoders keep a repeated key's last value, so a mark
+		// naming two inputs would pass as the refusal of the second.
+		"naming two inputs": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+			json.RawMessage(`{"input_id":"e1","input_type":"`+event.FillEventType+`","reason":"refused","input_id":"e2"}`))}, nil},
+		"naming two inputs in another case": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt,
+			json.RawMessage(`{"input_id":"e1","input_type":"`+event.FillEventType+`","reason":"refused","Input_ID":"e2"}`))}, nil},
+		"not an object": {[]rec{first, dec(event.InputRefusedEventType, event.InputRefusedSchemaVersion, wireAt, json.RawMessage(`["e1"]`))}, nil},
+		"stating two outcomes": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt,
+			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","outcome":"refused","reason":"broken","outcome":"`+event.OutcomeProcessingFailed+`"}`))}, nil},
 	} {
 		for format, js := range inBothFormats(t, c.recs...) {
 			t.Run(name+"/"+format, func(t *testing.T) {
@@ -274,8 +286,9 @@ func TestALaterRefusedDeliveryLeavesTheAcceptedExecution(t *testing.T) {
 			if err != nil || len(positions.Rows) != 1 || cell(positions, 0, "position") != "13" {
 				t.Errorf("positions = %v %v, want 13", positions.Rows, err)
 			}
-			if _, err := journalquery.Reconcile(js, journalquery.Filter{}); err != nil {
-				t.Errorf("reconcile: %v", err)
+			var notReconciled *journalquery.RefusedFillsError
+			if _, err := journalquery.Reconcile(js, journalquery.Filter{}); !errors.As(err, &notReconciled) || notReconciled.Count != 1 {
+				t.Errorf("reconcile: %v, want the refused delivery stated as not reconciled", err)
 			}
 			refusals, err := journalquery.Refusals(js, journalquery.Filter{})
 			if err != nil || strings.Join(columnOf(refusals, "seq"), ",") != "3" {
@@ -285,28 +298,68 @@ func TestALaterRefusedDeliveryLeavesTheAcceptedExecution(t *testing.T) {
 	}
 }
 
-// TestARefusedFillAfterTheLastSnapshotIsUnchecked: IBKR may still have made
-// a trade the engine refused (docs/manual/journal-query.md), so a refused
-// fill no snapshot has covered leaves reconcile unfinished, as an unchecked
-// fill does (fail closed, AGENTS.md).
-func TestARefusedFillAfterTheLastSnapshotIsUnchecked(t *testing.T) {
+// TestARefusedFillIsNotReconciled: IBKR may still have made a trade the
+// engine refused, and no snapshot in the journal can say which refused
+// execution it covers, so reconcile never passes a selection holding a
+// refused fill: it states the fills it did not reconcile, wherever they fall
+// and whatever account they name, and -allow-trailing-fills does not accept
+// them (docs/manual/journal-query.md, "Fills"; fail closed, AGENTS.md).
+func TestARefusedFillIsNotReconciled(t *testing.T) {
 	d := at(time.March, 2)
-	recs := []rec{
-		cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
-		cashSnap(at(time.March, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
-		limitFill("one", "sell", 10, 0, d), markOf("e3", event.FillEventType),
-	}
-	for name, js := range inBothFormats(t, recs...) {
-		t.Run(name, func(t *testing.T) {
-			_, err := journalquery.Reconcile(js, journalquery.Filter{})
-			var trailing *journalquery.TrailingFillsError
-			if !errors.As(err, &trailing) || trailing.Count != 1 || !strings.Contains(err.Error(), "refused") {
-				t.Errorf("reconcile: %v, want the refused fill unchecked", err)
-			}
-			if _, err := journalquery.Reconcile(js, journalquery.Filter{AllowTrailingFills: true}); err != nil {
-				t.Errorf("reconcile allowing trailing fills: %v", err)
-			}
-		})
+	foreign := limitFill("one", "buy", 3, 0, d)
+	p := foreign.payload.(event.TargetWeightFillPayload)
+	p.AccountID = "DU7654321"
+	foreign.payload = p
+	for name, c := range map[string]struct {
+		recs []rec
+		// disagrees is whether a comparison also disagrees.
+		disagrees bool
+	}{
+		"before the first snapshot": {recs: []rec{
+			limitFill("one", "buy", 5, 0, at(time.January, 1)), markOf("e1", event.FillEventType),
+			cashSnap(at(time.January, 2), event.AccountPosition{InstrumentID: "AAA", Quantity: 5}),
+			cashSnap(at(time.January, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 5}),
+		}},
+		"under a snapshot taken before it": {recs: []rec{
+			cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+			limitFill("one", "sell", 10, 0, d), markOf("e2", event.FillEventType),
+			cashSnap(at(time.March, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		}},
+		"after the last snapshot": {recs: []rec{
+			cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+			cashSnap(at(time.March, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+			limitFill("one", "sell", 10, 0, d), markOf("e3", event.FillEventType),
+			limitFill("two", "sell", 1, 0, d),
+		}},
+		"naming another account": {recs: []rec{
+			cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+			foreign, markOf("e2", event.FillEventType),
+			cashSnap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		}},
+		"beside a disagreement": {disagrees: true, recs: []rec{
+			cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+			limitFill("one", "sell", 10, 0, d), markOf("e2", event.FillEventType),
+			cashSnap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 4}),
+		}},
+	} {
+		for format, js := range inBothFormats(t, c.recs...) {
+			t.Run(name+"/"+format, func(t *testing.T) {
+				for _, f := range []journalquery.Filter{{}, {AllowTrailingFills: true}} {
+					_, err := journalquery.Reconcile(js, f)
+					if err == nil || !strings.Contains(err.Error(), "1 fill(s) the engine refused are not reconciled") || strings.Contains(err.Error(), "DU7654321") {
+						t.Errorf("reconcile %+v: %v, want the refused fill stated as not reconciled", f, err)
+					}
+					var disagreement *journalquery.DisagreementError
+					var notReconciled *journalquery.RefusedFillsError
+					switch {
+					case c.disagrees && (!errors.As(err, &disagreement) || disagreement.Refused != 1):
+						t.Errorf("reconcile %+v: %v, want the disagreement with its refused fill", f, err)
+					case !c.disagrees && (!errors.As(err, &notReconciled) || notReconciled.Count != 1):
+						t.Errorf("reconcile %+v: %v, want *RefusedFillsError", f, err)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -340,5 +393,116 @@ func TestARefusedReportsAccountIsMasked(t *testing.T) {
 				t.Errorf("refusals from March 3 = %v %v, want none", refusals.Rows, err)
 			}
 		})
+	}
+}
+
+// TestARefusedClearanceMasksEveryAccount: a clearance the engine refused can
+// name another account, in its own account field and inside its decision ID
+// (targets-decided:<account>:<time>), so operator and refusals mask every
+// account number they print from it (ADR 0028; docs/manual/engine.md, "A
+// venue report the engine refuses").
+func TestARefusedClearanceMasksEveryAccount(t *testing.T) {
+	cleared := rec{journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, wireAt,
+		event.RebalanceClearedPayload{AccountID: "DU7654321", AsOf: wireAt, DecisionID: "targets-decided:DU7654321:2026-03-02T21:00:00Z", ClientOrderIDs: []string{"c1"}, Operator: "owner", Detail: "sold DU7654321 by hand"}}
+	for name, js := range inBothFormats(t, cleared, markOf("e1", event.RebalanceClearedEventType)) {
+		t.Run(name, func(t *testing.T) {
+			for report, query := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
+				"operator": journalquery.Operator, "refusals": journalquery.Refusals,
+			} {
+				table, err := query(js, journalquery.Filter{})
+				if err != nil || len(table.Rows) != 1 {
+					t.Fatalf("%s: %v %v", report, table.Rows, err)
+				}
+				for i, v := range table.Rows[0] {
+					if strings.Contains(v, "DU7654321") {
+						t.Errorf("%s: column %s = %q, want the account masked", report, table.Columns[i], v)
+					}
+				}
+				if account := cell(table, 0, "account"); account != "<account …21>" {
+					t.Errorf("%s: account = %q, want it masked", report, account)
+				}
+			}
+		})
+	}
+}
+
+// TestARefusedOrderReportMasksItsNote: a status the engine refused can name
+// another account in its order ID, which orders prints as its note, so it is
+// masked there too (ADR 0028).
+func TestARefusedOrderReportMasksItsNote(t *testing.T) {
+	status := lifecycleRec("canceled", at(time.March, 2))
+	p := status.payload.(event.LimitOrderLifecyclePayload)
+	p.ClientOrderID = "c-DU7654321"
+	status.payload = p
+	for name, js := range inBothFormats(t, status, markOf("e1", event.OrderLifecycleEventType)) {
+		t.Run(name, func(t *testing.T) {
+			orders, err := journalquery.Orders(js, journalquery.Filter{})
+			if err != nil || len(orders.Rows) != 1 || strings.Contains(strings.Join(orders.Rows[0], " "), "DU7654321") {
+				t.Errorf("orders = %v %v, want the note's account masked", orders.Rows, err)
+			}
+		})
+	}
+}
+
+// TestARefusedReportNamesNoAccountOfTheJournal: a report the engine refused
+// for naming another account does not make the journal one of two accounts,
+// so a record naming no account is still the journal's own and an account
+// filter keeps it (docs/manual/journal-query.md, "-account").
+func TestARefusedReportNamesNoAccountOfTheJournal(t *testing.T) {
+	d := at(time.March, 2)
+	foreign := limitFill("two", "buy", 3, 0, d)
+	p := foreign.payload.(event.TargetWeightFillPayload)
+	p.AccountID = "DU7654321"
+	foreign.payload = p
+	recs := []rec{
+		limitFill("one", "buy", 2, 0, d),
+		foreign, markOf("e2", event.FillEventType),
+		dec(event.EngineStateEventType, event.EngineStateScopedVersion, d, event.EngineStatePayload{State: "halted", Reason: "risk-limit-breached", Detail: "x"}),
+	}
+	for name, js := range inBothFormats(t, recs...) {
+		t.Run(name, func(t *testing.T) {
+			refusals, err := journalquery.Refusals(js, journalquery.Filter{Account: "I"})
+			if err != nil || len(refusals.Rows) != 1 || cell(refusals, 0, "event") == "report-refused" {
+				t.Errorf("refusals of account I = %v %v, want the engine-state change", refusals.Rows, err)
+			}
+		})
+	}
+}
+
+// TestARefusedReportStillDeclaresItsScale: a refused report is in no figure,
+// but its quantities still declare its account's scale, so whole shares
+// after fractional units are refused as they are for an accepted report
+// (docs/manual/journal-query.md, "Fractional quantities"; ADR 0026, D7-F).
+func TestARefusedReportStillDeclaresItsScale(t *testing.T) {
+	d := at(time.March, 2)
+	for name, js := range inBothFormats(t,
+		scaledSnapshot("I", 50000, event.FractionalQuantityScale, at(time.March, 1)),
+		limitFill("one", "buy", 3, 0, d), markOf("e2", event.FillEventType),
+	) {
+		t.Run(name, func(t *testing.T) {
+			if _, err := journalquery.Totals(js, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "mixed quantity scales") {
+				t.Errorf("totals: %v, want the whole-share refused fill after fractional units refused", err)
+			}
+		})
+	}
+}
+
+// TestReconcileErrorsKeepTheirTable: reconcile returns its table with a
+// disagreement, refused fills or trailing fills, so the command prints the
+// rows before it fails and hides nothing; any other error has no table.
+func TestReconcileErrorsKeepTheirTable(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{&journalquery.DisagreementError{Count: 1}, true},
+		{&journalquery.RefusedFillsError{Count: 1}, true},
+		{&journalquery.TrailingFillsError{Count: 1}, true},
+		{errors.New("reconcile compared nothing"), false},
+		{nil, false},
+	} {
+		if got := journalquery.KeepsTable(c.err); got != c.want {
+			t.Errorf("KeepsTable(%v) = %t, want %t", c.err, got, c.want)
+		}
 	}
 }
