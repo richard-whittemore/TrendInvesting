@@ -238,10 +238,8 @@ def compare(survivors, baseline, unsettled=()):
 
 # ---- Go: gremlins -------------------------------------------------------------
 
-def line_text(lines, path, line):
-    """The 1-based line of a mutant's file; a line it does not have stops the run."""
-    if line > len(lines):
-        raise SystemExit("gremlins report refused: {} has no line {}".format(path, line))
+def line_text(lines, line):
+    """The 1-based line of a mutant's file, which check_go_positions has already shown the file has."""
     return lines[line - 1]
 
 def go_survivors(report, package, source_lines):
@@ -254,7 +252,7 @@ def go_survivors(report, package, source_lines):
             status = GO_SURVIVING.get(m["status"])
             if not status:
                 continue
-            text = line_text(lines, path, m["line"])
+            text = line_text(lines, m["line"])
             out.append({"path": path, "line": m["line"], "status": status, "func": go_func_at(lines, m["line"]),
                         "what": "{}@{}".format(m["type"], m["column"]), "text": text})
     return out
@@ -270,7 +268,7 @@ def go_no_verdict(report, package, source_lines):
             if m["status"] not in GO_NO_VERDICT:
                 continue
             what = "{}@{}".format(m["type"], m["column"])
-            text = line_text(lines, path, m["line"])
+            text = line_text(lines, m["line"])
             out.append(("{}:{} {}".format(path, m["line"], what), m["status"],
                         make_key(path, go_func_at(lines, m["line"]), what, text)))
     return out

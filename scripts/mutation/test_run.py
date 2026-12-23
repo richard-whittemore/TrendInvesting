@@ -173,13 +173,6 @@ class GoReport(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "schema_version"):
             run.check_go_report(dict(self.good, schema_version=True), "r.json")
 
-    def test_a_line_past_the_end_of_its_file_is_refused(self):
-        for status, read in (("LIVED", run.go_survivors), ("ERRORED", run.go_no_verdict)):
-            report = {"files": [{"file_name": "a.go", "mutations": [
-                {"status": status, "type": "X", "line": 2, "column": 1}]}]}
-            with self.assertRaisesRegex(SystemExit, "internal/x/a.go.*line 2"):
-                read(report, "internal/x", lambda p: ["a"])
-
     def test_every_mutant_must_sit_on_a_real_position_whatever_its_status(self):
         # A record off its file, or under another name for it, would key its
         # baseline line differently and report that line as gone.
