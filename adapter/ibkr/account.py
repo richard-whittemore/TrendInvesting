@@ -148,6 +148,11 @@ class AccountValues:
         self._rows = {}  # key -> {currency: Decimal}
         self._invalid = set()  # keys with an unreadable or conflicting row
         self.foreign_cash = ()  # currencies of cash held other than the balances' (set by balances())
+        # Per cash balance read: the ledger's currencies foreign to its own
+        # (set by balances()).
+        self.foreign_by_balance = {}
+        # The cash balances read in full that the ledger made invalid (set by balances()).
+        self.taken_by_ledger = frozenset()
 
     @property
     def answered(self):
@@ -223,10 +228,10 @@ class AccountValues:
         base-currency row, or no real currency at all is invalid. The total
         cash and the settled cash are both invalid, whichever of them was
         read, when the cash ledger shows non-zero cash in a currency other
-        than either one's own (foreign_cash names them) or has a row that
-        cannot be read (see CASH_LEDGER; ADR 0019): settled cash is never
-        left readable beside cash the engine cannot represent, even with no
-        total read. A tag with no row is in neither: it is missing.
+        than either one's own (foreign_cash names them all, foreign_by_balance
+        each one's) or has a row that cannot be read (see CASH_LEDGER; ADR
+        0019): settled cash is never left readable beside cash the engine
+        cannot represent, even with no total read. A tag with no row is in neither: it is missing.
         """
         balances, invalid = {}, set()
         extra = tuple(t for t in self.tags if t not in SUMMARY_TAGS)
@@ -249,21 +254,24 @@ class AccountValues:
         # The cash ledger is judged against each cash balance read in its own
         # currency, so neither is left readable beside cash in a currency
         # other than its own (ADR 0019). _add keeps only string currencies.
-        foreign = sorted({c for tag in (TOTAL_CASH, SETTLED_CASH) if tag in balances
-                          for key in CASH_LEDGER for c, v in self._rows.get(key, {}).items()
-                          if c not in (balances[tag].currency, BASE_LABEL) and v != 0})
+        self.foreign_by_balance = {
+            tag: tuple(sorted({c for key in CASH_LEDGER for c, v in self._rows.get(key, {}).items()
+                               if c not in (balances[tag].currency, BASE_LABEL) and v != 0}))
+            for tag in (TOTAL_CASH, SETTLED_CASH) if tag in balances}
+        foreign = sorted({c for cs in self.foreign_by_balance.values() for c in cs})
         self.foreign_cash = tuple(foreign)
+        taken = set()
         if foreign or any(key in self._invalid for key in CASH_LEDGER):
-            if TOTAL_CASH in balances:
-                del balances[TOTAL_CASH]
-                invalid.add(TOTAL_CASH)
             # Settled cash is a cash total too: with cash held in another
             # currency, or a ledger row that cannot be read, it is no more
             # readable than the total, whether or not the total itself was
             # read (ADR 0019).
-            if SETTLED_CASH in balances:
-                del balances[SETTLED_CASH]
-                invalid.add(SETTLED_CASH)
+            for tag in (TOTAL_CASH, SETTLED_CASH):
+                if tag in balances:
+                    del balances[tag]
+                    invalid.add(tag)
+                    taken.add(tag)
+        self.taken_by_ledger = frozenset(taken)
         return balances, invalid
 
 

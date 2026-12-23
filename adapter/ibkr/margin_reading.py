@@ -283,7 +283,8 @@ class MarginReadings:
 
         A figure values.is_unset_figure refuses is unavailable evidence: IBKR's
         unset marker of either sign, one that rounds to it as the engine's
-        float, and a non-zero figure below that float's normal range (ADR 0019).
+        float, a non-zero figure below that float's normal range, and one
+        whose whole cents change on the trip through that float (ADR 0019).
 
         The account values alone: no positions and no open orders are asked
         for, and the link is neither waited level nor dropped

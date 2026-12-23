@@ -309,8 +309,9 @@ def _summary_outcome(conn, summary, balances, invalid):
     else:
         problems = []
         for tag in summary.tags:
-            if tag in invalid and tag in (TOTAL_CASH, SETTLED_CASH) and summary.foreign_cash:
-                problems.append("{} unreadable: cash in {}".format(MARKERS[tag], ", ".join(summary.foreign_cash)))
+            foreign = summary.foreign_by_balance.get(tag) if tag in summary.taken_by_ledger else None
+            if tag in invalid and foreign:
+                problems.append("{} unreadable: cash in {}".format(MARKERS[tag], ", ".join(foreign)))
             elif tag in invalid:
                 problems.append("{} unreadable".format(MARKERS[tag]))
             elif tag not in balances:

@@ -676,9 +676,10 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   amounts or is not in US dollars, or IBKR does not answer in time, no record
   is made. A failed reading never stops the adapter, never counts as an
   incomplete account read and asks for no reconciliation. IBKR's "not set"
-  marker (a figure of about 1.8 followed by 308 digits) counts as no value.
-  The adapter's cut-off is lower than the marker itself: any figure of 1.7
-  followed by 308 digits or more, of either sign, counts as no value, and so
+  marker (the largest number the engine's floats hold, about 1.8 × 10³⁰⁸)
+  counts as no value. The adapter's cut-off is lower than the marker itself:
+  any figure whose size is 1.7 × 10³⁰⁸ (the code's `1.7E308`) or more, of
+  either sign, counts as no value, and so
   does a figure close enough below that cut-off to round to it as the
   engine's number, a non-zero figure too small for the engine to hold
   exactly, or one whose whole cents would change on the way to the engine.

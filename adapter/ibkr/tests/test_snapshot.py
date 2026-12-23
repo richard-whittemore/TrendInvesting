@@ -872,6 +872,53 @@ class AccountValuesTests(unittest.TestCase):
                     self.assertNotIn("SettledCash", reading.balances)
                     self.assertNotIn("TotalCashValue", reading.balances)
 
+    def test_a_lone_cash_ledger_row_with_a_malformed_currency_is_unreadable_not_dropped(self):
+        # No other ledger row is foreign: only the malformed row itself can
+        # make settled and total cash unreadable.
+        for currency in (None, 7, ""):
+            with self.subTest(currency=currency):
+                h = connected(account_snapshot_version=6)
+                h.fake.ledger_rows = False
+                h.fake.summary = full_summary() + [(ACCOUNT, "SettledCash", "400", "USD"),
+                                                   (ACCOUNT, "CashBalance", "0", currency)]
+                reading = read_account(h.conn)
+                self.assertEqual(reading.unread, frozenset({"total-cash", "settled-cash"}), reading.summary)
+
+    def test_a_balance_row_with_a_malformed_currency_is_unreadable_not_missing(self):
+        for currency in (None, 7, ""):
+            with self.subTest(currency=currency):
+                h = connected()
+                h.fake.summary = full_summary() + [(ACCOUNT, "NetLiquidation", "25012.34", currency)]
+                reading = read_account(h.conn)
+                self.assertEqual(reading.unread, frozenset({"net-liquidation"}), reading.summary)
+                self.assertIn("net-liquidation unreadable", reading.summary)
+                self.assertNotIn("NetLiquidation missing", reading.summary)
+
+    def test_each_cash_balance_names_only_the_cash_foreign_to_its_own_currency(self):
+        net_excess = [row for row in full_summary() if row[1] != "TotalCashValue"]
+        h = connected(account_snapshot_version=6)
+        h.fake.ledger_rows = False
+        h.fake.summary = net_excess + [(ACCOUNT, "TotalCashValue", "350.00", "EUR"),
+                                       (ACCOUNT, "SettledCash", "400", "USD"),
+                                       (ACCOUNT, "CashBalance", "250.00", "EUR"),
+                                       (ACCOUNT, "CashBalance", "100.00", "USD")]
+        reading = read_account(h.conn)
+        self.assertIn("total-cash unreadable: cash in USD", reading.summary)
+        self.assertIn("settled-cash unreadable: cash in EUR", reading.summary)
+        self.assertNotIn("EUR, USD", reading.summary)
+
+    def test_a_cash_balance_with_an_unreadable_row_of_its_own_is_not_blamed_on_foreign_cash(self):
+        net_excess = [row for row in full_summary() if row[1] != "TotalCashValue"]
+        h = connected(account_snapshot_version=6)
+        h.fake.ledger_rows = False
+        h.fake.summary = net_excess + [(ACCOUNT, "TotalCashValue", "n/a", "USD"),
+                                       (ACCOUNT, "SettledCash", "400", "USD"),
+                                       (ACCOUNT, "CashBalance", "250.00", "EUR")]
+        reading = read_account(h.conn)
+        self.assertIn("total-cash unreadable", reading.summary)
+        self.assertNotIn("total-cash unreadable: cash", reading.summary)
+        self.assertIn("settled-cash unreadable: cash in EUR", reading.summary)
+
     def test_a_balance_whose_cents_the_engines_float_cannot_hold_is_unreadable(self):
         # The engine reads a balance as a float and counts its cents from the
         # float's shortest decimal (reconcile.Cents): a figure whose cents
