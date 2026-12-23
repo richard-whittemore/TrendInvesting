@@ -490,6 +490,77 @@ class StartTests(unittest.TestCase):
                     self.assertIn("from earlier run engine.log: its log could not be read for released orders:", message)
                     self.assertNotIn("could not be identified", message)
 
+    def test_earlier_log_replaced_after_discovery_is_refused(self):
+        discover = relay.earlier_run
+        for change in ("committed prefix", "no releases", "different releases"):
+            with self.subTest(change=change):
+                self.fresh()
+                path = self.engine.path
+                prefix = path.read_bytes()
+                first, second = released_order(), released_order()
+                second["payload"]["client_order_id"] = "second"
+                if change != "committed prefix":
+                    self.engine.decisions["tick"] = [first, second]
+                envelope = self.waiting(reading(excess=0), committed=True)
+                log, self.engine = self.site.fresh_run()
+                self.loop = self.site.loop(engine=self.engine, engine_log=log)
+
+                def replace_after_discovery(pending, current):
+                    earlier = discover(pending, current)
+                    self.assertTrue(earlier.committed)
+                    path.write_bytes(prefix)
+                    if change != "committed prefix":
+                        writer = fixtures.LoggedEngine(path)
+                        if change == "different releases":
+                            writer.decisions["tick"] = [first]
+                        writer.decide(envelope)
+                    self.assertIsNone(relay._committed_groups(str(path)).chain_break)
+                    return earlier
+
+                with mock.patch.object(relay, "earlier_run", side_effect=replace_after_discovery):
+                    message = self.refused("pending input tick from earlier run engine.log",
+                                           "check IBKR for any order this input released.\n")
+                self.assertNotIn("was not found committed", message)
+                self.assertNotIn("released no orders", message)
+                self.assertNotIn("check IBKR for these orders first", message)
+
+    def test_malformed_log_header_preserves_margin_refusal(self):
+        read = relay.read_engine_log
+        for source in ("current", "earlier"):
+            for timing in ("before start", "between reads"):
+                with self.subTest(source=source, timing=timing):
+                    self.fresh(streams=False)
+                    self.engine.decisions["tick"] = [released_order()]
+                    self.waiting(reading(excess=0), committed=True)
+                    path = self.engine.path
+                    if source == "earlier":
+                        log, self.engine = self.site.fresh_run()
+                        self.loop = self.site.loop(engine=self.engine, engine_log=log, streams=False)
+                    header, rest = path.read_text().split("\n", 1)
+                    malformed = json.dumps(dict(json.loads(header), strategy_version="\ud800")) + "\n" + rest
+
+                    def read_then_damage(log_path):
+                        result = read(log_path)
+                        if Path(log_path) == path:
+                            path.write_text(malformed)
+                        return result
+
+                    if timing == "before start":
+                        path.write_text(malformed)
+                    with mock.patch.object(relay, "read_engine_log", side_effect=read_then_damage):
+                        message = self.refused("Saved margin readings refused at start", "tick", "zero rule",
+                                               "check IBKR for any order this input released.\n")
+                    self.assertNotIn("check IBKR for these orders first", message)
+                    if source == "earlier":
+                        self.assertIn("could not be identified" if timing == "before start" else
+                                      "its log could not be read for released orders", message)
+
+    def test_malformed_group_during_comparison_preserves_margin_refusal(self):
+        self.released()
+        with mock.patch.object(relay, "_canonical", side_effect=TypeError("invalid payload")):
+            self.refused("Saved margin readings refused at start", "tick", "zero rule",
+                         "check IBKR for any order this input released.\n")
+
     def test_earlier_run_cannot_be_identified(self):
         loop = self.fresh()
         self.waiting(reading(excess=0))

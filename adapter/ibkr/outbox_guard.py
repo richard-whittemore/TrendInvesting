@@ -181,6 +181,10 @@ def _order_state(pending, cid, ident, marks):
 # the command that settles it").
 _CHECK_ANY = "check IBKR for any order this input released."
 
+# ValueError includes UnicodeError and the relay's own refusals. Preserve
+# those refusals when checking the durable log (ADR 0027 section 4).
+_MALFORMED_LOG = (ValueError, RecursionError, LookupError, TypeError, AttributeError, OverflowError)
+
 
 def _same_committed_log(path, log, found):
     """Compare everything relay.read_engine_log retains from the committed groups (ADR 0027 section 4).
@@ -211,18 +215,21 @@ def _same_committed_log(path, log, found):
 
 
 def _trusted_log(path):
-    """Only report a reading that agrees in full with the verified chain, including any new commits (ADR 0027)."""
-    log = relay.read_engine_log(path)
-    found = relay._committed_groups(path)
-    if found.chain_break is not None and found.chain_break <= len(found.record_hashes):
-        raise relay.ResolveRefused(
-            "the engine's durable log {} breaks its record hash chain at sequence {}: its releases are not "
-            "read (docs/runbooks/durable-log.md)".format(path, found.chain_break))
+    """Require agreement on every field retained by EngineLog (ADR 0027 section 4)."""
     try:
+        log = relay.read_engine_log(path)
+        found = relay._committed_groups(path)
+        if found.chain_break is not None and found.chain_break <= len(found.record_hashes):
+            raise relay.ResolveRefused(
+                "the engine's durable log {} breaks its record hash chain at sequence {}: its releases are not "
+                "read (docs/runbooks/durable-log.md)".format(path, found.chain_break))
         same = _same_committed_log(path, log, found)
-    except (ValueError, RecursionError):
-        # Fail closed if a payload cannot be compared as JSON (AGENTS.md).
-        same = False
+    except relay.ResolveRefused:
+        raise
+    except _MALFORMED_LOG as err:
+        raise relay.ResolveRefused(
+            f"the engine's durable log {path} could not be read or compared: {err}; "
+            "its releases are not read (docs/runbooks/durable-log.md)") from err
     if not same:
         raise relay.ResolveRefused(
             "the engine's durable log {} changed while it was read: its releases are not read "
@@ -255,27 +262,33 @@ def _handover(pending, path, current, unread=None):
         why = f": {unread}" if unread is not None else ""
         return warning + f"{prefix}: released orders could not be judged against the engine log{why}; {_CHECK_ANY}"
 
-    if not any(i.id == ident for i in current.inputs):
+    unsent = ()
+    sequence = next((i.sequence for i in current.inputs if i.id == ident), None)
+    if sequence is None:
         try:
             earlier = relay.earlier_run(pending, path)
-        except (relay.ResolveRefused, relay.HandoverRecordInvalid, OSError) as err:
+        except _MALFORMED_LOG + (OSError,) as err:
             return warning + f"{prefix}: the earlier run could not be identified: {err}; {_CHECK_ANY}"
         if earlier is not None:
             prefix += f" from earlier run {earlier.log or earlier.run or 'unknown'}"
-            if earlier.committed:
-                # EarlierRun.unsent omits sent and broker-confirmed orders.
-                # Read the entire group for the same report as this run's.
-                try:
-                    current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
-                except (relay.ResolveRefused, OSError) as err:
-                    return warning + f"{prefix}: its log could not be read for released orders: {err}; {_CHECK_ANY}"
+        if earlier is None or not earlier.committed:
+            return warning + prefix + " was not found committed"
+        try:
+            current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
+        except (relay.ResolveRefused, OSError) as err:
+            return warning + f"{prefix}: its log could not be read for released orders: {err}; {_CHECK_ANY}"
+        sequence = next((i.sequence for i in current.inputs if i.id == ident), None)
+        if earlier.input_id != ident or sequence is None:
+            return warning + f"{prefix}: its log no longer confirms the committed input; {_CHECK_ANY}"
+        unsent = earlier.unsent
 
-    sequence = next((i.sequence for i in current.inputs if i.id == ident), None)
-    if sequence is None:
-        return warning + prefix + " was not found committed"
     orders = [r.payload["client_order_id"] for r in current.released
               if r.sequence == sequence and isinstance(r.payload, dict) and r.payload.get("send") is True
               and relay._is_text(r.payload.get("client_order_id"))]
+    # Discovery omits sent and broker-confirmed orders. The reread must still
+    # account for everything it did find (ADR 0027 section 4, fail closed).
+    if any(cid not in orders for cid, _ in unsent):
+        return warning + f"{prefix}: its log no longer confirms every unsent order it released; {_CHECK_ANY}"
     if not orders:
         return warning + prefix + " released no orders for sending"
     if not warning:
