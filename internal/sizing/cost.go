@@ -17,8 +17,8 @@ type CommissionSchedule struct {
 // hold with this function, through WorstCaseBuyCost, and the retired fill
 // simulator charged every fill with it (both kept at the turtle-final tag,
 // ADR 0029), so the charge a fill paid and the charge its hold reserved were
-// one arithmetic (ADR 0013, as amended 2026-09-24). Nothing outside this
-// package and its tests calls it today.
+// one arithmetic (ADR 0013, as amended 2026-09-24). It has had no production
+// caller since ADR 0029 retired Turtle.
 //
 // The charge never falls as price rises: the rate and floor do not depend on
 // price, and the ceiling grows with it. That is what lets a hold charged at
