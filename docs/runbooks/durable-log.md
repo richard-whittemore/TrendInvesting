@@ -54,20 +54,42 @@ procedure. An upgrade is always a new run.
    and a fresh run ("Restarting an engine", below), and follow what the refusal
    prints.
 
-   3a. **For Boost after a rules version change, check before installing**,
-   with the old build still installed: `sudo -u ti-trader operator approve
-   -log <latest>.log -account "$(engine_account boost)" -by owner -out
-   <scratch file>` (add the book if it asks for one). It reads the end state
-   as the engine does, including a latch or incident the run carried in
-   from its own approval and never recorded again. Go on only if the file
-   says `"boost": {"latched": false}` and `"incident_in_force": null`, and
-   IBKR shows no open order and no trade of today from the old run (the new
-   run's adapter reads no log from before its first run, so it would stop
-   at start on them). Otherwise **hold the install**: start a fresh run on
-   the old build with an approval of that log ("Start a fresh run after an
-   earlier one"). If the command says the kill switch was engaged, record it
-   again with `operator kill-switch -state engaged` before the new run
-   starts.
+   3a. **For Boost after a rules version change, check before installing.**
+   With the old build still installed, hold the install unless every one
+   of these holds. Holding means: start a fresh run on the old build with an
+   approval of the latest log ("Start a fresh run after an earlier one"),
+   and try again after a later session.
+   - **No undecided pending cash difference.** Check as in
+     `reconciliation.md`, *Recover* ("Before you stop anything, check for an
+     undecided pending cash difference"). A first run's stated book would
+     drop it, so never state a book to get past one here.
+   - **The end state is unlatched with no incident.** Run `sudo -u ti-trader
+     operator approve -log <latest>.log -account "$(engine_account boost)"
+     -by owner -out <new file>` to a file name not used before. It reads the
+     end state as the engine does, including a latch or incident the run
+     carried in from its own approval and never recorded again. Go on only
+     if the command exits 0, the file's `previous_log` and
+     `previous_log_final_hash` name the log you stopped (step 2 of "Start a
+     fresh run after an earlier one" shows the hash), its `boost.latched` is
+     `false` and its `incident_in_force` is `null`
+     (`jq -e '.boost.latched == false and .incident_in_force == null'`). If
+     it asks for a book only because of a pending cash difference, hold.
+   - **Nothing the adapter still holds from the old run.** Its pending file
+     holds no input awaiting a reply, and its outbox and held reports hold
+     nothing. Settle any of them on the old build first, with the old log in
+     place ([paper trading](../manual/paper-trading.md)): the new run's
+     adapter reads no log from before its first run, so it could not tell
+     what the old run committed.
+   - **IBKR shows no open order and no trade of today in the joint account**,
+     whatever placed it (the adapter's New York session date). The new
+     run's adapter cannot explain any of them, and stops at start ([paper
+     trading](../manual/paper-trading.md), "no order the engine released
+     explains").
+
+   If the command says the kill switch was engaged when the log ended,
+   record it again in Boost's inbox before the new run starts, with the
+   full command in [the kill switch](../manual/states-and-kill-switch.md#the-kill-switch),
+   and check that it was recorded: a first run starts with it released.
 4. **Keep the old durable log and journal.** They are recorded evidence and
    are never edited or deleted (ADR 0018).
 5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs. It refuses a release
@@ -84,7 +106,9 @@ procedure. An upgrade is always a new run.
    the quarantine folder as in "An unrecoverable log", steps 1 and 2. The
    new run's adapter follows the Run approvals back only to the first run,
    so it reads none of them. Then use `operator approve -first-run` with the
-   book you reconciled at step 6 ([operator](../manual/operator.md)).
+   book you reconciled at step 6 ([operator](../manual/operator.md)). The
+   new `TI_RUN` needs its market-data warm-up before the adapter starts, as
+   for any new run ([market data](../manual/market-data.md)).
 8. **Check** the new run's first session against the broker before leaving it
    unattended.
 
