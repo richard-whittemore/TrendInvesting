@@ -37,7 +37,7 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 		// evidence: the refusal names the read fault, which holds no
 		// recorded content (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
 		if reader.fault != nil {
-			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, reader.fault)
+			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, readCause(name, reader.fault))
 		}
 		message := name + ": refused, the durable log does not verify"
 		var damage *journal.LogDamageError
