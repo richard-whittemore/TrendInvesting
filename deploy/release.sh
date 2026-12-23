@@ -528,7 +528,8 @@ if test "$mode" = status; then
       # The release runs as root, so a plain user cannot signal it (kill -0
       # would fail): look at the process table instead, and at what the pid
       # runs, since a dead release's pid may have been given to another program.
-      # argv[0] names the release, or, when it is a shell, the first word after
+      # Either installer can hold the lock (server.md, Installing a build).
+      # argv[0] names the installer, or, when it is a shell, the first word after
       # the shell's options does: -o, -O (also +o, +O, and a short-option
       # cluster ending in o or O such as -euo), --rcfile and --init-file take
       # the next word as their argument, -c runs a command string (no script), and
@@ -539,7 +540,7 @@ if test "$mode" = status; then
       {
         IFS= read -r -d '' a0 || true
         case ${a0##*/} in
-          ti-release | release.sh) rel=1 ;;
+          ti-release | release.sh | provision.sh) rel=1 ;;
           bash | sh | dash)
             w=""
             skip=0
@@ -551,7 +552,7 @@ if test "$mode" = status; then
                 -c | -[a-zA-Z]*c) break ;;
                 -*) ;;
                 *)
-                  case ${w##*/} in ti-release | release.sh) rel=1 ;; esac
+                  case ${w##*/} in ti-release | release.sh | provision.sh) rel=1 ;; esac
                   break
                   ;;
               esac
@@ -838,7 +839,7 @@ refuse_if_engine_busy
 # is removed on exit.
 install -d -m 0755 "$releases"
 lock=$releases/.lock
-mkdir "$lock" 2>/dev/null || die "another ti-release is running (or died: run sudo ti-release --status, check pgrep -af ti-release shows nothing, then sudo rm -r $lock)"
+mkdir "$lock" 2>/dev/null || die "another ti-release is running or provision.sh holds $lock; run sudo ti-release --status and check both before clearing a stale lock (docs/runbooks/lightsail-deployment.md, Upgrading)"
 trap 'rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true' EXIT
 printf '%s\n' "$$" >"$lock/pid" || true
 # A build kept at .replaced by an earlier failed save is the only copy: refuse,

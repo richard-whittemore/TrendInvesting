@@ -10,6 +10,11 @@ provisioner and units: [mac-mini](mac-mini.md) says what differs there.*
 
 ## Installing a build
 
+`provision.sh services` and `ti-release` share the lock at
+`/opt/trend-investing/releases/.lock`. If either is installing programs,
+a second install refuses immediately and tells you to check the lock with
+`sudo ti-release --status`.
+
 On a ti-release-managed server, where
 `/opt/trend-investing/releases/current` exists, use `ti-release` to install
 builds. `bin/BUILD` records the installed engine build; `releases/current`
@@ -38,7 +43,8 @@ engine's own stamp and the staged `BUILD`, or, when no engine is staged, the ins
 `bin/BUILD`'s. A newer `operator` could write a fresh-run approval the
 installed engine cannot read. Otherwise the installed `operator` is left as it
 is and the log says so, naming both builds; the other programs still go in.
-The step decides this before copying anything, and installs `operator` only
+The step checks and installs from a private copy of the staged build.
+It decides whether the builds match before installing anything and installs `operator` only
 after `ti-engine`, so a failed engine install never leaves a newer `operator`.
 It copies `operator` in beside the installed one, checks that copy, the
 installed engine and `BUILD` again, and that no release was installed

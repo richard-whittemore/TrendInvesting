@@ -35,6 +35,8 @@ assert sorted(release) == sorted(programs), ('release and build program lists di
 PY
 mkdir -p "$work/dist" "$work/override" "$work/root/opt/trend-investing/bin" "$work/root/etc/systemd/system"
 bin=$work/root/opt/trend-investing/bin
+releases=$work/root/opt/trend-investing/releases
+lock=$releases/.lock
 while IFS= read -r program; do
   printf '\177ELF\002\001\001' >"$work/dist/$program"
   head -c 11 /dev/zero >>"$work/dist/$program"
@@ -63,7 +65,25 @@ cat >"$work/scenario.sh" <<'SCENARIO'
   unit_dir=$work/root/etc/systemd/system
   rehearsal=0
   uname() { echo x86_64; }
-  secrets_migrate() { :; }
+  secrets_migrate() {
+    # Rewrite the build after validation but before any program install
+    # (docs/manual/server.md, Installing a build).
+    if test "${REWRITE_DIST:-0}" = 1; then
+      local program
+      while IFS= read -r program; do
+        printf 'changed' | command dd of="$work/dist/$program" conv=notrunc 2>/dev/null
+      done <"$work/programs"
+      printf 'other-build\n' >"$work/dist/BUILD"
+      printf 'other data\n' >"$work/dist/ti-data"
+    fi
+  }
+  mkdir() {
+    guard "$@"
+    if test "${FIRST_RELEASE:-0}" = 1 && test "${*: -1}" = "$work/root/opt/trend-investing/releases/.lock"; then
+      printf 'v1.2.3\n' >"$work/root/opt/trend-investing/releases/current"
+    fi
+    command mkdir "$@"
+  }
   init_gateway_login() { :; }
   set_gateway_heap() { :; }
   ensure_operator_user() { :; }
@@ -90,31 +110,50 @@ cat >"$work/scenario.sh" <<'SCENARIO'
     fi
     command mkdir -p "$(dirname "$dest")"
     if test -d "$dest"; then dest=$dest/$(basename "$src"); fi
-    if test "${FAIL_ENGINE_INSTALL:-0}" = 1 && test "$src" = "$work/dist/ti-engine"; then return 1; fi
-    if test "${FAIL_OPERATOR_STAGE:-0}" = 1 && test "$dest" = "$work/root/opt/trend-investing/bin/.operator.new"; then
+    if test "${FAIL_ENGINE_INSTALL:-0}" = 1 && test "$dest" = "$bin/.ti-engine.new"; then return 1; fi
+    if test "${FAIL_OPERATOR_STAGE:-0}" = 1 && [[ $dest = "$bin"/.operator.* ]]; then
       printf partial >"$dest"
       return 1
     fi
-    # Another build lands in TI_DIST between the operator check and its copy.
-    if test "${SWAP_OPERATOR_ON_COPY:-0}" = 1 && test "$src" = "$work/dist/operator"; then
-      printf '\000buildinfo.Version=swapped-build\000' >>"$src"
-    fi
     if test "${FAIL_BUILD_INSTALL:-0}" = 1 && test "$dest" = "$work/root/opt/trend-investing/bin/.BUILD.new"; then return 1; fi
     command cp "$src" "$dest"
+    if [[ $dest = "$bin"/.operator.* ]]; then
+      echo "$dest" >"$work/staged-path"
+      if test "${CORRUPT_OPERATOR_STAGE:-0}" = 1; then
+        printf '\000buildinfo.Version=swapped-build\000' >>"$dest"
+      fi
+    fi
     command chmod "${2}" "$dest"
   }
   sync() {
     record sync "$@"
     case ${FAIL_SYNC:-} in
+      operator) [[ ${*: -1} != "$bin"/.operator.* ]] ;;
       backup) test "$#" != 3 ;;
       directory) test "$#" != 2 ;;
     esac
   }
   date() { echo 20261115T120000Z; }
-  mv() { record mv "$@"; guard "$@"; command mv "$@"; }
+  mv() {
+    record mv "$@"; guard "$@"
+    if test "${*: -1}" = "$bin/operator"; then
+      if test "${FAIL_OPERATOR_RENAME:-0}" = 1; then return 1; fi
+      # Try both competing installers at the last program rename, with no
+      # earlier release to restore (docs/manual/server.md, Installing a build).
+      if test "${TRY_RELEASE:-0}" = 1; then
+        cat "$work/root/opt/trend-investing/releases/.lock/pid" >"$work/holder" || true
+        TI_PREFIX="${bin%/bin}" TI_RELEASE_NO_ROOT=1 TI_RELEASE_ANY_ARCH=1 TI_SYSTEMCTL=true \
+          "$here/release.sh" --rollback >"$work/release-out" 2>&1 && return 1
+        TRY_RELEASE=0 bash -e "$work/scenario.sh" >"$work/overlap-out" 2>&1 && return 1
+        grep -qx "$$" "$work/holder" || return 1
+        cmp -s "$work/holder" "$work/root/opt/trend-investing/releases/.lock/pid" || return 1
+      fi
+    fi
+    command mv "$@"
+  }
   cp() {
     record cp "$@"; guard "$@"
-    if test "${FAIL_BACKUP_COPY:-0}" = 1 && test "${*: -2:1}" = "$bin/ti-engine"; then
+    if test "${FAIL_BACKUP_COPY:-0}" = 1 && test "${*: -2:1}" = "$work/root/opt/trend-investing/bin/ti-engine"; then
       printf partial >"${*: -1}"
       return 1
     fi
@@ -128,6 +167,10 @@ cat >"$work/scenario.sh" <<'SCENARIO'
     record systemctl "$@"
     if test "${1:-}" = list-units; then
       test "$*" = "list-units --plain --no-legend --state=activating,deactivating,reloading ti-engine@*" || return 97
+      if test "${RETARGET_DIST:-0}" = 1; then
+        command rm -f "$work/selected"
+        command ln -s "$work/other" "$work/selected"
+      fi
       local state=${ENGINE_STATE:-active}
       if test "$state" = late-transition; then
         if test -e "$work/queried"; then state=activating; else touch "$work/queried"; state=active; fi
@@ -154,11 +197,11 @@ cat >"$work/scenario.sh" <<'SCENARIO'
       esac
     fi
   }
-  rm -f "$work/queried"
-  : >"$work/calls"
   step_services
 SCENARIO
 run_scenario() {
+  rm -f "$work/queried" "$work/staged-path"
+  : >"$work/calls"
   set +e
   bash -e "$work/scenario.sh" >"$work/out" 2>&1
   status=$?
@@ -188,13 +231,31 @@ printf 'ti-cpu-steal|ti-network-watchdog\n' >>"$bin/ti-reporter"
 printf 'installed data\n' >"$bin/ti-data"
 printf 'installed-build\n' >"$bin/BUILD"
 cp -R "$bin" "$work/managed-bin"
-mkdir -p "$work/root/opt/trend-investing/releases"
-printf 'v1.2.3\n' >"$work/root/opt/trend-investing/releases/current"
+# A refused run must leave the holder and all files alone, even before
+# the first release (docs/manual/server.md, Installing a build).
+mkdir -p "$lock" "$work/proc/123"
+echo 123 >"$lock/pid"
+run_scenario
+test "$status" != 0 || fail 'services ran alongside ti-release'
+grep -Fq "$lock" "$work/out" || fail 'missing lock path'
+grep -Fq 'sudo ti-release --status' "$work/out" || fail 'missing lock recovery diagnostic'
+if grep -q '^install ' "$work/calls"; then fail 'services installed files while locked'; fi
+diff -qr "$work/managed-bin" "$bin" || fail 'locked services changed programs'
+grep -qx 123 "$lock/pid" || fail 'refused services disturbed the lock'
+printf '/bin/bash\0deploy/provision.sh\0services\0' >"$work/proc/123/cmdline"
+TI_PREFIX="${bin%/bin}" TI_PROC="$work/proc" "$work/source/deploy/release.sh" --status >"$work/status"
+grep -q 'pid 123 is running' "$work/status" || fail 'ti-release treats live provisioning as a stale lock'
+rm -rf "$lock" "$bin"; cp -R "$work/managed-bin" "$bin"
 mkdir -p "$work/root/opt/trend-investing/releases/v1.2.3"
 while IFS= read -r program; do
   printf '0  %s\n' "$program"
   printf 'kept %s\n' "$program" >"$work/root/opt/trend-investing/releases/v1.2.3/$program"
 done <"$work/release-programs" >"$work/root/opt/trend-investing/releases/v1.2.3/checksums.txt"
+# A release that finishes just before mkdir owns the programs already.
+FIRST_RELEASE=1 run_services
+cmp -s "$work/managed-bin/ti-engine" "$bin/ti-engine" || fail 'services chose programs before locking'
+test ! -e "$lock" || fail 'services left its lock behind'
+printf 'v1.2.3\n' >"$releases/current"
 for staged_engine in present absent; do
   rm -rf "$bin"
   cp -R "$work/managed-bin" "$bin"
@@ -293,7 +354,8 @@ run_scenario
 test "$status" != 0 || fail 'services installed a staged reporter that refuses its own unit'
 if grep -q '^install ' "$work/calls"; then fail 'services wrote files for an older staged reporter'; fi
 mv "$work/saved-program" "$work/dist/ti-reporter"
-mv "$work/kept-releases" "$work/root/opt/trend-investing/releases"
+if test -d "$releases"; then rmdir "$releases"; fi
+mv "$work/kept-releases" "$releases"
 rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 # A current release whose checksums are missing is refused loudly.
 rm "$sums"
@@ -385,7 +447,7 @@ run_scenario
 test "$status" != 0 || fail 'failed BUILD staging succeeded'
 grep -qx 'keep engine' "$bin/ti-engine" || fail 'BUILD staging failure replaced engine'
 grep -qx 'keep-build' "$bin/BUILD" || fail 'BUILD staging failure changed BUILD'
-if grep -q '^cp ' "$work/calls"; then fail 'backup preceded successful BUILD staging'; fi
+if grep -q '^cp -p ' "$work/calls"; then fail 'backup preceded successful BUILD staging'; fi
 unset FAIL_BUILD_INSTALL
 
 for identity in missing '' 'bad/build' "$(printf '%065d' 0)"; do
@@ -446,7 +508,7 @@ calls = Path(sys.argv[1]).read_text().splitlines()
 b = sys.argv[2]
 engine_stage = next(i for i, c in enumerate(calls) if c.startswith('install ') and c.endswith(b + '/.ti-engine.new'))
 build_stage = next(i for i, c in enumerate(calls) if c.startswith('install ') and c.endswith(b + '/.BUILD.new'))
-backup = next(i for i, c in enumerate(calls) if c.startswith('cp '))
+backup = next(i for i, c in enumerate(calls) if c.startswith('cp -p '))
 engine_move = calls.index(f'mv -f {b}/.ti-engine.new {b}/ti-engine')
 build_move = calls.index(f'mv -f {b}/.BUILD.new {b}/BUILD')
 backup_move = calls.index(f'mv -f {b}/.ti-engine.bak.new {b}/ti-engine.keep-build.20261115T120000Z.bak')
@@ -538,15 +600,15 @@ printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
 printf 'old-build\n' >"$bin/BUILD"
 run_services
 operator_installed 'operator staged with its engine'
-python3 - "$work/calls" "$bin" "$work/dist" <<'PYCODE' || fail 'operator was installed before the engine'
+python3 - "$work/calls" "$bin" "$work/staged-path" <<'PYCODE' || fail 'operator was installed before the engine'
 from pathlib import Path
 import sys
 calls = Path(sys.argv[1]).read_text().splitlines()
-b, d = sys.argv[2], sys.argv[3]
+b, stage = sys.argv[2], Path(sys.argv[3]).read_text().strip()
 engine_move = calls.index(f'mv -f {b}/.ti-engine.new {b}/ti-engine')
-op = calls.index(f'install -m 0755 {d}/operator {b}/.operator.new')
-staged_sync = calls.index(f'sync -- {b}/.operator.new')
-published = calls.index(f'mv -f {b}/.operator.new {b}/operator')
+op = next(i for i, c in enumerate(calls) if c.startswith('install -m 0755 ') and c.endswith('/operator ' + stage))
+staged_sync = calls.index(f'sync -- {stage}')
+published = calls.index(f'mv -f {stage} {b}/operator')
 dir_sync = calls.index(f'sync -- {b}', published)
 assert engine_move < op < staged_sync < published < dir_sync
 PYCODE
@@ -599,15 +661,14 @@ run_services
 operator_kept 'operator beside an engine with no BUILD'
 grep -Fq 'operator in '"$work/dist"' is build new-build, but the engine it would run beside is build new-build; '"$bin"'/BUILD is missing; operator left as it is' "$work/out" || fail "missing no-BUILD diagnostic: $(cat "$work/out")"
 mv "$work/staged-engine" "$work/dist/ti-engine"
-# k. A staged operator replaced after its check is never published: the bytes
-# installed are the bytes checked, renamed into place.
+# k. Corruption during staging must still be caught on the copy in bin.
 reset_operator
 printf 'new-build\n' >"$bin/BUILD"
-export SWAP_OPERATOR_ON_COPY=1
+export CORRUPT_OPERATOR_STAGE=1
 run_services
-unset SWAP_OPERATOR_ON_COPY
-operator_kept 'operator replaced in TI_DIST after its check'
-test ! -e "$bin/.operator.new" || fail 'a refused operator copy was left in bin'
+unset CORRUPT_OPERATOR_STAGE
+operator_kept 'operator corrupted during staging'
+test ! -e "$(cat "$work/staged-path")" || fail 'a refused operator copy was left in bin'
 grep -Fq 'operator in '"$work/dist"', the installed engine or '"$bin"'/BUILD changed during this run' "$work/out" || fail "missing changed-mid-run diagnostic: $(cat "$work/out")"
 cp "$work/stamped-operator" "$work/dist/operator"
 # l. A failed operator copy stops the run and leaves neither a new operator
@@ -619,7 +680,52 @@ unset FAIL_OPERATOR_STAGE
 test "$status" != 0 || fail 'a failed operator copy succeeded'
 grep -Fq 'could not stage operator; the other programs are installed, operator unchanged' "$work/out" || fail "missing failed-copy diagnostic: $(cat "$work/out")"
 operator_kept 'operator beside a failed operator copy'
-test ! -e "$bin/.operator.new" || fail 'a failed operator copy was left in bin'
+if compgen -G "$bin/.operator.*" >/dev/null; then fail 'a failed operator copy was left in bin'; fi
+
+# The release lock covers the operator rename. Each run owns only its own
+# staged file, even on failure (docs/manual/server.md, Installing a build).
+TRY_RELEASE=1 run_services
+grep -Fq "$lock" "$work/release-out" || fail 'ti-release did not refuse on the services lock'
+grep -Fq "$lock" "$work/overlap-out" || fail 'a second services run did not refuse on the same lock'
+first_stage=$(cat "$work/staged-path")
+run_services
+test "$first_stage" != "$(cat "$work/staged-path")" || fail 'two services runs used the same staged name'
+for failure in sync rename; do
+  reset_operator
+  printf 'unrelated\n' >"$bin/.operator.new"
+  if test "$failure" = sync; then
+    FAIL_SYNC=operator run_scenario
+    message='could not sync staged operator'
+  else
+    FAIL_OPERATOR_RENAME=1 run_scenario
+    message='could not replace operator'
+  fi
+  test "$status" != 0 || fail "operator $failure succeeded"
+  grep -Fq "$message" "$work/out" || fail "operator $failure did not fail as expected"
+  operator_kept "failed operator $failure"
+  test ! -e "$(cat "$work/staged-path")" || fail "failed $failure left a staged operator"
+  grep -qx unrelated "$bin/.operator.new" || fail "failed $failure disturbed another staged file"
+  test ! -e "$lock" || fail "failed $failure left the lock held"
+done
+rm -f "$bin/.operator.new"
+
+# Neither retargeting TI_DIST nor rewriting its checked files (including
+# the ELF headers) changes the install (docs/manual/server.md, Installing a build).
+cp -R "$work/dist" "$work/other"
+printf 'other' >>"$work/other/operator"
+ln -s "$work/dist" "$work/selected"
+TI_DIST="$work/selected" RETARGET_DIST=1 run_services
+test "$work/selected" -ef "$work/other" || fail 'TI_DIST was not retargeted'
+operator_installed 'retargeted TI_DIST'
+printf 'new-build\n' >"$work/dist/BUILD"
+cp -R "$work/dist" "$work/original"
+reset_operator
+REWRITE_DIST=1 run_services
+grep -qx other-build "$work/dist/BUILD" || fail 'TI_DIST was not rewritten'
+for original in "$work/original/"*; do
+  program=${original##*/}
+  cmp -s "$original" "$bin/$program" || fail "TI_DIST rewrite changed installed $program"
+done
 
 # Exercise the build entry point with local stand-ins for Go compilation.
 mkdir -p "$work/build-repo/deploy" "$work/build-repo/scripts" "$work/build-tools"

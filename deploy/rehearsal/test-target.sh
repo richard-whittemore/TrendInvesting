@@ -411,6 +411,7 @@ scenario() {
     gateway_home=$work/memory/gateway
     etc=$work/etc
     unit_dir=$work/units
+    releases=$work/opt/releases
     dl_cache=$work/cache
     twsapi_root=$work/opt/twsapi
     adapter_venv=$work/opt/adapter-venv
