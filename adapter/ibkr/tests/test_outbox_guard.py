@@ -416,9 +416,27 @@ class StartTests(unittest.TestCase):
                           if "record" in json.loads(line)]
                 Path(path).write_text(data.replace(hashes[-1], "sha256:" + "a" * 64))
                 self.assertIsNotNone(relay._committed_groups(str(path)).chain_break)
-                message = self.refused("tick", "breaks its record hash chain")
+                # The earlier run's own verified walk refuses the broken log before it is read.
+                words = ("its releases are not read",) if source == "current" else ("could not be identified",)
+                message = self.refused("tick", "breaks its record hash chain", *words,
+                                       "check IBKR for any order this input released")
                 self.assertNotIn("check IBKR for these orders first", message)
                 self.assertNotIn("released no orders", message)
+
+    def test_a_log_that_changes_between_its_two_reads_is_not_read_for_released_orders(self):
+        self.released()
+        path = str(self.engine.path)
+        real = relay.read_engine_log
+
+        def grown(log):
+            # This reading holds one more input than the chain the guard verifies after it.
+            found = real(log)
+            extra = found.inputs[-1]._replace(id="later", sequence=found.next_sequence)
+            return found._replace(inputs=found.inputs + (extra,)) if log == path else found
+        with mock.patch.object(relay, "read_engine_log", side_effect=grown):
+            message = self.refused("tick", "changed while it was read", "its releases are not read",
+                                   "check IBKR for any order this input released")
+        self.assertNotIn("check IBKR for these orders first", message)
 
     def test_earlier_run_cannot_be_identified(self):
         loop = self.fresh()

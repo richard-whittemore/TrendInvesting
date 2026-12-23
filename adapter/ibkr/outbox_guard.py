@@ -176,19 +176,33 @@ def _order_state(pending, cid, ident, marks):
             relay.NEVER_SENT: "recorded as never sent", None: "unmarked"}[mark]
 
 
+# Where no committed log can name the input's orders, the operator still checks
+# IBKR before anything restarts (docs/manual/ibkr-adapter.md, "Every stop, and
+# the command that settles it").
+_CHECK_ANY = "check IBKR for any order this input released."
+
+
 def _trusted_log(path):
-    """The engine log at path as read_engine_log gives it, once its record hash chain holds.
+    """The engine log at path as read_engine_log gives it, or ResolveRefused when its record hash chain breaks.
 
     A log whose chain breaks is not the engine's committed history, so its
-    releases are never reported (ADR 0027); ResolveRefused, as relay's verified
-    run walk raises it, otherwise.
+    releases are never reported (ADR 0027). The condition is the one
+    relay.run_chain's reader applies. The log is read first and verified
+    after: the verified reading must begin with every input the first one
+    holds, so no group is reported that the verified chain does not cover.
     """
+    log = relay.read_engine_log(path)
     found = relay._committed_groups(path)
     if found.chain_break is not None and found.chain_break <= len(found.record_hashes):
         raise relay.ResolveRefused(
             "the engine's durable log {} breaks its record hash chain at sequence {}: its releases are not "
             "read (docs/runbooks/durable-log.md)".format(path, found.chain_break))
-    return relay.read_engine_log(path)
+    verified = [(group[0][2]["id"], group[0][2]["sequence"]) for group in found.groups]
+    if verified[:len(log.inputs)] != [(i.id, i.sequence) for i in log.inputs]:
+        raise relay.ResolveRefused(
+            "the engine's durable log {} changed while it was read: its releases are not read "
+            "(docs/runbooks/durable-log.md)".format(path))
+    return log
 
 
 def _handover(pending, path, current, unread=None):
@@ -214,7 +228,7 @@ def _handover(pending, path, current, unread=None):
     prefix = f"pending input {ident}"
     if current is None:
         why = f": {unread}" if unread is not None else ""
-        return warning + f"{prefix}: released orders could not be judged against the engine log{why}"
+        return warning + f"{prefix}: released orders could not be judged against the engine log{why}; {_CHECK_ANY}"
 
     if not any(i.id == ident for i in current.inputs):
         try:
@@ -226,7 +240,7 @@ def _handover(pending, path, current, unread=None):
                     # Read the entire group for the same report as this run's.
                     current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
         except (relay.ResolveRefused, relay.HandoverRecordInvalid, OSError) as err:
-            return warning + f"{prefix}: the earlier run could not be identified: {err}"
+            return warning + f"{prefix}: the earlier run could not be identified: {err}; {_CHECK_ANY}"
 
     sequence = next((i.sequence for i in current.inputs if i.id == ident), None)
     if sequence is None:
