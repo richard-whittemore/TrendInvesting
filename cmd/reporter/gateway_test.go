@@ -161,12 +161,12 @@ func TestAGatewayLoggedOutPastTheThresholdPagesOnBothChannelsOnce(t *testing.T) 
 	g := newStandInGateway(t)
 	g.logout()
 	dir := t.TempDir()
-	for i, min := range []int{0, 5, 10, 15} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for i, minute := range []int{0, 5, 10, 15} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatalf("firing %d: %v", i, err)
 		}
 		if i < 2 && gatewayPages(r) != 0 {
-			t.Fatalf("paged at minute %d, before the 10-minute threshold: %v", min, r.sent)
+			t.Fatalf("paged at minute %d, before the 10-minute threshold: %v", minute, r.sent)
 		}
 	}
 	if got := gatewayPages(r); got != 2 {
@@ -222,8 +222,8 @@ func TestAGatewayThatLogsInAgainResolvesAndAFreshOutagePagesAnew(t *testing.T) {
 	g := newStandInGateway(t)
 	g.logout()
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10, 15} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10, 15} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -241,8 +241,8 @@ func TestAGatewayThatLogsInAgainResolvesAndAFreshOutagePagesAnew(t *testing.T) {
 		t.Fatalf("resolves %v, want one for the gateway incident", resolved)
 	}
 	g.logout()
-	for _, min := range []int{25, 30, 40} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{25, 30, 40} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,8 +272,8 @@ func TestOnlyTheOwningInstanceRunsTheGatewayCheck(t *testing.T) {
 	g := newStandInGateway(t)
 	g.logout()
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10, 15} {
-		if err := gatewayRun(t, r, dir, g.path(), "trad-ira", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10, 15} {
+		if err := gatewayRun(t, r, dir, g.path(), "trad-ira", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -314,8 +314,8 @@ func TestTheRetryStopIsLoggedOutEvenAfterAnEarlierCompletedLogin(t *testing.T) {
 	g := newStandInGateway(t)
 	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(9, 0), ibcStopped))
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -331,8 +331,8 @@ func TestAdapterEvidenceIsExaminedWhenIBCsJournalHasNoLoginEvent(t *testing.T) {
 	g.ibc("2024-01-01T00:00:00-0500 host ibc[1]: some unrelated line")
 	g.adapter(stamp(tuesday(9, 0), linkLost))
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -359,8 +359,8 @@ func TestAdapterLossCountsOnlyAsOneContinuousLossOfThreeHours(t *testing.T) {
 			g := newStandInGateway(t)
 			g.adapter(c.lines...)
 			dir := t.TempDir()
-			for _, min := range []int{0, 5, 10, 15} {
-				if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, min)); err != nil {
+			for _, minute := range []int{0, 5, 10, 15} {
+				if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, minute)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -377,8 +377,8 @@ func TestAdapterLinesWithAColonInTheOffsetAreRead(t *testing.T) {
 	g := newStandInGateway(t)
 	g.adapter(tuesday(8, 0).Format("2006-01-02T15:04:05-07:00") + " " + linkLost)
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -527,14 +527,14 @@ func TestNoJournalEvidenceKeepsAnOpenOutageOpenAndPagesNothingWhenNoneIsOpen(t *
 		t.Fatal("no evidence and no open outage paged")
 	}
 	g.logout()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	g.ibc("2024-01-01T00:00:00-0500 host ibc[1]: some unrelated line")
-	for _, min := range []int{15, 20} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{15, 20} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -602,8 +602,8 @@ func TestTheLossIsTimedFromTheFirstLossAfterTheNewestRestorationNotTheNewestLoss
 	g := newStandInGateway(t)
 	g.adapter(stamp(tuesday(6, 0), linkLost), stamp(tuesday(10, 30), linkLost))
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -617,8 +617,8 @@ func TestAReconciliationEndsALoss(t *testing.T) {
 	g := newStandInGateway(t)
 	g.adapter(stamp(tuesday(6, 0), linkLost), stamp(tuesday(8, 0), linkReconciled), stamp(tuesday(10, 55), linkLost))
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10, 15} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, min)); err != nil {
+	for _, minute := range []int{0, 5, 10, 15} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -636,8 +636,8 @@ func TestAnOutageIsNotResolvedByAnOlderLoginOnceItsEvidenceRotatesAway(t *testin
 	g.ibc("2024-01-01T00:00:00-0500 " + ibcCompleted)
 	g.adapter(stamp(tuesday(6, 0), linkLost))
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -645,8 +645,8 @@ func TestAnOutageIsNotResolvedByAnOlderLoginOnceItsEvidenceRotatesAway(t *testin
 		t.Fatalf("%d pages, want 1 per channel", gatewayPages(r))
 	}
 	g.adapter() // the adapter's loss lines rotate away
-	for _, min := range []int{15, 20} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, min)); err != nil {
+	for _, minute := range []int{15, 20} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(11, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -678,8 +678,8 @@ func TestAnIBCRestartWithNoLoginYetIsLoggedOut(t *testing.T) {
 	g := newStandInGateway(t)
 	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(9, 0), ibcStarting))
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -721,8 +721,8 @@ func TestAFailedResolveIsRetriedAndNeverReopensTheOutage(t *testing.T) {
 	g := newStandInGateway(t)
 	g.logout()
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -733,8 +733,8 @@ func TestAFailedResolveIsRetriedAndNeverReopensTheOutage(t *testing.T) {
 	f.mu.Lock()
 	f.allow = true
 	f.mu.Unlock()
-	for _, min := range []int{20, 25, 30} {
-		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{20, 25, 30} {
+		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -763,8 +763,8 @@ func TestALoginInTheSameSecondAsTheFiringThatSawTheOutageResolvesIt(t *testing.T
 	if err := gatewayRun(t, r, dir, g.path(), "boost", first); err != nil {
 		t.Fatal(err)
 	}
-	for _, min := range []int{5, 11} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{5, 11} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -808,16 +808,16 @@ func TestANewOutageWhileAResolveIsPendingPagesEveryChannelAtOnce(t *testing.T) {
 	g := newStandInGateway(t)
 	g.logout()
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	g.ibc(stamp(tuesday(14, 12), ibcCompleted))
 	_ = gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, 15)) // the resolve fails
 	g.ibc(stamp(tuesday(14, 16), ibcCompleted), stamp(tuesday(14, 17), ibcRefused))
-	for _, min := range []int{20, 25, 31} {
-		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{20, 25, 31} {
+		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -841,8 +841,8 @@ func TestABriefSecondOutageDoesNotDiscardAPendingResolution(t *testing.T) {
 	g := newStandInGateway(t)
 	g.logout()
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -878,8 +878,8 @@ func TestANewOutageDuringAPendingResolutionIsNotErasedWhenItsEvidenceRotatesAway
 	g := newStandInGateway(t)
 	g.logout()
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10} {
-		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -890,8 +890,8 @@ func TestANewOutageDuringAPendingResolutionIsNotErasedWhenItsEvidenceRotatesAway
 		t.Fatal(err)
 	}
 	g.ibc(stamp(tuesday(14, 12), ibcCompleted)) // its evidence rotates away; only the old login is left
-	for _, min := range []int{25, 31} {
-		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+	for _, minute := range []int{25, 31} {
+		if err := gatewayRun(t, f, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -911,9 +911,9 @@ func TestARisingRestartCountPagesWhenTheJournalShowsNothingNew(t *testing.T) {
 	if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0)); err != nil {
 		t.Fatal(err)
 	}
-	for i, min := range []int{5, 10, 16} {
+	for i, minute := range []int{5, 10, 16} {
 		g.unit(10*(i+1), "activating", "start")
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -933,9 +933,9 @@ func TestASingleRestartPagesNothing(t *testing.T) {
 	dir := t.TempDir()
 	g.unit(0, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
-	for _, min := range []int{5, 10, 16, 25} {
+	for _, minute := range []int{5, 10, 16, 25} {
 		g.unit(1, "active", "running")
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -977,9 +977,9 @@ func TestTheRestartLoopClearsWhenTheUnitIsActiveWithNoNewRestarts(t *testing.T) 
 	dir := t.TempDir()
 	g.unit(0, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
-	for i, min := range []int{5, 10, 16} {
+	for i, minute := range []int{5, 10, 16} {
 		g.unit(10*(i+1), "activating", "start")
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	g.unit(30, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20)) // the last restart's count, no new ones
@@ -1013,9 +1013,9 @@ func TestALoopThatEndsPartwayStillClosesAfterTwoQuietFirings(t *testing.T) {
 	dir := t.TempDir()
 	g.unit(0, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
-	for i, min := range []int{5, 10, 16} {
+	for i, minute := range []int{5, 10, 16} {
 		g.unit(10*(i+1), "activating", "start")
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	resolves := func() int {
 		n := 0
@@ -1048,9 +1048,9 @@ func TestASlowLoopOfOneRestartPerFiringPages(t *testing.T) {
 	dir := t.TempDir()
 	g.unit(0, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
-	for i, min := range []int{5, 10, 16, 21, 26, 31} {
+	for i, minute := range []int{5, 10, 16, 21, 26, 31} {
 		g.unit(i+1, "activating", "start")
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1068,21 +1068,21 @@ func TestAnActiveUnitDoesNotResolveAnOutageTheJournalEvidenced(t *testing.T) {
 	g.logout() // a refusal: the journal evidences the outage
 	dir := t.TempDir()
 	g.unit(0, "active", "running")
-	for _, min := range []int{0, 5, 10, 16} {
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+	for _, minute := range []int{0, 5, 10, 16} {
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	if gatewayPages(r) != 2 {
 		t.Fatalf("%d pages, want 1 per channel", gatewayPages(r))
 	}
 	// A restart loop appears and ends, while the journal's evidence rotates to an old login.
 	g.ibc(stamp(tuesday(1, 0), ibcCompleted))
-	for i, min := range []int{20, 25} {
+	for i, minute := range []int{20, 25} {
 		g.unit(10*(i+1), "activating", "start")
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	g.unit(20, "active", "running")
-	for _, min := range []int{30, 35, 40, 45} {
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+	for _, minute := range []int{30, 35, 40, 45} {
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
@@ -1120,8 +1120,8 @@ func TestASystemctlFailureDoesNotSuppressAJournalEvidencedPage(t *testing.T) {
 	g.logout()
 	_ = os.WriteFile(filepath.Join(g.dir, "systemctl-fail"), nil, 0o600)
 	dir := t.TempDir()
-	for _, min := range []int{0, 5, 10, 16} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err == nil {
+	for _, minute := range []int{0, 5, 10, 16} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err == nil {
 			t.Fatal("a failing systemctl was not the firing's error")
 		}
 	}
@@ -1180,9 +1180,9 @@ func TestACounterResetDoesNotCloseARestartOutageEarly(t *testing.T) {
 	dir := t.TempDir()
 	g.unit(0, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
-	for i, min := range []int{5, 10, 16} {
+	for i, minute := range []int{5, 10, 16} {
 		g.unit(10*(i+1), "activating", "start")
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	g.unit(30, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20)) // quiet 1
@@ -1210,9 +1210,9 @@ func TestAFailedSampleBreaksTheQuietStreakAndKeepsTheOutageOpen(t *testing.T) {
 	dir := t.TempDir()
 	g.unit(0, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
-	for i, min := range []int{5, 10, 16} {
+	for i, minute := range []int{5, 10, 16} {
 		g.unit(10*(i+1), "activating", "start")
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	g.unit(30, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20)) // quiet 1
@@ -1239,16 +1239,16 @@ func TestARestartOpenedOutageThatGainsJournalEvidenceIsNotClosedByAQuietUnit(t *
 	dir := t.TempDir()
 	g.unit(0, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
-	for i, min := range []int{5, 10, 16} {
+	for i, minute := range []int{5, 10, 16} {
 		g.unit(10*(i+1), "activating", "start")
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(14, 17), ibcRefused)) // the journal now evidences it
 	g.unit(30, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20))
 	g.ibc(stamp(tuesday(1, 0), ibcCompleted)) // and the evidence rotates back to the old login
-	for _, min := range []int{25, 30, 35, 40} {
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+	for _, minute := range []int{25, 30, 35, 40} {
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	if resolvesOf(r) != 0 {
 		t.Fatal("a quiet unit closed an outage the journal had evidenced")
@@ -1264,9 +1264,9 @@ func TestAnOldShapedStateWithAnOpenFailingStartKeepsItOpen(t *testing.T) {
 	dir := t.TempDir()
 	g.unit(0, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
-	for i, min := range []int{5, 10, 16} {
+	for i, minute := range []int{5, 10, 16} {
 		g.unit(10*(i+1), "activating", "start")
-		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
 	}
 	// The same file as the previous build wrote it: no baseline, no quiet count.
 	path := filepath.Join(dir, "host-gateway.json")
@@ -1311,9 +1311,9 @@ func TestASavedBaselineAboveTheRestartCountIsReset(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"keys":[],"restarts":10,"baseline":1000000}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for i, min := range []int{0, 5, 10, 16, 21, 26, 31} {
+	for i, minute := range []int{0, 5, 10, 16, 21, 26, 31} {
 		g.unit(14+i, "activating", "start")
-		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min)); err != nil {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
 			t.Fatal(err)
 		}
 	}

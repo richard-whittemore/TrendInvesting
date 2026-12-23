@@ -25,7 +25,7 @@ Go-based tools must be tracked with `tool` directives for the Go version this mo
 
 - Staticcheck (pinned to v0.6.1, unchanged since it only requires `go 1.23` — well under the current floor) for repeatable linting;
 - `govulncheck` (pinned to v1.11.0, which requires `go 1.26.0`, under the current floor) for reachable known-vulnerability analysis; and
-- golangci-lint (**pinned to v2.14.0**) for correctness linting and for mechanically enforcing the architectural and determinism rules in `AGENTS.md` — see `.golangci.yml`.
+- golangci-lint (**pinned to v2.16.0**) for correctness linting and for mechanically enforcing the architectural and determinism rules in `AGENTS.md` — see `.golangci.yml`.
 
 > **Do not upgrade golangci-lint without checking its Go requirement.** Every release states, in its own `go.mod`, the minimum Go version it needs; check that file (`go mod download` the candidate version and read its `go` directive) before bumping the pin, not the release notes alone. `go get` a newer golangci-lint pulls its own dependency versions along with it under minimum version selection — including a newer `honnef.co/go/tools` (the same module that backs the separate Staticcheck pin above) — so a routine bump can still change what a `go tool` command sees, even when this policy's own Staticcheck pin line is untouched.
 >
