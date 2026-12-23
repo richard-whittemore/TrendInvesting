@@ -279,11 +279,13 @@ consequence given below. No reader falls back to deciding from raw reports.
 
 Give Python the same checked results, for example through a read-only
 Go helper. No log records today which engine build wrote it, so the
-helper is not pinned to a build. It is pinned to the record's schema: the
-state record carries its own schema version (§2), the helper names every
-version it can read, and it refuses a record of any other version. One
+helper is not pinned to a build. It is pinned to versions instead: the
+state record's own schema version (§1), the refusal mark versions, every
+other decision payload's version and the envelope's strategy and
+recording version that §4 requires checking. The helper names every
+version of each it can read, and it refuses an input carrying any other. One
 helper therefore reads a chain that crosses an upgrade only when it knows
-every record version in that chain; otherwise the reader refuses. Whether
+every such version in that chain; otherwise the reader refuses. Whether
 the record should also carry the writing build is an open question (§7).
 Set a timeout on every call. Return the run identity and last commit read
 and check that the result covers the requested input in the right log.
