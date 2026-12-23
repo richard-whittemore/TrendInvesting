@@ -344,6 +344,50 @@ func TestWorkingSellsAboveTheHoldingNeedContainment(t *testing.T) {
 	wantKinds(t, reconcile.OpenOrders(spyWorking(), seen(openSPY(), buy)), "unknown-order SPY")
 }
 
+// ADR 0019: "Working sell quantity never exceeds the holding". Only an
+// overflow proves that breach when the holdings could not be read.
+func TestContainmentWithoutHoldingsRequiresOverflow(t *testing.T) {
+	large := openSPY(func(o *reconcile.OpenOrder) {
+		o.BrokerOrderID, o.ClientOrderID = "venue-hand", ""
+		o.Quantity, o.RemainingQuantity = math.MaxInt64, math.MaxInt64
+	})
+	tlt := openSPY(func(o *reconcile.OpenOrder) {
+		o.BrokerOrderID, o.ClientOrderID, o.InstrumentID = "venue-tlt", "", "TLT"
+	})
+	obs := seen(openSPY(), large, tlt)
+	obs.Holdings = nil
+	r := reconcile.OpenOrders(spyWorking(), obs)
+	if len(r.Unverifiable) != 1 || !strings.Contains(r.Unverifiable[0], "the broker's holdings could not be read") {
+		t.Errorf("unverifiable %q, want only the unreadable holdings", r.Unverifiable)
+	}
+	if got := kinds(r); !slices.Equal(got, []string{"containment-required SPY"}) {
+		t.Fatalf("findings %q, want containment for SPY only", got)
+	}
+	f := r.Findings[0]
+	if f.Holding != 0 || f.WorkingSells != math.MaxInt64 || !strings.Contains(f.Detail, "largest representable quantity") ||
+		!strings.Contains(f.Detail, "holding was not read") || strings.Contains(f.Detail, "held") {
+		t.Errorf("overflow with unreadable holding: %+v", f)
+	}
+}
+
+// ADR 0019: unverifiable evidence does not suppress containment. Either
+// row alone fits the holding, but both together could open a short.
+func TestContainmentCountsDuplicateBrokerRows(t *testing.T) {
+	row := openSPY()
+	obs := seen(row, row)
+	obs.Holdings["SPY"] = 15
+	r := reconcile.OpenOrders(spyWorking(), obs)
+	if !slices.Contains(r.Unverifiable, `broker order "venue-spy" is listed twice`) {
+		t.Errorf("unverifiable %q, want the duplicate broker order", r.Unverifiable)
+	}
+	if got := kinds(r); !slices.Equal(got, []string{"containment-required SPY"}) {
+		t.Fatalf("findings %q, want containment for both rows together", got)
+	}
+	if f := r.Findings[0]; f.WorkingSells != 20 || f.Holding != 15 {
+		t.Errorf("containment %+v, want 20 working sells against 15 held", f)
+	}
+}
+
 // ADR 0019: "incomplete, stale, inconsistent or unavailable evidence is
 // unverifiable", never "no orders".
 func TestOrdersThatCannotBeReadAreUnverifiable(t *testing.T) {

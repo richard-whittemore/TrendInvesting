@@ -1458,7 +1458,11 @@ of its own, leave the file as it is and tell the developer.
   the journal has working and IBKR's open orders, it names the stock of each
   order that is unknown, missing (cancelled, expired or lost with nothing
   recorded) or changed, and marks **CONTAINMENT REQUIRED** where the working
-  sells exceed the shares held. A cancel, an expiry, a fill or your own
+  sells exceed the shares held. For each stock, every sell row IBKR lists with
+  shares still to fill counts toward that total, even one listed twice (the safe side; the duplicate also makes the reading
+  unverifiable). When the holdings could not be read, the reading is
+  unverifiable and only working sells too large to state at all are marked
+  CONTAINMENT REQUIRED, saying the holding was not read. A cancel, an expiry, a fill or your own
   clearance of a rebalance explains the change when the journal recorded it
   before the reading; that is judged by when IBKR's list was truly read, not
   by the close the reading stands for. A report that arrives in the same
