@@ -204,6 +204,7 @@ from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, Incomplete
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
+from outbox_guard import check_at_start
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
@@ -803,6 +804,11 @@ class AdapterLoop:
             limit_check.validate()
         if self.delivery is not None:
             self.delivery.check()
+        # Judge every saved margin pair before resume can strike a moved
+        # entry, cleanup can drop it or the relay can retry it (ADR 0019,
+        # ADR 0027, docs/manual/ibkr-adapter.md, "The margin ratio").
+        check_at_start(self.pending, self.outbox, self.delivery, self._engine_log_path)
+        if self.delivery is not None:
             # A batch a stop left queued is taken up before its input
             # awaiting a reply is asked for again (_settle_waiting below), so
             # that answer counts toward it (delivery.Deliverer.resume).
