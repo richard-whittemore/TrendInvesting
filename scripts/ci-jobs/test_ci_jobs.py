@@ -68,6 +68,12 @@ def targets_run(job):
     return found
 
 
+# The only keys a shard's job may hold, and its test step whole: a key spelled any other way, a condition among
+# them, is then refused without having to be recognised.
+SHARD_JOB_KEYS = ["name", "strategy", "concurrency", "runs-on", "steps"]
+SHARD_TEST_STEP = """name: Run the deploy tests
+        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}"""
+
 DEPLOY_GATE = """    concurrency:
       group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' }}
@@ -98,6 +104,10 @@ def deploy_targets(found):
     gate = [line for line in found["deploy-amd64"] if line.strip()]
     job = [line for line in found["deploy-amd64-shard"] if line.strip()]
     if gate != DEPLOY_GATE.splitlines() or "    name: deploy-amd64-shard (${{ matrix.shard }})" not in job:
+        return set()
+    keys = [line[4:].split(":", 1)[0] for line in job if re.match(r"    \S", line)]
+    if keys != SHARD_JOB_KEYS or SHARD_TEST_STEP.splitlines() not in [
+            step.splitlines() for step in re.split(r"(?m)^      - ", "\n".join(job))]:
         return set()
     # Job keys start at four spaces. Keep every more deeply indented line, including unexpected matrix keys.
     strategy = re.findall(r"^    strategy:.*(?:\n {5}.*)*", "\n".join(job), re.M)
@@ -330,6 +340,20 @@ class CIJobsTest(unittest.TestCase):
         self.assertIn("\nmarketdata-full-test: export TI_MOMENTUM_MEMORY_FULL = 1\n"
                       "marketdata-full-test:\n\t$(MAKE) marketdata-test\n", self.makefile)
 
+    def test_a_condition_on_a_shard_or_its_test_step_is_found_however_written(self):
+        job = "  deploy-amd64-shard:\n"
+        step = "      - name: Run the deploy tests\n"
+        run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}\n"
+        for old, new in ((run, '        "if": matrix.shard != 2\n' + run),
+                         (run, "        'if': matrix.shard != 2\n" + run),
+                         (run, "        if : matrix.shard != 2\n" + run),
+                         (run, run + '        "continue-on-error": true\n'),
+                         (step, '      - "if": false\n        name: Run the deploy tests\n'),
+                         (job, job + '    "if": false\n'),
+                         (job, job + "    if : false\n")):
+            with self.subTest(new=new):
+                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
+
     def test_a_setting_that_could_hide_a_failed_make_is_found(self):
         job = "  deploy-amd64-shard:\n"
         step = "      - name: Run the deploy tests\n"
@@ -417,18 +441,46 @@ class DownloadRetryTest(unittest.TestCase):
         return [line.strip() for line in text.splitlines()
                 if re.search(pattern, line) and not line.lstrip().startswith("#")]
 
+    def downloads(self, workflow):
+        """(how many fetches the workflow text makes, the ones not retried or not checksummed)."""
+        found, bad = 0, []
+        lines = [line.strip() for line in workflow.splitlines()]
+        # Either would let a failed checksum pass.
+        bad += [line for line in lines if re.search(r"continue-on-error|\bset \+(e\b|o errexit)", line)]
+        for number, line in enumerate(lines):
+            if re.match(r"(run: )?(curl|wget) ", line):
+                found += 1
+                fetch = re.match(r"curl --retry 3 --retry-delay 5 --retry-all-errors "
+                                 r"--connect-timeout 30 --max-time 300 -fsSLo (([a-z]+)\.tar\.[a-z]+) ", line)
+                check = fetch and 'echo "${{{}_SHA256}}  {}" | sha256sum -c -'.format(fetch[2].upper(), fetch[1])
+                if not fetch or lines[number + 1] != check:
+                    bad.append(line)
+        return found, bad
+
     def test_every_workflow_download_retries_and_is_checksummed(self):
         found = 0
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
-            lines = [line.strip() for line in path.read_text().splitlines()]
-            for number, line in enumerate(lines):
-                if re.match(r"(run: )?(curl|wget) ", line):
-                    found += 1
-                    with self.subTest(file=path.name, line=line):
-                        self.assertTrue(
-                            line.startswith("curl --retry 3 --retry-delay 5 --retry-all-errors -fsSLo "), line)
-                        self.assertIn("| sha256sum -c -", lines[number + 1])
+            count, bad = self.downloads(path.read_text())
+            found += count
+            with self.subTest(file=path.name):
+                self.assertEqual(bad, [])
         self.assertEqual(found, 3)
+
+    def test_an_ignored_checksum_failure_is_found(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        check = 'echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -\n'
+        self.assertEqual(workflow.count(check), 1)
+        step = "      - name: Install pinned shellcheck\n"
+        for old, new in ((check, check.rstrip() + " || true\n"),
+                         (check, check.rstrip() + "; true\n"),
+                         (check, check.replace("ACTIONLINT_SHA256", "OTHER_SHA256")),
+                         (check, check.replace("actionlint.tar.gz", "other.tar.gz")),
+                         (check, "set +e\n          " + check),
+                         (check, "set +o errexit\n          " + check),
+                         (step, step + "        continue-on-error: true\n")):
+            with self.subTest(new=new):
+                self.assertIn(old, workflow)
+                self.assertNotEqual(self.downloads(workflow.replace(old, new))[1], [])
 
     def test_every_pip_install_retries_and_requires_hashes(self):
         for path, pattern in (("scripts/ruff/ruff.sh", r"-m pip install"),
@@ -448,26 +500,44 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertIn("run: ./scripts/go-mod-download.sh\n", lines)
                 self.assertLess(lines.index("run: ./scripts/go-mod-download.sh\n"), lines.index(first_use + "\n"))
 
-    def download(self, failures, message="dial tcp: i/o timeout"):
+    def download(self, failures, message="dial tcp: i/o timeout", stalls=0):
         """go-mod-download.sh with a stand-in go that fails the first `failures` times: (exit status, tries, waits)."""
         with tempfile.TemporaryDirectory() as folder:
             for name, body in (("go", 'echo "$*" >> "$LOG/go.log"\n'
                                       'test "$(wc -l < "$LOG/go.log")" -gt "$FAILURES" && exit 0\n'
                                       'echo "$MESSAGE" >&2\nexit 1\n'),
-                               ("sleep", 'echo "$1" >> "$LOG/sleep.log"\n')):
+                               ("sleep", 'echo "$1" >> "$LOG/sleep.log"\n'),
+                               # Ends the first STALLS attempts as timeout(1) ends a command past its deadline.
+                               ("timeout", 'echo "$1" >> "$LOG/timeout.log"\nshift\n'
+                                           'test "$(wc -l < "$LOG/timeout.log")" -le "$STALLS" && exit 124\n'
+                                           'exec "$@"\n')):
                 Path(folder, name).write_text("#!/bin/sh\n" + body)
                 Path(folder, name).chmod(0o755)
             run = subprocess.run([ROOT / "scripts/go-mod-download.sh"], capture_output=True, text=True,
                                  env=dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"], LOG=folder,
-                                          FAILURES=str(failures), MESSAGE=message))
+                                          FAILURES=str(failures), MESSAGE=message, STALLS=str(stalls)))
             read = lambda name: Path(folder, name).read_text().split("\n")[:-1] if Path(folder, name).exists() else []
-            self.assertEqual(set(read("go.log")), {"mod download"}, run.stderr)
+            self.assertLessEqual(set(read("go.log")), {"mod download"}, run.stderr)
+            self.deadlines = read("timeout.log")
             return run.returncode, len(read("go.log")), read("sleep.log")
 
     def test_a_download_that_fails_is_tried_three_times_with_backoff(self):
         self.assertEqual(self.download(0), (0, 1, []))
         self.assertEqual(self.download(2), (0, 3, ["5", "10"]))
         self.assertEqual(self.download(3), (1, 3, ["5", "10"]))
+
+    def test_no_integrity_failure_is_tried_again(self):
+        for message in ("verifying module: checksum mismatch", "zip: checksum error", "SECURITY ERROR",
+                        "verifying github.com/x/y@v1.0.0: bad response", "missing go.sum entry for module",
+                        "malformed go.sum"):
+            with self.subTest(message=message):
+                self.assertEqual(self.download(1, message), (1, 1, []))
+
+    def test_every_attempt_has_a_deadline_and_a_stalled_one_is_tried_again(self):
+        self.assertEqual(self.download(0, stalls=1), (0, 1, ["5"]))
+        self.assertEqual(self.deadlines, ["300", "300"])
+        self.assertEqual(self.download(0, stalls=3), (1, 0, ["5", "10"]))
+        self.assertEqual(self.deadlines, ["300", "300", "300"])
 
     def test_a_checksum_mismatch_is_not_tried_again(self):
         self.assertEqual(self.download(1, "verifying module: checksum mismatch\nSECURITY ERROR"), (1, 1, []))

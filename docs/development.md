@@ -255,7 +255,7 @@ CI runs the three parts of `make check` in parallel on amd64.
 |---|---|
 | `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
-| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
+| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once, and refuses a `Makefile` with a conditional directive. |
 | `go-arm64` | the race-enabled Go tests and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
@@ -272,7 +272,8 @@ needs all six and fails unless each succeeded. `make ci-jobs-test` (part of `mak
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs directly or through the deploy summary, when a check in
 the test's own list is gone from `check-run`, when a step that runs one has
-a condition or may fail unnoticed, when `adapter-test` no longer runs both
+a condition or may fail unnoticed, when a deploy shard's job has any key or its
+test step any line the test does not expect, when `adapter-test` no longer runs both
 adapter suites, when `go` differs in any line but a comment from the job the
 test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
@@ -291,12 +292,14 @@ A failed fetch of a pinned linter or tool is tried again, so one network fault
 does not fail a run. The versions and checksums are unchanged by this.
 
 - The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
-  --retry-all-errors`. The checksum check is a separate command after the
-  fetch, so a mismatch fails the step at once.
+  --retry-all-errors --connect-timeout 30 --max-time 300`. The checksum check
+  is a separate command after the fetch, so a mismatch fails the step at once.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
-  `scripts/go-mod-download.sh`, three tries of `go mod download`. It does not
-  try again after a checksum mismatch.
+  `scripts/go-mod-download.sh`, three tries of `go mod download`, each ended
+  after 300 s. It does not try again after an integrity failure (a checksum
+  mismatch or error, a security error, a failed verification or a `go.sum`
+  problem).
 - Ruff and mutmut: `pip install --retries 5`, which retries failed
   connections; `--require-hashes` still refuses a mismatched file.
 
