@@ -142,11 +142,21 @@ recorded, as of that earlier time.
 The file stays in the inbox afterwards; the durable log, not the inbox, is
 the evidence. Once the engine has flushed an instruction to the log, it
 writes a marker in its notes folder, under the file's name, ending
-`.delivered`, saying where it was recorded. An instruction with that marker, or already recorded in any log
+`.delivered`, saying where it was recorded. An instruction whose recording
+failed part-way ([engine](engine.md), "with incomplete decisions") gets no
+marker, though its input may be in the log. An instruction with that marker, or already recorded in any log
 in the engine's log folder (including the one a crash resume continues), is
 never recorded again, so moving a damaged log into `quarantine`, or
 starting a run with its log in another folder, does not replay old
-instructions. Leave the markers in place.
+instructions that have a marker. An instruction without one (its recording
+failed part-way) is skipped only while a log holding it stays in the
+engine's log folder: quarantine that log, or start in another folder, and it
+can be delivered again, so move or delete its inbox file first. Leave the
+markers in place. A second inbox file holding the same instruction, found
+in the same exchange, or an instruction whose ID the log already holds,
+stops the run before it is recorded again ([engine](engine.md), "which the
+log already holds"); a copy found in a later exchange, or at the next
+start, is marked delivered and skipped.
 
 Your instructions count in the order of the times they state (ADR 0019,
 amendment of 2026-10-17, "operator instructions count in the order of the
@@ -174,12 +184,14 @@ in its notes folder as `<file>.refused`. If that fails, the refusal still
 stands. See [What can go wrong](#what-can-go-wrong) before restarting.
 
 If the engine cannot write an instruction to the durable log (a disk fault
-while it is being flushed, or a log that has reached the most records a run
-holds), it was not recorded: the engine writes no note, stops the run with
-the error on its output, and leaves the file as it was. Resume the run, or
-after a full log start a fresh one (see [restart](restart.md)), and the
-engine records it before the adapter's first input, so a kill switch is
-never lost to a disk fault or a full log.
+while it is being written or flushed, or a log that has reached the most
+records a run holds), the engine writes no note, stops the run with the
+error on its output, and leaves the file as it was, so a kill switch is
+never lost to a disk fault or a full log. A full log does not hold it:
+start a fresh run (see [restart](restart.md)), and the engine records it
+before the adapter's first input. After a disk fault the engine says only
+that recording failed and the run stops: recover the log to see where it
+ends ([restart](restart.md#resuming-after-a-crash)).
 
 The adapter follows the engine's numbering: it reads the next number from
 the engine's durable log before it sends ([IBKR adapter](ibkr-adapter.md)).
@@ -197,8 +209,22 @@ has reached the most records a run holds, or one input deciding more than a
 run takes from one input), the refusal's `sequence` is the number of the
 last instruction that was, says the adapter's input was not recorded, and
 the run stops: a log missing a number could never be resumed, so the run
-stops where its log ends, and resumed, the adapter's next input carries the
-number after it. The same holds with no instruction recorded first: when
+stops where its log ends. The adapter does not renumber its input: it
+retries it with the number it first sent. When an instruction was recorded
+before it, that number is taken, so a resumed engine refuses the retry as
+out of order and the adapter stops for a person ([engine](engine.md), "was given sequence
+N and not recorded"). The refusal's text in the adapter's log says
+`recorded through sequence` and the number. The engine's own stop message
+says it too when the exchange stopped before the adapter's input was
+applied: an instruction or Flex input after yours failed to be delivered;
+your own instruction or a Flex input was recorded with incomplete
+decisions, or your own instruction was recorded and then failed after the
+engine counted it; or a record delivered in that exchange took the adapter's
+input's ID. When only the adapter's own input failed to be recorded, the
+stop message does not say it. When the failure was a disk fault, on any
+record of the exchange, the stop message, and the refusal when it reaches
+the adapter, say only that recording failed, the run stops, and to recover
+the log to see where it ends. The same holds with no instruction recorded first: when
 the engine cannot record the adapter's input for either of those reasons,
 its number is used up, so the refusal says so and the run stops; resumed, the
 adapter's next input carries the input's own number again. (Before this
@@ -934,7 +960,8 @@ nothing when it refuses.
 | The alert keeps repeating after a delivered acknowledgement with no `.refused` note | The account or key may be wrong | Check the engine output for a refusal and verify the full key against the live incident. If the phone shows `[redacted]`, [find the full key on the server](alerts-and-dashboard.md#account-numbers-on-the-phone). [Acknowledge again](#acknowledging-an-alert) if wrong |
 | `.refused`: `... names orders [...], but the orders not terminal are [...]`, `names <id>, but the rebalance in progress is <id>`, or `no rebalance is in progress ...` | Recorded with no effect | Clear again naming exactly the decision and orders the note lists |
 | `.refused`: `targetweight: clearance <id> names order <id>, which is not an order this run released that the venue has not ruled on; Boost clears only an order the adapter never sent`, or `... which the venue has already named as order <n> ...`, or `... which decision <id> did not release`, or `... is for account "..."` | A clearance sent to the Boost engine that it will not read: the order is not one awaiting IBKR's word (already ruled on, in dry-run none is ever listed), IBKR has named it so it was sent, another decision released it, or the account is wrong. Recorded with no effect | Check with `journal-query orders` and IBKR's app which orders are open. Clear again naming exactly the decision that released the order and an order the adapter never sent; if IBKR has named it, do not clear it, wait for its verdict |
-| `engine: operator record <file> was not delivered, so it stays in the inbox and is delivered at the next start: ...` on the engine's output | No note; the run stops: the disk failed, or the log is full (the most records a run holds) | Resume the run, or after a full log start a fresh one ([restart](restart.md)); the instruction is recorded first |
+| `engine: operator record <file> was not delivered, so it stays in the inbox and is delivered at the next start: ...` on the engine's output | No note; the run stops: the log is full (the most records a run holds) | Start a fresh run ([restart](restart.md)); the instruction is recorded first |
+| `engine: recording failed, so the run stops; recover the log to see where it ends: ...` on the engine's output | No note; the run stops: the disk failed while a record was written or flushed | Recover the log to see where it ends ([restart](restart.md#resuming-after-a-crash)) |
 | `engine: list the operator inbox <inbox>, so a kill switch in it could wait unread: ...`, `engine: read the operator record <file>, which could be a kill switch, so the run cannot decide with it unread: ...` or `engine: list the engine's operator notes <folder>, which say which records are settled, so the inbox cannot be read safely: ...` | The run stops with that error: it may be a kill switch, so nothing is decided with it unread | Fix the folder's or the file's owner or mode (`ti-operator:ti-trader`, `0750` for the folder, `0640` for a record; the notes folder is the engine's, `0700`), then resume the run ([restart](restart.md)) |
 | `engine: note the refusal of <file> at <note>: ...` | The record was refused (no effect), but its note was not written, so an unjournalled file could be read again at the next start | Check the disk and the notes folder (the engine's own, `0700`). As root, move the record out of the inbox before the next start (`sudo mkdir -p /var/lib/trend-investing/engines/<instance>/operator-old && sudo mv /var/lib/trend-investing/engines/<instance>/operator/<file> /var/lib/trend-investing/engines/<instance>/operator-old/`, where `<instance>` is the engine instance, the name of its configuration file (`boost`, `trad-ira` or `roth-ira`), and `<file>` is the file the error names; `operator-old` sits beside the inbox, as in the upgrade step above): one refused for a time more than five minutes ahead would be delivered once that time has passed. Record the instruction again with the current time if you still mean it |
 | `engine: mark <file> delivered at ...: ...` | The instruction is in the log, but its marker could not be written | Check the disk; the log entry stands, and the engine does not record it twice |

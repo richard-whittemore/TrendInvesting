@@ -55,8 +55,9 @@ const flexCostsName = "costs.jsonl"
 // likewise; the last status journalled stands. A ledger or status not yet
 // written delivers nothing. A record or status whose input the recorder did
 // not take (a failed write or flush, which ends the log, or its record bound
-// or emission ceiling) stops the run, as an operator record does, so the
-// next start delivers it.
+// or emission ceiling) stops the run, as an operator record does. After a
+// failed flush it may or may not be in the log (ADR 0027 §§4-5), so the log
+// is recovered to see where it ends; otherwise the next start delivers it.
 type flexLedger struct {
 	path      string
 	accountID string
@@ -213,8 +214,8 @@ func (l *flexLedger) envelope(id, eventType string, version uint32, at time.Time
 // deliver applies every pending Flex input through engine at the sequence
 // the adapter's input names, returning the sequence the adapter's input is
 // recorded at, as operatorInbox.deliver does. An input the handler refused
-// was journalled, is said, and is not delivered again; one the recorder did
-// not take ends the delivery with failed, and the run stops.
+// was journalled, is said, and is not delivered again. A recording failure
+// stops delivery even if a prefix committed and spent the sequence (ADR 0027).
 func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input event.Envelope) (sequence uint64, failed error) {
 	next, ok := engine.Next()
 	if !ok || next != input.Sequence {
@@ -227,12 +228,25 @@ func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input e
 		default:
 		}
 		in.Sequence = next
+		// One group per input ID (ADR 0027, amendment "re-delivery on
+		// request"): a record whose ID the log already holds is not applied.
+		if taken, ok := l.recorder.Committed(in.ID); ok {
+			return next, fmt.Errorf("engine: Flex input %s has an ID the log already holds at sequence %d, so it is not applied and the run stops", in.ID, taken.Input.Sequence)
+		}
 		_, err := engine.Apply(ctx, in)
 		if committed, ok := l.recorder.Committed(in.ID); !ok || committed.Input.Sequence != next {
 			if err == nil {
 				err = errors.New("the recorder did not take it")
 			}
+			if durability := new(journal.DurabilityError); errors.As(err, &durability) {
+				// It may or may not be in the log (ADR 0027 §§4-5), so no
+				// delivery is promised.
+				return next, fmt.Errorf("engine: Flex input %s could not be recorded: %w", in.ID, err)
+			}
 			return next, fmt.Errorf("engine: Flex input %s was not delivered, so it is delivered at the next start: %w", in.ID, err)
+		}
+		if l.recorder.Failed() {
+			return next + 1, fmt.Errorf("engine: Flex input %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", in.ID, next, err)
 		}
 		l.delivered[in.ID] = true
 		_, _ = fmt.Fprintf(l.out, "engine: recorded Flex input %s at sequence %d\n", in.ID, next)

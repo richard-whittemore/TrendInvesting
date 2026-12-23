@@ -78,8 +78,10 @@ const operatorClockSkew = 5 * time.Minute
 // closed, ADR 0019), as for a notes folder it cannot list. A record whose
 // input the recorder did not take (a
 // failed write or flush, which ends the log, ADR 0027 §3, or the recorder's
-// record bound or emission ceiling, ADR 0017) was not delivered: it gets no
-// note, and the run stops, so the next start delivers it.
+// record bound or emission ceiling, ADR 0017) gets no note, and the run
+// stops. After a failed flush it may or may not be in the log (ADR 0027
+// §§4-5), so the log is recovered to see where it ends; otherwise the next
+// start delivers it.
 //
 // Each record is read once: what was decoded, and which names are settled,
 // is kept, so an adapter input re-reads only the inbox's listing. Every
@@ -256,24 +258,36 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 }
 
 // apply delivers r at sequence next, returning the sequence after it.
-// Whether r was delivered is the recorder's to say, not the error's: the
-// replay engine moves past next on any error, and the recorder refuses an
-// input of its own (its record bound, its emission ceiling, a failed write)
-// without appending it (ADR 0027). An input the recorder took was
-// journalled, and a refusal of it, by the handler, is noted beside r; one it
-// did not take is returned as failed and leaves r pending. One the handler
+// Delivery requires a commit and a complete recording (ADR 0027). A
+// committed prefix spends the sequence but earns no delivery or refusal
+// note. An ordinary handler refusal is noted beside r. One the handler
 // counted and then failed on (event.ProcessingFailedError) is delivered, and
 // returned as failed too, so the run stops (ADR 0027, note of 2026-12-17).
+// A record whose ID the log already holds, under an earlier input or an
+// earlier copy of the record, is not applied: it stays in the inbox and the
+// run stops, so the log holds one group per input ID (ADR 0027, amendment
+// "re-delivery on request").
 func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inboxRecord, next uint64) (after uint64, failed error) {
 	name := r.name
+	if taken, ok := b.recorder.Committed(r.ID); ok {
+		return next, fmt.Errorf("engine: operator record %s has ID %s, which the log already holds at sequence %d, so it is not applied and the run stops", name, r.ID, taken.Input.Sequence)
+	}
 	_, err := engine.Apply(ctx, r.Envelope(next, b.strategyVersion, b.configurationHash))
 	if committed, ok := b.recorder.Committed(r.ID); !ok || committed.Input.Sequence != next {
 		if err == nil {
 			err = errors.New("the recorder did not take it")
 		}
+		if durability := new(journal.DurabilityError); errors.As(err, &durability) {
+			// It may or may not be in the log (ADR 0027 §§4-5), so no
+			// delivery is promised.
+			return next, fmt.Errorf("engine: operator record %s could not be recorded: %w", name, err)
+		}
 		return next, fmt.Errorf("engine: operator record %s was not delivered, so it stays in the inbox and is delivered at the next start: %w", name, err)
 	}
 	after = next + 1
+	if b.recorder.Failed() {
+		return after, fmt.Errorf("engine: operator record %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", name, next, err)
+	}
 	b.delivered[r.ID] = true
 	b.report("engine: recorded operator input %s at sequence %d", r.ID, after-1)
 	b.markDelivered(name, fmt.Sprintf("it is journalled at sequence %d", after-1))

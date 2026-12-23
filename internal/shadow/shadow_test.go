@@ -391,3 +391,20 @@ func TestSectionsAreTheHeadingsAnchorsAsGitHubWritesThem(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordingFailureStopsShadowEvenWithMatchingPrefix(t *testing.T) {
+	inputs := sessionInputs(t)
+	base := echo{version: "v"}
+	recovery := recorded(t, base, inputs)
+	candidate := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		out, err := base.Apply(ctx, in)
+		if in.Sequence == 2 {
+			out = append(out, event.Envelope{})
+		}
+		return out, err
+	})
+	run, err := Replay(t.Context(), recovery, candidate)
+	if err != nil || run.Stopped == "" || run.Inputs != 2 || run.Refusals != 0 || len(run.Differences) != 1 || run.Differences[0].Kind != KindNotRecorded || run.Differences[0].Record != 3 {
+		t.Fatalf("shadow run = %+v, err=%v", run, err)
+	}
+}
