@@ -114,7 +114,10 @@ type AttributeChange struct {
 // are the instruments it freezes (ADR 0019, "An affected order freezes its
 // instrument"), ascending: one, or both when an order's instrument differs.
 // Holding and WorkingSells are set on containment only, and WorkingSells
-// stops at the largest int64.
+// stops at the largest int64. When the holdings were not read, only an
+// overflow is a containment finding, and its Holding is 0 meaning unread, not
+// a holding of zero (ADR 0019, "An unavailable balance is not zero"); its
+// Detail says the holding was not read.
 type OrderFinding struct {
 	Kind          string
 	InstrumentIDs []string
