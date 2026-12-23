@@ -308,13 +308,6 @@ func checkProfileFreshness(t *testing.T, root, path string) {
 // (docs/development.md, "The uncovered-branch audit").
 func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 	t.Helper()
-	// Go's test cache cannot see directory reads in the go list subprocess.
-	// Read them here so adding a source file invalidates a cached success.
-	if err := filepath.WalkDir(filepath.Join(root, "internal"), func(_ string, _ fs.DirEntry, err error) error {
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	cmd := exec.Command("go", "list", "-find", "-json=ImportPath,GoFiles,CgoFiles,IgnoredGoFiles", auditedPackages)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
@@ -325,6 +318,7 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 		t.Fatalf("list audited sources: %v\n%s", err, &stderr)
 	}
 	sources := make(map[string]*sourceFile)
+	listed := make(map[string]bool)
 	decoder := json.NewDecoder(bytes.NewReader(out))
 	for decoder.More() {
 		var pkg struct {
@@ -336,6 +330,7 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 			t.Fatalf("decode audited sources: %v", err)
 		}
 		dir := strings.TrimPrefix(pkg.ImportPath, modulePath)
+		listed[filepath.Join(root, filepath.FromSlash(dir))] = true
 		if len(pkg.CgoFiles) != 0 {
 			t.Fatalf("%s/%s: cgo can change the set of instrumented files", dir, pkg.CgoFiles[0])
 		}
@@ -348,6 +343,21 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 			rel := dir + "/" + file
 			sources[rel] = readSource(t, filepath.Join(root, filepath.FromSlash(rel)))
 		}
+	}
+	// The wildcard can omit a whole package when all its files are excluded.
+	// Reading directories here also makes additions visible to Go's test cache.
+	if err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+			if dir := filepath.Dir(path); !listed[dir] {
+				t.Fatalf("%s: omitted by go list despite containing %s", filepath.ToSlash(dir), entry.Name())
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	return sources
 }

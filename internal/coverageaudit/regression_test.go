@@ -75,6 +75,8 @@ func TestSuppliedProfileRejectsInvalidCounts(t *testing.T) {
 	}
 }
 
+// TestSuppliedProfileRejectsWrongStatementCounts requires Go's statement
+// count for each range (docs/development.md, "The uncovered-branch audit").
 func TestSuppliedProfileRejectsWrongStatementCounts(t *testing.T) {
 	t.Parallel()
 	for _, count := range []string{"0", "999"} {
@@ -88,6 +90,9 @@ func TestSuppliedProfileRejectsWrongStatementCounts(t *testing.T) {
 	})
 }
 
+// TestExecutionCountsFitUint32 accepts the uint32 maximum used by Go's
+// internal/coverage/cformat and rejects overflow in count and atomic modes
+// (docs/development.md, "The uncovered-branch audit").
 func TestExecutionCountsFitUint32(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"count", "atomic"} {
@@ -420,8 +425,15 @@ func TestSuppliedProfileRejectsBuildDependentSources(t *testing.T) {
 	}
 }
 
+// TestSuppliedProfileRejectsIgnoredGoFiles rejects non-test sources that
+// go list skips, even when it omits the entire package
+// (docs/development.md, "The uncovered-branch audit").
 func TestSuppliedProfileRejectsIgnoredGoFiles(t *testing.T) {
 	t.Parallel()
+	t.Run("race-only package", func(t *testing.T) {
+		requireAuditFailure(t, "ignored-source:internal/raceonly/only.go://go:build race\n\npackage raceonly\nfunc f() { return }\n",
+			"internal/raceonly: omitted by go list")
+	})
 	t.Run("race merged init", func(t *testing.T) {
 		requireAuditFailure(t, "race-merged-init", "internal/sample/a.go: ignored by go list")
 	})
@@ -435,7 +447,7 @@ func TestSuppliedProfileRejectsIgnoredGoFiles(t *testing.T) {
 		{"ignored.go", "//go:build ignore\n\npackage sample\n"},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
-			requireAuditFailure(t, "ignored-source:"+tt.file+":"+tt.source, "internal/sample/"+tt.file+": ignored by go list")
+			requireAuditFailure(t, "ignored-source:internal/sample/"+tt.file+":"+tt.source, "internal/sample/"+tt.file+": ignored by go list")
 		})
 	}
 }
@@ -686,10 +698,11 @@ func TestCoverageAuditFailure(t *testing.T) {
 		return
 	}
 	if input, ok := strings.CutPrefix(scenario, "ignored-source:"); ok {
+		t.Setenv("GOFLAGS", "")
 		t.Setenv("CGO_ENABLED", "0")
 		file, source, _ := strings.Cut(input, ":")
 		root := auditRoot(t)
-		writeAuditFixture(t, root, "internal/sample/"+file, source)
+		writeAuditFixture(t, root, file, source)
 		uncoveredBlocks(t, root, writeAuditFixture(t, root, "coverage.out", "mode: count\n"))
 		return
 	}
@@ -697,6 +710,8 @@ func TestCoverageAuditFailure(t *testing.T) {
 		root := auditRoot(t)
 		tag := ""
 		if scenario == "race-merged-init" {
+			t.Setenv("GOFLAGS", "")
+			t.Setenv("CGO_ENABLED", "0")
 			tag = "//go:build race"
 		}
 		writeAuditFixture(t, root, "internal/sample/a.go", tag+"\n\npackage sample\n//line b.go:5\nfunc init() { if 1 == 2 { return } }\n")
