@@ -407,5 +407,71 @@ class CoverageFloorTest(unittest.TestCase):
                 self.assertIn("not a plain number", run.stderr)
 
 
+class DownloadRetryTest(unittest.TestCase):
+    """Every fetch of a pinned linter or tool is tried again after a failure, and a checksum mismatch still fails
+    (docs/development.md, "Retried downloads")."""
+
+    def commands(self, path, pattern):
+        """The lines of path that match pattern, comments left out, continuation lines joined."""
+        text = re.sub(r"\\\n\s*", "", (ROOT / path).read_text())
+        return [line.strip() for line in text.splitlines()
+                if re.search(pattern, line) and not line.lstrip().startswith("#")]
+
+    def test_every_workflow_download_retries_and_is_checksummed(self):
+        found = 0
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            lines = [line.strip() for line in path.read_text().splitlines()]
+            for number, line in enumerate(lines):
+                if re.match(r"(run: )?(curl|wget) ", line):
+                    found += 1
+                    with self.subTest(file=path.name, line=line):
+                        self.assertTrue(
+                            line.startswith("curl --retry 3 --retry-delay 5 --retry-all-errors -fsSLo "), line)
+                        self.assertIn("| sha256sum -c -", lines[number + 1])
+        self.assertEqual(found, 3)
+
+    def test_every_pip_install_retries_and_requires_hashes(self):
+        for path, pattern in (("scripts/ruff/ruff.sh", r"-m pip install"),
+                              ("scripts/mutation/run.py", r'"pip", "install"')):
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                start = re.search(pattern, text).start()
+                command = text[start:start + 250]
+                self.assertRegex(command, r'--retries(", "| )5\b')
+                self.assertIn("--require-hashes", command)
+
+    def test_the_jobs_that_run_go_tools_fetch_them_first_with_retries(self):
+        for workflow, job, first_use in (("ci.yml", "go-amd64", "make check-main"),
+                                         ("mutation.yml", "mutation", "make mutation")):
+            with self.subTest(workflow=workflow):
+                lines = "\n".join(jobs((ROOT / ".github/workflows" / workflow).read_text())[job])
+                self.assertIn("run: ./scripts/go-mod-download.sh\n", lines)
+                self.assertLess(lines.index("run: ./scripts/go-mod-download.sh\n"), lines.index(first_use + "\n"))
+
+    def download(self, failures, message="dial tcp: i/o timeout"):
+        """go-mod-download.sh with a stand-in go that fails the first `failures` times: (exit status, tries, waits)."""
+        with tempfile.TemporaryDirectory() as folder:
+            for name, body in (("go", 'echo "$*" >> "$LOG/go.log"\n'
+                                      'test "$(wc -l < "$LOG/go.log")" -gt "$FAILURES" && exit 0\n'
+                                      'echo "$MESSAGE" >&2\nexit 1\n'),
+                               ("sleep", 'echo "$1" >> "$LOG/sleep.log"\n')):
+                Path(folder, name).write_text("#!/bin/sh\n" + body)
+                Path(folder, name).chmod(0o755)
+            run = subprocess.run([ROOT / "scripts/go-mod-download.sh"], capture_output=True, text=True,
+                                 env=dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"], LOG=folder,
+                                          FAILURES=str(failures), MESSAGE=message))
+            read = lambda name: Path(folder, name).read_text().split("\n")[:-1] if Path(folder, name).exists() else []
+            self.assertEqual(set(read("go.log")), {"mod download"}, run.stderr)
+            return run.returncode, len(read("go.log")), read("sleep.log")
+
+    def test_a_download_that_fails_is_tried_three_times_with_backoff(self):
+        self.assertEqual(self.download(0), (0, 1, []))
+        self.assertEqual(self.download(2), (0, 3, ["5", "10"]))
+        self.assertEqual(self.download(3), (1, 3, ["5", "10"]))
+
+    def test_a_checksum_mismatch_is_not_tried_again(self):
+        self.assertEqual(self.download(1, "verifying module: checksum mismatch\nSECURITY ERROR"), (1, 1, []))
+
+
 if __name__ == "__main__":
     unittest.main()

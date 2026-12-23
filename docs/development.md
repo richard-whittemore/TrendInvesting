@@ -285,6 +285,23 @@ not change it. Make's own overrides do, up or down, for that run only:
 is not a plain number. The same test checks this, and that a run below the
 floor fails.
 
+### Retried downloads
+
+A failed fetch of a pinned linter or tool is tried again, so one network fault
+does not fail a run. The versions and checksums are unchanged by this.
+
+- The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
+  --retry-all-errors`. The checksum check is a separate command after the
+  fetch, so a mismatch fails the step at once.
+- The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
+  `go-amd64` job and the weekly mutation workflow first run
+  `scripts/go-mod-download.sh`, three tries of `go mod download`. It does not
+  try again after a checksum mismatch.
+- Ruff and mutmut: `pip install --retries 5`, which retries failed
+  connections; `--require-hashes` still refuses a mismatched file.
+
+`make ci-jobs-test` checks each of these.
+
 ### Parallel Python suites
 
 `make adapter-test` runs each adapter suite through
