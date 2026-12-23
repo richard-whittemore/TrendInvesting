@@ -312,6 +312,15 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		}
 		return path
 	}
+	// A .log link whose target is gone is a log missing when it is opened,
+	// not a damaged one: copying the logs again is the remedy.
+	dangling := func() string {
+		dir := t.TempDir()
+		if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, "run.log")); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
 	broken := bytes.Replace(good, []byte(`"source":"ibkr"`), []byte(`"source":"ibkq"`), 1)
 	if bytes.Equal(broken, good) {
 		t.Fatal("the fixture log holds no adapter input to alter")
@@ -320,11 +329,12 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		path, want string
 		missing    bool
 	}{
-		"missing":         {filepath.Join(t.TempDir(), "absent.log"), "cannot be replayed", true},
-		"empty":           {write("empty.log", nil), "cannot be replayed", false},
-		"header cut":      {write("header.log", good[:40]), "cannot be replayed", false},
-		"chain broken":    {write("broken.log", broken), "damaged", false},
-		"folder, no logs": {t.TempDir(), "holds no durable log", true},
+		"missing":               {filepath.Join(t.TempDir(), "absent.log"), "cannot be replayed", true},
+		"empty":                 {write("empty.log", nil), "cannot be replayed", false},
+		"header cut":            {write("header.log", good[:40]), "cannot be replayed", false},
+		"chain broken":          {write("broken.log", broken), "damaged", false},
+		"folder, no logs":       {t.TempDir(), "holds no durable log", true},
+		"folder, dangling link": {dangling(), "cannot be replayed", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			report, err := shadowReplayOf(t, tc.path)

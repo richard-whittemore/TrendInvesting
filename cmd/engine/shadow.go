@@ -174,6 +174,9 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	}
 	recovery, err := readShadowLog(path)
 	if err != nil {
+		// A log gone when it is opened, such as a dangling link, is
+		// missing evidence, as when the path itself is absent.
+		report.Missing = errors.Is(err, os.ErrNotExist)
 		return fail("%v", err)
 	}
 	// A torn tail is what a crash, or a copy taken while the engine runs,

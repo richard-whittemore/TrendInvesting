@@ -149,6 +149,23 @@ func TestEveryAccountNeedsASessionAndRepeatedSessionsCountOnce(t *testing.T) {
 	}
 }
 
+// TestAnInvalidAbandonedStartAloneIsNoRun checks that a header-only log
+// whose header fails is no log holding a run, so the report asks for the
+// running logs as well as the repair (docs/manual/shadow-replay.md,
+// "Reading the result").
+func TestAnInvalidAbandonedStartAloneIsNoRun(t *testing.T) {
+	logs := []LogReport{{Name: "odd.log", Abandoned: true, RecordedStrategy: "boost", RecordedRules: "1.x", RecordedVersion: "boost/1.x+n"}}
+	ClassifyRules(logs)
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", logs)
+	text := out.String()
+	if err != nil || pass || !strings.Contains(text, "no durable log holding a run was given") ||
+		!strings.Contains(text, "Repair the defect or obtain complete, valid evidence.") ||
+		!strings.Contains(text, "Copy the complete running logs and re-run.") {
+		t.Fatalf("an invalid abandoned start alone: %v, %v\n%s", pass, err, text)
+	}
+}
+
 // TestOnlyAValidAbandonedStartIsExempt checks that a header alone has
 // nothing to compare but its rules version must still be valid
 // (docs/manual/shadow-replay.md, "Logs recorded under older rules").

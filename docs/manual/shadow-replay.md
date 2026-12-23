@@ -375,7 +375,7 @@ installing this build.` It includes each instruction that applies.
 | --- | --- |
 | A log cannot be replayed to its end, a close failed the refusal check, or an older log names no account | `Repair the defect or obtain complete, valid evidence.` |
 | An undeclared difference that a declaration can cover | `Fix unintended differences. Declare only reviewed, intentional changes.` |
-| A log is missing, no log holds a run, or an account lacks a compared session | `Copy the complete running logs and re-run.` |
+| A log is missing (when named or when opened), no log holds a run, or an account lacks a compared session | `Copy the complete running logs and re-run.` |
 
 ## Logs recorded under older rules
 
@@ -625,10 +625,10 @@ load-time default applied (a Momentum configuration with no cash buffer
 keeps none, while the load path gives it the default; the test checks
 target-weight configurations, so a strategy with another configuration type
 must extend its decode and its absent-field check). `internal/shadow/shadow_test.go`
-covers the pairing of records, an input recorded twice, the declarations
-file, the masking (masked whole before a long value is shortened) and the
-rules classification. `internal/shadow/rules_test.go` checks valid and
-malformed abandoned starts beside a matching run. `internal/shadow/edges_test.go`
+covers the pairing of records, the declarations file and the masking
+(masked whole before a long value is shortened). `internal/shadow/rules_test.go`
+covers an input recorded twice, the rules classification, and valid and
+malformed abandoned starts, beside a matching run and alone. `internal/shadow/edges_test.go`
 checks the final instruction for each cause and for combined failures.
 
 `cmd/engine/shadow_fixtures_test.go` replays the committed synthetic logs

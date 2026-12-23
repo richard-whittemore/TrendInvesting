@@ -133,8 +133,14 @@ func joinRules(v []int) string {
 // tally is what the logs that decide the result hold.
 type tally struct {
 	failed, undeclared, declared int
-	missing                      int
-	canDeclare                   bool
+	// missing counts the failed logs that were a missing path or an empty
+	// folder, so it never exceeds failed: failed > missing means some
+	// supplied log could not be replayed.
+	missing int
+	// canDeclare is set when an undeclared difference is one a declaration
+	// may cover (docs/manual/shadow-replay.md, "Declaring an expected
+	// difference").
+	canDeclare bool
 	// refusedCloses counts logs holding a close the candidate refused that
 	// production's log does not record as refused the same way.
 	refusedCloses int
@@ -201,7 +207,11 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			}
 			continue
 		}
-		gating++
+		// A header-only log whose header fails is reported and fails, but
+		// holds no run, so it never counts as a log holding one.
+		if !l.Abandoned {
+			gating++
+		}
 		writeLog(line, l, "difference", &t)
 		if l.Failure != "" {
 			continue
