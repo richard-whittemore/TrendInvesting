@@ -41,6 +41,8 @@ Re-delivery closes that gap:
   left the adapter. See
   [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
 - **The adapter also records "sent" when IBKR already shows the order.**
+  The relay reads the recorded decisions for the whole reply before asking
+  IBKR about the orders. A failed read stops it before that check.
   It checks IBKR's open orders **and** its executions (an order that has
   already filled is no longer open). If either shows the tag, the adapter
   writes "sent" to disk before moving to the next order. This applies to
@@ -71,8 +73,24 @@ Re-delivery closes that gap:
   order is refused with "was already recorded as sent; run --sent again
   to finish marking it sent". The adapter also stops if an older build
   recorded your finding but left a resend permission or an "about to send"
-  mark for the same input. Finish `--sent` before settling the input with
-  `--run-ended`.
+  mark for the same input. If you were correcting a never-sent settlement
+  or retirement, a restart records that your `at-broker` mark supersedes
+  it. The adapter still waits for your reason, even after another restart.
+  Finish `--sent` before settling the input with `--run-ended`.
+
+  An older `sent` decision may have no usable input ID. The adapter
+  cannot tell which release it covered. It stops instead of acting on a
+  resend permission. Check the order history by `orderRef`. If confirmed,
+  repeat `--sent` for the stopped order. The command keeps the old line
+  and records your finding for the waiting input. Neither `--never-sent`
+  nor `retire` can override the finding on a refused order, even without
+  a mark. If unsure, keep the adapter stopped and ask for help.
+
+  Once `--sent` finishes, asking for that input again skips the confirmed
+  order even after its hand-over mark has been cleared. On restart the
+  adapter also removes any retirement an older build left queued for a
+  sent order before it clears the input. If a retirement naming the order
+  is malformed, it stops and leaves the outbox intact.
 - **An order IBKR can never accept is retired, and a retired order is never
   sent.** An order refused before "about to send" for good no longer
   wedges the adapter (the owner's decision of 2026-10-22). One whose day is
@@ -123,8 +141,9 @@ Re-delivery closes that gap:
   ended run's engine, which the fresh run's engine would refuse. It never
   settles an order that may have reached IBKR. It prints "order ID not
   settled" with the reason only for an order you must act on: one marked
-  about to be sent or allowed to be sent again; one the adapter found IBKR
-  showing (when the adapter stops with "settled as never sent, but IBKR
+  about to be sent or allowed to be sent again; one with a `sent` finding
+  that has no usable input ID; one you or the adapter found at IBKR
+  (when the adapter stops with "settled as never sent, but IBKR
   shows" it records the order `at-broker` first, before it strikes any
   retirement of it, so a stop part way still leaves it `at-broker`); one
   the ended log released more than once, since one release may have been
@@ -135,7 +154,8 @@ Re-delivery closes that gap:
   with no input or no run; and one whose last decision records a run
   that is not a run's identifier (a damaged file: check it). When any is listed it then prints "N order(s) not settled above:
   each one's sale stays attempted in the fresh run until you act on it as
-  its line says". An order simply sent (marked sent, reported on by IBKR,
+  its line says". An order simply sent (marked sent, recorded sent for
+  that input, reported on by IBKR,
   or already retired in the ended log) needs nothing of you: it is not
   listed, only counted in one line, "N order(s) the ended run sent or its
   log already retires: nothing to settle". The last line gives the count
@@ -204,9 +224,9 @@ Re-delivery closes that gap:
   the same lines against the log again before it starts, and the fresh run
   tries the sale again under the next attempt's client order ID. At the
   fresh run's start, settle the waiting input with `resolve --run-ended`
-  as before; nothing of it is sent, and a retirement still queued of an
-  order of it the adapter found at IBKR (`at-broker`) is struck off with
-  it, so it never reaches the fresh run's engine.
+  as before. Nothing from that input is sent. If you or the adapter
+  found one of its orders at IBKR, the settlement removes any queued
+  retirement for that order before it can reach the fresh run's engine.
 - **A changed input never replaces the one waiting for its reply.** If the
   adapter is asked to send an input under the ID of the one it is still
   waiting on, but with different content, it first finishes the original
@@ -293,6 +313,14 @@ and after a crash.
     covers a stop during retirement at the session cutoff.
     `test_run_ended_waits_for_an_interrupted_sent_before_clearing_the_marks`
     checks that a fresh run cannot settle the order as unsent.
+    `test_restart_preserves_unfinished_sent_after_never_sent` checks that
+    a second restart still waits for your finding.
+    `test_unidentified_sent_blocks_resend_until_checked` covers older
+    decisions without an input ID. `test_decision_read_cannot_lose_broker_confirmation`
+    checks the order of the decision and broker reads.
+    `test_completed_sent_survives_replay_and_restart` and
+    `test_restart_strikes_retirement_left_by_completed_sent` cover a completed
+    finding after the mark is cleared and after an upgrade.
   - `test_a_resend_mark_is_read_only_in_the_shape_resolve_writes`: a resend
     date in any form but `YYYY-MM-DD` (such as `20261016` or a week date)
     stops the adapter, whatever the Python version reads as a date.
@@ -438,7 +466,8 @@ The adapter's pending file, hand-over and outbox are in the [glossary](glossary.
 | What you see | What the program does | What you do |
 | --- | --- | --- |
 | The adapter stops with "was being handed to the broker when the adapter stopped" | The adapter stopped while sending that order, and IBKR shows it neither open nor executed (the order may have been taken and cancelled, or never arrived). It will not guess: it does not send that order again, or anything else, until you settle it. | Before any command, [check IBKR first](../runbooks/first-paper-order.md#d2-the-program-stopped-while-sending). Match `orderRef` to the client order ID in open orders, executions and order history. If unsure, leave the adapter stopped and ask. Do not place it by hand. **If `--sent` stopped part way, repeat only that command with the adapter stopped.** The `at-broker` mark blocks `--resend` and `--not-handed-over`, even if the file names the order. After the finding is recorded, the refusal says "was already recorded as sent; run --sent again to finish marking it sent". Leave the adapter stopped (the command refuses with "stop it first" while the adapter runs), and settle the order with the adapter's resolve command; never edit the `.handover` file by hand (the adapter refuses any value in it it does not know and stops again). From the repository: `python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR showed"`, or `--resend` in place of `--sent`. `PENDING_FILE` is the adapter's pending file (not the `.handover` file next to it). Choose: **`--sent`** if IBKR shows the order at all (working, filled or cancelled): it is never sent again. **`--resend`** only if the order's session is today (the input's recorded New York date if first recorded no later than the next NYSE session after its close, otherwise its close's New York date; both times must be readable, as [paper trading](paper-trading.md), "A paper day", specifies; for an order a fill or a cancel released, such as a momentum rebalance's buys, the session of the order that report was on, so add `--journal ENGINE_LOG`, the running engine's durable log, from which the command reads it, and without which it refuses: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept") and IBKR has no trace of it today (open orders, cancelled orders and today's trades): the adapter sends it again at its **original limit**, whatever the price has done since. Start the adapter the same day, more than 5 minutes before the session's close (from then on the adapter retires the order as session over instead of sending it: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"): the permission is dated, and an adapter started on a later day does not send the order but stops with "was allowed to be sent again on", and the order needs settling again, after checking IBKR's history for every day since: by `--not-handed-over` if IBKR shows no trace and `PENDING_FILE.not-handed-over` names the order, otherwise by `--sent`. If, after choosing `--resend`, you find the order at IBKR after all (for example the audit trail shows it accepted and then cancelled), withdraw the permission before starting the adapter: run the same command with `--sent`. That is the only change the command accepts for an order already allowed to be sent again; a second `--resend` is refused. The command refuses `--resend` for an order from an earlier session, because one that filled or was cancelled on an earlier day no longer shows in today's lists: check IBKR's order and trade history for every day since the order was committed (an Account Management activity statement or the audit trail), then mark it `--sent`, or `--not-handed-over` if IBKR shows no trace and `PENDING_FILE.not-handed-over` names the order. If IBKR shows no trace, or shows the order cancelled or expired, the engine still waits for the order, whichever of these you used, and does not plan it again by itself: follow "The engine side of an order IBKR will never report on" in the [IBKR adapter](ibkr-adapter.md#the-engine-side-of-an-order-ibkr-will-never-report-on) chapter. For a stopped hand-over, the command refuses an unknown ID. It accepts `--sent` for `"handing-over"`, a dated resend permission, `"at-broker"` or `"never-sent"` (the adapter marks an order `"sent"` when it hands it over or finds it at IBKR, and no decision is needed or can undo that mark), so a typo naming any other order changes nothing; it keeps each decision, its reason, the time (UTC) and the session date it was judged against in the file ending `.handover.decisions`. A third decision, **`--never-sent`**, is only for the order the adapter is refusing before it wrote "about to send" and always will; it is refused for any order the record marks and for any order but the one the adapter recorded it is refusing (the command names that one). An order whose day is over is retired by the adapter itself, and one IBKR can never accept as it stands is retired with `relay.py retire` ([operator](operator.md), "Retiring an order the adapter can never send"), which also tells the engine; `--never-sent` tells the engine nothing, so it is refused for an order IBKR can never accept, whose only settlement is `retire`; keep it for a refusal neither covers. See [paper trading](paper-trading.md), "What can go wrong", for when to use it and the engine-side clearance that follows. A fourth, **`--not-handed-over`**, is only for an order the adapter stopped on **before** placeOrder ("so nothing was handed to IB Gateway": the socket had closed, the clock check no longer held, or the order's number could not be saved), which it records in `PENDING_FILE.not-handed-over`: after IBKR's order history shows no order under its client order ID, it settles that order as never sent on any day, where `--resend` is accepted only in the order's own session. It is refused for any other order, including one stopped mid-send. See [paper trading](paper-trading.md), the row "IB Gateway closed the connection as an order went out". Leave the pending file alone, and do not edit the engine's log: the log is the record of what the engine committed, and the adapter asks for the waiting input's committed reply again on restart. Then start the adapter. |
-| The adapter says "was found at IBKR but --sent did not finish", or `--run-ended` says "needs --sent again" | The owner found the order at IBKR. The adapter stops even if it no longer appears in open orders or executions. The input still waits. | Keep the adapter stopped. Check the order history by `orderRef` and repeat `python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR showed"`. This keeps the original finding if already recorded. If the run ended, retry `--run-ended` after `--sent` succeeds. |
+| The adapter says "was found at IBKR but --sent did not finish", or `--run-ended` says "needs --sent again" | The owner found the order at IBKR, or an older finding lacks a usable input ID. The adapter stops even if neither broker list still shows it. The input still waits. | Keep the adapter stopped. Check the order history by `orderRef`. If unsure, stop and ask. If confirmed, repeat `python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR showed"`. This keeps the original finding if already recorded for this input. If the run ended, retry `--run-ended` after `--sent` succeeds. |
+| `--sent` or the adapter stops with "not a retirement as the relay queues one for" | A queued retirement names the order in its ID or payload but fails validation. The two may name different orders. No retirement is removed by the failed check. | Keep the adapter stopped and preserve the outbox. Check both order IDs at IBKR and have the developer investigate the entry. Do not edit or delete it. After repair, repeat an interrupted `--sent` before restarting. |
 | The adapter stops with "order ... has no session it was released in" on an input that is a fill or a cancel | The input is an order report (a fill, or a cancel or refusal from IBKR), and the engine released orders on it, such as a momentum rebalance's buys after its last sell. Such orders are dated by the session of the order the report is on, which the adapter reads from this run's durable log ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept"). That order is not in the log, or the time of the input that released it cannot be read, so the adapter cannot tell which session the new order belongs to. It sends nothing, records which order it is refusing for that input beside the pending file, and stops rather than guess. | Investigate the missing session. Follow [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal) before using `--never-sent`. A missing date alone proves nothing about delivery. If in doubt, stop for a person. After settlement the engine still holds the order as released. Follow the [engine checks for your account](ibkr-adapter.md#the-engine-side-of-an-order-ibkr-will-never-report-on) before any clearance. |
 | The adapter stops with "was settled as never sent, but IBKR shows" | IBKR shows an open order or trade for an order marked never sent. This can also happen after a retirement. The adapter will not pass over an order the broker has: it stops and sends nothing more. | Check the order at IBKR. With the adapter stopped, mark it `python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR showed"` (the only decision accepted for a never-sent order), reconcile, then start the adapter. |
 | The adapter stops naming the `.handover.decisions` file with "retirement, with no input, as" and "not a retirement as the relay records one" | A retirement in that file was recorded by an older adapter, with no input named, or edited by hand, and its reason, its detail or who retired it is not one the adapter writes (`session over` by `adapter`, or `owner retired` by the owner named, each with its reason). The adapter would have to tell the engine of that retirement again for the order now waiting, and it never sends the engine a retirement it would refuse, so it stops with nothing sent, queued or marked. | Do not guess. Restore the line from your backup; if no backup holds it, correct it to what the adapter wrote (the reason, the detail and who retired it, as the adapter's earlier stop message or the engine's log of that retirement shows), then start the adapter. If IBKR shows the order under its tag, the adapter marks it `at-broker` and stops with "was settled as never sent, but IBKR shows" (the row above): settle it with `--sent`; nothing is told to the engine, and any retirement of that order still waiting in the outbox is removed first, so `--sent` never lets one through. |

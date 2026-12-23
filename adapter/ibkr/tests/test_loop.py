@@ -3378,7 +3378,7 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(self.settle_ended_run(), 0)
         lines = printed.getvalue().splitlines()
         self.assertEqual(len(lines), 3, lines)
-        self.assertTrue(lines[0].startswith("order tw-paper-1 not settled: the relay found IBKR showing it"), lines)
+        self.assertTrue(lines[0].startswith("order tw-paper-1 not settled: the relay or the owner found it at IBKR"), lines)
         self.assertEqual(lines[1:], [
             "1 order(s) not settled above: each one's sale stays attempted in the fresh run until you act on it as "
             "its line says",

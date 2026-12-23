@@ -232,9 +232,11 @@ DECISIONS = (DECIDE_SENT, DECIDE_RESEND, DECIDE_NEVER_SENT, DECIDE_NOT_HANDED_OV
 # relay's own for an order whose session is over, the owner's (retire) for
 # one IBKR can never accept as it stands. The owner's decision of 2026-10-22.
 DECIDE_RETIRED = "retired"
-# The relay's record, among the decisions, that IBKR showed an order settled
-# never sent (AT_BROKER): kept after the mark is cleared with its input.
+# The relay or owner found a never-sent order at IBKR. Only the relay's
+# own observation carries this reason. Keep its recorded wording so a
+# restart recognises it (docs/manual/redelivery.md, "What it does").
 DECIDE_AT_BROKER = "at-broker"
+BROKER_OBSERVATION = "IBKR shows an open order or execution under its tag"
 RECORDED_DECISIONS = DECISIONS + (DECIDE_RETIRED, DECIDE_AT_BROKER)
 # The recorded decisions that settle an order as never sent.
 NEVER_SENT_DECISIONS = (DECIDE_NEVER_SENT, DECIDE_NOT_HANDED_OVER, DECIDE_RETIRED)
@@ -1421,22 +1423,38 @@ class Relay:
         marks = self._pending.handovers()
         broker = None
         releases = list(released_orders(reply))
+        # Read once for the whole reply before asking IBKR. A failed read
+        # after a match could leave a resend permission in force after
+        # cancellation hides the order (docs/manual/redelivery.md, "What it does").
+        decisions = self._pending.decisions() if releases else []
+        input_id = envelope.get("id")
         for order in releases:
             cid = order["client_order_id"]
             mark = marks.get(cid)
-            if cid in self._sent or mark == SENT:
+            last = _last_decided(decisions, cid, input_id)
+            decided = last.get("decision")
+            unfinished = _sent_pending(mark, last)
+            if mark == SENT or (decided == DECIDE_SENT and not unfinished):
+                # A completed --sent survives clearing the input. An older
+                # writer could leave a retirement queued beside SENT. Finish
+                # the strike before the outbox drains (ADR 0026, "The adapter").
+                with self._step:
+                    self._require_held()
+                    _strike_retirements(self._pending, cid)
+                self._sent.add(cid)
+                continue
+            if cid in self._sent:
                 continue
             if broker is None:
                 broker = _tags(self._broker_orders())
-            last = _last_decided(self._pending, cid, envelope.get("id"))
-            unfinished = _sent_pending(mark, last)
-            if unfinished or (mark in (None, NEVER_SENT, AT_BROKER) and last == DECIDE_AT_BROKER):
-                # An earlier build could leave a resend permission beside
-                # the owner's finding. Stop even if a cancellation now
-                # hides the order (docs/manual/redelivery.md, "What it does").
+            if unfinished or (mark in (None, NEVER_SENT, AT_BROKER) and decided == DECIDE_AT_BROKER):
+                # Finish the relay's record or preserve the owner's interrupted
+                # --sent, even beside an older build's resend permission.
+                # Only --sent lifts the stop, whatever IBKR shows now
+                # (docs/manual/redelivery.md, "What it does").
                 with self._step:
                     self._require_held()
-                    _record_at_broker(self._pending, cid, envelope.get("id"), self._now(), self._today())
+                    _record_at_broker(self._pending, cid, input_id, self._now(), self._today(), decisions)
                 raise NeverSentAtBroker(cid, unfinished=unfinished)
             if mark is None:
                 # A retirement a stop left unmarked is finished before the
@@ -1446,8 +1464,8 @@ class Relay:
                 # the lock (Relay.close), and judged on what IBKR shows first.
                 with self._step:
                     self._require_held()
-                    if _finish_retirement(self._pending, order, envelope.get("id"), self._now(), self._today(),
-                                          cid in broker):
+                    if _finish_retirement(self._pending, order, input_id, self._now(), self._today(),
+                                          cid in broker, decisions):
                         mark = AT_BROKER if cid in broker else NEVER_SENT
             if mark == AT_BROKER:
                 # IBKR showed it: only the owner's --sent lifts the stop.
@@ -1460,7 +1478,7 @@ class Relay:
                 if cid in broker:
                     with self._step:
                         self._require_held()
-                        _record_at_broker(self._pending, cid, envelope.get("id"), self._now(), self._today())
+                        _record_at_broker(self._pending, cid, input_id, self._now(), self._today(), decisions)
                     raise NeverSentAtBroker(cid)
                 continue
             if cid in broker:
@@ -1472,6 +1490,7 @@ class Relay:
                 with self._step:
                     self._require_held()
                     self._pending.mark(cid, SENT)
+                    _strike_retirements(self._pending, cid)
                 self._sent.add(cid)
                 continue
             if mark == HANDING_OVER:
@@ -1736,10 +1755,8 @@ def _resolve(pending, client_order_id, decision, reason, today, engine_log_path=
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "session_date": today.isoformat(),
                 "input_id": awaiting.get("id") if isinstance(awaiting, dict) else None}
     mark = marks.get(client_order_id)
-    if decision != DECIDE_SENT and (mark in (HANDING_OVER, AT_BROKER) or resend_date(mark) is not None):
-        if _last_decided(pending, client_order_id, recorded["input_id"]) == DECIDE_SENT:
-            raise ResolveRefused("order {} was already recorded as sent; run --sent again to finish marking it sent".format(
-                client_order_id))
+    if decision != DECIDE_SENT and mark not in (SENT, NEVER_SENT):
+        _refuse_if_sent(pending, client_order_id, recorded["input_id"], mark)
         if mark == AT_BROKER:
             raise ResolveRefused("order {} is marked at-broker; only --sent settles it after checking IBKR".format(
                 client_order_id))
@@ -1795,7 +1812,8 @@ def _resolve(pending, client_order_id, decision, reason, today, engine_log_path=
         # pass (docs/manual/redelivery.md, "What it does").
         if mark != AT_BROKER:
             pending.mark(client_order_id, AT_BROKER)
-        if _last_decided(pending, client_order_id, recorded["input_id"]) != DECIDE_SENT:
+        last = _last_decided(pending.decisions(), client_order_id, recorded["input_id"])
+        if last.get("decision") != DECIDE_SENT or last.get("input_id") != recorded["input_id"]:
             pending.record_decision(recorded)
         _strike_retirements(pending, client_order_id)
         pending.mark(client_order_id, SENT)
@@ -1876,7 +1894,7 @@ def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_
     pending.mark(cid, NEVER_SENT)
 
 
-def _finish_retirement(pending, order, input_id, now, today, at_broker):
+def _finish_retirement(pending, order, input_id, now, today, at_broker, decisions):
     """Finish a retirement of cid that a stop left unmarked, and say whether one was begun.
 
     retire_order records the retirement for the engine first (the outbox),
@@ -1911,7 +1929,7 @@ def _finish_retirement(pending, order, input_id, now, today, at_broker):
     never sent one it would refuse (fail closed, AGENTS.md).
     """
     cid = order["client_order_id"]
-    retired = [d for d in pending.decisions()
+    retired = [d for d in decisions
                if d.get("client_order_id") == cid and d.get("decision") == DECIDE_RETIRED]
     own = any(d.get("input_id") == input_id for d in retired)
     unknown = not own and bool(retired) and not retired[-1].get("input_id")
@@ -1925,7 +1943,7 @@ def _finish_retirement(pending, order, input_id, now, today, at_broker):
     if at_broker:
         # IBKR shows the order, so it was never retired, whatever was queued
         # (ADR 0026, amended 2026-10-22, "The adapter"; fail closed, AGENTS.md).
-        _record_at_broker(pending, cid, input_id, now, today)
+        _record_at_broker(pending, cid, input_id, now, today, decisions)
         return True
     if unknown and entry is None:
         reason, detail, by = _recorded_retirement(pending, retired[-1])
@@ -1947,7 +1965,7 @@ def _retirements_of(entries, cid):
             and (e["id"] == RETIRED_ID + cid or e["id"].startswith(RETIRED_ID + cid + ":"))]
 
 
-def _record_at_broker(pending, cid, input_id, now, today):
+def _record_at_broker(pending, cid, input_id, now, today, decisions):
     """Preserve the broker finding and strike any retirement before the relay stops (NeverSentAtBroker).
 
     The broker's word wins over the settlement (fail closed, AGENTS.md): in
@@ -1968,11 +1986,11 @@ def _record_at_broker(pending, cid, input_id, now, today):
     cancelled order (docs/manual/redelivery.md, "What it does").
     """
     mark = pending.handovers().get(cid)
-    last = _last_decided(pending, cid, input_id)
+    last = _last_decided(decisions, cid, input_id)
     unfinished = _sent_pending(mark, last)
-    if last != DECIDE_AT_BROKER and (not unfinished or last in NEVER_SENT_DECISIONS):
-        reason = ("the owner's --sent marked the order at-broker" if unfinished else
-                  "IBKR shows an open order or execution under its tag")
+    decided = last.get("decision")
+    if decided != DECIDE_AT_BROKER and (not unfinished or decided in NEVER_SENT_DECISIONS):
+        reason = "the owner's --sent marked the order at-broker" if unfinished else BROKER_OBSERVATION
         pending.record_decision({"client_order_id": cid, "decision": DECIDE_AT_BROKER,
                                  "reason": reason, "at": _stamp(now),
                                  "session_date": today.isoformat(), "input_id": input_id})
@@ -1985,27 +2003,56 @@ def _sent_pending(mark, last):
     """Whether the record shows an interrupted --sent (docs/manual/redelivery.md, "What it does").
 
     The relay records its own finding before AT_BROKER, the owner after.
+    A decision preserving the owner's mark over a never-sent settlement
+    is not an independent broker observation and cannot lift the stop.
     An older writer could leave the owner's finding beside HANDING_OVER
     or a dated resend permission.
     """
     if mark == AT_BROKER:
-        return last != DECIDE_AT_BROKER
-    return last == DECIDE_SENT and (mark == HANDING_OVER or resend_date(mark) is not None)
+        return last.get("decision") != DECIDE_AT_BROKER or last.get("reason") != BROKER_OBSERVATION
+    if mark is None:
+        return _unidentified_sent(last)
+    return mark != SENT and last.get("decision") == DECIDE_SENT
 
 
-def _last_decided(pending, cid, input_id):
-    """The last decision for cid, or None if absent or recorded for a different input."""
-    last = None
-    for d in pending.decisions():
-        if d.get("client_order_id") == cid:
-            last = d
-    return last["decision"] if last is not None and last.get("input_id") == input_id else None
+def _unidentified_sent(decision):
+    """A sent finding without a usable input ID blocks sending but cannot confirm this input (ADR 0027 §4)."""
+    input_id = decision.get("input_id")
+    return decision.get("decision") == DECIDE_SENT and not (_is_text(input_id) and INPUT_ID_SHAPE.fullmatch(input_id))
+
+
+def _last_decided(decisions, cid, input_id):
+    """The last decision for cid on this input, including ambiguous older sent findings (ADR 0027 §4)."""
+    for d in reversed(decisions):
+        if d["client_order_id"] == cid and (d.get("input_id") == input_id or _unidentified_sent(d)):
+            return d
+    return {}
+
+
+def _refuse_if_sent(pending, cid, input_id, mark):
+    """Keep a refusal from overriding a sent finding, even after the marks clear (ADR 0027 §4)."""
+    if _last_decided(pending.decisions(), cid, input_id).get("decision") == DECIDE_SENT:
+        action = ("keep the adapter stopped and check its records against IBKR" if mark is None else
+                  "run --sent again to finish marking it sent")
+        raise ResolveRefused("order {} was already recorded as sent; {}".format(cid, action))
 
 
 def _strike_retirements(pending, cid):
-    """Strike off every retirement of cid still in the outbox, in either ID form, in one write (_retirements_of)."""
+    """Strike only verified retirements of cid, in one write (ADR 0026, "The adapter").
+
+    Either ID can implicate this order. Preserve the outbox on disagreement
+    (docs/manual/redelivery.md, "What can go wrong").
+    """
     outbox = Outbox(pending.path + OUTBOX_SUFFIX)
-    outbox.strike_all([e["id"] for e in _retirements_of(outbox.load(), cid)])
+    queued, malformed = _queued_retirements(outbox.load())
+    for entry in malformed:
+        if cid in _orders_retired(entry):
+            raise HandoverRecordInvalid(
+                "{} holds entry {} naming order {!r} in its payload: not a retirement as the relay queues one "
+                "for {}. Keep the adapter stopped and the outbox intact; check IBKR and have the entry "
+                "investigated before continuing (docs/manual/redelivery.md)".format(
+                    outbox.path, entry["id"], entry["payload"].get("client_order_id"), cid))
+    outbox.strike_all([e["id"] for e in queued if e["payload"]["client_order_id"] == cid])
 
 
 def _recorded_retirement(pending, d):
@@ -2211,6 +2258,7 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
                                  "accept ({}): fix that cause and start the adapter again, or settle the order "
                                  "with resolve --never-sent (docs/manual/redelivery.md)".format(
                                      client_order_id, refusal["reason"]))
+        _refuse_if_sent(pending, client_order_id, waiting.get("id"), None)
         retire_order(pending, refusal["order"], RETIRED_BY_OWNER, reason, by, (now or _utc_now)(),
                      today or _session_today(), waiting.get("id"))
     finally:
@@ -2314,8 +2362,9 @@ def earlier_run(pending, engine_log_path):
                         and _is_text(envelope["payload"].get("client_order_id"))]
             # Either the owner or the relay can have recorded the finding
             # before a stop left the previous mark on disk.
+            decisions = pending.decisions()
             unsent = tuple((cid, marks.get(cid)) for cid in released if marks.get(cid) not in (SENT, AT_BROKER)
-                           and _last_decided(pending, cid, input_id) not in (DECIDE_AT_BROKER, DECIDE_SENT))
+                           and _last_decided(decisions, cid, input_id).get("decision") not in (DECIDE_AT_BROKER, DECIDE_SENT))
             return EarlierRun(input_id, os.path.basename(path), True, unsent, run)
     return EarlierRun(input_id, sent_to["log"] if sent_to is not None else None, False, (), run)
 
@@ -2350,7 +2399,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     session), recorded while that run's engine decided, and every
     retirement of an order the fresh run's log (engine_log_path) did not
     release, an earlier run's however old, which the fresh run's engine
-    would refuse, or of an order of the input the relay found IBKR showing
+    would refuse, or of an order of the input the relay or owner found at IBKR
     (at-broker, which a stop before its strike left queued), which no
     engine is ever told; only the fresh run's log is read for those, so no
     log older than the session-bounded walk is. Each is recorded
@@ -2433,8 +2482,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "adapter records it before it saves the input, so the pending file is not as the adapter writes "
                 "it; check it against the engine's logs and IBKR before starting".format(input_id, pending.run_path))
         marks = pending.handovers()
+        decisions = pending.decisions()
         for cid, mark in marks.items():
-            if _sent_pending(mark, _last_decided(pending, cid, input_id)):
+            if _sent_pending(mark, _last_decided(decisions, cid, input_id)):
                 raise ResolveRefused("order {} needs --sent again before --run-ended can clear the hand-over record".format(
                     cid))
         outbox = Outbox(pending.path + OUTBOX_SUFFIX)
@@ -2443,13 +2493,13 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         earlier = set()
         for path in _earlier_logs(pending, engine_log_path, waiting):
             earlier |= released_client_order_ids(path)
-        # An order the relay found IBKR showing (AT_BROKER, or its decision
+        # An order the relay or owner found at IBKR (AT_BROKER, or its decision
         # says so: a stop before the mark) is never retired, and the fresh
         # run's engine never released it, so a retirement of it a stop left
         # queued is settled with the input too (ADR 0026, amended
         # 2026-10-22, "The adapter"; fail closed, AGENTS.md).
         at_broker = {cid for cid, mark in marks.items() if mark == AT_BROKER}
-        at_broker |= {d["client_order_id"] for d in pending.decisions()
+        at_broker |= {d["client_order_id"] for d in decisions
                       if d["decision"] == DECIDE_AT_BROKER and d.get("input_id") == input_id}
         # A queued retirement names the order it retires, so it is judged
         # by the outbox and the fresh run's own log alone, never by walking
@@ -2459,7 +2509,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # release the order, refuses (internal/targetweight
         # RetirementVerdict), so it is settled with the input too; one of an
         # order the fresh run released is its own, and stays, unless the
-        # relay found IBKR showing it (ADR 0026, amended 2026-10-22, "The
+        # relay or owner found it at IBKR (ADR 0026, amended 2026-10-22, "The
         # adapter"; fail closed, AGENTS.md). So a log older than the
         # session-bounded walk (run_logs) is never read here, and archiving
         # one never blocks the settlement.
@@ -2548,7 +2598,7 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
 
     The records that show an order never sent (fail closed, AGENTS.md):
     for the waiting input's orders, the write-ahead record leaves it
-    unmarked (NEVER_SENT_UNMARKED, or NEVER_SENT_REFUSED when the relay
+    unmarked with no sent finding (NEVER_SENT_UNMARKED, or NEVER_SENT_REFUSED when the relay
     recorded refusing it), or marks it never sent with the owner's or the
     adapter's decision for it the last recorded (NEVER_SENT); for an earlier
     input's, whose marks were cleared with it, the last decision recorded for
@@ -2557,7 +2607,7 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     its run: one recorded with neither (by a relay before the fields, or by
     hand) never is. Every other order is refused, never settled: one marked
     handed over, allowed to be sent again, sent, or at the broker (the relay
-    found IBKR showing it, AT_BROKER, or its last decision says so), one the
+    or owner found it at IBKR, AT_BROKER, or its last decision says so), one the
     log released more than once (one release may have been sent), one whose
     last decision another run recorded (its "run" is not this log's), or
     records a "run" that is not a run's identifier, a never-sent mark no
@@ -2565,7 +2615,7 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     input or no run, and one the ended log or
     the outbox shows IBKR reported on (so it was sent) or the log already
     retires. Of these, the refusals the owner must act on carry their reason
-    (EndedRunSettlement.refused); an order simply sent (marked sent,
+    (EndedRunSettlement.refused); an order simply sent (marked or recorded sent,
     reported on as the records expect, retired in the log, or an earlier
     input's with no never-sent decision) is only counted
     (EndedRunSettlement.sent), so no refusal is lost among them.
@@ -2796,7 +2846,7 @@ def _never_sent_evidence(cid, released_by, waiting, mark, last, refusal, retired
     """
     decided = last.get("decision") if last is not None else None
     if mark == AT_BROKER or decided == DECIDE_AT_BROKER:
-        return ("the relay found IBKR showing it (at-broker), so it was sent; mark it sent with relay.py resolve "
+        return ("the relay or the owner found it at IBKR (at-broker), so it was sent; mark it sent with relay.py resolve "
                 "--sent once checked"), None
     if mark == HANDING_OVER or resend_date(mark) is not None:
         return "it is marked {!r}, so it may have reached IBKR".format(mark), None
@@ -2810,6 +2860,11 @@ def _never_sent_evidence(cid, released_by, waiting, mark, last, refusal, retired
     if last is not None and "run" in last and last["run"] != run:
         return ("its last decision was recorded in run {}, not the ended log's run {}, so it is not this run's "
                 "evidence").format(last["run"], run), None
+    if decided == DECIDE_SENT:
+        if _unidentified_sent(last):
+            return "a sent finding has no usable input ID; check the order history at IBKR before proceeding", None
+        if last["input_id"] == released_by and mark is None:
+            return "", None
     claims_never_sent = (mark == NEVER_SENT or mark is None and waiting
                          or decided in NEVER_SENT_DECISIONS and last.get("input_id") == released_by)
     if cid in reported:
