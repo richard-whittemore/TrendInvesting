@@ -2345,7 +2345,16 @@ window is open the failure is recorded and nothing is sent.
   systemd refused the start, which systemd does not hand to the hook) is paged
   at that firing (unless its failure was already paged), and the
   state-at-start page, while a session is near, names every failed trading unit, so a reporter
-  restarted after the failure still tells you. The page of a unit that was not
+  restarted after the failure still tells you. For the engine, the adapter or
+  the Gateway, an answer that is not evidence (an empty `ActiveState=`, or a
+  state systemd does not define) fails the check instead, as a systemctl
+  that cannot be run does: there is no unit-failure backup page, reminder or
+  resolution at that firing, the data job's included, so every open page is
+  kept untouched, the firing fails and no outside heartbeat ping is sent. The
+  state-at-start page is separate: it can still name a failed unit whose
+  answer was usable. For a unit that is only resolved (the data job, the Flex reader,
+  the port guard), such an answer is logged and retried at the next firing,
+  keeps its page, and holds back nothing. The page of a unit that was not
   failed at the firing's start is resolved; a page sent, or a failed run of
   the same failure recorded, after the firing started is left for the next
   firing, so a unit that fails again while a firing runs keeps its failure record
