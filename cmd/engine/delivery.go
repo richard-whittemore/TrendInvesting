@@ -21,9 +21,13 @@ type loggedInput struct {
 	log   string
 }
 
-// deliveryContent returns what the file supplied, including the exact
-// payload bytes. Only the sequence and the two run stamps are assigned
-// by the engine (ADR 0027, "re-delivery on request").
+// deliveryContent returns what is compared between two inputs under one
+// ID, including the exact payload bytes. The sequence and the two run
+// stamps are left out, since they differ between runs of the same input.
+// Every other field is compared, including those the engine assigns (the
+// envelope version, and for Flex the type, schema version, source and
+// times), so a build that changes one turns a copy from an earlier
+// build's log into a conflict (ADR 0027, "re-delivery on request").
 func deliveryContent(in event.Envelope) []byte {
 	in.Sequence, in.StrategyVersion, in.ConfigurationHash = 0, "", ""
 	return event.CanonicalEnvelopeBytes(in)

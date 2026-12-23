@@ -121,8 +121,10 @@ func openFlexLedger(opts options, comp composition, recovered *journal.Recovery,
 	return l, nil
 }
 
-// pending returns the Flex inputs not yet journalled in this run: the
-// ledger's records, the costs, then the status. The status is read first:
+// pending returns every decoded Flex input in delivery order: the ledger's
+// records, the costs, then the status, including those already journalled,
+// whose copy and conflict checks deliver makes at their turn (ADR 0027,
+// amendment "re-delivery on request"). The status is read first:
 // the reader writes its ledger and its costs before the status saying
 // "read" (adapter/ibkr/flex.py, read_once), so a ledger and a costs ledger
 // read after the status hold every transfer and cost that status covers,
@@ -171,8 +173,11 @@ func (l *flexLedger) pending() []event.Envelope {
 	return out
 }
 
-// skipCopy identifies the file that supplied a conflict. Transfers and
-// costs can carry the same ID, so the ID alone is ambiguous (ADR 0027).
+// skipCopy reports whether in is an identical copy of an input this run
+// holds, which is skipped; a different input under its ID is an error
+// naming the file that supplied it, since transfers and costs can carry
+// the same ID and the ID alone is ambiguous (ADR 0027, amendment
+// "re-delivery on request").
 func (l *flexLedger) skipCopy(in event.Envelope) (bool, error) {
 	_, found, err := l.delivered.lookup(in, l.recorder, l.logName)
 	if err == nil {
@@ -232,8 +237,11 @@ func (l *flexLedger) envelope(id, eventType string, version uint32, at time.Time
 // deliver applies every pending Flex input through engine at the sequence
 // the adapter's input names, returning the sequence the adapter's input is
 // recorded at, as operatorInbox.deliver does. An input the handler refused
-// was journalled, is said, and is not delivered again. A recording failure
-// stops delivery even if a prefix committed and spent the sequence (ADR 0027).
+// was journalled, is said, and is not delivered again. An identical copy of
+// a held input is skipped; a different input under a held ID stops
+// delivery at its turn, after the inputs before it (ADR 0027, amendment
+// "re-delivery on request"). A recording failure stops delivery even if a
+// prefix committed and spent the sequence (ADR 0027).
 func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input event.Envelope) (sequence uint64, failed error) {
 	next, ok := engine.Next()
 	if !ok || next != input.Sequence {

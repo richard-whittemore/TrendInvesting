@@ -308,10 +308,12 @@ log locations and sequence numbers. That happens in two ways:
   resume would apply both. The message starts `-resume <log>:` and ends
   `so the run cannot start`.
 
-Moving an inbox file aside clears neither refusal. In the two-logs case, a
-log an older build wrote can already hold the contradiction. A resume never
-reads another build's log: a resume across builds is refused before this
-check. The same input in an original log and in the run that resumed it is
+Moving an inbox file aside clears neither refusal. A run cannot resume
+across builds, but the two-logs comparison reads every log in the folder,
+older builds' included, and runs before the resume's build check, so it
+can report a contradiction an older build's log holds even when the resume
+asked for would be refused for crossing builds. Only the check of the
+resumed log itself runs after the build check. The same input in an original log and in the run that resumed it is
 not a contradiction: they start normally. Shadow replay checks each log
 alone, so it does not find a disagreement between two logs.
 

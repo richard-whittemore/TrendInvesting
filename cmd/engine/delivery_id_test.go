@@ -548,16 +548,14 @@ func TestAResumeRefusesContradictoryInputsWithoutDeliveryFlags(t *testing.T) {
 	}
 }
 
-// A record under an ID the run already holds that this build cannot decode
-// stops the run with no note at its turn: whether it is a copy cannot be
-// established, so it may not settle and let later records run (ADR 0027,
-// AGENTS.md rule 5).
-func TestUndecodableRecordUnderDeliveredIDStops(t *testing.T) {
-	on, _ := switchPair(t)
+// A file the engine cannot decode stops the run at its turn with no note,
+// whatever ID it claims: whether it repeats or contradicts an input the
+// run holds cannot be established, so it may not settle and let later
+// records run (ADR 0027, "re-delivery on request"; AGENTS.md rule 5).
+func TestUndecodableRecordStops(t *testing.T) {
+	on, off := switchPair(t)
 	later := operatorRecord(t, on.At.Add(time.Hour))
-	d := startDeliveryRun(t, deliveryOptions(t))
-	writeFile(t, filepath.Join(d.inbox.dir, "0.json"), string(on.Encode()))
-	d.exchange(t, "first", on.ID, "first")
+	unrelated := operatorRecord(t, on.At.Add(2*time.Hour))
 	var fields map[string]any
 	if err := json.Unmarshal(on.Encode(), &fields); err != nil {
 		t.Fatal(err)
@@ -567,12 +565,48 @@ func TestUndecodableRecordUnderDeliveredIDStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(d.inbox.dir, "a.json"), string(changed))
-	writeFile(t, filepath.Join(d.inbox.dir, "b.json"), string(later.Encode()))
-	d.exchange(t, "next")
-	requireText(t, d.guard.failure(), "a.json", on.ID)
-	d.checkNotes(t, "a.json", false)
+	for _, c := range []struct{ name, file string }{
+		{"ChangedSchemaUnderAHeldID", string(changed)},
+		{"SecondRecordUnderAHeldID", string(unrelated.Encode()) + string(off.Encode())},
+		{"NotARecord", "not a record"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := startDeliveryRun(t, deliveryOptions(t))
+			writeFile(t, filepath.Join(d.inbox.dir, "0.json"), string(on.Encode()))
+			d.exchange(t, "first", on.ID, "first")
+			writeFile(t, filepath.Join(d.inbox.dir, "a.json"), c.file)
+			writeFile(t, filepath.Join(d.inbox.dir, "b.json"), string(later.Encode()))
+			d.exchange(t, "next")
+			requireText(t, d.guard.failure(), "a.json", "cannot be decoded")
+			d.checkNotes(t, "a.json", false)
+			d.checkNotes(t, "b.json", false)
+		})
+	}
+}
+
+// A file that cannot be opened stops the run at its turn: the file before
+// it is delivered, and the file after it and the adapter's input are not.
+func TestUnreadableRecordStopsTheDelivery(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	first := operatorRecord(t, time.Date(2024, time.January, 2, 15, 0, 0, 0, time.UTC))
+	second := operatorRecord(t, first.At.Add(time.Hour))
+	third := operatorRecord(t, first.At.Add(2*time.Hour))
+	d := startDeliveryRun(t, deliveryOptions(t))
+	writeFile(t, filepath.Join(d.inbox.dir, "a.json"), string(first.Encode()))
+	unreadable := filepath.Join(d.inbox.dir, "b.json")
+	writeFile(t, unreadable, string(second.Encode()))
+	if err := os.Chmod(unreadable, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o600) })
+	writeFile(t, filepath.Join(d.inbox.dir, "c.json"), string(third.Encode()))
+	d.exchange(t, "adapter", first.ID)
+	requireText(t, d.guard.failure(), "read the operator record b.json")
+	d.checkNotes(t, "a.json", true)
 	d.checkNotes(t, "b.json", false)
+	d.checkNotes(t, "c.json", false)
 }
 
 // A record that cannot be read stops the run at its turn, so records

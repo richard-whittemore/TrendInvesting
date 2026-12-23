@@ -321,32 +321,26 @@ func TestWrongAccountKillSwitchIsDeliveredButRefused(t *testing.T) {
 	}
 }
 
-// TestAnOperatorRecordTheEngineRefusesIsNoted: a record the engine cannot
-// decode is never delivered, and one the run refuses (another account's) is
-// journalled as delivered with no effect; each is noted, with why, in the
-// engine's notes folder, never retried, and the adapter's input is decided
-// as usual.
+// TestAnOperatorRecordTheEngineRefusesIsNoted: a record the run refuses
+// (another account's) is journalled as delivered with no effect, noted, with
+// why, in the engine's notes folder, never retried, and the adapter's input
+// is decided as usual. A file the engine cannot decode stops the run instead
+// (TestUndecodableRecordStops).
 func TestAnOperatorRecordTheEngineRefusesIsNoted(t *testing.T) {
 	dir := t.TempDir()
 	opts := inboxOptions(t, dir)
 	stop := startEngine(t, opts)
 	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
 	feed.sessions(0, 1)
-	damaged := filepath.Join(opts.operatorDir, "20240103T190000Z-operator.kill-switch.json")
-	if err := os.WriteFile(damaged, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	other := writeKillSwitch(t, opts.operatorDir, "ira", boostSession(1).Add(-time.Hour), true)
 	feed.sessions(1, 3)
 	_ = feed.client.Close()
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]string{damaged: "decode the operator record", filepath.Join(opts.operatorDir, other.FileName()): "kill switch for account"} {
-		note, err := os.ReadFile(noteFor(opts.operatorDir, filepath.Base(path), refusedSuffix))
-		if err != nil || !strings.Contains(string(note), want) {
-			t.Errorf("%s: note %q (%v), want it to say %q", path, note, err, want)
-		}
+	note, err := os.ReadFile(noteFor(opts.operatorDir, other.FileName(), refusedSuffix))
+	if err != nil || !strings.Contains(string(note), "kill switch for account") {
+		t.Errorf("%s: note %q (%v), want it to say %q", other.FileName(), note, err, "kill switch for account")
 	}
 	inputs := operatorInputs(recoverFile(t, opts.logPath).Entries)
 	if len(inputs) != 1 || inputs[0].ID != other.ID {

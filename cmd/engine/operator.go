@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -73,14 +71,18 @@ const operatorClockSkew = 5 * time.Minute
 // time later than the engine's clock, beyond operatorClockSkew, would order
 // every truthful instruction before it, so it is never delivered.
 //
-// A record the engine cannot decode, or that states a time more than
-// operatorClockSkew ahead of the engine's clock, is never delivered; one
-// the run refuses is journalled as delivered with no effect. Each is noted
-// under its file name in the engine's notes folder (operatorNotesDir,
-// refusedSuffix) and on the engine's output, and
-// never delivered again. An inbox the engine cannot list, or a record in it
-// the engine cannot open, may hide a kill switch, so the run stops (fail
-// closed, ADR 0019), as for a notes folder it cannot list. A record whose
+// A record that states a time more than operatorClockSkew ahead of the
+// engine's clock is never delivered; one the run refuses is journalled as
+// delivered with no effect. Each is noted under its file name in the
+// engine's notes folder (operatorNotesDir, refusedSuffix) and on the
+// engine's output, and never delivered again. A file the engine cannot
+// decode may repeat or contradict an input the run holds, which cannot be
+// established, so it gets no note and stops the run at its turn (ADR 0027,
+// amendment "re-delivery on request"; docs/manual/operator.md, "The
+// operator inbox"). An inbox the engine cannot list, or a record in it the
+// engine cannot open, may hide a kill switch, so the run stops (fail
+// closed, ADR 0019), as for a notes folder it cannot list; a record it
+// cannot open stops it at its turn. A record whose
 // input the recorder did not take (a
 // failed write or flush, which ends the log, ADR 0027 §3, or the recorder's
 // record bound or emission ceiling, ADR 0017) gets no note, and the run
@@ -113,9 +115,11 @@ type operatorInbox struct {
 	configurationHash string
 }
 
-// openOperatorInbox checks -operator names a directory and gathers the IDs
-// of the operator inputs every log in the directory of -log records, so none
-// is delivered twice.
+// openOperatorInbox checks -operator names a directory and gathers the
+// first operator input under each ID from every log in the directory of
+// -log, so none is delivered twice. A directory whose logs hold two
+// different operator inputs under one ID refuses the start (ADR 0027,
+// amendment "re-delivery on request").
 func openOperatorInbox(opts options, comp composition, out io.Writer) (*operatorInbox, error) {
 	info, err := os.Stat(opts.operatorDir)
 	if err != nil {
@@ -154,12 +158,9 @@ func openOperatorInbox(opts options, comp composition, out io.Writer) (*operator
 type inboxRecord struct {
 	name string
 	operator.Record
-	// undecodable is why the file is not a record; it is refused at its
+	// undecodable is why the file is not a record; it stops the run at its
 	// turn.
 	undecodable error
-	// claimed are the IDs an undecodable file names, under any casing of
-	// "id": one the run already holds stops the run at its turn.
-	claimed []string
 	// unreadable is why the file could not be read; it stops the run at
 	// its turn.
 	unreadable error
@@ -214,8 +215,7 @@ func (b *operatorInbox) pending() ([]inboxRecord, error) {
 			}
 			var decodeErr error
 			if r, decodeErr = operator.Decode(raw); decodeErr != nil {
-				// Refused at its turn, so a stop before it leaves it unsettled.
-				records = append(records, inboxRecord{name: name, undecodable: decodeErr, claimed: claimedIDs(raw)})
+				records = append(records, inboxRecord{name: name, undecodable: decodeErr})
 				continue
 			}
 			b.decoded[name] = r
@@ -261,13 +261,11 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 			return next, r.unreadable
 		}
 		if r.undecodable != nil {
-			if id, held := b.holds(r.claimed); held {
-				// Whether it is a copy cannot be established, so it is
-				// neither noted nor passed (ADR 0027; AGENTS.md rule 5).
-				return next, fmt.Errorf("engine: operator record %s claims %s, which the run already holds, but cannot be decoded (%w), so it is not settled and the run stops for a person to investigate", r.name, id, r.undecodable)
-			}
-			b.refuse(r.name, r.undecodable)
-			continue
+			// What it names cannot be established, so it may repeat or
+			// contradict an input the run holds: it is neither noted nor
+			// passed (ADR 0027, amendment "re-delivery on request";
+			// AGENTS.md rule 5).
+			return next, fmt.Errorf("engine: operator record %s cannot be decoded (%w), so it is not settled and the run stops for a person to investigate", r.name, r.undecodable)
 		}
 		// An ID the run already holds is checked before the clock, so a
 		// conflicting record is never settled by a refusal note (ADR 0027).
@@ -288,49 +286,6 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 		next = after
 	}
 	return next, nil
-}
-
-// holds returns the first of ids that an earlier log or this run holds.
-func (b *operatorInbox) holds(ids []string) (string, bool) {
-	for _, id := range ids {
-		if _, ok := b.delivered[id]; ok {
-			return id, true
-		}
-		if b.recorder != nil {
-			if _, ok := b.recorder.Committed(id); ok {
-				return id, true
-			}
-		}
-	}
-	return "", false
-}
-
-// claimedIDs returns every string value of a top-level key matching "id"
-// in any casing, as encoding/json would match it, repeats included, so a
-// file claiming a held ID under any of them is caught. A file that is not
-// a JSON object claims none.
-func claimedIDs(raw []byte) []string {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil
-	}
-	var ids []string
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return ids
-		}
-		key, _ := tok.(string)
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return ids
-		}
-		var id string
-		if strings.EqualFold(key, "id") && json.Unmarshal(value, &id) == nil && id != "" {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 // skipCopy settles only an identical copy. Neither kind of note may
