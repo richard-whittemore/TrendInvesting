@@ -3,6 +3,7 @@ package journalquery_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -80,4 +81,56 @@ func (f *faultReader) Read(p []byte) (int, error) {
 	n := copy(p, f.rest)
 	f.rest = f.rest[n:]
 	return n, nil
+}
+
+// TestAReadFaultInADurableLogIsNotReportedAsDamage keeps inaccessible
+// evidence apart from damaged evidence: a fault after the header of a
+// durable log says the log cannot be read, never that it does not verify
+// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
+func TestAReadFaultInADurableLogIsNotReportedAsDamage(t *testing.T) {
+	fault := errors.New("disk fault")
+	// A log longer than the stream's peek, so the fault comes after the
+	// log has been recognised as a durable log and recovery has begun.
+	var recs []rec
+	for len(buildLog(t, false, recs...)) < 80<<10 {
+		recs = append(recs, durableRecs()...)
+	}
+	committed := buildLog(t, false, recs...)
+	if _, err := journalquery.LoadFrom("run.log", bytes.NewReader(committed)); err != nil {
+		t.Fatalf("the whole log is refused: %v", err)
+	}
+	_, err := journalquery.LoadFrom("run.log", ioMultiFault(committed[:72<<10], fault))
+	if !errors.Is(err, fault) || strings.Contains(err.Error(), "does not verify") || !strings.Contains(err.Error(), "cannot be read: disk fault") {
+		t.Fatalf("LoadFrom of a durable log failing after its header = %v, want a read refusal naming the fault", err)
+	}
+}
+
+// TestAReadFaultAfterAWholeDurableLogIsRefused: a fault in place of the end
+// of the file is never read as the end of the log, so the log is refused,
+// never reported from what was read (ADR 0027). A log longer than the
+// stream's peek reaches durable-log recovery, which reports the fault as a
+// read fault, never as a log that does not verify.
+func TestAReadFaultAfterAWholeDurableLogIsRefused(t *testing.T) {
+	fault := errors.New("disk fault")
+	committed := buildLog(t, false, durableRecs()...)
+	var recs []rec
+	for len(buildLog(t, false, recs...)) < 80<<10 {
+		recs = append(recs, durableRecs()...)
+	}
+	long := buildLog(t, false, recs...)
+	for name, r := range map[string]io.Reader{
+		"after the whole log": ioMultiFault(committed, fault),
+		"one byte at a time":  iotest.OneByteReader(ioMultiFault(committed, fault)),
+		"after a long log":    ioMultiFault(long, fault),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := journalquery.LoadFrom("run.log", r); !errors.Is(err, fault) {
+				t.Fatalf("LoadFrom = %v, want the read fault", err)
+			}
+		})
+	}
+	_, err := journalquery.LoadFrom("run.log", ioMultiFault(long, fault))
+	if !errors.Is(err, fault) || strings.Contains(err.Error(), "does not verify") || !strings.Contains(err.Error(), "durable log cannot be read: disk fault") {
+		t.Fatalf("LoadFrom of a long durable log failing at its end = %v, want a read refusal naming the fault", err)
+	}
 }
