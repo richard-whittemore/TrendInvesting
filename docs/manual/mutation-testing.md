@@ -143,8 +143,9 @@ reads, its `baseline_verified` is not true (the unmutated tests were not
 shown to pass), it has no list of files, a file or mutant record is missing
 its name, kind, status, line or column (or holds the wrong type), a file
 name is not a plain path inside its package (`./a.go`, `../x/a.go`, an
-absolute path), any mutant, killed or not, sits on a line its file does not
-have or a column past the end of that line, or a mutant has a status that
+absolute path) or is not spelled as on disk (`IRA.go` for `ira.go`), any mutant, killed or not, sits on a line its file does not
+have or a column past the end of that line (lines are counted as Go
+counts them, at each line feed only), or a mutant has a status that
 is neither a result nor one of those above (`RUNNABLE`, for one). It also stops when a package
 has no mutant at all while the baseline has entries for it, rather than
 report every one of those entries as no longer surviving.

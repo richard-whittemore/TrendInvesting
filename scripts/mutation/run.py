@@ -310,6 +310,23 @@ def check_go_report(report, name):
                 refuse("a mutant in {} has status {}".format(f["file_name"], m["status"]))
 
 
+def go_source_lines(root, name, path):
+    """The lines of a Go file a gremlins report names, split as Go counts them.
+
+    Go starts a line only at LF, so a U+2028 in a comment is no break here
+    either (str.splitlines would make it one) and a CR before the LF is
+    dropped. Every part of path must be spelled as on disk: on a
+    case-insensitive disk A.go opens a.go under another baseline key, so a
+    report naming it is refused (SystemExit) like a file that is not there.
+    """
+    here = root
+    for part in path.split("/"):
+        if not here.is_dir() or part not in os.listdir(here):
+            raise SystemExit("gremlins report {} refused: {} is not a file of the checkout as spelled".format(name, path))
+        here = here / part
+    return [line[:-1] if line.endswith("\r") else line for line in here.read_bytes().decode("utf-8").split("\n")]
+
+
 def check_go_positions(report, name, package, source_lines):
     """Stop the run (SystemExit) when a mutant of a checked report is not on a real source position.
 
@@ -394,8 +411,8 @@ def run_go(out, workers, log, baseline):
         with open(out / "gremlins.log", "a") as output:
             subprocess.run(cmd, cwd=ROOT, check=True, stdout=output, stderr=subprocess.STDOUT)
         report = json.loads(target.read_text())
-        def source_lines(p):
-            return (ROOT / p).read_text().splitlines()
+        def source_lines(p, name=target.name):
+            return go_source_lines(ROOT, name, p)
 
         check_go_report(report, target.name)
         check_go_positions(report, target.name, package, source_lines)

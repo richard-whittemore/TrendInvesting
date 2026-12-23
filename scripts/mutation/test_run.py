@@ -200,6 +200,18 @@ class GoReport(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "r.json.*file_name"):
                     run.check_go_positions(at(file_name=name), "r.json", "internal/x", lines.__getitem__)
 
+    def test_source_lines_are_split_as_go_counts_them_and_spelled_as_on_disk(self):
+        # Go starts a line only at LF, so U+2028 in a comment is no line
+        # break; and on a case-insensitive disk A.go opens a.go under another key.
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "internal" / "x").mkdir(parents=True)
+            (Path(tmp) / "internal" / "x" / "a.go").write_bytes("a // \u2028 b\r\nc\n".encode())
+            self.assertEqual(run.go_source_lines(Path(tmp), "r.json", "internal/x/a.go"), ["a // \u2028 b", "c", ""])
+            for alias in ("internal/x/A.go", "internal/X/a.go", "internal/x/b.go"):
+                with self.subTest(path=alias):
+                    with self.assertRaisesRegex(SystemExit, "r.json.*" + alias):
+                        run.go_source_lines(Path(tmp), "r.json", alias)
+
     def test_the_run_checks_positions_before_reading_any_verdict(self):
         report = dict(self.good, files=[{"file_name": "a.go", "mutations": [
             {"status": "KILLED", "type": "X", "line": 9, "column": 1}]}])
