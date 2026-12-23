@@ -392,22 +392,38 @@ func TestTheLogsOwnAccountDecides(t *testing.T) {
 	}
 }
 
-// TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch: an IRA
-// approval states no latch, so it is refused for a Boost log; a log holding
-// only an IRA approval ends with no latch from it.
+// An IRA approval states no latch (ADR 0026, point 5). Only a Momentum
+// log can carry one as its accepted approval (ADR 0027).
 func TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch(t *testing.T) {
 	ira := event.OperatorRunApprovedPayload{AccountID: "joint", Momentum: &event.MomentumStateInForce{}}
 	if err := restart.CheckApprovedLatch(nil, ira, "run-1.log"); err == nil || !strings.Contains(err.Error(), "no latch") {
 		t.Errorf("an IRA approval for a Boost log: %v", err)
 	}
-	approval := recorded(t, journal.KindInput, "operator-run-approved:x", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion,
-		event.OperatorRunApprovedPayload{AccountID: iraLogAccount, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("b", 64),
-			ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 2, 14, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{}})
-	approval.Envelope.Source, approval.Envelope.Sequence = "engine", 2
-	end, err := restart.ReadEndState(started(approval), iraLogAccount, "run-1.log")
-	if err != nil || end.Latched || end.Momentum {
-		t.Errorf("a log holding only an IRA approval: %+v, %v", end, err)
+	approval := boostApprovalPayload(false, false)
+	approval.Boost.Latched, approval.Momentum = nil, ira.Momentum
+	if _, err := restart.ReadEndState(started(approvalEntry(t, approval)), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "momentum state") {
+		t.Errorf("a Boost log holding an IRA approval: %v", err)
 	}
+	run, _ := newHandlerRunAwaiting(t)
+	run.approve("approval:accepted", run.hash, nil)
+	if err := run.errs["approval:accepted"]; err != nil {
+		t.Fatal(err)
+	}
+	entries := run.recorder.Entries()
+	proposal := boostApprovalPayload(true, false)
+	proposal.AccountID = iraLogAccount
+	if err := restart.CheckApprovedLatch(entries, proposal, "run-1.log"); err != nil {
+		t.Errorf("an accepted IRA approval supplies no latch: %v", err)
+	}
+
+	// Momentum identifies the input by its acceptance. Each reader still
+	// refuses if the named input cannot be decoded (ADR 0015, ADR 0027).
+	for i := range entries {
+		if entries[i].Envelope.ID == "approval:accepted" {
+			entries[i].Envelope.Payload = json.RawMessage(`{}`)
+		}
+	}
+	checkApprovalRefusal(t, entries, proposal, "approval:accepted", "every key is required")
 }
 
 // recordedLog is a momentum log built from records alone, as recovery reads
