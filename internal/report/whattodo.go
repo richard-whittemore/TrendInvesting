@@ -180,7 +180,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: %s session used by another login",
 		"Stop using that username elsewhere.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
-		"Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then sudo systemctl restart ti-gateway, approve any phone prompt and start the affected adapters (server.md, “Gateway healer”).", nil, nil},
+		"First read journalctl -u 'ti-gateway-heal@*': if the healer stood down for order-busy, guard-unreadable, login-problem or owner-stopped, do not restart it yourself (server.md, “Gateway healer”). Otherwise, inside a scheduled IBKR window, wait for the healer; outside one, check IBKR's system status, then sudo systemctl restart ti-gateway, approve any phone prompt and start the affected adapters.", nil, nil},
 }
 
 // whatToDoFallback is what to do for a title the table does not know: find
@@ -257,7 +257,7 @@ var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)
 // the first sentence of its manual row (whatToDo), or, for a title the table
 // does not know, where in the manual to find its row. A per-instance
 // Gateway's title takes the joint Gateway's sentence with that instance's
-// unit and login-failures file, and an open alert re-sent at the reporter's
+// unit, healer journal and login-failures file, and an open alert re-sent at the reporter's
 // start, its title beginning StateAtStartTitle, takes its own alert's
 // (alerts-and-dashboard.md, the state at reporter start row). It is never
 // empty.
@@ -273,6 +273,7 @@ func WhatToDo(title string) string {
 		do = strings.NewReplacer(
 			"/var/lib/ti-gateway/login-failures", "/var/lib/ti-gateway-"+instance+"/login-failures",
 			"systemctl restart ti-gateway", "systemctl restart ti-gateway@"+instance,
+			"journalctl -u 'ti-gateway-heal@*'", "journalctl -u ti-gateway-heal@ti-adapter@"+instance+".service.service",
 		).Replace(do)
 	}
 	return do

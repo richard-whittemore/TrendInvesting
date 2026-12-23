@@ -339,6 +339,29 @@ func TestAnInstanceGatewaysTitleTakesItsInstancesInstruction(t *testing.T) {
 	}
 }
 
+// TestTheUnreachablePageChecksTheHealerBeforeAnyRestart: four of the
+// healer's stand-down rows forbid a restart by hand, so the page sends the
+// owner to the healer's journal and states all four before it gives the
+// restart command, for the joint Gateway and an instance's alike (server.md,
+// "Gateway healer").
+func TestTheUnreachablePageChecksTheHealerBeforeAnyRestart(t *testing.T) {
+	for _, c := range []struct{ title, journal, unit string }{
+		{"host: IB Gateway is logged in but IBKR's servers are unreachable", "journalctl -u 'ti-gateway-heal@*'", "ti-gateway"},
+		{"host: IB Gateway (trad-ira) is logged in but IBKR's servers are unreachable", "journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service", "ti-gateway@trad-ira"},
+	} {
+		got := WhatToDo(c.title)
+		restart := strings.Index(got, "sudo systemctl restart "+c.unit+",")
+		if restart < 0 {
+			t.Fatalf("%q: %q lacks the restart of %s", c.title, got, c.unit)
+		}
+		for _, first := range []string{c.journal, "order-busy", "guard-unreadable", "login-problem", "owner-stopped", "do not restart"} {
+			if i := strings.Index(got, first); i < 0 || i > restart {
+				t.Errorf("%q: %q does not give %q before the restart command", c.title, got, first)
+			}
+		}
+	}
+}
+
 // TestTheLoggedOutPageClearsTheLoginCountOnlyWhenRetriesStopped: the
 // login-failures file is the bound on login attempts that keeps IBKR from
 // locking the login, so the page orders its deletion only under the journal's

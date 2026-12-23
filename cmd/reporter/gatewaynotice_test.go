@@ -108,9 +108,26 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 			if !reflect.DeepEqual(metadata, want) {
 				t.Fatalf("wording changed alert identity or routing: %+v", a)
 			}
-			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "Inside a scheduled IBKR window the adapter waits", "outside a window, check IBKR's system status", "over three hours", "IBKR's system status", "sudo systemctl restart ti-gateway", "1100/2110", "If the healer's journal (journalctl -u ti-gateway-heal@*) shows it stood down for login-problem, order-busy, guard-unreadable or owner-stopped, do not restart by hand; follow server.md, \"Gateway healer\"."} {
+			for _, text := range []string{"Gateway healer", "only when an adapter stops at the end of a scheduled window", "inside a scheduled IBKR window, wait", "Outside one, check IBKR's system status", "over three hours", "sudo systemctl restart ti-gateway", "1100/2110", "stood down for login-problem, order-busy, guard-unreadable or owner-stopped, do not restart by hand; follow server.md, \"Gateway healer\"."} {
 				if !strings.Contains(a.Body, text) {
 					t.Errorf("missing %q in remedy: %s", text, a.Body)
+				}
+			}
+			// The full message and the phone's short page both give the healer
+			// check and the four rows that forbid a restart before any
+			// instruction to restart (server.md, "Gateway healer").
+			for name, message := range map[string]string{"full message": a.Body, "Pushover page": pushoverMessage(a)} {
+				restart := strings.Index(message, "sudo systemctl restart ti-gateway")
+				if prose := strings.Index(message, "restart the Gateway"); prose >= 0 && prose < restart {
+					restart = prose
+				}
+				if restart < 0 {
+					t.Fatalf("%s gives no restart: %s", name, message)
+				}
+				for _, first := range []string{"ti-gateway-heal@", "login-problem", "order-busy", "guard-unreadable", "owner-stopped", "do not restart"} {
+					if i := strings.Index(message, first); i < 0 || i > restart {
+						t.Errorf("%s does not give %q before the restart: %s", name, first, message)
+					}
 				}
 			}
 			for _, text := range []string{"check the paper login", "login-failures", "let the scheduled window finish", "restarts the Gateway automatically", "has been logged out"} {
