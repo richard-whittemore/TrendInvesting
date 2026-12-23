@@ -82,19 +82,20 @@ try:
     # print the key, which may itself be a pasted password.
     known_keys = {b"TWS_USERID", b"TWS_PASSWORD", b"TWS_TRADING_MODE",
                   b"TWS_READONLY_API", b"TWS_SECOND_FACTOR_DEVICE"}
+    selected_login = f"{login_name} selected by {selector} ({selection})"
     fields = {}
     for line_number, line in enumerate(content.split(b"\n"), start=1):
         if not line or line.startswith(b"#"):
             continue
         key, separator, value = line.partition(b"=")
         if not separator:
-            refuse(f"line {line_number}: not a KEY=value assignment")
+            refuse(f"{selected_login}: line {line_number}: not a KEY=value assignment")
         if key not in known_keys:
-            refuse(f"line {line_number}: unknown key")
+            refuse(f"{selected_login}: line {line_number}: unknown key")
         fields[key] = value
     expected_mode = b"live" if selection == "live" else b"paper"
     if b"\x00" in content or fields.get(b"TWS_TRADING_MODE") != expected_mode:
-        refuse(f"{login_name} selected by {selector} ({selection}) requires "
+        refuse(f"{selected_login} requires "
                f"TWS_TRADING_MODE={expected_mode.decode()}; correct it with sudo ti-secrets edit {login_name}")
     if selection == "live" and b"TWS_READONLY_API" not in fields:
         refuse(f"{login_name} requires explicit TWS_READONLY_API in live mode")

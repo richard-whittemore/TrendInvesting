@@ -7,7 +7,8 @@
 # live present -> selected config: test_selector_live
 # selected file absent -> 64, file and selector named: test_selected_absent
 # selected file empty -> 64, file and selector named: test_selected_empty
-# malformed login -> 64, line number and category only: test_stage_malformed_login
+# malformed login -> 64, file, selector, line number and category: test_stage_malformed_login
+# staging and renderer accept the same keys: test_login_keys_match
 # selector absent -> refuse: test_selector_absent
 # selector garbage -> refuse: test_selector_garbage
 # live without read-only key -> refuse: test_live_requires_readonly
@@ -38,6 +39,7 @@
 import os
 import pwd
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -189,8 +191,19 @@ class GatewayLoginTests(unittest.TestCase):
                 self.assertNotIn(secret, result.stdout + result.stderr)
                 self.assertEqual(result.returncode, 64)
                 self.assertEqual(result.stdout, "")
-                self.assertEqual(result.stderr, f"stage-gateway-login: line 3: {reason}\n")
+                self.assertEqual(result.stderr, f"stage-gateway-login: {selected.name} selected by "
+                                 f"{self.selector} (joint): line 3: {reason}\n")
                 self.assertFalse(staged.exists())
+
+    def test_login_keys_match(self):
+        stage = (DEPLOY / "libexec/stage-gateway-login.sh").read_text()
+        render = (DEPLOY / "libexec/render-ibc-config.sh").read_text()
+        known_keys = stage.split("known_keys = {", 1)[1].split("}", 1)[0]
+        arms = render.split("case $key in", 1)[1].split("esac", 1)[0]
+        staged = set(re.findall(r'b"(\w+)"', known_keys))
+        rendered = set(re.findall(r"^\s*(\w+)\)", arms, re.MULTILINE))
+        self.assertTrue(staged)
+        self.assertEqual(staged, rendered)
 
     def test_selected_link(self):
         selected = self.login()

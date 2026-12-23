@@ -22,6 +22,13 @@ if ! test -s "$login_file" || ! test -r "$login_file" || test -L "$login_file"; 
 fi
 out="${RUNTIME_DIRECTORY:?no RuntimeDirectory}/config.ini"
 
+# Bash read can discard NUL bytes before validation (docs/runbooks/gateway-login.md).
+nul_count=$(LC_ALL=C tr -cd '\000' <"$login_file" | wc -c)
+if test "$nul_count" -ne 0; then
+  echo "render-ibc-config: NUL byte" >&2
+  exit 64
+fi
+
 # Even the key may be a pasted password. Report only the line number and
 # category to the journal (docs/runbooks/gateway-login.md).
 userid="" password="" mode="paper" readonly_api="yes" readonly_present=0 second_factor=""
