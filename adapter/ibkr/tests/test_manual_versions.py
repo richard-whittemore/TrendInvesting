@@ -130,9 +130,9 @@ class ManualVersionsTable(unittest.TestCase):
         """Every version the cell states is derived from code: the Go constants, the example configurations, Boost's read list."""
         cell = row(self.rows, "Account snapshot")
         m = re.match(r"(\d+) for Boost\. .*?: (\d+) for the Traditional IRA .*?; (\d+) when IBKR gives no settled cash\), "
-                     r"(\d+) for the Roth IRA .*?Boost's engine also reads (\d+),", cell)
+                     r"(\d+) for the Roth IRA .*?; (\d+) when IBKR gives no settled cash\)\. Boost's engine also reads (\d+),", cell)
         self.assertTrue(m, cell)
-        stated = dict(zip(("boost", "trad", "trad_no_settled", "roth", "boost_engine_also"), m.groups()))
+        stated = dict(zip(("boost", "trad", "trad_no_settled", "roth", "roth_no_settled", "boost_engine_also"), m.groups()))
         positions = go_const("internal/event/target_weight_inputs.go", "AccountSnapshotPositionsVersion")
         cash = go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotCashVersion")
         expected = {
@@ -141,6 +141,7 @@ class ManualVersionsTable(unittest.TestCase):
             "trad_no_settled": go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotFractionalUnavailableSettledCashVersion"),
             # Both IRAs run D7-F (ADR 0026, "Note (2026-12-23): D7-L is retired").
             "roth": go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotFractionalCashVersion"),
+            "roth_no_settled": go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotFractionalUnavailableSettledCashVersion"),
             "boost_engine_also": cash,
         }
         self.assertEqual(expected, stated)
