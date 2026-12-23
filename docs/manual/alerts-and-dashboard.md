@@ -786,11 +786,24 @@ The delivery rules:
   channel start times (`baselines`).
 - **An unreadable state file stops the run.** The reporter refuses incomplete
   JSON, a missing `keys` list, any `null` value, a field of the wrong type,
-  or an unknown or repeated field. It leaves the file untouched and exits
-  with an error that names the file. For the account's own state file that
-  happens before setting a new baseline or sending anything. The shared
-  `unit-failures.json` (below) is held to the same rules; it is read after
-  the log's alerts are delivered, so a refusal there stops the unit and
+  or an unknown or repeated field. Each key in `keys`, `sent` and `repeats`
+  must have a channel or bookkeeping name before the first `|` and a
+  nonempty identifier after it. Each channel send time needs a matching
+  delivery in `keys`.
+  Bookkeeping times such as observations and escalation deadlines can
+  stand alone. Repeat counts must be zero or positive and leave room for
+  one more repeat. A channel start time later than the start of this
+  firing is not refused: it was written before the clock stepped back, so
+  the reporter drops it with a note and the channel is sent the log's
+  undelivered alerts (see "After a clock step" in the server chapter). A
+  future escalation deadline is valid.
+
+  The reporter leaves the refused file untouched and exits with an error
+  that names the file. JSON decoding errors give a byte offset and omit
+  the file's contents. The reporter checks the account's file before
+  setting a new baseline or sending anything. It checks the shared
+  `unit-failures.json` (below) against the same delivery rules after
+  delivering the log's alerts, so a refusal there stops the unit and
   Gateway checks. Starting over could hide earlier alerts that only go out
   once.
 - Beside the state file the reporter keeps the shared records
