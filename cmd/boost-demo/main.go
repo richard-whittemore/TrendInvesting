@@ -21,7 +21,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +36,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 	"github.com/richard-whittemore/TrendInvesting/transport"
 )
+
+// dial connects to the engine's socket; a test counts the calls.
+var dial = transport.Dial
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -117,7 +119,7 @@ func run(args []string, out io.Writer) error {
 	if err := checkIdentity(*configPath, cfg, header); err != nil {
 		return err
 	}
-	client, err := transport.Dial(*socket)
+	client, err := dial(*socket)
 	if err != nil {
 		return fmt.Errorf("boost-demo: %w", err)
 	}
@@ -139,22 +141,21 @@ func run(args []string, out io.Writer) error {
 	return nil
 }
 
-// readLogHeader reads the durable log's first line (ADR 0027).
+// readLogHeader reads the durable log's header as the engine's recovery
+// reads it (journal.RecoverLogStart: decoded strictly, its log version and
+// chain algorithm checked; ADR 0027), stopping after the first committed
+// group.
 func readLogHeader(path string) (journal.LogHeader, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return journal.LogHeader{}, fmt.Errorf("boost-demo: open the engine's durable log: %w", err)
 	}
 	defer func() { _ = file.Close() }()
-	line, err := bufio.NewReader(file).ReadBytes('\n')
+	recovery, err := journal.RecoverLogStart(file, 1)
 	if err != nil {
-		return journal.LogHeader{}, fmt.Errorf("boost-demo: read the durable log header: %w", err)
+		return journal.LogHeader{}, fmt.Errorf("boost-demo: read the engine's durable log: %w", err)
 	}
-	var header journal.LogHeader
-	if err := json.Unmarshal(line, &header); err != nil {
-		return journal.LogHeader{}, fmt.Errorf("boost-demo: decode the durable log header: %w", err)
-	}
-	return header, nil
+	return recovery.Header, nil
 }
 
 // readConfiguration loads the configuration as the engine loads it

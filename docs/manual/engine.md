@@ -720,8 +720,10 @@ refuses a series beyond the calendar's coverage before sending any inputs.
 Before it connects, it also refuses a configuration that is not Boost in
 dry-run (a paper or live Boost configuration, or a Momentum one), and one
 that is not the configuration the engine was started with: it loads the
-configuration as the engine does, strictly, and its computed hash and
-strategy must be the ones the engine's log header names.
+configuration as the engine does, strictly, reads the log's header as the
+engine's recovery does (a header of another log format or chain algorithm
+is refused), and the configuration's computed hash and strategy must be the
+ones that header names.
 It prints one line per session (the
 target, any order, "released (send false)" and the engine's "canceled
 (synthetic, never sent)" after it), then restarts a second engine from a

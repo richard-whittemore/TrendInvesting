@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
 const demoConfig = "../../deploy/etc/engines/boost.config"
@@ -245,40 +245,18 @@ func writeHeader(t *testing.T, configPath string, edit func(*journal.LogHeader))
 	return path
 }
 
-// countingSocket listens where the demo would dial and counts every
-// connection, closing each at once so a demo that dials fails rather than
-// waits.
-func countingSocket(t *testing.T) (path string, connections func() int64) {
+// countDials replaces the demo's dial with one that counts each call and
+// fails it, so a demo that dials is seen doing so before run returns.
+func countDials(t *testing.T) (connections func() int64) {
 	t.Helper()
-	root, ok := os.LookupEnv("TI_TEST_SOCKET_DIR")
-	if !ok || root == "" { // set but empty is unset
-		root = "/tmp"
-	}
-	dir, err := os.MkdirTemp(root, "demo-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	path = filepath.Join(dir, "engine.sock")
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var count atomic.Int64
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			count.Add(1)
-			_ = conn.Close()
-		}
-	}()
-	t.Cleanup(func() { _ = listener.Close(); <-done })
-	return path, count.Load
+	engineDial := dial
+	dial = func(string) (*transport.Client, error) {
+		count.Add(1)
+		return nil, errors.New("the test engine refuses every connection")
+	}
+	t.Cleanup(func() { dial = engineDial })
+	return count.Load
 }
 
 func keep(*journal.LogHeader) {}
@@ -304,10 +282,16 @@ func TestDemoRefusesAConfigurationThatIsNotTheLogsBoostDryRunBeforeConnecting(t 
 				h.StrategyVersion = event.ComposeStrategyVersion("boost", "0.0.1", "demo-test")
 			}), "strategy version"},
 		{"a configuration with a field this build does not know", unknownField, writeHeader(t, demoConfig, keep), "not_a_field"},
+		{"a log header with no format version or chain algorithm", demoConfig,
+			writeHeader(t, demoConfig, func(h *journal.LogHeader) { h.LogVersion, h.ChainAlgorithm = 0, "" }), "durable log"},
+		{"a log header of an unsupported log version", demoConfig,
+			writeHeader(t, demoConfig, func(h *journal.LogHeader) { h.LogVersion = journal.LogFormatVersion + 1 }), "durable log"},
+		{"a log header of another chain algorithm", demoConfig,
+			writeHeader(t, demoConfig, func(h *journal.LogHeader) { h.ChainAlgorithm = "md5" }), "chain"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			socket, connections := countingSocket(t)
-			err := run([]string{"-socket", socket, "-log", tc.log, "-config", tc.config, "-sessions", "1"}, &bytes.Buffer{})
+			connections := countDials(t)
+			err := run([]string{"-socket", "unused", "-log", tc.log, "-config", tc.config, "-sessions", "1"}, &bytes.Buffer{})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("run: %v, want a refusal naming %q", err, tc.want)
 			}
