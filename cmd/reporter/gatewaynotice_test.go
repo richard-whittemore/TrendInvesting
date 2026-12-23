@@ -5,6 +5,7 @@ package main
 // (a) IBC logout or refused login keeps today's logged-out alert regardless of adapters.
 // (b) Link evidence with IBC logged in uses the same key with IBKR-unreachable wording.
 // (c) An adapter stop never resolves an IBC-established outage.
+// (d) An adapter start cannot turn a link outage into a logout reminder.
 // (e) An adapter journal read failure never suppresses an IBC-established outage.
 // (f) The existing state-file shape round-trips unchanged, with no new keys.
 
@@ -211,6 +212,59 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 				t.Fatalf("restoration did not resolve the same incident: %+v %v", h, err)
 			}
 		})
+	}
+}
+
+func TestGatewayIBKRUnreachableReminderAfterAdapterStart(t *testing.T) {
+	g := newStandInGateway(t)
+	start := tuesday(12, 0)
+	g.login(start.Add(-5 * time.Hour))
+	loss := stamp(start.Add(-3*time.Hour), linkLost)
+	g.adapter(loss)
+	p := &policyRecorder{channel: "ntfy"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	step := func(minutes int) {
+		t.Helper()
+		gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p, "ti-adapter-boost.service")
+	}
+	step(0)
+	step(10)
+	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Title, "IBKR's servers are unreachable") {
+		t.Fatalf("expected one IBKR-unreachable page, got %+v", p.alerts)
+	}
+
+	g.adapter(loss, stamp(start.Add(11*time.Minute), adapterStart))
+	step(15)
+	if len(p.alerts) != 1 {
+		t.Fatal("adapter start caused an early page")
+	}
+	for i, minute := range []int{70, 130} {
+		if i == 1 {
+			g.ibc() // Even the old login has rotated away.
+			g.adapter()
+		}
+		step(minute)
+		if len(p.alerts) != i+2 || p.alerts[i+1].Key != p.alerts[0].Key {
+			t.Fatalf("expected a reminder for the same incident at minute %d, got %+v", minute, p.alerts)
+		}
+		reminder := p.alerts[i+1]
+		if reminder.Title != p.alerts[0].Title || strings.Contains(reminder.Body, "logged out") {
+			t.Errorf("reminder switched to logout without evidence: %+v", reminder)
+		}
+		for name, message := range map[string]string{"full message": reminder.Body, "Pushover page": pushoverMessage(reminder)} {
+			if !strings.Contains(message, "Do not restart the Gateway or start the") || !strings.Contains(message, "stop and tell the developer") {
+				t.Errorf("%s lost the refusal or developer instruction: %s", name, message)
+			}
+			if advice := affirmativeRestart(message); advice != "" || restartProcedure.MatchString(message) {
+				t.Errorf("%s gives restart advice (%q) or points to a restart procedure", name, advice)
+			}
+		}
+	}
+
+	g.ibc(stamp(start.Add(131*time.Minute), ibcRefused))
+	step(190)
+	if len(p.alerts) != 4 || p.alerts[3].Key != p.alerts[0].Key || p.alerts[3].Title != "synthetic: IB Gateway is logged out" {
+		t.Fatalf("a refused login must supersede the unreachable wording on the same incident: %+v", p.alerts)
 	}
 }
 

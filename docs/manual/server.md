@@ -1754,9 +1754,10 @@ until the restarted adapter reports restoration or reconciliation.
 
 A silent IBKR session drop without an IBC event therefore takes
 about three hours plus the ten-minute detection grace to detect; paging eligibility
-can defer Pushover further. Any new adapter process starts that clock again (a restart by hand, an
-install or the Gateway healer's start), which postpones this page; an adapter
-that exits with an error is paged on its own as a failed unit. Within one
+can defer Pushover further. Any new adapter process starts that clock again
+(a restart by hand, an install or the Gateway healer's start), which can
+postpone detection of a new outage. An adapter that exits with an error
+is paged on its own as a failed unit. Within one
 running process, plain reconnects never restart the clock; only restoration,
 reconciliation or a newer completed login ends the loss. This detection limit still needs the owner's explicit
 agreement before live money. Missing IBC journal access fails the firing. An
@@ -1790,12 +1791,21 @@ routing, reminders and resolution; it creates no per-adapter incident or
 additional saved state. An IBC logout or refused login keeps the logged-out
 wording and remedy regardless of what the adapters report.
 
+After an IBKR-unreachable page, an `ibkr adapter starting` line alone proves
+neither recovery nor logout. Until recovery or an IBC logout, the full
+reminder and the Pushover page keep the IBKR-unreachable title and the
+warning against a hand restart, even if the original journal lines rotate
+away. The reporter saves one incident for both causes. If the journals
+no longer establish the cause, the full message says so. In that case
+the title tells you to treat IBKR as unreachable. It cannot confirm the
+current login.
+
 For the IBKR-unreachable notice, IBKR's servers have been unreachable from a
 logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
 included). Inside a scheduled IBKR window the adapter waits and the Gateway
 healer restarts the Gateway when the window ends.
-The notice names the affected accounts by the adapters with unresolved loss
-evidence; it does not establish other accounts' trading status. The **Gateway
+The notice names the affected accounts while their adapters still show
+unresolved loss. It cannot establish other accounts' trading status. The **Gateway
 healer** acts only when an adapter stops at the end of a scheduled window,
 subject to its safety gates and restart limit, and only after an exit 3 with
 the restart remedy: a scheduled expiry whose close timed out exits 1, and the

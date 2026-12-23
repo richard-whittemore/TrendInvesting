@@ -60,8 +60,10 @@ type gatewayEvidence struct {
 	sessions    []time.Time
 	resetWait   bool
 	said        string
-	// ibkrUnreachable selects wording only, from this firing's evidence; it
-	// never changes detection or persists (docs/manual/server.md, "Gateway healer").
+	// Only IBC can establish a logout for a journal outage. Loss evidence
+	// can disappear without proving either logout or recovery (server.md,
+	// "The Gateway is logged out").
+	ibcOut          bool
 	ibkrUnreachable bool
 	// recoveredAt is the time of the newest positive event the journals show:
 	// IBC's completed login when it is IBC's newest login event, or the
@@ -334,13 +336,15 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 				reasons = append(reasons, fmt.Sprintf("%s has reported IBKR's servers lost (1100/2110) with no restoration since, for over %s: %s", unit, gatewayLinkLossAfter, line))
 			}
 		}
-		ev := gatewayEvidence{recoveredAt: recovered, ahead: ahead, resetEnd: resetEnd}
+		ev := gatewayEvidence{ibcOut: ibcOut, recoveredAt: recovered, ahead: ahead, resetEnd: resetEnd}
 		switch {
 		case len(reasons) > 0:
 			ev.out, ev.resetWait = true, resetWait
 			ev.ibkrUnreachable = !ibcOut && len(ibc) > 0
-			status := "logged out"
-			if ev.ibkrUnreachable {
+			status := "IBKR's servers are unreachable, login status unknown"
+			if ibcOut {
+				status = "logged out"
+			} else if ev.ibkrUnreachable {
 				status = "logged in but IBKR's servers are unreachable"
 			}
 			ev.said = "gateway: " + status + ": " + strings.Join(reasons, "; ")

@@ -110,9 +110,13 @@ routing, reminders and resolution are unchanged. Inside a scheduled window or
 off-session with the default policy, it reaches the orchestrator's channels
 (the alerts repository and ntfy). The link-only notice reports IBKR's servers
 unreachable from a logged-in Gateway for over three hours (elapsed time,
-scheduled IBKR windows included). It names the affected accounts by their adapters' unresolved loss
-evidence; other accounts' trading status is not established. The Gateway healer
-acts only when an adapter stops at the end of a scheduled window.
+scheduled IBKR windows included). It names the affected accounts while their
+adapters still show unresolved loss. Other accounts' trading status is unknown.
+An adapter start clears the previous process's loss evidence. Until recovery
+or an IBC logout, both the full reminder and the Pushover page keep the
+IBKR-unreachable title and the warning against a hand restart, even if the
+journals no longer show the cause. The Gateway healer acts only when an
+adapter stops at the end of a scheduled window.
 Do not restart the Gateway or start the adapters yourself. The healer may
 still be on its way to its own adapter start, and an adapter may be handing an
 order over; no check you can run by hand rules either out. Read the healer journal
