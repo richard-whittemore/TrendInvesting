@@ -981,6 +981,14 @@ func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
 		"a cased ID":                        {mark: marked(`{"INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
 		"a cased alias before the ID":       {mark: marked(`{"INPUT_ID":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
 		"a repeated ID":                     {mark: marked(`{"input_id":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a repeated type":                   {mark: marked(`{"input_id":"end","input_type":"` + event.FillEventType + `","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a repeated empty name first":       {mark: marked(`{"":0,"":1,"input_id":"first","input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
+		"a folded alias of a name":          {mark: marked(`{"input_id":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r","rea\u017fon":"s"}`)},
+		"a cause naming another input": {mark: func(s *stream) {
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:end", day(2),
+				event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
+			s.out[len(s.out)-1].CausationID = "first"
+		}},
 		"a mark filed as an input": {mark: func(s *stream) {
 			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:first", day(2),
 				event.InputRefusedPayload{InputID: "first", InputType: event.FillEventType, Reason: markedReason})

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -725,16 +726,24 @@ func stateAdvice(state OrderState) string {
 // cannot read or place, whether or not an input carries the ID it names.
 // nil means every mark is placed.
 func placementProblem(entries []journal.Entry) error {
+	var input string // the ID of the input whose group the entry is in
 	for _, entry := range entries {
 		e := entry.Envelope
+		if entry.Kind == journal.KindInput && e.Type != event.InputRefusedEventType {
+			input = e.ID
+			continue
+		}
 		if e.Type != event.InputRefusedEventType {
 			continue
 		}
 		if entry.Kind == journal.KindInput {
 			return fmt.Errorf("%s %s is recorded as an input", e.Type, e.ID)
 		}
-		if key := repeatedKey(e.Payload); key != "" {
+		if key, repeated := repeatedKey(e.Payload); repeated {
 			return fmt.Errorf("%s %s repeats its field %q, ignoring case", e.Type, e.ID, key)
+		}
+		if e.CausationID != "" && e.CausationID != input {
+			return fmt.Errorf("%s %s names its cause %s, but is in the group of input %s", e.Type, e.ID, e.CausationID, input)
 		}
 	}
 	misplaced, unreadableID := restart.MisplacedRefusalMarks(entries)
@@ -747,27 +756,45 @@ func placementProblem(entries []journal.Entry) error {
 	return nil
 }
 
-// repeatedKey returns a top-level field name payload repeats, ignoring
-// case, or "" if none does or payload is no JSON object: an object that
-// does not decode is left to the mark readers, which refuse it.
-func repeatedKey(payload json.RawMessage) string {
+// repeatedKey reports a top-level field name payload repeats, matched as
+// encoding/json matches a field to a struct (Unicode simple case folding),
+// and false if none does or payload is no JSON object: an object that does
+// not decode is left to the mark readers, which refuse it.
+func repeatedKey(payload json.RawMessage) (string, bool) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(payload, &fields) != nil {
-		return ""
+		return "", false
 	}
-	// payload decoded as an object, so its tokens read without error.
+	// payload decoded as an object or null, so its tokens read without
+	// error; null holds no name.
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	_, _ = dec.Token() // the object's opening brace
 	seen := map[string]bool{}
 	for dec.More() {
 		tok, _ := dec.Token()
-		key := strings.ToLower(tok.(string))
+		name := tok.(string)
+		key := foldKey(name)
 		if seen[key] {
-			return tok.(string)
+			return name, true
 		}
 		seen[key] = true
 		var skip json.RawMessage
 		_ = dec.Decode(&skip)
 	}
-	return ""
+	return "", false
+}
+
+// foldKey maps each rune of name to the smallest rune of its simple case
+// folding orbit, so two names encoding/json matches to one field map to
+// one key.
+func foldKey(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
 }
