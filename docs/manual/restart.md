@@ -227,7 +227,12 @@ Boost strategy version names a different rules version from the
 `strategy_version` the latest log records), the supervisor checks the joint
 account. The durable log runbook, "Upgrading the build", has the steps:
 
-1. With the adapter and the old engine stopped at the end of a session,
+1. Before stopping anything, with the old engine still running, check
+   that no pending cash difference is undecided
+   (`docs/runbooks/reconciliation.md`, *Recover*). If one is, leave the old
+   engine running and try after a later session: a stopped run cannot be
+   resumed to settle it, and a first run's book would drop it.
+2. With the adapter and the old engine stopped at the end of a session,
    and the old build still installed, run the old build's `operator approve
    -log <latest>.log` to a new file. It reads the log's end state the way
    the engine does, including a latch or an incident the run carried in
@@ -236,22 +241,21 @@ account. The durable log runbook, "Upgrading the build", has the steps:
    0, names the log you stopped, and its `boost.latched` is `false` and
    its `incident_in_force` is `null`. The file is only evidence of the
    check: the new build refuses it.
-2. If not, **hold the install**. Start a fresh run on the old build with
+3. If not, **hold the install**. Start a fresh run on the old build with
    an approval of that log, as usual. A first run cannot state a latch or
    an incident (ADR 0026, point 5; ADR 0019, "The state survives a
    restart"), so installing would leave Boost with no start that keeps its
    state. Install once the account is unlatched with no incident in force.
-3. Hold it too for an undecided pending cash difference (a first run's
-   book would drop it), for anything the adapter still holds from the old
-   run, and while IBKR shows any open order or trade of today in the joint
+4. Hold it too for anything the adapter still holds from the old run,
+   and while IBKR shows any open order or trade of today in the joint
    account. The new run's adapter reads no log from before its first run,
    so it cannot explain them and stops at start ([paper
    trading](paper-trading.md), "no order the engine released explains").
-4. If the command says the kill switch was engaged when the log ended,
+5. If the command says the kill switch was engaged when the log ended,
    record it again in Boost's inbox ([the kill
    switch](states-and-kill-switch.md#the-kill-switch)) before the new run
    starts: a first run starts with it released.
-5. Then install, set Boost's old logs aside, unchanged, and start Boost as
+6. Then install, set Boost's old logs aside, unchanged, and start Boost as
    a first run, with `operator approve -first-run` and the book you checked
    in IBKR.
 

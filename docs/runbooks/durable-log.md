@@ -40,7 +40,13 @@ procedure. An upgrade is always a new run.
    and no incident. The check is at step 3a. An IRA's log is not affected.
 2. **Wait for the end of a session.** Do not upgrade with a session in
    progress or an order working that the old engine placed and has not seen
-   settle.
+   settle. For Boost after a rules version change, also check now, with the
+   engine still running, for an undecided pending cash difference, as in
+   `reconciliation.md`, *Recover* ("Before you stop anything, check for an
+   undecided pending cash difference"). Go on only if it says nothing is
+   pending; otherwise leave the old engine running and try after a later
+   session. A stopped run cannot be resumed to settle one, and a first
+   run's stated book would drop it.
 3. **Stop the adapter, then the old engine**, as two commands:
    `sudo systemctl stop ti-adapter-boost` (an IRA's is
    `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`,
@@ -59,10 +65,9 @@ procedure. An upgrade is always a new run.
    of these holds. Holding means: start a fresh run on the old build with an
    approval of the latest log ("Start a fresh run after an earlier one"),
    and try again after a later session.
-   - **No undecided pending cash difference.** Check as in
-     `reconciliation.md`, *Recover* ("Before you stop anything, check for an
-     undecided pending cash difference"). A first run's stated book would
-     drop it, so never state a book to get past one here.
+   - **Still no undecided pending cash difference** (checked at step 2).
+     If one appeared since, do not state a book to get past it: follow
+     `reconciliation.md`, *Recover*, on the old build.
    - **The end state is unlatched with no incident.** Run `sudo -u ti-trader
      operator approve -log <latest>.log -account "$(engine_account boost)"
      -by owner -out <new file>` to a file name not used before. It reads the
@@ -71,9 +76,10 @@ procedure. An upgrade is always a new run.
      if the command exits 0, the file's `previous_log` and
      `previous_log_final_hash` name the log you stopped (step 2 of "Start a
      fresh run after an earlier one" shows the hash), its `boost.latched` is
-     `false` and its `incident_in_force` is `null`
-     (`jq -e '.boost.latched == false and .incident_in_force == null'`). If
-     it asks for a book only because of a pending cash difference, hold.
+     `false` and its `incident_in_force` key is present and `null`:
+     `sudo -u ti-trader python3 -I -c 'import json,sys; a=json.load(open(sys.argv[1])); sys.exit(0 if a["boost"]["latched"] is False and "incident_in_force" in a and a["incident_in_force"] is None else 1)' <new file>`
+     must exit 0. If it asks for a book only because of a pending cash
+     difference, hold.
    - **Nothing the adapter still holds from the old run.** Its pending file
      holds no input awaiting a reply, and its outbox and held reports hold
      nothing. Settle any of them on the old build first, with the old log in
