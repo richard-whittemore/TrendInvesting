@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
@@ -150,18 +151,17 @@ type tally struct {
 	canDeclare bool
 	// badIdentity is set when a strategy identity difference requires repair (ADR 0016).
 	badIdentity bool
-	// refusedCloses counts logs holding a close the candidate refused that
-	// production's log does not record as refused the same way.
-	refusedCloses int
+	// refusals counts logs with at least one unmatched candidate refusal
+	// (docs/manual/shadow-replay.md, "Reading the result").
+	refusals int
 }
 
 // WriteReport writes the replay's result, every line masked (Mask), and
 // reports whether it passes: every log under the current rules replayed,
 // every account named by a log under the current or older rules with at
 // least one session compared under the current rules of that log's strategy,
-// every difference declared, and no close the candidate refused that
-// production's log does not record as refused the same way: such a close was
-// never re-decided, so no declaration covers it. A log that cannot be read or replayed
+// every difference declared, and no unmatched candidate refusal under
+// current rules. A log that cannot be read or replayed
 // fails the replay; it is never read as a log with no sessions
 // (docs/manual/shadow-replay.md, "Reading the result"). Logs recorded under
 // older rules (ClassifyRules) are reported in a section of their own and
@@ -282,7 +282,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	for _, d := range unused {
 		line("declared but not seen: %s %s (%s): %s", d.Strategy, d.RecordType, d.Reference, d.Reason)
 	}
-	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && t.refusedCloses == 0 && len(empty) == 0 && unnamed == 0 && !olderIdentity
+	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && t.refusals == 0 && len(empty) == 0 && unnamed == 0 && !olderIdentity
 	olderNote := ""
 	if older > 0 {
 		olderNote = fmt.Sprintf("; %d log(s) recorded under older rules are reported above", older)
@@ -305,8 +305,8 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		if t.undeclared > 0 {
 			why = append(why, fmt.Sprintf("%d undeclared difference(s)", t.undeclared))
 		}
-		if t.refusedCloses > 0 {
-			why = append(why, fmt.Sprintf("%d log(s) hold a close the candidate refused that production's log does not record as refused the same way, so the candidate never re-decided it", t.refusedCloses))
+		if t.refusals > 0 {
+			why = append(why, fmt.Sprintf("%d log(s) lack sufficient evidence for a candidate refusal", t.refusals))
 		}
 		if len(empty) > 0 {
 			why = append(why, "no session was compared for account(s) "+strings.Join(empty, ", ")+", so nothing was proved for them")
@@ -318,7 +318,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			why = append(why, "a log recorded under older rules holds a strategy identity difference, or the candidate's strategy identity was refused for one, which no rules change explains")
 		}
 		advice := "Do not approve installing this build."
-		if t.failed > t.missing || t.refusedCloses > 0 || unnamed > 0 || t.badIdentity || olderIdentity {
+		if t.failed > t.missing || t.refusals > 0 || unnamed > 0 || t.badIdentity || olderIdentity {
 			advice += " Repair the defect or obtain complete, valid evidence."
 		}
 		if t.canDeclare {
@@ -370,10 +370,13 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 	if l.Torn != nil {
 		line("  left out a torn tail of %d byte(s) at byte %d: an input whose write a crash interrupted, or the end of a copy taken while the engine ran; it was never committed and none of its decisions was released, so the records before it were replayed, as a resume trusts them (ADR 0027)", l.Torn.Length, l.Torn.Offset)
 	}
+	if len(r.UnmatchedRefusedCloses) > 0 || len(r.UnmatchedRefusedInputs) > 0 {
+		t.refusals++
+	}
 	if r.Refusals > 0 {
 		suffix := ""
-		if len(r.RefusedCloses) > 0 {
-			suffix = ", and a refused close is judged on its own below"
+		if len(r.RefusedCloses) > 0 || len(r.UnmatchedRefusedInputs) > 0 {
+			suffix = ", and each refusal listed below is judged separately"
 		}
 		line("  the candidate refused %d input(s). The replay compares the records each refusal changed%s", r.Refusals, suffix)
 	}
@@ -396,12 +399,26 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 		line("  the candidate refused the close of %d session(s) production's log records as refused the same way, not compared: %s; investigate each before approving, even on a PASS", n, strings.Join(matched, ", "))
 	}
 	if n := len(unmatched); n > 0 {
-		t.refusedCloses++
 		if l.OlderRules {
 			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way; reported for investigation, and the refused close itself does not decide the result: %s", n, strings.Join(unmatched, ", "))
 		} else {
 			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way, so this log fails: %s", n, strings.Join(unmatched, ", "))
 		}
+	}
+	if n := len(r.UnmatchedRefusedInputs); n > 0 {
+		inputs := make([]string, 0, n)
+		for _, d := range r.UnmatchedRefusedInputs {
+			name := fmt.Sprintf("record %d (%s %s)", d.Record, d.InputType, d.Input)
+			if event.RecordsRefusal(d.InputType) {
+				name += " [no single readable candidate mark]"
+			}
+			inputs = append(inputs, name)
+		}
+		outcome := ", so this log fails"
+		if l.OlderRules {
+			outcome = "; reported for investigation, and these refusals do not decide the result"
+		}
+		line("  the candidate refused %d input(s) without sufficient evidence%s: %s", n, outcome, strings.Join(inputs, ", "))
 	}
 	if r.Stopped != "" {
 		t.failed++

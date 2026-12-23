@@ -75,10 +75,8 @@ type Run struct {
 	// candidate recorded and accepted (docs/manual/shadow-replay.md, "Reading the result").
 	Sessions    []string
 	Differences []Difference
-	// Refusals counts inputs the candidate's handler refused. A log records
-	// a refusal only of the input types event.RecordsRefusal names, so a
-	// refusal is compared through the records it changes, and a refused
-	// close is also judged on its own (UnmatchedRefusedCloses).
+	// Refusals counts every input the candidate refused, even when its
+	// decisions match (docs/manual/shadow-replay.md, "Reading the result").
 	Refusals int
 	// RefusedCloses lists, in log order, the New York dates of session
 	// closes the candidate refused, which are not sessions compared and
@@ -89,6 +87,11 @@ type Run struct {
 	// candidate never re-decided them, so each fails the log
 	// (docs/manual/shadow-replay.md, "Reading the result").
 	UnmatchedRefusedCloses []string
+	// UnmatchedRefusedInputs lists all other refusals without sufficient
+	// evidence, in log order. Detail holds the reason. Keep these outside
+	// Differences so no declaration covers the refusal itself
+	// (docs/manual/shadow-replay.md, "Reading the result").
+	UnmatchedRefusedInputs []Difference
 	// Stopped says why the replay ended before the log's last input.
 	Stopped string
 }
@@ -152,8 +155,7 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 	// does cannot have its later group compared, and the replay stops there
 	// rather than compare it with the first.
 	firstRecord := map[string]int{}
-	// What production's log records as refused, by input position: the
-	// evidence a refused close is judged against (sameRecordedRefusal).
+	// Production's refusal marks by input position (sameRecordedRefusal).
 	marks := journal.Refusals(recovery.Entries)
 	for i, g := range groups {
 		if err := ctx.Err(); err != nil {
@@ -184,15 +186,20 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 		}
 		if applyErr != nil || committed.Refusal != "" {
 			run.Refusals++
+			reason := committed.Refusal
+			if reason == "" && applyErr != nil {
+				reason = applyErr.Error()
+			}
+			evidenced := refusalEvidenced(committed, marks, g.start, reason)
 			if input.Type == event.SessionClosedEventType {
 				run.RefusedCloses = append(run.RefusedCloses, session)
-				reason := committed.Refusal
-				if reason == "" && applyErr != nil {
-					reason = applyErr.Error()
-				}
-				if !sameRecordedRefusal(marks, g.start, reason) {
+				if !evidenced {
 					run.UnmatchedRefusedCloses = append(run.UnmatchedRefusedCloses, session)
 				}
+			} else if !evidenced {
+				run.UnmatchedRefusedInputs = append(run.UnmatchedRefusedInputs, Difference{
+					Session: session, Record: g.start + 1, Input: input.ID, InputType: input.Type, Detail: reason,
+				})
 			}
 		} else if input.Type == event.SessionClosedEventType {
 			run.Sessions = append(run.Sessions, session)
@@ -200,6 +207,23 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 		run.Differences = append(run.Differences, compareGroup(g, committed.Decisions, committed.Refusal, session, strategy, rules)...)
 	}
 	return run, nil
+}
+
+// refusalEvidenced checks the evidence required for this input type
+// (docs/manual/shadow-replay.md, "Reading the result"). Only the candidate's
+// own group can establish a venue refusal or a recorded processing failure
+// (ADR 0027). Production's mark cannot replace a missing candidate mark.
+func refusalEvidenced(committed journal.Committed, marks map[int]journal.Refusal, position int, reason string) bool {
+	if !event.RecordsRefusal(committed.Input.Type) {
+		return sameRecordedRefusal(marks, position, reason)
+	}
+	entries := make([]journal.Entry, 1, 1+len(committed.Decisions))
+	entries[0] = journal.Entry{Kind: journal.KindInput, Envelope: committed.Input}
+	for _, decision := range committed.Decisions {
+		entries = append(entries, journal.Entry{Kind: journal.KindDecision, Envelope: decision})
+	}
+	mark, ok := journal.Refusals(entries)[0]
+	return ok && (mark.Damaged == nil || errors.Is(mark.Damaged, journal.ErrProcessingFailed))
 }
 
 // sameRecordedRefusal reports whether production's log records the input at
