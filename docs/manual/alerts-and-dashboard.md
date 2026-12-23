@@ -143,7 +143,10 @@ missing from the saved record can repeat early. A page whose delivery was
 never saved may get no all-clear if the Gateway logs in again first, so
 the warning asks you to acknowledge that page by hand. The warning is
 reported only when the last save before the page failed. Once the Gateway
-is back, its all-clear waits for the first firing whose save works.
+is back, its all-clear is still sent when the save fails, and may repeat
+at each firing until a save works. Only when that firing also clears an
+expired Pushover receipt does the all-clear wait for a firing whose save
+works.
 
 The instance reads its restart times directly from
 `/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without

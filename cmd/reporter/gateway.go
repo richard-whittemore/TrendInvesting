@@ -421,8 +421,8 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	a = target.present(a)
 	if saveErr != nil {
 		// Pushover omits the body and selects its instructions from the
-		// title after the host's colon, so the warning must contain no colon
-		// (alerts-and-dashboard.md, "Pushover details").
+		// title after the host's colon (the Gateway title patterns that
+		// report.WhatToDoAbout matches), so the warning must contain no colon.
 		const warning = "Gateway state could not be saved. A reminder may repeat or clocks may restart, and no all-clear may follow the login, so acknowledge this page by hand."
 		a.Title = warning + " " + a.Title
 		a.Body += " " + warning

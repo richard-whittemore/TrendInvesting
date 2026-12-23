@@ -1856,7 +1856,9 @@ the outage clocks may restart if the reporter lost those updates. Deliveries
 it saved keep their usual reminder interval. If the page's delivery was
 never saved and the Gateway logs in again first, no all-clear may follow:
 acknowledge that page by hand, as its warning says. After a login, the
-all-clear waits for the first check whose save works.
+all-clear is still sent when the save fails, and may repeat at each check
+until a save works (it waits for a working save only when that check also
+clears an expired Pushover receipt).
 
 **After a clock step.** If the server's clock is set back (a bad clock at
 boot, then a time correction), the journals can hold lines dated later than
