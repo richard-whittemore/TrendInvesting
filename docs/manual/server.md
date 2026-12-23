@@ -1538,9 +1538,11 @@ lock, `/var/lib/ti-gateway-heal/lock`, is shared by every healer, so only one
 recovery runs on the server at a time.
 
 Before a restart and again before starting the adapter, the healer checks the
-current Gateway invocation's journal. Only a line ending in
-`IBC: Login has completed` counts as a completed login. Trailing whitespace
-is allowed. A quoted or negated mention and a second-factor prompt do not
+current Gateway invocation's journal. Only a line that is exactly
+`IBC: Login has completed` counts as a completed login. IBC's own date and
+time stamp in front of it, and whitespace around it, are allowed; any other
+text before or after it is not. A quoted or negated mention (for example a
+diagnostic that ends with the line) and a second-factor prompt do not
 count. A later logout, login refusal, new IBC launch or failed launch
 invalidates the earlier completion.
 

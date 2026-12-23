@@ -533,7 +533,12 @@ func loginProblem(lines []string) bool {
 	return false
 }
 
-var completedLogin = regexp.MustCompile(`IBC: Login has completed\s*$`)
+// completedLogin anchors the whole journal message: optional leading
+// whitespace, then optionally IBC's own date and time stamp
+// ("2026-11-20 13:05:45:805 ") or a bare time, then the literal completion
+// line and trailing whitespace only. Any other prefix, such as a diagnostic
+// quoting the line, does not count (fails closed).
+var completedLogin = regexp.MustCompile(`^\s*(?:\d{4}-\d{2}-\d{2} )?(?:\d{2}:\d{2}:\d{2}(?:[:.,]\d{1,3})? )?IBC: Login has completed\s*$`)
 
 // LoginCompleted recognizes IBC's completion line for recovery
 // (docs/manual/server.md, Gateway healer). A second-factor prompt alone
