@@ -23,7 +23,8 @@ dir="$cache/ruff-$version-$key"
 # (docs/development.md, "Retried downloads").
 cleanup() {
   if ! rm -rf "$tmp"; then
-    printf 'ruff.sh: failed to remove %s\n' "$tmp" >&2 || :
+    # In a subshell, so a SIGPIPE on stderr cannot end this shell first.
+    (printf 'ruff.sh: failed to remove %s\n' "$tmp" >&2) || :
   fi
   exit "$1"
 }

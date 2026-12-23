@@ -324,7 +324,10 @@ mutation job timeout.
 
 `make ci-jobs-test` checks the workflow steps, Go retries and pip flags.
 `scripts/ruff/test-ruff.sh` checks the Ruff install deadline with a temporary
-empty cache.
+empty cache. It also checks that a failed cleanup of the install's temporary
+directory keeps the timeout's status (124): `ruff.sh` reports the cleanup
+failure on stderr and exits with the status pip or `timeout` returned, even
+when stderr is a closed pipe.
 
 ### Parallel Python suites
 

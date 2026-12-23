@@ -47,6 +47,16 @@ if ! grep -Fq "ruff.sh: failed to remove $work/cache/ruff-install." "$work/err";
   exit 1
 fi
 
+# The diagnostic must not end the wrapper either when stderr is a pipe whose
+# reader has gone (SIGPIPE): the stand-in rm waits until the reader exits.
+printf '#!/bin/sh\nsleep 1\nexit 1\n' > "$work/rm"
+rm -f "$work/status"
+{ st=0; PATH="$work:$PATH" TI_TOOLS_CACHE="$work/cache" "$here/ruff.sh" "$work/good.py" 2>&1 >/dev/null || st=$?; echo "$st" > "$work/status"; } | :
+if test "$(cat "$work/status" 2>/dev/null)" != 124; then
+  echo "test-ruff: expected timeout status 124 with a closed stderr pipe, got $(cat "$work/status" 2>/dev/null)" >&2
+  exit 1
+fi
+
 if "$here/ruff.sh" "$work/bad.py" > "$work/out" 2>&1; then
   echo "test-ruff: an unused import passed the adapter lint" >&2
   cat "$work/out" >&2
