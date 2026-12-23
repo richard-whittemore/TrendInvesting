@@ -272,6 +272,13 @@ engine records the retirement refusal and leaves the order open. Check the
 order and any fills at IBKR before following the [restart procedure](restart.md).
 Other orders that never went out can still be retired.
 
+Each row of the list is read on its own. A row the engine cannot read, or
+one with no client order ID, may be any of the account's orders, so then
+none of them can be retired as never sent. An order IBKR lists after its
+retirement was accepted reached IBKR after all: the engine refuses that
+snapshot and the adapter stops. Reconcile the account with IBKR and start a
+fresh run.
+
 ## The hard limits in plain words
 
 Every planned order, Boost's and the IRAs', goes through the risk gate

@@ -188,8 +188,25 @@ nothing runs until both match.
 1.46.0 could accept a retirement as never sent after IBKR had
 [listed the order](momentum.md#an-ira-order-ibkr-listed). When reading
 such a log, `operator approve` and the engine keep that order in the
-rebalance until a terminal report, a full fill or a clearance ends it.
-The engine refuses an approval that leaves it out.
+rebalance in progress. In a log of rules 1.43.0 to 1.45.0, the old engine
+had already ended the order, so it marked every later status report, fill
+or clearance of it refused, and those are not read: nothing in that log
+ends the order. The engine refuses an approval that leaves it out.
+
+What you do depends on how the log ends:
+
+- **It ends with that rebalance in progress.** Check the order and its
+  fills at IBKR and end it there. Write the approval naming the rebalance
+  with `operator approve`, start the fresh run, and clear the rebalance once
+  its engine is up, before starting the adapter
+  (`docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance").
+- **It refuses with `it ends with orders of two rebalances not terminal`**,
+  one of them the listed order's. The old engine went on to a later
+  rebalance, but this build still counts the listed order as working. The
+  log is sound, but it cannot be carried into a fresh run. Do not start the
+  run. Keep the log unchanged, check the order and its fills at IBKR, and
+  open an issue so a person reconciles the account before the IRA runs
+  again.
 
 **The IRA records which approval it accepted.** A Momentum log may
 contain refused inputs, including other approvals. The

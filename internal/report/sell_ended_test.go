@@ -357,7 +357,7 @@ func TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought(t *testing.T
 
 // TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead: once a
 // venue reports on a buy of the rebalance, by a lifecycle report or a fill,
-// it was sent, so the buy phase went ahead on the cash available; a buy of it
+// or IBKR lists it among open orders, it was sent, so the buy phase went ahead on the cash available; a buy of it
 // retired alongside is still named, since its cash waits.
 func TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead(t *testing.T) {
 	at := day(1).Add(-3 * time.Hour)
@@ -371,6 +371,12 @@ func TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead(t *testing.
 			want: "the buy phase went ahead on the cash available", notWant: "retired"},
 		"filled": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.sellFill(1, b, "f-buy", 10) },
 			want: "the buy phase went ahead on the cash available", notWant: "retired"},
+		"listed": {sent: func(r *logRun, b event.OrderReleasedPayload) {
+			r.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", at.Add(2*time.Minute),
+				event.BrokerSnapshotPayload{AccountID: b.AccountID, AsOf: at.Add(2 * time.Minute), Positions: []event.BrokerPosition{},
+					OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-buy", ClientOrderID: b.ClientOrderID, InstrumentID: b.InstrumentID,
+						Side: b.Side, RemainingQuantity: b.Quantity, Status: event.BrokerOrderWorking}}})
+		}, want: "the buy phase went ahead on the cash available", notWant: "planned now"},
 		"one sent, one retired": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.acknowledge(b, at.Add(2*time.Minute)) }, retire: true,
 			want: "went ahead on the cash available, which lacks this sale's unsold proceeds, but 1 of its buys were retired as session over (they reached the sender within 5 minutes of their session's close or after it), never sent", notWant: "planned now"},
 	}

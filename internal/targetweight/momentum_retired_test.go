@@ -231,3 +231,30 @@ func TestRetiringARebalancesSellsNeverStartsItsBuys(t *testing.T) {
 		t.Error("February planned no orders after the retirements")
 	}
 }
+
+// A listing that arrives after an accepted retirement proves the order
+// reached IBKR, so the retirement was wrong: the snapshot is refused and the
+// run stops for a person to reconcile (ADR 0026, point 2, note of
+// 2026-12-18; fail closed, AGENTS.md).
+func TestMomentumListingAfterRetirementIsRefused(t *testing.T) {
+	orders := januaryReleases(t)
+	first := orders[0]
+	simulateMomentum(t, momentumOptions{silentVenue: true, refusals: map[string]string{"broker:2025-02-27": "retired as never sent"},
+		beforeClose: func(s *stream, session string) []event.Envelope {
+			at := closeOf(session)
+			switch session {
+			case "2025-02-26":
+				var out []event.Envelope
+				for _, o := range orders {
+					out = append(out, retired(t, s, o, at, ""))
+				}
+				return out
+			case "2025-02-27":
+				return []event.Envelope{s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:"+session, at,
+					event.BrokerSnapshotPayload{AccountID: iraAccount, AsOf: at, NetLiquidation: 10000, ExcessLiquidity: 10000,
+						Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-1", ClientOrderID: first.ClientOrderID,
+							InstrumentID: first.InstrumentID, Side: first.Side, RemainingQuantity: first.Quantity, Status: event.BrokerOrderWorking}}})}
+			}
+			return nil
+		}})
+}

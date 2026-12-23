@@ -56,6 +56,8 @@ type ReportedOrder struct {
 	// (ADR 0026, point 2, note of 2026-12-18). It can no longer be retired
 	// as never sent.
 	Venue bool
+	// Retired is set once its retirement as never sent is read (Retire).
+	Retired bool
 }
 
 // NewOrderReports returns the rule with no order released.
@@ -166,23 +168,71 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 // client order ID and instrument (ADR 0026, point 2, note of 2026-12-18).
 // Even a refused snapshot can identify an order. A later omission cannot
 // undo the evidence, and a listing alone neither fills nor ends an order.
-func (r *OrderReports) LearnListings(in Envelope) {
-	var p struct {
-		AccountID  string `json:"account_id"`
-		OpenOrders []struct {
-			ClientOrderID string `json:"client_order_id"`
-			InstrumentID  string `json:"instrument_id"`
-		} `json:"open_orders"`
+// Each row is read on its own. A row that cannot be read, or that has no
+// client order ID, may list any order of the account, so it marks them all
+// (fail closed, AGENTS.md). It returns the orders a readable row lists: only
+// those are shown sent.
+func (r *OrderReports) LearnListings(in Envelope) (listed []*ReportedOrder) {
+	account, rows, ok := listingRows(in)
+	if !ok {
+		return nil
 	}
-	if json.Unmarshal(in.Payload, &p) != nil {
-		return
-	}
-	for _, l := range p.OpenOrders {
-		if o, ok := r.Order(l.ClientOrderID); ok && l.ClientOrderID != "" &&
-			o.Released.AccountID == p.AccountID && o.Released.InstrumentID == l.InstrumentID {
-			o.Venue = true
+	for _, l := range rows {
+		for _, o := range r.orders {
+			named := l.readable && o.Released.ClientOrderID == l.ClientOrderID && o.Released.InstrumentID == l.InstrumentID
+			if o.Released.AccountID == account && (!l.readable || named) {
+				o.Venue = true
+			}
+			if o.Released.AccountID == account && named {
+				listed = append(listed, o)
+			}
 		}
 	}
+	return listed
+}
+
+// CheckListings says why a broker snapshot is refused when a readable row
+// lists an order retired as never sent: the listing shows it reached IBKR,
+// so the retirement was wrong and the run stops for a person to reconcile
+// (ADR 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md). It
+// changes nothing.
+func (r *OrderReports) CheckListings(in Envelope) error {
+	account, rows, _ := listingRows(in)
+	for _, l := range rows {
+		if o, ok := r.orders[l.ClientOrderID]; ok && l.readable && o.Retired &&
+			o.Released.AccountID == account && o.Released.InstrumentID == l.InstrumentID {
+			return fmt.Errorf("lists order %s, which was retired as never sent; the listing shows it reached IBKR, so the retirement was wrong: reconcile the account with IBKR and start a fresh run", l.ClientOrderID)
+		}
+	}
+	return nil
+}
+
+// listedRow is one open-order row of a broker snapshot; readable is false
+// when the row cannot be read or names no client order ID.
+type listedRow struct {
+	ClientOrderID, InstrumentID string
+	readable                    bool
+}
+
+// listingRows reads a broker snapshot's account and open-order rows, each
+// on its own; ok is false when the account or the list cannot be read.
+func listingRows(in Envelope) (account string, rows []listedRow, ok bool) {
+	var p struct {
+		AccountID  string            `json:"account_id"`
+		OpenOrders []json.RawMessage `json:"open_orders"`
+	}
+	if json.Unmarshal(in.Payload, &p) != nil {
+		return "", nil, false
+	}
+	for _, raw := range p.OpenOrders {
+		var l struct {
+			ClientOrderID string `json:"client_order_id"`
+			InstrumentID  string `json:"instrument_id"`
+		}
+		err := json.Unmarshal(raw, &l)
+		rows = append(rows, listedRow{l.ClientOrderID, l.InstrumentID, err == nil && l.ClientOrderID != ""})
+	}
+	return p.AccountID, rows, true
 }
 
 // Refused reads, from a venue's report in that the run refused, only which
@@ -221,7 +271,7 @@ func (r *OrderReports) Retire(p OrderRetiredPayload) (*ReportedOrder, error) {
 	if err != nil {
 		return nil, err
 	}
-	o.Terminal = true
+	o.Terminal, o.Retired = true, true
 	return o, nil
 }
 

@@ -2490,10 +2490,15 @@ The supervisor ratified this extension of point 2 under the owner's standing
 permission for dated notes that only make the system stricter.
 
 From rules version 1.46.0, the open-order listing rule in the amendment of
-2026-10-22 applies to Momentum as it does to Boost. If any readable list of
-open orders in a broker snapshot the engine accepts for the Traditional IRA
-names a released order by its client order ID and instrument, IBKR received
-it. The engine refuses to retire it as never sent, whether the adapter or
-the owner asks, even if no fill or status report arrived and later lists
-omit it. The listing alone neither fills nor ends the order. It leaves the
-retirement of other orders unchanged.
+2026-10-22 applies to Momentum as it does to Boost. If any readable row of
+the list of open orders in a broker snapshot for the Traditional IRA, whether
+the engine accepts or refuses the snapshot, names a released order by its
+client order ID and instrument, IBKR received it. The engine refuses to
+retire it as never sent, whether the adapter or the owner asks, even if no
+fill or status report arrived and later lists omit it. The listing alone
+neither fills nor ends the order. It leaves the retirement of other orders
+unchanged. Each row is read on its own: a row that cannot be read, or that
+has no client order ID, may name any of the account's orders, so none of
+them is retired as never sent. A listing of an order whose retirement was
+already accepted proves that retirement wrong: the engine refuses the
+snapshot and the run stops for a person to reconcile the account with IBKR.

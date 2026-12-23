@@ -91,8 +91,8 @@ type sellLog struct {
 	// their client order IDs, so a re-recorded release is read once.
 	buys        *event.OrderReports
 	buyReleased map[string]bool
-	// buysSent are the rebalances with a buy a venue reported on, so it was
-	// sent; buysRetired counts, by rebalance, its buys retired as never sent
+	// buysSent are the rebalances with a buy a venue reported on or IBKR
+	// listed, so it was sent; buysRetired counts, by rebalance, its buys retired as never sent
 	// and buysRetiredLate those of them retired as session over: orders go
 	// out only within their session's regular hours, and the sender retires
 	// one reaching it within 5 minutes of the close with the same reason, so
@@ -135,7 +135,9 @@ func readSells(entries []journal.Entry) sellLog {
 		switch e.Type {
 		case event.BrokerSnapshotEventType:
 			log.reports.LearnListings(e)
-			log.buys.LearnListings(e)
+			for _, o := range log.buys.LearnListings(e) {
+				log.buysSent[o.Released.Tag] = true
+			}
 		case event.SessionClosedEventType:
 			var p event.SessionClosedPayload
 			if read(e, sessionVersions, &p) != nil {

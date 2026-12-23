@@ -451,3 +451,51 @@ func TestTheIBKRAdaptersRetirementIsReadByOrderReports(t *testing.T) {
 		t.Fatalf("the retirement: %+v %v, want the order terminal with nothing filled", o, err)
 	}
 }
+
+// Each listed row is read on its own: a damaged row keeps no readable
+// listing from naming its order, and it names every order of the account,
+// since it may be any of them (ADR 0026, point 2; fail closed, AGENTS.md).
+func TestOrderReportsLearnListingsReadsEachRow(t *testing.T) {
+	for name, rows := range map[string]string{
+		"bad row beside a good one": `[{"client_order_id":"tw-a","instrument_id":"AAA"},{"client_order_id":"tw-x","instrument_id":7}]`,
+		"unreadable row only":       `[{"client_order_id":"tw-x","instrument_id":7}]`,
+		"blank client order id":     `[{"client_order_id":"","instrument_id":"AAA"}]`,
+		"row not an object":         `["tw-a"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := event.NewOrderReports()
+			r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA"})
+			r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-b", InstrumentID: "BBB"})
+			r.Release(event.OrderReleasedPayload{AccountID: "joint", ClientOrderID: "tw-c", InstrumentID: "CCC"})
+			r.LearnListings(event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(`{"account_id":"ira","open_orders":` + rows + `}`)})
+			for id, want := range map[string]bool{"tw-a": true, "tw-b": true, "tw-c": false} {
+				if o, _ := r.Order(id); o.Venue != want || o.Terminal {
+					t.Errorf("order %s = %+v, want named %v and still working", id, o, want)
+				}
+			}
+		})
+	}
+}
+
+// A listing of an order retired as never sent proves the retirement wrong:
+// CheckListings says so, and a listing of any other order passes.
+func TestOrderReportsCheckListingsRefusesARetiredOrder(t *testing.T) {
+	r := event.NewOrderReports()
+	released := event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: "buy", Quantity: 1}
+	r.Release(released)
+	listed := func(id string) event.Envelope {
+		return event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(`{"account_id":"ira","open_orders":[{"client_order_id":"` + id + `","instrument_id":"AAA"}]}`)}
+	}
+	if err := r.CheckListings(listed("tw-a")); err != nil {
+		t.Fatalf("listing a working order: %v", err)
+	}
+	if _, err := r.Retire(event.OrderRetiredPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: "buy", Quantity: 1}); err != nil {
+		t.Fatalf("retire: %v", err)
+	}
+	if err := r.CheckListings(listed("tw-other")); err != nil {
+		t.Errorf("listing another order: %v", err)
+	}
+	if err := r.CheckListings(listed("tw-a")); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
+		t.Errorf("listing the retired order = %v, want a refusal", err)
+	}
+}

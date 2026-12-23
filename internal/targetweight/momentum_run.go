@@ -278,6 +278,9 @@ func (r *momentumRun) apply(in event.Envelope) ([]event.Envelope, error) {
 		return nil, r.applyCleared(in)
 	case event.BrokerSnapshotEventType:
 		r.orders.LearnListings(in)
+		if err := r.orders.CheckListings(in); err != nil {
+			return nil, refusal(in, err)
+		}
 		// The latest broker holdings and open orders size every sell (ADR
 		// 0026, point 2.5); an IRA has no margin alarm, so this emits nothing.
 		return r.h.applyBrokerSnapshot(in)
