@@ -2622,7 +2622,7 @@ and whether the alert is urgent:
 | `missing-bars`, `stale-account-snapshot` | urgent (missing data) | [engine](engine.md) |
 | `missing-universe`, `histories-missing` | urgent (missing data) | [momentum universe](momentum-universe.md) |
 | `labels-missing` | urgent | [momentum universe](momentum-universe.md) |
-| `all-unaffordable` | urgent | [momentum minimum lot](momentum-minimum-lot.md) |
+| `all-unaffordable` (retired D7-L only: seen in a recorded log, never from a run this build starts) | urgent | [momentum minimum lot](momentum-minimum-lot.md) |
 | `no-eligible-names`, `insufficient-trend-history` | routine | [momentum](momentum.md) |
 | `rebalance-in-progress` | routine | [momentum](momentum.md) |
 

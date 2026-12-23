@@ -1083,7 +1083,7 @@ done
 # Missed-rebalance recovery with the real engine and operator and a fake
 # venue, never a broker connection (docs/runbooks/missed-rebalance.md).
 TI_DRILL_ENGINE=/opt/trend-investing/bin/ti-engine TI_DRILL_OPERATOR=/opt/trend-investing/bin/operator \
-  TI_DRILL_MONTH=/dist/momentum-month.jsonl TI_DRILL_CONFIG=/dist/momentum-dry-run.json \
+  TI_DRILL_MONTH=/dist/momentum-month.jsonl TI_DRILL_CONFIG=/dist/momentum-d7f-dry-run.json \
   TMPDIR=/tmp python3 -m unittest discover -s /root/deploy/rehearsal -p 'test_ira*.py'
 
 echo "REHEARSAL COMPLETE"

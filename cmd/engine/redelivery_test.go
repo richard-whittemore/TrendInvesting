@@ -372,18 +372,19 @@ func dialEngine(t *testing.T, socketPath string) *transport.Client {
 func TestAResumedEngineRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
 	for name, record := range map[string]struct {
 		typ     string
-		version uint32
-		payload func(o event.OrderReleasedPayload, at time.Time) any
+		reason  string // what the record's own refusal must say; empty: not checked here
+		payload func(o event.OrderReleasedPayload, at time.Time) (any, uint32)
 	}{
-		"a fill past the order's shares": {event.FillEventType, event.FillTargetWeightVersion, func(o event.OrderReleasedPayload, at time.Time) any {
-			return event.TargetWeightFillPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, FillID: "past", InstrumentID: o.InstrumentID,
-				Side: o.Side, Quantity: o.Quantity + 1, Price: o.LimitPrice, FilledAt: at}
+		"a fill past the order's shares": {event.FillEventType, "past its", func(o event.OrderReleasedPayload, at time.Time) (any, uint32) {
+			fill := event.TargetWeightFillPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, FillID: "past", InstrumentID: o.InstrumentID,
+				Side: o.Side, QuantityScale: o.QuantityScale, Quantity: o.Quantity + 1, Price: o.LimitPrice, FilledAt: at}
+			return fill, fill.SchemaVersion()
 		}},
-		"a fill at an unknown version": {event.FillEventType, 99, func(o event.OrderReleasedPayload, _ time.Time) any {
-			return map[string]any{"client_order_id": o.ClientOrderID}
+		"a fill at an unknown version": {event.FillEventType, "", func(o event.OrderReleasedPayload, _ time.Time) (any, uint32) {
+			return map[string]any{"client_order_id": o.ClientOrderID}, 99
 		}},
-		"a status report at an unknown version": {event.OrderLifecycleEventType, 99, func(o event.OrderReleasedPayload, _ time.Time) any {
-			return map[string]any{"client_order_id": o.ClientOrderID}
+		"a status report at an unknown version": {event.OrderLifecycleEventType, "", func(o event.OrderReleasedPayload, _ time.Time) (any, uint32) {
+			return map[string]any{"client_order_id": o.ClientOrderID}, 99
 		}},
 	} {
 		// Each strategy's refusal of a retirement of an order a venue named.
@@ -424,14 +425,21 @@ func TestAResumedEngineRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
 							t.Fatalf("stop the engine: %v", err)
 						}
 					}
-					refused(record.typ, record.version, "bad-record", next, record.payload(order, at))
+					payload, version := record.payload(order, at)
+					// The record must be refused for its own fault (an overfill for
+					// the overfill case), not for a schema or scale the payload got
+					// wrong, or the retirement below proves nothing.
+					if why := refused(record.typ, version, "bad-record", next, payload); !strings.Contains(why, record.reason) {
+						t.Fatalf("the record was refused with %q, want a refusal that says %q", why, record.reason)
+					}
+					retirement := event.OrderRetiredPayload{
+						AccountID: order.AccountID, ClientOrderID: order.ClientOrderID, InstrumentID: order.InstrumentID, Side: order.Side,
+						QuantityScale: order.QuantityScale, Quantity: order.Quantity, LimitPrice: order.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over",
+						RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}
 					var out []string
 					for n := 0; ; n++ {
 						if n > 0 || crashes == 0 {
-							out = append(out, refused(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:late", next+1, event.OrderRetiredPayload{
-								AccountID: order.AccountID, ClientOrderID: order.ClientOrderID, InstrumentID: order.InstrumentID, Side: order.Side,
-								Quantity: order.Quantity, LimitPrice: order.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over",
-								RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}))
+							out = append(out, refused(event.OrderRetiredEventType, retirement.SchemaVersion(), "retired:late", next+1, retirement))
 						}
 						halt()
 						if n == crashes {
