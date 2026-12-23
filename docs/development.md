@@ -307,10 +307,17 @@ does not fail a run. The versions and checksums are unchanged by this.
   regardless of layout, indentation or comment position. It refuses
   `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
   of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
-  a quoted mapping key (`'key':`, `"key":`, including a double-quoted key
-  continued with a backslash), or a carriage return or Unicode line break
-  (U+0085, U+2028, U+2029). These patterns apply inside comments and quoted
-  values too. The guard reads workflow files with line endings untranslated.
+  certain quoted keys, or a carriage return or Unicode line break
+  (U+0085, U+2028, U+2029). The guard reads workflow files with line endings
+  untranslated and scans comments and quoted values too.
+
+  The quoted-key pattern looks for `'key':` or `"key":` at the start of a
+  line (after indentation and an optional list dash followed by whitespace)
+  or after `{` or `,`. Spaces and tabs may precede the quote and the colon.
+  Only double quotes allow a backslash followed by a newline. The pattern
+  stops at the next matching quote, even if doubled or escaped. It misses
+  `'it''s': ready` and `# "BASH_ENV": example` (the quote follows `#`).
+
   To recognise a download, the guard still requires the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
@@ -326,10 +333,23 @@ does not fail a run. The versions and checksums are unchanged by this.
   The Go prefetch check applies the whole-file refusals above. It also
   refuses the word `BASH_ENV` or `ENV` followed by optional whitespace and a colon
   anywhere in either workflow, even in comments or values. This covers
-  block and inline `env` mappings at workflow, job and step level. Keep
-  `jobs:` last. Within it, every non-comment line indented exactly two
-  spaces must be a job heading (lowercase letters, digits or hyphens
-  followed by a colon).
+  block and inline `env` mappings at workflow, job and step level.
+
+  Keep `jobs:` last. Within it, every non-comment line indented exactly
+  two spaces must be a job heading (lowercase letters, digits or hyphens
+  followed by a colon). Write top-level keys at column one and the checked
+  job's keys at four spaces, using lowercase letters and hyphens and
+  starting with a letter. Write `steps:` alone as a direct key of that job.
+  Text inside a multiline job name cannot supply its steps.
+
+  At workflow level and on the checked job, `env` allows only
+  `COVERAGE_MIN`, `GOTOOLCHAIN`, `SHELLCHECK_VERSION` and `SHELLCHECK_SHA256`.
+  For these settings and the action inputs below, use a nonempty block
+  mapping or a single-line mapping in braces. Write each key once, unquoted,
+  followed by a colon and whitespace. Use one-line literal values made of
+  ASCII letters, digits, dots, underscores or hyphens, optionally in single
+  or double quotes. Keep comments on separate lines. Expressions cannot
+  supply a mapping, key or value.
 
   From the first step through the expected `make check-main` or
   `make mutation` step **inclusive**, use block mappings. Align each
@@ -340,14 +360,17 @@ does not fail a run. The versions and checksums are unchanged by this.
 
   Before the fetch, the guard accepts only these steps.
 
-  - A remote action with a literal `uses: owner/repo@<40 hex digits>`
-    on one line, optionally followed by a comment. Local paths, subpaths,
-    tags and short hashes fail.
+  - A setup action with a literal `uses: owner/repo@<40 hex digits>`
+    on one line, optionally followed by a comment. The only other step
+    keys allowed are `name`, `id`, `if` and `with`. A step-level `env` fails.
+    The only allowed actions and their optional `with` keys are
+    `actions/checkout` (`persist-credentials`), `actions/setup-go`
+    (`go-version-file`, `cache`) and `actions/setup-python` (`python-version`).
   - A `run` step with optional `name`, `id` and `if` and no other keys.
     Use simple `true`, `echo` or `printf` commands. The guard refuses a first
     `printf` argument starting with `-v` after shell quote removal, a line
-    that leaves a quote open or ends in a backslash, and a comment inside
-    the command block.
+    that leaves a quote open or ends in an unescaped trailing backslash,
+    and a comment inside the command block.
   - The pinned shellcheck install, with the same step keys and all eight
     commands in one `run: |` block in the order in `ci.yml`. Missing,
     reordered, extra or split commands fail. In particular, the line

@@ -433,13 +433,23 @@ class CoverageFloorTest(unittest.TestCase):
                 self.assertIn("not a plain number", run.stderr)
 
 
-# Setup and extraction commands in the pinned linter installs (docs/development.md, "Retried downloads").
+# Download commands and the settings allowed before the Go fetch (docs/development.md, "Retried downloads").
 DOWNLOAD = re.compile(r"(?m)^[ \t]*(?:run: )?(?:curl|wget) ")
 GO_PREFETCH = re.compile(r"(?m)^[ \t]*(?:- )?run: \./scripts/go-mod-download\.sh")
-PINNED_ACTION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+@[0-9a-fA-F]{40}(?:[ \t]+#.*)?")
+PREFETCH_ENV = {"COVERAGE_MIN", "GOTOOLCHAIN", "SHELLCHECK_VERSION", "SHELLCHECK_SHA256"}
+PREFETCH_INPUTS = {
+    "actions/checkout": {"persist-credentials"},
+    "actions/setup-go": {"go-version-file", "cache"},
+    "actions/setup-python": {"python-version"},
+}
+# Match the entire uses value for a full commit SHA before the fetch (docs/development.md, "Retried downloads").
+PINNED_ACTION = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)@[0-9a-fA-F]{40}(?:[ \t]+#.*)?")
+
+# Setup and extraction commands in the pinned linter installs (docs/development.md, "Retried downloads").
 INSTALL_SETUP = ("set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/bin"', 'cd "$RUNNER_TEMP"')
 SHELLCHECK_EXTRACT = ("tar -xJf shellcheck.tar.xz", 'mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/')
 DOWNLOAD_SETUP = set(INSTALL_SETUP + SHELLCHECK_EXTRACT)
+# Before the Go fetch, compare the entire install block in this order (docs/development.md, "Retried downloads").
 SHELLCHECK_INSTALL = (
     *INSTALL_SETUP,
     'curl --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSLo shellcheck.tar.xz '
@@ -495,9 +505,14 @@ def step_fields(step):
     if not marker:
         return None
     indent = " " * marker.end()
+    return mapping_fields((indent + step[marker.end():]).splitlines(), indent)
+
+
+def mapping_fields(lines, indent):
+    """Read direct keys at indent, keeping deeper lines with their values (docs/development.md, "Retried downloads")."""
     fields = {}
     key = None
-    for line in (indent + step[marker.end():]).splitlines():
+    for line in lines:
         # A comment no deeper than the keys cannot be part of a value; a deeper one stays with its value.
         if line.lstrip().startswith("#") and len(line) - len(line.lstrip()) <= len(indent):
             continue
@@ -517,10 +532,38 @@ def step_fields(step):
     return fields
 
 
+def literal_settings(value, allowed):
+    """Only named settings with simple one-line values (docs/development.md, "Retried downloads")."""
+    if value.startswith("{") and value.endswith("}") and "\n" not in value:
+        entries = value[1:-1].split(",")
+    elif value.startswith("\n"):
+        entries = [line for line in value.splitlines()[1:] if not line.lstrip().startswith("#")]
+    else:
+        return False
+    seen = set()
+    for entry in entries:
+        setting = re.fullmatch(r"""([A-Za-z0-9_-]+):[ \t]+(['"]?)[A-Za-z0-9_.-]+\2""", entry.strip())
+        if not setting or setting[1] not in allowed or setting[1] in seen:
+            return False
+        seen.add(setting[1])
+    return bool(seen)
+
+
+def setup_action(fields):
+    """Only pinned setup actions with their own inputs may precede the fetch (docs/development.md, "Retried downloads")."""
+    if not fields.keys() <= {"name", "id", "if", "uses", "with"}:
+        return False
+    action = PINNED_ACTION.fullmatch(fields["uses"])
+    if not action or action[1] not in PREFETCH_INPUTS:
+        return False
+    return "with" not in fields or literal_settings(fields["with"], PREFETCH_INPUTS[action[1]])
+
+
 def go_setup(command):
     """Only literal setup commands may run before the retried fetch (docs/development.md, "Retried downloads").
 
-    A line the shell would join to the next one (an open quote, a trailing backslash) is refused.
+    Refuse printf -v after quote removal and lines with an open quote or an unescaped trailing backslash.
+    Accept the shellcheck install only as one complete block in the specified order.
     """
     lines = command.splitlines()[1:] if command.startswith("|\n") else [command]
     commands = tuple(line.strip() for line in lines)
@@ -708,6 +751,7 @@ class DownloadRetryTest(unittest.TestCase):
                          "    steps: [? run: echo ready]\n", "      - {name: lint,? run: echo ready}\n",
                          '    env: { ? "defau\\\n      lts": {}}\n'],
         "quoted key": ["        'shell': bash\n", '      - "run": echo ready\n', "    env: {'id': x}\n",
+                       '    env: {"B\\\n      ASH_ENV": scripts/setup.sh}\n',
                        '"defaults": {}\n'.replace("defaults", "jobs")],
     }
 
@@ -801,9 +845,16 @@ class DownloadRetryTest(unittest.TestCase):
             return False
         # Comment-looking lines stay: inside a run block they are commands (step_fields drops the real comments).
         lines = [line for line in jobs(workflow, comments=True)[job] if line.strip()]
-        if lines.count("    steps:") != 1:
+        header, section = workflow.split("\njobs:\n", 1)
+        # At four spaces steps must be a direct job key, outside any scalar (docs/development.md, "Retried downloads").
+        job_fields = mapping_fields(lines, "    ")
+        if not job_fields or "steps" not in job_fields or lines.count("    steps:") != 1:
             return False
-        section = workflow.split("\njobs:\n", 1)[1].splitlines()
+        workflow_fields = mapping_fields([line for line in header.splitlines() if line.strip()], "")
+        for scope in (workflow_fields, job_fields):
+            if scope is None or ("env" in scope and not literal_settings(scope["env"], PREFETCH_ENV)):
+                return False
+        section = section.splitlines()
         # jobs must be the last top-level key, or a later key's text could stand for this job's steps.
         if any(line[:1] not in ("", " ", "#") for line in section):
             return False
@@ -821,7 +872,7 @@ class DownloadRetryTest(unittest.TestCase):
             if not fields or len(fields.keys() & {"run", "uses"}) != 1:
                 return False
             if "uses" in fields:
-                if not fetched and not PINNED_ACTION.fullmatch(fields["uses"]):
+                if not fetched and not setup_action(fields):
                     return False
                 continue
             command = fields["run"]
@@ -852,6 +903,21 @@ jobs:
 """
         self.assertFalse(self.has_go_prefetch(workflow, "tools", "make mutation"))
 
+    def test_a_multiline_job_name_cannot_supply_the_prefetch(self):
+        workflow = """name: Tools
+jobs:
+  mutation:
+   runs-on: ubuntu-24.04
+   steps:
+     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+     - run: make mutation
+   name: |
+    steps:
+      - run: ./scripts/go-mod-download.sh
+      - run: make mutation
+"""
+        self.assertFalse(self.has_go_prefetch(workflow, "mutation", "make mutation"))
+
     def test_a_key_after_the_jobs_cannot_supply_the_prefetch(self):
         workflow = """name: Tools
 jobs:
@@ -881,16 +947,43 @@ jobs:
             self.assertFalse(self.has_go_prefetch(read_workflow(path), "tools", "make mutation"))
 
     def test_go_prefetch_refuses_shell_startup_keys(self):
-        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - run: true")
+        # After the fetch only the whole-file startup check applies (docs/development.md, "Retried downloads").
         for key in ("BASH_ENV", "ENV"):
-            for env in (f"env: {{{key}: scripts/setup.sh}}", f"env:\n  {key} : scripts/setup.sh",
-                        f'env: {{"{key[0]}\\\n  {key[1:]}": scripts/setup.sh}}'):
-                for heading, indent in (("name: Tools", ""), ("  tools:", "    "),
-                                        ("      - run: true", "        ")):
-                    with self.subTest(env=env, heading=heading):
+            for setting in (f"env: {{{key}: scripts/setup.sh}}", f"env:\n          {key} : scripts/setup.sh",
+                            f"# {key}: scripts/setup.sh"):
+                with self.subTest(setting=setting):
+                    changed = self.TOOLS + "        " + setting + "\n"
+                    self.assertEqual(refused(changed), [])
+                    self.assertTrue(self.has_go_prefetch(changed.replace(key, "READY"), "tools", "make mutation"))
+                    self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_go_prefetch_allows_only_literal_inherited_settings(self):
+        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - run: true")
+        for entry in ("${{ 'BASH_ENV' }}: scripts/setup.sh", "PATH: bin", "PATH: './bin:/usr/bin:/bin'",
+                      "BASH_FUNC_true%%: () { ./scripts/setup.sh; }", "SHELLOPTS: xtrace",
+                      "PS4: debug", "PS4: $(./scripts/setup.sh)", "RUNNER_TEMP: .", "OTHER_VERSION: 1",
+                      "GOTOOLCHAIN: ${{ vars.TOOLCHAIN }}"):
+            for heading, indent in (("name: Tools", ""), ("  tools:", "    ")):
+                for env in ("env: {COVERAGE_MIN: 80.0, " + entry + "}",
+                            "env:\n  COVERAGE_MIN: 80.0\n  " + entry):
+                    with self.subTest(heading=heading, env=env):
                         setting = indent + env.replace("\n", "\n" + indent)
                         changed = workflow.replace(heading, heading + "\n" + setting)
+                        self.assertEqual(refused(changed), [])
                         self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_go_prefetch_accepts_literal_inherited_settings(self):
+        workflow = self.TOOLS.replace("jobs:", "env: {GOTOOLCHAIN: local, COVERAGE_MIN: '80.0'}\njobs:")
+        workflow = workflow.replace("  tools:", '  tools:\n    env:\n      SHELLCHECK_VERSION: "0.11.0"')
+        self.assertTrue(self.has_go_prefetch(workflow, "tools", "make mutation"))
+
+    def test_go_prefetch_refuses_dynamic_env_mappings(self):
+        for env in ("env: ${{ fromJSON(vars.SETTINGS) }}", "env : {PATH: ./bin}",
+                    "${{ 'env' }}: {PATH: ./bin}"):
+            for heading, indent in (("name: Tools", ""), ("  tools:", "    ")):
+                with self.subTest(heading=heading, env=env):
+                    changed = self.TOOLS.replace(heading, heading + "\n" + indent + env)
+                    self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
 
     def test_go_prefetch_limits_setup_run_keys(self):
         setup = "    steps:\n      - name: Ready\n        id: ready\n        if: success()\n        run: true"
@@ -902,14 +995,29 @@ jobs:
 
     def test_go_prefetch_requires_pinned_remote_actions(self):
         sha = "0123456789abcdefABCD" * 2
-        pinned = "owner/repo@" + sha
+        pinned = "actions/checkout@" + sha
         workflow = self.TOOLS.replace("    steps:", "    steps:\n      - uses: ACTION")
         self.assertTrue(self.has_go_prefetch(workflow.replace("ACTION", pinned + " # v1"), "tools", "make mutation"))
         for action in ("./.github/actions/setup", "./setup@" + sha, "../setup@" + sha, "docker://tools",
-                       "owner/repo", "owner/repo@v1", "owner/repo/subdir@" + sha, pinned[:-1],
+                       "actions/checkout", "actions/checkout@v1", "actions/checkout/subdir@" + sha, pinned[:-1],
                        pinned + "0", pinned[:-1] + "g", pinned + " # v1\n          more"):
             with self.subTest(action=action):
                 self.assertFalse(self.has_go_prefetch(workflow.replace("ACTION", action), "tools", "make mutation"))
+
+    def test_go_prefetch_limits_setup_actions_and_inputs(self):
+        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - uses: ACTION")
+        checkout = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+        script = "actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea"
+        for action in (script, script + "\n        with:\n          script: require('./scripts/setup.js')()",
+                       checkout + "\n        with:\n          path: scripts",
+                       checkout + "\n        with: {persist-credentials: false, cache: true}",
+                       checkout + "\n        with: ${{ fromJSON(vars.INPUTS) }}",
+                       checkout + "\n        env: {GOTOOLCHAIN: local}",
+                       checkout + "\n        continue-on-error: true"):
+            with self.subTest(action=action):
+                changed = workflow.replace("ACTION", action)
+                self.assertEqual(refused(changed), [])
+                self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
 
     def test_go_prefetch_requires_plain_steps_through_first_use(self):
         flow = "      - {name: Ready, run: echo ready}\n"
