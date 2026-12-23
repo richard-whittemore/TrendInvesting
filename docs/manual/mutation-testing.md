@@ -133,14 +133,19 @@ The run writes `.mutation/report.md` (in CI: the job summary, and the
    test command could not start, it passed gremlins' memory limit, the
    tests or a build tool were killed by a signal, or `go test` failed with
    no failing test), `FLAKY` (a kill that did not repeat; the run does not
-   ask for repeats today) and `SKIPPED` (not tested: gremlins was told to
-   skip it, or the run was interrupted).
+   ask for repeats today), `SKIPPED` (not tested: a suppression directive in
+   the source, or `--diff`, told gremlins to skip it; an interrupted run
+   writes no report at all) and `NOT VIABLE` (the mutant did not build).
 
 The run stops with an error, and writes no report, when a gremlins JSON
 report is no evidence: its `schema_version` is not the one the driver
 reads, its `baseline_verified` is not true (the unmutated tests were not
-shown to pass), it has no list of files, or a mutant has a status that is
-neither a result nor one of those above (`RUNNABLE`, for one).
+shown to pass), it has no list of files, a file or mutant record is missing
+its name, kind, status, line or column (or holds the wrong type, or a line
+its file does not have), or a mutant has a status that is neither a result
+nor one of those above (`RUNNABLE`, for one). It also stops when a package
+has no mutant at all while the baseline has entries for it, rather than
+report every one of those entries as no longer surviving.
 
 5. **Every survivor, by file and line**, each with the function, the kind
    of mutation, the line as written (or, for mutmut, as mutated) and the

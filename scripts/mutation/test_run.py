@@ -111,7 +111,7 @@ class GoRun(unittest.TestCase):
         self.assertEqual(run.go_no_verdict(report, "internal/orderplan", lambda p: lines),
                          [("internal/orderplan/a.go:{} CONDITIONALS_NEGATION@7".format(n), statuses[n - 1],
                            "internal/orderplan/a.go | - | CONDITIONALS_NEGATION@7 | x {}".format(n))
-                          for n in (3, 4, 5, 6, 7)])
+                          for n in (3, 4, 5, 6, 7, 8)])
 
     def test_a_baseline_mutant_with_no_verdict_is_not_gone(self):
         # The second of two identical lines has a numbered key: with no verdict on either, both lines are kept.
@@ -143,7 +143,8 @@ class GoReport(unittest.TestCase):
         run.check_go_report(self.good, "r.json")
 
     def test_a_report_that_is_no_evidence_is_refused(self):
-        unfinished = [{"file_name": "a.go", "mutations": [{"status": s}]} for s in ("RUNNABLE", "NEW STATUS")]
+        unfinished = [{"file_name": "a.go", "mutations": [dict(self.good["files"][0]["mutations"][0], status=s)]}
+                      for s in ("RUNNABLE", "NEW STATUS")]
         for change, why in [({"schema_version": None}, "schema_version"), ({"schema_version": 2}, "schema_version"),
                             ({"baseline_verified": False}, "baseline_verified"),
                             ({"baseline_verified": None}, "baseline_verified"), ({"files": None}, "files"),
@@ -152,6 +153,50 @@ class GoReport(unittest.TestCase):
                 run.check_go_report(dict(self.good, **change), "r.json")
         with self.assertRaisesRegex(SystemExit, "schema_version"):
             run.check_go_report({}, "r.json")
+
+    def test_a_malformed_record_is_refused(self):
+        record = self.good["files"][0]["mutations"][0]
+        files = [("a file that is no object", ["a.go"]), ("file_name", [{"mutations": [record]}]),
+                 ("file_name", [{"file_name": 3, "mutations": [record]}]), ("mutations", [{"file_name": "a.go"}]),
+                 ("mutations", [{"file_name": "a.go", "mutations": {}}]),
+                 ("a mutation that is no object", [{"file_name": "a.go", "mutations": ["KILLED"]}])]
+        for field, bad in [("type", 3), ("status", 3), ("line", "1"), ("line", 0), ("line", True),
+                           ("column", "1"), ("column", 0), ("column", True)]:
+            files.append((field, [{"file_name": "a.go", "mutations": [dict(record, **{field: bad})]}]))
+        for field in ("type", "status", "line", "column"):
+            short = {k: v for k, v in record.items() if k != field}
+            files.append((field, [{"file_name": "a.go", "mutations": [short]}]))
+        for why, bad in files:
+            with self.subTest(why=why, files=bad):
+                with self.assertRaisesRegex(SystemExit, "r.json.*" + why):
+                    run.check_go_report(dict(self.good, files=bad), "r.json")
+        with self.assertRaisesRegex(SystemExit, "schema_version"):
+            run.check_go_report(dict(self.good, schema_version=True), "r.json")
+
+    def test_a_line_past_the_end_of_its_file_is_refused(self):
+        for status, read in (("LIVED", run.go_survivors), ("ERRORED", run.go_no_verdict)):
+            report = {"files": [{"file_name": "a.go", "mutations": [
+                {"status": status, "type": "X", "line": 2, "column": 1}]}]}
+            with self.assertRaisesRegex(SystemExit, "internal/x/a.go.*line 2"):
+                read(report, "internal/x", lambda p: ["a"])
+
+    def test_a_package_with_no_mutants_does_not_empty_its_baseline(self):
+        def gremlins(files):
+            def fake(cmd, **kwargs):
+                Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(dict(self.good, files=files)))
+            return fake
+
+        held = {"internal/x/a.go | F | X@1 | a": "untriaged"}
+        other = {"internal/xy/a.go | F | X@1 | a": "untriaged"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "GO_TARGETS", [("internal/x", [])]), \
+                mock.patch.object(run, "ROOT", Path(tmp)):
+            (Path(tmp) / "internal" / "x").mkdir(parents=True)
+            (Path(tmp) / "internal" / "x" / "a.go").write_text("a\n")
+            for files in ([], [{"file_name": "a.go", "mutations": []}]):
+                with mock.patch.object(run.subprocess, "run", gremlins(files)):
+                    with self.assertRaisesRegex(SystemExit, "no mutant.*internal/x"):
+                        run.run_go(Path(tmp), 1, lambda m: None, held)
+                    self.assertEqual(run.run_go(Path(tmp), 1, lambda m: None, other), ([], {}, []))
 
     def test_the_run_refuses_an_unverified_report_and_never_reads_an_old_one(self):
         def gremlins(report):
@@ -163,10 +208,10 @@ class GoReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "GO_TARGETS", [("internal/x", [])]):
             with mock.patch.object(run.subprocess, "run", gremlins(dict(self.good, baseline_verified=False))):
                 with self.assertRaisesRegex(SystemExit, "baseline_verified"):
-                    run.run_go(Path(tmp), 1, lambda m: None)
+                    run.run_go(Path(tmp), 1, lambda m: None, {})
             with mock.patch.object(run.subprocess, "run", gremlins(None)):
                 with self.assertRaises(FileNotFoundError):
-                    run.run_go(Path(tmp), 1, lambda m: None)
+                    run.run_go(Path(tmp), 1, lambda m: None, {})
 
 
 class Main(unittest.TestCase):
@@ -174,9 +219,15 @@ class Main(unittest.TestCase):
         go = ([], {}, [("internal/orderplan/a.go:3 ARITHMETIC_BASE@7", "ERRORED", "g")])
         py = ([], {}, [("sender.x_f__mutmut_1", "timeout", "p")])
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "run_go", return_value=go), \
-                mock.patch.object(run, "run_py", return_value=py), mock.patch("builtins.print"):
+                mock.patch.object(run, "run_py", return_value=py), mock.patch("builtins.print"), \
+                mock.patch.object(run, "BASELINE", Path(tmp) / "baseline.txt"):
+            run.BASELINE.write_text("g | untriaged\np | untriaged\n")
             self.assertEqual(run.main(["--out", tmp]), 0)
             text = (Path(tmp) / "report.md").read_text()
+        removals = text.split("remove them from the baseline)")[1].split("## ")[0]
+        for key in ("g", "p"):
+            self.assertNotIn("`{}`".format(key), removals)
+            self.assertIn("(keep its baseline line: `{}`)".format(key), text)
         self.assertIn("`internal/orderplan/a.go:3 ARITHMETIC_BASE@7`: ERRORED", text)
         self.assertIn("`sender.x_f__mutmut_1`: timeout", text)
 
