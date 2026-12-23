@@ -130,7 +130,7 @@ func TestAReadFaultAfterAWholeDurableLogIsRefused(t *testing.T) {
 		})
 	}
 	_, err := journalquery.LoadFrom("run.log", ioMultiFault(long, fault))
-	if strings.Contains(err.Error(), "does not verify") || !strings.Contains(err.Error(), "durable log cannot be read: disk fault") {
+	if !errors.Is(err, fault) || strings.Contains(err.Error(), "does not verify") || !strings.Contains(err.Error(), "durable log cannot be read: disk fault") {
 		t.Fatalf("LoadFrom of a long durable log failing at its end = %v, want a read refusal naming the fault", err)
 	}
 }
