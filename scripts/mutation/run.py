@@ -246,7 +246,8 @@ def go_survivors(report, package, source_lines):
     """Survivors from one gremlins JSON report: source_lines(file) gives a file's lines.
 
     The caller must have run check_go_positions on the report with the same
-    source_lines, so every mutant's line is in its file.
+    source_lines, and source_lines must return the very lines that check saw
+    (run_go reads each file once), so every mutant's line is in its file.
     """
     out = []
     for f in report.get("files", []):
@@ -266,7 +267,8 @@ def go_no_verdict(report, package, source_lines):
     """The mutants of one gremlins JSON report with a status in GO_NO_VERDICT, as (name, status, key).
 
     The caller must have run check_go_positions on the report with the same
-    source_lines, so every mutant's line is in its file.
+    source_lines, and source_lines must return the very lines that check saw
+    (run_go reads each file once), so every mutant's line is in its file.
     """
     out = []
     for f in report.get("files", []):
