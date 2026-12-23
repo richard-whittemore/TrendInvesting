@@ -2,7 +2,9 @@
 (docs/manual/shadow-replay.md, "In the release and nightly on main").
 The caller also checks the process exit status. With --none, check instead
 that the text on stdin, the engine's standard error, holds no verdict line.
-Text that is not UTF-8 fails either check.
+Text that is not UTF-8, or that holds any character that is neither
+printable nor a space or tab (the newline that ends a line aside), fails
+either check.
 """
 
 import re
@@ -28,15 +30,26 @@ def is_verdict(text):
     return text.lstrip().startswith(("PASS", "FAIL"))
 
 
+def is_readable(text):
+    """A control or invisible character (a carriage return, a Unicode line
+    separator, a byte-order mark, an escape) can make a verdict after it
+    look like a line of its own, or hide it from is_verdict, so the whole
+    text is refused (fail closed, AGENTS.md rule 5). Only the newline that
+    ends the line is allowed."""
+    return all(c == "\t" or c.isprintable() for c in text.removesuffix("\n"))
+
+
 def verdict_lines(report):
     """Return the verdict line count and the last line, or None for text
-    that is not UTF-8."""
+    that is refused: not UTF-8, or not readable."""
     last = b""
     verdicts = 0
     for line in report:
         try:
             text = line.decode("utf-8")
         except UnicodeDecodeError:
+            return None
+        if not is_readable(text):
             return None
         if is_verdict(text):
             verdicts += 1

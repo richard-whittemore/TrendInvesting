@@ -133,10 +133,10 @@ the full PASS line from `internal/shadow/report.go` (a Go test feeds it this bui
 and log counts, the exact match or count of declared differences, and the
 optional note about logs recorded under older rules; each count must be one
 the engine can print (1 up to 9223372036854775807, with no leading zero). A missing or truncated
-verdict, any other line that, after any leading whitespace (Unicode spaces such as a no-break space included), starts with `PASS` or `FAIL` (well formed or not), anything after the verdict, or a report that is not UTF-8
+verdict, any other line that, after any leading whitespace (Unicode spaces such as a no-break space included), starts with `PASS` or `FAIL` (well formed or not), anything after the verdict, a report that is not UTF-8, or one holding any character that is neither printable nor a space or tab, other than the newlines between lines (a carriage return, a Unicode line separator, a byte-order mark, a zero-width space, a terminal colour code or a NUL byte, for example)
 fails the replay, even if the engine exited 0. The report is read from the
 engine's standard output alone; its standard error is printed as messages
-and fails the replay if any of its lines is a verdict line by the same rule.
+and fails the replay if any of its lines is a verdict line by the same rule, or if it is not UTF-8 or holds such a character.
 
 - **In the release.** The release workflow (`release.yml`) builds the
   programs, then replays the logs with the engine it just built, before it

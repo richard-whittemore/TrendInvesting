@@ -185,6 +185,7 @@ messages() {
 messages 'an unterminated diagnostic before a FAIL' 'warning' "FAIL: 1 undeclared difference(s)\n$exact\n" FAIL
 messages 'a FAIL on standard error' 'FAIL: 1 undeclared difference(s)\n' "$exact\n" FAIL
 messages 'a second PASS on standard error' "$exact\n" "$exact\n" FAIL
+messages 'standard error that is not UTF-8' '\377\n' "$exact\n" FAIL
 messages 'an ordinary message on standard error' 'reading logs\n' "$exact\n" PASS
 grep -q 'reading logs' "$work/out" && fail "the engine's standard error is printed on standard output"
 grep -q 'reading logs' "$work/err" || fail "the engine's standard error is not printed"
@@ -248,6 +249,18 @@ nbsp=$(printf '\302\240') emsp=$(printf '\342\200\203')
 result 'a FAIL indented with a no-break space before a PASS' "${nbsp}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
 result 'a FAIL indented with an em space before a PASS' "${emsp}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
 result 'a report that is not UTF-8' "\377\n$exact\n" 0 FAIL
+# A character that is neither printable nor a space or tab fails the report:
+# a FAIL after one can look like a line of its own, or look indented.
+cr=$(printf '\r_') cr=${cr%_}
+lsep=$(printf '\342\200\250') bom=$(printf '\357\273\277') zwsp=$(printf '\342\200\213')
+esc=$(printf '\033')
+result 'a FAIL after a carriage return before a PASS' "progress${cr}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'a FAIL after a line separator before a PASS' "x${lsep}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'a FAIL after a byte-order mark before a PASS' "${bom}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'a FAIL after a zero-width space before a PASS' "${zwsp}FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'a FAIL after a colour escape before a PASS' "${esc}[31mFAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'a FAIL after a NUL before a PASS' "\000FAIL: 1 undeclared difference(s)\n$exact\n" 0 FAIL
+result 'a report line with a tab' "compared\tlogs\n$exact\n" 0 PASS
 big=9223372036854775807 over=9223372036854775808
 result 'the largest session count' "PASS: every decision of $big session(s) in 1 log(s) matched production's exactly\n" 0 PASS
 result 'a session count beyond the engine' "PASS: every decision of $over session(s) in 1 log(s) matched production's exactly\n" 0 FAIL

@@ -22,7 +22,8 @@
 # Actions run the report and this check's result are also written to the
 # run's summary page. Preserve a non-zero engine status. Even on exit 0 the
 # report must end in a single complete PASS and the engine's standard error
-# hold no verdict line (fail closed, AGENTS.md rule 5).
+# hold no verdict line, and neither may hold unreadable text (verdict.py;
+# fail closed, AGENTS.md rule 5).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -61,7 +62,7 @@ if test "$status" -ne 0; then
 elif ! python3 "$root/scripts/shadow-replay/verdict.py" <"$tmp/report"; then
   why="engine exited 0 but the report lacks a single complete final PASS"
 elif ! python3 "$root/scripts/shadow-replay/verdict.py" --none <"$tmp/messages"; then
-  why="engine exited 0 but its standard error holds a verdict line or is not UTF-8"
+  why="engine exited 0 but its standard error holds a verdict line or unreadable text"
 else
   verdict=PASS
 fi
