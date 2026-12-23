@@ -45,7 +45,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   than 300 pages leaves the session or action window open for retry. The
   job checks individual splits and dividends when it reads the recorded
   windows for the requested tickers. At fetch and replay it checks the raw
-  adjustment flag and each bar's New York date. LEAN, which fed the Turtle
+  adjustment flag and each bar's New York date. After quarantine,
+  [`ti-data --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
+  can restore one past session's grouped bars that no run has published
+  yet; a day any run already published, a missing `DATA/streams`, or a
+  later grouped recording is refused and stops for a person. It leaves universe
+  recordings and published streams untouched. LEAN, which fed the Turtle
   backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live

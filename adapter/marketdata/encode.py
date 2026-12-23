@@ -220,16 +220,26 @@ def load_retractions(directory):
     """{day: recording} for every recorded retraction."""
     out = {}
     for path in sorted(glob.glob(os.path.join(directory, "retraction_*.json"))):
-        rec = record.read(path)
-        try:
-            day = dt.date.fromisoformat(rec.get("session"))
-        except (TypeError, ValueError):
-            raise Malformed("{} names session {!r}".format(path, rec.get("session"))) from None
-        if not nyse_calendar.is_trading_day(day) or not rec.get("reason"):
-            raise Malformed("{} retracts {} with reason {!r}".format(path, day, rec.get("reason")))
-        _fetched_at(rec, path)
+        day, rec = _read_retraction(path)
         out[day] = rec
     return out
+
+
+def load_retraction(path):
+    """The session one retraction file retracts, checked as load_retractions checks it."""
+    return _read_retraction(path)[0]
+
+
+def _read_retraction(path):
+    rec = record.read(path)
+    try:
+        day = dt.date.fromisoformat(rec.get("session"))
+    except (TypeError, ValueError):
+        raise Malformed("{} names session {!r}".format(path, rec.get("session"))) from None
+    if not nyse_calendar.is_trading_day(day) or not rec.get("reason"):
+        raise Malformed("{} retracts {} with reason {!r}".format(path, day, rec.get("reason")))
+    _fetched_at(rec, path)
+    return day, rec
 
 
 def load_sessions(directory, first, last, retracted=(), tickers=None):
@@ -344,6 +354,31 @@ def verify_recordings(directory, first, last):
     return checked, failed
 
 
+def _session_bars(day, path, rec, other, tickers):
+    """Require agreement and unique tickers before filtering (manual, Market data, Recording)."""
+    if other is not None and (sorted(map(record.canonical, rec["bars"]))
+                              != sorted(map(record.canonical, other["bars"]))):
+        raise Conflict("the grouped and universe recordings of {} hold different bars".format(day))
+    bars, seen = {}, set()
+    for row in rec["bars"]:
+        ticker = row.get("T")
+        if not isinstance(ticker, str) or not ticker or ticker in seen:
+            raise Malformed("{} holds a missing or repeated ticker {!r}".format(path, ticker))
+        seen.add(ticker)
+        if tickers is None or ticker in tickers:
+            bars[ticker] = row
+    return bars
+
+
+def check_grouped_replacement(directory, day, rec):
+    """Check newly fetched bars against the surviving universe before installation (manual, Market data, Recording)."""
+    name = "universe_{}.json".format(day)
+    universe = None
+    if os.path.lexists(os.path.join(directory, name)):
+        universe = _read_bar_recording(directory, name, None, "universe", day)
+    _session_bars(day, "Massive grouped response for {}".format(day), rec, universe, None)
+
+
 def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=None):
     """The sessions of load_sessions, read, checked and yielded one at a
     time, so a caller that keeps only part of each holds one day's
@@ -369,21 +404,11 @@ def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=No
                 found.append((kind, path, rec))
         if not found:
             raise Gap("no recording for trading day {}".format(day))
-        if len(found) == 2 and (sorted(map(record.canonical, found[0][2]["bars"]))
-                                != sorted(map(record.canonical, found[1][2]["bars"]))):
-            raise Conflict("the grouped and universe recordings of {} hold different bars".format(day))
         _, path, rec = found[0]
-        bars, seen = {}, set()
-        for row in rec["bars"]:
-            ticker = row.get("T")
-            if not isinstance(ticker, str) or not ticker or ticker in seen:
-                raise Malformed("{} holds a missing or repeated ticker {!r}".format(path, ticker))
-            seen.add(ticker)
-            if tickers is None or ticker in tickers:
-                bars[ticker] = row
+        bars = _session_bars(day, path, rec, found[1][2] if len(found) == 2 else None, tickers)
         universe = None if tickers is not None else next((r for kind, _, r in found if kind == "universe"), None)
         session = Session(day, bars, _fetched_at(rec, path), universe)
-        del found, rec, seen, bars, universe
+        del found, rec, bars, universe
         yield session
         del session
 
