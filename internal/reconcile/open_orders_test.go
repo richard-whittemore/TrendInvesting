@@ -311,15 +311,22 @@ func TestWorkingSellsAboveTheHoldingNeedContainment(t *testing.T) {
 	for _, status := range []string{event.BrokerOrderWorking, event.BrokerOrderPending, event.BrokerOrderCancelPending} {
 		r := reconcile.OpenOrders(spyWorking(), seen(openSPY(), hand(138, status)))
 		wantKinds(t, r, "containment-required SPY", "unknown-order SPY")
-		if f := r.Findings[0]; f.Holding != 147 || f.WorkingSells != 148 || !strings.Contains(f.Detail, "CONTAINMENT REQUIRED") {
+		if f := r.Findings[0]; !f.HoldingRead || f.Holding != 147 || f.WorkingSells != 148 || !strings.Contains(f.Detail, "CONTAINMENT REQUIRED") {
 			t.Errorf("containment %+v", f)
+		}
+		if f := r.Findings[1]; f.HoldingRead {
+			t.Errorf("unknown order reports a holding: %+v", f)
 		}
 	}
 	// Our own matching sell above the holding is contained too, held or not.
 	for _, holdings := range []map[string]int64{{"SPY": 9}, {}, {"SPY": -5}} {
 		obs := seen(openSPY())
 		obs.Holdings = holdings
-		wantKinds(t, reconcile.OpenOrders(spyWorking(), obs), "containment-required SPY")
+		r := reconcile.OpenOrders(spyWorking(), obs)
+		wantKinds(t, r, "containment-required SPY")
+		if f := r.Findings[0]; !f.HoldingRead || f.Holding != holdings["SPY"] {
+			t.Errorf("containment %+v, want %d held", f, holdings["SPY"])
+		}
 	}
 	// A total past an int64 is still above the holding, never wrapped.
 	r := reconcile.OpenOrders(spyWorking(), seen(openSPY(), hand(math.MaxInt64, event.BrokerOrderWorking)))
@@ -335,7 +342,7 @@ func TestWorkingSellsAboveTheHoldingNeedContainment(t *testing.T) {
 	obs.Orders[1].RemainingQuantity++
 	r = reconcile.OpenOrders(spyWorking(), obs)
 	wantKinds(t, r, "containment-required SPY", "unknown-order SPY")
-	if f := r.Findings[0]; f.Holding != math.MaxInt64 || f.WorkingSells != math.MaxInt64 || !strings.Contains(f.Detail, "largest representable quantity") {
+	if f := r.Findings[0]; !f.HoldingRead || f.Holding != math.MaxInt64 || f.WorkingSells != math.MaxInt64 || !strings.Contains(f.Detail, "largest representable quantity") {
 		t.Errorf("overflow containment %+v", f)
 	}
 	// A buy opens no short.
@@ -344,17 +351,41 @@ func TestWorkingSellsAboveTheHoldingNeedContainment(t *testing.T) {
 	wantKinds(t, reconcile.OpenOrders(spyWorking(), seen(openSPY(), buy)), "unknown-order SPY")
 }
 
-// ADR 0019: "Working sell quantity never exceeds the holding". Only an
-// overflow proves that breach when the holdings could not be read.
-func TestContainmentWithoutHoldingsRequiresOverflow(t *testing.T) {
-	large := openSPY(func(o *reconcile.OpenOrder) {
+func maxSPYSell() reconcile.OpenOrder {
+	return openSPY(func(o *reconcile.OpenOrder) {
 		o.BrokerOrderID, o.ClientOrderID = "venue-hand", ""
 		o.Quantity, o.RemainingQuantity = math.MaxInt64, math.MaxInt64
 	})
+}
+
+// ADR 0019: "An unavailable balance is not zero".
+func TestContainmentDistinguishesUnreadHoldingFromZero(t *testing.T) {
+	unread := seen(openSPY(), maxSPYSell())
+	unread.Holdings = nil
+	r := reconcile.OpenOrders(spyWorking(), unread)
+	if got := kinds(r); !slices.Equal(got, []string{"containment-required SPY"}) {
+		t.Fatalf("findings %q, want overflow containment for SPY", got)
+	}
+	if f := r.Findings[0]; f.Holding != 0 || f.HoldingRead {
+		t.Errorf("want unread holding, got %+v", f)
+	}
+
+	zero := seen(openSPY())
+	zero.Holdings["SPY"] = 0
+	r = reconcile.OpenOrders(spyWorking(), zero)
+	wantKinds(t, r, "containment-required SPY")
+	if f := r.Findings[0]; f.Holding != 0 || !f.HoldingRead {
+		t.Errorf("want a read holding of zero, got %+v", f)
+	}
+}
+
+// ADR 0019: "Working sell quantity never exceeds the holding". Only an
+// overflow proves that breach when the holdings could not be read.
+func TestContainmentWithoutHoldingsRequiresOverflow(t *testing.T) {
 	tlt := openSPY(func(o *reconcile.OpenOrder) {
 		o.BrokerOrderID, o.ClientOrderID, o.InstrumentID = "venue-tlt", "", "TLT"
 	})
-	obs := seen(openSPY(), large, tlt)
+	obs := seen(openSPY(), maxSPYSell(), tlt)
 	obs.Holdings = nil
 	r := reconcile.OpenOrders(spyWorking(), obs)
 	if len(r.Unverifiable) != 1 || !strings.Contains(r.Unverifiable[0], "the broker's holdings could not be read") {
@@ -364,7 +395,7 @@ func TestContainmentWithoutHoldingsRequiresOverflow(t *testing.T) {
 		t.Fatalf("findings %q, want containment for SPY only", got)
 	}
 	f := r.Findings[0]
-	if f.Holding != 0 || f.WorkingSells != math.MaxInt64 || !strings.Contains(f.Detail, "largest representable quantity") ||
+	if f.HoldingRead || f.Holding != 0 || f.WorkingSells != math.MaxInt64 || !strings.Contains(f.Detail, "largest representable quantity") ||
 		!strings.Contains(f.Detail, "holding was not read") || strings.Contains(f.Detail, "held") {
 		t.Errorf("overflow with unreadable holding: %+v", f)
 	}
@@ -383,7 +414,7 @@ func TestContainmentCountsDuplicateBrokerRows(t *testing.T) {
 	if got := kinds(r); !slices.Equal(got, []string{"containment-required SPY"}) {
 		t.Fatalf("findings %q, want containment for both rows together", got)
 	}
-	if f := r.Findings[0]; f.WorkingSells != 20 || f.Holding != 15 {
+	if f := r.Findings[0]; !f.HoldingRead || f.WorkingSells != 20 || f.Holding != 15 {
 		t.Errorf("containment %+v, want 20 working sells against 15 held", f)
 	}
 }
