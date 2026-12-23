@@ -374,8 +374,9 @@ func RecoverLogStart(r io.Reader, groups int) (Recovery, error) {
 // recoverLog is RecoverLog stopping after groups committed groups, or at the
 // end of the log when groups is negative.
 func recoverLog(r io.Reader, groups int) (Recovery, error) {
-	reader := bufio.NewReader(r)
-	headerLine, err := readLogLine(reader)
+	guard := &readFaultGuard{r: r}
+	reader := bufio.NewReader(guard)
+	headerLine, err := readLogLine(reader, guard)
 	if err != nil {
 		return Recovery{}, fmt.Errorf("journal: read the durable log header: %w", err)
 	}
@@ -399,7 +400,7 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 	scan := logScan{chain: newLogChain(header), offset: headerLine.n, committedOffset: headerLine.n}
 	stopped := false
 	for line := 2; ; line++ {
-		next, err := readLogLine(reader)
+		next, err := readLogLine(reader, guard)
 		if err != nil {
 			return Recovery{}, fmt.Errorf("journal: read the durable log at line %d: %w", line, err)
 		}
@@ -537,12 +538,17 @@ type logLineRead struct {
 // readLogLine reads up to and including the next newline, holding at most
 // maxLineBytes of it so a damaged file cannot make recovery allocate
 // without limit. A line not ended by a newline is the end of the file. Only a
-// bare io.EOF is the end, as the io.Reader contract states: an error that
-// wraps io.EOF beside a fault is returned as a read fault.
-func readLogLine(r *bufio.Reader) (logLineRead, error) {
+// bare io.EOF is the end, as the io.Reader contract states: any other error
+// guard has seen, one that wraps io.EOF or bufio.ErrBufferFull beside a fault
+// included, is returned as a read fault, so no branch takes a fault for the
+// end of the file or for a line longer than the buffer (ADR 0027).
+func readLogLine(r *bufio.Reader, guard *readFaultGuard) (logLineRead, error) {
 	var line logLineRead
 	for {
 		chunk, err := r.ReadSlice('\n')
+		if guard.fault != nil {
+			return logLineRead{}, guard.fault
+		}
 		line.n += int64(len(chunk))
 		if !line.tooLong {
 			if len(line.bytes)+len(chunk) > maxLineBytes+1 {
@@ -557,6 +563,8 @@ func readLogLine(r *bufio.Reader) (logLineRead, error) {
 			line.bytes = bytes.TrimSuffix(line.bytes, []byte("\n"))
 			return line, nil
 		case errors.Is(err, bufio.ErrBufferFull):
+			// guard has refused any fault, so this is bufio's own sentinel
+			// for a line longer than the buffer.
 			continue
 		case err == io.EOF:
 			return line, nil
@@ -564,6 +572,22 @@ func readLogLine(r *bufio.Reader) (logLineRead, error) {
 			return logLineRead{}, err
 		}
 	}
+}
+
+// readFaultGuard passes reads through and keeps the first read error other
+// than a bare io.EOF, so recovery refuses a fault whatever sentinel it wraps,
+// bufio's own included, which bufio would pass on as its own (readLogLine).
+type readFaultGuard struct {
+	r     io.Reader
+	fault error
+}
+
+func (g *readFaultGuard) Read(p []byte) (int, error) {
+	n, err := g.r.Read(p)
+	if err != nil && err != io.EOF && g.fault == nil {
+		g.fault = err
+	}
+	return n, err
 }
 
 // checkLogVersion fails closed in both directions, as checkFormatVersion

@@ -93,9 +93,12 @@ func (e *unrecoverableLogError) Error() string {
 
 func (e *unrecoverableLogError) Unwrap() error { return e.err }
 
-// faultRecordingReader records the first error, other than the end of the
-// file, its reader returns, so a fault in reading a log is told from damage
-// to what it holds.
+// faultRecordingReader records the first error, other than a bare io.EOF,
+// its reader returns, so a fault in reading a log is told from damage to what
+// it holds. Only a bare io.EOF is the end of the file, as the io.Reader
+// contract states: a fault joined beside io.EOF is a read fault, and a log
+// that may be the latest run is never set aside while the disk may yet be
+// fixed (docs/runbooks/durable-log.md, "A log that cannot be read").
 type faultRecordingReader struct {
 	r     io.Reader
 	fault error
@@ -103,7 +106,7 @@ type faultRecordingReader struct {
 
 func (f *faultRecordingReader) Read(p []byte) (int, error) {
 	n, err := f.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) && f.fault == nil {
+	if err != nil && err != io.EOF && f.fault == nil {
 		f.fault = err
 	}
 	return n, err

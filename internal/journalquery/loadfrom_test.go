@@ -1,6 +1,7 @@
 package journalquery_test
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -218,24 +219,35 @@ func TestAReadFaultJoinedWithTheEndOfTheFileIsRefused(t *testing.T) {
 	for len(buildLog(t, false, logRecs...)) < 80<<10 {
 		logRecs = append(logRecs, durableRecs()...)
 	}
+	long := buildLog(t, false, logRecs...)
 	for _, tc := range []struct {
-		name string
-		data []byte
+		name   string
+		data   []byte
+		joined error
+		// says is what the refusal says of the file: that it cannot be read,
+		// never that it does not verify.
+		says string
 	}{
 		// A journal shorter than the peek meets the fault during the peek.
-		{"during the peek", build(t, append([]rec{first}, durableRecs()...)...)},
+		{"during the peek", build(t, append([]rec{first}, durableRecs()...)...), joined, "run.log: read: "},
 		// A journal longer than the peek meets it during the whole-file read.
-		{"during the whole-file read", build(t, journalRecs...)},
+		{"during the whole-file read", build(t, journalRecs...), joined, "run.log: read: "},
 		// A log longer than the peek meets it after recovery has begun.
-		{"after a durable log has started streaming", buildLog(t, false, logRecs...)},
+		{"after a durable log has started streaming", long, joined, "refused, the durable log cannot be read"},
+		// bufio.ErrBufferFull, the sentinel a long line is read past, joined
+		// beside the fault does not hide it either.
+		{"joined with bufio.ErrBufferFull while streaming", long, errors.Join(io.EOF, bufio.ErrBufferFull, pathErr), "refused, the durable log cannot be read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := journalquery.LoadFrom("run.log", bytes.NewReader(tc.data)); err != nil {
 				t.Fatalf("the whole file is refused: %v", err)
 			}
-			got, err := journalquery.LoadFrom("run.log", &joinedEOFReader{rest: tc.data, joined: joined})
+			got, err := journalquery.LoadFrom("run.log", &joinedEOFReader{rest: tc.data, joined: tc.joined})
 			if !errors.Is(err, fault) || !errors.Is(err, pathErr) {
 				t.Fatalf("LoadFrom = %v, want a refusal naming the read fault", err)
+			}
+			if !strings.Contains(err.Error(), tc.says) || strings.Contains(err.Error(), "does not verify") {
+				t.Fatalf("LoadFrom = %v, want a refusal saying %q, never that the file does not verify", err, tc.says)
 			}
 			if !reflect.DeepEqual(got, journalquery.Journal{}) {
 				t.Fatalf("LoadFrom refused with %+v, want an empty Journal", got)
@@ -261,6 +273,45 @@ func (r *joinedEOFReader) Read(p []byte) (int, error) {
 	if !r.done {
 		r.done = true
 		return 0, r.joined
+	}
+	return 0, io.EOF
+}
+
+// TestAReadThatMakesNoProgressIsRefused: a reader that returns neither bytes
+// nor an error, read after read, is a fault bufio reports as
+// io.ErrNoProgress; only a bare io.EOF is the end of the file, so the file is
+// refused with an empty Journal (docs/manual/journal-query.md, "What can go
+// wrong, and what the tool does").
+func TestAReadThatMakesNoProgressIsRefused(t *testing.T) {
+	data := build(t, append([]rec{snap(at(time.March, 2))}, durableRecs()...)...)
+	if _, err := journalquery.LoadFrom("run.log", bytes.NewReader(data)); err != nil {
+		t.Fatalf("the whole file is refused: %v", err)
+	}
+	got, err := journalquery.LoadFrom("run.log", &stallingReader{rest: data, empty: 100})
+	if !errors.Is(err, io.ErrNoProgress) || strings.Contains(err.Error(), "does not verify") {
+		t.Fatalf("LoadFrom = %v, want a read refusal naming io.ErrNoProgress", err)
+	}
+	if !reflect.DeepEqual(got, journalquery.Journal{}) {
+		t.Fatalf("LoadFrom refused with %+v, want an empty Journal", got)
+	}
+}
+
+// stallingReader reads rest, then returns (0, nil) empty times, then a bare
+// io.EOF.
+type stallingReader struct {
+	rest  []byte
+	empty int
+}
+
+func (r *stallingReader) Read(p []byte) (int, error) {
+	if len(r.rest) > 0 {
+		n := copy(p, r.rest)
+		r.rest = r.rest[n:]
+		return n, nil
+	}
+	if r.empty > 0 {
+		r.empty--
+		return 0, nil
 	}
 	return 0, io.EOF
 }

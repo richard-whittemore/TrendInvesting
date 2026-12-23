@@ -140,12 +140,18 @@ func LoadFrom(name string, r io.Reader) (Journal, error) {
 	// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
 	reader := &faultReader{r: r}
 	br := bufio.NewReaderSize(reader, headerPeek)
-	// Peek's error is either the reader's, which faultReader keeps unless it
-	// is a bare io.EOF (a file shorter than the peek), or bufio.ErrBufferFull,
-	// which cannot occur when the peek is the buffer's own size.
-	head, _ := br.Peek(headerPeek)
+	// Peek's error may be the reader's, which faultReader keeps unless it is
+	// a bare io.EOF (a file shorter than the peek), or one bufio makes
+	// itself, such as io.ErrNoProgress after reads that return neither bytes
+	// nor an error, which faultReader never sees. Every error but a bare
+	// io.EOF is refused: past the fault check, an error is bufio's own or the
+	// reader's bare io.EOF, so errors.Is tells them apart.
+	head, err := br.Peek(headerPeek)
 	if reader.fault != nil {
 		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, reader.fault))
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, err))
 	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
 		return loadDurableLogFrom(name, br)

@@ -496,9 +496,10 @@ func deploymentInstance(dir, enginesRoot string) string {
 	return ""
 }
 
-// faultRecorder reads r and remembers a read fault, so a log that could not be
-// read is refused as unavailable and never as one that does not verify; it is
-// refused either way (fail closed).
+// faultRecorder reads r and remembers a read fault, any error other than a
+// bare io.EOF (the io.Reader contract), so a log that could not be read is
+// refused as unavailable and never as one that does not verify; it is refused
+// either way (fail closed).
 type faultRecorder struct {
 	r       io.Reader
 	faulted bool
@@ -506,7 +507,7 @@ type faultRecorder struct {
 
 func (f *faultRecorder) Read(b []byte) (int, error) {
 	n, err := f.r.Read(b)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && err != io.EOF {
 		f.faulted = true
 	}
 	return n, err

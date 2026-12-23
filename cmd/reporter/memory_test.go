@@ -179,23 +179,31 @@ func TestReadJournalReportsAReadFaultAsARead(t *testing.T) {
 	}
 	const hostPath = "/var/lib/host-only/joint.log"
 	cause := errors.New("input/output error")
+	pathErr := &fs.PathError{Op: "read", Path: hostPath, Err: cause}
 	was := openJournal
 	t.Cleanup(func() { openJournal = was })
-	openJournal = func(string) (io.ReadCloser, error) {
-		return io.NopCloser(io.MultiReader(bytes.NewReader(data[:cut]), &failingRead{&fs.PathError{Op: "read", Path: hostPath, Err: cause}})), nil
-	}
-	_, _, _, _, err = readJournal(path, "boost", t0.Add(time.Hour), time.Minute, map[string]bool{})
-	if err == nil {
-		t.Fatal("a log that could not be read whole was accepted")
-	}
-	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "reporter: read journal") {
-		t.Fatalf("error %q, want a read fault naming %q", err, cause)
-	}
-	if strings.Contains(err.Error(), "does not verify") {
-		t.Fatalf("error %q reports a read fault as a log that does not verify", err)
-	}
-	if strings.Contains(err.Error(), hostPath) {
-		t.Fatalf("error %q names the host's path", err)
+	// Only a bare io.EOF is the end of the file (the io.Reader contract), so a
+	// path fault joined beside io.EOF is reported as the same read fault.
+	for name, fault := range map[string]error{
+		"a path fault":                 pathErr,
+		"a path fault joined with EOF": errors.Join(io.EOF, pathErr),
+	} {
+		openJournal = func(string) (io.ReadCloser, error) {
+			return io.NopCloser(io.MultiReader(bytes.NewReader(data[:cut]), &failingRead{fault})), nil
+		}
+		_, _, _, _, err = readJournal(path, "boost", t0.Add(time.Hour), time.Minute, map[string]bool{})
+		if err == nil {
+			t.Fatalf("%s: a log that could not be read whole was accepted", name)
+		}
+		if !errors.Is(err, cause) || !strings.Contains(err.Error(), "reporter: read journal") {
+			t.Fatalf("%s: error %q, want a read fault naming %q", name, err, cause)
+		}
+		if strings.Contains(err.Error(), "does not verify") {
+			t.Fatalf("%s: error %q reports a read fault as a log that does not verify", name, err)
+		}
+		if strings.Contains(err.Error(), hostPath) {
+			t.Fatalf("%s: error %q names the host's path", name, err)
+		}
 	}
 }
 

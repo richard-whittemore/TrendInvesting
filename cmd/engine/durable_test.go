@@ -779,6 +779,14 @@ func TestAReadThatFailsPartwayIsAFaultNotDamage(t *testing.T) {
 		t.Fatalf("recoverLogFile() = %v, want the read fault, not an unrecoverable log", err)
 	}
 
+	// Only a bare io.EOF is the end of the file (the io.Reader contract): a
+	// fault joined beside io.EOF at the end of the log is a read fault too.
+	faultLogRead(t, path, int64(len(whole)), errors.Join(io.EOF, errDiskFault))
+	_, err = recoverLogFile(path)
+	if err == nil || errors.As(err, &unrecoverable) || !errors.Is(err, errDiskFault) {
+		t.Fatalf("recoverLogFile() of a fault joined with io.EOF = %v, want the read fault, not an unrecoverable log", err)
+	}
+
 	damaged := filepath.Join(dir, "run-2.log")
 	if err := os.WriteFile(damaged, append(whole[:len(whole)/2:len(whole)/2], "not a record\n"...), 0o600); err != nil {
 		t.Fatal(err)

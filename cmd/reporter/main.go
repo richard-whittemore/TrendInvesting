@@ -878,20 +878,22 @@ func withoutPath(err error) error {
 }
 
 // pathlessReader reads a file, reducing a read's path error to its cause
-// (withoutPath).
+// (withoutPath), a path error joined beside io.EOF included: only a bare
+// io.EOF is the end of the file, as the io.Reader contract states.
 type pathlessReader struct{ r io.Reader }
 
 func (p pathlessReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
-	if err != nil && !errors.Is(err, io.EOF) {
-		err = withoutPath(err)
+	if err == nil || err == io.EOF {
+		return n, err
 	}
-	return n, err
+	return n, withoutPath(err)
 }
 
-// faultRecorder reads r and keeps its first read fault, so a log that could
-// not be read is refused as a read and never as a log that does not verify;
-// the refusal stands either way (fail closed).
+// faultRecorder reads r and keeps its first read fault, any error other than
+// a bare io.EOF, so a log that could not be read is refused as a read and
+// never as a log that does not verify; the refusal stands either way (fail
+// closed).
 type faultRecorder struct {
 	r     io.Reader
 	fault error
@@ -899,7 +901,7 @@ type faultRecorder struct {
 
 func (f *faultRecorder) Read(b []byte) (int, error) {
 	n, err := f.r.Read(b)
-	if err != nil && !errors.Is(err, io.EOF) && f.fault == nil {
+	if err != nil && err != io.EOF && f.fault == nil {
 		f.fault = err
 	}
 	return n, err
