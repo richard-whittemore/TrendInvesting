@@ -358,14 +358,27 @@ func TestOrderReportsLearnListings(t *testing.T) {
 // closed, AGENTS.md).
 func TestOrderReportsAnUnreadableSnapshotMarksEveryOrder(t *testing.T) {
 	for name, raw := range map[string]string{
-		"list not an array":  `{"account_id":"ira","open_orders":"unavailable"}`,
-		"account mistyped":   `{"account_id":7,"open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
-		"account missing":    `{"open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
-		"account blank":      `{"account_id":" ","open_orders":[]}`,
-		"payload not object": `[]`,
-		"list missing":       `{"account_id":"ira"}`,
-		"list null":          `{"account_id":"ira","open_orders":null}`,
-		"list unreadable":    `{"account_id":"ira","unreadable":["open-orders"],"open_orders":[]}`,
+		"list not an array":   `{"account_id":"ira","open_orders":"unavailable"}`,
+		"account mistyped":    `{"account_id":7,"open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
+		"account missing":     `{"open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
+		"account blank":       `{"account_id":" ","open_orders":[]}`,
+		"payload not object":  `[]`,
+		"payload empty":       ``,
+		"key unterminated":    `{"account_id`,
+		"value missing":       `{"account_id":`,
+		"value malformed":     `{"account_id":"ira","open_orders":[}`,
+		"list missing":        `{"account_id":"ira"}`,
+		"list null":           `{"account_id":"ira","open_orders":null}`,
+		"list unreadable":     `{"account_id":"ira","unreadable":["open-orders"],"open_orders":[]}`,
+		"account padded":      `{"account_id":"ira ","open_orders":[]}`,
+		"account leading":     `{"account_id":" ira","open_orders":[]}`,
+		"account repeated":    `{"account_id":"joint","account_id":"ira","open_orders":[]}`,
+		"account folded":      `{"account_id":"ira","Account_ID":"ira","open_orders":[]}`,
+		"list repeated":       `{"account_id":"ira","open_orders":[{"client_order_id":"tw-x","instrument_id":"XXX"}],"open_orders":[]}`,
+		"list repeated after": `{"account_id":"ira","open_orders":[],"OPEN_ORDERS":[]}`,
+		"list folded long s":  `{"account_id":"ira","open_orders":[],"open_orderſ":[]}`,
+		"marker repeated":     `{"account_id":"ira","unreadable":[],"unreadable":[],"open_orders":[]}`,
+		"marker malformed":    `{"account_id":"ira","unreadable":"open-orders","open_orders":[]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := event.NewOrderReports()
@@ -484,16 +497,18 @@ func TestTheIBKRAdaptersRetirementIsReadByOrderReports(t *testing.T) {
 // since it may be any of them (ADR 0026, point 2; fail closed, AGENTS.md).
 func TestOrderReportsLearnListingsReadsEachRow(t *testing.T) {
 	for name, rows := range map[string]string{
-		"bad row beside a good one": `[{"client_order_id":"tw-a","instrument_id":"AAA"},{"client_order_id":"tw-x","instrument_id":7}]`,
-		"unreadable row only":       `[{"client_order_id":"tw-x","instrument_id":7}]`,
-		"blank client order id":     `[{"client_order_id":"","instrument_id":"AAA"}]`,
-		"row not an object":         `["tw-a"]`,
-		"instrument missing":        `[{"client_order_id":"tw-a"}]`,
-		"instrument null":           `[{"client_order_id":"tw-a","instrument_id":null}]`,
-		"instrument empty":          `[{"client_order_id":"tw-a","instrument_id":""}]`,
-		"instrument blank":          `[{"client_order_id":"tw-a","instrument_id":"  "}]`,
-		"client order id padded":    `[{"client_order_id":" tw-a","instrument_id":"AAA"}]`,
-		"instrument padded":         `[{"client_order_id":"tw-a","instrument_id":"AAA "}]`,
+		"bad row beside a good one":  `[{"client_order_id":"tw-a","instrument_id":"AAA"},{"client_order_id":"tw-x","instrument_id":7}]`,
+		"unreadable row only":        `[{"client_order_id":"tw-x","instrument_id":7}]`,
+		"blank client order id":      `[{"client_order_id":"","instrument_id":"AAA"}]`,
+		"row not an object":          `["tw-a"]`,
+		"instrument missing":         `[{"client_order_id":"tw-a"}]`,
+		"instrument null":            `[{"client_order_id":"tw-a","instrument_id":null}]`,
+		"instrument empty":           `[{"client_order_id":"tw-a","instrument_id":""}]`,
+		"instrument blank":           `[{"client_order_id":"tw-a","instrument_id":"  "}]`,
+		"client order id padded":     `[{"client_order_id":" tw-a","instrument_id":"AAA"}]`,
+		"client order id repeated":   `[{"client_order_id":"tw-x","client_order_id":"tw-a","instrument_id":"AAA"}]`,
+		"instrument repeated folded": `[{"client_order_id":"tw-a","instrument_id":"AAA","Instrument_ID":"XXX"}]`,
+		"instrument padded":          `[{"client_order_id":"tw-a","instrument_id":"AAA "}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := event.NewOrderReports()
@@ -522,7 +537,8 @@ func TestOrderReportsLearnListingsReadsEachRow(t *testing.T) {
 }
 
 // A listing of an order retired as never sent proves the retirement wrong:
-// CheckListings says so, and a listing of any other order passes.
+// CheckListings says so, and a listing of any other order passes (ADR 0026,
+// point 2, note of 2026-12-18).
 func TestOrderReportsCheckListingsRefusesARetiredOrder(t *testing.T) {
 	r := event.NewOrderReports()
 	released := event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: "buy", Quantity: 1}
@@ -541,6 +557,21 @@ func TestOrderReportsCheckListingsRefusesARetiredOrder(t *testing.T) {
 	}
 	if err := r.CheckListings(listed("tw-a")); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
 		t.Errorf("listing the retired order = %v, want a refusal", err)
+	}
+	// A readable row is evidence even in a snapshot whose list is marked
+	// unreadable, whose marker is malformed, or that repeats the list or a
+	// key, in either order (ADR 0026, point 2, note of 2026-12-18).
+	for name, raw := range map[string]string{
+		"marked unreadable":    `{"account_id":"ira","unreadable":["open-orders"],"open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
+		"marker malformed":     `{"account_id":"ira","unreadable":7,"open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
+		"list repeated, first": `{"account_id":"ira","open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}],"open_orders":[]}`,
+		"list repeated, last":  `{"account_id":"ira","open_orders":[],"open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
+		"account repeated":     `{"account_id":"ira","account_id":"joint","open_orders":[{"client_order_id":"tw-a","instrument_id":"AAA"}]}`,
+	} {
+		in := event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(raw)}
+		if err := r.CheckListings(in); err == nil || !strings.Contains(err.Error(), "retired as never sent") {
+			t.Errorf("%s: listing the retired order = %v, want a refusal", name, err)
+		}
 	}
 	beside := event.Envelope{Type: event.BrokerSnapshotEventType, Payload: json.RawMessage(`{"account_id":"ira","open_orders":[{"client_order_id":"tw-x","instrument_id":7},{"client_order_id":"tw-a","instrument_id":"AAA"}]}`)}
 	if err := r.CheckListings(beside); err == nil || !strings.Contains(err.Error(), "retired as never sent") {

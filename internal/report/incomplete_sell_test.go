@@ -325,3 +325,28 @@ func TestWholeShareSummaryRejectsFractionalRecord(t *testing.T) {
 		t.Fatalf("fractional record in whole-share run must be refused: %v", err)
 	}
 }
+
+// A listing of a sell retired as never sent shows the retirement was wrong,
+// so the page for another sell still working gives no hand-sale or
+// fresh-run steps: it says to reconcile the account with IBKR first (ADR
+// 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md).
+func TestAnIncompleteSellPageAfterADisprovedRetirementSaysToReconcile(t *testing.T) {
+	run := &logRun{t: t}
+	retired, working := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+	working.InstrumentID = "BBB"
+	run.session(0)
+	run.release(0, retired)
+	run.release(0, working)
+	at := day(1).Add(-3 * time.Hour)
+	run.sellRetire(at, retired)
+	run.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", at.Add(time.Minute),
+		event.BrokerSnapshotPayload{AccountID: retired.AccountID, AsOf: at.Add(time.Minute), Positions: []event.BrokerPosition{},
+			OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-1", ClientOrderID: retired.ClientOrderID, InstrumentID: retired.InstrumentID,
+				Side: retired.Side, RemainingQuantity: retired.Quantity, Status: event.BrokerOrderWorking}}})
+	run.session(1)
+	alerts := report.IncompleteSellAlerts(iraInstance, run.out, event.TargetWeightStrategyMomentum)
+	if len(alerts) != 1 || !strings.Contains(alerts[0].Body, "tw-sell-b") || !strings.Contains(alerts[0].Body, "reconcile") ||
+		strings.Contains(alerts[0].Body, "fresh run") || strings.Contains(alerts[0].Body, "hand sale") {
+		t.Fatalf("pages = %+v, want one for the working sell saying to reconcile, with no hand sale or fresh run", alerts)
+	}
+}

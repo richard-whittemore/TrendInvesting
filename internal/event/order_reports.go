@@ -1,6 +1,7 @@
 package event
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -169,27 +170,29 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 // client order ID and instrument (ADR 0026, point 2, note of 2026-12-18).
 // Even a refused snapshot can identify an order. A later omission cannot
 // undo the evidence, and a listing alone neither fills nor ends an order.
-// Each row is read on its own. A row that cannot be read, or that has no
-// client order ID or no instrument, may list any order of the account, so it
-// marks them all; a snapshot whose account or list cannot be read, or whose
-// list is missing, null or marked unreadable, may list any order at all, so
-// it marks every order (fail closed, AGENTS.md). It returns the orders a
-// readable row lists: only those are shown sent.
+// Each row is read on its own. A row that cannot be read, or whose client
+// order ID or instrument is missing, blank, padded or repeated, may list any
+// order of the account, so it marks them all; a snapshot whose listing is
+// not whole (listingRows) may list any order at all, so it marks every
+// order (fail closed, AGENTS.md). It returns the orders a readable row
+// lists: only those are shown sent.
 func (r *OrderReports) LearnListings(in Envelope) (listed []*ReportedOrder) {
-	account, rows, ok := listingRows(in)
-	if !ok {
+	accounts, rows, whole := listingRows(in)
+	if !whole {
 		for _, o := range r.orders {
 			o.Venue = true
 		}
-		return nil
 	}
 	for _, l := range rows {
 		for _, o := range r.orders {
+			if !slices.Contains(accounts, o.Released.AccountID) {
+				continue
+			}
 			named := l.readable && o.Released.ClientOrderID == l.ClientOrderID && o.Released.InstrumentID == l.InstrumentID
-			if o.Released.AccountID == account && (!l.readable || named) {
+			if !l.readable || named {
 				o.Venue = true
 			}
-			if o.Released.AccountID == account && named {
+			if named {
 				listed = append(listed, o)
 			}
 		}
@@ -200,13 +203,14 @@ func (r *OrderReports) LearnListings(in Envelope) (listed []*ReportedOrder) {
 // CheckListings says why a broker snapshot is refused when a readable row
 // lists an order retired as never sent: the listing shows it reached IBKR,
 // so the retirement was wrong and the run stops for a person to reconcile
-// (ADR 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md). It
-// changes nothing.
+// (ADR 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md). Every
+// readable row counts, in a listing that is not whole too. It changes
+// nothing.
 func (r *OrderReports) CheckListings(in Envelope) error {
-	account, rows, _ := listingRows(in)
+	accounts, rows, _ := listingRows(in)
 	for _, l := range rows {
 		if o, ok := r.orders[l.ClientOrderID]; ok && l.readable && o.Retired &&
-			o.Released.AccountID == account && o.Released.InstrumentID == l.InstrumentID {
+			slices.Contains(accounts, o.Released.AccountID) && o.Released.InstrumentID == l.InstrumentID {
 			return fmt.Errorf("lists order %s, which was retired as never sent; the listing shows it reached IBKR, so the retirement was wrong: reconcile the account with IBKR and start a fresh run", l.ClientOrderID)
 		}
 	}
@@ -214,41 +218,103 @@ func (r *OrderReports) CheckListings(in Envelope) error {
 }
 
 // listedRow is one open-order row of a broker snapshot; readable is false
-// when the row cannot be read or names no client order ID or no instrument.
+// when the row cannot be read, repeats a key, or names no exact client
+// order ID or instrument (exactID; ADR 0026, point 2, note of 2026-12-18).
 type listedRow struct {
 	ClientOrderID, InstrumentID string
 	readable                    bool
 }
 
-// listingRows reads a broker snapshot's account and open-order rows, each
-// on its own; ok is false when the account or the list cannot be read, the
-// account is blank, or the list is missing, null or marked unreadable. A
-// row is readable only with both identifying fields present, not blank and
-// unpadded (exactID):
-// anything less is no evidence that a particular
-// order was sent, and blocks retirement across the account instead (ADR
-// 0026, point 2, note of 2026-12-18; fail closed, AGENTS.md).
-func listingRows(in Envelope) (account string, rows []listedRow, ok bool) {
-	var p struct {
-		AccountID  string            `json:"account_id"`
-		OpenOrders []json.RawMessage `json:"open_orders"`
-		Unreadable []string          `json:"unreadable"`
+// listingRows reads a broker snapshot's account IDs and open-order rows,
+// each row on its own, from every copy of a key the snapshot repeats, with
+// keys matched as encoding/json matches them (refuseDuplicateKeys). whole is
+// false when the payload is no object, repeats a key, states no single exact
+// account (exactID), has no single list or a null one, or has a marker of
+// unreadable parts that is repeated, malformed or names the open orders: such
+// a listing may hide any order and blocks retirement across every account,
+// while its readable rows still count as evidence (ADR 0026, point 2, note of
+// 2026-12-18; fail closed, AGENTS.md).
+func listingRows(in Envelope) (accounts []string, rows []listedRow, whole bool) {
+	fields, err := objectFields(in.Payload)
+	if err != nil {
+		return nil, nil, false
 	}
-	// A missing or null list, or one marked unreadable, is no reading
-	// (BrokerSnapshotPayload's OpenOrders), so it may hide any order.
-	if json.Unmarshal(in.Payload, &p) != nil || strings.TrimSpace(p.AccountID) == "" || p.OpenOrders == nil || slices.Contains(p.Unreadable, BrokerComponentOpenOrders) {
-		return "", nil, false
-	}
-	for _, raw := range p.OpenOrders {
-		var l struct {
-			ClientOrderID string `json:"client_order_id"`
-			InstrumentID  string `json:"instrument_id"`
+	whole = true
+	var lists, markers int
+	for i, f := range fields {
+		if slices.ContainsFunc(fields[:i], func(earlier objectField) bool { return strings.EqualFold(earlier.key, f.key) }) {
+			whole = false
 		}
-		err := json.Unmarshal(raw, &l)
-		readable := err == nil && exactID(l.ClientOrderID) && exactID(l.InstrumentID)
-		rows = append(rows, listedRow{l.ClientOrderID, l.InstrumentID, readable})
+		switch {
+		case strings.EqualFold(f.key, "account_id"):
+			var account string
+			if json.Unmarshal(f.value, &account) == nil && exactID(account) {
+				accounts = append(accounts, account)
+			} else {
+				whole = false
+			}
+		case strings.EqualFold(f.key, "open_orders"):
+			lists++
+			var list []json.RawMessage
+			if json.Unmarshal(f.value, &list) != nil || list == nil {
+				whole = false
+				continue
+			}
+			for _, raw := range list {
+				var l struct {
+					ClientOrderID string `json:"client_order_id"`
+					InstrumentID  string `json:"instrument_id"`
+				}
+				err := json.Unmarshal(raw, &l)
+				readable := err == nil && refuseDuplicateKeys(raw, "open order") == nil && exactID(l.ClientOrderID) && exactID(l.InstrumentID)
+				rows = append(rows, listedRow{l.ClientOrderID, l.InstrumentID, readable})
+			}
+		case strings.EqualFold(f.key, "unreadable"):
+			markers++
+			var unreadable []string
+			if json.Unmarshal(f.value, &unreadable) != nil || slices.Contains(unreadable, BrokerComponentOpenOrders) {
+				whole = false
+			}
+		}
 	}
-	return p.AccountID, rows, true
+	if len(accounts) != 1 || lists != 1 || markers > 1 {
+		whole = false
+	}
+	return accounts, rows, whole
+}
+
+// objectField is one key of a JSON object and its value, as stated.
+type objectField struct {
+	key   string
+	value json.RawMessage
+}
+
+// objectFields returns every key of a JSON object in order, repeats
+// included, so a repeated key's earlier copy is not lost to encoding/json's
+// last-wins rule (refuseDuplicateKeys).
+func objectFields(raw []byte) ([]objectField, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	open, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if open != json.Delim('{') {
+		return nil, fmt.Errorf("not an object")
+	}
+	var fields []objectField
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, _ := token.(string)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		fields = append(fields, objectField{key, value})
+	}
+	return fields, nil
 }
 
 // exactID says whether an identifier in a listing row can be matched

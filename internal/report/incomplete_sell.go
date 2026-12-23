@@ -39,7 +39,17 @@ func IncompleteSellAlerts(instance string, entries []journal.Entry, strategyID s
 	for _, id := range log.order {
 		o, _ := log.reports.Order(id)
 		if o != nil && !o.Terminal && log.lastSession.After(log.released[id]) {
-			out = append(out, incompleteSellAlert(instance, log.sessionEvent, o, log.lastSession))
+			a := incompleteSellAlert(instance, log.sessionEvent, o, log.lastSession)
+			if log.contradicted {
+				// A listing disproved a retirement in this log, which no
+				// fresh run can be approved from, so the page keeps its
+				// warning but gives no hand-sale or restart steps (ADR
+				// 0026, point 2, note of 2026-12-18; fail closed,
+				// AGENTS.md).
+				_, stop := stopUnits(instance)
+				a.Body = fmt.Sprintf("Order %s, the rebalance's sell of %s, has not completed, and IBKR listed another order of this log that was retired as never sent, so that retirement was wrong and the engine refused the listing. To act safely: %s; sell nothing by hand and start no run from this log until the account is reconciled with IBKR: docs/manual/restart.md, 'An order IBKR listed after it was retired', says what to do.", o.Released.ClientOrderID, o.Released.InstrumentID, stop)
+			}
+			out = append(out, a)
 		}
 	}
 	return out

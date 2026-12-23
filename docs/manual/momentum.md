@@ -273,15 +273,20 @@ order and any fills at IBKR before following the [restart procedure](restart.md)
 Other orders that never went out can still be retired.
 
 Each row of the list is read on its own. A row the engine cannot read, or
-one with no client order ID or no instrument, or with a space before or
-after either, may be any of the account's orders, so then none of them can
-be retired as never sent. A snapshot whose account or open-order list cannot
-be read, or that marks the list unreadable, may be about any order, so none
-can be retired; one such reading, say while the Gateway reconnects, is
-enough. Such an order stays in the rebalance in progress. In IBKR confirm
+one with no client order ID or no instrument, with a space before or after
+either, or stating either twice, may be any of the account's orders, so then
+none of them can be retired as never sent. A snapshot whose account or
+open-order list cannot be read, that states a field twice, or that marks the
+list unreadable, may be about any order, so none can be retired; one such
+reading, say while the Gateway reconnects, is enough. Its readable rows still
+count: one naming an order already retired is refused as below. Such an order
+stays in the rebalance in progress. While the adapter runs, confirm in IBKR
 that no open order exists for the account from any client, then end the
 rebalance as `docs/runbooks/missed-rebalance.md`, "A stuck rebalance
-(rebalance-in-progress)", says. An order IBKR lists after its retirement was accepted
+(rebalance-in-progress)", says. If the adapter stopped because the engine
+refused the order's retirement, those steps cannot complete: start no run and
+stop for the developer, who settles the pending retirement
+([redelivery](redelivery.md)) before any fresh run. An order IBKR lists after its retirement was accepted
 reached IBKR after all: the engine refuses that snapshot and the adapter
 stops. The log then cannot start a fresh run, the reporter refuses it, and
 the dashboard's sell page says to reconcile (see

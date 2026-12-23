@@ -856,7 +856,8 @@ func TestAListingAfterARetirementSaysToReconcile(t *testing.T) {
 						Side: listed.Side, RemainingQuantity: listed.Quantity, Status: event.BrokerOrderWorking}}})
 			got := sellEnded(t, run)
 			if len(got) != 1 || !strings.Contains(got[0].Body, "IBKR listed an order retired as never sent") || strings.Contains(got[0].Body, "holds that cash") ||
-				strings.Contains(got[0].Body, "no longer working") || strings.Contains(got[0].Body, "sell by hand now") || !strings.Contains(got[0].Title, "reconcile before any run") {
+				strings.Contains(got[0].Body, "no longer working") || strings.Contains(got[0].Body, "sell by hand now") || !strings.Contains(got[0].Title, "reconcile before any run") ||
+				strings.Contains(got[0].Body, "step (4)") || !strings.Contains(got[0].Body, "systemctl stop") {
 				t.Fatalf("pages = %+v, want one saying to reconcile before any run", got)
 			}
 		})
