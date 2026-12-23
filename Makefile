@@ -188,6 +188,7 @@ deploy-test:
 	./deploy/mac-mini/test-refusals.sh
 	./deploy/rehearsal/test-operator-user.sh
 	./deploy/rehearsal/test-ibc-modes.sh
+	./deploy/rehearsal/test-render-ibc-config.sh
 	./deploy/rehearsal/test-gateway-guard.sh
 	./deploy/rehearsal/test-adapter-venv.sh
 

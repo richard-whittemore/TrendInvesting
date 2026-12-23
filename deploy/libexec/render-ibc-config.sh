@@ -22,10 +22,16 @@ if ! test -s "$login_file" || ! test -r "$login_file" || test -L "$login_file"; 
 fi
 out="${RUNTIME_DIRECTORY:?no RuntimeDirectory}/config.ini"
 
+# Even the key may be a pasted password. Report only the line number and
+# category to the journal (docs/runbooks/gateway-login.md).
 userid="" password="" mode="paper" readonly_api="yes" readonly_present=0 second_factor=""
+line_number=0
 while IFS= read -r line || test -n "$line"; do
+  line_number=$((line_number + 1))
   case $line in
     ''|'#'*) continue ;;
+    *=*) ;;
+    *) echo "render-ibc-config: line $line_number: not a KEY=value assignment" >&2; exit 64 ;;
   esac
   key=${line%%=*}
   value=${line#*=}
@@ -35,7 +41,7 @@ while IFS= read -r line || test -n "$line"; do
     TWS_TRADING_MODE) mode=$value ;;
     TWS_READONLY_API) readonly_api=$value; readonly_present=1 ;;
     TWS_SECOND_FACTOR_DEVICE) second_factor=$value ;;
-    *) echo "render-ibc-config: unknown key in login file: $key" >&2; exit 64 ;;
+    *) echo "render-ibc-config: line $line_number: unknown key" >&2; exit 64 ;;
   esac
 done <"$login_file"
 

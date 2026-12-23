@@ -81,6 +81,14 @@ Live mode requires an explicit
 `TWS_READONLY_API=yes` or `no`; leave it `yes` until the trading gates permit
 orders. Selecting a login does not authorize orders or change adapter accounts.
 
+Use one `KEY=value` per line. Both staging and rendering skip empty lines and
+lines starting with `#`. They split at the first `=`, so a password can
+contain `=`. If a line lacks `=` or uses a key outside the five listed
+above, startup stops with exit 64. The journal gives only the line number
+and reason, such as `line 3: unknown key`. Count from 1, including empty
+lines and comments. Correct that line in the selected file with
+`sudo ti-secrets edit`. No part of the line appears in the message.
+
 Show or switch the selection without editing any secret:
 
 ```sh

@@ -7,6 +7,7 @@
 # live present -> selected config: test_selector_live
 # selected file absent -> 64, file and selector named: test_selected_absent
 # selected file empty -> 64, file and selector named: test_selected_empty
+# malformed login -> 64, line number and category only: test_stage_malformed_login
 # selector absent -> refuse: test_selector_absent
 # selector garbage -> refuse: test_selector_garbage
 # live without read-only key -> refuse: test_live_requires_readonly
@@ -173,6 +174,23 @@ class GatewayLoginTests(unittest.TestCase):
     def test_selected_empty(self):
         self.login().write_text("")
         self.missing_selected()
+
+    def test_stage_malformed_login(self):
+        secret = "synthetic-secret-XYZ"
+        for line, reason in ((secret, "not a KEY=value assignment"),
+                             (f"{secret}=fixture", "unknown key"),
+                             ("TWS_PASSWORD", "not a KEY=value assignment")):
+            with self.subTest(line=line):
+                selected = self.login()
+                selected.write_text(f"# login\n\n{line}\n" + selected.read_text())
+                staged = self.run / "login.env"
+                staged.write_text("previous login\n")
+                result = self.stage()
+                self.assertNotIn(secret, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 64)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr, f"stage-gateway-login: line 3: {reason}\n")
+                self.assertFalse(staged.exists())
 
     def test_selected_link(self):
         selected = self.login()

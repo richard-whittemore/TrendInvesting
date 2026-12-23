@@ -78,9 +78,20 @@ try:
         discard_and_refuse(f"missing, empty, linked or unreadable {login_name} selected by {selector} ({selection}); "
                            f"sudo ti-secrets edit {login_name}, then sudo ti-unlock")
     # Match the renderer's literal KEY=value parsing, including last-key wins
-    # (docs/runbooks/gateway-login.md). Never source the owner's secret.
-    fields = dict(line.split(b"=", 1) for line in content.split(b"\n")
-                  if b"=" in line and not line.startswith(b"#"))
+    # (docs/runbooks/gateway-login.md). Never source the owner's secret or
+    # print the key, which may itself be a pasted password.
+    known_keys = {b"TWS_USERID", b"TWS_PASSWORD", b"TWS_TRADING_MODE",
+                  b"TWS_READONLY_API", b"TWS_SECOND_FACTOR_DEVICE"}
+    fields = {}
+    for line_number, line in enumerate(content.split(b"\n"), start=1):
+        if not line or line.startswith(b"#"):
+            continue
+        key, separator, value = line.partition(b"=")
+        if not separator:
+            refuse(f"line {line_number}: not a KEY=value assignment")
+        if key not in known_keys:
+            refuse(f"line {line_number}: unknown key")
+        fields[key] = value
     expected_mode = b"live" if selection == "live" else b"paper"
     if b"\x00" in content or fields.get(b"TWS_TRADING_MODE") != expected_mode:
         refuse(f"{login_name} selected by {selector} ({selection}) requires "
