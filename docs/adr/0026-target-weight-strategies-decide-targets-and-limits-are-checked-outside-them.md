@@ -2509,7 +2509,8 @@ D7-F, fractional shares, is not named by that decision and stays.
 - A configuration read back from a durable log is composed as recorded, D7-L
   included, so a recorded D7-L run still replays. Its decisions, payloads
   and configuration hashes (ADR 0016) are unchanged.
-- Every shipped engine configuration names D7-F. An IRA that wants whole
+- No shipped engine configuration names D7-L: both IRA templates name D7-F,
+  and Boost's names no share-quantity rule. An IRA that wants whole
   shares uses D7-F with `fractional_increment` `"1"`, as the Traditional IRA
   does (amendment of 2026-10-30 and its notes).
 

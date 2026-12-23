@@ -139,7 +139,8 @@ class ManualVersionsTable(unittest.TestCase):
             "boost": positions,
             "trad": go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotFractionalCashVersion"),
             "trad_no_settled": go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotFractionalUnavailableSettledCashVersion"),
-            "roth": cash,
+            # Both IRAs run D7-F (ADR 0026, "Note (2026-12-23): D7-L is retired").
+            "roth": go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotFractionalCashVersion"),
             "boost_engine_also": cash,
         }
         self.assertEqual(expected, stated)
