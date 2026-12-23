@@ -317,6 +317,68 @@ class BrokerSnapshotTests(unittest.TestCase):
                 self.assertIn("open-orders", payload["unreadable"])
                 self.assertEqual(payload["open_orders"], [])
 
+    def test_an_order_on_both_sides_of_finished_in_one_list_makes_open_orders_unreadable(self):
+        # ADR 0019, one cutoff: a list showing one order both working and finished is no reading of it.
+        sell = order(action="SELL")
+        manual = order(action="SELL", client_id=0, perm_id=5005)
+        for name, rows in {
+            "Submitted then Cancelled": [(7, sell, "Submitted"), (7, sell, "Cancelled")],
+            "Cancelled then Submitted": [(7, sell, "Cancelled"), (7, sell, "Submitted")],
+            "Filled then PreSubmitted": [(7, sell, "Filled"), (7, sell, "PreSubmitted")],
+            "a perm-keyed manual order": [(0, manual, "Submitted"), (0, manual, "ApiCancelled")],
+        }.items():
+            with self.subTest(name):
+                h = connected()
+                h.fake.summary = full_summary()
+                h.fake.open_orders = [(i, contract(), o, state(s)) for i, o, s in rows]
+                reading = read_account(h.conn)
+                self.assertIn("open-orders", reading.unread)
+                self.assertEqual(reading.open_orders, [])
+
+    def test_an_order_status_on_the_other_side_of_finished_from_its_row_makes_open_orders_unreadable(self):
+        for row_status, said in (("Submitted", "Cancelled"), ("Cancelled", "Submitted"), ("PreSubmitted", "Filled")):
+            with self.subTest(row=row_status, status=said):
+                h = connected()
+                h.fake.summary = full_summary()
+                h.fake.open_orders = [(7, contract(), order(action="SELL"), state(row_status))]
+                h.fake.order_statuses[7] = (7, said, Decimal(0), Decimal(10), 0.0, 9001, 0, 0.0, 11, "", 0.0)
+                self.assertEqual(read_account(h.conn).unread, frozenset(), "only a snapshot's read judges statuses")
+                reading = read_account(h.conn, for_snapshot=True)
+                self.assertIn("open-orders", reading.unread)
+                self.assertEqual(reading.open_orders, [])
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.open_orders = [(7, contract(), order(action="SELL"), state("Submitted"))]
+        h.fake.order_statuses[7] = (7, "Submitted", Decimal(0), Decimal(10), 0.0, 9001, 0, 0.0, 11, "", 0.0)
+        self.assertEqual(read_account(h.conn, for_snapshot=True).unread, frozenset())
+
+    def test_a_working_status_for_an_order_no_row_names_makes_open_orders_unreadable(self):
+        # ADR 0019 (one cutoff): an order IBKR says is working during the list, which no row of any account names,
+        # is one the list left out, so the list is no reading of the account's working orders.
+        other = order(account=OTHER_ACCOUNT, action="SELL", perm_id=9002)
+        for said, unread in (("Submitted", {"open-orders"}), ("Filled", set())):
+            with self.subTest(status=said):
+                h = connected()
+                h.fake.summary = full_summary()
+                h.fake.open_orders = [(8, contract(), other, state("Submitted"))]
+                h.fake.order_statuses[8] = (9, said, Decimal(0), Decimal(10), 0.0, 9009, 0, 0.0, 11, "", 0.0)
+                self.assertEqual(read_account(h.conn).unread, frozenset(), "only a snapshot's read judges statuses")
+                self.assertEqual(set(read_account(h.conn, for_snapshot=True).unread), unread)
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.open_orders = [(8, contract(), other, state("Submitted"))]
+        h.fake.order_statuses[8] = (8, "Submitted", Decimal(0), Decimal(10), 0.0, 9002, 0, 0.0, 11, "", 0.0)
+        self.assertEqual(read_account(h.conn, for_snapshot=True).unread, frozenset(),
+                         "another account's order, named by its own row, is no omission")
+
+    def test_a_finished_order_alone_or_repeated_is_simply_absent(self):
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.open_orders = [(7, contract(), order(action="SELL"), state("Cancelled")),
+                              (7, contract(), order(action="SELL"), state("Filled"))]
+        reading = read_account(h.conn)
+        self.assertEqual((reading.open_orders, reading.unread), ([], frozenset()))
+
     def test_an_open_order_naming_no_account_stops_the_read_whatever_its_numbers_or_status(self):
         # ADR 0025 point 5: nobody can tell whose it is, so the list is never taken as read in full.
         for account in ("", None, " ", 7):

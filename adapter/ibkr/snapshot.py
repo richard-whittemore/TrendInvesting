@@ -207,7 +207,7 @@ def unreadable_margin_balances(balances):
     return set(margin_balance_problems(balances))
 
 
-def read_account(conn):
+def read_account(conn, *, for_snapshot=False):
     """Read positions, the account values and every open order in one pass.
 
     The balances are a fresh download of IBKR's account values
@@ -242,6 +242,11 @@ def read_account(conn):
     scale = quantity_scale(conn.config)
     position_rows = {}
     positions, balances, orders = {}, {}, {}
+    # For a broker snapshot an order status IBKR sends during the read's
+    # own list is evidence against its row (_take); other reads keep each
+    # order's last row (ADR 0019, one cutoff).
+    statuses = {} if for_snapshot else None
+    seen = set()
     received = conn.now_utc()
     done = {"positions": False, "summary": False, "orders": False}
     summary = None
@@ -270,7 +275,7 @@ def read_account(conn):
                 if not conn.connected:
                     break
                 _take(event, account, summary, position_rows, positions, orders, unread, done,
-                      conn.open_order_list(ticket), scale, reasons)
+                      conn.open_order_list(ticket), scale, reasons, statuses, seen)
                 done["orders"] = conn.open_order_list(ticket) == LIST_ENDED
                 if all(done.values()):
                     break
@@ -290,6 +295,14 @@ def read_account(conn):
             as_of = datetime.fromtimestamp(_server_time(conn, conn.config.request_timeout), timezone.utc)
         except SnapshotIncomplete:
             pass
+    # A working status for an order no row of the list named, of any
+    # account, is an order the list left out: open orders are unread, as
+    # in the final list (orders.collect_broker_orders; ADR 0019, one cutoff).
+    unnamed = sorted(k for k, said in (statuses or {}).items() if False in said and k not in seen)
+    if unnamed:
+        unread.add(OPEN_ORDERS)
+        reasons.append("IBKR reported {} working during the open-order list, which never named it".format(
+            order_label(unnamed[0])))
     link_changed = conn.link_changes != changes
     if not conn.connected or as_of is None or link_changed:
         # A read with no server time after it is not bounded by IBKR's clock.
@@ -328,7 +341,8 @@ def read_account(conn):
         account_id=account,
         positions={} if POSITIONS in unread else positions,
         balances={} if link_changed else balances,
-        open_orders=[] if OPEN_ORDERS in unread else sorted(orders.values(), key=lambda o: o["broker_order_id"]),
+        open_orders=[] if OPEN_ORDERS in unread else sorted((o for o in orders.values() if o is not None),
+                                                           key=lambda o: o["broker_order_id"]),
         unread=frozenset(unread),
         as_of=as_of.replace(microsecond=0),
         summary=("the link to IB Gateway was lost or dropped during the read, so none of it stands"
@@ -380,8 +394,16 @@ def _log_summary(conn, summary, balances, invalid):
     log.log(level, "ibkr account values %s", outcome)
 
 
-def _take(event, account, summary, position_rows, positions, orders, unread, done, open_order_list, scale=0, reasons=None):
-    """Apply one callback to the read; an open order counts only while the read's own list is answered."""
+def _take(event, account, summary, position_rows, positions, orders, unread, done, open_order_list, scale=0, reasons=None,
+          statuses=None, seen=None):
+    """Apply one callback to the read; an open order counts only while the read's own list is answered.
+
+    So does an order status, as evidence against its order's row: one on
+    the other side of FINISHED from it leaves open orders unread (ADR 0019,
+    one cutoff). A status carries no account, so it counts only for a key
+    this account's row names; one before its row waits in statuses. For a
+    snapshot, seen gathers the key of every row of the list, of any account.
+    """
     name, args = event.name, event.args
     if name == "position":
         _take_position(position_rows, positions, account, unread, *args, scale=scale, reasons=reasons)
@@ -390,7 +412,22 @@ def _take(event, account, summary, position_rows, positions, orders, unread, don
     elif summary.take(event):
         done["summary"] = summary.answered
     elif name == "open_order" and open_order_list == LIST_READING:
-        _take_order(orders, account, unread, *args, scale=scale, reasons=reasons)
+        if seen is not None and statuses is not None:
+            try:
+                seen.add(order_key(getattr(args[2], "clientId", None), args[0], getattr(args[2], "permId", None)))
+            except UnrecognisedOrderReport:
+                pass
+        _take_order(orders, account, unread, *args, scale=scale, reasons=reasons, statuses=statuses)
+    elif name == "order_status" and open_order_list == LIST_READING and statuses is not None:
+        try:
+            key = order_key(args[8], args[0], args[5])
+        except UnrecognisedOrderReport:
+            return
+        if key in orders:
+            if (orders[key] is None) != (args[1] in FINISHED):
+                unread.add(OPEN_ORDERS)
+        else:
+            statuses.setdefault(key, set()).add(args[1] in FINISHED)
 
 
 def _take_position(position_rows, positions, account, unread, row_account, contract, quantity, avg_cost,
@@ -422,18 +459,34 @@ def _take_position(position_rows, positions, account, unread, row_account, contr
     positions[row.symbol] = shares(count, scale) if scale else count
 
 
-def _take_order(orders, account, unread, order_id, contract, order, order_state, scale=0, reasons=None):
+def _take_order(orders, account, unread, order_id, contract, order, order_state, scale=0, reasons=None, statuses=None):
     """One open order as the payload lists it, keyed by its identity across the login; AccountNotNamed if IBKR names
-    no account on it (orders.names_this_account)."""
+    no account on it (orders.names_this_account).
+
+    A finished order is absent from the payload, but its key is kept in
+    orders as None: one list showing the same order both working and
+    finished leaves open orders unread (ADR 0019, one cutoff), whichever
+    row came first.
+    """
     if not names_this_account(account, order.account, order_id, order):
         return
     status = getattr(order_state, "status", None)
     if status in FINISHED:
+        try:
+            key = order_key(getattr(order, "clientId", None), order_id, getattr(order, "permId", None))
+        except UnrecognisedOrderReport:
+            return
+        if orders.get(key) is not None or False in (statuses or {}).pop(key, ()):
+            unread.add(OPEN_ORDERS)
+        orders[key] = None
         return
     try:
         record = open_order_record(order_id, contract, order, order_state)
         key = order_key(record.client_id, record.broker_order_id, record.perm_id)
     except (UnrecognisedOrderReport, ValueError):
+        unread.add(OPEN_ORDERS)
+        return
+    if (key in orders and orders[key] is None) or True in (statuses or {}).pop(key, ()):
         unread.add(OPEN_ORDERS)
         return
     side = {"BUY": "buy", "SELL": "sell"}.get(record.action)

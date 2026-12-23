@@ -212,10 +212,43 @@ The rules have not changed:
     request time limit for the late "finished". If it does not come, the
     link is dropped and made again, and that read is unread.
 
-The broker snapshot is still read twice, with the marks read between the
-two reads. Both reads must be complete, with no order report or
-execution between them, and must show the same holdings, open orders and
-cash (ADR 0019).
+For a broker snapshot the adapter reads the account twice, with the marks
+in between. Both reads must be complete and show the same holdings, open
+orders and cash. The adapter then asks for open orders and executions.
+If it records an order report or sees a new execution during any of these
+reads, it reads again to keep one cutoff (ADR 0019).
+
+Each of the three open-order lists must be a reading of one moment
+(ADR 0019, one cutoff). A list is no reading when it shows the same order
+both open and finished (for example, `Submitted` and `Cancelled`), whether
+by two of its rows or by a row and an order status IBKR sends while the
+list is read. A status names no account, so it is checked only against an
+order this account's row names in that list. In any of the three lists, a
+working status for an order no row of any account names is no reading
+either: the list left that order out. An account read that is no reading
+leaves its open orders unread and is read again. Nor is any list of an
+attempt a reading when an open-order row or "finished" arrives with no
+list outstanding during the attempt (a stray, counted in
+`open_order_strays`): a "finished" that is no list's own may have ended
+each list before its rows, so all three lists can miss the same working
+sell and still agree. Such an attempt is withheld like a list that
+disagrees, below. The final list must also show the same working orders as the
+account reads, with the same side, symbol and quantity, because a sale is
+sized net of the working sells. If it shows a sell the account reads did
+not, or no longer shows one they did, or shows a different quantity, no
+snapshot is built from them.
+
+When the final list is no reading or disagrees, the adapter logs the order
+numbers and sends no snapshot, even if IBKR also fails to finish its
+executions. The adapter keeps the link because the open-order list ended.
+After the close it records the reason in the same incomplete-read record
+as a cut-off reading outside the nightly restart window. The file waits for
+a fresh reading on the next turn. An urgent snapshot reads again after the
+5, 15 and 30 second waits, as for an order report between its reads. If
+every attempt fails, the next scheduled full snapshot decides the sale
+again. An open-order list that never ends drops the link for a fresh one,
+also when IB Gateway has lost IBKR's servers meanwhile: the drop then
+waits for them to come back.
 
 ## The IRAs' adapter: one per account
 
@@ -735,13 +768,17 @@ then holds the sale back to 98% (`risk.sale.withheld`, reason
 the engine's log and takes **one** full snapshot at once, so the engine can
 decide the sale during the session. The engine still makes the decision.
 
-- **What it reads.** Everything the reading after the close does: positions,
-  balances, open orders and executions, read twice around IBKR's last price,
-  and read again (at most 4 tries, with waits of 5, 15 and 30 seconds) if
-  something is missing or the account changed meanwhile. It is stamped at its
-  read time. It goes to the engine as a reconciliation and a broker snapshot of
-  the same reading. A difference from the engine's book can therefore degrade
-  or halt the account, as at a reconnect.
+- **What it reads.** As after the close, the adapter reads positions,
+  balances and open orders twice around IBKR's last price, then asks for
+  open orders and executions. A final list showing an order both open and
+  finished, one unlike the account reads, or a stray open-order row or
+  "finished" during the attempt ends the attempt without a snapshot
+  ("How the balances are read" above). If only executions are
+  missing, a balance is unread or the account changed meanwhile, it reads
+  again (at most 4 tries, with waits of 5, 15 and 30 seconds). The adapter
+  stamps a successful reading at its read time and sends the engine a
+  reconciliation and a broker snapshot of that reading. A difference from
+  the engine's book can therefore degrade or halt the account, as at a reconnect.
 - **It needs IBKR's last price.** During the session there is no official
   close, so the holding is valued at IBKR's last traded price, and the engine
   works out the shares to sell and the limit price from it. If IBKR gives none

@@ -91,6 +91,20 @@ every install.
   `needs_reconciliation`. Only a caller that has read IBKR's account in
   full and matched its open orders and executions to the journal clears it
   (ADR 0025 point 5; `loop.AdapterLoop.reconcile`).
+- **One cutoff for a broker snapshot** (ADR 0019). If the final open-order
+  list shows the same order both open and finished, by its rows or by an
+  order status during the list, or a working status for an order no row
+  names, `collect_broker_orders` in snapshot mode raises
+  `OpenOrdersUnsettled` even when executions time out. An account read
+  showing such an order, or such a working status, leaves its open orders
+  unread. The final list's working orders must equal the confirmed account
+  read's, side, symbol and quantity included (`orders.snapshot_agrees`),
+  and no stray open-order row or end may arrive during the attempt
+  (`Connection.open_order_strays` unchanged, no resync due): a stray end
+  can end every list early, so all three miss the same order. On any of these failures the
+  adapter keeps the link, holds the post-close batch for a fresh read and
+  reads an urgent snapshot again within its retry waits. An unfinished
+  open-order list still requires a new link, during an upstream outage too.
 - **An unavailable balance is not zero** (ADR 0019). A missing tag or end
   marker, a drop mid-read, an IBKR error, or no server time raises
   `SnapshotIncomplete`, which names what is missing. A conflicting or
