@@ -56,6 +56,27 @@ class GroupedTest(unittest.TestCase):
                         self.assertEqual(os.listdir(d), [])
                         client.tickers.assert_not_called()
 
+    def test_a_fresh_grouped_ticker_the_jobs_refuse_is_never_recorded(self):
+        # A recording is immutable, so a repeated ticker, which iter_sessions
+        # refuses, is refused in Massive's answer before any file is written
+        # (manual, Market data, "Recording"); the page check already refuses a
+        # missing or blank one.
+        bars = rows()
+        bars[1]["T"] = "A"
+        client = Mock()
+        client.grouped.return_value = dict(grouped(*bars), adjusted=False)
+        client.tickers.return_value = [{"status": "OK", "results": [ticker("A")]}]
+        with tempfile.TemporaryDirectory() as d:
+            for fetch in (partial(history.backfill, client, d, DAY, 1),
+                          partial(steps.run_universe, client, DAY, d),
+                          partial(steps.find_session, client, DAY)):
+                with self.subTest(fetch=fetch.func.__name__):
+                    with self.assertRaisesRegex(steps.MissingData,
+                                                "Massive grouped response for 2026-03-10.*missing or repeated ticker"):
+                        fetch(now=lambda: NOW)
+                    self.assertEqual(os.listdir(d), [])
+                    client.tickers.assert_not_called()
+
     def test_missing_flag_cannot_establish_raw_status(self):
         with tempfile.TemporaryDirectory() as d:
             client = Mock()
@@ -136,6 +157,19 @@ class GroupedTest(unittest.TestCase):
                 client = Mock()
                 client.tickers.return_value = [{"status": "OK", "results": [ticker("A")]}]
                 with self.assertRaisesRegex(encode.Malformed, "grouped_2026-03-10.json.*missing or repeated ticker"):
+                    tidata._record_universe(client, d, DAY, lambda: NOW, steps.SETTLE, None)
+                self.assertEqual(os.listdir(d), ["grouped_2026-03-10.json"])
+                client.tickers.assert_not_called()
+
+    def test_a_grouped_fetch_time_the_jobs_refuse_is_never_copied_into_a_universe(self):
+        # The encoder refuses the grouped file's fetch time (_fetched_at), and a
+        # universe is never replaced, so none is written beside it.
+        for stamp in ("2026-3-27T21:05:00Z", "2026-03-27T21:05:00z", None):
+            with self.subTest(stamp=stamp), tempfile.TemporaryDirectory() as d:
+                record.write(d, dict(recording(), fetched_at=stamp))
+                client = Mock()
+                client.tickers.return_value = [{"status": "OK", "results": [ticker("A")]}]
+                with self.assertRaisesRegex(encode.Malformed, "grouped_2026-03-10.json.*fetch time"):
                     tidata._record_universe(client, d, DAY, lambda: NOW, steps.SETTLE, None)
                 self.assertEqual(os.listdir(d), ["grouped_2026-03-10.json"])
                 client.tickers.assert_not_called()

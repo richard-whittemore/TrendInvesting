@@ -109,7 +109,7 @@ from . import adjust, fx, history, nyse_calendar, record, sectors, steps
 # with the adapter that delivers it.
 from .engine_log import ENVELOPE_VERSION, TIME, is_time
 from .kinds import BAR, CALENDAR, HISTORY, RETRACTED, SESSION_CLOSED, SOURCE, UNIVERSE
-from .massive import MarketDataError, _text
+from .massive import MarketDataError
 from .steps import MissingData, _now
 
 CALENDAR_SOURCE = "nyse-calendar"
@@ -313,11 +313,8 @@ def _read_bar_recording(directory, name, listing, kind, day):
 
 
 def _check_bar_ticker(path, ticker, seen):
-    """Raise Malformed for a bar row's ticker that is missing, blank (empty or
-    only white space, as the Massive fetch refuses it) or already in seen."""
-    if not _text(ticker) or ticker in seen:
-        raise Malformed("{} holds a missing or repeated ticker {!r}".format(path, ticker))
-    seen.add(ticker)
+    """steps.check_bar_ticker for a recording: Malformed."""
+    steps.check_bar_ticker(path, ticker, seen, Malformed)
 
 
 def check_bar_tickers(path, rec):
@@ -325,6 +322,14 @@ def check_bar_tickers(path, rec):
     seen = set()
     for row in rec["bars"]:
         _check_bar_ticker(path, row.get("T"), seen)
+
+
+def check_grouped_reuse(path, rec):
+    """Raise Malformed when the grouped recording rec, already checked by
+    history.read_grouped, holds a ticker or fetch time iter_sessions refuses,
+    so its bars are never copied into a universe the encoder then refuses."""
+    check_bar_tickers(path, rec)
+    _fetched_at(rec, path)
 
 
 def verify_recordings(directory, first, last):
