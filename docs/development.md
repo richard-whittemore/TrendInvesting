@@ -441,7 +441,9 @@ session):
 - A command started in a group of its own (`Setpgid`) is ended with
   `procgroup.Kill(pid)` (`internal/procgroup`), which refuses any pid of 1 or
   below, so its target is never -1 (every process) or 0 (the caller's own
-  group). `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
+  group). It also refuses any pid above the largest 32-bit `pid_t`: kill(2)
+  narrows a wider Go `int`, so 2^32 + 1 would reach the kernel as 1 (target
+  -1) and 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
   `WaitGone` uses the same pid guard and only probes with signal 0; its
   polling is bounded and never sends a terminating signal. It treats EPERM
   from the probe as the group being gone: every service runs as one

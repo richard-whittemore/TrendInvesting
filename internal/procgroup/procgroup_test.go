@@ -2,6 +2,7 @@ package procgroup
 
 import (
 	"errors"
+	"math"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -20,6 +21,33 @@ func TestOnlyAStartedCommandsOwnGroupIsATarget(t *testing.T) {
 	}
 	if got, err := target(4242); err != nil || got != -4242 {
 		t.Errorf("target(4242) = %d, %v; want -4242", got, err)
+	}
+}
+
+// TestAPidBeyondPidTIsRefused: kill(2) takes a 32-bit pid_t, so a Go int
+// wider than that is narrowed on its way in. 1<<32 + 1 narrows to 1, whose
+// group target -1 would signal every process of the user, and 1<<32 to 0,
+// the caller's own group (docs/development.md, "Ending processes"). Any pid
+// beyond math.MaxInt32 is refused, for Kill and WaitGone alike, before a
+// signal or a probe is sent; the largest pid_t is still a target.
+func TestAPidBeyondPidTIsRefused(t *testing.T) {
+	sent := func(target int, _ syscall.Signal) error {
+		t.Errorf("a signal was sent to target %d", target)
+		return nil
+	}
+	for _, pid := range []int{math.MaxInt32 + 1, 1<<32 + 1, 1 << 32, math.MaxInt} {
+		if got, err := target(pid); err == nil {
+			t.Errorf("target(%d) = %d, want a refusal", pid, got)
+		}
+		if err := kill(pid, sent); err == nil {
+			t.Errorf("kill(%d) was not refused", pid)
+		}
+		if err := waitGone(pid, time.Millisecond, sent); err == nil {
+			t.Errorf("waitGone(%d) was not refused", pid)
+		}
+	}
+	if got, err := target(math.MaxInt32); err != nil || got != -math.MaxInt32 {
+		t.Errorf("target(MaxInt32) = %d, %v; want %d", got, err, -math.MaxInt32)
 	}
 }
 

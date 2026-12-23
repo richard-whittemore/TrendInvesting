@@ -11,14 +11,19 @@ package procgroup
 import (
 	"errors"
 	"fmt"
+	"math"
 	"syscall"
 	"time"
 )
 
 // target is the kill(2) target of pid's own process group: -pid, for a
-// started process (pid > 1). Anything else is refused.
+// started process (1 < pid <= math.MaxInt32). Anything else is refused.
+// kill(2) takes a 32-bit pid_t, so a wider pid would be narrowed on the way
+// in: 1<<32 + 1 to 1, whose target -1 signals every process the caller may
+// signal, and 1<<32 to 0, the caller's own group (docs/development.md,
+// "Ending processes").
 func target(pid int) (int, error) {
-	if pid <= 1 {
+	if pid <= 1 || pid > math.MaxInt32 {
 		return 0, fmt.Errorf("procgroup: refused to signal the process group of pid %d: only a started command's own group is ended", pid)
 	}
 	return -pid, nil
