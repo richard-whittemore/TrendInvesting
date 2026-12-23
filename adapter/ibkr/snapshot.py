@@ -694,6 +694,10 @@ def close_valuation(reading, closes):
     # account's valuation (ADR 0019).
     exact = decimal.Context(prec=decimal.MAX_PREC, traps=[decimal.Inexact, decimal.InvalidOperation])
     total = reading.balances[TOTAL_CASH].amount
+    if not total:
+        # A zero is plain zero: its written exponent carries no cents and,
+        # summed exactly, would only add digits (ADR 0019).
+        total = decimal.Decimal(0)
     try:
         for symbol in sorted(reading.positions):
             total = exact.add(total, exact.multiply(reading.positions[symbol], to_decimal(closes[symbol], "close")))

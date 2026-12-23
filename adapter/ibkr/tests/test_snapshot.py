@@ -429,6 +429,18 @@ class PostCloseReadingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             close_valuation(reading, {"SPY": 90})
 
+    def test_a_zero_cash_written_with_a_huge_exponent_values_as_plain_zero(self):
+        # 0E-1000000 is a genuine zero; summed exactly it must not carry a
+        # million digits into the valuation (ADR 0019: the valuation is the
+        # holdings at the close, nothing else).
+        h = scripted()
+        h.fake.summary = [(a, t, "0E-1000000" if t == "TotalCashValue" else v, c) for a, t, v, c in h.fake.summary]
+        reading = read_account(h.conn)
+        self.assertNotIn("total-cash", reading.unread, reading.summary)
+        total = close_valuation(reading, {"SPY": 90})
+        self.assertEqual(total, Decimal("13230"))
+        self.assertLess(len(str(total)), 32)
+
     def test_a_snapshot_at_its_read_time_is_ibkrs_own_valuation(self):
         h = scripted()
         h.fake.summary = [(a, t, "8397.70" if t == "NetLiquidation" else v, c) for a, t, v, c in h.fake.summary]
