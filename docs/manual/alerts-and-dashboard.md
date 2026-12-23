@@ -659,7 +659,9 @@ malformed (an empty topic or token, a server or endpoint that is not a
 URL), or whose name is unknown, is set aside: the other channels still get
 every alert, an urgent alert "the reporter cannot deliver to" that channel
 goes to them, the daily summary ends with "Channels not delivering:" and the
-channel's name and why, and the run ends with an error naming it. Only when
+channel's name and why, and the run ends with an error naming it. An unknown
+name that is not valid text (UTF-8) is shown quoted, with its odd bytes
+written as escapes, so the reporter's saved state still reads back. Only when
 no channel that reaches you is left does the run stop before sending
 anything.
 
