@@ -31,6 +31,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -962,6 +964,27 @@ func notDelivering(setAside []channelFault) string {
 	return "Channels not delivering: " + strings.Join(names, "; ") + "\n"
 }
 
+// decodeDeliveryState accepts only the reporter's delivery layouts
+// (alerts-and-dashboard.md, "The delivery rules"). Every writer includes
+// keys, even when empty. Optional fields may be absent, but a JSON null
+// anywhere would silently decode as a zero value.
+func decodeDeliveryState(raw []byte) (delivered, error) {
+	rejectNull := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
+		if dec.PeekKind() == jsontext.KindNull {
+			return errors.New("unexpected null in delivery state")
+		}
+		return errors.ErrUnsupported
+	})
+	var d delivered
+	if err := jsonv2.Unmarshal(raw, &d, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(rejectNull)); err != nil {
+		return delivered{}, err
+	}
+	if d.Keys == nil {
+		return delivered{}, errors.New("missing keys array")
+	}
+	return d, nil
+}
+
 // loadState reads the delivered channel keys, when each was last sent and
 // how many repeats each has taken. A key with no send time (a state file
 // written before repeats) is due for its repeat at once, if it repeats; a key
@@ -975,8 +998,8 @@ func loadState(path string) (seen map[string]bool, sent map[string]time.Time, re
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("reporter: read state: %w", err)
 	}
-	var d delivered
-	if err := json.Unmarshal(raw, &d); err != nil {
+	d, err := decodeDeliveryState(raw)
+	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open: %w", err)
 	}
 	for _, k := range d.Keys {

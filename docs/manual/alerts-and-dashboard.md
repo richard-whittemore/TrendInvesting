@@ -779,10 +779,17 @@ The delivery rules:
   its day, not an event, so a new state file sends the latest closed day's
   summary once.
 - The reporter remembers what each channel has taken in its own state file
-  (`-state`), flushed to disk before the run ends, so a power cut cannot leave
-  it empty. If it is unreadable the reporter stops rather than starting over,
-  because a new file forgets which alerts are open. Beside it the reporter
-  writes only records of its own: the ones every account's reporter shares
+  (`-state`, `<instance>.reporter.json`). It flushes the file to disk before
+  the run ends so a power cut cannot leave it empty. Even before the first
+  delivery the file has a list of keys, which can be empty (`{"keys":[]}`).
+  Older files can omit send times (`sent`), repeat counts (`repeats`) and
+  channel start times (`baselines`).
+- **An unreadable state file stops the run.** The reporter refuses incomplete
+  JSON, a missing `keys` list, any `null` value, a field of the wrong type,
+  or an unknown or repeated field. It leaves the file untouched and exits
+  with an error before setting a new baseline or sending anything. Starting
+  over could hide earlier alerts that only go out once.
+- Beside the state file the reporter keeps the shared records
   (`host-clock.json` for the clock, `unit-failures.json` for failed units),
   `host-gateway.json` or `host-gateway-<instance>.json` for the Gateway, and
   the marker `<account>.ran`, which says the account has run. An empty
