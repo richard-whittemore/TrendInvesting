@@ -223,6 +223,7 @@ fi
 valid_tag() {
   [[ $1 =~ ^v[0-9][A-Za-z0-9._-]*$ && $1 != *..* ]] && test "${#1}" -le 64
 }
+valid_release() { test "$1" = initial || valid_tag "$1"; }
 
 case ${1:-} in
   --install) test "$engine" = 0 && test "$unverified" = 0 && test $# -eq 1 || usage; mode=install ;;
@@ -244,7 +245,8 @@ esac
 # missing file means no build. Check the raw line before shell substitution
 # can lose NULs or trailing newlines (docs/manual/server.md, "Release state").
 check_state() {
-  local name value problem
+  local name value problem='' d
+  state_recovery=
   for name in current previous; do
     if ! value=$(python3 -I -c '
 import os, re, stat, sys
@@ -263,19 +265,36 @@ with os.fdopen(fd, "rb") as f:
 if not re.fullmatch(rb"[A-Za-z0-9._-]{1,64}\n?", line):
     sys.exit(1)
 sys.stdout.buffer.write(line)
-' "$releases/$name" 2>/dev/null) || { test -n "$value" && test "$value" != initial && ! valid_tag "$value"; }; then
-      problem="malformed $releases/$name"
-      case $mode in
-        status) log "$problem" ;;
-        installed) ;;
-        *) die "$problem; nothing changed. Check the disk, file permissions and saved builds before restoring the record" ;;
-      esac
+' "$releases/$name" 2>/dev/null) || { test -n "$value" && ! valid_release "$value"; }; then
+      problem="${problem:+$problem, }malformed $releases/$name"
       value=
     fi
     printf -v "state_$name" '%s' "$value"
   done
-  if test -z "$state_current" && test -n "$state_previous" && test "$mode" != status && test "$mode" != installed; then
-    die "inconsistent release state in $releases: current is missing but previous exists; nothing changed. Check the installed programs and saved builds before restoring current"
+  if test -z "$problem" && test -z "$state_current"; then
+    if test -n "$state_previous"; then
+      problem="inconsistent release state in $releases: current is missing but previous exists"
+    elif test -d "$releases" && test ! -r "$releases"; then
+      problem="cannot check saved builds in $releases"
+    else
+      for d in "$releases/initial" "$releases"/v[0-9]*; do
+        if test -d "$d" && valid_release "${d##*/}"; then
+          problem="inconsistent release state in $releases: current and previous are missing but a saved build exists ($d)"
+          break
+        fi
+      done
+    fi
+  elif test -z "$problem" && test "$state_current" = "$state_previous" && { test -e "$releases/installing" || test -L "$releases/installing"; }; then
+    if ! state_recovery=$(recovery_build "$releases/installing"); then
+      problem="malformed $releases/installing"
+    fi
+  fi
+  if test -n "$problem"; then
+    case $mode in
+      status) log "$problem" ;;
+      installed) state_current='' state_previous='' ;;
+      *) die "$problem; nothing changed. Check the disk, file permissions, installed programs and saved builds before restoring the records" ;;
+    esac
   fi
 }
 
@@ -488,23 +507,24 @@ moved_list() {
     END { if (NR == 0 || got + 0 != want + 0) exit 1; printf "%s", list }' "$1"
 }
 
-# current_build: the build the installed programs are on, as far as the records
-# say. An install and a rollback both write previous, as the build they leave,
+# recovery_build: check both names before using either as a path
+# (docs/manual/server.md, "Release state"). An install and a rollback both
+# write previous, as the build they leave,
 # before current. So when both name one build and releases/installing is for a
 # move between it and another, the run died between the two writes, with that
 # other build installed, checked and kept, and current is the other one
 # (docs/manual/server.md, "Installing by class"). An install that finds both
 # names alike removes previous before it writes such a mark.
-current_build() {
-  local cur other='' from='' to='' _
-  cur=$state_current
-  if test -n "$cur" && test "$cur" = "$state_previous" && moved_list "$releases/installing" >/dev/null; then
-    read -r from to _ < <(head -n 1 "$releases/installing" 2>/dev/null) || true
-    case $cur in "$from") other=$to ;; "$to") other=$from ;; esac
-    if test -n "$other" && test -d "$releases/$other"; then cur=$other; fi
-  fi
-  printf '%s\n' "$cur"
+recovery_build() {
+  local from to count other
+  test ! -L "$1" && moved_list "$1" >/dev/null && read -r from to count <"$1" || return 1
+  valid_release "$from" && valid_release "$to" || return 1
+  printf '%s %s %s\n' "$from" "$to" "$count" | cmp -s - <(head -n 1 "$1") || return 1
+  case $state_current in "$from") other=$to ;; "$to") other=$from ;; *) return 1 ;; esac
+  if test -d "$releases/$other"; then printf '%s\n' "$other"; fi
 }
+
+current_build() { printf '%s\n' "${state_recovery:-$state_current}"; }
 
 # build_named current|previous: the build that name stands for, with current as
 # current_build reads it.
@@ -879,7 +899,7 @@ refuse_if_engine_busy
 # (which holds the old build at .replaced for a moment) is told another release
 # is running, not given a false ALERT. Until the full trap exists, only the lock
 # is removed on exit.
-install -d -m 0755 "$releases"
+if test ! -e "$releases" && test ! -L "$releases"; then install -d -m 0755 "$releases"; fi
 lock=$releases/.lock
 mkdir "$lock" 2>/dev/null || die "another ti-release is running (or died: run sudo ti-release --status, check pgrep -af ti-release shows nothing, then sudo rm -r $lock)"
 trap 'rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true' EXIT
@@ -893,9 +913,17 @@ fi
 keep_replaced=0
 trap 'close_window; rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true; rm -rf "$releases/.staging"; test "$keep_replaced" = 1 || rm -rf "$releases/.replaced"' EXIT
 
+# Publish a fresh regular file under the lock. Each rename must reach disk
+# before the next state change (docs/manual/server.md, "Release state").
 write_state() {
-  printf '%s\n' "$2" >"$releases/$1.new" && mv "$releases/$1.new" "$releases/$1" &&
-    printf -v "state_$1" '%s' "$2"
+  local tmp=$releases/$1.new
+  if ! rm -f "$tmp" || ! (set -C; printf '%s\n' "$2" >"$tmp") || ! flush "$tmp" \
+    || ! mv -f "$tmp" "$releases/$1" || ! flush "$releases"; then
+    log "could not record $2 in $releases/$1. Check the disk and release state before retrying"
+    return 1
+  fi
+  printf -v "state_$1" '%s' "$2"
+  state_recovery=
 }
 
 # releases/moved says what the last completed install moved, for the rollback
@@ -1502,8 +1530,7 @@ put_back() {
 # only copy of that build.
 snapshot_installed() {
   local d=$releases/initial p
-  rm -rf "$d"
-  mkdir -p "$d"
+  mkdir "$d"
   if test -f "$bin/BUILD"; then cp "$bin/BUILD" "$d/BUILD"; fi
   : >"$d/checksums.txt"
   for p in $programs; do
@@ -1511,12 +1538,9 @@ snapshot_installed() {
     cp "$bin/$p" "$d/$p"
     printf '%s  %s\n' "$(sha "$d/$p")" "$p" >>"$d/checksums.txt"
   done
-  if ! flush "$d"/* "$d" "$releases" || ! printf 'initial\n' >"$releases/current.new" \
-    || ! flush "$releases/current.new" || ! mv -f "$releases/current.new" "$releases/current"; then
-    rm -f "$releases/current.new" || true
+  if ! flush "$d"/* "$d" "$releases" || ! write_state current initial; then
     die "could not keep a copy of the programs installed by hand; nothing installed"
   fi
-  state_current=initial
 }
 
 prune() { # keep the two named builds, remove the rest

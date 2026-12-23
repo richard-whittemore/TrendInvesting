@@ -2001,7 +2001,8 @@ for known in none ti-cpu-steal ti-network-watchdog both; do
   expect "a rollback to a reporter that knows $known of the watch units" 1 "$(run --rollback)"
   grep -q 'its ti-reporter does not know' "$work/out" || fail "the watch-unit refusal does not say why: $(cat "$work/out")"
   expect "the refused rollback changed nothing" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
-  # With no current build recorded, the refusal names no tag to go back to.
+  # Without current, previous alone stops rollback before anything changes
+  # (docs/manual/server.md, "Release state").
   rm "$TI_PREFIX/releases/current"
   expect "a rollback with no current build" 1 "$(run --rollback)"
   says "a rollback with no current build" "current is missing but previous exists"
@@ -2379,28 +2380,79 @@ fi
 
 if section state; then
 
+# A temporary name left as a link must never redirect a state write
+# (docs/manual/server.md, "Release state").
+fresh_server
+release_dir=$TI_PREFIX/releases
+mkdir "$release_dir"
+for tag in v1.0.0 v1.1.0; do
+  for name in current previous; do
+    echo preserve >"$work/$name.target"
+    ln -s "$work/$name.target" "$release_dir/$name.new"
+  done
+  expect "install $tag over linked temporary records" 0 "$(run "$tag")"
+  for name in current previous; do
+    expect "$tag: $name target" preserve "$(cat "$work/$name.target")"
+    test -f "$release_dir/$name" && test ! -L "$release_dir/$name" || fail "$tag: published a link as $name"
+  done
+done
+
 # A bad record must never turn an upgrade into a first install or cost a
 # rollback build (docs/manual/server.md, "Release state"). Compare names,
-# inodes and contents so even replacing a record with the same text shows up.
+# modes, inodes and contents so even replacing a record with the same text shows up.
 server_files() {
-  (cd "$TI_PREFIX" && { find . -exec ls -di {} +; find . -type f -exec cksum {} +; } | sort)
+  (cd "$TI_PREFIX" && { find . -exec ls -ldi {} + | awk '{print $1, $2, $NF}'; find . -type f -exec cksum {} +; } | sort)
 }
 fresh_server
 expect "prepare release state" 0 "$(run v1.0.0)"
-release_dir=$TI_PREFIX/releases
+rm -r "$release_dir/v1.0.0"
+server_files >"$work/before"
+expect "rollback without the current folder" 1 "$(run --rollback)"
+says "rollback without the current folder" "the current build's folder is missing"
+server_files >"$work/after"
+cmp -s "$work/before" "$work/after" || fail "rollback without the current folder changed the server"
+
+fresh_server
+expect "prepare saved releases" 0 "$(run v1.0.0)"
 cp -R "$work/rel/v1.1.0" "$release_dir/v1.1.0"
 mkdir "$release_dir/.staging"
 echo unfinished >"$release_dir/.staging/note"
 cp -R "$TI_PREFIX" "$work/saved-server"
-for bad in directory garbage two-lines extra-newline empty symlink dangling dots overlong nul previous rollback missing; do
+# Inject I/O errors after lstat, even when the test runs as root
+# (docs/manual/server.md, "Release state").
+export REAL_PYTHON
+REAL_PYTHON=$(command -v python3)
+cat >"$work/path/python3" <<'STUB'
+#!/bin/bash
+if test -n "${FAIL_RECORD:-}" && test "${4:-}" = "$FAIL_RECORD"; then
+  code=$(printf '%s\n' "$3" | sed "s/^\\( *\\).* = $FAIL_AT(.*$/\\1raise OSError('disk error')/")
+  exec "$REAL_PYTHON" "$1" "$2" "$code" "$4"
+fi
+exec "$REAL_PYTHON" "$@"
+STUB
+chmod +x "$work/path/python3"
+for bad in from to truncated header-nul directory garbage two-lines extra-newline empty symlink dangling dots overlong nul previous rollback missing saved initial \
+    open-current read-current open-previous read-previous read-alone; do
   fresh_server
   cp -R "$work/saved-server/." "$TI_PREFIX"
   what="release state: $bad"
   arg=v1.3.0
   reason="malformed $release_dir/current"
+  export FAIL_RECORD='' FAIL_AT=''
   case $bad in
+    from | to | truncated | header-nul)
+      cp "$release_dir/current" "$release_dir/previous"
+      echo preserve >"$TI_PREFIX/.starter-installed"
+      case $bad in
+        from) header='.. v1.0.0 1' ;;
+        to) header='v1.0.0 .. 1' ;;
+        truncated) header='v1.0.0 1' ;;
+        header-nul) header='v1.0.0 v1.1.0\000 1' ;;
+      esac
+      printf '%b\nti-reporter\n' "$header" >"$release_dir/installing"
+      reason="malformed $release_dir/installing" ;;
     directory) rm "$release_dir/current"; mkdir "$release_dir/current" ;;
-    garbage) echo nonsense >"$release_dir/current" ;;
+    garbage) chmod 0700 "$release_dir"; echo nonsense >"$release_dir/current" ;;
     two-lines) printf 'v1.0.0\nv1.1.0\n' >"$release_dir/current" ;;
     extra-newline) printf 'v1.0.0\n\n' >"$release_dir/current" ;;
     empty) : >"$release_dir/current" ;;
@@ -2414,6 +2466,16 @@ for bad in directory garbage two-lines extra-newline empty symlink dangling dots
       printf 'initial\n\n' >"$release_dir/previous"
       if test "$bad" = rollback; then arg=--rollback; fi ;;
     missing) rm "$release_dir/current"; reason="current is missing but previous exists" ;;
+    saved | initial)
+      rm "$release_dir/current" "$release_dir/previous"
+      if test "$bad" = saved; then rm -r "$release_dir/initial"; else rm -r "$release_dir"/v*; fi
+      reason="current and previous are missing but a saved build exists" ;;
+    open-* | read-*)
+      name=${bad#*-}
+      if test "$name" = alone; then name=current; rm "$release_dir/previous"; fi
+      FAIL_RECORD=$release_dir/$name
+      if [[ $bad == open-* ]]; then FAIL_AT=os.open; else FAIL_AT=f.read; fi
+      reason="malformed $FAIL_RECORD" ;;
   esac
   server_files >"$work/before"
   expect "$what: refusal" nonzero "$(nonzero "$(run "$arg")")"
@@ -2421,11 +2483,16 @@ for bad in directory garbage two-lines extra-newline empty symlink dangling dots
   says "$what" "nothing changed"
   says "$what" "Check"
   expect "$what: --status" 0 "$(run --status)"
+  says "$what: --status" "$reason"
+  expect "$what: --installed" 0 "$(run --installed)"
+  expect "$what: program tags" "$(for p in $programs; do echo "$p unknown"; done)" "$(cat "$work/out")"
   server_files >"$work/after"
   cmp -s "$work/before" "$work/after" || fail "$what: installed programs, kept builds or records changed"
   test ! -s "$work/curl.log" || fail "$what: started a download"
   if grep -Eq '^(restart|MAINT)' "$work/ctl.log"; then fail "$what: restarted a unit or used maintenance"; fi
 done
+unset FAIL_RECORD FAIL_AT
+rm "$work/path/python3"
 
 # A run killed at any of its state writes never leaves current naming a build
 # that is not the one installed once the next run has looked: --status says
@@ -2662,6 +2729,29 @@ export FAKE_SYNC_LOG=$work/sync.log
 synced() { : >"$FAKE_SYNC_LOG"; PATH="$work/shim3:$PATH" run "$@"; }
 flushed() { grep -qxF -- "$2" "$FAKE_SYNC_LOG" || fail "$1: never flushed as '$2'"; }
 marked() { test -e "$TI_PREFIX/releases/installing" && echo marked || echo unmarked; }
+# Each record reaches disk before its rename and the directory before the
+# next step, including recovery (docs/manual/server.md, "Release state").
+for at in previous.new previous current.new current recovery; do
+  fresh_server
+  expect "prepare $at flush" 0 "$(run v1.0.0)"
+  arg=v1.1.0 cur=v1.0.0 prev=v1.0.0
+  case $at in
+    previous.new) path=releases/previous.new; prev=initial ;;
+    previous) path=releases ;;
+    current.new) path=releases/current.new ;;
+    current) path=releases; cur=v1.1.0 ;;
+    recovery)
+      expect "stop before recording current" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/current run v1.1.0 2>/dev/null)"
+      rm -r "$TI_PREFIX/releases/.lock"
+      arg=--rollback path=releases/current.new ;;
+  esac
+  expect "$at flush refused" 1 "$(FAKE_SYNC_FAIL="$path v1.1.0 marked $cur" synced "$arg")"
+  says "$at flush" "could not record"
+  expect "$at flush: current" "$cur" "$(state current)"
+  expect "$at flush: previous" "$prev" "$(state previous)"
+  expect "$at flush: unfinished" marked "$(marked)"
+done
+
 for what in install rollback put-back; do
   fresh_server
   run v1.0.0 >/dev/null
@@ -3000,9 +3090,9 @@ for at in releases/initial/ti-engine releases/initial releases/current.new; do
   says "a first install, $at not flushed" "nothing installed"
   on "a first install, $at not flushed" hand hand
   expect "current after $at not flushed" none "$(state current)"
-  expect "the retry after $at not flushed" 0 "$(synced v1.0.0)"
-  expect "the rollback after $at not flushed" 0 "$(run --rollback)"
-  on "the rollback after $at not flushed" hand hand
+  expect "the retry after $at not flushed" 1 "$(synced v1.0.0)"
+  says "the retry after $at not flushed" "current and previous are missing but a saved build exists"
+  on "the retry after $at not flushed" hand hand
 done
 for at in /initial/ti-engine /initial ''; do
   fresh_server
