@@ -3,8 +3,10 @@ package coverageaudit
 import (
 	"go/ast"
 	"go/token"
+	"path/filepath"
 	"slices"
 	"sort"
+	"testing"
 )
 
 // coverSpan is a half-open byte range in the physical source file
@@ -24,17 +26,17 @@ type coverBuilder struct {
 // index records cmd/cover spans for nonblank function declarations and
 // outermost literals, walking only their bodies. Nested literals belong to
 // that walk in full (docs/development.md, "The uncovered-branch audit").
-func (c coverBuilder) index(parsed *ast.File) {
+func (c coverBuilder) index(t *testing.T, parsed *ast.File) {
 	c.spans = make(map[coverSpan]bool)
 	ast.Inspect(parsed, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.FuncDecl:
 			if n.Name.Name != "_" && n.Body != nil {
-				c.indexBody(n, n.Body)
+				c.indexBody(t, n, n.Body)
 			}
 			return false
 		case *ast.FuncLit:
-			c.indexBody(n, n.Body)
+			c.indexBody(t, n, n.Body)
 			return false
 		}
 		return true
@@ -44,7 +46,12 @@ func (c coverBuilder) index(parsed *ast.File) {
 // indexBody records counters for blocks and individual switch and select
 // clauses, using the enclosing node to identify synthetic else blocks
 // (docs/development.md, "The uncovered-branch audit").
-func (c coverBuilder) indexBody(fn ast.Node, body *ast.BlockStmt) {
+func (c coverBuilder) indexBody(t *testing.T, fn ast.Node, body *ast.BlockStmt) {
+	// cmd/cover's postFunc uses the adjusted basename for the entire body.
+	name := filepath.Base(c.file.Position(fn.Pos()).Filename)
+	if name != filepath.Base(c.file.Name()) {
+		t.Fatalf("%s:%d: cmd/cover reports counters under %s", c.file.Name(), c.file.PositionFor(fn.Pos(), false).Line, name)
+	}
 	ast.PreorderStack(body, []ast.Node{fn}, func(node ast.Node, stack []ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.BlockStmt:

@@ -368,19 +368,27 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 			sources[rel] = src
 		}
 		startLine, startCol, endLine, endCol := parseSpan(t, rel, span)
-		tokens, ok := src.blockTokens(startLine, startCol, endLine, endCol)
-		if !ok || (len(tokens) == 0 && statements != 0) {
+		counter, ok := src.spanOffsets(startLine, startCol, endLine, endCol)
+		available, indexed := src.spans[counter]
+		if !ok || !indexed {
 			t.Fatalf("%s reports a block at %s:%s outside the file or off Go coverage boundaries; regenerate the profile", path, rel, span)
 		}
-		start, _ := src.offset(startLine, startCol)
+		if !available {
+			t.Fatalf("%s reports a duplicate coverage span %s:%s; regenerate the profile", path, rel, span)
+		}
+		src.spans[counter] = false
+		tokens := src.blockTokens(counter)
+		if len(tokens) == 0 && statements != 0 {
+			t.Fatalf("%s reports statements in an empty block at %s:%s; regenerate the profile", path, rel, span)
+		}
 		all = append(all, profileBlock{
 			block: block{
 				File:      rel,
-				Function:  src.enclosing(start),
+				Function:  src.enclosing(counter.start),
 				Statement: normalise(src.text, tokens),
 				line:      startLine,
 			},
-			start:   start,
+			start:   counter.start,
 			covered: count > 0,
 		})
 	}
@@ -410,7 +418,7 @@ type sourceFile struct {
 	lineStarts []int
 	funcs      []funcSpan
 	tokens     []sourceToken
-	spans      map[coverSpan]bool
+	spans      map[coverSpan]bool // true until the profile supplies this counter
 }
 
 // sourceToken is one scanned token: its byte span in the file and the line
@@ -476,7 +484,7 @@ func readSource(t *testing.T, path string) *sourceFile {
 		t.Fatalf("parse %s: %v", path, err)
 	}
 	builder := coverBuilder{sourceFile: src, file: fset.File(parsed.Pos())}
-	builder.index(parsed)
+	builder.index(t, parsed)
 	for _, decl := range parsed.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok {
@@ -555,16 +563,11 @@ func (s *sourceFile) tokenIndex(offset int) int {
 	return sort.Search(len(s.tokens), func(i int) bool { return s.tokens[i].start >= offset })
 }
 
-// blockTokens requires a complete counter span before assigning an exclusion
-// key. Selecting tokens by start preserves the full spelling of a raw literal
+// blockTokens selects tokens by start to preserve the full spelling of a raw literal
 // even when cover's line cut falls inside it
 // (docs/development.md, "The uncovered-branch audit").
-func (s *sourceFile) blockTokens(startLine, startCol, endLine, endCol int) ([]sourceToken, bool) {
-	span, ok := s.spanOffsets(startLine, startCol, endLine, endCol)
-	if !ok || !s.spans[span] {
-		return nil, false
-	}
-	return s.tokens[s.tokenIndex(span.start):s.tokenIndex(span.end)], true
+func (s *sourceFile) blockTokens(span coverSpan) []sourceToken {
+	return s.tokens[s.tokenIndex(span.start):s.tokenIndex(span.end)]
 }
 
 // enclosing names the top-level function a byte offset falls inside. A

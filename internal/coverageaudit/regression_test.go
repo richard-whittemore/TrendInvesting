@@ -142,6 +142,24 @@ func TestSuppliedProfileRejectsPartialTokens(t *testing.T) {
 	}
 }
 
+// cmd/cover's postFunc takes the adjusted basename but keeps physical
+// coordinates (docs/development.md, "The uncovered-branch audit").
+func TestSuppliedProfileRejectsRedirectedCounters(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, function, span string }{
+		{"declaration", "func f() { return }", "3.12,3.20"},
+		{"outermost literal", "var f = func() { return }", "3.18,3.26"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := profileSource(t, "package sample\n//line sample.go:1\n"+tt.function+"\n", tt.span+" 1 0")
+			if len(got) != 1 || got[0].Statement != "return" {
+				t.Fatalf("uncovered blocks = %+v, want a single return", got)
+			}
+			requireAuditFailure(t, "redirected:"+tt.span+":"+tt.function, "sample.go:3: cmd/cover reports counters under other.go")
+		})
+	}
+}
+
 const signatureSource = `package sample
 func F(x [len([1]func(){func(){ return }})]int) { return }
 var G = func(x [len([1]func(){func(){ return }})]int) { return }
@@ -391,6 +409,12 @@ func TestIdenticalGuardsCannotExchangeCoverage(t *testing.T) {
 	requireAuditFailure(t, "swapped-guards", "1 statement(s) in internal/ are executed by no test and are not in exclusions.json")
 }
 
+// Repeating the first covered guard would give the uncovered second guard
+// the third guard's occurrence (docs/development.md, "The uncovered-branch audit").
+func TestDuplicateCounterCannotShiftOccurrence(t *testing.T) {
+	requireAuditFailure(t, "duplicate-counter", "duplicate coverage span internal/sample/sample.go:3.13,3.25")
+}
+
 func TestEditsAboveExcludedGuardPreserveExclusion(t *testing.T) {
 	for _, edit := range []struct {
 		name, beforeFunction, beforeGuard string
@@ -508,6 +532,12 @@ func TestCoverageAuditFailure(t *testing.T) {
 		checkExclusions(t, identicalGuards(t, 0, 1, 0), listed)
 		return
 	}
+	if scenario == "duplicate-counter" {
+		profileSource(t, "package sample\nfunc f(guard bool) error {\n"+
+			strings.Repeat(" if guard { return nil }\n", 3)+" return nil\n}\n",
+			"3.13,3.25 1 1", "4.13,4.25 1 0", "5.13,5.25 1 1", "3.13,3.25 1 1")
+		return
+	}
 	if header, ok := strings.CutPrefix(scenario, "invalid-mode:"); ok {
 		sampleProfile(t, header, "1 0")
 		return
@@ -518,6 +548,11 @@ func TestCoverageAuditFailure(t *testing.T) {
 	}
 	if scenario == "truncated-expression" {
 		expressionAndGuard(t, "5.3,5.15")
+		return
+	}
+	if input, ok := strings.CutPrefix(scenario, "redirected:"); ok {
+		span, function, _ := strings.Cut(input, ":")
+		profileSource(t, "package sample\n//line other.go:1\n"+function+"\n", span+" 1 0")
 		return
 	}
 	if span, ok := strings.CutPrefix(scenario, "signature-span:"); ok {
