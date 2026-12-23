@@ -450,9 +450,10 @@ const spanFiller byte = 0
 // occurrence also ends a word, as the redaction marker would, and an account
 // written right against it is masked. Every occurrence of each configured
 // account and each extra literal is found in the original text. Overlapping
-// spans merge into one redaction, so none cuts another short (ADR 0028). It
-// returns nil when nothing matches. Blanking and merging are linear in the
-// length of text.
+// spans merge into one redaction, so none cuts another short (ADR 0028).
+// Last, an account-shaped word left standing beside a span is masked
+// (recordAccountsBesideSpans). It returns nil when nothing matches. Blanking,
+// that last sweep and merging are linear in the length of text.
 func accountSpans(text string, accounts []string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
 	// matches at every position. Only the longest match at each start matters.
@@ -493,15 +494,48 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 			matchAccountLiteral(text, id, record)
 		}
 	}
+	if ends != nil {
+		recordAccountsBesideSpans(text, ends, record)
+	}
 	return ends
 }
 
+// recordAccountsBesideSpans records each account-shaped word that touches a
+// recorded span: a redaction ends a word, so a word cut from a longer one,
+// such as U12345 from U12345DU1234567, stands whole beside the marker on the
+// phone. Masking it fails closed (docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone"; internal/accountid). Such a word is bounded
+// by the span on one side and by a byte outside every word or another span on
+// the other, so masking it leaves no new word beside a marker and one linear
+// sweep is enough.
+func recordAccountsBesideSpans(text string, ends []int, record func(start, end int)) {
+	covered := make([]bool, len(text))
+	for i, reach := 0, 0; i < len(text); i++ {
+		reach = max(reach, ends[i])
+		covered[i] = i < reach
+	}
+	for i := 0; i < len(text); {
+		if covered[i] || !isWordByte(text[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && !covered[i] && isWordByte(text[i]) {
+			i++
+		}
+		touches := start > 0 && covered[start-1] || i < len(text) && covered[i]
+		if touches && accountid.Is(text[start:i]) {
+			record(start, i)
+		}
+	}
+}
+
 // recordBetweenLiterals records each run of letters and digits that holds a
-// digit and lies right between two literal occurrences, touching both. An
-// account starting inside one occurrence and ending at the next is read whole
-// by neither the original text nor the blanked copy, so its rest is masked
-// rather than shown: masking fails closed (ADR 0028;
-// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+// digit and lies right between two literal occurrences, touching both. Such a
+// run can be the rest of an account that starts inside one occurrence and
+// ends at the next, which no pass may read whole, so it is masked rather than
+// shown: masking fails closed (docs/manual/alerts-and-dashboard.md, "Account
+// numbers on the phone").
 // covered marks the bytes of text inside an occurrence.
 func recordBetweenLiterals(text string, covered []bool, record func(start, end int)) {
 	for i := 1; i < len(text); {
@@ -558,9 +592,10 @@ func accountPasses(seen []byte, record func(start, end int)) {
 // letters and digits after it, where its account-shaped tail starts, or -1
 // (ADR 0028; docs/manual/alerts-and-dashboard.md, "Account numbers on the
 // phone"). A Go escape strconv parses ends before the tail. One it cannot
-// parse (a JSON surrogate, a C-style escape) fails closed: the first
-// account-shaped tail is masked, found in one pass so a long malformed token
-// cannot spend the service deadline.
+// parse (a JSON surrogate, a C-style escape) fails closed: when the run holds
+// any account-shaped tail, the whole run after the backslash is masked, so no
+// shorter account is left beside the redaction. The tail is found in one
+// pass, so a long malformed token cannot spend the service deadline.
 func escapedAccountTail(token string) int {
 	if _, _, tail, err := strconv.UnquoteChar(token, 0); err == nil {
 		if accountid.Is(tail) {
@@ -568,7 +603,10 @@ func escapedAccountTail(token string) int {
 		}
 		return -1
 	}
-	return accountid.FirstSuffix(token, 2)
+	if accountid.FirstSuffix(token, 2) < 0 {
+		return -1
+	}
+	return 1
 }
 
 // redactSpans replaces each merged span with one redaction, so no digit of
@@ -609,20 +647,18 @@ func phoneCopy(a report.Alert, configured ...string) report.Alert {
 	if accountid.Is(a.AccountID) {
 		accounts = append([]string{a.AccountID}, configured...)
 	}
-	maskOnce := func(text string, extra ...string) string {
+	mask := func(text string, extra ...string) string {
 		return redactSpans(text, accountSpans(text, accounts, extra...))
 	}
-	// The masked copy is masked once more: a marker can leave a shorter
-	// account standing as a whole token beside it, and what the phone shows
-	// holds no account number (ADR 0028).
-	mask := func(text string) string { return maskOnce(maskOnce(text)) }
-	field := mask
+	field := func(text string) string { return mask(text) }
 	if a.Key != "" && mask(a.Key) != a.Key {
 		key := a.Key
 		// Key occurrences are found with the account matches in the same
 		// text and merged, so a key cannot cut an account short and the
-		// rest of the text is masked exactly as without the key (ADR 0028).
-		field = func(text string) string { return maskOnce(maskOnce(text, key)) }
+		// rest of the text is masked exactly as without the key
+		// (docs/manual/alerts-and-dashboard.md, "Account numbers on the
+		// phone").
+		field = func(text string) string { return mask(text, key) }
 		a.Key = report.Redacted
 	}
 	a.Title = field(a.Title)

@@ -928,10 +928,11 @@ the alert's account field if that has the shape of an IBKR number, and the
 configured account number if it learned it from the journal on this run.
 Host and instance names such as `node1` stay readable unless they match one
 of these checks. When an escape cannot be parsed (a JSON surrogate pair or
-`\e`), the reporter still masks an account number that follows it.
-The reporter then checks its masked copy once more, so an account number
-left standing beside a `[redacted]` is masked too: `xU1234567U12345` goes
-as `x[redacted][redacted]`.
+`\e`) and the letters and digits after its backslash end in an account
+number, the reporter masks that whole run: `\U123456X12345Y12345` goes as
+`\[redacted]`. An account-shaped word left standing beside a `[redacted]`
+once a longer word is cut is masked too: `xU1234567U12345` goes as
+`x[redacted][redacted]`, and `U12345DU1234567x` as `[redacted][redacted]x`.
 
 If the reporter finds an account number in a key, it replaces the whole
 key with `[redacted]` wherever it appears.

@@ -173,7 +173,8 @@ func TestPhoneAccountBoundariesAfterEscapes(t *testing.T) {
 
 // Escapes that strconv cannot parse, such as a JSON surrogate pair or a
 // C-style escape, must not let an account number through: masking fails
-// closed (ADR 0028; alerts-and-dashboard.md, "Account numbers on the phone").
+// closed, and the whole run after the last backslash is masked (ADR 0028;
+// alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksAccountAfterUnparsableEscapes(t *testing.T) {
 	for _, escape := range []string{`\ud83d\ude00`, `\U0011ffff`, `\400`, `\0`, `\e`} {
 		body := "order " + escape + "DU0000002 and " + escape + "U0000003"
@@ -181,7 +182,8 @@ func TestPhoneMasksAccountAfterUnparsableEscapes(t *testing.T) {
 		if strings.Contains(got, "DU0000002") || strings.Contains(got, "U0000003") {
 			t.Errorf("%s: account number reached the phone copy: %q", escape, got)
 		}
-		if want := "order " + escape + "[redacted] and " + escape + "[redacted]"; got != want {
+		kept := escape[:strings.LastIndex(escape, `\`)+1]
+		if want := "order " + kept + "[redacted] and " + kept + "[redacted]"; got != want {
 			t.Errorf("%s: got %q, want %q", escape, got, want)
 		}
 	}
@@ -620,8 +622,8 @@ func TestAccountNumbersAreMaskedWhenTheKeyCarriesNone(t *testing.T) {
 // A malformed escape before a long run of DU with no digit is masked in
 // linear time: a persistent record like it must not spend the reporter's
 // service deadline rescanning shorter and shorter tails, and masking still
-// fails closed on an account after it (ADR 0028; alerts-and-dashboard.md,
-// "Account numbers on the phone").
+// fails closed on an account after it, masking that whole run (ADR 0028;
+// alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
 	long := `\q` + strings.Repeat("DU", 100000)
 	done := make(chan report.Alert, 1)
@@ -632,9 +634,9 @@ func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
 	}()
 	select {
 	case got := <-done:
-		want := "delivery " + long + " and " + `\q` + strings.Repeat("DU", 50000) + "x" + report.Redacted
+		want := "delivery " + long + " and " + `\` + report.Redacted
 		if got.Body != want {
-			t.Errorf("got %.80q…, want the digit-free run kept and AB12345 masked", got.Body)
+			t.Errorf("got %.80q…, want the digit-free run kept and the run holding AB12345 masked whole", got.Body)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("masking a long malformed escape took more than 10s")
@@ -669,8 +671,8 @@ func TestRedactedKeyIsMaskedInTheAccountField(t *testing.T) {
 }
 
 // Masking one account inside a word can leave a shorter account standing as a
-// whole token after the marker; the phone copy is masked again, so what the
-// phone shows holds no account number (ADR 0028; alerts-and-dashboard.md,
+// whole token after the marker; an account-shaped word beside a redaction is
+// masked too, so what the phone shows holds no account number (ADR 0028; alerts-and-dashboard.md,
 // "Account numbers on the phone").
 func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
@@ -690,7 +692,30 @@ func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
 func TestRedactedKeyAfterEscapedAccountFailsClosed(t *testing.T) {
 	const key = "order:DU0000001"
 	got := phoneCopy(report.Alert{Key: key, Body: `\x1DU0000003` + key}).Body
-	if strings.Contains(got, "0000003") || strings.Contains(got, "0000001") {
-		t.Errorf("account digits reached the phone copy: %q", got)
+	// The paper account DU0000003 takes the escape's last hex digit, and
+	// the key occurrence is its own redaction.
+	if want := `\x1` + report.Redacted + report.Redacted; got != want {
+		t.Errorf("got %q, want %q: no account digit may reach the phone copy", got, want)
+	}
+}
+
+// A malformed escape whose run holds an account-shaped tail is masked whole,
+// so no shorter account is left standing beside the redaction however many
+// account-shaped tails are chained in it (ADR 0028; alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneMasksChainedTailsAfterMalformedEscapeWhole(t *testing.T) {
+	got := phoneCopy(report.Alert{Key: "status:boost", Body: `\U123456X12345Y12345`}).Body
+	if want := `\` + report.Redacted; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// An account-shaped word left standing beside a redaction, once an account
+// inside the longer word is masked, is masked too, in one pass (ADR 0028;
+// alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksAccountLeftBeforeAnInWordMatch(t *testing.T) {
+	got := phoneCopy(report.Alert{Key: "status:boost", Body: "see U12345DU1234567x now"}).Body
+	if want := "see " + report.Redacted + report.Redacted + "x now"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
