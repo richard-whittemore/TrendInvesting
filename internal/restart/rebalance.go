@@ -213,15 +213,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		env := entry.Envelope
 		refusal, marked := refusals[i]
 		if refusal.Damaged != nil {
-			// A counted paired reading supplies no cash. The approval's
-			// book replaces it without changing the orders (docs/manual/restart.md).
-			if paired, _ := pairedReconciliation(entries); i != paired {
-				return nil, "", cannotReadBack(logName, refusal.Damaged)
-			}
-			if err := checkReconciliationMark(entries, i, refusal, logName); err != nil {
-				return nil, "", err
-			}
-			continue
+			return nil, "", cannotReadBack(logName, refusal.Damaged)
 		}
 		if entry.Kind == journal.KindDecision {
 			switch env.Type {
@@ -374,7 +366,7 @@ func CheckRebalanceInProgress(entries []journal.Entry, approval event.OperatorRu
 	want, account, err := rebalanceOfAccount(entries, logName)
 	switch {
 	case err != nil:
-		return err
+		return withCashRefusal(entries, logName, err)
 	case approval.AccountID != account:
 		return fmt.Errorf("engine: the approval is for account %q, but %s is the run of %q", approval.AccountID, logName, account)
 	}

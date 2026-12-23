@@ -356,6 +356,9 @@ reconciliation and [stops](restart.md#when-the-engine-refuses-a-broker-snapshot-
 The adapter uses no cash from a refused reconciliation, even when
 `total_cash` is readable. If it was paired with the latest account
 snapshot, check the book at IBKR and state it in the fresh run's approval.
+If the engine counted either observation and then failed (version 2), a
+reconciliation input ID repeats or the paired reading has a damaged mark,
+[quarantine the log first](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
 
 Two conservative choices, both of which can only make a sale smaller:
 

@@ -855,6 +855,7 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 		{"unpaired", []journal.Entry{snapshot("a:account.snapshot", "joint")}, true},
 		{"suffix required", []journal.Entry{snapshot("a", "joint"), reading}, true},
 		{"paired before snapshot", []journal.Entry{reading, snapshot("a:account.snapshot", "joint")}, false},
+		{"explained cash", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, resultEntry(t, "result", reading.Envelope.ID, event.ReconciliationExplained)}, false},
 		{"later other account", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, snapshot("b:account.snapshot", "other")}, true},
 		{"decision is not a reading", []journal.Entry{snapshot("a:account.snapshot", "joint"), func() journal.Entry { e := reading; e.Kind = journal.KindDecision; return e }()}, true},
 	} {
@@ -944,43 +945,87 @@ func TestDamagedReconciliationMarkRequiresQuarantine(t *testing.T) {
 	}
 }
 
-func TestCountedReconciliationNeedsStartingBook(t *testing.T) {
-	for _, account := range []string{"joint", iraLogAccount} {
-		t.Run(account, func(t *testing.T) {
-			snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
-				map[string]string{"account_id": account})
-			reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-				event.ReconciliationPayload{AccountID: account, Unreadable: []string{}, TotalCash: 100})
-			mark := recorded(t, journal.KindDecision, "mark", event.InputRefusedEventType, event.InputProcessingFailedVersion,
-				event.InputProcessingFailedPayload{InputID: reading.Envelope.ID, InputType: reading.Envelope.Type, Outcome: event.OutcomeProcessingFailed, Reason: "decision failed"})
-			mark.Envelope.CausationID = reading.Envelope.ID
-			result := resultEntry(t, "result", reading.Envelope.ID, event.ReconciliationExplained)
-			entries := started(snapshot, reading, result, mark)
-			approval := event.OperatorRunApprovedPayload{AccountID: account}
-			if account == iraLogAccount {
-				entries = recordedLog(t, snapshot, reading, mark)
-				approval.Momentum = &event.MomentumStateInForce{}
-			}
-			end, err := restart.ReadEndState(entries, account, "run.log")
-			if err != nil || !end.LatestSnapshotMissingCash {
-				t.Errorf("operator: missing cash = %v, err = %v, want a stated book required", end.LatestSnapshotMissingCash, err)
-			}
-			if err := restart.CheckPendingCash(entries, approval, "run.log"); err == nil || !strings.Contains(err.Error(), "starting book") {
-				t.Errorf("without a book: %v, want a request for the starting book", err)
-			}
-			approval.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
-			if account == iraLogAccount {
-				if err := restart.CheckRebalanceInProgress(entries, approval, "run.log"); err != nil {
-					t.Errorf("rebalance with a book: %v", err)
+func TestAmbiguousOrFailedReconciliationRequiresQuarantine(t *testing.T) {
+	const id = "a:account.reconciliation"
+	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
+		map[string]string{"account_id": "joint"})
+	reading := recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion,
+		event.ReconciliationPayload{AccountID: "joint", Unreadable: []string{}, TotalCash: 100})
+	other := recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion,
+		event.ReconciliationPayload{AccountID: "joint", Unreadable: []string{}, TotalCash: 999})
+	result := resultEntry(t, "result", id, event.ReconciliationExplained)
+	refused := refusalMark(t, reading)
+	refused.Envelope.CausationID = id
+	failed := recorded(t, journal.KindDecision, "failed", event.InputRefusedEventType, event.InputProcessingFailedVersion,
+		event.InputProcessingFailedPayload{InputID: id, InputType: reading.Envelope.Type, Outcome: event.OutcomeProcessingFailed, Reason: "decision failed"})
+	failed.Envelope.CausationID = id
+	malformed := refused
+	malformed.Envelope.Payload = json.RawMessage(`{}`)
+	next := killSwitchEntry(t, "next", true)
+	for _, tc := range []struct {
+		name    string
+		entries []journal.Entry
+	}{
+		{"counted then failed", []journal.Entry{snapshot, reading, result, failed}},
+		{"two failures", []journal.Entry{snapshot, reading, failed, failed}},
+		{"refused then failed", []journal.Entry{snapshot, reading, refused, failed}},
+		{"another group", []journal.Entry{snapshot, reading, next, refused}},
+		{"unreadable ID elsewhere", []journal.Entry{snapshot, reading, next, malformed}},
+		{"damage then duplicate", []journal.Entry{snapshot, reading, malformed, other}},
+		{"refusal then duplicate", []journal.Entry{snapshot, reading, refused, other}},
+		{"explained then refused duplicate", []journal.Entry{snapshot, reading, result, other, refused}},
+		{"duplicate without snapshot", []journal.Entry{reading, other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			boost := started(tc.entries...)
+			ira := recordedLog(t, tc.entries...)
+			_, operator := restart.ReadEndState(boost, "joint", "run.log")
+			_, iraOperator := restart.ReadEndState(ira, iraLogAccount, "run.log")
+			check := func(path string, err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "run.log") ||
+					!strings.Contains(err.Error(), "quarantine") || !strings.Contains(err.Error(), "new log") {
+					t.Errorf("%s: %v, want the reading, log and quarantine instructions for a fresh run in a new log", path, err)
 				}
-				if _, err := restart.RebalanceAtEnd(recordedLog(t, reading, mark), "run.log"); !errors.Is(err, journal.ErrProcessingFailed) {
-					t.Errorf("unpaired failure = %v, want the rebalance check to refuse it", err)
-				}
 			}
-			if err := restart.CheckPendingCash(entries, approval, "run.log"); err != nil {
-				t.Errorf("with a book: %v", err)
+			check("operator", operator)
+			check("IRA operator", iraOperator)
+			for _, book := range []*event.StartingBook{nil, {Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}} {
+				approval := event.OperatorRunApprovedPayload{AccountID: "joint", StartingBook: book}
+				check("hand-written", restart.CheckPendingCash(boost, approval, "run.log"))
+				approval.AccountID, approval.Momentum = iraLogAccount, &event.MomentumStateInForce{}
+				err := restart.CheckRebalanceInProgress(ira, approval, "run.log")
+				if err == nil {
+					err = restart.CheckPendingCash(ira, approval, "run.log")
+				}
+				check("IRA hand-written", err)
 			}
 		})
+	}
+	for _, entries := range [][]journal.Entry{recordedLog(t, reading, failed), recordedLog(t, snapshot, reading, failed)} {
+		if _, err := restart.RebalanceAtEnd(entries, "run.log"); !errors.Is(err, journal.ErrProcessingFailed) {
+			t.Errorf("rebalance = %v, want refusal whether paired or unpaired", err)
+		}
+	}
+}
+
+func TestMalformedReconciliationMarkWithIncidentSaleRequiresQuarantine(t *testing.T) {
+	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
+		map[string]string{"account_id": "joint"})
+	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
+		event.ReconciliationPayload{AccountID: "joint", Unreadable: []string{}, TotalCash: 100})
+	mark := refusalMark(t, reading)
+	mark.Envelope.Payload = json.RawMessage(`{}`)
+	entries := started(append(endedWithAnUnsentSale(t), snapshot, reading, mark)...)
+	_, operator := restart.ReadEndState(entries, "joint", "run.log")
+	for path, err := range map[string]error{
+		"operator": operator,
+		"carry":    restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run.log"),
+		"clear":    restart.CheckSaleAttempt(entries, event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}, "run.log"),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "quarantine") || !strings.Contains(err.Error(), "run.log") {
+			t.Errorf("%s: %v, want quarantine instructions naming the log", path, err)
+		}
 	}
 }
 

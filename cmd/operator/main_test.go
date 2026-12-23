@@ -421,7 +421,7 @@ func TestApprovalExplainsRefusedCashNeedsAStatedBook(t *testing.T) {
 		Payload: encoded(t, event.InputRefusedPayload{InputID: reading.ID, InputType: reading.Type, Reason: "wrong account"})}
 	endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{reading.ID: mark}, approvalReading(t, "a", false), reading)
 	args := []string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}
-	if _, err := invoke(t, args...); err == nil || !strings.Contains(err.Error(), "refused the reconciliation") || !strings.Contains(err.Error(), "-cash") {
+	if _, err := invoke(t, args...); err == nil || !strings.Contains(err.Error(), "refused the reconciliation") || !strings.Contains(err.Error(), "investigate") || !strings.Contains(err.Error(), "-cash") {
 		t.Fatalf("approval = %v, want the refusal and how to state the book", err)
 	}
 	if _, err := invoke(t, append(args, "-positions", "", "-cash", "1000", "-currency", "USD")...); err != nil {
@@ -435,14 +435,13 @@ func TestApprovalChecksReconciliationMarkBeforeUsingBook(t *testing.T) {
 		name, cause string
 		version     uint32
 		payload     any
-		damaged     bool
 	}{
 		{"wrong cause", "other", event.InputRefusedSchemaVersion, event.InputRefusedPayload{
-			InputID: reading.ID, InputType: reading.Type, Reason: "wrong account"}, true},
+			InputID: reading.ID, InputType: reading.Type, Reason: "wrong account"}},
 		{"duplicate input", reading.ID, event.InputRefusedSchemaVersion, json.RawMessage(
-			`{"input_id":"other","input_id":"` + reading.ID + `","input_type":"account.reconciliation","reason":"refused"}`), true},
+			`{"input_id":"other","input_id":"` + reading.ID + `","input_type":"account.reconciliation","reason":"refused"}`)},
 		{"counted then failed", reading.ID, event.InputProcessingFailedVersion, event.InputProcessingFailedPayload{
-			InputID: reading.ID, InputType: reading.Type, Outcome: event.OutcomeProcessingFailed, Reason: "decision failed"}, false},
+			InputID: reading.ID, InputType: reading.Type, Outcome: event.OutcomeProcessingFailed, Reason: "decision failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -450,31 +449,13 @@ func TestApprovalChecksReconciliationMarkBeforeUsingBook(t *testing.T) {
 			mark := event.Envelope{ID: "mark", CausationID: tc.cause, Type: event.InputRefusedEventType, SchemaVersion: tc.version, Payload: encoded(t, tc.payload)}
 			endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{reading.ID: mark}, approvalReading(t, "a", false), reading)
 			args := []string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}
-			if !tc.damaged {
-				if _, err := invoke(t, args...); err == nil || !strings.Contains(err.Error(), "-cash") {
-					t.Errorf("without a book: %v, want instructions to state the book", err)
-				}
-			}
-			_, err := invoke(t, append(args, "-positions", "", "-cash", "500", "-currency", "USD")...)
-			if tc.damaged {
-				if err == nil || !strings.Contains(err.Error(), "quarantine") {
-					t.Errorf("damaged mark: %v, want quarantine instructions", err)
+			for _, extra := range [][]string{nil, {"-positions", "", "-cash", "500", "-currency", "USD"}} {
+				if _, err := invoke(t, append(args, extra...)...); err == nil || !strings.Contains(err.Error(), "quarantine") {
+					t.Errorf("approval with %v: %v, want quarantine instructions", extra, err)
 				}
 				if _, err := os.Stat(out); !os.IsNotExist(err) {
 					t.Errorf("unexpected approval file: %v", err)
 				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := os.ReadFile(out)
-			if err != nil {
-				t.Fatal(err)
-			}
-			approval, err := event.DecodeOperatorRunApproved(raw)
-			if err != nil || approval.StartingBook == nil || approval.StartingBook.TotalCash != 500 {
-				t.Errorf("starting book = %+v, %v, want the stated cash", approval.StartingBook, err)
 			}
 		})
 	}

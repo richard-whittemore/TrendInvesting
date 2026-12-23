@@ -654,9 +654,11 @@ wrote <file>: start the fresh run with -approval <file> (docs/runbooks/durable-l
 If the engine refused the reconciliation paired with the latest account
 snapshot, its cash cannot serve as the previous close. Check IBKR and
 state the [starting book](restart.md#what-the-approval-says) with
-`-positions`, `-cash` and `-currency USD`. If that reconciliation cannot
-be decoded or its mark is damaged, both the tool and the engine refuse
-the approval even with a stated book.
+`-positions`, `-cash` and `-currency USD`. A repeated reconciliation input ID, an
+undecodable paired reading, a damaged mark on it or a version 2 processing
+failure on it blocks approval even with a book. Follow the
+[quarantine instructions](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
+before starting a fresh run in a new log.
 
 For an IRA (the log is a momentum run's), the approval states no latch: it
 states the rebalance the log ends with in progress, read from the log's

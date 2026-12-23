@@ -3065,8 +3065,10 @@ def run_chain(path):
     is given, however old: the adapter's comparison of a run's first reading
     after a close reads back to the last account snapshot or starting book
     of the chain (ADR 0019 and ADR 0027, amended 2026-10-18). Each log is
-    read only when the walk reaches it. Fail closed (ResolveRefused), as
-    run_logs states. Each log's committed records must also hold their
+    read only when the walk reaches it. Refuse a repeated reconciliation
+    input ID before either reader filters out refused readings. A result
+    naming that ID cannot identify which cash it explains (docs/manual/restart.md).
+    Fail closed (ResolveRefused), as run_logs states. Each log's committed records must also hold their
     record hash chain (LOG_CHAIN_ALGORITHM) before its groups are given: a
     log's final record hash binds its history only when every record's own
     hash is the one the chain gives (ADR 0027), so a record changed in place
@@ -3087,8 +3089,19 @@ def run_chain(path):
         return found
 
     seen = {os.path.realpath(path)}
+    reconciliations = {}
     current, groups = path, read(path).groups
     while True:
+        for group in groups:
+            at, kind, source = group[0]
+            if kind != LOG_INPUT or source["type"] != kinds.RECONCILIATION[0]:
+                continue
+            ident = source["id"]
+            if ident in reconciliations:
+                raise ResolveRefused("repeated reconciliation input ID {} in {} at line {} and {}: "
+                                     "cash evidence is ambiguous (docs/manual/restart.md)".format(
+                                         ident, current, at, reconciliations[ident]))
+            reconciliations[ident] = "{} at line {}".format(current, at)
         approvals = [envelope for group in groups for _, kind, envelope in group
                      if kind == LOG_INPUT and envelope["type"] == RUN_APPROVED]
         if len(approvals) > 1:

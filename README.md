@@ -99,8 +99,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   The [durable log](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
   keeps the refusal beside the input and blocks resume, even if the mark
   is unreadable. If the reconciliation paired with the latest account
-  snapshot was refused, a fresh run needs a starting book checked at IBKR.
-  An undecodable paired reconciliation blocks approval even with that book.
+  snapshot was refused (version 1), a fresh run needs a starting book
+  checked at IBKR. Quarantine the log first if the engine counted either
+  observation and then failed (version 2), a reconciliation input ID
+  repeats, or the paired reading cannot be decoded or has a damaged mark.
+  Start the fresh run in a new log from the checked book.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
