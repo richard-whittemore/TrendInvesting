@@ -109,7 +109,7 @@ The ticket numbers age the moment those tickets close, and the same fact (which 
 
 `make adapter-test`, `make check` and CI run ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style). Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
 
-Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
+Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file. With `TI_WHEEL_DIR` (an absolute path) set, the installers of ruff and ruamel.yaml take their wheel from that folder only (`pip --no-index --find-links`), with the same hash check, and fail naming the wheel if it is not there; the triage job's gate, which has no network, sets it (`docs/manual/alerts-and-dashboard.md`, "What the session and the gate can and cannot do").
 
 ## Shell lint
 
@@ -442,7 +442,9 @@ does not fail a run. The versions and checksums are unchanged by this.
   `scripts/ci-jobs/requirements.txt` before installing a verified copy
   into a fresh private directory with `pip install --no-index`.
   A mismatched cache entry stops the run. All these pip commands use
-  `--require-hashes`.
+  `--require-hashes`. With `TI_WHEEL_DIR` set, neither installer asks an
+  index ("Python lint"). The triage job fills that folder with
+  `pip download --retries 5 --require-hashes` under a five-minute limit.
 
 Each Go try, Ruff install and ruamel.yaml download or install, including pip's retries, runs under
 `timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.

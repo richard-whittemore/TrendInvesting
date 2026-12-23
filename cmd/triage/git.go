@@ -199,7 +199,8 @@ func (w *gitWorkspace) GateAvailable(ctx context.Context) error {
 
 // Prepare fetches main and makes a fresh worktree of it on branch, replacing
 // any worktree or branch an earlier run left, and fills the module cache for
-// main's requirements (the session and the gate are offline).
+// main's requirements and the gate's Python wheels (the session and the gate
+// are offline).
 func (w *gitWorkspace) Prepare(ctx context.Context, branch string) (string, error) {
 	if err := w.git(ctx, w.repoDir, "fetch", "--quiet", "origin", "main"); err != nil {
 		return "", errors.New("git fetch of main failed")
@@ -229,6 +230,9 @@ func (w *gitWorkspace) Prepare(ctx context.Context, branch string) (string, erro
 	// tidy -diff reads what make check's own tidy -diff will, and changes
 	// nothing; its answer about main is not the job's to judge.
 	_, _ = w.run.Run(ctx, dir, w.goEnv(), "go", "mod", "tidy", "-diff")
+	if err := w.fetchWheels(ctx, dir); err != nil {
+		return "", fmt.Errorf("the pinned Python wheels could not be fetched: %w", err)
+	}
 	return dir, nil
 }
 

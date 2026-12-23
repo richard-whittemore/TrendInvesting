@@ -1,5 +1,7 @@
 #!/bin/sh
 # Run the workflow checks with the pinned parser (docs/dependency-policy.md, "ruamel.yaml").
+# TI_WHEEL_DIR, when set, is the only source of the wheel: pip uses no index,
+# and the hash check is the same (docs/development.md, "Retried downloads").
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,8 +21,17 @@ unset PYTHONPATH
 cd "$here"
 
 if ! test -d "$dir"; then
+  case ${TI_WHEEL_DIR:-/} in
+    /*) ;;
+    *) echo "run.sh: TI_WHEEL_DIR must be an absolute path: $TI_WHEEL_DIR" >&2; exit 1 ;;
+  esac
+  if test -n "${TI_WHEEL_DIR:-}" && ! test -f "$TI_WHEEL_DIR/ruamel_yaml-$version-py3-none-any.whl"; then
+    echo "run.sh: TI_WHEEL_DIR $TI_WHEEL_DIR holds no ruamel.yaml $version wheel" >&2
+    exit 1
+  fi
   timeout -k 10 300 python3 -m pip download --quiet --disable-pip-version-check --no-input --retries 5 \
     --require-hashes --only-binary :all: --no-deps \
+    ${TI_WHEEL_DIR:+--no-index --find-links "$TI_WHEEL_DIR"} \
     --dest "$tmp/download" -r "$requirements"
   # Atomic rename cannot nest the losing download inside a concurrent winner.
   python3 -I -S - "$tmp/download" "$dir" <<'PY'

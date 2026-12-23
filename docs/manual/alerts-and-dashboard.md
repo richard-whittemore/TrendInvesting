@@ -1487,7 +1487,10 @@ triage job"). Each run is one poll:
    should the record be lost.
 4. For each new issue, it checks the gate (below) can run, fetches the
    journal slice, makes a fresh worktree of `main` in its own clone, fills
-   the Go module cache for `main`'s requirements (if any of this fails, no
+   the Go module cache for `main`'s requirements, and downloads the pinned
+   Python wheels `make check` installs (ruff and ruamel.yaml, named by
+   `main`'s `requirements.txt` files), hash-checked, into
+   `<gate folder>/wheels` (if any of this fails, no
    session is started, nothing is counted or posted, the log says why, and
    the next poll tries again), and starts one headless Claude Code session
    there, with a fixed prompt built into the program
@@ -1625,8 +1628,8 @@ The gate (the code the session wrote, when the job tests a fix):
   `TI_TEST_SOCKET_DIR`), so no host service's socket under `/tmp` is in
   reach; every write outside its run folder and the shared temporary
   folders; and every read under `/Users` but its run folder, the module
-  cache, the vulnerability database, the golden folder and the Go
-  toolchain. The ports in use are read again just before each command.
+  cache, the vulnerability database, the wheels, the golden folder and the
+  Go toolchain. The ports in use are read again just before each command.
   What remains: a program that starts listening on loopback while a
   command runs (up to `-check-timeout`, 45 minutes) is not denied to that
   command; IB Gateway's ports are always denied, so what is left is
@@ -1639,8 +1642,13 @@ The gate (the code the session wrote, when the job tests a fix):
   user's; the job starts `sudo` from `/` and the gate user enters the copy
   (`env -C`), since the copy is the gate user's alone; never in the job's clone or worktree, with an environment the job builds whole: an empty home, the
   module cache read-only and offline (`GOFLAGS=-mod=readonly`,
-  `GOPROXY=off`), Go's vulnerability database from a file, and no token of
-  any kind. Afterwards every process the gate user still runs is ended
+  `GOPROXY=off`), Go's vulnerability database from a file, the wheels
+  read-only (`TI_WHEEL_DIR`, so `make check` installs ruff and ruamel.yaml
+  with no index, their hashes still checked; a missing wheel fails the check
+  and the log names it), and no token of any kind. The wheels are fetched
+  with the gate's own `python3` (the first on its PATH; none fails the
+  preparation), so a platform wheel fits it. Afterwards every process the
+  gate user still runs is ended
   (`pkill -KILL -U` with the gate user's own UID, the only target the job
   ever gives it, after `sudo -l` confirms the rule allows exactly that),
   the job checks with `ps` that none is left (a process still listed is
