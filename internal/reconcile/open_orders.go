@@ -113,11 +113,11 @@ type AttributeChange struct {
 // OrderFinding is one difference no journalled event explains. InstrumentIDs
 // are the instruments it freezes (ADR 0019, "An affected order freezes its
 // instrument"), ascending: one, or both when an order's instrument differs.
-// Holding and WorkingSells are set on containment only, and WorkingSells
-// stops at the largest int64. When the holdings were not read, only an
-// overflow is a containment finding, and its Holding is 0 meaning unread, not
-// a holding of zero (ADR 0019, "An unavailable balance is not zero"); its
-// Detail says the holding was not read.
+// On containment, HoldingRead reports whether the broker's holdings were
+// read. If false, only an overflow proves containment and Holding is 0 to
+// indicate an unread quantity (ADR 0019, "An unavailable balance is not zero").
+// WorkingSells stops at the largest int64. Other findings leave HoldingRead
+// false and both quantities at zero.
 type OrderFinding struct {
 	Kind          string
 	InstrumentIDs []string
@@ -125,6 +125,7 @@ type OrderFinding struct {
 	BrokerOrderID string
 	Changes       []AttributeChange
 	Holding       int64
+	HoldingRead   bool
 	WorkingSells  int64
 	Detail        string
 }
@@ -598,15 +599,16 @@ func containment(observed OpenOrdersObservation) []OrderFinding {
 		}
 	}
 	var findings []OrderFinding
+	holdingRead := observed.Holdings != nil
 	for _, id := range slices.Sorted(maps.Keys(sells)) {
 		holding := observed.Holdings[id]
-		if !overflow[id] && (observed.Holdings == nil || sells[id] <= holding) {
+		if !overflow[id] && (!holdingRead || sells[id] <= holding) {
 			continue
 		}
 		var detail string
 		if overflow[id] {
 			detail = fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s exceed the largest representable quantity, so they could open a short", id)
-			if observed.Holdings == nil {
+			if !holdingRead {
 				detail += ". The holding was not read."
 			} else {
 				detail += " even with " + event.FormatQuantity(holding, observed.QuantityScale) + " held"
@@ -616,7 +618,8 @@ func containment(observed OpenOrdersObservation) []OrderFinding {
 				event.FormatQuantity(sells[id], observed.QuantityScale), id, event.FormatQuantity(holding, observed.QuantityScale))
 		}
 		findings = append(findings, OrderFinding{
-			Kind: OrderContainment, InstrumentIDs: []string{id}, Holding: holding, WorkingSells: sells[id],
+			Kind: OrderContainment, InstrumentIDs: []string{id},
+			Holding: holding, HoldingRead: holdingRead, WorkingSells: sells[id],
 			Detail: detail,
 		})
 	}

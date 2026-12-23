@@ -286,6 +286,13 @@ adapter suites, when `go` differs in any line but a comment from the job the
 test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
+The guard counts a `run:` command only in the job's `steps:` sequence.
+Text inside a block scalar such as `name: |` cannot supply a step.
+A key written with whitespace before its colon (`if :`) is refused: the
+guard counts no `run:` in a step or job that holds one; write `if:`. In
+`ci.yml` and `mutation.yml` the plain form check (see "Retried
+downloads") also refuses such a key anywhere in `jobs:`.
+
 The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
 `COVERAGE_MIN` variable in the environment, the one in `ci.yml` included, does
 not change it. Make's own overrides do, up or down, for that run only:
@@ -350,7 +357,8 @@ does not fail a run. The versions and checksums are unchanged by this.
   `#` comments and `${{ }}` expressions, any `'`, `"`, `{` or `[` on a
   line refuses the whole file, with a message naming the line. No
   quoted or flow value is read, so none can supply or hide a job or
-  step boundary. A key may not contain `#`. Write a list as a block
+  step boundary. A key may not contain `#`, and may not have whitespace
+  before its colon. Write a list as a block
   sequence (`- item` lines) and a command that needs quotes as a block
   scalar. Put the `|` or `>` and any modifiers on the same line as its
   key. A header on its own, or after a bare list dash (`- |`), could
