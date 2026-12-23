@@ -536,7 +536,9 @@ type logLineRead struct {
 
 // readLogLine reads up to and including the next newline, holding at most
 // maxLineBytes of it so a damaged file cannot make recovery allocate
-// without limit. A line not ended by a newline is the end of the file.
+// without limit. A line not ended by a newline is the end of the file. Only a
+// bare io.EOF is the end, as the io.Reader contract states: an error that
+// wraps io.EOF beside a fault is returned as a read fault.
 func readLogLine(r *bufio.Reader) (logLineRead, error) {
 	var line logLineRead
 	for {
@@ -556,7 +558,7 @@ func readLogLine(r *bufio.Reader) (logLineRead, error) {
 			return line, nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
-		case errors.Is(err, io.EOF):
+		case err == io.EOF:
 			return line, nil
 		default:
 			return logLineRead{}, err

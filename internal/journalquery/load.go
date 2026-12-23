@@ -134,10 +134,18 @@ const headerPeek = 64 << 10
 // and the refusal of a file that does not verify, is exactly Load's of the
 // same bytes.
 func LoadFrom(name string, r io.Reader) (Journal, error) {
-	br := bufio.NewReaderSize(r, headerPeek)
-	head, err := br.Peek(headerPeek)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, err))
+	// Only a bare io.EOF is the end of the file, as the io.Reader contract
+	// states: faultReader keeps any other read error, one that wraps io.EOF
+	// beside a fault included, and the file is refused
+	// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
+	reader := &faultReader{r: r}
+	br := bufio.NewReaderSize(reader, headerPeek)
+	// Peek's error is either the reader's, which faultReader keeps unless it
+	// is a bare io.EOF (a file shorter than the peek), or bufio.ErrBufferFull,
+	// which cannot occur when the peek is the buffer's own size.
+	head, _ := br.Peek(headerPeek)
+	if reader.fault != nil {
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, reader.fault))
 	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
 		return loadDurableLogFrom(name, br)
