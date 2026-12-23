@@ -457,8 +457,13 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	// A failed trading unit is paged by the OnFailure hook at the moment it
 	// fails; this firing pages a failure episode the hook missed and resolves
-	// the page of a unit not failed at the sample. A systemctl that could not
-	// be run checked nothing, so no page is resolved on its word.
+	// the page of a unit not failed at the sample. A trading unit systemctl
+	// gave no usable answer for (it could not be run or timed out, or its
+	// ActiveState is empty or not one systemd defines) checked nothing, so the
+	// whole step is skipped at this firing: no page is resolved on its word,
+	// and no resolve-only unit is asked again under the record's lock, which
+	// the hook also waits on; unitsErr has already failed the firing, so the
+	// heartbeat is withheld (ADR 0019, "Alerting": fail closed).
 	if unitsErr == nil && len(tradingUnits)+len(resolveOnly) > 0 {
 		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), *repeat, windowNow, func(unit string) (unitSample, error) {
 			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only the data job's resolve and backup page are skipped at this firing")

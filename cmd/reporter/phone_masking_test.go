@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -9,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -173,7 +176,8 @@ func TestPhoneAccountBoundariesAfterEscapes(t *testing.T) {
 
 // Escapes that strconv cannot parse, such as a JSON surrogate pair or a
 // C-style escape, must not let an account number through: masking fails
-// closed (ADR 0028; alerts-and-dashboard.md, "Account numbers on the phone").
+// closed, and the whole run after the last backslash is masked (internal/accountid,
+// alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksAccountAfterUnparsableEscapes(t *testing.T) {
 	for _, escape := range []string{`\ud83d\ude00`, `\U0011ffff`, `\400`, `\0`, `\e`} {
 		body := "order " + escape + "DU0000002 and " + escape + "U0000003"
@@ -181,14 +185,42 @@ func TestPhoneMasksAccountAfterUnparsableEscapes(t *testing.T) {
 		if strings.Contains(got, "DU0000002") || strings.Contains(got, "U0000003") {
 			t.Errorf("%s: account number reached the phone copy: %q", escape, got)
 		}
-		if want := "order " + escape + "[redacted] and " + escape + "[redacted]"; got != want {
+		kept := escape[:strings.LastIndex(escape, `\`)+1]
+		if want := "order " + kept + "[redacted] and " + kept + "[redacted]"; got != want {
 			t.Errorf("%s: got %q, want %q", escape, got, want)
 		}
 	}
 }
 
+// The in-word pattern finds neither a short live number, one behind two
+// capitals nor one behind another letter, so after an escape only the escape
+// rule masks them, whether or not the escape parses (alerts-and-dashboard.md,
+// "Account numbers on the phone", internal/accountid). No account is
+// configured; the numbers are synthetic.
+func TestPhoneMasksOtherAccountShapesAfterEscapes(t *testing.T) {
+	for _, account := range []string{"U0004", "AB00005", "X000000006"} {
+		if !accountid.Is(account) || inWordAccount.MatchString(account) {
+			t.Fatalf("%s: want an account number the in-word pattern does not find", account)
+		}
+		// Each escape maps to the part of it that stays readable: all of a
+		// parsed one, and up to the last backslash of one that cannot be.
+		for escape, kept := range map[string]string{
+			`\n`: `\n`, `\x1f`: `\x1f`, `\u2028`: `\u2028`,
+			`\e`: `\`, `\ud83d\ude00`: `\ud83d\`,
+		} {
+			if inWordAccount.MatchString(escape + account) {
+				t.Fatalf("%s%s: want text the in-word pattern does not find", escape, account)
+			}
+			got := phoneCopy(report.Alert{Body: "order " + escape + account + " refused"}).Body
+			if want := "order " + kept + "[redacted] refused"; got != want {
+				t.Errorf("%s%s: got %q, want %q", escape, account, got, want)
+			}
+		}
+	}
+}
+
 // An IBKR number glued inside a word, such as a delivery ID, is masked
-// even when no journal has named the configured account (ADR 0028;
+// even when no journal has named the configured account (internal/accountid,
 // alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksAccountInsideWordsWithoutJournal(t *testing.T) {
 	got := phoneCopy(report.Alert{Body: "delivery xDU1234567y and aU7654321b and DF0000004z"}).Body
@@ -198,7 +230,7 @@ func TestPhoneMasksAccountInsideWordsWithoutJournal(t *testing.T) {
 }
 
 // Both phone senders mask another paper account inside a delivery ID
-// while keeping ordinary host and instance labels (ADR 0028,
+// while keeping ordinary host and instance labels (internal/accountid,
 // docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 	const configured = "U0000001"
@@ -217,30 +249,162 @@ func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 		{"too_short", "nodeDFABC1east", "nodeDFABC1east"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := report.Alert{
-				Key: "delivery:node1", AccountID: "node1", Kind: report.KindIncompleteReadDelivery,
-				Title: "node1: delivery " + tc.delivery, Body: "Waiting for " + tc.delivery,
-			}
-			r := &relay{sent: map[string][]string{}}
-			client := &http.Client{Transport: r}
-			n := ntfySender{server: "https://ntfy.example", topic: "t", client: client, account: configured}
-			p := &pushoverSender{url: defaultPushoverURL, token: "t", user: "u", client: client, account: configured}
-			if err := n.send(a, 0); err != nil {
-				t.Fatal(err)
-			}
-			if err := p.send(a, 0); err != nil {
-				t.Fatal(err)
-			}
-			title := "node1: delivery " + tc.want
-			if got := r.to("ntfy.example"); len(got) != 1 || got[0] != title+"\nWaiting for "+tc.want {
-				t.Errorf("ntfy: want delivery %q in title and body, got %q", tc.want, got)
-			}
-			form := singlePushoverForm(t, r)
-			message := form.Get("message")
-			if form.Get("title") != title || !strings.HasPrefix(message, title+"\n\n") || !strings.HasSuffix(message, "Alert: delivery:node1 (node1)") {
-				t.Errorf("Pushover: want delivery %q and the node1 label and key, got %q", tc.want, form)
-			}
+			checkPhoneDelivery(t, configured, tc.delivery, tc.want)
 		})
+	}
+}
+
+// Both phone channels must mask the full configured number inside a delivery
+// ID (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneSendersMaskConfiguredNineDigitAccount(t *testing.T) {
+	for _, account := range []string{"DU123456789", "U123456789"} {
+		t.Run(account, func(t *testing.T) {
+			checkPhoneDelivery(t, account, "x"+account+"y", "x[redacted]y")
+		})
+	}
+	// A configured prefix must not shorten the paper match (internal/accountid).
+	checkPhoneDelivery(t, "DU123456789", "xDU123456789Z7y", "x[redacted]y")
+}
+
+// Both phone channels mask the union of overlapping occurrences of the
+// configured account (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneSendersMaskOverlappingConfiguredAccounts(t *testing.T) {
+	for _, tc := range []struct{ name, configured, delivery, want string }{
+		{"inside_live_match", "12345671", "xU0123456712345671y", "x[redacted]y"},
+		{"self_overlap", "1212121", "121212121", "[redacted]"},
+		{"adjacent", "12345671", "x1234567112345671y", "x[redacted][redacted]y"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPhoneDelivery(t, tc.configured, tc.delivery, tc.want)
+		})
+	}
+}
+
+// A configured account that overlaps a redacted key occurrence is masked
+// whole on both phone channels, so no digit survives past the key
+// (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneSendersMaskConfiguredAccountOverlappingKey(t *testing.T) {
+	const configured = "U123456789"
+	const text = "refusal:xU123456789y"
+	a := report.Alert{
+		Key: "refusal:xU12345678", AccountID: "node1", Kind: report.KindIncompleteReadDelivery,
+		Title: "node1: " + text, Body: "Waiting for " + text,
+	}
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	n := ntfySender{server: "https://ntfy.example", topic: "t", client: client, account: configured}
+	p := &pushoverSender{url: defaultPushoverURL, token: "t", user: "u", client: client, account: configured}
+	if err := n.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	const title = "node1: [redacted]y"
+	if got := r.to("ntfy.example"); len(got) != 1 || got[0] != title+"\nWaiting for [redacted]y" {
+		t.Errorf("ntfy: want the key and account masked as one, got %q", got)
+	}
+	form := singlePushoverForm(t, r)
+	message := form.Get("message")
+	if form.Get("title") != title || !strings.HasPrefix(message, title+"\n\n") || strings.Contains(message, "9y") {
+		t.Errorf("Pushover: want the key and account masked as one, got %q", form)
+	}
+}
+
+// A redacted key leaves the rest of the text masked as it would be without
+// the key: a whole-token account longer than the in-word live match is masked
+// in full, never cut short (internal/accountid; alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestRedactedKeyMasksWholeTokenAccountInFull(t *testing.T) {
+	const key = "order:DU0000001"
+	for _, account := range []string{"U123456789", "U1234567890123", "DU123456789012"} {
+		body := key + " and " + account
+		got := phoneCopy(report.Alert{Key: key, Body: body}).Body
+		if want := "[redacted] and [redacted]"; got != want {
+			t.Errorf("%s: got %q, want %q", account, got, want)
+		}
+	}
+}
+
+// A redacted key does not change how a Go escape is read: the escape is
+// skipped before account matching, so the account after it is masked and
+// the escape's last hex digit is kept, as without the key (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestRedactedKeyKeepsEscapeBeforeAccount(t *testing.T) {
+	const key = "order:DU0000001"
+	for _, tc := range []struct{ body, want string }{
+		{`\x1DU0000003`, `\x1D[redacted]`},
+		{`\x1DF0000004`, `\x1D[redacted]`},
+		{`\u001DU0000003`, `\u001D[redacted]`},
+		{`\x1DUPLICATE`, `\x1DUPLICATE`},
+	} {
+		plain := phoneCopy(report.Alert{Key: "status:boost", Body: tc.body}).Body
+		got := phoneCopy(report.Alert{Key: key, Body: key + " " + tc.body}).Body
+		if plain != tc.want || got != report.Redacted+" "+tc.want {
+			t.Errorf("%s: got %q with the key redacted and %q without, want %q", tc.body, got, plain, tc.want)
+		}
+	}
+}
+
+// Each occurrence of a redacted key ends a word, as the redaction marker
+// does, so an account glued to either side of it is still masked in full
+// (internal/accountid; alerts-and-dashboard.md, "Account numbers on the phone").
+func TestRedactedKeyBoundsAdjacentAccount(t *testing.T) {
+	const key = "order:DU0000001x"
+	for _, account := range []string{"U12345", "AB12345", "U1234567"} {
+		for _, tc := range []struct{ body, want string }{
+			{key + account, "[redacted][redacted]"},
+			{account + key, "[redacted][redacted]"},
+			{key + account + key, "[redacted][redacted][redacted]"},
+		} {
+			if got := phoneCopy(report.Alert{Key: key, Body: tc.body}).Body; got != tc.want {
+				t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
+			}
+		}
+	}
+}
+
+// An account that sticks out past a redacted key occurrence is still read
+// whole in the original text, so no fragment of it reaches the phone
+// (internal/accountid; alerts-and-dashboard.md, "Account numbers on the phone").
+func TestRedactedKeyInsideLongerAccount(t *testing.T) {
+	for _, tc := range []struct{ key, body, want string }{
+		{"DU76543", "see DU7654321 x", "see [redacted] x"},
+		{"K-DU12345", "K-DU123456789", "[redacted]"},
+		{"4567-DU55555", "DU1234567-DU55555", "[redacted]"},
+		{"U1234567U1234567", "U1234567U1234567U123456789", "[redacted]"},
+		{"56789U123456756789", "see AB123456789U123456756789U123456756789 now", "see [redacted] now"},
+	} {
+		if got := phoneCopy(report.Alert{Key: tc.key, Body: tc.body}).Body; got != tc.want {
+			t.Errorf("key %q, body %q: got %q, want %q", tc.key, tc.body, got, tc.want)
+		}
+	}
+}
+
+func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
+	t.Helper()
+	a := report.Alert{
+		Key: "delivery:node1", AccountID: "node1", Kind: report.KindIncompleteReadDelivery,
+		Title: "node1: delivery " + delivery, Body: "Waiting for " + delivery,
+	}
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	n := ntfySender{server: "https://ntfy.example", topic: "t", client: client, account: configured}
+	p := &pushoverSender{url: defaultPushoverURL, token: "t", user: "u", client: client, account: configured}
+	if err := n.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	title := "node1: delivery " + want
+	if got := r.to("ntfy.example"); len(got) != 1 || got[0] != title+"\nWaiting for "+want {
+		t.Errorf("ntfy: want delivery %q in title and body, got %q", want, got)
+	}
+	form := singlePushoverForm(t, r)
+	message := form.Get("message")
+	if form.Get("title") != title || !strings.HasPrefix(message, title+"\n\n") || !strings.HasSuffix(message, "Alert: delivery:node1 (node1)") {
+		t.Errorf("Pushover: want delivery %q and the node1 label and key, got %q", want, form)
 	}
 }
 
@@ -258,24 +422,51 @@ func TestPhoneKeepsDigitBearingHostAndInstance(t *testing.T) {
 }
 
 // A waiting delivery names the instance, but its order data can still
-// contain the journal's configured account (ADR 0025, ADR 0028).
+// contain the journal's configured account (ADR 0025, ADR 0028). A live
+// number of six digits inside a word is one no pattern finds, so only the
+// account the reporter passes from the journal to both senders masks it: with
+// a journal naming another account it stays readable
+// (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
-	dir := t.TempDir()
-	logPath, record := filepath.Join(dir, "paper.log"), filepath.Join(dir, "episode")
-	writeEntriesLog(t, logPath, paperEntries(t, false)[:1])
-	writeEpisode(t, record, t0, `"xDU1234567y"`)
-	r := &relay{sent: map[string][]string{}}
-	args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-account", "boost", "-incomplete-read", record, "-channel", "ntfy,pushover"}
-	getenv := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_PUSHOVER_APP_TOKEN": "t", "TI_PUSHOVER_USER_KEY": "u", "TI_HEARTBEAT": "off"})
-	if err := run(args, getenv, func() time.Time { return t0.Add(30 * time.Minute) }, io.Discard, &http.Client{Transport: r}); err != nil {
+	const account, delivery = "U000007", "xU000007y"
+	for _, tc := range []struct{ name, configured, want string }{
+		{"configured", account, "x[redacted]y"},
+		{"another_account", "U0000001", delivery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath, record := filepath.Join(dir, "live.log"), filepath.Join(dir, "episode")
+			writeEntriesLog(t, logPath, []journal.Entry{configurationFor(t, tc.configured)})
+			writeEpisode(t, record, t0, `"`+delivery+`"`)
+			r := &relay{sent: map[string][]string{}}
+			args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-account", "boost", "-incomplete-read", record, "-channel", "ntfy,pushover"}
+			getenv := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_PUSHOVER_APP_TOKEN": "t", "TI_PUSHOVER_USER_KEY": "u", "TI_HEARTBEAT": "off"})
+			if err := run(args, getenv, func() time.Time { return t0.Add(30 * time.Minute) }, io.Discard, &http.Client{Transport: r}); err != nil {
+				t.Fatal(err)
+			}
+			form := singlePushoverForm(t, r)
+			for channel, got := range map[string]string{"ntfy": strings.Join(r.to("ntfy.sh"), "\n"), "pushover title": form.Get("title"), "pushover message": form.Get("message")} {
+				if !strings.Contains(got, "boost: delivery "+tc.want) || tc.want != delivery && strings.Contains(got, account) {
+					t.Errorf("%s: want delivery %q on the instance alert, got %q", channel, tc.want, got)
+				}
+			}
+		})
+	}
+}
+
+// configurationFor is a live Boost run's configuration entry naming account,
+// which must be a live number (an IBKR paper number begins DU: ADR 0027,
+// "Mode binding").
+func configurationFor(t *testing.T, account string) journal.Entry {
+	t.Helper()
+	entry := boostEntries(t, event.TradingModeLive, false)[0]
+	var cfg event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(entry.Envelope.Payload, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	form := singlePushoverForm(t, r)
-	for _, got := range []string{strings.Join(r.to("ntfy.sh"), "\n"), form.Get("title"), form.Get("message")} {
-		if strings.Contains(got, "DU1234567") || !strings.Contains(got, "boost: delivery x[redacted]y") {
-			t.Errorf("want the journal account masked on the instance alert, got %q", got)
-		}
-	}
+	cfg.AccountID = account
+	entry.Envelope = envelope(t, 1, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "cfg", t0.Add(-time.Hour), cfg)
+	return entry
 }
 
 // A known number anywhere in a key hides the entire key, including
@@ -493,8 +684,8 @@ func TestAccountNumbersAreMaskedWhenTheKeyCarriesNone(t *testing.T) {
 // A malformed escape before a long run of DU with no digit is masked in
 // linear time: a persistent record like it must not spend the reporter's
 // service deadline rescanning shorter and shorter tails, and masking still
-// fails closed on an account after it (ADR 0028; alerts-and-dashboard.md,
-// "Account numbers on the phone").
+// fails closed on an account after it, masking that whole run (internal/accountid,
+// alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
 	long := `\q` + strings.Repeat("DU", 100000)
 	done := make(chan report.Alert, 1)
@@ -505,11 +696,94 @@ func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
 	}()
 	select {
 	case got := <-done:
-		want := "delivery " + long + " and " + `\q` + strings.Repeat("DU", 50000) + "x" + report.Redacted
+		want := "delivery " + long + " and " + `\` + report.Redacted
 		if got.Body != want {
-			t.Errorf("got %.80q…, want the digit-free run kept and AB12345 masked", got.Body)
+			t.Errorf("got %.80q…, want the digit-free run kept and the run holding AB12345 masked whole", got.Body)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("masking a long malformed escape took more than 10s")
+	}
+}
+
+// An account that starts inside one redacted key occurrence and ends right
+// at the next one is not read whole by either pass; the digits left between
+// the two occurrences are masked rather than reach the phone, failing closed
+// (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestRedactedKeyMasksDigitsBetweenOccurrences(t *testing.T) {
+	const key = "order:AB12345"
+	for _, body := range []string{
+		"order:AB123456789order:AB12345",
+		"see order:AB123456789order:AB12345 now",
+	} {
+		got := phoneCopy(report.Alert{Key: key, Body: body}).Body
+		if strings.ContainsAny(got, "0123456789") {
+			t.Errorf("%q: account digits reached the phone copy: %q", body, got)
+		}
+	}
+}
+
+// The account field Pushover appends is masked like the title and body, so a
+// redacted key inside it is replaced too (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestRedactedKeyIsMaskedInTheAccountField(t *testing.T) {
+	got := phoneCopy(report.Alert{Key: "AB12345", AccountID: "nodeAB12345", Body: "AB12345"})
+	if got.AccountID != "node"+report.Redacted {
+		t.Errorf("account field %q, want the key masked: %q", got.AccountID, "node"+report.Redacted)
+	}
+}
+
+// Masking one account inside a word can leave a shorter account standing as a
+// whole token after the marker; an account-shaped word beside a redaction is
+// masked too (internal/accountid, alerts-and-dashboard.md, "Account numbers
+// on the phone").
+func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{"xU1234567U12345", "x[redacted][redacted]"},
+		{"see xU1234567U12345 now", "see x[redacted][redacted] now"},
+		{"xU1234567U12345\\nend", "x[redacted][redacted]"},
+	} {
+		if got := phoneCopy(report.Alert{Key: "status:boost", Body: tc.body}).Body; got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
+		}
+	}
+}
+
+// A Go escape right before an account glued to a redacted key can lose its
+// last hex digit to the account's redaction; that fails closed, no digit of
+// the account reaches the phone (alerts-and-dashboard.md, "Account
+// numbers on the phone").
+func TestRedactedKeyAfterEscapedAccountFailsClosed(t *testing.T) {
+	const key = "order:DU0000001"
+	got := phoneCopy(report.Alert{Key: key, Body: `\x1DU0000003` + key}).Body
+	// The paper account DU0000003 takes the escape's last hex digit, and
+	// the key occurrence is its own redaction.
+	if want := `\x1` + report.Redacted + report.Redacted; got != want {
+		t.Errorf("got %q, want %q: no account digit may reach the phone copy", got, want)
+	}
+}
+
+// A malformed escape whose run holds an account-shaped tail is masked whole,
+// so no shorter account is left standing beside the redaction however many
+// account-shaped tails are chained in it (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneMasksChainedTailsAfterMalformedEscapeWhole(t *testing.T) {
+	got := phoneCopy(report.Alert{Key: "status:boost", Body: `\U123456X12345Y12345`}).Body
+	if want := `\` + report.Redacted; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A run beside a redaction can end in an account even after a valid or
+// malformed escape (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksAccountLeftBeforeAnInWordMatch(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{"see U12345DU1234567x now", "see [redacted][redacted]x now"},
+		{"bad\\nU12345DU1234567", "[redacted][redacted]"},
+		{"bad\\nAB12345U1234567x", "[redacted][redacted]x"},
+		{"bad\\xU3559U1234567x", "[redacted][redacted]x"},
+	} {
+		if got := phoneCopy(report.Alert{Key: "status:boost", Body: tc.body}).Body; got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
+		}
 	}
 }

@@ -202,6 +202,10 @@ func TestTheCommandRefusesWhatItCannotCompare(t *testing.T) {
 	}{
 		"no input":                     {nil, "nothing to compare"},
 		"a bad flag":                   {[]string{"-nope"}, "flag provided but not defined"},
+		"stray at start":               {[]string{"first", "-momentum", "A=" + good, "-months", "A=2009-06"}, `unexpected argument "first"`},
+		"stray in middle":              {[]string{"-momentum", "A=" + good, "middle", "-months", "A=2009-06"}, `unexpected argument "middle"`},
+		"stray at end":                 {[]string{"-momentum", "A=" + good, "-months", "A=2009-06", "last"}, `unexpected argument "last"`},
+		"stray before the calendar":    {[]string{"-ira-calendar", "/nonexistent/calendar.json", "-momentum", "A=" + good, "-months", "A=2009-06", "last"}, `unexpected argument "last"`},
 		"a run without a name":         {[]string{"-boost", good}, "NAME=VALUE"},
 		"a run named twice":            {[]string{"-boost", "A=" + good, "-boost", "A=" + good}, "named twice"},
 		"months for no run":            {[]string{"-momentum", "A=" + good, "-months", "A=2009-06", "-months", "B=2009-06"}, "B has months but no export"},
@@ -222,6 +226,9 @@ func TestTheCommandRefusesWhatItCannotCompare(t *testing.T) {
 			_, err := run(c.args, &out, &errs)
 			if err == nil || !strings.Contains(err.Error()+errs.String(), c.want) {
 				t.Fatalf("error %v (%s), want one mentioning %q", err, errs.String(), c.want)
+			}
+			if strings.HasPrefix(name, "stray") && out.Len() != 0 {
+				t.Fatalf("a refused stray argument wrote a report: %q", out.String())
 			}
 		})
 	}

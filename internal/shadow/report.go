@@ -32,6 +32,12 @@ type LogReport struct {
 	// the result (docs/manual/shadow-replay.md, "Logs recorded under older
 	// rules").
 	OlderRules bool
+	// IdentityRefused records a refused candidate identity, including a
+	// configuration input that contradicts the composed version. No rules
+	// change explains that, so it fails the replay even in a log under older
+	// rules (ADR 0016; docs/manual/shadow-replay.md, "Logs recorded under
+	// older rules").
+	IdentityRefused bool
 	// Abandoned is set when the log holds its header and no committed
 	// record: the evidence an abandoned start leaves (ADR 0027, the restart
 	// model). There is nothing in it to compare.
@@ -42,6 +48,10 @@ type LogReport struct {
 	// Failure says why the log could not be replayed; Run is then empty, and
 	// Account is still the one the log names when that can be read.
 	Failure string
+	// Missing distinguishes missing evidence (a path absent when named or
+	// when opened, or an empty log folder) from a failure to replay a log
+	// that was supplied.
+	Missing bool
 	// Torn is the torn tail the log ends in, left out of the replay, or nil.
 	Torn *journal.TornTail
 	Run  Run
@@ -53,8 +63,9 @@ type LogReport struct {
 // rules version (AGENTS.md rule 4; ADR 0016), so a log recorded under
 // older rules may decide differently for reasons already decided and
 // installed; only logs under the current rules must match the candidate.
-// An abandoned start, which decided nothing, never sets the newest. A
-// rules version that cannot be ordered fails its log.
+// An abandoned start decided nothing, so it neither sets the newest nor
+// qualifies for the older-rules exemption. Its rules version must still
+// be valid (docs/manual/shadow-replay.md, "Logs recorded under older rules").
 func ClassifyRules(logs []LogReport) {
 	newest := map[string][]int{}
 	parsed := make([][]int, len(logs))
@@ -69,10 +80,10 @@ func ClassifyRules(logs []LogReport) {
 			}
 			continue
 		}
-		parsed[i] = v
 		if l.Abandoned {
 			continue
 		}
+		parsed[i] = v
 		if n, seen := newest[l.RecordedStrategy]; !seen || compareRules(v, n) > 0 {
 			newest[l.RecordedStrategy] = v
 		}
@@ -129,20 +140,40 @@ func joinRules(v []int) string {
 // tally is what the logs that decide the result hold.
 type tally struct {
 	failed, undeclared, declared int
+	// missing counts the failed logs that were missing evidence (Missing),
+	// so it never exceeds failed: failed > missing means some
+	// supplied log could not be replayed.
+	missing int
+	// canDeclare is set when an undeclared difference is one a declaration
+	// may cover (docs/manual/shadow-replay.md, "Declaring an expected
+	// difference").
+	canDeclare bool
+	// badIdentity is set when a strategy identity difference requires repair (ADR 0016).
+	badIdentity bool
+	// refusedCloses counts logs holding a close the candidate refused that
+	// production's log does not record as refused the same way.
+	refusedCloses int
 }
 
 // WriteReport writes the replay's result, every line masked (Mask), and
 // reports whether it passes: every log under the current rules replayed,
 // every account named by a log under the current or older rules with at
 // least one session compared under the current rules of that log's strategy,
-// and every difference declared. A log that cannot be read or replayed
+// every difference declared, and no close the candidate refused that
+// production's log does not record as refused the same way: such a close was
+// never re-decided, so no declaration covers it. A log that cannot be read or replayed
 // fails the replay; it is never read as a log with no sessions
 // (docs/manual/shadow-replay.md, "Reading the result"). Logs recorded under
 // older rules (ClassifyRules) are reported in a section of their own and
 // their replay does not decide it, but one naming no account fails it, since
-// an account with nothing compared may be the one it holds; an abandoned
-// start is reported as nothing to compare. Declarations that covered no
+// an account with nothing compared may be the one it holds, and so does a
+// strategy identity difference or a refused candidate identity in one, which
+// no rules change explains (ADR 0016). Only a valid
+// abandoned start has nothing to compare. Declarations that covered no
 // difference are listed, and do not fail it.
+//
+// The verdict must be a separate write so the command can withhold it if
+// interrupted during output (docs/manual/shadow-replay.md, "What can go wrong").
 func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declaration) (bool, error) {
 	var b strings.Builder
 	line := func(format string, args ...any) {
@@ -175,7 +206,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	}
 	for _, l := range logs {
 		switch {
-		case l.Abandoned:
+		case l.Abandoned && l.Failure == "":
 			line("log %s: abandoned start, nothing to compare: its header (%s) commits no record, as a start that crashed or was refused before its first record leaves it (ADR 0027, the restart model)", l.Name, l.RecordedVersion)
 			if l.Torn != nil {
 				line("  left out a torn tail of %d byte(s) at byte %d", l.Torn.Length, l.Torn.Offset)
@@ -190,7 +221,11 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			}
 			continue
 		}
-		gating++
+		// A header-only log whose header fails is reported and fails, but
+		// holds no run, so it never counts as a log holding one.
+		if !l.Abandoned {
+			gating++
+		}
 		writeLog(line, l, "difference", &t)
 		if l.Failure != "" {
 			continue
@@ -221,8 +256,14 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		total += len(days)
 		line("account %s (%s): %d session(s) compared, the first %s, the last %s", r.account, r.strategy, len(days), days[0], days[len(days)-1])
 	}
+	// olderIdentity is set when a log under older rules holds a strategy
+	// identity difference, or the candidate's identity was refused for one
+	// (IdentityRefused): no rules change explains either, so it fails the
+	// replay like a log under the current rules (ADR 0016;
+	// docs/manual/shadow-replay.md, "Logs recorded under older rules").
+	olderIdentity := false
 	if older > 0 {
-		line("Logs recorded under older rules: reported, and they do not decide the result (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
+		line("Logs recorded under older rules: these logs do not decide the result unless an account has no session compared, a log names no account, a log holds a strategy identity difference, or the candidate's strategy identity was refused (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
 		var ignored tally
 		for _, l := range logs {
 			if l.OlderRules && !l.Abandoned {
@@ -230,17 +271,24 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 				if l.Account == "" {
 					line("  names no account that can be read, so this log fails the replay")
 				}
+				if l.IdentityRefused {
+					line("  the candidate's strategy identity was refused, which no rules change explains, so this log fails the replay")
+					olderIdentity = true
+				}
 			}
 		}
+		olderIdentity = olderIdentity || ignored.badIdentity
 	}
 	for _, d := range unused {
 		line("declared but not seen: %s %s (%s): %s", d.Strategy, d.RecordType, d.Reference, d.Reason)
 	}
-	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && len(empty) == 0 && unnamed == 0
+	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && t.refusedCloses == 0 && len(empty) == 0 && unnamed == 0 && !olderIdentity
 	olderNote := ""
 	if older > 0 {
 		olderNote = fmt.Sprintf("; %d log(s) recorded under older rules are reported above", older)
 	}
+	body := b.String()
+	b.Reset()
 	switch {
 	case pass && t.declared > 0:
 		line("PASS: every decision of %d session(s) in %d log(s) matched production's, but for %d declared difference(s) shown above%s", total, gating, t.declared, olderNote)
@@ -257,16 +305,34 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		if t.undeclared > 0 {
 			why = append(why, fmt.Sprintf("%d undeclared difference(s)", t.undeclared))
 		}
+		if t.refusedCloses > 0 {
+			why = append(why, fmt.Sprintf("%d log(s) hold a close the candidate refused that production's log does not record as refused the same way, so the candidate never re-decided it", t.refusedCloses))
+		}
 		if len(empty) > 0 {
 			why = append(why, "no session was compared for account(s) "+strings.Join(empty, ", ")+", so nothing was proved for them")
 		}
 		if unnamed > 0 {
 			why = append(why, fmt.Sprintf("%d log(s) recorded under older rules name no account, so an account with no session compared may be missed", unnamed))
 		}
-		line("FAIL: %s. Do not approve installing this build until every difference is explained and declared (docs/manual/shadow-replay.md)", strings.Join(why, "; "))
+		if olderIdentity {
+			why = append(why, "a log recorded under older rules holds a strategy identity difference, or the candidate's strategy identity was refused for one, which no rules change explains")
+		}
+		advice := "Do not approve installing this build."
+		if t.failed > t.missing || t.refusedCloses > 0 || unnamed > 0 || t.badIdentity || olderIdentity {
+			advice += " Repair the defect or obtain complete, valid evidence."
+		}
+		if t.canDeclare {
+			advice += " Fix unintended differences. Declare only reviewed, intentional changes."
+		}
+		if gating == 0 || t.missing > 0 || len(empty) > 0 {
+			advice += " Copy the complete running logs and re-run."
+		}
+		line("FAIL: %s. %s (docs/manual/shadow-replay.md)", strings.Join(why, "; "), advice)
 	}
-	if _, err := io.WriteString(w, b.String()); err != nil {
-		return false, fmt.Errorf("shadow: write the report: %w", err)
+	for _, part := range []string{body, b.String()} {
+		if _, err := strings.NewReader(part).WriteTo(w); err != nil {
+			return false, fmt.Errorf("shadow: write the report: %w", err)
+		}
 	}
 	return pass, nil
 }
@@ -284,6 +350,9 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 	}
 	if l.Failure != "" {
 		t.failed++
+		if l.Missing {
+			t.missing++
+		}
 		if l.OlderRules {
 			line("log %s: %scannot be replayed by this build: %s", l.Name, rules, l.Failure)
 		} else {
@@ -302,7 +371,37 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 		line("  left out a torn tail of %d byte(s) at byte %d: an input whose write a crash interrupted, or the end of a copy taken while the engine ran; it was never committed and none of its decisions was released, so the records before it were replayed, as a resume trusts them (ADR 0027)", l.Torn.Length, l.Torn.Offset)
 	}
 	if r.Refusals > 0 {
-		line("  the candidate refused %d input(s); a log does not record a refusal, so each is compared only through the records it changed", r.Refusals)
+		suffix := ""
+		if len(r.RefusedCloses) > 0 {
+			suffix = ", and a refused close is judged on its own below"
+		}
+		line("  the candidate refused %d input(s). The replay compares the records each refusal changed%s", r.Refusals, suffix)
+	}
+	// Name each date once in log order. Any unmatched refusal on a date
+	// takes precedence (docs/manual/shadow-replay.md, "Reading the result").
+	seen := map[string]bool{}
+	unseenDates := func(dates []string) []string {
+		var out []string
+		for _, date := range dates {
+			if !seen[date] {
+				seen[date] = true
+				out = append(out, date)
+			}
+		}
+		return out
+	}
+	unmatched := unseenDates(r.UnmatchedRefusedCloses)
+	matched := unseenDates(r.RefusedCloses)
+	if n := len(matched); n > 0 {
+		line("  the candidate refused the close of %d session(s) production's log records as refused the same way, not compared: %s; investigate each before approving, even on a PASS", n, strings.Join(matched, ", "))
+	}
+	if n := len(unmatched); n > 0 {
+		t.refusedCloses++
+		if l.OlderRules {
+			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way; reported for investigation, and the refused close itself does not decide the result: %s", n, strings.Join(unmatched, ", "))
+		} else {
+			line("  the candidate refused the close of %d session(s) production's log does not record as refused the same way, so this log fails: %s", n, strings.Join(unmatched, ", "))
+		}
 	}
 	if r.Stopped != "" {
 		t.failed++
@@ -315,6 +414,12 @@ func writeLog(line func(string, ...any), l LogReport, label string, t *tally) {
 			t.declared++
 		} else {
 			t.undeclared++
+			if d.Kind == KindIdentity {
+				t.badIdentity = true
+			}
+			if !l.Undeclarable && declarable(d.Kind) {
+				t.canDeclare = true
+			}
 		}
 		line("  %s: account %s, session %s, record %d (%s %s): %s, in the group of input %s (%s): %s",
 			text, l.Account, d.Session, d.Record, d.Type, d.ID, d.Kind, d.Input, d.InputType, d.Detail)

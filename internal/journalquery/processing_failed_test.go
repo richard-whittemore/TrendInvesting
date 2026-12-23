@@ -23,7 +23,7 @@ func TestAProcessingFailureIsNeverReadAsARefusal(t *testing.T) {
 		want    string
 	}{
 		"counted, then failed": {event.InputProcessingFailedVersion, failed, "state needs investigation"},
-		"an unknown version":   {3, failed, "schema version 3"},
+		"an unknown version":   {3, failed, "unsupported refusal mark schema version"},
 		"refused":              {event.InputRefusedSchemaVersion, event.InputRefusedPayload{InputID: "e1", InputType: event.OrderRetiredEventType, Reason: "already terminal"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

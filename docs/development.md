@@ -255,7 +255,7 @@ CI runs the three parts of `make check` in parallel on amd64.
 |---|---|
 | `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
-| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once, and refuses a `Makefile` with a conditional directive. |
+| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
 | `go-arm64` | the race-enabled Go tests and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
@@ -264,6 +264,14 @@ The deploy summary requires a successful matrix result and checks the jobs
 listed by GitHub for this run attempt. Each shard must appear exactly once
 and have succeeded. To retry a failed deploy check, re-run all jobs. A
 partial retry that omits a shard cannot pass the summary.
+
+The inventory reads the Makefile without running Make. It rejects a root
+`GNUmakefile` or `makefile` that would take precedence. Keep the deploy targets
+phony, with literal names on `.PHONY` lines, one rule per target and each
+test command on its own recipe line. `deploy-shards-check` must run only the
+inventory suite. The check rejects conditional directives, includes, definitions
+that could hide recipes, and rules with multiple targets. It also rejects
+`.IGNORE` and a leading `-` on a shard command, either of which can hide a failure.
 
 The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
@@ -292,18 +300,34 @@ A failed fetch of a pinned linter or tool is tried again, so one network fault
 does not fail a run. The versions and checksums are unchanged by this.
 
 - The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
-  --retry-all-errors --connect-timeout 30 --max-time 300`. The checksum check
-  is a separate command after the fetch, so a mismatch fails the step at once.
+  --retry-all-errors --connect-timeout 30 --max-time 300`. Use the default
+  shell and start each download block with `set -euo pipefail`. The checksum
+  check must immediately follow the fetch. The URL ends the curl command so
+  the shell cannot exit successfully between the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
-  `scripts/go-mod-download.sh`, three tries of `go mod download`, each ended
-  after 300 s. It does not try again after an integrity failure (a checksum
-  mismatch or error, a security error, a failed verification or a `go.sum`
-  problem).
-- Ruff and mutmut: `pip install --retries 5`, which retries failed
-  connections; `--require-hashes` still refuses a mismatched file.
+  `scripts/go-mod-download.sh` in an unconditional step. It tries
+  `go mod download` up to three times, waiting 5 s and then 10 s.
+  It stops immediately on `checksum mismatch`, `checksum error`,
+  `SECURITY ERROR`, `missing go.sum entry` or `malformed go.sum`. Go also says
+  `verifying` when a checksum database lookup times out or returns a 502.
+  Those failures get another try. For public modules Go checks `go.sum`
+  first and consults the signed checksum database if the sum is missing.
+- Ruff and mutmut use `pip install --retries 5` for failed connections.
+  `--require-hashes` still refuses a mismatched file.
 
-`make ci-jobs-test` checks each of these.
+Each Go try and the entire Ruff install, including pip's retries, run under
+`timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
+The Go script reports which try timed out (124) or was killed (137) on stderr.
+The mutmut install has no deadline of its own yet. In CI it relies on the
+mutation job timeout.
+
+`make ci-jobs-test` checks the workflow steps, Go retries and pip flags.
+`scripts/ruff/test-ruff.sh` checks the Ruff install deadline with a temporary
+empty cache. It also checks that when pip or `timeout` fails, a failed cleanup of the
+install's temporary directory keeps that nonzero status (124 in the test):
+`ruff.sh` tries to report the cleanup failure on stderr, and exits with the
+original status even if that message can't be written (a closed pipe).
 
 ### Parallel Python suites
 
@@ -417,7 +441,9 @@ session):
 - A command started in a group of its own (`Setpgid`) is ended with
   `procgroup.Kill(pid)` (`internal/procgroup`), which refuses any pid of 1 or
   below, so its target is never -1 (every process) or 0 (the caller's own
-  group). `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
+  group). It also refuses any pid above the largest 32-bit `pid_t`: kill(2)
+  narrows a wider Go `int`, so pid 2^32 + 1 (target -(2^32 + 1)) would reach
+  the kernel as -1, and pid 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
   `WaitGone` uses the same pid guard and only probes with signal 0; its
   polling is bounded and never sends a terminating signal. It treats EPERM
   from the probe as the group being gone: every service runs as one
@@ -565,6 +591,7 @@ Greptile reviews only when asked (owner decision, 2026-12-16: its free plan allo
 - Every finding is addressed or answered, and no review thread is left unresolved.
 - The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`) on every pull request Greptile wasn't asked to review, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not reviewed that head itself. Where Greptile was asked, the gate runs without the waiver, so its review is required; if it answers that its monthly credits are used up, the gate runs with the waiver until they reset. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
 - The gate does not count unresolved threads from a Claude review: it looks only for Greptile's and CodeRabbit's. Whoever merges must confirm separately that the pull request has no unresolved review thread.
+- A Dependabot pull request is never merged as opened. CodeQL runs as GitHub's default setup, which scans pull requests ["excluding pull requests from forks"](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-default-setup). The docs don't name Dependabot there, but GitHub [treats Dependabot's workflow runs like a fork's](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions), and on this repository a Dependabot head gets a neutral `CodeQL` result and no `Analyze (go)` run. `main` requires `Analyze (go)`, so that head can't satisfy it. Instead, carry every pending bump on one normal pull request cut from `main`: pinned and checksummed ([dependency policy](dependency-policy.md)), passing `make check`, with a Claude review of the diff and the changelogs. Once that pull request has merged, close each Dependabot pull request with a link to it: a Dependabot pull request closed earlier is not offered again for that version, so a stalled combined pull request would lose the bump. If Dependabot pull requests should merge directly, the owner can switch CodeQL to [advanced setup](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-advanced-setup): a checked-in workflow that runs on `pull_request` and keeps the required check names. That changes a repository setting, so it is the owner's decision.
 - Push once per review round: batch all fixes for a round into one push, so each head costs one review.
 - Draft pull requests are reviewed and gated like any other. Stacked work stays draft until its base merges.
 - A change to the review brief or the review tooling is safety-relevant: its review is as thorough as a capital-safety path's, by the model the first point names.

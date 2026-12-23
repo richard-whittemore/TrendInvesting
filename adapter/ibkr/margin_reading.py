@@ -64,7 +64,7 @@ from connection import NotConnected
 from delivery import QUEUING, SESSION_OPEN, _remaining, market_open, nyse_calendar
 from relay import read_engine_log
 from reports import UNSET_FIGURE
-from snapshot import BROKER_SNAPSHOT_TYPE, NET, OPEN_ORDERS, POSITIONS
+from snapshot import BROKER_SNAPSHOT_TYPE, NET, OPEN_ORDERS, POSITIONS, margin_balance_problems
 from wire import kinds
 
 log = logging.getLogger("ibkr")
@@ -312,6 +312,10 @@ class MarginReadings:
         if not values.ended or values.error is not None:
             return failed
         balances = values.balances()[0]
+        problems = margin_balance_problems(balances)
+        if problems:
+            return None, "a margin balance cannot be used: " + ", ".join(
+                "{} {}".format(tag, why or "is not finite") for tag, why in sorted(problems.items()))
         amounts = [balances.get(tag) for tag in (NET_LIQUIDATION, EXCESS_LIQUIDITY)]
         if any(a is None or a.currency != CURRENCY or abs(a.amount) >= UNSET_FIGURE for a in amounts):
             return failed
