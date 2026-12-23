@@ -134,7 +134,7 @@ type hostGateway struct {
 	Baseline     *int `json:"baseline,omitempty"`      // NRestarts when the unit was last seen quiet twice in a row
 	Quiet        int  `json:"quiet,omitempty"`         // consecutive good quiet firings
 	StartFailing bool `json:"start_failing,omitempty"` // a failing start is open, until it closes
-	RestartOnly  bool `json:"restart_only,omitempty"`  // the start loop alone explains the outage and no refusal has been due
+	RestartOnly  bool `json:"restart_only,omitempty"`  // only the restart rule has established the outage
 	// Held is the end of the maintenance window that held this outage's page:
 	// a record only, that the outage was seen and not paged inside it
 	// (maintenance.go).
@@ -462,14 +462,6 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		keep["observed"], keep["escalation"] = true, true
 		forgetAlert(key, keep, seen, sent, repeats)
 		h.Resolving = false
-	}
-	// Save a start loop's refusal before delivery so a lost receipt cannot
-	// let a later sample reverse it or quiet alone close the incident.
-	// A failed save must still let the page through
-	// (server.md, "The Gateway is logged out").
-	if h.RestartOnly && !startRemedy {
-		h.RestartOnly = false
-		retErr = errors.Join(retErr, record())
 	}
 	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, record, policy)
 	return errors.Join(retErr, err, record())

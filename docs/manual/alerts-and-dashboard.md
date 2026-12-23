@@ -127,11 +127,14 @@ happen on the first page when IBC has no login event or its completed login
 is more than two minutes ahead of the clock, or on a reminder
 after a logout line rotates away or an adapter start clears earlier loss
 evidence. Both titles carry the same warning on the full message and the
-Pushover page. Once either notice is due, a failing start appears only
-in the check evidence, even if delivery fails. A later systemd sample
-cannot lift the warning or close the incident on its own. Only an IBC
-logout or refused login can switch that open incident to the logged-out
-remedy. The Gateway healer may restart the
+Pushover page. Once the journals have shown evidence of the outage, a
+failing start appears only in the check evidence, from the first page
+on and after the reporter reloads its state. Only an IBC logout or refused
+login can switch that open incident to the logged-out remedy. A start loop
+the journals never showed is the one exception: if it was paged “login
+status unknown” only because systemd could not be asked, the next current
+sample gives the logged-out remedy again, and two quiet firings can close
+it. The Gateway healer may restart the
 service after the window only if an adapter exits at the window's end with
 code 3 and the restart remedy and the safety gates pass.
 Do not restart the Gateway or start the adapters yourself. The healer may

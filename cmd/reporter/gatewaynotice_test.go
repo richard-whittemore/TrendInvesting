@@ -11,7 +11,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -58,7 +57,7 @@ func gatewayNoticeStep(t *testing.T, g standInGateway, path string, at time.Time
 	}
 }
 
-func gatewayNoticeStepError(t *testing.T, g standInGateway, path string, at time.Time, recorder sender, adapters ...string) error {
+func gatewayNoticeStepError(t *testing.T, g standInGateway, path string, at time.Time, recorder *policyRecorder, adapters ...string) error {
 	t.Helper()
 	sched, err := gatewayScheduleFrom(func(string) string { return "" })
 	if err != nil {
@@ -522,108 +521,53 @@ func TestGatewayFailingStartDuringLinkOutage(t *testing.T) {
 	}
 }
 
-type gatewayNoticeSend func(report.Alert) error
-
-func (gatewayNoticeSend) name() string                          { return "ntfy" }
-func (send gatewayNoticeSend) send(a report.Alert, _ int) error { return send(a) }
-
-func TestGatewayStartLoopRefusalBeforeDelivery(t *testing.T) {
+func TestGatewaySavedFailingStartWithoutSystemctl(t *testing.T) {
 	g := newStandInGateway(t)
-	g.ibc()
 	start := tuesday(12, 0)
+	g.login(start.Add(-5 * time.Hour))
 	path := filepath.Join(t.TempDir(), "gateway.json")
 	p := &policyRecorder{channel: "ntfy"}
-	gatewayNoticeStep(t, g, path, start.Add(-5*time.Minute), p)
-	g.unit(3, "activating", "start")
-	gatewayNoticeStep(t, g, path, start, p)
-	gatewayNoticeStep(t, g, path, start.Add(10*time.Minute), p)
-	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Body, "sudo systemctl restart ti-gateway") {
-		t.Fatalf("expected a standalone start failure, got %+v", p.alerts)
+	step := func(minutes int) {
+		t.Helper()
+		gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p, "ti-adapter-boost.service")
 	}
-
+	step(-5)
+	g.unit(3, "activating", "start")
+	step(0)
+	step(10)
+	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Body, "sudo systemctl restart ti-gateway") || !strings.Contains(pushoverMessage(p.alerts[0]), "sudo systemctl restart ti-gateway") {
+		t.Fatalf("standalone start failure lost its restart remedy: %+v", p.alerts)
+	}
+	// A link loss joins the open start loop; from then on the journals'
+	// evidence keeps the refusal (server.md, "The Gateway is logged out").
+	g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
 	g.flag("systemctl-fail", true)
-	failed := errors.New("delivery failed")
-	send := gatewayNoticeSend(func(a report.Alert) error {
-		h, err := loadHostGateway(path)
-		if err != nil || h.Since == nil || !h.Since.Equal(start) || h.RestartOnly {
-			t.Errorf("refusal not saved before delivery: %+v, %v", h, err)
-		}
-		checkUnknownGatewayNotice(t, a)
-		return failed
-	})
-	err := gatewayNoticeStepError(t, g, path, start.Add(70*time.Minute), send)
-	if !errors.Is(err, failed) || !strings.Contains(err.Error(), "could not ask systemd") {
-		t.Fatalf("expected both delivery and sample failures, got %v", err)
+	err := gatewayNoticeStepError(t, g, path, start.Add(70*time.Minute), p, "ti-adapter-boost.service")
+	if err == nil || !strings.Contains(err.Error(), "could not ask systemd") {
+		t.Fatalf("expected systemd sample failure, got %v", err)
+	}
+	if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key || !strings.Contains(p.alerts[1].Body, "systemd could not be asked at this firing") {
+		t.Fatalf("expected a reminder with the sample failure: %+v", p.alerts)
 	}
 	g.flag("systemctl-fail", false)
-	gatewayNoticeStep(t, g, path, start.Add(75*time.Minute), p)
-	if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key || !strings.Contains(p.alerts[1].Body, "keeps failing to start") {
-		t.Fatalf("expected a retry with current start evidence, got %+v", p.alerts)
+	step(130)
+	if len(p.alerts) != 3 || p.alerts[2].Key != p.alerts[0].Key {
+		t.Fatalf("expected the same incident after systemd returned: %+v", p.alerts)
 	}
-	checkUnknownGatewayNotice(t, p.alerts[1])
-}
-
-func TestGatewaySavedFailingStartWithoutSystemctl(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		loss bool
-	}{
-		{"trusted login and link loss", true},
-		{"no link evidence", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := newStandInGateway(t)
-			start := tuesday(12, 0)
-			g.login(start.Add(-5 * time.Hour))
-			path := filepath.Join(t.TempDir(), "gateway.json")
-			p := &policyRecorder{channel: "ntfy"}
-			step := func(minutes int) {
-				t.Helper()
-				gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p, "ti-adapter-boost.service")
-			}
-			step(-5)
-			g.unit(3, "activating", "start")
-			step(0)
-			step(10)
-			if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Body, "sudo systemctl restart ti-gateway") || !strings.Contains(pushoverMessage(p.alerts[0]), "sudo systemctl restart ti-gateway") {
-				t.Fatalf("standalone start failure lost its restart remedy: %+v", p.alerts)
-			}
-			if tc.loss {
-				g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
-			}
-			g.flag("systemctl-fail", true)
-			err := gatewayNoticeStepError(t, g, path, start.Add(70*time.Minute), p, "ti-adapter-boost.service")
-			if err == nil || !strings.Contains(err.Error(), "could not ask systemd") {
-				t.Fatalf("expected systemd sample failure, got %v", err)
-			}
-			if len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key || !strings.Contains(p.alerts[1].Body, "systemd could not be asked at this firing") {
-				t.Fatalf("expected a reminder with the sample failure: %+v", p.alerts)
-			}
-			g.flag("systemctl-fail", false)
-			step(130)
-			if len(p.alerts) != 3 || p.alerts[2].Key != p.alerts[0].Key {
-				t.Fatalf("expected the same incident after systemd returned: %+v", p.alerts)
-			}
-			for _, a := range p.alerts[1:] {
-				if tc.loss {
-					checkGatewayRefusal(t, a, "synthetic: IB Gateway is logged in but IBKR's servers are unreachable")
-				} else {
-					checkUnknownGatewayNotice(t, a)
-				}
-			}
-			g.unit(3, "active", "running")
-			step(135)
-			step(140)
-			h, err := loadHostGateway(path)
-			if err != nil || h.Since == nil || !h.Since.Equal(start) || h.StartFailing {
-				t.Fatalf("quiet alone cannot resolve an unknown or unreachable outage: %+v, %v", h, err)
-			}
-			g.login(start.Add(141 * time.Minute))
-			step(145)
-			if h, err := loadHostGateway(path); err != nil || h.Since != nil {
-				t.Fatalf("new login did not resolve the outage: %+v, %v", h, err)
-			}
-		})
+	for _, a := range p.alerts[1:] {
+		checkGatewayRefusal(t, a, "synthetic: IB Gateway is logged in but IBKR's servers are unreachable")
+	}
+	g.unit(3, "active", "running")
+	step(135)
+	step(140)
+	h, err := loadHostGateway(path)
+	if err != nil || h.Since == nil || !h.Since.Equal(start) || h.StartFailing {
+		t.Fatalf("quiet alone cannot resolve an unreachable outage: %+v, %v", h, err)
+	}
+	g.login(start.Add(141 * time.Minute))
+	step(145)
+	if h, err := loadHostGateway(path); err != nil || h.Since != nil {
+		t.Fatalf("new login did not resolve the outage: %+v, %v", h, err)
 	}
 }
 

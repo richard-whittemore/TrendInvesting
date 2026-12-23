@@ -1796,10 +1796,10 @@ first observation of the outage. The Gateway may still have been logged in
 then. The check gives the later login evidence separately.
 
 Otherwise the reporter chooses between two titles for the same incident.
-Once either notice is due, only an IBC logout or refused login can switch
-the open incident to the logged-out remedy. A failing start appears only
-in the check evidence, even if delivery failed or the reporter stopped
-before saving a receipt.
+Once the journals have shown evidence of the outage, only an IBC logout or
+refused login can switch the open incident to the logged-out remedy. A
+failing start appears only in the check evidence, even after the reporter
+reloads its state or loses a delivery receipt.
 The key, detection grace and routing stay the same.
 
 - **“IB Gateway is logged in but IBKR's servers are unreachable”** means
@@ -2073,11 +2073,10 @@ by hand, `reset-failed`) re-bases and counts as neither. The usual 10 minutes
 outside the restart windows then page you. Two good firings in a row with
 the unit active and no new restarts end the failing-start diagnosis. A firing
 where systemd could not be asked breaks the streak. Two quiet firings also
-close the incident if the start loop alone explains it and no “login status
-unknown” warning has been due. Once that warning is due, a current sample
-cannot restore the restart remedy and quiet alone cannot close the incident.
-Without adapter recovery evidence, reminders continue until the loop ends
-and IBC records a completed login newer than the outage's start.
+close the incident if the start loop alone explains it, though they prove
+only that the loop has ended. That holds even if a firing without a systemd
+sample paged it “login status unknown”: the next current sample gives the
+restart remedy again (a known limit).
 If a login dated ahead of the clock keeps the incident open, the reminder
 says “login status unknown” and warns you against a hand restart.
 Two quiet firings never close an outage established by the journals (a refused
