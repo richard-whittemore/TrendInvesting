@@ -164,6 +164,26 @@ as unavailable, never as zero, and must not combine a reading with one taken
 before a link change."""
 
 
+def unreadable_margin_balances(balances):
+    """Return the balance tags the engine cannot use for its margin alarm (ADR 0019, amended 2026-10-18).
+
+    Gate.cushion divides the two transmitted floats only for positive net
+    liquidation. If only the ratio fails, mark Excess Liquidity unavailable.
+    Net liquidation remains independent evidence for sizing (ADR 0019).
+    """
+    tags = (NET_LIQUIDATION, EXCESS_LIQUIDITY)
+    invalid = {tag for tag in tags if tag in balances and not math.isfinite(float(balances[tag].amount))}
+    if invalid or any(tag not in balances or balances[tag].currency != BASE_CURRENCY for tag in tags):
+        return invalid
+    net, excess = (balances[tag].amount for tag in tags)
+    try:
+        if net > 0 and not math.isfinite(float(excess) / float(net)):
+            invalid.add(EXCESS_LIQUIDITY)
+    except (OverflowError, ZeroDivisionError):
+        invalid.add(EXCESS_LIQUIDITY)
+    return invalid
+
+
 def read_account(conn):
     """Read positions, the account values and every open order in one pass.
 
@@ -239,6 +259,7 @@ def read_account(conn):
             end_account_values(conn, account, summary)
         if summary is not None:
             balances, invalid = summary.balances()
+            invalid.update(unreadable_margin_balances(balances))
             _log_summary(conn, summary, balances, invalid)
     as_of = None
     if conn.connected:

@@ -128,6 +128,12 @@ The rules have not changed:
   - any of its rows that is not a number;
   - two different amounts for it in one download. The same amount
     written two ways (`512.30` and `512.300`) is not a difference.
+- **The margin ratio.** If net liquidation or Excess Liquidity is too
+  large for the engine's 64-bit floating-point numbers, that balance is
+  unreadable. When IBKR's net liquidation at the read is positive, the
+  adapter also divides Excess Liquidity by it using those same numbers.
+  If the result is not finite, the broker snapshot marks only Excess
+  Liquidity unreadable. Net liquidation stays available for sizing (ADR 0019).
 - **Cash in another currency.** IBKR also sends a cash line per currency
   the account holds (`CashBalance` and `TotalCashBalance`). The engine
   keeps its books in US dollars only. So if one of those lines shows a
@@ -663,6 +669,10 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   is made. A failed reading never stops the adapter, never counts as an
   incomplete account read and asks for no reconciliation. IBKR's "not set"
   marker (a figure of about 1.8 followed by 308 digits) counts as no value.
+  With positive net liquidation, the adapter also refuses the whole reading
+  if Excess Liquidity divided by net liquidation is not finite in the
+  engine's arithmetic. Zero or negative net liquidation passes through
+  as read and makes the alarm urgent without a division.
 - **A download IBKR never finishes stops the readings**, often for the rest
   of the day. IBKR's late figures would carry no request number, so a new
   reading on that connection could pass off old figures as new ones (ADR 0025,
