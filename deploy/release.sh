@@ -241,9 +241,10 @@ case ${1:-} in
     ;;
 esac
 
-# state_entry PATH TYPE prints "present" for a regular file or directory of
-# the requested type, nothing for absence and fails on links or inspection
-# errors (docs/manual/server.md, "Release state").
+# state_entry PATH TYPE [read] prints "present" for the requested file or
+# directory, nothing for absence and fails on links or inspection errors.
+# With read, a present file must be readable to EOF (docs/manual/server.md,
+# "Release state").
 state_entry() {
   python3 -I -c '
 import os, stat, sys
@@ -254,15 +255,27 @@ except FileNotFoundError:
 matches = {"file": stat.S_ISREG, "directory": stat.S_ISDIR}
 if not matches[sys.argv[2]](info.st_mode):
     sys.exit(1)
+if sys.argv[3] == "read":
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            sys.exit(1)
+        while f.read(65536):
+            pass
 print("present")
-' "$1" "$2" 2>/dev/null
+' "$1" "$2" "${3:-}" 2>/dev/null
 }
 
-# Read each name once, under the lock for an install or rollback. Only a
-# missing file means no build. Check the raw line before shell substitution
-# can lose NULs or trailing newlines (docs/manual/server.md, "Release state").
+# check_state sets state_current and state_previous to the recorded names,
+# state_installing and state_replaced to entry presence (invalid for an unsafe
+# .replaced), and state_recovery to the verified build after an interrupted
+# move, if any (docs/manual/server.md, "Release state"). On error --status
+# reports the problem and continues where safe, --installed reports it and
+# clears both names so all tags are unknown, and install and rollback stop
+# before changes. Read each name once, under the lock for writes. Only absence
+# means no build. Check raw lines before substitution loses NULs or newlines.
 check_state() {
-  local name value problem='' saved
+  local name value problem='' saved folder moved
   state_recovery=
   # Never consult records, locks or kept copies through a redirected store.
   if test -L "$releases"; then
@@ -294,9 +307,14 @@ sys.stdout.buffer.write(line)
 ' "$releases/$name" 2>/dev/null) || { test -n "$value" && ! valid_release "$value"; }; then
       problem="${problem:+$problem, }malformed $releases/$name"
       value=
-    elif test -n "$value" && ! state_entry "$releases/$value/.tags" file >/dev/null; then
-      problem="${problem:+$problem, }malformed $releases/$value/.tags"
-      value=
+    elif test -n "$value"; then
+      if ! folder=$(state_entry "$releases/$value" directory); then
+        problem="${problem:+$problem, }malformed $releases/$value"
+        value=
+      elif test -n "$folder" && ! state_entry "$releases/$value/.tags" file read >/dev/null; then
+        problem="${problem:+$problem, }malformed $releases/$value/.tags"
+        value=
+      fi
     fi
     printf -v "state_$name" '%s' "$value"
   done
@@ -314,6 +332,10 @@ sys.stdout.buffer.write(line)
       problem="inconsistent release state in $releases: current is missing but previous exists"
     elif test -n "$state_installing"; then
       problem="inconsistent release state in $releases: current and previous are missing but installing exists"
+    elif ! moved=$(state_entry "$releases/moved" file); then
+      problem="malformed $releases/moved"
+    elif test -n "$moved"; then
+      problem="inconsistent release state in $releases: current and previous are missing but moved exists"
     elif ! saved=$(python3 -I -c '
 import os, re, stat, sys
 try:
@@ -477,7 +499,8 @@ operator_state() {
   done
   if test -z "$src" && same_stamp "$bin/operator"; then say_proved "$eng" "$cur" ""; return 0; fi
   if test -z "$cur"; then echo "$hand"; return 0; fi
-  if cmp -s "$bin/operator" "$releases/initial/operator" && cmp -s "$bin/ti-engine" "$releases/initial/ti-engine"; then
+  if { test "$cur" = initial || test "$state_previous" = initial; } &&
+    cmp -s "$bin/operator" "$releases/initial/operator" && cmp -s "$bin/ti-engine" "$releases/initial/ti-engine"; then
     if test "$cur" = initial; then echo "$hand"; else echo "held back, not $cur's: $hand"; fi
     return 0
   fi
@@ -566,8 +589,8 @@ moved_list() {
 # otherwise read as a program held back.
 check_tags() {
   local tags
-  if ! tags=$(state_entry "$1/.tags" file); then
-    echo "cannot verify $1/.tags as a regular file" >&2
+  if ! tags=$(state_entry "$1/.tags" file read); then
+    echo "cannot verify $1/.tags as a readable regular file" >&2
     return 1
   fi
   test -n "$tags" || return 0

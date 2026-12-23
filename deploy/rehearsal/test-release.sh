@@ -165,9 +165,7 @@ STUB
 # The stand-in curl and mv: each records its arguments and runs the real one;
 # mv fails the first FAKE_MV_FAIL_N (default 1) times it would rename onto the
 # path in FAKE_MV_FAIL; every rename onto a path starting with FAKE_MV_FAIL2
-# fails. One that would rename onto the path in FAKE_MV_KILL kills the
-# ti-release that called it instead (only that one process, checked by name),
-# as a power cut would; with FAKE_MV_KILL_SECOND set, the second such rename does.
+# fails.
 real_curl=$(command -v curl)
 real_mv=$(command -v mv)
 mkdir -p "$work/path"
@@ -179,19 +177,6 @@ STUB
 cat >"$work/path/mv" <<STUB
 #!/bin/bash
 last=\${*: -1}
-if test -n "\${FAKE_MV_TERM_AFTER:-}" && test "\$last" = "\$FAKE_MV_TERM_AFTER"; then
-  "$real_mv" "\$@" || exit 1
-  case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -TERM "\$PPID" ;; esac
-  exit 0
-fi
-if test -n "\${FAKE_MV_KILL:-}" && test "\$last" = "\$FAKE_MV_KILL"; then
-  if test -n "\${FAKE_MV_KILL_SECOND:-}" && test ! -e "\$FAKE_CTL_LOG.renamed"; then
-    : >"\$FAKE_CTL_LOG.renamed"
-    exec "$real_mv" "\$@"
-  fi
-  case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -9 "\$PPID" ;; esac
-  exit 1
-fi
 if test -n "\${FAKE_MV_FAIL2:-}" && [[ "\$last" == "\$FAKE_MV_FAIL2"* ]]; then
   echo "mv: No space left on device" >&2
   exit 1
@@ -203,16 +188,11 @@ if test -n "\${FAKE_MV_FAIL:-}" && test "\$last" = "\$FAKE_MV_FAIL" && test "\$(
 fi
 exec "$real_mv" "\$@"
 STUB
-# The stand-in rm fails for a path matching FAKE_RM_FAIL, and kills the
-# ti-release that called it, as the stand-in mv does, for the path FAKE_RM_KILL.
+# The stand-in rm fails for a path matching FAKE_RM_FAIL.
 real_rm=$(command -v rm)
 cat >"$work/path/rm" <<STUB
 #!/bin/bash
 for a in "\$@"; do
-  if test -n "\${FAKE_RM_KILL:-}" && test "\$a" = "\$FAKE_RM_KILL"; then
-    case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -9 "\$PPID" ;; esac
-    exit 1
-  fi
   if test -n "\${FAKE_RM_FAIL:-}" && [[ "\$a" == \$FAKE_RM_FAIL ]]; then
     echo "rm: cannot remove: Operation not permitted" >&2
     exit 1
@@ -233,7 +213,7 @@ fresh_server() {
   for p in $programs; do fake_program "$TI_PREFIX/bin/$p" "echo $p hand"; chmod 0755 "$TI_PREFIX/bin/$p"; done
   printf 'hand-build\n' >"$TI_PREFIX/bin/BUILD"
   : >"$work/ctl.log"
-  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy" "$work/ctl.log.renamed"
+  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy"
   : >"$work/gh.log"
   : >"$work/gh.log.verified"
   : >"$work/curl.log"
@@ -289,8 +269,43 @@ STUB
 chmod +x "$work/stub/ti-maintenance" "$work/stub/sleep"
 export TI_MAINTENANCE=$work/stub/ti-maintenance TI_RELEASE_SLEEP=$work/stub/sleep TI_RELEASE_NOW=120
 
+# Simulate interruptions inside the release shell without signalling another
+# process (docs/development.md, "Ending processes"). A power cut skips cleanup.
+# An exit just after the rename runs the real trap before the TAG note is written
+# (docs/manual/server.md, "Release state").
+interrupted_release() {
+  /bin/bash -c '
+    mv() {
+      local last=${*: -1}
+      if test "$last" = "${FAKE_EXIT_AFTER_MV:-}"; then
+        command mv "$@" || return 1
+        exit 99
+      fi
+      if test "$last" = "${FAKE_MV_KILL:-}"; then
+        if test -z "${FAKE_MV_KILL_SECOND:-}"; then trap - EXIT; exit 137; fi
+        unset FAKE_MV_KILL_SECOND
+      fi
+      command mv "$@"
+    }
+    rm() {
+      local arg
+      for arg in "$@"; do
+        if test "$arg" = "${FAKE_RM_KILL:-}"; then trap - EXIT; exit 137; fi
+      done
+      command rm "$@"
+    }
+    source "$0"
+  ' "$script" "$@"
+}
+
 # run ARGS...: the script's status; its output is in $work/out.
-run() { local s=0; rm -f "$work/ctl.log.lists"; "$script" "$@" >"$work/out" 2>&1 || s=$?; echo "$s"; }
+run() {
+  local s=0 release=$script
+  rm -f "$work/ctl.log.lists"
+  if test -n "${FAKE_EXIT_AFTER_MV:-}${FAKE_MV_KILL:-}${FAKE_RM_KILL:-}"; then release=interrupted_release; fi
+  "$release" "$@" >"$work/out" 2>&1 || s=$?
+  echo "$s"
+}
 installed() { tail -1 "$TI_PREFIX/bin/$1"; }
 state() { cat "$TI_PREFIX/releases/$1" 2>/dev/null || echo none; }
 nonzero() { test "$1" -ne 0 && echo nonzero || echo "$1"; }
@@ -2472,10 +2487,11 @@ for at in rename final-flush; do
   fresh_server
   cp -R "$work/before-reinstall/." "$TI_PREFIX"
   if test "$at" = rename; then
-    expect "TERM after replacement rename" 143 "$(FAKE_MV_TERM_AFTER=$release_dir/.replaced run v1.1.0 2>/dev/null)"
-    expect "TERM before recording" v1.3.0 "$(state current)"
-    expect "TERM preserves previous" v1.1.0 "$(state previous)"
-    test ! -e "$release_dir/.lock" || fail "TERM did not run the exit trap"
+    expect "exit after replacement rename" 99 "$(FAKE_EXIT_AFTER_MV=$release_dir/.replaced run v1.1.0)"
+    expect "exit before recording" v1.3.0 "$(state current)"
+    expect "exit preserves previous" v1.1.0 "$(state previous)"
+    test ! -e "$release_dir/.replaced/TAG" || fail "exit came after writing TAG"
+    test ! -e "$release_dir/.lock" || fail "exit did not run the exit trap"
   else
     expect "replacement final flush" 1 "$(FAKE_SYNC_FAIL='releases/v1.1.0/ti-reporter v1.1.0 marked v1.1.0' synced v1.1.0)"
     says "replacement final flush" "$release_dir/.replaced"
@@ -2550,7 +2566,8 @@ fi
 exec "$real_awk" "\$@"
 STUB
 chmod +x "$work/path/awk"
-for bad in installing-link neither linked-build damaged-build dangling-auto dangling-rollback linked-mark mark-stat \
+for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat open-current-tags read-current-tags tags-open tags-read \
+    installing-link neither linked-build damaged-build dangling-auto dangling-rollback linked-mark mark-stat \
     listing build-stat releases-file releases-dangling releases-linked orphan-marker \
     replaced-stat replaced-file replaced-link replaced-dangling tags-stat tags-link tags-dangling tags-fifo current-fifo \
     from to truncated header-nul directory garbage two-lines extra-newline empty symlink dangling dots overlong nul previous rollback missing saved initial \
@@ -2562,6 +2579,17 @@ for bad in installing-link neither linked-build damaged-build dangling-auto dang
   reason="malformed $release_dir/current"
   export FAIL_RECORD='' FAIL_AT=''
   case $bad in
+    linked-current | linked-previous | stat-current | stat-previous)
+      name=${bad#*-}
+      folder=$release_dir/$(state "$name")
+      if [[ $bad == linked-* ]]; then
+        mv "$folder" "$TI_PREFIX/outside"
+        ln -s "$TI_PREFIX/outside" "$folder"
+      else
+        FAIL_RECORD=$folder FAIL_AT=os.lstat
+      fi
+      if test "$name" = previous; then args=(--rollback); fi
+      reason="malformed $folder" ;;
     from | to | truncated | header-nul | installing-link | neither | linked-build | damaged-build | tags-*)
       cp "$release_dir/current" "$release_dir/previous"
       echo preserve >"$TI_PREFIX/.starter-installed"
@@ -2582,6 +2610,8 @@ for bad in installing-link neither linked-build damaged-build dangling-auto dang
           cp -R "$work/split/." "$release_dir/v1.1.0"
           metadata=$release_dir/v1.1.0/.tags
           case $bad in
+            tags-open) FAIL_RECORD=$metadata FAIL_AT=os.open ;;
+            tags-read) FAIL_RECORD=$metadata FAIL_AT=f.read ;;
             tags-stat) FAIL_RECORD=$metadata FAIL_AT=os.lstat ;;
             tags-link) mv "$metadata" "$TI_PREFIX/list"; ln -s "$TI_PREFIX/list" "$metadata" ;;
             tags-dangling) rm "$metadata"; ln -s missing "$metadata" ;;
@@ -2611,12 +2641,19 @@ for bad in installing-link neither linked-build damaged-build dangling-auto dang
         replaced-link) ln -s v1.0.0 "$release_dir/.replaced" ;;
         replaced-dangling) ln -s missing "$release_dir/.replaced" ;;
       esac ;;
-    orphan-marker)
+    orphan-marker | orphan-moved | moved-stat)
       rm "$release_dir/current" "$release_dir/previous"
       rm -r "$release_dir/initial" "$release_dir"/v*
-      printf 'v1.0.0 v1.1.0 1\nti-reporter\n' >"$release_dir/installing"
-      cp "$work/rel/v1.1.0/ti-reporter" "$TI_PREFIX/bin/ti-reporter"
-      reason="current and previous are missing but installing exists" ;;
+      case $bad in
+        orphan-marker)
+          printf 'v1.0.0 v1.1.0 1\nti-reporter\n' >"$release_dir/installing"
+          cp "$work/rel/v1.1.0/ti-reporter" "$TI_PREFIX/bin/ti-reporter"
+          reason="current and previous are missing but installing exists" ;;
+        orphan-moved) reason="current and previous are missing but moved exists" ;;
+        moved-stat)
+          FAIL_RECORD=$release_dir/moved FAIL_AT=os.lstat
+          reason="malformed $FAIL_RECORD" ;;
+      esac ;;
     dangling-auto | dangling-rollback | linked-mark | mark-stat)
       case $bad in
         dangling-auto) args=(--auto-only v1.3.0) ;;
@@ -2627,7 +2664,7 @@ for bad in installing-link neither linked-build damaged-build dangling-auto dang
       if [[ $bad == dangling-* ]]; then ln -s missing "$release_dir/installing"; fi
       reason="malformed $release_dir/installing" ;;
     listing | build-stat)
-      rm "$release_dir/current" "$release_dir/previous"
+      rm "$release_dir/current" "$release_dir/previous" "$release_dir/moved"
       rm -r "$release_dir/initial"
       FAIL_RECORD=$release_dir
       if test "$bad" = listing; then FAIL_AT=os.scandir; else FAIL_AT=entry.stat; fi
@@ -2659,12 +2696,13 @@ for bad in installing-link neither linked-build damaged-build dangling-auto dang
       if test "$bad" = rollback; then args=(--rollback); fi ;;
     missing) rm "$release_dir/current"; reason="current is missing but previous exists" ;;
     saved | initial)
-      rm "$release_dir/current" "$release_dir/previous"
+      rm "$release_dir/current" "$release_dir/previous" "$release_dir/moved"
       if test "$bad" = saved; then rm -r "$release_dir/initial"; else rm -r "$release_dir"/v*; fi
       reason="current and previous are missing but a saved build exists" ;;
     open-* | read-*)
       name=${bad#*-}
       if test "$name" = alone; then name=current; rm "$release_dir/previous"; fi
+      if test "$name" = current-tags; then name=v1.0.0/.tags; fi
       FAIL_RECORD=$release_dir/$name
       if [[ $bad == open-* ]]; then FAIL_AT=os.open; else FAIL_AT=f.read; fi
       reason="malformed $FAIL_RECORD" ;;
@@ -2677,6 +2715,9 @@ for bad in installing-link neither linked-build damaged-build dangling-auto dang
   says "$what" "Check"
   expect "$what: --status" 0 "$(run --status)"
   says "$what: --status" "$reason"
+  if [[ $bad == *-previous ]] && grep -q 'operator: held back, not .*installed by hand' "$work/out"; then
+    fail "$what: --status used the rejected initial folder"
+  fi
   "$script" --installed >"$work/out" 2>"$work/err" || fail "$what: --installed failed"
   grep -Fq "$reason" "$work/err" || fail "$what: --installed did not explain '$reason' on stderr"
   expect "$what: program tags" "$(for p in $programs; do echo "$p unknown"; done)" "$(cat "$work/out")"
@@ -3539,7 +3580,7 @@ says "a long yes read at once" "says the install may go on"
 on "a long yes read at once" v1.1.0 v1.1.0
 
 # Only 11 is a hold. No answer, or one that says neither, ends as a failure.
-for body in 'kill -TERM $$' 'exec /nonexistent/interpreter' 'exit 1' 'exit 10'; do
+for body in 'exit 143' 'exec /nonexistent/interpreter' 'exit 1' 'exit 10'; do
   confirm_server
   asker "$body"
   expect "no answer ($body)" 1 "$(TI_RELEASE_CONFIRM_WAIT=2 run --confirm "$confirm" v1.1.0)"
