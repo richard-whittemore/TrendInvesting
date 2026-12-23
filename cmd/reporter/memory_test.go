@@ -210,14 +210,20 @@ func TestReadJournalReportsAReadFaultAsARead(t *testing.T) {
 func TestStrippingAPathNeverTurnsAFaultIntoBareEOF(t *testing.T) {
 	const path = "/var/lib/host-only/joint.log"
 	end := &fs.PathError{Op: "read", Path: path, Err: io.EOF}
+	disk := errors.New("disk fault")
 	for name, fault := range map[string]error{
 		"path wraps EOF":                end,
-		"path wraps EOF beside a fault": errors.Join(end, errors.New("disk fault")),
+		"path wraps EOF beside a fault": errors.Join(end, disk),
+		"wrapped join":                  fmt.Errorf("read: %w", errors.Join(end, disk)),
+		"both faults name a path":       errors.Join(end, &fs.PathError{Op: "read", Path: path, Err: disk}),
 	} {
 		read := &faultRecorder{r: pathlessReader{&failingRead{fault}}}
 		_, err := read.Read(make([]byte, 1))
 		if read.fault == nil || !errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), path) {
 			t.Errorf("%s: Read = %v, recorded %v, want a path-free read fault", name, err, read.fault)
+		}
+		if errors.Is(fault, disk) && (!errors.Is(err, disk) || !strings.Contains(err.Error(), disk.Error())) {
+			t.Errorf("%s: lost the disk fault in %v", name, err)
 		}
 	}
 }

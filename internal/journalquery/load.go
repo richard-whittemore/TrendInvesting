@@ -150,7 +150,14 @@ func LoadFrom(name string, r io.Reader) (Journal, error) {
 		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, reader.fault))
 	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
-		return loadDurableLogFrom(name, br)
+		loaded, err := loadDurableLogFrom(name, br)
+		// bufio can deliver a complete invalid line before exposing the
+		// read fault that came with it (io.Reader; ADR 0027).
+		if reader.fault != nil {
+			fault := &journal.LogReadError{Err: reader.fault}
+			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, readCause(name, fault))
+		}
+		return loaded, err
 	}
 	data, err := io.ReadAll(br)
 	if err != nil {

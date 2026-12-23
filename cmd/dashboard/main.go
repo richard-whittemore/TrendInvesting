@@ -673,6 +673,10 @@ func (c *logCache) start(path string) (journal.Recovery, error) {
 	}
 	defer func() { _ = f.Close() }()
 	recovery, err := journal.RecoverLogStart(f, startGroups)
+	var readErr *journal.LogReadError
+	if errors.As(err, &readErr) {
+		return journal.Recovery{}, errUnreadable
+	}
 	c.mu.Lock()
 	c.starts[path] = cachedLog{size: info.Size(), modified: info.ModTime(), recovery: recovery, err: err}
 	c.mu.Unlock()

@@ -259,10 +259,31 @@ func TestAReadFaultJoinedWithTheEndOfTheFileIsRefused(t *testing.T) {
 	}
 }
 
-// joinedEOFReader reads rest, then returns joined once, then a bare io.EOF,
+func TestAReadFaultWithAnInvalidLineAfterThePeekTakesPrecedence(t *testing.T) {
+	prefix := buildLog(t, false, slices.Repeat(durableRecs(), 50)...)
+	if len(prefix) <= 64<<10 {
+		t.Fatal("log too short to fault after the peek")
+	}
+	if _, err := journalquery.LoadFrom("run.log", bytes.NewReader(prefix)); err != nil {
+		t.Fatalf("invalid prefix: %v", err)
+	}
+	disk := errors.New("disk fault")
+	r := &joinedEOFReader{rest: prefix, final: []byte("invalid\n"), joined: errors.Join(io.EOF, disk)}
+	got, err := journalquery.LoadFrom("run.log", r)
+	var readErr *journal.LogReadError
+	if !errors.As(err, &readErr) || !errors.Is(err, disk) || !strings.Contains(err.Error(), "cannot be read") || strings.Contains(err.Error(), "does not verify") {
+		t.Fatalf("want a read refusal naming the disk fault, got %v", err)
+	}
+	if !reflect.DeepEqual(got, journalquery.Journal{}) {
+		t.Fatal("LoadFrom returned a partial journal")
+	}
+}
+
+// joinedEOFReader reads rest, then returns final with joined once, then a bare io.EOF,
 // so a reader that took joined for the end would find nothing more to read.
 type joinedEOFReader struct {
 	rest   []byte
+	final  []byte
 	joined error
 	done   bool
 }
@@ -275,7 +296,7 @@ func (r *joinedEOFReader) Read(p []byte) (int, error) {
 	}
 	if !r.done {
 		r.done = true
-		return 0, r.joined
+		return copy(p, r.final), r.joined
 	}
 	return 0, io.EOF
 }

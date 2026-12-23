@@ -154,6 +154,33 @@ func TestAMissingJournalPathIsAlertedOnceWithoutAHeartbeatCheck(t *testing.T) {
 	}
 }
 
+func TestEachMissingRunLogAlertsOnceForTheSameAccount(t *testing.T) {
+	dir := t.TempDir()
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	environment := env(map[string]string{"TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": "https://incidents.test"})
+	now := func() time.Time { return t0.Add(time.Hour) }
+	names := []string{"run-1.log", "run-2.log"}
+	for _, name := range names {
+		args := []string{"-account", "boost", "-journal", filepath.Join(dir, name), "-state", filepath.Join(dir, "s.json"), "-channel", "incidents"}
+		for range 2 {
+			if err := run(args, environment, now, &bytes.Buffer{}, client); err == nil {
+				t.Fatalf("missing %s was accepted", name)
+			}
+		}
+	}
+	sent := r.to("incidents.test")
+	if len(sent) != len(names) {
+		t.Fatalf("want one incident per missing log, got %v", sent)
+	}
+	for i, name := range names {
+		key := `"dedup_key":"journal-refused:boost:reporter: read journal ` + name + ":"
+		if !strings.Contains(sent[i], key) || !strings.Contains(sent[i], `"severity":"critical"`) || strings.Contains(sent[i], dir) {
+			t.Errorf("want a refusal for %s without the host directory, got %s", name, sent[i])
+		}
+	}
+}
+
 // A heartbeat check the calendar cannot answer is never a silent failure on a
 // timer run: it is an urgent alert, once per distinct failure, and the error
 // is still returned.

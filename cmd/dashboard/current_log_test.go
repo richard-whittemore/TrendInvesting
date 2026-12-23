@@ -146,6 +146,27 @@ func TestACurrentLogWhoseReadFailsPartWayIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestTheNextRequestRetriesAFailedLogStartOnAnUnchangedFile(t *testing.T) {
+	dir := t.TempDir()
+	writeRun(t, dir, "run1.log", approval("", ""), 0, at(1), halted(t, 2))
+	first := true
+	logs := newLogCache(os.ReadFile, func(path string) (io.ReadCloser, error) {
+		f, err := os.Open(path)
+		if err != nil || !first {
+			return f, err
+		}
+		first = false
+		return &faultyFile{f: f, joined: true}, nil
+	})
+	h := newHandlerCached(source{dirs: []string{dir}}, "SPY", logs)
+	if got := summaryOf(t, h); !strings.Contains(got.Message, "journal unavailable") {
+		t.Fatalf("failed prefix read should make the journal unavailable, got %q", got.Message)
+	}
+	if got := summaryOf(t, h); got.Summary.EngineState != "halted" {
+		t.Fatalf("next request got state %q, message %q", got.Summary.EngineState, got.Message)
+	}
+}
+
 // TestACurrentLogsDamageIsShownForWhatItIs: a torn last write is dropped and
 // the committed records shown (ADR 0027), a log whose fingerprints fail does
 // not verify, and a missing one is unavailable.
