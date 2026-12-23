@@ -507,8 +507,9 @@ import json
 import sys
 with open(sys.argv[1]) as source:
     rule = json.load(source)["execution"]["share_quantity"]
-# ADR 0026 D7-F uses fractional cash snapshots; D7-L keeps whole-share cash snapshots.
-print({"fractional": 6, "minimum-lot": 4}[rule])
+# ADR 0026 D7-F uses version-6 cash snapshots; D7-L is refused at start
+# (ADR 0026, "Note (2026-12-23): D7-L is retired").
+print({"fractional": 6}[rule])
 PYTHON
 )
 invocation=$(systemctl show -p InvocationID --value ti-adapter@trad-ira)
@@ -521,9 +522,9 @@ sudo -u ti-trader /opt/trend-investing/adapter-venv/bin/python3 -m adapter.ibkr 
 ```
 
 The command reads the engine's `execution.share_quantity`: `fractional`
-requires the fractional cash snapshot version (currently 6), and `minimum-lot`
-requires version 4. The example below shows fractional shares; minimum-lot
-output reports version 4 and has no holdings line.
+requires the fractional cash snapshot version (currently 6). The retired D7-L
+(`minimum-lot`) never gets this far: the engine refuses it at start (ADR 0026,
+"Note (2026-12-23): D7-L is retired").
 
 What a good dry-run start prints, one line a check, last line `probe: passed`.
 In paper the first line says `mode=paper`, with `sending=on` when sending is

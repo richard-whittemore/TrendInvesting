@@ -41,8 +41,8 @@ account) and the Traditional IRA each have a configuration and run in
 **paper** on the server: the engine decides and records everything, and the
 adapter sends each order to IBKR's paper account (since 2026-11-20 for Boost
 and 2026-11-30 for the IRA; [paper trading](paper-trading.md)). The Roth IRA
-is on hold. Its template still names the retired D7-L rule and has a
-placeholder for your birth month. Neither an engine nor an adapter runs
+is on hold. Its template names D7-F with a one-share increment, as the
+Traditional IRA does, and has a placeholder for your birth month. Neither an engine nor an adapter runs
 for it. In **dry-run**, which the demo uses, the engine marks every order
 "do not send".
 

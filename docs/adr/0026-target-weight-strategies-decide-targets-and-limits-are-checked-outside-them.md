@@ -1,6 +1,6 @@
 # ADR 0026: Target-weight strategies decide targets; orders and limits are decided outside them
 
-- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0))
+- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0); noted 2026-12-23, ratified by the supervisor under the owner's standing permission: D7-L is retired by the owner's decision of 2026-12-17 and a configuration that names it is refused at start, points 2 "D7-L" and 8)
 - Date: 2026-10-15
 - Relates to: ADR 0004, ADR 0012, ADR 0015, ADR 0016, ADR 0017, ADR 0019 (amendments of 2026-09-24 to 2026-10-17), ADR 0020, ADR 0022, ADR 0025
 
@@ -185,7 +185,9 @@ in the 2026-10-30 amendment below:
   integer ten-thousandths with an explicit scale, in `execution.fill` v6 and
   venue `execution.order.lifecycle` v4 (synthetic v5). Earlier v5 fills and
   v2 lifecycle reports retain their whole-share meaning (ADR 0015).
-- **D7-L, minimum lot:** whole shares. Before weighting, a pick whose one
+- **D7-L, minimum lot:** *(Retired 2026-12-17 by the owner: refused at start,
+  kept only to replay recorded logs; see "Note (2026-12-23): D7-L is retired"
+  below.)* whole shares. Before weighting, a pick whose one
   share at pᵢ exceeds its target value is skipped and the next eligible
   ranked name, within the sector cap, takes its place (`plan.md` lines
   380-383). This changes the picks, so it is a rule inside the momentum module
@@ -470,7 +472,7 @@ the module's own rules version and decision corpus (ADR 0016;
 | Open | Enters as |
 | --- | --- |
 | D5: IRA cash basis, Lite, day-trading regime (`plan.md` 445-457) | execution configuration values; no code path changes. **Day-trading regime: decided 2026-12-16 by the owner:** the Boost account's day-trade count is retired, live and paper, and no value is configured for it (amendment of that date below) |
-| D7: fractional shares or minimum lot (`plan.md` 491-492) | D7-L built; D7-F engine built by the 2026-10-30 amendment below; adapter and surfaces follow separately |
+| D7: fractional shares or minimum lot (`plan.md` 491-492) | D7-L built; D7-F engine built by the 2026-10-30 amendment below; adapter and surfaces follow separately. **D7-L retired 2026-12-17 by the owner:** see "Note (2026-12-23): D7-L is retired" below |
 | Sector-label source (`plan.md` 280-290; `docs/research/sector-labels-2026-10.md`) | a field of `market.universe.snapshot` rows, with the source named in configuration |
 | Live universe data source (`plan.md` 247-253) | the producer of `market.universe.snapshot`; the module sees only the input |
 | A Degraded joint account whose named instrument is SPY while boosted | **decided 2026-10-16:** the one sale back to 98% applies, by ADR 0019's 2026-10-16 amendment (point 4) |
@@ -2487,3 +2489,29 @@ the engine. Whether the buys may go is still the limit's to decide.
 
 A DAY order's expiry is recorded with the same status as a cancellation
 (`canceled`), so the limit can't tell the two apart and treats them alike.
+
+## Note (2026-12-23): D7-L is retired
+
+Ratified 2026-12-23 by the supervisor under the owner's standing permission to
+record stricter, fail-closed notes. It records a decision the owner has
+already made and adds no rule of its own.
+
+**The owner's decision (2026-12-17).** Among the decisions on that day's
+architecture plan, decision D: "delete Turtle-journal reading, Roth
+scaffolding, D7-L". D7-L is the minimum-lot (whole-share) rule of point 2.
+D7-F, fractional shares, is not named by that decision and stays.
+
+**What this changes.**
+
+- An engine refuses to start from a configuration whose
+  `execution.share_quantity` is `"minimum-lot"`, naming D7-L and the one
+  accepted value, `"fractional"`. This fails closed: no order is planned.
+- A configuration read back from a durable log is composed as recorded, D7-L
+  included, so a recorded D7-L run still replays. Its decisions, payloads
+  and configuration hashes (ADR 0016) are unchanged.
+- Every shipped engine configuration names D7-F. An IRA that wants whole
+  shares uses D7-F with `fractional_increment` `"1"`, as the Traditional IRA
+  does (amendment of 2026-10-30 and its notes).
+
+Point 2 "D7-L", its amendments of 2026-10-17 and 2026-10-18, and point 8's
+D7 row stay as history of the rule recorded logs were decided under.

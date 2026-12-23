@@ -1,8 +1,10 @@
 # The retired minimum-lot rule (D7-L)
 
-**D7-L is retired** (owner decision 2026-12-17). The engine refuses
-`execution.share_quantity: "minimum-lot"` at start. It keeps the rule
-below only to replay recorded logs (ADR 0026). Leave those logs unchanged.
+**D7-L is retired; this page is history.** The owner decided on 2026-12-17
+to delete it (ADR 0026, "Note (2026-12-23): D7-L is retired"). The engine
+refuses `execution.share_quantity: "minimum-lot"` at start, and no shipped
+configuration names it. It keeps the rule below only to replay recorded
+logs. Leave those logs unchanged.
 
 [Momentum](momentum.md) now accepts only D7-F (`"fractional"`). The
 Traditional IRA uses a one-share increment because IBKR refuses fractional

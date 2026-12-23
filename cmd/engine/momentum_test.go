@@ -298,7 +298,7 @@ func momentumOptions(t *testing.T, dir string) options {
 }
 
 // D7-L is retired for new runs but recorded configurations must still
-// compose for replay (ADR 0026, docs/manual/momentum-minimum-lot.md).
+// compose for replay (ADR 0026, "Note (2026-12-23): D7-L is retired").
 func TestMinimumLotIsRefusedAtStartButReplays(t *testing.T) {
 	const path = momentumMinimumLotConfigPath
 	asOf := time.Date(2025, time.January, 2, 21, 0, 0, 0, time.UTC)
@@ -526,12 +526,6 @@ func TestEachIRAReadsItsOwnBirthAndHorizon(t *testing.T) {
 			}
 			fixture := boostConfiguration(t, momentumConfigPath)
 			cfg.Momentum = fixture.Momentum
-			// The on-hold Roth template still names D7-L. Use D7-F for
-			// this synthetic run (docs/manual/momentum.md).
-			if tc.account == "roth-ira" {
-				cfg.Execution.ShareQuantity = fixture.Execution.ShareQuantity
-				cfg.Execution.FractionalIncrement = fixture.Execution.FractionalIncrement
-			}
 			cfg.Glide.Birth = tc.birth
 			cfg.Glide.RetirementAgeYears += tc.shift
 			for i := range cfg.Glide.Anchors {
@@ -588,6 +582,41 @@ func TestEachIRAReadsItsOwnBirthAndHorizon(t *testing.T) {
 			}
 			if count != 1 {
 				t.Fatalf("got %d decisions, want one", count)
+			}
+		})
+	}
+}
+
+// TestEachShippedEngineTemplatePassesTheStartCheck: every engine
+// configuration shipped under deploy/etc/engines/ composes at start once its
+// birth placeholder is filled with a synthetic month, so no shipped template
+// names the retired D7-L (ADR 0026, "Note (2026-12-23): D7-L is retired").
+func TestEachShippedEngineTemplatePassesTheStartCheck(t *testing.T) {
+	const dir = "../../deploy/etc/engines"
+	paths, err := filepath.Glob(filepath.Join(dir, "*.config*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		t.Fatalf("no engine configuration found under %s", dir)
+	}
+	asOf, err := time.Parse(time.RFC3339, momentumAsOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range paths {
+		t.Run(filepath.Base(src), func(t *testing.T) {
+			raw, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = bytes.ReplaceAll(raw, []byte(`"birth": "YYYY-MM"`), []byte(`"birth": "1972-02"`))
+			path := filepath.Join(t.TempDir(), filepath.Base(src))
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := compose(path, "test-build", asOf); err != nil {
+				t.Fatalf("the shipped %s does not pass the start check: %v", src, err)
 			}
 		})
 	}
