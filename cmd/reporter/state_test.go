@@ -20,6 +20,8 @@ func TestUnreadableDeliveryStateStopsTheFiring(t *testing.T) {
 	now := func() time.Time { return t0.Add(time.Hour) }
 	for name, raw := range map[string]string{
 		"null":              `null`,
+		"empty file":        ``,
+		"whitespace only":   " \n",
 		"unrelated":         `{"foo":1}`,
 		"array":             `[]`,
 		"truncated":         `{"keys":["ntfy|old"]`,
@@ -47,7 +49,7 @@ func TestUnreadableDeliveryStateStopsTheFiring(t *testing.T) {
 			r := &relay{sent: map[string][]string{}}
 			args := []string{"-journal", journal, "-state", path, "-channel", "ntfy"}
 			err := run(args, twoChannels(), now, io.Discard, &http.Client{Transport: r})
-			if err == nil || !strings.Contains(err.Error(), "the state file is unreadable and is not reset") {
+			if err == nil || !strings.Contains(err.Error(), "the state file is unreadable and is not reset") || !strings.Contains(err.Error(), path) {
 				t.Errorf("want unreadable state error, got %v", err)
 			}
 			if n := len(r.to("ntfy.private.test")); n != 0 {

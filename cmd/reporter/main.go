@@ -1000,7 +1000,7 @@ func loadState(path string) (seen map[string]bool, sent map[string]time.Time, re
 	}
 	d, err := decodeDeliveryState(raw)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open (%s): %w", path, err)
 	}
 	for _, k := range d.Keys {
 		seen[k] = true
