@@ -307,13 +307,10 @@ does not fail a run. The versions and checksums are unchanged by this.
   regardless of layout, indentation or comment position. It refuses
   `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
   of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
-  a quoted mapping key (`'key':`, `"key":`), or a carriage return or Unicode
-  line break (U+0085, U+2028, U+2029). These patterns apply inside comments
-  and quoted values too. The Go-module prefetch check also refuses a workflow
-  with a line at two spaces that is not a job heading (a lowercase name and a
-  colon), or
-  with any top-level key after `jobs:`. Workflow files are read with their
-  line endings untranslated.
+  a quoted mapping key (`'key':`, `"key":`, including a double-quoted key
+  continued with a backslash), or a carriage return or Unicode line break
+  (U+0085, U+2028, U+2029). These patterns apply inside comments and quoted
+  values too. The guard reads workflow files with line endings untranslated.
   To recognise a download, the guard still requires the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
@@ -322,15 +319,40 @@ does not fail a run. The versions and checksums are unchanged by this.
   the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
-  `./scripts/go-mod-download.sh` in an unconditional step. These jobs and
-  their workflows set no `defaults` (the whole-file refusal above applies).
-  Through that step, use block mappings and align each step's keys with its first key after
-  the dash. Only the step's own `run` is a command. Before the fetch, the
-  guard accepts action steps, the pinned shellcheck setup and simple
-  `true`, `echo` or `printf` commands. It reads those `run` blocks as
-  written, so a line starting with `#` inside one is a command, and it
-  refuses a line that leaves a quote open or ends in a backslash. Run all Go commands, all make targets
-  (including `deps`) and repository scripts after the fetch.
+  `./scripts/go-mod-download.sh` in an unconditional step with only `run`
+  and an optional `name`. Run all Go commands, make targets (including
+  `deps`) and other repository scripts after the fetch.
+
+  The Go prefetch check applies the whole-file refusals above. It also
+  refuses the word `BASH_ENV` or `ENV` followed by optional whitespace and a colon
+  anywhere in either workflow, even in comments or values. This covers
+  block and inline `env` mappings at workflow, job and step level. Keep
+  `jobs:` last. Within it, every non-comment line indented exactly two
+  spaces must be a job heading (lowercase letters, digits or hyphens
+  followed by a colon).
+
+  From the first step through the expected `make check-main` or
+  `make mutation` step **inclusive**, use block mappings. Align each
+  step's keys with its first key after the dash and give it exactly one
+  of `run` and `uses`. A nested `run` does not count. The guard rejects
+  a flow-style step even between the fetch and that make step. It stops
+  reading step layout once it finds that command.
+
+  Before the fetch, the guard accepts only these steps.
+
+  - A remote action with a literal `uses: owner/repo@<40 hex digits>`
+    on one line, optionally followed by a comment. Local paths, subpaths,
+    tags and short hashes fail.
+  - A `run` step with optional `name`, `id` and `if` and no other keys.
+    Use simple `true`, `echo` or `printf` commands. The guard refuses a first
+    `printf` argument starting with `-v` after shell quote removal, a line
+    that leaves a quote open or ends in a backslash, and a comment inside
+    the command block.
+  - The pinned shellcheck install, with the same step keys and all eight
+    commands in one `run: |` block in the order in `ci.yml`. Missing,
+    reordered, extra or split commands fail. In particular, the line
+    adding `$RUNNER_TEMP/bin` to `GITHUB_PATH` cannot run on its own.
+
   The script tries `go mod download` up to three times, waiting 5 s and then 10 s.
   It stops immediately on `checksum mismatch`, `checksum error`,
   `SECURITY ERROR`, `missing go.sum entry` or `malformed go.sum`. Go also says

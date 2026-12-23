@@ -436,15 +436,19 @@ class CoverageFloorTest(unittest.TestCase):
 # Setup and extraction commands in the pinned linter installs (docs/development.md, "Retried downloads").
 DOWNLOAD = re.compile(r"(?m)^[ \t]*(?:run: )?(?:curl|wget) ")
 GO_PREFETCH = re.compile(r"(?m)^[ \t]*(?:- )?run: \./scripts/go-mod-download\.sh")
-DOWNLOAD_SETUP = {"set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/bin"', 'cd "$RUNNER_TEMP"',
-                  "tar -xJf shellcheck.tar.xz", 'mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/'}
-SHELLCHECK_INSTALL = DOWNLOAD_SETUP | {
+PINNED_ACTION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+@[0-9a-fA-F]{40}(?:[ \t]+#.*)?")
+INSTALL_SETUP = ("set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/bin"', 'cd "$RUNNER_TEMP"')
+SHELLCHECK_EXTRACT = ("tar -xJf shellcheck.tar.xz", 'mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/')
+DOWNLOAD_SETUP = set(INSTALL_SETUP + SHELLCHECK_EXTRACT)
+SHELLCHECK_INSTALL = (
+    *INSTALL_SETUP,
     'curl --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSLo shellcheck.tar.xz '
     '"https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/'
     'shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"',
     'echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -',
+    *SHELLCHECK_EXTRACT,
     'echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"',
-}
+)
 
 
 # The whole-file refusal (docs/development.md, "Retried downloads"): forms a line scanner cannot read safely.
@@ -460,7 +464,7 @@ REFUSED = {
         # Elsewhere allow shell "if !", "!=", "&&", case patterns and the final star of a quoted cron schedule.
         r'|\s(?:![^\s=]|&[^\s&]|\*[^\s")])'),
     "explicit key": re.compile(r"(?m)(?:^|[\s\[{,])\?(?:\s|$|[\[\]{},])"),
-    "quoted key": re.compile(r"""(?m)(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)(?:'[^'\n]*'|"[^"\n]*")[ \t]*:"""),
+    "quoted key": re.compile(r"""(?m)(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)(?:'[^'\n]*'|"(?:[^"\n]|\\\n)*")[ \t]*:"""),
     # YAML also breaks lines at these, which the line patterns above never see.
     "line break": re.compile("[\r\u0085\u2028\u2029]"),
 }
@@ -518,14 +522,18 @@ def go_setup(command):
 
     A line the shell would join to the next one (an open quote, a trailing backslash) is refused.
     """
-    commands = command.splitlines()[1:] if command.startswith("|\n") else [command]
+    lines = command.splitlines()[1:] if command.startswith("|\n") else [command]
+    commands = tuple(line.strip() for line in lines)
+    if commands == SHELLCHECK_INSTALL:
+        return True
     for line in commands:
-        line = line.strip()
         try:
-            shlex.split(line)
+            words = shlex.split(line)
         except ValueError:
             return False
-        if line == "true" or line in SHELLCHECK_INSTALL:
+        if len(words) > 1 and words[0] == "printf" and words[1].startswith("-v"):
+            return False
+        if line == "true":
             continue
         if not re.fullmatch(r"""(?:echo|printf)(?: +[A-Za-z0-9_.,% '"\\-]+)?""", line):
             return False
@@ -616,7 +624,7 @@ class DownloadRetryTest(unittest.TestCase):
         self.assertTrue(self.downloads(workflow.replace("run: |", "run: >"))[1])
 
     def test_each_download_block_requires_errexit_and_the_default_shell(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         step = "      - name: Install pinned shellcheck\n"
         setup = "        run: |\n          set -euo pipefail\n"
         self.assertIn(step, workflow)
@@ -633,14 +641,14 @@ class DownloadRetryTest(unittest.TestCase):
         self.assertTrue(self.downloads(workflow.replace(setup, "        run: |\n"))[1])
 
     def test_a_bare_tag_cannot_hide_the_linter_shell(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         step = "      - name: Install pinned linters\n"
         self.assertEqual(workflow.count(step), 1)
         changed = workflow.replace(step, step + "        ! 'shell': bash -n {0}\n")
         self.assertEqual(self.downloads(changed), (3, ["node property"]))
 
     def test_a_unicode_line_break_cannot_hide_the_linter_shell(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         step = "      - name: Install pinned linters\n"
         self.assertEqual(workflow.count(step), 1)
         for separator in ("\u0085", "\u2028", "\u2029", "\r"):
@@ -661,14 +669,14 @@ class DownloadRetryTest(unittest.TestCase):
         self.assertEqual(refused("      - run: |\n          if ! cmd; then exit 1; fi\n"), [])
 
     def test_a_punctuation_alias_cannot_supply_the_linter_shell_key(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         step = "      - name: Install pinned linters\n"
         self.assertEqual(workflow.count(step), 1)
         changed = workflow.replace(step, "      - name: &.s shell\n        *.s : bash -n {0}\n")
         self.assertEqual(self.downloads(changed), (3, ["node property"]))
 
     def test_a_wider_step_layout_cannot_hide_a_shell_override(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         start = workflow.index("  workflow-and-shell-lint:\n")
         end = re.compile(r"(?m)^  [a-z]").search(workflow, start + 1).start()
         lint = workflow[start:end]
@@ -710,8 +718,8 @@ class DownloadRetryTest(unittest.TestCase):
                     self.assertEqual(refused(repro), [name])
 
     def test_every_workflow_is_refused_for_any_unreadable_form(self):
-        ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        mutation = (ROOT / ".github/workflows/mutation.yml").read_text()
+        ci = read_workflow(ROOT / ".github/workflows/ci.yml")
+        mutation = read_workflow(ROOT / ".github/workflows/mutation.yml")
         for path in workflow_paths():
             with self.subTest(file=path.name):
                 self.assertEqual(refused(read_workflow(path)), [])
@@ -724,20 +732,20 @@ class DownloadRetryTest(unittest.TestCase):
                     self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
     def test_quoted_values_outside_download_settings_are_accepted(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         for old, new in (("branches: [main]", "branches: [main, \"release/*\"]"),
                          ("branches: [main]", "branches:\n      - 'main'"),
                          ("  GOTOOLCHAIN: local\n", "  GOTOOLCHAIN: \"local\"\n")):
             with self.subTest(new=new):
                 self.assertEqual(workflow.count(old), 1)
                 self.assertEqual(self.downloads(workflow.replace(old, new)), (3, []))
-        mutation = (ROOT / ".github/workflows/mutation.yml").read_text()
+        mutation = read_workflow(ROOT / ".github/workflows/mutation.yml")
         quoted = mutation.replace("  GOTOOLCHAIN: local\n", "  GOTOOLCHAIN: \"local\"\n")
         self.assertEqual(self.downloads(quoted), (0, []))
         self.assertTrue(self.has_go_prefetch(quoted, "mutation", "make mutation"))
 
     def test_the_go_prefetch_job_cannot_inherit_a_shell_override(self):
-        workflow = (ROOT / ".github/workflows/mutation.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
         job = "  mutation:\n"
         self.assertEqual(workflow.count(job), 1)
         for defaults in ("defaults: {run: {\"sh\\u0065ll\": 'bash -n {0}'}}", "defaults: {run: {? shell : 'bash -n {0}'}}",
@@ -754,7 +762,7 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertFalse(self.has_go_prefetch(workflow.replace(heading, replacement), "mutation", "make mutation"))
 
     def test_an_ignored_checksum_failure_is_found(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         check = 'echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -\n'
         self.assertEqual(workflow.count(check), 1)
         step = "      - name: Install pinned shellcheck\n"
@@ -789,19 +797,19 @@ class DownloadRetryTest(unittest.TestCase):
 
     def has_go_prefetch(self, workflow, job, first_use):
         """Require an unconditional download before first use (docs/development.md, "Retried downloads")."""
+        if refused(workflow) or re.search(r"\b(?:BASH_ENV|ENV)\s*:", workflow):
+            return False
         # Comment-looking lines stay: inside a run block they are commands (step_fields drops the real comments).
         lines = [line for line in jobs(workflow, comments=True)[job] if line.strip()]
         if lines.count("    steps:") != 1:
             return False
-        # Every job must be one the guard can split out, or a later job's steps could stand for this one's.
         section = workflow.split("\njobs:\n", 1)[1].splitlines()
         # jobs must be the last top-level key, or a later key's text could stand for this job's steps.
         if any(line[:1] not in ("", " ", "#") for line in section):
             return False
+        # Every job must be one the guard can split out, or a later job's steps could stand for this one's.
         if any(re.match(r"  \S", line) and not re.fullmatch(r"  ([a-z0-9-]+):", line)
                and not line.lstrip().startswith("#") for line in section):
-            return False
-        if refused(workflow):
             return False
         body = "\n".join(lines[lines.index("    steps:") + 1:])
         marker = re.search(r"(?m)^ {4,}-", body)
@@ -810,17 +818,17 @@ class DownloadRetryTest(unittest.TestCase):
         fetched = False
         for step in re.split(r"(?m)(?=^" + marker[0] + ")", body)[1:]:
             fields = step_fields(step)
-            if not fields:
+            if not fields or len(fields.keys() & {"run", "uses"}) != 1:
                 return False
-            if "run" not in fields:
-                if "uses" not in fields:
+            if "uses" in fields:
+                if not fetched and not PINNED_ACTION.fullmatch(fields["uses"]):
                     return False
                 continue
             command = fields["run"]
             if not fetched:
                 if command == "./scripts/go-mod-download.sh" and fields.keys() <= {"name", "run"}:
                     fetched = True
-                elif not go_setup(command):
+                elif not fields.keys() <= {"name", "run", "id", "if"} or not go_setup(command):
                     return False
                 continue
             command = re.sub(r"[ \t]+#.*$", "", command).strip()
@@ -857,6 +865,81 @@ run-name: |
       - run: make mutation
 """
         self.assertFalse(self.has_go_prefetch(workflow, "tools", "make mutation"))
+
+    TOOLS = """name: Tools
+jobs:
+  tools:
+    steps:
+      - run: ./scripts/go-mod-download.sh
+      - run: make mutation
+"""
+
+    def test_go_prefetch_refuses_crlf_in_a_workflow_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "tools.yml")
+            path.write_bytes(self.TOOLS.replace("\n", "\r\n").encode())
+            self.assertFalse(self.has_go_prefetch(read_workflow(path), "tools", "make mutation"))
+
+    def test_go_prefetch_refuses_shell_startup_keys(self):
+        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - run: true")
+        for key in ("BASH_ENV", "ENV"):
+            for env in (f"env: {{{key}: scripts/setup.sh}}", f"env:\n  {key} : scripts/setup.sh",
+                        f'env: {{"{key[0]}\\\n  {key[1:]}": scripts/setup.sh}}'):
+                for heading, indent in (("name: Tools", ""), ("  tools:", "    "),
+                                        ("      - run: true", "        ")):
+                    with self.subTest(env=env, heading=heading):
+                        setting = indent + env.replace("\n", "\n" + indent)
+                        changed = workflow.replace(heading, heading + "\n" + setting)
+                        self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_go_prefetch_limits_setup_run_keys(self):
+        setup = "    steps:\n      - name: Ready\n        id: ready\n        if: success()\n        run: true"
+        self.assertTrue(self.has_go_prefetch(self.TOOLS.replace("    steps:", setup), "tools", "make mutation"))
+        for key in ("env: {READY: yes}", "working-directory: scripts", "shell: bash", "continue-on-error: true"):
+            with self.subTest(key=key):
+                changed = self.TOOLS.replace("    steps:", setup + "\n        " + key)
+                self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_go_prefetch_requires_pinned_remote_actions(self):
+        sha = "0123456789abcdefABCD" * 2
+        pinned = "owner/repo@" + sha
+        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - uses: ACTION")
+        self.assertTrue(self.has_go_prefetch(workflow.replace("ACTION", pinned + " # v1"), "tools", "make mutation"))
+        for action in ("./.github/actions/setup", "./setup@" + sha, "../setup@" + sha, "docker://tools",
+                       "owner/repo", "owner/repo@v1", "owner/repo/subdir@" + sha, pinned[:-1],
+                       pinned + "0", pinned[:-1] + "g", pinned + " # v1\n          more"):
+            with self.subTest(action=action):
+                self.assertFalse(self.has_go_prefetch(workflow.replace("ACTION", action), "tools", "make mutation"))
+
+    def test_go_prefetch_requires_plain_steps_through_first_use(self):
+        flow = "      - {name: Ready, run: echo ready}\n"
+        use = "      - run: make mutation\n"
+        self.assertTrue(self.has_go_prefetch(self.TOOLS + flow, "tools", "make mutation"))
+        for step in (flow + use, "      - {run: make mutation}\n",
+                     "      - uses: ./setup\n        run: make mutation\n"):
+            with self.subTest(step=step):
+                self.assertFalse(self.has_go_prefetch(self.TOOLS.replace(use, step), "tools", "make mutation"))
+
+    def test_go_prefetch_refuses_printf_assignments(self):
+        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - run: COMMAND")
+        for command in ("printf -v RUNNER_TEMP .", "printf '-v' NAME ready", r"printf -\v NAME ready",
+                        "printf -vNAME ready", "|\n          printf -v RUNNER_TEMP .\n"
+                        '          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"'):
+            with self.subTest(command=command):
+                self.assertFalse(self.has_go_prefetch(workflow.replace("COMMAND", command), "tools", "make mutation"))
+
+    def test_go_prefetch_requires_one_ordered_shellcheck_block(self):
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        move = '          mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/\n'
+        path = '          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"\n'
+        self.assertEqual(workflow.count(move + path), 1)
+        for replacement in (path + move, move, move + "          echo ready\n" + path,
+                            move + "      - run: |\n" + path, move + path + path):
+            with self.subTest(replacement=replacement):
+                changed = workflow.replace(move + path, replacement)
+                self.assertFalse(self.has_go_prefetch(changed, "go-amd64", "make check-main"))
+        redirect = self.TOOLS.replace("    steps:\n", "    steps:\n      - run: |\n" + path)
+        self.assertFalse(self.has_go_prefetch(redirect, "tools", "make mutation"))
 
     def test_a_conditional_go_prefetch_does_not_count(self):
         workflow = """name: Tools
@@ -900,7 +983,7 @@ jobs:
                 self.assertFalse(self.has_go_prefetch(early, "tools", "make check-main"))
 
     def test_go_prefetch_precedes_other_uses_of_pinned_tools(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         fetch = "      - name: Download Go modules and pinned tools\n"
         self.assertEqual(workflow.count(fetch), 1)
         for command in ("make staticcheck", "go tool staticcheck ./...", "make golangci", "make vuln",
@@ -918,7 +1001,7 @@ jobs:
                 self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
 
     def test_only_plain_setup_steps_may_precede_the_go_prefetch(self):
-        workflow = (ROOT / ".github/workflows/mutation.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
         fetch = "      - name: Download Go modules and pinned tools\n"
         self.assertEqual(workflow.count(fetch), 1)
         for step in ("- {run: make staticcheck}", "- {run: go tool staticcheck ./...}",
@@ -929,19 +1012,20 @@ jobs:
                      "- run: |\n          echo \"ready\n          # x\" ; make mutation",
                      "- run: |\n          echo a\\\n          #x; make mutation",
                      "- run: |\n          echo 'starting\n          #'; go version",
-                     "- run: |\n          echo \"ready\n          echo done\""):
+                     "- run: |\n          echo \"ready\n          echo done\"",
+                     "-  name: Early\n         env:\n           run: make mutation\n         run: echo setup"):
             with self.subTest(step=step):
                 early = workflow.replace(fetch, f"      {step}\n" + fetch)
                 self.assertFalse(self.has_go_prefetch(early, "mutation", "make mutation"))
         for step in ("- run: echo ready", "- run: printf '%s' ready", '- run: true',
                      "- run: |\n          echo setup\n          printf '%s' ready",
-                     "-  name: Early\n         env:\n           run: make mutation\n         run: echo setup"):
+                     "-  name: Early\n         run: echo setup"):
             with self.subTest(step=step):
                 early = workflow.replace(fetch, f"      {step}\n" + fetch)
                 self.assertTrue(self.has_go_prefetch(early, "mutation", "make mutation"))
 
     def test_no_make_rule_can_run_before_the_go_prefetch(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         fetch = "      - name: Download Go modules and pinned tools\n"
         self.assertEqual(workflow.count(fetch), 1)
         early = workflow.replace(fetch, "      - run: make fast\n" + fetch)
@@ -954,7 +1038,7 @@ jobs:
                     self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
 
     def test_go_prefetch_reads_commands_at_the_steps_key_column(self):
-        workflow = (ROOT / ".github/workflows/mutation.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
         fetch = "- name: Download Go modules and pinned tools\n        run:"
         self.assertEqual(workflow.count(fetch), 1)
         for spaces in (2, 4):
@@ -972,7 +1056,7 @@ jobs:
         for workflow, job, first_use in (("ci.yml", "go-amd64", "make check-main"),
                                          ("mutation.yml", "mutation", "make mutation")):
             with self.subTest(workflow=workflow):
-                text = (ROOT / ".github/workflows" / workflow).read_text()
+                text = read_workflow(ROOT / ".github/workflows" / workflow)
                 self.assertTrue(self.has_go_prefetch(text, job, first_use))
 
     def download(self, failures, message="dial tcp: i/o timeout", stalls=0, stall_status=124):
