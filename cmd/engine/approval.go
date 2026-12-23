@@ -324,9 +324,13 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 }
 
 // checkApprovalFor checks an approval file and tells the owner how to
-// replace a Boost approval supplied for an IRA (ADR 0026, point 5).
+// replace a Boost approval supplied for an IRA: a first run's with the
+// strategy named, since it follows no log (ADR 0026, point 5).
 func checkApprovalFor(source string, comp composition, approval event.OperatorRunApprovedPayload) error {
 	err := approvalMismatch(comp, approval)
+	if errors.Is(err, errBoostForMomentum) && approval.FirstRun() {
+		return fmt.Errorf("engine: the approval in %s %w; a first run follows no log, so write it with `operator approve -first-run -strategy momentum` (ADR 0026, point 5)", source, err)
+	}
 	if errors.Is(err, errBoostForMomentum) {
 		return fmt.Errorf("engine: the approval in %s %w; write it with `operator approve`, which reads the strategy from the previous log (ADR 0026, point 5)", source, err)
 	}
@@ -376,7 +380,14 @@ func checkRecordedApproval(opts options, comp composition, recovery journal.Reco
 			continue
 		}
 		if recorded != nil {
-			return nil, fmt.Errorf("engine: -resume refuses %s, which holds a second run approval, %s, after the one it records; a run holds at most one, and this resume does not guess which took effect: set the log aside as docs/manual/restart.md, \"Investigating a Boost approval\", says (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID)
+			// An IRA's log may hold an accepted approval and the rebalance
+			// it carried in, which an older log omits, so it is never set
+			// aside on this refusal (ADR 0027, note of 2026-10-28).
+			remedy := "set the log aside as docs/manual/restart.md, \"Investigating a Boost approval\", says"
+			if comp.strategyID == event.TargetWeightStrategyMomentum {
+				remedy = "keep the engine stopped and the log unchanged, and investigate it as docs/manual/restart.md, \"Resuming after a crash\", says for an IRA"
+			}
+			return nil, fmt.Errorf("engine: -resume refuses %s, which holds a second run approval, %s, after the one it records; a run holds at most one, and this resume does not guess which took effect: %s (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID, remedy)
 		}
 		if i != 1 {
 			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is not its second record, straight after its configuration, so this run would refuse it and start with nothing approved (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID)

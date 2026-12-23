@@ -33,10 +33,10 @@ func recordedApprovalLog(t *testing.T, path string, opts options, approval event
 }
 
 // recordedLog writes, at path, the durable log a run of opts leaves when it
-// records its configuration and then the input second returns, through the
-// durable recorder, a refusal included (ADR 0027, section 6). It returns the
-// log's recovery.
-func recordedLog(t *testing.T, path string, opts options, second func(composition, time.Time) event.Envelope) journal.Recovery {
+// records its configuration and then the inputs the given functions return,
+// in order, through the durable recorder, a refusal included (ADR 0027,
+// section 6). It returns the log's recovery.
+func recordedLog(t *testing.T, path string, opts options, inputs ...func(composition, time.Time) event.Envelope) journal.Recovery {
 	t.Helper()
 	asOf, err := time.Parse(time.RFC3339, opts.asOf)
 	if err != nil {
@@ -62,7 +62,9 @@ func recordedLog(t *testing.T, path string, opts options, second func(compositio
 	if _, err := wire.Apply(context.Background(), comp.configEnvelope); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = wire.Apply(context.Background(), second(comp, asOf.UTC()))
+	for _, input := range inputs {
+		_, _ = wire.Apply(context.Background(), input(comp, asOf.UTC()))
+	}
 	return recoverFile(t, path)
 }
 
@@ -140,6 +142,81 @@ func TestACrashResumeRefusesABoostApprovalInAnIRALog(t *testing.T) {
 		!strings.Contains(err.Error(), `docs/manual/restart.md, "Resuming after a crash"`) || strings.Contains(err.Error(), "operator approve") {
 		t.Fatalf("want a strategy mismatch directing the owner to investigate the recorded log, got %v", err)
 	}
+}
+
+// TestACrashResumeRefusesASecondApprovalByStrategy: a log holding two run
+// approvals is refused before the log or socket is created. Boost's message
+// names its set-aside procedure. An IRA's never tells the owner to set the
+// log aside, since the log may hold an accepted approval and the rebalance
+// it carried in (ADR 0027, note of 2026-10-28; docs/manual/restart.md,
+// "Resuming after a crash").
+func TestACrashResumeRefusesASecondApprovalByStrategy(t *testing.T) {
+	approvedAt := time.Date(2025, time.January, 2, 13, 0, 0, 0, time.UTC)
+	twice := func(t *testing.T, crashed options, approval event.OperatorRunApprovedPayload) {
+		t.Helper()
+		record := func(id string, sequence uint64) func(composition, time.Time) event.Envelope {
+			return func(comp composition, asOf time.Time) event.Envelope {
+				envelope, err := approvalEnvelope(approval, comp, asOf)
+				if err != nil {
+					t.Fatal(err)
+				}
+				envelope.ID, envelope.Sequence = envelope.ID+id, sequence
+				return envelope
+			}
+		}
+		recovery := recordedLog(t, crashed.logPath, crashed, record("", approvalSequence), record(":again", approvalSequence+1))
+		approvals := 0
+		for _, entry := range recovery.Entries {
+			if entry.Kind == journal.KindInput && entry.Envelope.Type == event.OperatorRunApprovedEventType {
+				approvals++
+			}
+		}
+		if approvals != 2 {
+			t.Fatalf("the crafted log holds %d approval inputs, want two", approvals)
+		}
+	}
+	t.Run("an IRA", func(t *testing.T) {
+		dir := t.TempDir()
+		crashed := momentumOptions(t, dir)
+		twice(t, crashed, event.OperatorRunApprovedPayload{
+			AccountID: fixtureAccount, ApprovedBy: "owner", ApprovedAt: approvedAt,
+			Momentum:     &event.MomentumStateInForce{},
+			StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"},
+		})
+		resumed := momentumOptions(t, dir)
+		resumed.resumePath, resumed.logPath = crashed.logPath, filepath.Join(dir, "run-2.log")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		err := run(ctx, resumed, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "holds a second run approval") ||
+			!strings.Contains(err.Error(), "keep the engine stopped and the log unchanged") ||
+			!strings.Contains(err.Error(), `docs/manual/restart.md, "Resuming after a crash"`) ||
+			strings.Contains(err.Error(), "set the log aside") || strings.Contains(err.Error(), "Investigating a Boost approval") {
+			t.Fatalf("want an IRA's second approval refused with the log kept for investigation, never set aside, got %v", err)
+		}
+		if _, statErr := os.Stat(resumed.logPath); !os.IsNotExist(statErr) {
+			t.Error("the refused resume created its log")
+		}
+		if _, statErr := os.Stat(resumed.socketPath); !os.IsNotExist(statErr) {
+			t.Error("the refused resume opened its socket")
+		}
+	})
+	t.Run("Boost", func(t *testing.T) {
+		dir := t.TempDir()
+		crashed := boostOptions(t, dir)
+		crashed.logPath = filepath.Join(dir, "run-1.log")
+		twice(t, crashed, event.OperatorRunApprovedPayload{
+			AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + event.HashPayload([]byte("synthetic run-0")),
+			ApprovedBy: "owner", ApprovedAt: approvedAt, Boost: event.BoostStateInForce{Latched: new(false)},
+		})
+		resumed := boostOptions(t, dir)
+		resumed.logPath, resumed.outPath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal")
+		resumed.resumePath = crashed.logPath
+		refuse(t, "a Boost log with two approvals", resumed, `set the log aside as docs/manual/restart.md, "Investigating a Boost approval", says`)
+		if _, err := os.Stat(resumed.socketPath); !os.IsNotExist(err) {
+			t.Error("the refused resume opened its socket")
+		}
+	})
 }
 
 // TestACrashResumeOfAnApprovedLogStillStarts: the first decision after

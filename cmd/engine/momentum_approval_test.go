@@ -118,7 +118,7 @@ func TestAFreshIRARunStartsOnlyFromTheRebalanceItsPreviousLogEndsWith(t *testing
 		approval event.OperatorRunApprovedPayload
 		want     string
 	}{
-		"none": {none, "ends mid-rebalance"}, "other": {other, "cannot find"}, "boost": {boost, "Boost-shaped"},
+		"none": {none, "ends mid-rebalance"}, "other": {other, "cannot find"}, "boost": {boost, "Boost-shaped: it states Boost's latch and no momentum state, so it says nothing of a rebalance in progress, and this configuration is a momentum run's; write it with `operator approve`, which reads the strategy from the previous log"},
 	} {
 		opts, err := fresh(name, c.approval)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -153,8 +153,9 @@ func TestAMomentumFirstRunRefusesABoostShapedApproval(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	err := run(ctx, opts, io.Discard)
 	cancel()
-	if err == nil || !strings.Contains(err.Error(), "Boost-shaped") {
-		t.Fatalf("a momentum first run with a Boost-shaped approval: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "Boost-shaped") ||
+		!strings.Contains(err.Error(), "`operator approve -first-run -strategy momentum`") || strings.Contains(err.Error(), "previous log") {
+		t.Fatalf("a momentum first run with a Boost-shaped approval, want the first-run remedy and no previous log named: %v", err)
 	}
 
 	dir := t.TempDir()
