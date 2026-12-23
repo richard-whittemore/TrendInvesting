@@ -73,10 +73,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   under older rules versions are reported without blocking it, unless one
   names an account with no session compared, or no account at all. Every
   release replays the Linux program it built against committed synthetic
-  logs and publishes the attested result: `ti-release --engine` refuses an
-  engine without a PASS, and the other programs install either way; a
-  nightly run builds `main` the same way and replays it, and a difference
-  fails that run only.
+  logs and publishes the attested result. A nightly run builds and replays
+  `main` the same way. Both require exit 0 and a single complete PASS verdict
+  at the end of the report. An invalid report fails the nightly run. In a
+  release it blocks `ti-release --engine`, and the other programs still
+  install without `--engine`.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
@@ -173,14 +174,20 @@ alert, [find the full key on the server](docs/manual/alerts-and-dashboard.md#acc
 to acknowledge it.
 
 A watchdog that restarts networking when the server's network interface fails
-and a page when CPU steal stays high also await installation. When something
+and a page when CPU steal stays high also await installation, as does the
+reporter and dashboard build that keeps an order "released (send requested)"
+in the daily summary when the log marks its retirement refused, and says
+"Retirements not read" there, on a day the log records a retirement, when a
+mark in the log cannot be read: an order retired that day may then show as
+released or not be listed. When something
 goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
-`.github/workflows/release.yml`). A merge that changes one of them, or
-`go.mod`/`go.sum`, is tagged with the next patch version automatically
+`.github/workflows/release.yml`). A merge that changes one of them,
+`go.mod`/`go.sum`, or the [release replay's logs, declarations or scripts](docs/manual/shadow-replay.md#in-the-release-and-nightly-on-main)
+gets the next patch tag automatically
 (`.github/workflows/release-tag.yml`, which then starts the release build on
-the tag); a docs, tests or Python change is not. The change is read since the
+the tag). Changes only to docs, tests, Python outside the release replay or other scripts get no tag. The change is read since the
 last version tag (a merge with no version tag in its own history is tagged
 whatever it changed, with the usual next patch tag, v0.1.0 if there is none),
 so a merge whose own run was dropped or failed is released by the next one,
