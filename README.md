@@ -148,8 +148,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   and `ti-gateway@trad-ira` for the IRA login. A non-secret selector (`joint`
   or `live`) names the login the first one uses. Each Gateway has its own
   encrypted login file and sees only that login. If another login displaces
-  one, it takes its IBKR session back and pages once. Each listens on the
-  server's loopback only, behind a port guard (`ti-gateway-guard.service`).
+  one, it takes its IBKR session back and pages once. Each listens on every
+  interface, and a port guard (`ti-gateway-guard.service`) lets only the
+  server itself reach its API port.
   Each waits out IBKR's nightly reset and scheduled maintenance, and a
   **healer** can restart it once after a scheduled window if the connection
   stays down and its safety checks pass. If IBKR's servers are unreachable
