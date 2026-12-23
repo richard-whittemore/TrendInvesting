@@ -294,7 +294,8 @@ def verify_recordings(directory, first, last):
     first..last in ``directory``: each file named for a day in the span is
     read and checked as iter_sessions checks it (digest, kind, session, the
     raw adjusted flag and each bar's New York date, and a universe file's
-    reference rows for one ticker listed with two types), a day with both files is
+    reference rows: well formed, no ticker listed with two types), a day
+    with both files is
     checked for agreement, and each NYSE session with neither file and no
     recorded retraction is named, so an empty or wrong folder fails. It does
     not check bar values, splits, dividends, sectors or the streams.
@@ -332,9 +333,9 @@ def verify_recordings(directory, first, last):
             checked += 1
             try:
                 rec = _read_bar_recording(directory, name, None, kind, day)
-                if kind == "universe":
-                    _reference_types(day, rec)
                 good[kind] = sorted(map(record.canonical, rec["bars"]))
+                if kind == "universe":   # reported apart, so a bar disagreement is still named
+                    _reference_types(day, rec)
             except Exception as e:   # any failure is reported; the check never stops at the first
                 failed.append("{}: {}: {}".format(os.path.join(directory, name), type(e).__name__, e))
         if len(good) == 2 and good["grouped"] != good["universe"]:

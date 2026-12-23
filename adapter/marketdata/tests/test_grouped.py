@@ -190,6 +190,17 @@ class VerifyTest(unittest.TestCase):
             self.assertIn("universe_2026-03-10.json", failed[0])
             self.assertIn("conflicting reference types for A", failed[0])
 
+    def test_reference_conflict_does_not_hide_a_bar_disagreement(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, recording())
+            self.write(d, dict(recording("universe"), bars=rows()[:1], tickers=[
+                {"ticker": "A", "type": "CS"}, {"ticker": "A", "type": "ETF"}]))
+            checked, failed = encode.verify_recordings(d, DAY, DAY)
+            self.assertEqual(checked, 2)
+            self.assertEqual(len(failed), 2)
+            self.assertIn("conflicting reference types for A", failed[0])
+            self.assertIn("different bars", failed[1])
+
     def test_files_outside_the_span_are_not_read(self):
         before, after = DAY - dt.timedelta(days=1), DAY + dt.timedelta(days=1)
         with tempfile.TemporaryDirectory() as d:
