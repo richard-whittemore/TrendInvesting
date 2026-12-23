@@ -85,7 +85,8 @@ class MemoryRecordTests(unittest.TestCase):
         for key, value in (("current_bytes", 2**64), ("peak_bytes", 10**400), ("active_state", ["active"]),
                            # systemd's unavailable marker, and an active unit without a counter,
                            # are never measurements (the sampler records null or refuses).
-                           ("peak_bytes", 2**64 - 1), ("current_bytes", None), ("peak_bytes", None)):
+                           ("peak_bytes", 2**64 - 1), ("current_bytes", None), ("peak_bytes", None),
+                           ("load_state", ["loaded"])):
             with self.subTest(key=key):
                 self.samples()
                 rows = [json.loads(line) for line in self.record.read_text().splitlines()]
@@ -283,7 +284,7 @@ class CpuStealTests(unittest.TestCase):
                  ("steal_ticks", 2**64),
                  ("steal_ticks", good["last"]["total_ticks"] + 1),
                  # No boot identity cannot establish a reboot.
-                 ("boot", ""), ("boot", " "),
+                 ("boot", ""), ("boot", " "), ("boot", "boot-a "),
                  # Beyond the sum of eight 64-bit /proc counters.
                  ("total_ticks", 8 * 2**64))]
         # Steal is one 64-bit counter, and the other seven make up the rest.

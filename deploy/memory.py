@@ -79,7 +79,7 @@ def steal_state(text):
     - an integer too large for a float (math.isfinite raises OverflowError),
       JSON nested too deep to decode (RecursionError), or a repeated key;
     - no last reading (every written record holds one), a blank boot
-      identity, or tick counts cpu_ticks() cannot produce (see valid_ticks);
+      identity or one with surrounding space (the live one is stripped), or tick counts cpu_ticks() cannot produce (see valid_ticks);
     - totals no run leaves: high and low both running, a run shorter than
       one STEAL_SHORTEST_SECONDS reading, an open episode whose low run
       already reached STEAL_SECONDS, or a closed one whose high run did.
@@ -99,9 +99,10 @@ def steal_state(text):
     if ((high > 0 and low > 0) or 0 < high < STEAL_SHORTEST_SECONDS or 0 < low < STEAL_SHORTEST_SECONDS
             or (episode and low >= STEAL_SECONDS) or (not episode and high >= STEAL_SECONDS)):
         raise ValueError("inconsistent totals")
-    if not (isinstance(last, dict) and isinstance(last.get("boot"), str) and last["boot"].strip()
-                                 and number(last.get("uptime"))
-                                 and valid_ticks(last.get("total_ticks"), last.get("steal_ticks"))):
+    if not (isinstance(last, dict) and isinstance(last.get("boot"), str)
+            and last["boot"] and last["boot"] == last["boot"].strip()
+            and number(last.get("uptime"))
+            and valid_ticks(last.get("total_ticks"), last.get("steal_ticks"))):
         raise ValueError("malformed last reading")
     return last, high, low, episode
 
@@ -314,7 +315,7 @@ def report(record, week_start):
                     for key in ("current_bytes", "peak_bytes"):
                         if unit[key] is not None and not valid_bytes(unit[key]):
                             raise ValueError("invalid unit counter")
-                    if not isinstance(unit["active_state"], str):
+                    if not isinstance(unit["active_state"], str) or not isinstance(unit.get("load_state", ""), str):
                         raise ValueError("invalid unit state")
                     # The sampler refuses an active unit without both counters.
                     if (unit["active_state"] in ("active", "activating", "reloading")
