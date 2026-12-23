@@ -469,6 +469,13 @@ func TestAUnitCheckThatCannotRunIsAFailureNotASilence(t *testing.T) {
 // named, and returns how many pings the heartbeat took and its error.
 func unitStateFiring(t *testing.T, r *relay, dir string, systemd standInSystemd, at time.Time) (int, error) {
 	t.Helper()
+	return unitsStateFiring(t, r, dir, systemd, at, "ti-adapter-boost.service")
+}
+
+// unitsStateFiring is unitStateFiring for the -units list units, with extra
+// flags after them.
+func unitsStateFiring(t *testing.T, r *relay, dir string, systemd standInSystemd, at time.Time, units string, extra ...string) (int, error) {
+	t.Helper()
 	const hb = "hc.private.test"
 	getenv := func(k string) string {
 		if k == "TI_HEARTBEAT_URL" {
@@ -478,7 +485,8 @@ func unitStateFiring(t *testing.T, r *relay, dir string, systemd standInSystemd,
 	}
 	before := len(r.to(hb))
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
-		"-units", "ti-adapter-boost.service", "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		"-units", units, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	args = append(args, extra...)
 	err := run(args, getenv, func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r})
 	return len(r.to(hb)) - before, err
 }
@@ -522,9 +530,130 @@ func TestAMalformedUnitStateKeepsTheIncidentAndWithholdsTheHeartbeat(t *testing.
 	}
 }
 
-// A transitional ActiveState is a state systemd defines, and a trading unit in
-// one is not failed: as before, its incident resolves and the heartbeat is
-// pinged. Only a failed sample keeps the incident.
+// One trading unit's unusable ActiveState does not stop the backup page of
+// another unit sampled failed at the same firing: the firing still fails and
+// withholds the heartbeat, and the unusable unit's open incident is kept
+// untouched until a usable sample decides it (ADR 0019, "Alerting").
+func TestAMalformedUnitStateLeavesTheOtherUnitsBackupPageAndKeepsItsOwnIncident(t *testing.T) {
+	const engine, adapter = "ti-engine@boost.service", "ti-adapter-boost.service"
+	units := engine + "," + adapter
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	systemd.fail(adapter)
+	dir := t.TempDir()
+	at := func(i int) time.Time { return t0.Add(time.Hour + time.Duration(i)*5*time.Minute) }
+	if _, err := unitsStateFiring(t, r, dir, systemd, at(0), units); err != nil {
+		t.Fatal(err)
+	}
+	// The engine fails and its hook misses it; the adapter's answer is empty.
+	systemd.fail(engine)
+	systemd.state(adapter, "")
+	pings, err := unitsStateFiring(t, r, dir, systemd, at(1), units)
+	if err == nil || !strings.Contains(err.Error(), "ActiveState") {
+		t.Errorf("err = %v, want a failed unit check naming ActiveState", err)
+	}
+	if pings != 0 {
+		t.Errorf("the heartbeat was pinged %d times, want 0", pings)
+	}
+	for _, host := range []string{ntfyHost, pdHost} {
+		if n := pagesFor(r, host, engine); n != 1 {
+			t.Errorf("%s took %d backup pages for the failed engine, want 1", host, n)
+		}
+	}
+	if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 0 {
+		t.Errorf("%d resolves, want the adapter's incident kept: %v", n, r.to(pdHost))
+	}
+	systemd.state(adapter, "active")
+	if _, err := unitsStateFiring(t, r, dir, systemd, at(2), units); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(r.to(pdHost), `"dedup_key":"unit-failed:`+adapter+`/`+firstRun+`","event_action":"resolve"`); n != 1 {
+		t.Errorf("the adapter's kept incident was resolved %d times by its usable sample, want 1: %v", n, r.to(pdHost))
+	}
+}
+
+// A resolve-only unit (the data job) whose ActiveState is empty or unknown is
+// a soft fault: the firing neither fails nor withholds the heartbeat, and the
+// data job's open incident is kept for a usable sample to end (ADR 0019,
+// "Alerting"; docs/manual/server.md, "A failed unit").
+func TestAMalformedDataJobStateIsSoftAndKeepsItsIncident(t *testing.T) {
+	for name, state := range map[string]string{"empty": "", "unknown": "confused"} {
+		t.Run(name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.fail(dataJob)
+			dir := t.TempDir()
+			at := func(i int) time.Time { return t0.Add(time.Hour + time.Duration(i)*5*time.Minute) }
+			fire := func(i int) int {
+				t.Helper()
+				pings, err := unitsStateFiring(t, r, dir, systemd, at(i), "ti-adapter-boost.service", "-resolve-units", dataJob)
+				if err != nil {
+					t.Fatalf("firing %d: %v", i, err)
+				}
+				return pings
+			}
+			fire(0)
+			if n := pagesFor(r, pdHost, dataJob); n != 1 {
+				t.Fatalf("the data job was paged %d times, want 1", n)
+			}
+			systemd.fail()
+			systemd.state(dataJob, state)
+			if pings := fire(1); pings != 1 {
+				t.Errorf("ActiveState=%q for the data job: %d heartbeat pings, want 1", state, pings)
+			}
+			resolved := `"dedup_key":"unit-failed:` + dataJob + `/` + firstRun + `","event_action":"resolve"`
+			if n := count(r.to(pdHost), resolved); n != 0 {
+				t.Errorf("ActiveState=%q resolved the data job's incident, want it kept", state)
+			}
+			systemd.state(dataJob, "inactive")
+			fire(2)
+			if n := count(r.to(pdHost), resolved); n != 1 {
+				t.Errorf("the kept data-job incident was resolved %d times by a usable sample, want 1: %v", n, r.to(pdHost))
+			}
+		})
+	}
+}
+
+// A hook run without systemd's MONITOR_ variables names the failed run by the
+// InvocationID systemctl answers, even when the ActiveState beside it is
+// unusable: the state is not recovery evidence, but the run's identity is
+// still systemd's, so a later failed sample of the same run is the same run,
+// counted once (ADR 0019, "Alerting": each incident once).
+func TestTheHookKeepsAValidInvocationWhenTheStateIsUnusable(t *testing.T) {
+	const unit = "ti-adapter-boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	systemd.state(unit, "")
+	dir := t.TempDir()
+	at := t0.Add(time.Hour)
+	if err := notifyAt(t, r, dir, systemd, twoChannels(), at, unit); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(r.to(pdHost), `"dedup_key":"`+report.UnitFailedKey(unit, firstRun)+`"`); n != 1 {
+		t.Errorf("the hook's page is not keyed by the run systemd named (%d pages under it): %v", n, r.to(pdHost))
+	}
+	systemd.fail(unit)
+	if err := firing(t, r, dir, systemd, at.Add(5*time.Minute), unit); err != nil {
+		t.Fatal(err)
+	}
+	if n := pagesFor(r, ntfyHost, unit); n != 1 {
+		t.Errorf("ntfy took %d pages for one failed run, want 1", n)
+	}
+	_, _, repeats, _, err := loadState(filepath.Join(dir, "unit-failures.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := repeats[runsKey(report.UnitFailedKey(unit, firstRun))]; got != 0 {
+		t.Errorf("the one failed run was counted %d more times, want 0", got)
+	}
+}
+
+// A transitional ActiveState is a state systemd defines, and a monitored
+// trading unit in one is not failed: its incident resolves and the heartbeat
+// is pinged. Of the usable samples only a failed one keeps a trading unit's
+// incident; a resolve-only unit in a transitional state is left as it is
+// (docs/manual/alerts-and-dashboard.md, "The reporter itself", the row
+// `<host>: <unit> failed`).
 func TestATransitionalOrRecoveredUnitStateResolvesTheIncident(t *testing.T) {
 	for _, state := range []string{"active", "activating", "deactivating", "reloading"} {
 		t.Run(state, func(t *testing.T) {

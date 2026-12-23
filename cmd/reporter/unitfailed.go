@@ -226,7 +226,8 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 
 // failedInvocation is systemd's invocation ID of the unit's failed run: the
 // one systemd hands an OnFailure= unit (MONITOR_UNIT and
-// MONITOR_INVOCATION_ID), else the unit's current one from systemctl. When
+// MONITOR_INVOCATION_ID), else the unit's current one from systemctl (whatever
+// ActiveState it answers beside it). When
 // neither names one, the run is named by the time of the page, so the page
 // still goes: a duplicate is better than a missed failure (ADR 0019,
 // "Alerting").
@@ -234,8 +235,11 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 	if id := getenv("MONITOR_INVOCATION_ID"); getenv("MONITOR_UNIT") == unit && invocationShape.MatchString(id) {
 		return id
 	}
-	if samples, err := sampleUnits(systemctl, []string{unit}); err == nil && invocationShape.MatchString(samples[unit].invocation) {
-		return samples[unit].invocation
+	// Only the run's identity is read here, never its state: an InvocationID
+	// systemctl answered names the run even beside an unusable ActiveState,
+	// which is no recovery evidence and is not used.
+	if props, err := showUnit(systemctl, unit); err == nil && invocationShape.MatchString(props["InvocationID"]) {
+		return props["InvocationID"]
 	}
 	return "unnamed-" + at.UTC().Format("20060102T150405.000000000Z")
 }
@@ -666,13 +670,7 @@ func sampleUnitsFor(systemctl string, units []string, consequence string) (map[s
 	samples := map[string]unitSample{}
 	var failures []error
 	for _, unit := range units {
-		out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "InvocationID", unit)
-		props := map[string]string{}
-		for _, line := range strings.Split(out, "\n") {
-			if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-				props[k] = v
-			}
-		}
+		props, err := showUnit(systemctl, unit)
 		state, answered := props["ActiveState"]
 		if err != nil || !answered {
 			failures = append(failures, fmt.Errorf("reporter: systemctl show %s could not be run: %s", unit, consequence))
@@ -690,6 +688,19 @@ func sampleUnitsFor(systemctl string, units []string, consequence string) (map[s
 		samples[unit] = unitSample{failed: state == "failed", state: state, invocation: props["InvocationID"]}
 	}
 	return samples, errors.Join(failures...)
+}
+
+// showUnit is systemd's answer for unit to `systemctl show -p ActiveState -p
+// InvocationID`, as properties, and the error of the command.
+func showUnit(systemctl, unit string) (map[string]string, error) {
+	out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "InvocationID", unit)
+	props := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			props[k] = v
+		}
+	}
+	return props, err
 }
 
 // checkResolveUnits refuses, at startup, a -resolve-units name that is not a

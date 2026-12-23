@@ -454,10 +454,21 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	// A failed trading unit is paged by the OnFailure hook at the moment it
 	// fails; this firing pages a failure episode the hook missed and resolves
-	// the page of a unit not failed at the sample. A systemctl that could not
-	// be run checked nothing, so no page is resolved on its word.
-	if unitsErr == nil && len(tradingUnits)+len(resolveOnly) > 0 {
-		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), *repeat, windowNow, func(unit string) (unitSample, error) {
+	// the page of a unit not failed at the sample. A unit systemctl gave no
+	// usable answer for (it could not be run, or its ActiveState is empty or
+	// not systemd's) checked nothing: it is left out of the step, so its
+	// record is kept untouched and nothing is resolved on its word, while the
+	// units with a usable sample are still paged and resolved; unitsErr has
+	// already failed the firing, so the heartbeat is withheld (ADR 0019,
+	// "Alerting": fail closed).
+	sampledUnits := []string{}
+	for _, unit := range tradingUnits {
+		if _, ok := unitSamples[unit]; ok {
+			sampledUnits = append(sampledUnits, unit)
+		}
+	}
+	if len(sampledUnits)+len(resolveOnly) > 0 {
+		soft, hard := unitStep(unitStatePath, sampledUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), *repeat, windowNow, func(unit string) (unitSample, error) {
 			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only the data job's resolve and backup page are skipped at this firing")
 			return samples[unit], err
 		}, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, policy)
