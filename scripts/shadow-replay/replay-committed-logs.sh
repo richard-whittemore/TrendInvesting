@@ -17,8 +17,9 @@
 # The candidate tree is this checkout, so each declaration's ADR or manual
 # section is looked up in it; the committed declarations file is passed
 # only when it exists, since the engine refuses an empty one. The engine's
-# report is printed, and in a GitHub Actions run also written to the run's
-# summary page. Preserve a non-zero engine status. Even on exit 0 the
+# report alone is printed on standard output, the checks and messages on
+# standard error, and in a GitHub Actions run the report is also written to
+# the run's summary page. Preserve a non-zero engine status. Even on exit 0 the
 # report must end in a single complete PASS (fail closed, AGENTS.md rule 5).
 set -euo pipefail
 

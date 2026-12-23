@@ -17,8 +17,10 @@
 #   all fails, and the engine is never run;
 # - write-release-result.sh records that replay for a release: the report,
 #   then PASS only when the replay exited 0 and its report ends in the
-#   engine's own PASS line, else FAIL, with the result's SHA-256. It checks
-#   the report even if the replay script wrongly exits 0. A FAIL is
+#   engine's own PASS line, else FAIL, with the result's SHA-256. It judges
+#   the engine's report alone, as the nightly run does, so a checksum line
+#   for a log named FAIL... is no verdict. It checks the report even if the
+#   replay script wrongly exits 0. A FAIL is
 #   recorded and exits 0, and a result that cannot be written fails;
 # - engine-program.sh names ti-engine from ti-release's real list, beside
 #   other engine-class programs, and fails, naming nothing, on a list that
@@ -223,6 +225,20 @@ rm -rf "$work/result" && mkdir "$work/result"
 "$fake/scripts/shadow-replay/write-release-result.sh" "$work/ti-engine" "$work/result" >"$work/out" 2>&1 || fail "recording a refused replay failed: $(cat "$work/out")"
 test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = FAIL || fail "a replay refused before the engine ran is not a FAIL"
 cp "$work/a.saved" "$flogs/a-1.0.0.log"
+# The writer judges the engine's own report, the text the nightly run
+# judges, not the checksum lines printed before it: a log whose name begins
+# with FAIL passes in both.
+mv "$flogs/a-1.0.0.log" "$flogs/FAILOVER-1.0.0.log"
+printf '%s  FAILOVER-1.0.0.log\n' "$(sum_of "$flogs/FAILOVER-1.0.0.log")" >"$flogs/SHA256SUMS"
+s=0
+"$fake/scripts/shadow-replay/replay-committed-logs.sh" "$work/ti-engine" >"$work/out" 2>&1 || s=$?
+test "$s" = 0 || fail "nightly: a log named FAILOVER-1.0.0.log exited $s: $(cat "$work/out")"
+rm -rf "$work/result" && mkdir "$work/result"
+"$fake/scripts/shadow-replay/write-release-result.sh" "$work/ti-engine" "$work/result" >"$work/out" 2>&1 || fail "recording a log named FAILOVER-1.0.0.log failed: $(cat "$work/out")"
+test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = PASS || fail "a log named FAILOVER-1.0.0.log is recorded as a FAIL"
+grep -q 'FAILOVER-1.0.0.log: OK' "$work/result/shadow-replay.txt" 2>/dev/null || fail "the result does not hold the checksum check"
+mv "$flogs/FAILOVER-1.0.0.log" "$flogs/a-1.0.0.log"
+printf '%s\n' "$good_sums" >"$flogs/SHA256SUMS"
 # A replay script that exits 0 with an incomplete report must still leave
 # the writer with a FAIL (docs/manual/shadow-replay.md, "In the release
 # and nightly on main").

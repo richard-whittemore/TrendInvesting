@@ -141,8 +141,10 @@ fails the replay, even if the engine exited 0.
   `shadow-replay.txt`, the report followed by one last line, `PASS` or
   `FAIL`, and its checksum, `shadow-replay.sha256`
   (`scripts/shadow-replay/write-release-result.sh`). The attestation covers
-  both. The writer checks the report again and appends `PASS` only when
-  the replay exited 0 and the report passes the same check. Otherwise it
+  both. The writer checks the engine's report again, the same text the
+  nightly run checks (not the checksum lines printed before it, which it
+  records too), and appends `PASS` only when the replay exited 0 and the
+  report passes the same check. Otherwise it
   records `FAIL`, even if the replay could not run. The writer exits 0
   after recording either result.
   **A FAIL blocks the engine, and `operator`, which moves with it, and nothing
