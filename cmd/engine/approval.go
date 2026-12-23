@@ -155,7 +155,13 @@ func firstRunApproval(opts options, comp composition, dir string) (*event.Operat
 		return nil, err
 	}
 	if !approval.FirstRun() {
-		return nil, fmt.Errorf("engine: the approval in %s names an earlier run, %q, but %s holds no earlier run's durable log (*%s): this is a first run, approved with the starting book and no previous log (`operator approve -first-run`)", opts.approvalPath, approval.PreviousLog, dir, durableLogSuffix)
+		// An IRA's first run names its strategy: the command writes
+		// Boost's shape otherwise (ADR 0026, point 5).
+		command := "operator approve -first-run"
+		if comp.strategyID == event.TargetWeightStrategyMomentum {
+			command += " -strategy momentum"
+		}
+		return nil, fmt.Errorf("engine: the approval in %s names an earlier run, %q, but %s holds no earlier run's durable log (*%s): this is a first run, approved with the starting book and no previous log (`%s`)", opts.approvalPath, approval.PreviousLog, dir, durableLogSuffix, command)
 	}
 	if err := checkApprovalFor(opts.approvalPath, comp, approval, true); err != nil {
 		return nil, err

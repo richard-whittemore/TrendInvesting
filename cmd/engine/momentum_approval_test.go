@@ -167,6 +167,25 @@ func TestAMomentumFirstRunRefusesABoostShapedApproval(t *testing.T) {
 		t.Fatalf("a momentum first run with a Boost-shaped approval, want the first-run remedy and no previous log named: %v", err)
 	}
 
+	// A Boost-shaped approval naming an earlier run, in a folder holding
+	// none, is told the first-run command with the IRA's strategy.
+	chained := momentumOptions(t, t.TempDir())
+	chained.mode, chained.configPath = modePaper, path
+	chained.approvalPath = writeJSON(t, "chained-boost.json", event.OperatorRunApprovedPayload{
+		AccountID: "DUIRA", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + event.HashPayload([]byte("synthetic run-0")),
+		ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 2, 13, 0, 0, 0, time.UTC),
+		Boost: event.BoostStateInForce{Latched: new(false)},
+	})
+	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+	err = run(ctx, chained, io.Discard)
+	cancel()
+	if err == nil || !strings.Contains(err.Error(), "names an earlier run") || !strings.Contains(err.Error(), "`operator approve -first-run -strategy momentum`") {
+		t.Fatalf("a momentum first start with an approval naming an earlier run, want the first-run command with the strategy: %v", err)
+	}
+	if _, statErr := os.Stat(chained.logPath); !os.IsNotExist(statErr) {
+		t.Error("the refused first start left a durable log behind")
+	}
+
 	dir := t.TempDir()
 	boost := boostOptions(t, dir)
 	boost.mode, boost.configPath = modePaper, writeBoostConfiguration(t, dir, modePaper, "DU1234567")
