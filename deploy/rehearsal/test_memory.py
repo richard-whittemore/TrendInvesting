@@ -201,9 +201,11 @@ class CpuStealTests(unittest.TestCase):
     def test_a_malformed_record_fails_until_steal_has_been_low_for_fifteen_minutes(self):
         good = json.loads(self.state.read_text())
         bad = [[], dict(good, last={}), dict(good, last=[]), dict(good, high_seconds="x"), dict(good, high_seconds=True),
-               dict(good, low_seconds=-1), dict(good, low_seconds=float("nan")), dict(good, episode=1)]
+               dict(good, low_seconds=-1), dict(good, low_seconds=float("nan")), dict(good, episode=1),
+               # An integer too large for a float is corrupt, not a crash (OverflowError).
+               dict(good, high_seconds=10**400), dict(good, low_seconds=10**400)]
         bad += [dict(good, last=dict(good["last"], **{key: value})) for key, value in
-                (("boot", 1), ("uptime", "x"), ("uptime", float("nan")), ("total_ticks", None),
+                (("boot", 1), ("uptime", "x"), ("uptime", float("nan")), ("uptime", 10**400), ("total_ticks", None),
                  ("total_ticks", 1.5), ("steal_ticks", True), ("steal_ticks", -1))]
         for record in bad:
             with self.subTest(record=record):

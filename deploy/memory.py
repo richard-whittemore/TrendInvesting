@@ -68,9 +68,18 @@ def cpu_ticks(proc=Path("/proc")):
 
 
 def steal_state(text):
-    """The saved steal record's four values; ValueError when it is malformed."""
+    """The saved steal record's four values; ValueError when it is malformed.
+
+    An integer too large for a float is malformed too: math.isfinite raises
+    OverflowError on it, which would otherwise escape the corrupt-record
+    path (docs/live-trading/lessons-2026-10.md L8: a failed reading is
+    visible, never a crash or a zero).
+    """
     def number(value):
-        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        try:
+            return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        except OverflowError:
+            return False
 
     state = json.loads(text)
     if not isinstance(state, dict):
