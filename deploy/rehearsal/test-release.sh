@@ -2378,12 +2378,73 @@ done
 
 fi
 
+# The mark is on disk before the first program is replaced, and everything a
+# finished run leaves is on disk before the mark goes, so a power cut never
+# leaves replaced programs without it (docs/manual/server.md, "Installing by
+# class"). The stand-in sync logs, for each path, "PATH REPORTER MARK CURRENT":
+# the installed reporter's build, whether the mark is there, and the current
+# build at that moment. It fails for a line matching FAKE_SYNC_FAIL.
+mkdir -p "$work/shim3"
+cat >"$work/shim3/sync" <<'SHIM'
+#!/bin/bash
+if test "${1:-}" = --help; then echo 'Usage: sync [OPTION] [FILE]...'; exit 0; fi
+test $# -gt 0 || { echo "sync with no path" >>"$FAKE_SYNC_LOG"; exit 0; }
+s=0
+for a in "$@"; do
+  test -e "$a" || { echo "sync: no $a" >&2; s=1; }
+  now=$(tail -1 "$TI_PREFIX/bin/ti-reporter"); mark=unmarked
+  if test -e "$TI_PREFIX/releases/installing"; then mark=marked; fi
+  line="${a#"$TI_PREFIX"/} ${now##* } $mark $(cat "$TI_PREFIX/releases/current" 2>/dev/null)"
+  echo "$line" >>"$FAKE_SYNC_LOG"
+  # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
+  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]]; then echo "sync: error syncing $a" >&2; s=1; fi
+done
+exit "$s"
+SHIM
+chmod +x "$work/shim3/sync"
+export FAKE_SYNC_LOG=$work/sync.log
+synced() { : >"$FAKE_SYNC_LOG"; PATH="$work/shim3:$PATH" run "$@"; }
+flushed() { grep -qxF -- "$2" "$FAKE_SYNC_LOG" || fail "$1: never flushed as '$2'"; }
+marked() { test -e "$TI_PREFIX/releases/installing" && echo marked || echo unmarked; }
+
 if section state; then
+
+# A failed first snapshot leaves evidence that blocks a blind retry
+# (docs/manual/server.md, "Release state").
+fresh_server
+release_dir=$TI_PREFIX/releases
+expect "first snapshot flush" 1 "$(FAKE_SYNC_FAIL='releases/initial *' synced v1.0.0)"
+says "first snapshot flush" "$release_dir/initial was left"
+says "first snapshot flush" "retries are refused until it is checked"
+test -d "$release_dir/initial" || fail "first snapshot was lost"
+expect "retry after failed snapshot" 1 "$(run v1.0.0)"
+says "retry after failed snapshot" "current and previous are missing but a saved build exists"
+all_are "failed first snapshot" hand
+
+# Reinstalling the previous tag as a whole release must preserve its original
+# split across classes if recording the move fails (docs/manual/server.md,
+# "Installing by class" and "Release state").
+fresh_server
+expect "prepare weekend programs" 0 "$(run v1.0.0)"
+expect "prepare split build" 0 "$(run --auto-only v1.1.0)"
+expect "keep split build for rollback" 0 "$(run v1.3.0)"
+cp -R "$release_dir/v1.1.0" "$work/split"
+expect "previous.new flush on reinstall" 1 "$(FAKE_SYNC_FAIL='releases/previous.new *' synced v1.1.0)"
+says "previous.new flush on reinstall" "could not record"
+says "previous.new flush on reinstall" "$release_dir/.replaced"
+expect "current after failed flush" v1.3.0 "$(state current)"
+expect "previous after failed flush" v1.1.0 "$(state previous)"
+expect "unfinished after failed flush" marked "$(marked)"
+expect "rollback tag kept" v1.1.0 "$(cat "$release_dir/.replaced/TAG")"
+for f in .tags .starter-installed .ti-gateway-heal-installed .starter-installed.sha256 .ti-gateway-heal-installed.sha256; do
+  cmp -s "$work/split/$f" "$release_dir/.replaced/$f" || fail "previous.new flush lost $f"
+done
+expect "kept rollback build blocks retry" 1 "$(run v1.3.0)"
+says "kept rollback build blocks retry" "$release_dir/.replaced"
 
 # A temporary name left as a link must never redirect a state write
 # (docs/manual/server.md, "Release state").
 fresh_server
-release_dir=$TI_PREFIX/releases
 mkdir "$release_dir"
 for tag in v1.0.0 v1.1.0; do
   for name in current previous; do
@@ -2418,29 +2479,32 @@ cp -R "$work/rel/v1.1.0" "$release_dir/v1.1.0"
 mkdir "$release_dir/.staging"
 echo unfinished >"$release_dir/.staging/note"
 cp -R "$TI_PREFIX" "$work/saved-server"
-# Inject I/O errors after lstat, even when the test runs as root
+# Inject I/O errors even when the test runs as root
 # (docs/manual/server.md, "Release state").
 export REAL_PYTHON
 REAL_PYTHON=$(command -v python3)
 cat >"$work/path/python3" <<'STUB'
 #!/bin/bash
 if test -n "${FAIL_RECORD:-}" && test "${4:-}" = "$FAIL_RECORD"; then
-  code=$(printf '%s\n' "$3" | sed "s/^\\( *\\).* = $FAIL_AT(.*$/\\1raise OSError('disk error')/")
-  exec "$REAL_PYTHON" "$1" "$2" "$code" "$4"
+  code=$(printf '%s\n' "$3" | sed "s/$FAIL_AT(/fail_io(/g")
+  exec "$REAL_PYTHON" "$1" "$2" "def fail_io(*args, **kwargs): raise OSError('disk error')
+$code" "${@:4}"
 fi
 exec "$REAL_PYTHON" "$@"
 STUB
 chmod +x "$work/path/python3"
-for bad in from to truncated header-nul directory garbage two-lines extra-newline empty symlink dangling dots overlong nul previous rollback missing saved initial \
+for bad in installing-link neither linked-build damaged-build dangling-auto dangling-rollback linked-mark mark-stat \
+    listing build-stat releases-file releases-dangling \
+    from to truncated header-nul directory garbage two-lines extra-newline empty symlink dangling dots overlong nul previous rollback missing saved initial \
     open-current read-current open-previous read-previous read-alone; do
   fresh_server
   cp -R "$work/saved-server/." "$TI_PREFIX"
   what="release state: $bad"
-  arg=v1.3.0
+  args=(v1.3.0)
   reason="malformed $release_dir/current"
   export FAIL_RECORD='' FAIL_AT=''
   case $bad in
-    from | to | truncated | header-nul)
+    from | to | truncated | header-nul | installing-link | neither | linked-build | damaged-build)
       cp "$release_dir/current" "$release_dir/previous"
       echo preserve >"$TI_PREFIX/.starter-installed"
       case $bad in
@@ -2448,9 +2512,44 @@ for bad in from to truncated header-nul directory garbage two-lines extra-newlin
         to) header='v1.0.0 .. 1' ;;
         truncated) header='v1.0.0 1' ;;
         header-nul) header='v1.0.0 v1.1.0\000 1' ;;
+        neither) header='v1.1.0 v1.3.0 1' ;;
+        *) header='v1.0.0 v1.1.0 1' ;;
       esac
       printf '%b\nti-reporter\n' "$header" >"$release_dir/installing"
+      case $bad in
+        installing-link)
+          mv "$release_dir/installing" "$TI_PREFIX/list"
+          ln -s "$TI_PREFIX/list" "$release_dir/installing" ;;
+        linked-build | damaged-build)
+          echo preserve >"$release_dir/v1.1.0/.starter-installed"
+          echo preserve >"$release_dir/v1.1.0/.starter-installed.sha256"
+          if test "$bad" = linked-build; then
+            mv "$release_dir/v1.1.0" "$TI_PREFIX/outside"
+            ln -s "$TI_PREFIX/outside" "$release_dir/v1.1.0"
+          else
+            echo damaged >"$release_dir/v1.1.0/ti-reporter"
+          fi ;;
+      esac
       reason="malformed $release_dir/installing" ;;
+    dangling-auto | dangling-rollback | linked-mark | mark-stat)
+      case $bad in
+        dangling-auto) args=(--auto-only v1.3.0) ;;
+        dangling-rollback) args=(--rollback) ;;
+        linked-mark) ln -s moved "$release_dir/installing" ;;
+        mark-stat) FAIL_RECORD=$release_dir/installing FAIL_AT=os.lstat ;;
+      esac
+      if [[ $bad == dangling-* ]]; then ln -s missing "$release_dir/installing"; fi
+      reason="malformed $release_dir/installing" ;;
+    listing | build-stat)
+      rm "$release_dir/current" "$release_dir/previous"
+      rm -r "$release_dir/initial"
+      FAIL_RECORD=$release_dir
+      if test "$bad" = listing; then FAIL_AT=os.scandir; else FAIL_AT=entry.stat; fi
+      reason="cannot check saved builds in $release_dir" ;;
+    releases-file | releases-dangling)
+      mv "$release_dir" "$TI_PREFIX/saved"
+      if test "$bad" = releases-file; then echo preserve >"$release_dir"; else ln -s missing "$release_dir"; fi
+      reason="$release_dir is not a directory" ;;
     directory) rm "$release_dir/current"; mkdir "$release_dir/current" ;;
     garbage) chmod 0700 "$release_dir"; echo nonsense >"$release_dir/current" ;;
     two-lines) printf 'v1.0.0\nv1.1.0\n' >"$release_dir/current" ;;
@@ -2464,7 +2563,7 @@ for bad in from to truncated header-nul directory garbage two-lines extra-newlin
     previous | rollback)
       reason="malformed $release_dir/previous"
       printf 'initial\n\n' >"$release_dir/previous"
-      if test "$bad" = rollback; then arg=--rollback; fi ;;
+      if test "$bad" = rollback; then args=(--rollback); fi ;;
     missing) rm "$release_dir/current"; reason="current is missing but previous exists" ;;
     saved | initial)
       rm "$release_dir/current" "$release_dir/previous"
@@ -2478,13 +2577,15 @@ for bad in from to truncated header-nul directory garbage two-lines extra-newlin
       reason="malformed $FAIL_RECORD" ;;
   esac
   server_files >"$work/before"
-  expect "$what: refusal" nonzero "$(nonzero "$(run "$arg")")"
+  expect "$what: refusal" nonzero "$(nonzero "$(run "${args[@]}")")"
   says "$what" "$reason"
+  if grep -q 'another ti-release is running' "$work/out"; then fail "$what: reported a stale lock"; fi
   says "$what" "nothing changed"
   says "$what" "Check"
   expect "$what: --status" 0 "$(run --status)"
   says "$what: --status" "$reason"
-  expect "$what: --installed" 0 "$(run --installed)"
+  "$script" --installed >"$work/out" 2>"$work/err" || fail "$what: --installed failed"
+  grep -Fq "$reason" "$work/err" || fail "$what: --installed did not explain '$reason' on stderr"
   expect "$what: program tags" "$(for p in $programs; do echo "$p unknown"; done)" "$(cat "$work/out")"
   server_files >"$work/after"
   cmp -s "$work/before" "$work/after" || fail "$what: installed programs, kept builds or records changed"
@@ -2701,34 +2802,6 @@ fi
 
 if section durability; then
 
-# The mark is on disk before the first program is replaced, and everything a
-# finished run leaves is on disk before the mark goes, so a power cut never
-# leaves replaced programs without it (docs/manual/server.md, "Installing by
-# class"). The stand-in sync logs, for each path, "PATH REPORTER MARK CURRENT":
-# the installed reporter's build, whether the mark is there, and the current
-# build at that moment. It fails for a line matching FAKE_SYNC_FAIL.
-mkdir -p "$work/shim3"
-cat >"$work/shim3/sync" <<'SHIM'
-#!/bin/bash
-if test "${1:-}" = --help; then echo 'Usage: sync [OPTION] [FILE]...'; exit 0; fi
-test $# -gt 0 || { echo "sync with no path" >>"$FAKE_SYNC_LOG"; exit 0; }
-s=0
-for a in "$@"; do
-  test -e "$a" || { echo "sync: no $a" >&2; s=1; }
-  now=$(tail -1 "$TI_PREFIX/bin/ti-reporter"); mark=unmarked
-  if test -e "$TI_PREFIX/releases/installing"; then mark=marked; fi
-  line="${a#"$TI_PREFIX"/} ${now##* } $mark $(cat "$TI_PREFIX/releases/current" 2>/dev/null)"
-  echo "$line" >>"$FAKE_SYNC_LOG"
-  # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
-  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]]; then echo "sync: error syncing $a" >&2; s=1; fi
-done
-exit "$s"
-SHIM
-chmod +x "$work/shim3/sync"
-export FAKE_SYNC_LOG=$work/sync.log
-synced() { : >"$FAKE_SYNC_LOG"; PATH="$work/shim3:$PATH" run "$@"; }
-flushed() { grep -qxF -- "$2" "$FAKE_SYNC_LOG" || fail "$1: never flushed as '$2'"; }
-marked() { test -e "$TI_PREFIX/releases/installing" && echo marked || echo unmarked; }
 # Each record reaches disk before its rename and the directory before the
 # next step, including recovery (docs/manual/server.md, "Release state").
 for at in previous.new previous current.new current recovery; do
