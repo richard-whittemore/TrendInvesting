@@ -2,6 +2,7 @@
 (docs/development.md, "What CI runs"). Reads the Makefile and ci.yml as text, in the plain form both are written in;
 a form it cannot read counts as a check no job runs, so it fails. Also the coverage floor, which only the Makefile
 sets."""
+import json
 import os
 from pathlib import Path
 import re
@@ -9,12 +10,14 @@ import subprocess
 import tempfile
 import unittest
 
+from test_deploy_shards import SHARD_IDS, SHARDS
+
 ROOT = Path(__file__).resolve().parents[2]
 # What make check must run (AGENTS.md, rule 2; docs/development.md, "What CI runs"): a check removed from the
 # Makefile's lists fails here, and is removed from this one only on purpose.
 CHECKS = ("deps", "fmt-check", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
           "test", "coverage", "vuln", "build", "adapter-lint", "ibkr-test", "marketdata-full-test",
-          "research-test", "deploy-test", "mutation-test", "release-tag-test",
+          "research-test", "deploy-test", "deploy-shards-check", "mutation-test", "release-tag-test",
           "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test", "ci-jobs-test")
 RUN = re.compile(r"(?:\./scripts/isolated-tmp/run\.sh )?make ([a-z0-9-]+)")
 
@@ -65,6 +68,55 @@ def targets_run(job):
     return found
 
 
+# The only keys a shard's job may hold, and its test step whole: a key spelled any other way, a condition among
+# them, is then refused without having to be recognised.
+SHARD_JOB_KEYS = ["name", "strategy", "concurrency", "runs-on", "steps"]
+SHARD_TEST_STEP = """name: Run the deploy tests
+        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}"""
+
+DEPLOY_GATE = """    concurrency:
+      group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+    needs: [deploy-amd64-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: List jobs for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
+      - name: Require every deploy shard
+        env:
+          SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
+        run: python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
+"""
+
+
+def deploy_targets(found):
+    """Only count the matrix when its whole strategy and its always-running gate match the expected form."""
+    gate = [line for line in found["deploy-amd64"] if line.strip()]
+    job = [line for line in found["deploy-amd64-shard"] if line.strip()]
+    if gate != DEPLOY_GATE.splitlines() or "    name: deploy-amd64-shard (${{ matrix.shard }})" not in job:
+        return set()
+    keys = [line[4:].split(":", 1)[0] for line in job if re.match(r"    \S", line)]
+    if keys != SHARD_JOB_KEYS or SHARD_TEST_STEP.splitlines() not in [
+            step.splitlines() for step in re.split(r"(?m)^      - ", "\n".join(job))]:
+        return set()
+    # Job keys start at four spaces. Keep every more deeply indented line, including unexpected matrix keys.
+    strategy = re.findall(r"^    strategy:.*(?:\n {5}.*)*", "\n".join(job), re.M)
+    if strategy != [
+            "    strategy:\n      fail-fast: false\n      matrix:\n        shard: [" + ", ".join(SHARD_IDS) + "]"]:
+        return set()
+    return set().union(*(targets_run([line.replace("${{ matrix.shard }}", n) for line in job]) for n in SHARD_IDS))
+
+
 def unrun(makefile, workflow):
     """make check's targets that no job `go` needs runs: all of them, if a setting of the whole workflow could hide a
     failure."""
@@ -72,6 +124,8 @@ def unrun(makefile, workflow):
     if re.search(r"(?m)^defaults:|MAKEFLAGS", workflow.split("\njobs:\n", 1)[0]):
         found = dict.fromkeys(found, [])
     run = set().union(*(targets_run(found[name]) for name in needed(workflow)))
+    if "deploy-amd64" in needed(workflow):
+        run.update(deploy_targets(found))
     covered = set().union(*(checks(makefile, target) for target in run))
 
     def missing(target):
@@ -175,20 +229,109 @@ class CIJobsTest(unittest.TestCase):
                 self.assertNotEqual(required_check(self.changed(self.workflow, old, new)), expected_check())
 
     def test_every_job_is_needed_by_the_required_check(self):
-        self.assertEqual(set(jobs(self.workflow)) - {"go"}, set(needed(self.workflow)))
+        self.assertEqual(set(jobs(self.workflow)) - {"go", "deploy-amd64-shard"}, set(needed(self.workflow)))
 
     def test_a_check_no_job_runs_is_found(self):
         makefile = re.sub(r"(?m)^(check-run: check-main .*)$", r"\1 new-check", self.makefile)
         self.assertEqual(unrun(makefile, self.workflow), {"new-check"})
 
     def test_a_job_that_no_longer_runs_or_gates_its_checks_is_found(self):
-        run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test\n"
-        for new in ("        run: ./scripts/isolated-tmp/run.sh make deploy-test || true\n",
+        run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}\n"
+        for new in (run.rstrip() + " || true\n",
                     "        if: false\n" + run, "        continue-on-error: true\n" + run, ""):
             with self.subTest(new=new):
-                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, run, new)), {"deploy-test"})
+                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, run, new)), set(SHARDS))
         self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
-                                                           "marketdata-amd64,")), {"deploy-test"})
+                                                           "marketdata-amd64,")), set(SHARDS))
+
+    def test_the_deploy_inventory_check_runs(self):
+        self.assertIn("\ndeploy-shards-check:\n\tcd scripts/ci-jobs && python3 -m unittest test_deploy_shards\n",
+                      self.makefile)
+
+    def test_blank_lines_inside_the_strategy_are_ignored(self):
+        workflow = self.changed(self.workflow, "      matrix:\n", "      matrix:\n\n")
+        self.assertEqual(unrun(self.makefile, workflow), set())
+
+    def test_the_summary_reads_this_attempt_and_checks_the_named_shards(self):
+        for part in ("    name: deploy-amd64-shard (${{ matrix.shard }})",
+                     "      actions: read",
+                     "          GH_TOKEN: ${{ github.token }}",
+                     " --paginate", "/attempts/$GITHUB_RUN_ATTEMPT",
+                     "python3 scripts/ci-jobs/check_deploy.py"):
+            with self.subTest(part=part):
+                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, part, "")), set(SHARDS))
+
+    def test_an_incomplete_matrix_or_weakened_summary_is_found(self):
+        matrix = "        shard: [" + ", ".join(SHARD_IDS) + "]"
+        for old, new in ((matrix, "        shard: [1]"),
+                         (matrix, matrix + "\n        exclude: [{shard: 1}]"),
+                         (matrix, matrix + "\n\n        exclude: [{shard: 7}]"),
+                         (matrix, matrix + "\n\n        include: [{shard: 8}]"),
+                         ("    needs: [deploy-amd64-shard]", "    needs: []"),
+                         ("SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}", "SHARDS_RESULT: success")):
+            with self.subTest(new=new):
+                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
+
+    def test_only_the_build_shard_caches_go(self):
+        job = jobs(self.workflow)["deploy-amd64-shard"]
+        self.assertEqual([line.strip() for line in job if line.strip().startswith("cache:")],
+                         ["cache: ${{ matrix.shard == 1 }}"])
+
+    def check_summary(self, result, pages, passes):
+        gate = [line for line in jobs(self.workflow)["deploy-amd64"] if line.strip()]
+        self.assertEqual(gate, DEPLOY_GATE.splitlines())
+        command = gate[-1].split("run: ", 1)[1]
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "deploy-jobs.json").write_text(json.dumps(pages))
+            run = subprocess.run(["sh", "-ec", command], cwd=ROOT, capture_output=True, text=True,
+                                 env=dict(os.environ, SHARDS_RESULT=result, RUNNER_TEMP=folder))
+            self.assertEqual(run.returncode == 0, passes, run.stderr)
+
+    def test_only_success_passes_the_deploy_summary(self):
+        shards = [{"name": f"deploy-amd64-shard ({n})", "status": "completed", "conclusion": "success"}
+                  for n in SHARD_IDS]
+        go = {"name": "go", "status": "in_progress", "conclusion": None}
+
+        def pages(*lists):
+            total = sum(len(jobs) for jobs in lists)
+            return [{"total_count": total, "jobs": list(jobs)} for jobs in lists]
+
+        for result in ("success", "failure", "cancelled", "skipped", ""):
+            with self.subTest(result=result):
+                self.check_summary(result, pages([go, *shards[:3]], shards[3:]), result == "success")
+        for conclusion in ("cancelled", "failure", "skipped", None):
+            with self.subTest(conclusion=conclusion):
+                last = dict(shards[-1], conclusion=conclusion)
+                self.check_summary("success", pages([*shards[:-1], last]), False)
+        for status in ("in_progress", "queued", None, "missing"):
+            with self.subTest(status=status):
+                last = dict(shards[-1], status=status)
+                if status == "missing":
+                    del last["status"]
+                self.check_summary("success", pages([*shards[:-1], last]), False)
+        with self.subTest(case="missing"):
+            self.check_summary("success", pages(shards[:-1]), False)
+        with self.subTest(case="duplicate across pages"):
+            self.check_summary("success", pages([go, *shards[:3]], shards[2:]), False)
+        with self.subTest(case="unexpected shard"):
+            extra = {"name": "deploy-amd64-shard (8)", "status": "completed", "conclusion": "success"}
+            self.check_summary("success", pages([*shards, extra]), False)
+        with self.subTest(case="a page is missing"):
+            whole = pages([go, *shards[:3]], shards[3:])
+            whole[0]["total_count"] += 5
+            whole[1]["total_count"] += 5
+            self.check_summary("success", whole, False)
+        with self.subTest(case="pages disagree on the total"):
+            whole = pages([go, *shards[:3]], shards[3:])
+            whole[1]["total_count"] += 1
+            self.check_summary("success", whole, False)
+        for malformed in ({}, [], [{"jobs": shards}], [{"total_count": "8", "jobs": shards}],
+                          [{"total_count": 7, "jobs": "x"}], [{"total_count": 7, "jobs": [*shards[:-1], "x"]}],
+                          [{"total_count": 7.0, "jobs": shards}], [{"total_count": True, "jobs": shards[:1]}],
+                          [{"total_count": 8, "jobs": [*shards, "x"]}],
+                          [{"total_count": 8, "jobs": [*shards, {"conclusion": "success"}]}]):
+            with self.subTest(malformed=malformed):
+                self.check_summary("success", malformed, False)
 
     def test_the_fourteen_month_run_is_not_taken_for_the_two_year_one(self):
         # go-arm64 runs the same suite on the shorter fixture.
@@ -197,8 +340,22 @@ class CIJobsTest(unittest.TestCase):
         self.assertIn("\nmarketdata-full-test: export TI_MOMENTUM_MEMORY_FULL = 1\n"
                       "marketdata-full-test:\n\t$(MAKE) marketdata-test\n", self.makefile)
 
+    def test_a_condition_on_a_shard_or_its_test_step_is_found_however_written(self):
+        job = "  deploy-amd64-shard:\n"
+        step = "      - name: Run the deploy tests\n"
+        run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}\n"
+        for old, new in ((run, '        "if": matrix.shard != 2\n' + run),
+                         (run, "        'if': matrix.shard != 2\n" + run),
+                         (run, "        if : matrix.shard != 2\n" + run),
+                         (run, run + '        "continue-on-error": true\n'),
+                         (step, '      - "if": false\n        name: Run the deploy tests\n'),
+                         (job, job + '    "if": false\n'),
+                         (job, job + "    if : false\n")):
+            with self.subTest(new=new):
+                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
+
     def test_a_setting_that_could_hide_a_failed_make_is_found(self):
-        job = "  deploy-amd64:\n"
+        job = "  deploy-amd64-shard:\n"
         step = "      - name: Run the deploy tests\n"
         for old, new in ((job, job + "    defaults:\n      run:\n        shell: bash +e {0}\n"),
                          (job, job + "    container: example\n"),
@@ -207,7 +364,8 @@ class CIJobsTest(unittest.TestCase):
                          ("\nenv:\n", "\nenv:\n  MAKEFLAGS: -i\n"),
                          ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
             with self.subTest(new=new):
-                self.assertIn("deploy-test", unrun(self.makefile, self.changed(self.workflow, old, new)))
+                missing = unrun(self.makefile, self.changed(self.workflow, old, new))
+                self.assertTrue(set(SHARDS).issubset(missing), missing)
 
     def test_adapter_test_runs_both_adapter_suites(self):
         self.assertEqual(adapter_suites(self.makefile), ADAPTER_SUITES)
@@ -271,6 +429,126 @@ class CoverageFloorTest(unittest.TestCase):
                 run = self.check(1000, COVERAGE_MIN=floor)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn("not a plain number", run.stderr)
+
+
+class DownloadRetryTest(unittest.TestCase):
+    """Every fetch of a pinned linter or tool is tried again after a failure, and a checksum mismatch still fails
+    (docs/development.md, "Retried downloads")."""
+
+    def commands(self, path, pattern):
+        """The lines of path that match pattern, comments left out, continuation lines joined."""
+        text = re.sub(r"\\\n\s*", "", (ROOT / path).read_text())
+        return [line.strip() for line in text.splitlines()
+                if re.search(pattern, line) and not line.lstrip().startswith("#")]
+
+    def downloads(self, workflow):
+        """(how many fetches the workflow text makes, the ones not retried or not checksummed)."""
+        found, bad = 0, []
+        lines = [line.strip() for line in workflow.splitlines()]
+        # Either would let a failed checksum pass.
+        bad += [line for line in lines if re.search(r"continue-on-error|^(- )?shell:|\bset\b.*\+[A-Za-z]*e|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b", line)]
+        for number, line in enumerate(lines):
+            if re.match(r"(run: )?(curl|wget) ", line):
+                found += 1
+                fetch = re.match(r"curl --retry 3 --retry-delay 5 --retry-all-errors "
+                                 r"--connect-timeout 30 --max-time 300 -fsSLo (([a-z]+)\.tar\.[a-z]+) ", line)
+                check = fetch and 'echo "${{{}_SHA256}}  {}" | sha256sum -c -'.format(fetch[2].upper(), fetch[1])
+                if not fetch or lines[number + 1] != check:
+                    bad.append(line)
+        return found, bad
+
+    def test_every_workflow_download_retries_and_is_checksummed(self):
+        found = 0
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            count, bad = self.downloads(path.read_text())
+            found += count
+            with self.subTest(file=path.name):
+                self.assertEqual(bad, [])
+        self.assertEqual(found, 3)
+
+    def test_an_ignored_checksum_failure_is_found(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        check = 'echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -\n'
+        self.assertEqual(workflow.count(check), 1)
+        step = "      - name: Install pinned shellcheck\n"
+        for old, new in ((check, check.rstrip() + " || true\n"),
+                         (check, check.rstrip() + "; true\n"),
+                         (check, check.replace("ACTIONLINT_SHA256", "OTHER_SHA256")),
+                         (check, check.replace("actionlint.tar.gz", "other.tar.gz")),
+                         (check, "set +e\n          " + check),
+                         (check, "set +o errexit\n          " + check),
+                         (check, "set +eu\n          " + check),
+                         (check, "set +ex\n          " + check),
+                         (check, "set -u +e\n          " + check),
+                         (check, "set +Ee\n          " + check),
+                         (check, "set +o  errexit\n          " + check),
+                         (check, "shopt -u -o errexit\n          " + check),
+                         (step, step.replace("- name:", "- shell: bash {0}\n        name:")),
+                         (step, step + "        shell: bash {0}\n"),
+                         (step, step + "        continue-on-error: true\n")):
+            with self.subTest(new=new):
+                self.assertIn(old, workflow)
+                self.assertNotEqual(self.downloads(workflow.replace(old, new))[1], [])
+
+    def test_every_pip_install_retries_and_requires_hashes(self):
+        for path, pattern in (("scripts/ruff/ruff.sh", r"-m pip install"),
+                              ("scripts/mutation/run.py", r'"pip", "install"')):
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                start = re.search(pattern, text).start()
+                command = text[start:start + 250]
+                self.assertRegex(command, r'--retries(", "| )5\b')
+                self.assertIn("--require-hashes", command)
+
+    def test_the_jobs_that_run_go_tools_fetch_them_first_with_retries(self):
+        for workflow, job, first_use in (("ci.yml", "go-amd64", "make check-main"),
+                                         ("mutation.yml", "mutation", "make mutation")):
+            with self.subTest(workflow=workflow):
+                lines = "\n".join(jobs((ROOT / ".github/workflows" / workflow).read_text())[job])
+                self.assertIn("run: ./scripts/go-mod-download.sh\n", lines)
+                self.assertLess(lines.index("run: ./scripts/go-mod-download.sh\n"), lines.index(first_use + "\n"))
+
+    def download(self, failures, message="dial tcp: i/o timeout", stalls=0):
+        """go-mod-download.sh with a stand-in go that fails the first `failures` times: (exit status, tries, waits)."""
+        with tempfile.TemporaryDirectory() as folder:
+            for name, body in (("go", 'echo "$*" >> "$LOG/go.log"\n'
+                                      'test "$(wc -l < "$LOG/go.log")" -gt "$FAILURES" && exit 0\n'
+                                      'echo "$MESSAGE" >&2\nexit 1\n'),
+                               ("sleep", 'echo "$1" >> "$LOG/sleep.log"\n'),
+                               # Ends the first STALLS attempts as timeout(1) ends a command past its deadline.
+                               ("timeout", 'echo "$1" >> "$LOG/timeout.log"\nshift\n'
+                                           'test "$(wc -l < "$LOG/timeout.log")" -le "$STALLS" && exit 124\n'
+                                           'exec "$@"\n')):
+                Path(folder, name).write_text("#!/bin/sh\n" + body)
+                Path(folder, name).chmod(0o755)
+            run = subprocess.run([ROOT / "scripts/go-mod-download.sh"], capture_output=True, text=True,
+                                 env=dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"], LOG=folder,
+                                          FAILURES=str(failures), MESSAGE=message, STALLS=str(stalls)))
+            read = lambda name: Path(folder, name).read_text().split("\n")[:-1] if Path(folder, name).exists() else []
+            self.assertLessEqual(set(read("go.log")), {"mod download"}, run.stderr)
+            self.deadlines = read("timeout.log")
+            return run.returncode, len(read("go.log")), read("sleep.log")
+
+    def test_a_download_that_fails_is_tried_three_times_with_backoff(self):
+        self.assertEqual(self.download(0), (0, 1, []))
+        self.assertEqual(self.download(2), (0, 3, ["5", "10"]))
+        self.assertEqual(self.download(3), (1, 3, ["5", "10"]))
+
+    def test_no_integrity_failure_is_tried_again(self):
+        for message in ("verifying module: checksum mismatch", "zip: checksum error", "SECURITY ERROR",
+                        "verifying github.com/x/y@v1.0.0: bad response", "missing go.sum entry for module",
+                        "malformed go.sum"):
+            with self.subTest(message=message):
+                self.assertEqual(self.download(1, message), (1, 1, []))
+
+    def test_every_attempt_has_a_deadline_and_a_stalled_one_is_tried_again(self):
+        self.assertEqual(self.download(0, stalls=1), (0, 1, ["5"]))
+        self.assertEqual(self.deadlines, ["300", "300"])
+        self.assertEqual(self.download(0, stalls=3), (1, 0, ["5", "10"]))
+        self.assertEqual(self.deadlines, ["300", "300", "300"])
+
+    def test_a_checksum_mismatch_is_not_tried_again(self):
+        self.assertEqual(self.download(1, "verifying module: checksum mismatch\nSECURITY ERROR"), (1, 1, []))
 
 
 if __name__ == "__main__":
