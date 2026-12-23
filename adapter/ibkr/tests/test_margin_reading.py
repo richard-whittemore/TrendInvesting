@@ -201,6 +201,22 @@ class ReadingTests(unittest.TestCase):
         self.at(loop, 9, 50)
         self.assertEqual(len(self.sent()), 1)
 
+    def test_underflow_skips_the_tick_but_genuine_zero_excess_is_sent(self):
+        loop = self.started()
+        net = (ACCOUNT, "NetLiquidation", "100000", "USD")
+        for n, excess in enumerate(("1E-320", "-1E-320", "1E-400", "-1E-400")):
+            with self.subTest(excess=excess):
+                self.fake.summary = [net, (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                before = len(self.sent())
+                self.at(loop, 9, 35 + 5 * n)
+                self.assertEqual(len(self.sent()), before)
+                self.assertTrue(loop.ready())
+        self.fake.summary = [net, (ACCOUNT, "ExcessLiquidity", "0.00", "USD")]
+        before = len(self.sent())
+        self.at(loop, 9, 55)
+        self.assertEqual(len(self.sent()), before + 1)
+        self.assertEqual(self.sent()[-1]["payload"]["excess_liquidity"], 0)
+
     def test_a_missing_foreign_or_unparseable_value_sends_nothing_and_waits_for_the_next_tick(self):
         loop = self.started()
         net, excess = (ACCOUNT, "NetLiquidation", "100000.00", "USD"), (ACCOUNT, "ExcessLiquidity", "63000.00", "USD")

@@ -128,16 +128,19 @@ The rules have not changed:
   - any of its rows that is not a number;
   - two different amounts for it in one download. The same amount
     written two ways (`512.30` and `512.300`) is not a difference.
-- **The margin ratio.** If net liquidation or Excess Liquidity is too
-  large for the engine's 64-bit floating-point numbers, that balance is
-  unreadable. When IBKR's net liquidation at the read is positive, the
-  adapter also divides Excess Liquidity by it using those same numbers.
-  If the result is not finite, Excess Liquidity is unreadable, and the log
-  says so (`excess-liquidity unreadable: its ratio to net liquidation is
-  not finite`). A positive net liquidation so small that it is zero in
-  those numbers is itself unreadable (`net-liquidation unreadable: positive
-  but zero in the engine's numbers`). Either way the account read is
-  incomplete and is handled like any other unreadable balance: no margin
+- **The margin ratio.** The adapter checks each US dollar balance even
+  when the other is missing or unusable. A balance too large for the
+  engine's 64-bit floating-point numbers is unreadable. If positive net
+  liquidation or nonzero Excess Liquidity rounds to zero, that balance
+  is also unreadable (`net-liquidation unreadable: positive but zero in
+  the engine's numbers`, for example). When both balances are usable and
+  IBKR's net liquidation at the read is positive, the adapter divides
+  Excess Liquidity by it using those same numbers. If the ratio is not
+  finite or underflows to zero, the adapter marks Excess Liquidity
+  unreadable and logs why (`its ratio to net liquidation is not finite`
+  or `its ratio to net liquidation underflows to zero`). A genuine zero
+  Excess Liquidity stays readable.
+  An unreadable balance makes the account read incomplete. No margin
   reading is sent that tick, the reconciliation at start or after a
   reconnect stops the adapter, and the day's broker snapshot is read again
   and then refused ("What can go wrong" below). Nothing is sized from that
@@ -677,10 +680,10 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   is made. A failed reading never stops the adapter, never counts as an
   incomplete account read and asks for no reconciliation. IBKR's "not set"
   marker (a figure of about 1.8 followed by 308 digits) counts as no value.
-  With positive net liquidation, the adapter also refuses the whole reading
-  if Excess Liquidity divided by net liquidation is not finite in the
-  engine's arithmetic. Zero or negative net liquidation passes through
-  as read and makes the alarm urgent without a division.
+  The same balance and margin ratio checks described under "The margin
+  ratio" above apply here, including refusal on underflow to zero.
+  Zero or negative net liquidation passes through as read and makes the
+  alarm urgent without a division.
 - **A download IBKR never finishes stops the readings**, often for the rest
   of the day. IBKR's late figures would carry no request number, so a new
   reading on that connection could pass off old figures as new ones (ADR 0025,

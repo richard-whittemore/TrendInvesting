@@ -167,29 +167,38 @@ before a link change."""
 def margin_balance_problems(balances):
     """Return each balance tag the engine cannot use for its margin alarm, with why (ADR 0019, amended 2026-10-18).
 
-    Decided on the floats the engine receives, as Gate.cushion does: it
-    divides Excess Liquidity by net liquidation only when the transmitted
-    net liquidation is positive. A positive figure that is zero as a float
-    marks net liquidation unavailable; a ratio that is not finite marks
-    Excess Liquidity unavailable. A non-finite balance is unavailable itself.
-    Either way the reading has an unread component, so no caller uses it
-    (ADR 0019: an unavailable balance is not zero).
+    Check each USD balance independently for non-finite values. Positive
+    net liquidation and nonzero Excess Liquidity must also survive conversion
+    to float without rounding to zero. As in Gate.cushion, divide the transmitted
+    floats only for positive net liquidation. A non-finite ratio or one
+    that underflows to zero makes Excess Liquidity unreadable. Either way
+    the reading has an unread component, so no caller uses it (ADR 0019: an
+    unavailable balance is not zero).
     """
-    tags = (NET_LIQUIDATION, EXCESS_LIQUIDITY)
-    problems = {tag: None for tag in tags if tag in balances and not math.isfinite(float(balances[tag].amount))}
-    if problems or any(tag not in balances or balances[tag].currency != BASE_CURRENCY for tag in tags):
-        return problems
-    net, excess = (balances[tag].amount for tag in tags)
-    n, e = float(net), float(excess)
-    if net > 0 and n == 0:
-        problems[NET_LIQUIDATION] = "positive but zero in the engine's numbers"
+    problems, usable = {}, {}
+    for tag in (NET_LIQUIDATION, EXCESS_LIQUIDITY):
+        balance = balances.get(tag)
+        if balance is None or balance.currency != BASE_CURRENCY:
+            continue
+        value = float(balance.amount)
+        if not math.isfinite(value):
+            problems[tag] = None
+        elif tag == NET_LIQUIDATION and balance.amount > 0 and value == 0:
+            problems[tag] = "positive but zero in the engine's numbers"
+        elif tag == EXCESS_LIQUIDITY and balance.amount != 0 and value == 0:
+            problems[tag] = "nonzero but zero in the engine's numbers"
+        else:
+            usable[tag] = value
+    if len(usable) != 2 or usable[NET_LIQUIDATION] <= 0:
         return problems
     try:
-        finite = not n > 0 or math.isfinite(e / n)
+        ratio = usable[EXCESS_LIQUIDITY] / usable[NET_LIQUIDATION]
     except OverflowError:
-        finite = False
-    if not finite:
+        ratio = math.inf
+    if not math.isfinite(ratio):
         problems[EXCESS_LIQUIDITY] = "its ratio to net liquidation is not finite"
+    elif ratio == 0 and usable[EXCESS_LIQUIDITY] != 0:
+        problems[EXCESS_LIQUIDITY] = "its ratio to net liquidation underflows to zero"
     return problems
 
 

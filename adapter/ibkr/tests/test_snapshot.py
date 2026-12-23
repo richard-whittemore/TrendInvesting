@@ -141,6 +141,28 @@ class BrokerSnapshotTests(unittest.TestCase):
                     self.assertEqual(record.payload["excess_liquidity"], 0)
                     self.assertEqual(record.payload["read_net_liquidation"], 1e-307)
 
+    def test_only_excess_is_unreadable_when_it_or_its_ratio_underflows(self):
+        for excess in ("1E-320", "-1E-320", "1E-400", "-1E-400"):
+            with self.subTest(excess=excess):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", "100000", "USD"), (ACCOUNT, "TotalCashValue", "1", "USD"),
+                                  (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                reading = read_account(h.conn)
+                self.assertEqual(reading.unread, {"excess-liquidity"})
+                for record in (broker_snapshot_record(reading, True, why=WHY),
+                               broker_snapshot_record(reading, False, close=CLOSE, net_liquidation=1)):
+                    self.assertEqual(record.payload["unreadable"], ["excess-liquidity"])
+                    self.assertEqual(record.payload["excess_liquidity"], 0)
+                    self.assertEqual(record.payload["read_net_liquidation"], 100000)
+
+    def test_genuine_zero_excess_is_readable(self):
+        h = connected()
+        h.fake.summary = [(ACCOUNT, "NetLiquidation", "100000", "USD"), (ACCOUNT, "TotalCashValue", "1", "USD"),
+                          (ACCOUNT, "ExcessLiquidity", "0.00", "USD")]
+        payload = broker_snapshot_record(read_account(h.conn), True, why=WHY).payload
+        self.assertEqual(payload["unreadable"], [])
+        self.assertEqual(payload["excess_liquidity"], 0)
+
     def test_the_log_names_a_non_finite_margin_ratio(self):
         h = connected()
         h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-307", "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
@@ -157,6 +179,19 @@ class BrokerSnapshotTests(unittest.TestCase):
             reading = read_account(h.conn)
         self.assertEqual(reading.unread, {"net-liquidation"})
         self.assertIn("net-liquidation unreadable: positive but zero in the engine's numbers", " ".join(log.output))
+
+    def test_unusable_excess_does_not_hide_underflowed_net_liquidation(self):
+        for excess in ([], [(ACCOUNT, "ExcessLiquidity", "1", "EUR")], [(ACCOUNT, "ExcessLiquidity", "1E999", "USD")],
+                       [(ACCOUNT, "ExcessLiquidity", "1E-400", "USD")]):
+            with self.subTest(excess=excess):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-400", "USD"),
+                                  (ACCOUNT, "TotalCashValue", "1", "USD")] + excess
+                reading = read_account(h.conn)
+                payload = broker_snapshot_record(reading, True, why=WHY).payload
+                self.assertEqual(payload["unreadable"], ["excess-liquidity", "net-liquidation"])
+                with self.assertRaisesRegex(ValueError, "net-liquidation could not be read"):
+                    account_snapshot_record(reading, CLOSE)
 
     def test_non_positive_net_and_finite_ratios_stay_readable(self):
         for net in ("0", "-12.50", "-1E-307", "1E-305", "1000"):
