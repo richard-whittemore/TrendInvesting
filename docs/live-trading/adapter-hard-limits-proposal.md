@@ -193,8 +193,13 @@ read before it, and a filled buy's reservation is released only when a
 complete read shows cash fallen by at least its cost. An observed change
 is used at most once: the reservations it releases (and the proceeds it
 counts) together may not exceed it, so ten filled buys cannot each be
-released by one fall that covers three, and a manual buy, fee or
-withdrawal in the same gap releases nothing. The Boost holdings test
+released by one fall that covers three. Nothing ties a cash change to
+one execution, and a withdrawal, deposit, distribution or fee in the
+same gap would move cash too, so a change counts only when the
+executions and commissions IBKR reported in that gap explain all of it;
+any change they do not explain releases and counts nothing, and a buy
+that then does not fit stops and pages. These cases belong in the paper
+proof (Migration, step 3). The Boost holdings test
 below uses holdings the same once-only way. Anything less
 keeps the buy reserved and the proceeds uncounted, and a buy that then
 does not fit stops and pages. How IBKR's cash moves after a fill must be
