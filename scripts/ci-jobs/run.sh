@@ -21,6 +21,10 @@ unset PYTHONPATH
 cd "$here"
 
 if ! test -d "$dir"; then
+  case ${TI_WHEEL_DIR:-/} in
+    /*) ;;
+    *) echo "run.sh: TI_WHEEL_DIR must be an absolute path: $TI_WHEEL_DIR" >&2; exit 1 ;;
+  esac
   if test -n "${TI_WHEEL_DIR:-}" && ! test -f "$TI_WHEEL_DIR/ruamel_yaml-$version-py3-none-any.whl"; then
     echo "run.sh: TI_WHEEL_DIR $TI_WHEEL_DIR holds no ruamel.yaml $version wheel" >&2
     exit 1

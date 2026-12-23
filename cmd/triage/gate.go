@@ -37,9 +37,9 @@ import (
 // folders it needs, with an environment the job builds whole: an empty
 // home, the module cache read-only and offline, Go's vulnerability
 // database from a file, the pinned Python wheels read-only, and no token of
-// any kind. Each command runs over a
-// fresh copy of one commit (a check's) or of the worktree as the session
-// left it (a session's command, serveTools), which the gate user itself
+// any kind. Each command runs over a fresh copy of one commit (a check's)
+// or of the worktree as the session left it (a session's command,
+// serveTools), which the gate user itself
 // unpacks and makes a repository, so git, run as the gate user, owns what
 // it reads; the gate user never touches the job's clone or worktree, and
 // the job never enters a copy or runs anything from it.

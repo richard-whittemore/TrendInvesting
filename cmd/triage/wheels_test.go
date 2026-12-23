@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The gate has no network, so its commands are pointed at the folder of
@@ -33,12 +34,16 @@ func TestTheGateCommandReadsThePinnedWheels(t *testing.T) {
 
 // pipStandIn records pip's command and writes the wheel it was asked for.
 type pipStandIn struct {
-	argv []string
-	err  error
+	argv     []string
+	env      []string
+	deadline time.Time
+	err      error
 }
 
-func (p *pipStandIn) Run(_ context.Context, _ string, _ []string, name string, args ...string) (string, error) {
+func (p *pipStandIn) Run(ctx context.Context, _ string, env []string, name string, args ...string) (string, error) {
 	p.argv = append([]string{name}, args...)
+	p.env = env
+	p.deadline, _ = ctx.Deadline()
 	if p.err != nil {
 		return "", p.err
 	}
@@ -59,9 +64,18 @@ func TestTheJobFetchesThePinnedWheelsHashChecked(t *testing.T) {
 	}
 	write(t, root, "wheels/old.whl", "old")
 	pip := &pipStandIn{}
-	w := &gitWorkspace{run: pip, gate: &gateBox{root: root}}
+	w := &gitWorkspace{run: pip, env: []string{"HOME=/Users/job", "PATH=/Users/job/bin:/usr/bin"},
+		gate: &gateBox{root: root, path: "/usr/bin"}}
+	start := time.Now()
 	if err := w.fetchWheels(context.Background(), tree); err != nil {
 		t.Fatal(err)
+	}
+	// The gate's own python3 installs the wheels, so the same one fetches them.
+	if !slices.Contains(pip.env, "PATH=/usr/bin") || slices.Contains(pip.env, "PATH=/Users/job/bin:/usr/bin") {
+		t.Errorf("pip ran with %q, want the gate's PATH alone", pip.env)
+	}
+	if pip.deadline.IsZero() || pip.deadline.After(start.Add(wheelTimeout+time.Second)) {
+		t.Errorf("the download's deadline %v is not bounded by %v", pip.deadline, wheelTimeout)
 	}
 	command := strings.Join(pip.argv, " ")
 	for _, want := range []string{"python3 -I -m pip download", "--retries 5", "--require-hashes",
@@ -86,9 +100,10 @@ func TestAFailedWheelDownloadIsAnError(t *testing.T) {
 	tree, root := t.TempDir(), t.TempDir()
 	write(t, tree, toolRequirements[0], "x==1\n")
 	write(t, root, "wheels/old.whl", "old")
-	w := &gitWorkspace{run: &pipStandIn{err: errors.New("no")}, gate: &gateBox{root: root}}
-	if err := w.fetchWheels(context.Background(), tree); err == nil {
-		t.Fatal("no error")
+	w := &gitWorkspace{run: &pipStandIn{err: errors.New("exit status 1")}, gate: &gateBox{root: root}}
+	err := w.fetchWheels(context.Background(), tree)
+	if err == nil || !strings.Contains(err.Error(), "exit status 1") {
+		t.Fatalf("err %v, want pip's cause named", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "wheels", "old.whl")); err != nil {
 		t.Error(err)

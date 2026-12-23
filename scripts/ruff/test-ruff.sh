@@ -94,20 +94,26 @@ digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
 EOF
 offline_ruff() {
   env PIP_CONFIG_FILE=/dev/null PIP_INDEX_URL=http://127.0.0.1:9/simple PIP_RETRIES=0 PIP_NO_INDEX=0 \
-    TI_TOOLS_CACHE="$offline/$1" TI_WHEEL_DIR="$offline/$2" sh "$offline/scripts/ruff/ruff.sh" > "$work/out" 2>&1
+    TI_TOOLS_CACHE="$offline/$1" TI_WHEEL_DIR="$2" sh "$offline/scripts/ruff/ruff.sh" > "$work/out" 2>&1
 }
-offline_ruff cache wheels || {
-  echo "test-ruff: a cold cache did not install from TI_WHEEL_DIR without a network" >&2
+# pip only warns about an index it cannot reach, so the output must not name it.
+if ! offline_ruff cache "$offline/wheels" || grep -q "127\.0\.0\.1" "$work/out"; then
+  echo "test-ruff: a cold cache did not install from TI_WHEEL_DIR alone, without asking the index" >&2
   cat "$work/out" >&2
   exit 1
-}
-if offline_ruff cache-empty empty || ! grep -Fq "holds no ruff 0.0.1 wheel" "$work/out"; then
+fi
+if offline_ruff cache-empty "$offline/empty" || ! grep -Fq "holds no ruff 0.0.1 wheel" "$work/out"; then
   echo "test-ruff: a TI_WHEEL_DIR without the wheel was not refused by name" >&2
   cat "$work/out" >&2
   exit 1
 fi
+if offline_ruff cache-relative wheels || ! grep -Fq "TI_WHEEL_DIR must be an absolute path" "$work/out"; then
+  echo "test-ruff: a relative TI_WHEEL_DIR was not refused" >&2
+  cat "$work/out" >&2
+  exit 1
+fi
 printf 'tampered' >> "$offline/wheels/ruff-0.0.1-py3-none-any.whl"
-if offline_ruff cache-tampered wheels || ! grep -qi "hash" "$work/out"; then
+if offline_ruff cache-tampered "$offline/wheels" || ! grep -qi "hash" "$work/out"; then
   echo "test-ruff: a wheel that does not match its pinned hash was not refused" >&2
   cat "$work/out" >&2
   exit 1

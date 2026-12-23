@@ -32,9 +32,20 @@ cleanup() {
 }
 
 if ! test -x "$dir/bin/ruff"; then
-  if test -n "${TI_WHEEL_DIR:-}" && test -z "$(find "$TI_WHEEL_DIR/." -name "ruff-$version-*.whl" 2>/dev/null)"; then
-    echo "ruff.sh: TI_WHEEL_DIR $TI_WHEEL_DIR holds no ruff $version wheel" >&2
-    exit 1
+  if test -n "${TI_WHEEL_DIR:-}"; then
+    case $TI_WHEEL_DIR in
+      /*) ;;
+      *) echo "ruff.sh: TI_WHEEL_DIR must be an absolute path: $TI_WHEEL_DIR" >&2; exit 1 ;;
+    esac
+    # Only the folder itself, as pip's --find-links reads it.
+    found=no
+    for wheel in "$TI_WHEEL_DIR"/ruff-"$version"-*.whl; do
+      if test -f "$wheel"; then found=yes; fi
+    done
+    if test "$found" = no; then
+      echo "ruff.sh: TI_WHEEL_DIR $TI_WHEEL_DIR holds no ruff $version wheel" >&2
+      exit 1
+    fi
   fi
   mkdir -p "$cache"
   tmp=$(mktemp -d "$cache/ruff-install.XXXXXX")

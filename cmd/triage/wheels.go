@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -48,8 +50,8 @@ func (w *gitWorkspace) fetchWheels(ctx context.Context, tree string) error {
 	// -I: no module of the folder it runs in is imported.
 	args := append([]string{"-I", "-m", "pip", "download", "--quiet", "--disable-pip-version-check", "--no-input",
 		"--retries", "5", "--require-hashes", "--only-binary", ":all:", "--no-deps", "--dest", next}, requirements...)
-	if _, err := w.run.Run(ctx, w.gate.root, w.env, "python3", args...); err != nil {
-		return errors.New("pip download failed")
+	if _, err := w.run.Run(ctx, w.gate.root, w.wheelEnv(), "python3", args...); err != nil {
+		return fmt.Errorf("pip download failed: %w", err)
 	}
 	entries, err := os.ReadDir(next)
 	if err != nil {
@@ -65,6 +67,8 @@ func (w *gitWorkspace) fetchWheels(ctx context.Context, tree string) error {
 	if err := os.Chmod(next, 0o750); err != nil {
 		return errors.New("the wheels' folder's mode could not be set")
 	}
+	// Not atomic: an interruption here leaves no folder, so the gate's
+	// installers fail closed until the next Prepare fetches it again.
 	if err := os.RemoveAll(dir); err != nil {
 		return errors.New("the earlier wheels could not be removed")
 	}
@@ -72,4 +76,20 @@ func (w *gitWorkspace) fetchWheels(ctx context.Context, tree string) error {
 		return errors.New("the wheels could not be moved into place")
 	}
 	return nil
+}
+
+// wheelEnv is the job's environment with the gate's PATH, so the python3
+// that fetches the wheels is the one the gate installs them with, and a
+// platform wheel fits it.
+func (w *gitWorkspace) wheelEnv() []string {
+	if w.gate.path == "" {
+		return w.env
+	}
+	env := make([]string, 0, len(w.env)+1)
+	for _, kv := range w.env {
+		if !strings.HasPrefix(kv, "PATH=") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "PATH="+w.gate.path)
 }
