@@ -104,6 +104,10 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 			continue
 		}
 		named++
+		// A shared row serves both accounts, so it names both healers.
+		if !strings.Contains(row, "The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`.") {
+			t.Errorf("a row naming the IBKR-unreachable notice names only Boost's healer journal: %.90s", row)
+		}
 		if strings.Contains(server, strings.Join(strings.Fields(row), " ")) {
 			requireRecoveryJournals(t, row)
 		}
@@ -188,7 +192,7 @@ func unsafeAdvice(text string) string {
 		"Do not restart the Gateway by hand for this notice", "",
 		"do not start or restart the affected adapters either", "",
 	).Replace(plainText(text))
-	return regexp.MustCompile(`(?i)\b(re)?start (the )?(affected )?(Gateway|adapters?)\b`).FindString(text)
+	return regexp.MustCompile(`(?i)\b(re)?start (the |its |that )?(affected )?(IB )?(Gateway|adapters?|ti-adapter\S*)\b`).FindString(text)
 }
 
 func TestUnreachableRemedyRejectsRestartAdvice(t *testing.T) {
@@ -198,6 +202,12 @@ func TestUnreachableRemedyRejectsRestartAdvice(t *testing.T) {
 		`See [the steps](server.md#the-gateway-is-logged-out)`,
 		"Restart the Gateway by hand.",
 		"Then start the adapter.",
+		"Then restart its Gateway.",
+		"Then restart that Gateway.",
+		"Start its adapter.",
+		"Restart IB Gateway.",
+		"Restart the IB Gateway.",
+		"Then start ti-adapter-boost.",
 	} {
 		if unsafeAdvice("Do not restart the Gateway or start the adapters yourself. "+advice) == "" {
 			t.Errorf("accepted %q after the refusal", advice)
@@ -230,10 +240,33 @@ func TestAdapterRecoveryDefersToUnreachableNotice(t *testing.T) {
 		t.Fatal("missing adapter stops table")
 	}
 	recovery := regexp.MustCompile(`(?i)\b(re)?start|stood down|stands?[ -]down|gateway-heal|IBKR's servers are unreachable|MaintenanceExpired|RelayCloseTimeout`)
-	const precedence = "An open IBKR-unreachable notice takes precedence: stop for the developer."
-	var maintenance, timeout bool
+	// The precedence is this account's Gateway's notice only, and refuses
+	// starts, never containment: an IRA notice must not delay stopping and
+	// cancelling a working Boost sell (states-and-kill-switch.md, "Selling
+	// by hand safely").
+	const precedence = "While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply."
+	if strings.Contains(string(raw), "An open IBKR-unreachable notice takes precedence") {
+		t.Error("adapter manual keeps the blanket notice precedence that defers containment")
+	}
+	var maintenance, timeout, behaviour bool
 	for _, line := range strings.Split(tables, "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(line), "|") || !recovery.MatchString(line) {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "|") {
+			behaviour = false
+			continue
+		}
+		// The scheduled-interruption table describes what the adapter
+		// does, not what the owner does: no remedy column.
+		if strings.HasPrefix(trimmed, "| Loss occurs |") {
+			behaviour = true
+		}
+		if behaviour {
+			if strings.Contains(line, "IBKR-unreachable notice") {
+				t.Errorf("adapter behaviour row carries an owner instruction: %.70q", line)
+			}
+			continue
+		}
+		if !recovery.MatchString(line) {
 			continue
 		}
 		cs := cells(line)

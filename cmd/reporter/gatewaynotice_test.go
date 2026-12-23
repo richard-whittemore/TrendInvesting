@@ -26,6 +26,29 @@ import (
 // (docs/manual/alerts-and-dashboard.md, "Pushover details").
 var restartProcedure = regexp.MustCompile(`(?i)server\.md|the Gateway is logged out|follow[^.]*(Gateway healer|server manual)`)
 
+// affirmativeRestart finds a Gateway restart or adapter start the message
+// gives once its own refusal is taken out, so a later sentence cannot undo
+// the refusal (server.md, "The Gateway is logged out").
+func affirmativeRestart(message string) string {
+	message = strings.NewReplacer(
+		"Do not restart the Gateway or start the adapters yourself.", "",
+		"Do not restart the Gateway or start the affected adapters yourself.", "",
+	).Replace(message)
+	return regexp.MustCompile(`(?i)\b(re)?start (the |its |that )?(affected )?(IB )?(Gateway|adapters?|ti-adapter\S*)\b`).FindString(message)
+}
+
+func TestAffirmativeRestartAfterRefusal(t *testing.T) {
+	refusal := "Do not restart the Gateway or start the adapters yourself. Read the healer journal."
+	if m := affirmativeRestart(refusal); m != "" {
+		t.Fatalf("the refusal alone reads as restart advice: %q", m)
+	}
+	for _, advice := range []string{"Restart the Gateway by hand.", "Then start the adapter.", "Then restart its Gateway.", "Start its adapter."} {
+		if affirmativeRestart(refusal+" "+advice) == "" {
+			t.Errorf("accepted %q after the refusal", advice)
+		}
+	}
+}
+
 func gatewayNoticeStep(t *testing.T, g standInGateway, path string, at time.Time, recorder *policyRecorder, adapters ...string) {
 	t.Helper()
 	if err := gatewayNoticeStepError(t, g, path, at, recorder, adapters...); err != nil {
@@ -149,6 +172,9 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 					if i := strings.Index(c.message, later); i < refuse {
 						t.Errorf("%s gives %q before the refusal: %s", c.name, later, c.message)
 					}
+				}
+				if m := affirmativeRestart(c.message); m != "" {
+					t.Errorf("%s gives restart advice after the refusal (%q): %s", c.name, m, c.message)
 				}
 				if restartProcedure.MatchString(c.message) {
 					t.Errorf("%s still points to the healer's procedure: %s", c.name, c.message)
