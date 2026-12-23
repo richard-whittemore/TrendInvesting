@@ -23,6 +23,70 @@ func writeAuditFixture(t *testing.T, root, name, contents string) string {
 	return path
 }
 
+func sampleProfile(t *testing.T, header, counts string) []block {
+	t.Helper()
+	root := t.TempDir()
+	writeAuditFixture(t, root, "internal/sample/sample.go", "package sample\nfunc f() { return }\n")
+	path := writeAuditFixture(t, root, "coverage.out", header+"\n"+modulePath+"internal/sample/sample.go:2.10,2.20 "+counts+"\n")
+	return uncoveredBlocks(t, root, path)
+}
+
+func TestSuppliedProfileAcceptsGoModes(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"set", "count", "atomic"} {
+		t.Run(mode, func(t *testing.T) {
+			got := sampleProfile(t, "mode: "+mode, "1 0")
+			if len(got) != 1 || got[0].Statement != "return" {
+				t.Fatalf("uncovered blocks = %+v, want a single return", got)
+			}
+		})
+	}
+}
+
+func TestSuppliedProfileRejectsInvalidModes(t *testing.T) {
+	t.Parallel()
+	for _, header := range []string{"mode: bogus", "mode:", "mode: set extra"} {
+		t.Run(header, func(t *testing.T) {
+			requireAuditFailure(t, "invalid-mode:"+header, "invalid coverage mode")
+		})
+	}
+}
+
+func TestSuppliedProfileRejectsInvalidCounts(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"x", "-1", "1.5", "+1"} {
+		t.Run("statements_"+value, func(t *testing.T) {
+			requireAuditFailure(t, "invalid-counts:"+value+" 1", "invalid statement count")
+		})
+		t.Run("executions_"+value, func(t *testing.T) {
+			requireAuditFailure(t, "invalid-counts:1 "+value, "invalid execution count")
+		})
+	}
+}
+
+func TestNormaliseStatementText(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, text, want string
+	}{
+		{"string", `panic("a  b")`, `panic("a  b")`},
+		{"single space", `panic("a b")`, `panic("a b")`},
+		{"raw string", "{ return `a  b\r\n  // c\n  d` }", "return `a  b\r\n  // c\n  d`"},
+		{"rune", "return '\t'", "return '\t'"},
+		{"quoted comments", `return "// /* keep */"`, `return "// /* keep */"`},
+		{"line comment", "return x // why", "return x"},
+		{"block comments", "/* before */ { return/* why */x } /* after */", "return x"},
+		{"indentation", "{\n\t// why\n\treturn  nil,\t  fmt.Errorf(\"%w\", err)\n}", `return nil, fmt.Errorf("%w", err)`},
+		{"explicit semicolon", "{ x++; /* why\n */ return x }", "x++; return x"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := normalise(tt.text); got != tt.want {
+				t.Errorf("normalise(%q) = %q, want %q", tt.text, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSuppliedProfileIgnoresPackagesOutsideAuditScope(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -230,6 +294,14 @@ func TestCoverageAuditFailure(t *testing.T) {
 			listed[i].Reason = "synthetic guard invariant"
 		}
 		checkExclusions(t, identicalGuards(t, 0, 1, 0), listed)
+		return
+	}
+	if header, ok := strings.CutPrefix(scenario, "invalid-mode:"); ok {
+		sampleProfile(t, header, "1 0")
+		return
+	}
+	if counts, ok := strings.CutPrefix(scenario, "invalid-counts:"); ok {
+		sampleProfile(t, "mode: count", counts)
 		return
 	}
 	if name, ok := strings.CutPrefix(scenario, "stale-profile:"); ok {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"io/fs"
 	"os"
@@ -309,8 +310,10 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 		t.Fatalf("read coverage profile %s: %v", path, err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) == 0 || !strings.HasPrefix(lines[0], "mode:") {
-		t.Fatalf("%s is not a coverage profile", path)
+	switch strings.TrimSpace(lines[0]) {
+	case "mode: set", "mode: count", "mode: atomic":
+	default:
+		t.Fatalf("%s: invalid coverage mode header %q", path, lines[0])
 	}
 
 	sources := map[string]*sourceFile{}
@@ -325,9 +328,13 @@ func uncoveredBlocks(t *testing.T, root, path string) []block {
 		if len(fields) != 3 {
 			t.Fatalf("coverage profile line %q has %d fields, want 3", line, len(fields))
 		}
-		count, err := strconv.Atoi(fields[2])
+		// Both fields are unsigned decimal text and must fit in a Go int.
+		if _, err := strconv.ParseUint(fields[1], 10, strconv.IntSize-1); err != nil {
+			t.Fatalf("coverage profile line %q: invalid statement count: %v", line, err)
+		}
+		count, err := strconv.ParseUint(fields[2], 10, strconv.IntSize-1)
 		if err != nil {
-			t.Fatalf("coverage profile line %q: %v", line, err)
+			t.Fatalf("coverage profile line %q: invalid execution count: %v", line, err)
 		}
 		name, span, ok := strings.Cut(fields[0], ":")
 		if !ok {
@@ -510,23 +517,35 @@ func (s *sourceFile) enclosing(at int) string {
 	return "(file scope)"
 }
 
-// normalise reduces a block's source text to the part that identifies it:
-// its statements, with comments, indentation and the enclosing braces
-// removed. Reformatting preserves this text identity; the separately keyed
-// occurrence distinguishes identical text within a function.
+// normalise builds the statement text for the exclusion key (docs/development.md,
+// "The uncovered-branch audit"). It removes one leading { and one trailing },
+// preserves token spelling and adjacency, and reduces each gap of whitespace
+// or comments between tokens to one space. Occurrence distinguishes identical
+// statements within a function.
 func normalise(text string) string {
-	var kept []string
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		line = strings.TrimPrefix(line, "{")
-		line = strings.TrimSuffix(line, "}")
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "//") {
+	file := token.NewFileSet().AddFile("", -1, len(text))
+	var s scanner.Scanner
+	s.Init(file, []byte(text), nil, 0)
+	var out strings.Builder
+	end := 0
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			break
+		}
+		if tok == token.SEMICOLON && lit == "\n" {
 			continue
 		}
-		kept = append(kept, line)
+		start := file.Offset(pos)
+		if start > end && out.Len() > 0 {
+			out.WriteByte(' ')
+		}
+		// The scanner's literal drops carriage returns inside raw strings.
+		end = file.Offset(s.End())
+		out.WriteString(text[start:end])
 	}
-	return strings.Join(strings.Fields(strings.Join(kept, " ")), " ")
+	body := strings.TrimPrefix(out.String(), "{")
+	return strings.TrimSpace(strings.TrimSuffix(body, "}"))
 }
 
 func parseSpan(t *testing.T, span string) (startLine, startCol, endLine, endCol int) {
