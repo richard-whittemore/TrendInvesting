@@ -1227,6 +1227,14 @@ target next changed; point 2 said nothing of a partial fill.
   a fresh run after an earlier one"). The recovery from a decided record
   is the handler's input contract for a restart from a decision (point 5),
   tested as such.
+  Clarified 2026-12-23: the recovery from a decided record relies on the
+  adapter's input order. Every decision follows its batch's complete broker
+  snapshot (positions and open orders), and any open order at IBKR makes the
+  reading not as-of-close, which withholds the session. The risk gate does
+  not itself refuse an ordinary sell before the run's first readable
+  open-orders snapshot; a start that fed a recorded decision without that
+  order would need that check first (see the defence-in-depth issue split
+  from #1216).
 
 ### Rules and schema
 

@@ -9,19 +9,22 @@ Run from `adapter/`.
 
 For [one quarantined grouped file](../../docs/manual/market-data.md#re-fetching-one-grouped-file),
 use `python3 -m marketdata.tidata --data DIR --refetch YYYY-MM-DD --secrets-file FILE`.
-This reads the unit's `MASSIVE_API_KEY=` line. Only a missing grouped file for
-a past NYSE session that no run has published can be recorded: a day on or
-before the newest session of any run's files under `DIR/streams` (always;
-`--streams` is refused with `--refetch`), a missing `DIR/streams`, a stream
-folder or manifest that cannot be read, a manifest entry its file name
-contradicts, a later `grouped_` or `universe_` recording in `DIR`, and a day any
-`retraction_*.json` retracts are refused and stop for a person, checked
-again just before the install.
-`--refetch-kind universe` is refused. Check for later recordings **before**
-quarantine. If any exist or you cannot tell, leave the file in place and
-stop for a person. Ordinary backfill does not make this check, so stop both data timers before moving a file.
-Keep both jobs idle through the re-fetch and stopped on refusal. Retry a
-bad Massive answer later. If the bars disagree, keep the quarantined file
+This reads the unit's `MASSIVE_API_KEY=` line. It can record only a missing
+grouped file for a past NYSE session. It checks every run under `DIR/streams`
+and refuses a day on or before the newest session any run has published.
+A missing `DIR/streams`, an unreadable stream folder or manifest, or a
+manifest entry that contradicts its file name stops the re-fetch for a person.
+So does a grouped or universe recording in `DIR` whose name gives a later
+session or no valid date. The command reads every `retraction_*.json` by the
+session recorded inside and refuses a retracted day; a `retraction_DATE.json`
+present under the day's own name refuses as well, whatever session it records. It checks before the
+request and again just before installation. Both `--streams` and
+`--refetch-kind universe` are refused with `--refetch`.
+Check for later recordings **before** quarantine. If any exist or you
+cannot tell, leave the file in place and stop for a person. Ordinary
+backfill does not make this check, so stop both data timers before moving a
+file. Keep both jobs idle through the re-fetch and stopped on refusal. Retry
+a bad Massive answer later. If the bars disagree, keep the quarantined file
 and the universe unchanged and stop for a person.
 
 - **Key:** for the `python3 -m marketdata` commands, `MASSIVE_API_KEY` in the environment, else `--secrets-file` (server, mode 600, outside the repository), else the Mac Keychain item `MASSIVE_API_KEY`; `ti-data` (its firings and `--refetch`) reads only the `MASSIVE_API_KEY=` line of its secrets file. Sent only as a bearer header, and only to `https://api.massive.com`: a redirect anywhere else is refused, so the header is never forwarded; never logged, cached or written.

@@ -1213,11 +1213,15 @@ def _manifest_entry(path, first, last, without):
 MANIFEST_REMEDY = ("restore manifest.json from the backup, unchanged, or, without one, rebuild it by hand with "
                    "--rebuild-manifest, which takes in every file only if it encodes again byte for byte "
                    "(docs/manual/market-data.md, \"A job for the IRAs\")")
+# A readable manifest is the record of what the job published (ADR 0027), and --rebuild-manifest refuses one, so an
+# entry it holds that contradicts its own file name is kept as it is and stops for a person.
+MANIFEST_ENTRY_REMEDY = ("leave manifest.json and the run's files unchanged and bring it to the owner (never a server "
+                         "snapshot restore; docs/manual/market-data.md, \"A job for the IRAs\")")
 
 
-def _read_manifest(directory):
+def _read_manifest(directory, remedy=MANIFEST_REMEDY):
     """The run's manifest, every field checked; None when there is none; Refused, naming the field and the
-    remedy, for one that cannot be read (a hand edit, a later version, a disk fault). The manifest is the
+    caller's remedy, for one that cannot be read (a hand edit, a later version, a disk fault). The manifest is the
     job's record of the inputs it published to the run (ADR 0027: an input the engine may have read is never
     rewritten), written whole or not at all (ADR 0018), so a manifest that does not read is never guessed at
     (AGENTS.md rule 5)."""
@@ -1256,7 +1260,7 @@ def _read_manifest(directory):
         return None
     except (OSError, ValueError, TypeError) as e:
         raise Refused("the run's manifest {} cannot be read: {}; this stops the job for a person: {}".format(
-            path, e, MANIFEST_REMEDY)) from None
+            path, e, remedy)) from None
     return manifest
 
 
@@ -1344,16 +1348,16 @@ def _write_manifest(directory, manifest):
     record._sync_dir(directory)
 
 
-def _manifest_span(directory, instance, entry):
+def _manifest_span(directory, instance, entry, remedy):
     """(first, last) of one manifest entry, refused unless the session in its file name
     (<instance>-<last>.jsonl, the name the adapter takes a file by) is its last and first <= last: an entry
     that contradicts its own name could understate what the run published (AGENTS.md rule 5)."""
     first, last = dt.date.fromisoformat(entry["first"]), dt.date.fromisoformat(entry["last"])
     named = re.fullmatch(re.escape(instance) + r"-(\d{4}-\d{2}-\d{2})\.jsonl", entry["name"])
-    if not named or dt.date.fromisoformat(named.group(1)) != last or first > last:
+    if not named or entry["name"] != "{}-{}.jsonl".format(instance, last.isoformat()) or first > last:
         raise Refused("the run's manifest lists {} for {}..{}, which is not that file's name or a span of "
                       "sessions; this stops the job for a person: {}".format(
-                          os.path.join(directory, entry["name"]), first, last, MANIFEST_REMEDY))
+                          os.path.join(directory, entry["name"]), first, last, remedy))
     return first, last
 
 
@@ -1396,7 +1400,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     listed = []
     for e in manifest["files"]:
         path = os.path.join(directory, e["name"])
-        first, last = _manifest_span(directory, instance, e)
+        first, last = _manifest_span(directory, instance, e, MANIFEST_ENTRY_REMEDY)
         if not os.path.exists(path):
             raise Refused("{} is missing: the job published it for the run (its manifest lists it), so nothing more "
                           "is written for the run: this stops the job for a person (restore it from the backup, "
@@ -1693,6 +1697,7 @@ REFETCH_PUBLISHED_REMEDY = (
     "bring it to the owner, whose path is a fresh run with its own warm-up (never a server snapshot restore; "
     "docs/manual/market-data.md, \"Re-fetching one grouped file\")")
 REFETCH_PERSON = "docs/manual/market-data.md, \"Re-fetching one grouped file\""
+REFETCH_MANIFEST_REMEDY = "leave the manifest unchanged and bring it to the owner ({})".format(REFETCH_PERSON)
 
 
 def _last_published(streams):
@@ -1738,9 +1743,10 @@ def _last_published(streams):
                     raise Refused("{} is not a stream file of this job's naming, so what its run published cannot "
                                   "be read (docs/manual/market-data.md, \"Re-fetching one grouped file\")"
                                   .format(path)) from None
-            manifest = _read_manifest(run_path)
+            manifest = _read_manifest(run_path, REFETCH_MANIFEST_REMEDY)
             for e in manifest["files"] if manifest else ():
-                out.append((_manifest_span(run_path, engine, e)[1], os.path.join(run_path, MANIFEST)))
+                _, last = _manifest_span(run_path, engine, e, REFETCH_MANIFEST_REMEDY)
+                out.append((last, os.path.join(run_path, MANIFEST)))
     return out
 
 
@@ -1777,11 +1783,11 @@ RECORDING_NAME = re.compile(r"(?:grouped|universe)_(\d{4}-\d{2}-\d{2})\.json")
 
 
 def _refuse_later_recording(data, day):
-    """Refused when any grouped recording in ``data`` is for a session later than ``day``, or has a name that
-    gives no session, or the folder cannot be listed. The re-fetch serves a bad recording of the newest
-    session, so a later one means a run may have gone past the day even if its stream file is gone; that
-    case stops for a person (AGENTS.md rule 5; ADR 0027: an input the engine may have read is never
-    rewritten)."""
+    """Refuse if ``data`` cannot be listed or a grouped or universe recording names a session later than
+    ``day`` or no valid date. Read every retraction_*.json by its recorded session and refuse if it
+    retracts ``day``. A later recording means a run may have passed the day even if its stream file is
+    gone. Stop for a person because an input the engine may have read is never rewritten (AGENTS.md
+    rule 5, ADR 0027)."""
     try:
         with os.scandir(data) as it:
             names = sorted(e.name for e in it)
@@ -1800,9 +1806,10 @@ def _refuse_later_recording(data, day):
         try:
             session = dt.date.fromisoformat(m.group(1))
         except (AttributeError, ValueError):
-            raise Refused("{} is not a grouped recording of this job's naming, so what it records cannot be "
-                          "read: a person must check it ({})".format(os.path.join(data, name), REFETCH_PERSON)) \
-                from None
+            raise Refused("{} is not a grouped or universe recording of this job's naming, so a person must "
+                          "check its session ({}). The job dates these recordings by name and reads every "
+                          "retraction_*.json by its recorded session.".format(
+                              os.path.join(data, name), REFETCH_PERSON)) from None
         if session > day:
             raise Refused("{} records a session later than {}, so a run may already have read {}: {}".format(
                 os.path.join(data, name), day, day, REFETCH_PUBLISHED_REMEDY))
@@ -1818,10 +1825,10 @@ def _refuse_unsafe(data, streams, day):
 def refetch_grouped(data, streams, day, client, now):
     """Record one missing past session without touching streams (manual, Market data, Re-fetching one grouped file).
 
-    Only for a day no run has published, not retracted, and with no later grouped recording: all are checked
-    before the request and again after it, just before the install, so a firing or a retraction recorded
-    meanwhile stops it (a firing or retraction between that last check and the install is a known limit; the
-    manual says to run it only between firings)."""
+    Refuse if any run has published the day, the day is retracted or a later grouped or universe recording
+    exists. Read every retraction_*.json by its recorded session. Check before the request and just before the
+    install. A firing or retraction between that last check and the install can go undetected, so run
+    only between firings and never while a retraction is being recorded."""
     if day >= steps.new_york_date(now):
         raise Refused("--refetch needs a session before today in New York")
     _refuse_unsafe(data, streams, day)
