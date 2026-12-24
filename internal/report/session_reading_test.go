@@ -270,6 +270,10 @@ func TestBrokerSnapshotBatchInSummaryAndHistory(t *testing.T) {
 			broker.Payload = []byte(`{"broken":`)
 			broker.PayloadHash = event.HashPayload(broker.Payload)
 		}, false},
+		{"equal-time retry in the same run", func(s *stream) {
+			s.rewrite(len(s.out)-1, nil)
+			s.accountSnapshot("retry:account.snapshot", day(1))
+		}, false},
 		{"standalone urgent snapshot", func(s *stream) {
 			s.duringSession("broker:10", day(1).Add(time.Minute))
 			s.rewrite(len(s.out)-1, nil)
@@ -293,13 +297,18 @@ func TestBrokerSnapshotBatchInSummaryAndHistory(t *testing.T) {
 			s.session(2, "")
 			s.bar(2, "SPY", 100)
 			wantAverage, wantPoints := 12001.0, 3
+			var wantUnknown []string
 			if !tc.wantClose {
 				wantAverage, wantPoints = 10001, 2
+				wantUnknown = []string{day(1).Format(time.DateOnly)}
 			}
 			check := func(path string, got report.Summary) {
 				t.Helper()
 				if got.Costs.AverageNetLiquidation != wantAverage || len(got.Equity.Points) != wantPoints {
 					t.Errorf("%s: average %v, %d closes, want %v and %d", path, got.Costs.AverageNetLiquidation, len(got.Equity.Points), wantAverage, wantPoints)
+				}
+				if !reflect.DeepEqual(got.Equity.UnknownAccountPoints, wantUnknown) {
+					t.Errorf("%s: unknown account points %v, want %v", path, got.Equity.UnknownAccountPoints, wantUnknown)
 				}
 			}
 			got, _ := summaryOn(t, s, day(2))
@@ -310,6 +319,83 @@ func TestBrokerSnapshotBatchInSummaryAndHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 				check(name, got)
+			}
+		})
+	}
+}
+
+// A fresh run can supply a close excluded in an earlier run. Its value must
+// survive the next restart (manual, "Reading the figures").
+func TestReplacementCloseSurvivesRestart(t *testing.T) {
+	first, next, current := newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	first.reading("broker:1", "", day(1))
+	first.rewrite(len(first.out)-1, nil)
+	first.bar(1, "SPY", 100)
+	next.session(1, "")
+	next.netOf("broker:1", 16001, 0)
+	// Keep the current holdings and cash check identical across the restart.
+	for _, s := range []*stream{next, current} {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+	}
+	summary := func(t *testing.T, earlier, run []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, run, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := summary(t, inputs(first), next.out)
+			after := summary(t, append(inputs(first), inputs(next)...), current.out)
+			if before.Costs.AverageNetLiquidation != 12001 || len(before.Equity.Points) != 3 || len(before.Equity.UnknownAccountPoints) != 0 {
+				t.Errorf("replacement close missing: average %v, %d closes, unknown %v", before.Costs.AverageNetLiquidation, len(before.Equity.Points), before.Equity.UnknownAccountPoints)
+			}
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("summary changed after restart: average %v, %d closes, unknown %v", after.Costs.AverageNetLiquidation, len(after.Equity.Points), after.Equity.UnknownAccountPoints)
+			}
+		})
+	}
+}
+
+// A later run's snapshot at a close an earlier run's readable snapshot
+// already stood for replaces nothing once both runs are earlier: snapshots
+// must advance across runs too (manual, "Reading the figures").
+func TestEarlierRunsKeepSnapshotOrder(t *testing.T) {
+	first, next, control, current := newStream(t), newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	first.session(1, "")
+	first.bar(1, "SPY", 100)
+	next.session(1, "")
+	next.netOf("broker:1", 16001, 0)
+	for _, s := range []*stream{next, control, current} {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+	}
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			summary := func(later *stream) report.Summary {
+				t.Helper()
+				got, err := report.SummarizeWithHistory(report.History{Earlier: append(inputs(first), inputs(later)...)}, current.out, day(2).Format(time.DateOnly), "SPY")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			got, want := summary(next), summary(control)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("a repeated close replaced the earlier run's: average %v, %d closes; want %v, %d", got.Costs.AverageNetLiquidation, len(got.Equity.Points), want.Costs.AverageNetLiquidation, len(want.Equity.Points))
 			}
 		})
 	}

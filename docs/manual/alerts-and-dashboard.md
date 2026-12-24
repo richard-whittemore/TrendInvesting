@@ -2669,8 +2669,10 @@ account or does not follow the last accepted snapshot replaces none of them.
   (including all-unaffordable, rebalance-in-progress or no-eligible-names)
   keeps its point when that snapshot stood; stale-account-snapshot excludes
   it. A reading stamped at read time is never used as a close. An unreadable
-  past decision or snapshot omits the session and says "account point unknown
-  for <date>". This also applies to earlier runs.
+  past decision or account snapshot omits the session and says "account point
+  unknown for <date>". An unreadable paired broker snapshot gives the same
+  warning unless another run supplies a valid reading at that exact close.
+  This also applies to earlier runs.
   When paired closes bracket a session with no account point, every deposit
   or withdrawal inside that gap is counted at the **end of the gap for the
   account's time-weighted return**, because there is no account point inside
