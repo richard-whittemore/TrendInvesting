@@ -192,3 +192,34 @@ func TestNewIndicatorsRefusesBadLengths(t *testing.T) {
 		}
 	}
 }
+
+// TestNewIndicatorsAcceptsLengthsAtTheOperationalCeiling: 100000 sessions is
+// the longest indicator NewIndicators builds; an operational limit on what
+// it allocates, not one of Boost's parameters.
+func TestNewIndicatorsAcceptsLengthsAtTheOperationalCeiling(t *testing.T) {
+	p := params()
+	p.RSIPeriod, p.TrendDays, p.ExitSMA = 100_000, 100_000, 100_000
+	if _, err := boost.NewIndicators(p); err != nil {
+		t.Errorf("lengths at the ceiling refused: %v", err)
+	}
+}
+
+// TestNewIndicatorsRefusesLengthsAboveTheOperationalCeiling: a length past
+// the ceiling, up to math.MaxInt, is refused as an error before any window
+// is allocated, never a panic.
+func TestNewIndicatorsRefusesLengthsAboveTheOperationalCeiling(t *testing.T) {
+	for _, mutate := range []func(*boost.Parameters){
+		func(p *boost.Parameters) { p.RSIPeriod = 100_001 },
+		func(p *boost.Parameters) { p.TrendDays = 100_001 },
+		func(p *boost.Parameters) { p.ExitSMA = 100_001 },
+		func(p *boost.Parameters) { p.RSIPeriod = math.MaxInt },
+		func(p *boost.Parameters) { p.TrendDays = math.MaxInt },
+		func(p *boost.Parameters) { p.ExitSMA = math.MaxInt },
+	} {
+		p := params()
+		mutate(&p)
+		if _, err := boost.NewIndicators(p); err == nil {
+			t.Errorf("NewIndicators accepted %+v", p)
+		}
+	}
+}
