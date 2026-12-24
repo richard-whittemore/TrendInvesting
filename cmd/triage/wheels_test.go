@@ -328,3 +328,16 @@ func TestPrepareFillsTheWheelsFromMain(t *testing.T) {
 		t.Errorf("err %v, want the wheels named", err)
 	}
 }
+
+// pipCause cuts pip's output inside a multi-byte character when the end falls
+// there, and keeps the result valid UTF-8 (the cut drops the partial rune).
+func TestPipsCauseIsCutOnACharacterBoundary(t *testing.T) {
+	out := strings.Repeat("é", 1500) + "x" // the 2 KiB cut falls inside an "é"
+	if (len(out)-maxPipCause)%2 != 1 {
+		t.Fatalf("the cut at %d is on a character boundary; the test needs one inside", len(out)-maxPipCause)
+	}
+	got := pipCause(out)
+	if !utf8.ValidString(got) || !strings.HasSuffix(got, "éx") || len(got) > maxPipCause {
+		t.Errorf("pipCause gave %d bytes (valid UTF-8: %t), want at most %d valid bytes ending in the output's end", len(got), utf8.ValidString(got), maxPipCause)
+	}
+}
