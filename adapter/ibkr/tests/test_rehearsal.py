@@ -38,7 +38,7 @@ class RehearsalTests(unittest.TestCase):
     def test_the_rehearsal_passes_against_the_fake_gateway(self):
         status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")
         self.assertEqual(status, 0, out)
-        self.assertEqual(out.count("PASS:"), 13)
+        self.assertEqual(out.count("PASS:"), 14)
         self.assertNotIn("FAIL", out)
         for line in ("PASS: the account's first run began with the owner's approval stating its starting book",
                      "PASS: the warm-up reached the engine behind one reading as of that evening's close, in file "
@@ -47,7 +47,8 @@ class RehearsalTests(unittest.TestCase):
                      "(read after it, its cash that of the starting book: no drift, none unexplained), its bar, its "
                      "mark from the bar's official close, then its close",
                      "PASS: the engine decided the day and its durable log shows one buy released to be sent",
-                     "PASS: the order went out once, only after the day's close released it, as released",
+                     "PASS: the order went out once, only after the day's close released it, as released, the release "
+                     "committed in the engine's log and the hand-over marked when the gateway took it",
                      "PASS: the reconnect and a restart reconciled the account again, the engine matched every "
                      "reconciliation (each batch's too), and nothing was sent twice",
                      "PASS: with an execution since the close, the reading was stamped at its read time with the "
@@ -55,6 +56,7 @@ class RehearsalTests(unittest.TestCase):
                      "PASS: after a crash resume under a new run name, the next day's stream went from the run's own "
                      "folder to the resumed run, once, as of its close, with the order's fills since the approval "
                      "counted as cash unexplained, and the resumed engine decided it; nothing earlier was sent again",
+                     "PASS: no further order reached the fake gateway at the resumed run's next start",
                      "PASS: a holding no journalled order explains was found at the next start's reconciliation, and "
                      "the engine left Normal: Degraded on SPY (ADR 0019)"):
             self.assertIn(line, out)
@@ -73,7 +75,7 @@ class RehearsalTests(unittest.TestCase):
         with mock.patch.object(rehearse_paper, "TODAY", today):
             status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")
         self.assertEqual(status, 0, out)
-        self.assertEqual(out.count("PASS:"), 13)
+        self.assertEqual(out.count("PASS:"), 14)
 
     def test_an_account_not_beginning_du_fails_before_anything_runs(self):
         status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="U1234567")
@@ -100,6 +102,15 @@ class RehearsalTests(unittest.TestCase):
             status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")
         self.assertEqual(status, 0, out)
         self.assertIn("PASS: a first reading that is not the owner's starting book was never taken as the book", out)
+
+    def test_an_order_with_no_record_behind_it_fails_the_rehearsal(self):
+        # The guard's own cases are test_placement_guard.py's; this is that
+        # the rehearsal gives the gateway the guard and hears its verdict.
+        with mock.patch.object(rehearse_paper, "unbacked", return_value="synthetic: no record"):
+            status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")
+        self.assertEqual(status, 1, out)
+        self.assertIn("FAIL: an order reached IB Gateway before its record: order 7", out)
+        self.assertIn("synthetic: no record", out)
 
     def test_an_adapter_that_stops_fails_the_rehearsal(self):
         class Refusing(FakeTWS):

@@ -318,7 +318,10 @@ through the fake gateway. It prints a `PASS` line for each of:
   bar, its mark from the bar's official close, then its close;
 - the engine's decision and its release of one buy, sent once, only after
   it, as a whole-share SPY DAY limit order for your account tagged with its
-  client order ID, and IBKR's acceptance reaching the engine;
+  client order ID, and IBKR's acceptance reaching the engine. When the fake
+  gateway takes the order, the release is already committed in the engine's
+  log and the adapter's record already marks it as being handed over (as
+  the log reads; the flush to disk is not checked);
 - a dropped link and a restart, each reconciled again and matched by the
   engine, sending nothing twice;
 - the next day's fills, after the close, so that day's reading is stamped
@@ -326,6 +329,10 @@ through the fake gateway. It prints a `PASS` line for each of:
   (`stale-account-snapshot`), ordering nothing;
 - a crash resume of the engine under a new run name, which takes the next
   day's file from the run's own folder, once, and decides it;
+- no further order reaching the fake gateway at the next start of the
+  resumed run (nor during the resume). Both are evening runs, when nothing
+  is sent, and the one order has long filled, so this does not show what a
+  resume does with an order still in flight;
 - a holding no order explains, found at the next start's reconciliation,
   taking the engine out of Normal (Degraded on SPY).
 
