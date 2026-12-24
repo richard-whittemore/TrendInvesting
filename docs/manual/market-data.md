@@ -1386,9 +1386,10 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   is gone is restored from the backup, never forgotten by a rebuild.
 - "the run's manifest lists ... which is not that file's name or a span of
   sessions": the manifest reads, so it stays the record of what the job
-  published and `--rebuild-manifest` refuses it. Restore `manifest.json`
-  from the backup, unchanged; without one, leave it unchanged and bring it
-  to the owner.
+  published and `--rebuild-manifest` refuses it. Leave `manifest.json` and
+  the run's files unchanged and bring it to the owner; never restore a
+  server snapshot for it (the backup is the whole server, so a restore
+  rolls back both accounts' records).
 - "split and dividend recordings appeared or changed ... more than one
   firing checks": run the job once by hand with `--reencode-all` (it names
   the recordings); if a file then differs, see "A file already written

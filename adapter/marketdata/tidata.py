@@ -1215,8 +1215,8 @@ MANIFEST_REMEDY = ("restore manifest.json from the backup, unchanged, or, withou
                    "(docs/manual/market-data.md, \"A job for the IRAs\")")
 # A readable manifest is the record of what the job published (ADR 0027), and --rebuild-manifest refuses one, so an
 # entry it holds that contradicts its own file name is kept as it is and stops for a person.
-MANIFEST_ENTRY_REMEDY = ("restore manifest.json from the backup, unchanged, or, without one, leave it unchanged and "
-                         "bring it to the owner (docs/manual/market-data.md, \"A job for the IRAs\")")
+MANIFEST_ENTRY_REMEDY = ("leave manifest.json and the run's files unchanged and bring it to the owner (never a server "
+                         "snapshot restore; docs/manual/market-data.md, \"A job for the IRAs\")")
 
 
 def _read_manifest(directory, remedy=MANIFEST_REMEDY):

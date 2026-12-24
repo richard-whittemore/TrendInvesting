@@ -1471,6 +1471,8 @@ class ManifestRecoveryTest(unittest.TestCase):
                 self.assertIn("not that file's name or a span", err)
                 self.assertNotIn("--rebuild-manifest", err)
                 self.assertIn("bring it to the owner", err)
+                self.assertIn("never a server snapshot restore", err)
+                self.assertNotIn("from the backup", err)
 
     def test_a_rebuild_refuses_a_file_that_differs(self):
         with tempfile.TemporaryDirectory() as root:
