@@ -25,6 +25,7 @@ import (
 	"go/parser"
 	"go/token"
 	"html"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -898,11 +899,11 @@ func classIndexOf(manual string) (classIndex chapter, problems []string) {
 	if len(headings) != 1 {
 		return classIndex, []string{fmt.Sprintf("the alert manual has %d alert class index headings; want one", len(headings))}
 	}
-	// Anything that could open a comment, block or fence over the index is
-	// refused, closed or not.
+	// Anything that could open a comment, tag or fence over the index is
+	// refused, closed or not, and in a code span too.
 	for _, line := range lines[:headings[0]] {
-		if strings.Contains(line, "<!--") || htmlBlockLine.MatchString(line) || fenceLine.MatchString(line) {
-			problems = append(problems, "the text before the alert class index holds a comment, HTML block or fence: "+line)
+		if htmlTag.MatchString(line) || fenceLine.MatchString(line) {
+			problems = append(problems, "the text before the alert class index holds a comment, HTML tag or fence: "+line)
 		}
 	}
 	for _, line := range lines[headings[0]+1:] {
@@ -918,7 +919,7 @@ func classIndexOf(manual string) (classIndex chapter, problems []string) {
 		case strings.Contains(line, "|"):
 			classIndex.rows = append(classIndex.rows, line)
 			if !alertRowHasClass(line) {
-				problems = append(problems, "alert row without a class: "+line)
+				problems = append(problems, rowRefusal(line)+": "+line)
 			}
 		case strings.ContainsAny(line, "<>[]"):
 			problems = append(problems, "the alert class index holds markup that can hide rows: "+line)
@@ -927,11 +928,12 @@ func classIndexOf(manual string) (classIndex chapter, problems []string) {
 	return classIndex, problems
 }
 
-// htmlBlockLine and fenceLine are a line that begins an HTML tag or a code
-// fence, inside a quote or list item included.
+// htmlTag is the start of an HTML tag or comment anywhere in a line, and
+// fenceLine a line that begins a code fence, inside a quote or list item
+// included.
 var (
-	htmlBlockLine = regexp.MustCompile(`^[\s>*+0-9.)-]*<[A-Za-z!?/]`)
-	fenceLine     = regexp.MustCompile("^[\\s>*+0-9.)-]*(?:```|~~~)")
+	htmlTag   = regexp.MustCompile(`<[A-Za-z!?/]`)
+	fenceLine = regexp.MustCompile("^[\\s>*+0-9.)-]*(?:```|~~~)")
 )
 
 func TestEveryRowSaysAllThreeThings(t *testing.T) {
@@ -1356,7 +1358,9 @@ func alerts(account string) Alert {
 // class cell begins "Class: " and one supported class. The class ends the cell
 // or is followed by ". " or "; " and a qualification. A qualification names no
 // class and does not say "class", apart from the conditional one written here in
-// full. The alert cell names no class and has no word "class", so a row states
+// full. A code span in the class cell holds none of "<", ">", "]" and "(",
+// which the markup-stripped reading would take as markup though a code span
+// shows them. The alert cell names no class and has no word "class", so a row states
 // one class. Each cell holds only what plainCell allows and no word that only
 // resembles a class word (nearClassWord), and is read twice,
 // with HTML entities decoded and invisible format characters dropped: as
@@ -1366,7 +1370,10 @@ func alerts(account string) Alert {
 // names one.
 func alertRowHasClass(row string) bool {
 	c := cells(row)
-	if len(c) != 2 || !plainCell.MatchString(c[0]) || !plainCell.MatchString(c[1]) || nearClassWord(c[0]) || nearClassWord(c[1]) || namesPagingClass(c[0]) || saysClass(c[0]) {
+	if len(c) != 2 || !plainCell.MatchString(c[0]) || !plainCell.MatchString(c[1]) || markupInCodeSpan(c[1]) || namesPagingClass(c[0]) || saysClass(c[0]) {
+		return false
+	}
+	if _, _, near := nearClassWord(row); near {
 		return false
 	}
 	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
@@ -1408,17 +1415,36 @@ var classWords = map[string]int{"class": 1, "safety": 1, "capital": 2, "operatio
 
 var asciiWord = regexp.MustCompile(`[A-Za-z0-9]+`)
 
-// nearClassWord reports a word that is not a class word but reads as one, such
-// as one with a capital I for its l.
-func nearClassWord(text string) bool {
+// nearClassWord returns the first word that is not a class word but reads as
+// one, such as one with a capital I for its l, and the class word it reads as.
+// Everyday words this close, "safely" and "operation" among them, are refused
+// too: the index must be worded without them.
+func nearClassWord(text string) (word, class string, near bool) {
 	for _, word := range asciiWord.FindAllString(text, -1) {
-		for class, most := range classWords {
-			if d := editDistance(strings.ToLower(word), class); d > 0 && d <= most {
-				return true
+		for _, class := range slices.Sorted(maps.Keys(classWords)) {
+			if d := editDistance(strings.ToLower(word), class); d > 0 && d <= classWords[class] {
+				return word, class, true
 			}
 		}
 	}
-	return false
+	return "", "", false
+}
+
+func markupInCodeSpan(cell string) bool {
+	return slices.ContainsFunc(codeSpan.FindAllString(cell, -1), func(span string) bool {
+		return strings.ContainsAny(span, "<>](")
+	})
+}
+
+// rowRefusal says why alertRowHasClass refused row, where it can.
+func rowRefusal(row string) string {
+	if word, class, near := nearClassWord(row); near {
+		return fmt.Sprintf("alert row: word %q is too close to class word %q; reword it", word, class)
+	}
+	if c := cells(row); len(c) == 2 && markupInCodeSpan(c[1]) {
+		return `alert row whose class cell has a code span holding "<", ">", "]" or "("`
+	}
+	return "alert row without a class"
 }
 
 // editDistance is the fewest letters inserted, removed or changed to make a
@@ -1497,6 +1523,14 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 	const conditional = "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session"
 	for _, row := range []string{
 		"| `alert` | does something. Class: operational |  x",
+		"| `alert` | Class: operational. See `<` [capital-](abc)safety `>` |",
+		"| `alert` | Class: operational. See `x](` [capital-](abc)safety |",
+		"| `alert` | Class: operational. `<` [Cl](abc)ass: capital `>` |",
+		"| `alert` | Class: operational. Run `a <b` |",
+		"| `alert` | Class: capital-safety. See [server](server.md#when-another-login) and run `a <b> [c]` |",
+		"| `alert` | Class: operational. Run `a> b` |",
+		"| `alert` | Class: operational. Run `a[0]` |",
+		"| `alert` | Class: operational. Run `f(x` |",
 		"| `alert` Class: operational | does something |",
 		"| `alert` | Read first. Class: operational |",
 		"| `alert` | Class: operationally |",
@@ -1607,11 +1641,23 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"Class: operational",
 		"Class: operational. routine; never paged",
 		"Class: operational; same Gateway incident. Read the healer journal.",
-		"Class: capital-safety. See [server](server.md#when-another-login) and run `a <b> [c]`",
+		"Class: capital-safety. See [server](server.md#when-another-login) and run `a -b`",
 		conditional,
 	} {
 		if !alertRowHasClass("| `alert` | " + cell + " |") {
 			t.Errorf("rejected a documented cell: %s", cell)
+		}
+	}
+}
+
+func TestARowRefusedForANearClassWordSaysWhich(t *testing.T) {
+	for row, want := range map[string]string{
+		"| `alert` | Class: operational. Restart it safely |": `alert row: word "safely" is too close to class word "safety"`,
+		"| `an operation failed` | Class: operational |":      `alert row: word "operation" is too close to class word "operational"`,
+	} {
+		_, problems := classIndexOf("## Alert class index\n\n" + row + "\n")
+		if len(problems) != 1 || !strings.HasPrefix(problems[0], want) {
+			t.Errorf("problems %q; want one beginning %q", problems, want)
 		}
 	}
 }

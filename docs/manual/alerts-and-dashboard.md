@@ -165,7 +165,8 @@ expired Pushover receipt does the all-clear wait for a firing whose save
 works.
 
 The instance reads its restart times directly from
-`/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without
+`/etc/trend-investing/gateway-INSTANCE.env` (`-gateway-instance-env`; INSTANCE
+is the Gateway's instance name), without
 replacing Boost's environment settings. A missing file quietly skips that
 instance's check (Roth today); an unreadable or invalid file fails the firing.
 All the detection grace, paging policy and hourly reminder rules above apply
