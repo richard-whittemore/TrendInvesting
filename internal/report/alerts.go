@@ -286,6 +286,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	var lastState, runReason string
 	var runStart time.Time
 	reconciled := map[string]bool{}
+	var details stateDetails
 	acknowledged := map[string]bool{}
 	caused, err := causedStates(envelopes)
 	if err != nil {
@@ -439,6 +440,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if err := read(e, reconciliationVersions, &p); err != nil {
 				return nil, err
 			}
+			details.add(p)
 			// A later result for a pending difference's own input decides it,
 			// so its alert for information is over: explained, it needs
 			// nothing, and unexplained, the Degraded alert below replaces it.
@@ -651,7 +653,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if e.CausationID != "" && reconciled[e.CausationID] {
 				continue
 			}
-			out = append(out, engineStateAlert(account, isBoost(strategy), e, p))
+			shown := p
+			shown.Detail = details.of(p.Detail)
+			out = append(out, engineStateAlert(account, isBoost(strategy), e, shown))
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
 			if err := read(e, decidedVersions, &p); err != nil {
@@ -892,10 +896,90 @@ func reconciliationAlert(account string, boost bool, e event.Envelope, p event.R
 		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: reconciliation %s (%s)", account, p.Classification, p.ReconciliationID),
 		Body: fmt.Sprintf("Reconciliation %s at %s %s found %s. %s. %s Check the named positions and cash at the broker.%s",
-			p.ReconciliationID, when, book, doubt, p.Detail, effect, recovery),
+			p.ReconciliationID, when, book, doubt, detailInShares(p), effect, recovery),
 		PublicBody: fmt.Sprintf("Reconciliation %s at %s found %s. %s Figures are in the journal (journal-query) and the dashboard.%s",
 			p.ReconciliationID, when, publicDoubt, effect, recovery),
 	}
+}
+
+// detailInShares is p's detail as the owner reads it. An unexplained result
+// at four-place fixed point journals each position difference in integer
+// ticks, kept byte for byte so shadow replay under one rules version
+// reproduces it (ADR 0016); the alert states each in shares instead, the form
+// the unverifiable detail uses (ADR 0026, D7-F; docs/manual/reconciliation.md,
+// "What you see"). Cash stays in cents, as journalled. Each
+// unexplained position component's journalled text must be exactly one of the
+// detail's "; "-separated parts; otherwise, and for every other result, the
+// detail is returned unchanged, so no figure is ever invented.
+func detailInShares(p event.ReconciliationResultPayload) string {
+	const leadIn = "unexplained: "
+	body, ok := strings.CutPrefix(p.Detail, leadIn)
+	if !ok || p.Classification != event.ReconciliationUnexplained || p.QuantityScale != event.FractionalQuantityScale {
+		return p.Detail
+	}
+	parts := strings.Split(body, "; ")
+	for _, c := range p.Components {
+		if c.Explained || c.Component == event.ReconciliationComponentCash {
+			continue
+		}
+		recorded := fmt.Sprintf("%s: book %d, expected %d, broker %d (residual %+d)", c.InstrumentID, c.Book, c.Expected, c.Observed, c.Residual)
+		at := -1
+		for i, part := range parts {
+			if part != recorded {
+				continue
+			}
+			if at >= 0 {
+				return p.Detail
+			}
+			at = i
+		}
+		if at < 0 {
+			return p.Detail
+		}
+		residual := event.FormatQuantity(c.Residual, p.QuantityScale)
+		if c.Residual > 0 {
+			residual = "+" + residual
+		}
+		parts[at] = fmt.Sprintf("%s: book %s, expected %s, broker %s (residual %s)", c.InstrumentID,
+			event.FormatQuantity(c.Book, p.QuantityScale), event.FormatQuantity(c.Expected, p.QuantityScale),
+			event.FormatQuantity(c.Observed, p.QuantityScale), residual)
+	}
+	return leadIn + strings.Join(parts, "; ")
+}
+
+// stateDetails converts the detail of a Degraded state a reconciliation
+// caused to shares. The risk gate writes that detail as "reconciliation", the
+// reconciliation ID and the result's journalled detail (ADR 0019); the
+// reporter states it with the result's figures in shares, as the
+// reconciliation alert does (detailInShares), so one difference reads the
+// same in every alert (docs/manual/reconciliation.md, "What you see").
+type stateDetails struct {
+	// shares maps a recorded detail to its form in shares. detailInShares
+	// converts only when every position's figures match the recorded text
+	// exactly at the one fractional scale, so one recorded detail always has
+	// one form in shares, whichever result it came from.
+	shares map[string]string
+}
+
+// add records p, a result the journal read holds.
+func (d *stateDetails) add(p event.ReconciliationResultPayload) {
+	shares := detailInShares(p)
+	if shares == p.Detail {
+		return
+	}
+	if d.shares == nil {
+		d.shares = map[string]string{}
+	}
+	d.shares["reconciliation "+p.ReconciliationID+" "+p.Detail] = "reconciliation " + p.ReconciliationID + " " + shares
+}
+
+// of is detail in shares when it is exactly the risk gate's form of one
+// result added, and detail unchanged otherwise: no figure is ever invented.
+func (d *stateDetails) of(detail string) string {
+	if converted, ok := d.shares[detail]; ok {
+		return converted
+	}
+	return detail
 }
 
 // pendingCashAlert states a pending cash read (ADR 0019, amended
