@@ -92,9 +92,9 @@ func FCombo() Config {
 // MaxLength is the longest close window, ScoreLookback or TrendCloses,
 // Validate accepts: 100000 sessions, about 400 years of daily bars. It is an
 // operational limit, not a strategy parameter (docs/manual/momentum.md,
-// "What can go wrong"): it keeps ScoreLookback+1 from overflowing and every
-// window the scorers allocate within reach, and is far above any length the
-// rule uses (ADR 0026 point 6).
+// "What can go wrong"): it keeps the scorers' ScoreLookback+1 from
+// overflowing once Validate has run, and is far above any length the rule
+// uses (ADR 0026 point 6).
 const MaxLength = 100_000
 
 // Validate reports the first parameter that makes the rule meaningless, or a
