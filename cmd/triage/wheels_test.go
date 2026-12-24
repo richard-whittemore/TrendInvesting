@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // The gate has no network, so its commands are pointed at the folder of
@@ -35,7 +37,8 @@ func TestTheGateCommandReadsThePinnedWheels(t *testing.T) {
 // pipStandIn records pip's commands and writes the wheel it was asked for.
 // A command with no index fails with localErr, after a short wait and writing
 // a part of the download; every other command, and that one when localErr is
-// nil, fails with err.
+// nil, fails with err. A failed command returns localOut or out, what pip
+// printed, as the real runner does beside a bare exit error.
 type pipStandIn struct {
 	argv      []string
 	calls     [][]string
@@ -45,6 +48,8 @@ type pipStandIn struct {
 	failedAt  time.Time   // when the command with no index failed
 	localErr  error
 	err       error
+	localOut  string
+	out       string
 }
 
 func (p *pipStandIn) Run(ctx context.Context, _ string, env []string, name string, args ...string) (string, error) {
@@ -54,7 +59,7 @@ func (p *pipStandIn) Run(ctx context.Context, _ string, env []string, name strin
 	p.deadline, _ = ctx.Deadline()
 	p.deadlines = append(p.deadlines, p.deadline)
 	if p.err != nil && (p.localErr == nil || !slices.Contains(args, "--no-index")) {
-		return "", p.err
+		return p.out, p.err
 	}
 	dest := args[slices.Index(args, "--dest")+1]
 	if err := os.MkdirAll(dest, 0o700); err != nil {
@@ -66,7 +71,7 @@ func (p *pipStandIn) Run(ctx context.Context, _ string, env []string, name strin
 		}
 		time.Sleep(20 * time.Millisecond)
 		p.failedAt = time.Now()
-		return "", p.localErr
+		return p.localOut, p.localErr
 	}
 	return "", os.WriteFile(filepath.Join(dest, "new.whl"), []byte("x"), 0o600)
 }
@@ -194,20 +199,84 @@ func TestTheIndexIsAskedWhenTheWheelsOnDiskDoNotServe(t *testing.T) {
 	}
 }
 
-// A failed download is an error and leaves the folder as it was.
+// A failed download is an error that carries what pip printed at each
+// attempt, so a hash mismatch in the folder is told from a missing wheel,
+// and leaves the folder as it was.
 func TestAFailedWheelDownloadIsAnError(t *testing.T) {
 	tree, root := t.TempDir(), t.TempDir()
 	write(t, tree, toolRequirements[0], "x==1\n")
 	write(t, root, "wheels/old.whl", "old")
-	local, index := errors.New("hash mismatch"), errors.New("index unreachable")
-	w := &gitWorkspace{run: &pipStandIn{localErr: local, err: index}, gate: &gateBox{root: root}}
+	// The exit errors are bare, as the real runner's are.
+	local, index := errors.New("exit status 1"), errors.New("exit status 2")
+	pip := &pipStandIn{localErr: local, err: index,
+		localOut: "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES\n    x==1\n",
+		out:      "ERROR: No matching distribution found for x==1\n"}
+	w := &gitWorkspace{run: pip, gate: &gateBox{root: root}}
 	err := w.fetchWheels(context.Background(), tree)
-	if !errors.Is(err, index) || !errors.Is(err, local) ||
-		!strings.Contains(err.Error(), index.Error()) || !strings.Contains(err.Error(), local.Error()) {
-		t.Fatalf("err %v, want both attempts' causes named", err)
+	if !errors.Is(err, index) || !errors.Is(err, local) {
+		t.Fatalf("err %v, want both attempts' errors wrapped", err)
+	}
+	indexPart, folderPart, ok := strings.Cut(err.Error(), "the folder's wheels did not serve")
+	if !ok || !strings.Contains(indexPart, "No matching distribution found for x==1") ||
+		!strings.Contains(folderPart, "DO NOT MATCH THE HASHES") {
+		t.Errorf("err %q, want each attempt's cause beside it", err)
+	}
+	if strings.Contains(err.Error(), "\n") {
+		t.Errorf("err %q, want one line", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "wheels", "old.whl")); err != nil {
 		t.Error(err)
+	}
+}
+
+// Only the end of what pip printed is carried, where pip says why.
+func TestOnlyTheEndOfPipsOutputIsCarried(t *testing.T) {
+	tree, root := t.TempDir(), t.TempDir()
+	write(t, tree, toolRequirements[0], "x==1\n")
+	long := "the start\n" + strings.Repeat("é filler\n", 2000) + "ERROR: the cause"
+	pip := &pipStandIn{localErr: errors.New("exit status 1"), err: errors.New("exit status 1"), localOut: long, out: long}
+	err := (&gitWorkspace{run: pip, gate: &gateBox{root: root}}).fetchWheels(context.Background(), tree)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	msg := err.Error()
+	if strings.Count(msg, "ERROR: the cause") != 2 || strings.Contains(msg, "the start") {
+		t.Errorf("err %q, want each attempt's end and not its start", msg)
+	}
+	if len(msg) > 2*maxPipCause+200 || !utf8.ValidString(msg) {
+		t.Errorf("the error is %d bytes (valid UTF-8: %t), want at most %d of each attempt's output", len(msg), utf8.ValidString(msg), maxPipCause)
+	}
+}
+
+// A folder that did not serve, when the index then did, is said in the poll's
+// log with pip's cause: a wheel there failing its hash is not replaced
+// without trace. A folder that serves says nothing.
+func TestAFolderThatDidNotServeIsSaidInTheLog(t *testing.T) {
+	tree, root := t.TempDir(), t.TempDir()
+	write(t, tree, toolRequirements[0], "x==1\n")
+	var log bytes.Buffer
+	pip := &pipStandIn{localErr: errors.New("exit status 1"),
+		localOut: "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES\n    x==1\n"}
+	w := &gitWorkspace{run: pip, gate: &gateBox{root: root}, log: &log}
+	if err := w.fetchWheels(context.Background(), tree); err != nil {
+		t.Fatal(err)
+	}
+	line := log.String()
+	for _, want := range []string{"triage: ", "from the index", "exit status 1", "DO NOT MATCH THE HASHES"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the log %q lacks %q", line, want)
+		}
+	}
+	if strings.Count(line, "\n") != 1 {
+		t.Errorf("the log %q is not one line", line)
+	}
+	log.Reset()
+	pip.localErr = nil
+	if err := w.fetchWheels(context.Background(), tree); err != nil {
+		t.Fatal(err)
+	}
+	if log.Len() != 0 {
+		t.Errorf("a folder that served is logged: %q", log.String())
 	}
 }
 
