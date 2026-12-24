@@ -172,6 +172,7 @@ func TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance(t *testing.
 		"client order ID stated twice": {event.OrderLifecycleEventType, `{"client_order_id": "tw-1", "client_order_id": "tw-9"}`, true},
 		"client order ID mis-cased":    {event.FillEventType, `{"Client_Order_ID": "tw-9"}`, true},
 		"both casings stated":          {event.OrderLifecycleEventType, `{"Client_Order_ID": "tw-1", "client_order_id": "tw-9"}`, true},
+		"escaped spelling stated too":  {event.FillEventType, `{"client\u005forder_id": "tw-1", "client_order_id": "tw-9"}`, true},
 		"another order, well-formed":   {event.OrderLifecycleEventType, `{"client_order_id": "tw-9", "fill": {"client_order_id": "x"}}`, false},
 	} {
 		for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
