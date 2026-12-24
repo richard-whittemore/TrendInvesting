@@ -854,8 +854,9 @@ pass "the owner's kill switch, recorded as ti-operator, makes the engine refuse 
 # configuration, with its unit's own command line, and the synthetic month
 # (cmd/engine/testdata/momentum-month.jsonl, copied in as dist/) is replayed
 # into it by deploy/feed-month.py as the server's demonstration does: the
-# month's decision is recorded withheld with its reason (the shipped rule
-# wants 200 SPY closes and the ranked members' histories), nothing is sent,
+# month's one decision is the January close withheld as histories-missing
+# (the shipped rule wants 200 SPY closes and the ranked members' histories),
+# nothing else is decided and nothing is sent,
 # and SIGTERM stops the run cleanly, its journal written. The account was
 # named above; the birth placeholder is named here as the owner names it, a
 # rehearsal value. The shipped placeholder alone refuses to start.
@@ -900,8 +901,10 @@ decided=$(sudo -u ti-trader python3 /tmp/feed-month.py --socket /run/ti-engine-$
   --config "$ira_config" --month /tmp/momentum-month.jsonl) || { cat "$ira_out"; fail "the synthetic month was refused: $decided"; }
 kill -TERM "$ira_engine"
 wait "$ira_engine" || { cat "$ira_out"; fail "the IRA engine did not stop cleanly"; }
-case $decided in *"strategy.targets.decided withheld"*) ;; *) fail "the month's decision was not recorded withheld: $decided" ;; esac
-case $decided in *risk.order.released*) fail "the withheld month released an order: $decided" ;; esac
+# Exactly the one line docs/manual/momentum.md documents (step 5 of "Starting
+# the Traditional IRA's engine in dry-run"): the January close withheld as
+# histories-missing, and no other target, plan, refusal or release.
+test "$decided" = "2025-01-31T21:00:00Z strategy.targets.decided withheld histories-missing" || fail "the month's decision was not exactly the January close withheld as histories-missing: $decided"
 case $decided in *DUREHEARS1*) fail "the feed printed the account" ;; esac
 test -s "$ira_state/run-rehearsal.journal" || { cat "$ira_out"; fail "the stopped IRA run wrote no journal"; }
 grep -q "wrote $ira_state/run-rehearsal.journal" "$ira_out" || fail "the IRA engine did not report its journal: $(cat "$ira_out")"
