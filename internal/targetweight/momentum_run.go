@@ -183,6 +183,9 @@ type rebalance struct {
 func newMomentum(strategyVersion string, cfg event.TargetWeightConfigurationPayload, opts Options) (*Handler, error) {
 	m := cfg.Momentum
 	rule := momentumRule(m)
+	if err := rule.Validate(); err != nil {
+		return nil, fmt.Errorf("targetweight: %w", err)
+	}
 	// The bond sleeve holds glide.Invested of b, so the momentum book, scaled
 	// to 1 - b, must be invested at most that for the two to fit.
 	if m.Invested > glide.Invested {
@@ -225,7 +228,7 @@ func newMomentum(strategyVersion string, cfg event.TargetWeightConfigurationPayl
 	}
 	h.momentum = &momentumRun{
 		h: h, rule: rule, cfg: m, exec: cfg.Execution,
-		window:  momentumWindow(m),
+		window:  momentumWindow(rule),
 		anchors: anchors, funds: funds,
 		adjusted:    map[string]map[string]float64{},
 		bars:        map[string]event.CompletedBarAdjustedPayload{},
@@ -681,10 +684,10 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 	if lotSet {
 		input.MinimumLot = &lot
 	}
-	// Decide cannot refuse what this run has validated: the configuration,
-	// a calendar of distinct dates, closes on its sessions, validated rows,
-	// and under D7-L a raw close for every scored member, whose window ends
-	// with a bar in this session.
+	// newMomentum validates the rule at startup. The run checks distinct
+	// calendar dates, closes on those sessions and the universe rows.
+	// Under D7-L each scored member's window ends with a bar in this
+	// session, supplying its raw close (ADR 0026, point 2).
 	d, err := momentum.Decide(r.rule, input)
 	b.fail(err)
 	p := r.payload(d, end)
