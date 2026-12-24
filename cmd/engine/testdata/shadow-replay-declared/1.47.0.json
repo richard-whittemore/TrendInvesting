@@ -1,0 +1,3 @@
+{"declarations": [
+  {"reference": "docs/manual/momentum.md#ibkr-lists-an-order-and-its-retirement", "reason": "a momentum retirement of an order an accepted IRA broker snapshot listed exactly is now refused and gains one record saying so, where rules before 1.47.0 retired it; the pattern matches any refused retirement, whatever its reason, and declares the record alone: a log that goes on to a decision after the refusal still fails until you have looked at it", "strategy": "momentum", "record_type": "strategy.input.refused", "kind": "new", "record_id": "input-refused:order-retired:*"}
+]}

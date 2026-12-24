@@ -56,15 +56,17 @@ below gives the dry-run and the paper path side by side in step 5.
 
 ## What it is and why
 
-Each IRA runs the momentum "combination" the owner chose on 2026-10-14
+The Traditional IRA runs the momentum "combination" the owner chose on 2026-10-14
 (plan decision D1): `research/edge-search/momentum/defensive_v2.py` as the
 `F_COMBO` variant configures it (`research/edge-search/build_variants.py`;
-plan section 2, "Momentum, combination"). In one sentence: once a month,
-buy the 25 large US stocks that rose most over the past year (leaving out
-the last month), no more than 3 from one sector, more of the steadier ones
-and less of the jumpy ones, and move half the stock money into a bond fund
-when the market's own trend turns down. A bond sleeve sized by the owner's
-age sits beside it ([glide path](glide-path.md)).
+plan section 2, "Momentum, combination").
+
+At month-end, Momentum ranks qualifying US stocks by their adjusted return
+from 252 sessions ago to 21 sessions ago. It picks up to 25, highest return
+first, with at most three per labelled sector. Stocks without a sector label
+count toward the 25 only. It gives more weight to steadier stocks and moves
+half the stock money into a bond fund when the market's trend turns down.
+A bond sleeve sized by the owner's age sits beside it ([glide path](glide-path.md)).
 
 ## The rule, step by step
 
@@ -559,6 +561,34 @@ latest decision and any `missing-mark` refusal.
 | `journal-query orders` shows a sell failed or was cancelled part-filled | The buys wait for every sell to finish, then are budgeted under `execution.cash_rule`; the selected `total-cash` choice includes only these sells' realised proceeds net of commission (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). Nothing is ever borrowed. When the last sell ends by IBKR's end-of-day cancel, the buys released after the close are retired as session over, never sent the next day, however late the adapter receives the cancel (after midnight, at a weekend, on a holiday): they are dated by the sell's own session and retired before the adapter's hard-limit check, so the adapter goes on, and the next decision plans afresh; so are buys released within 5 minutes before the close (your decision of 2026-12-10) ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept") | Check the order at IBKR; for buys retired as session over, nothing more |
 | Any other refusal: `<account>: order refused (order-count)`, `(order-size)`, `(price-band)`, `(sell-exceeds-holding)`, `(broker-holding)`, `(stale-broker-snapshot)`, `(undecided-order)` or `(kill-switch)` | Refused; the state that follows (Degraded, Halted or none) is in the hard-limits table above. Explained in [states-and-kill-switch](states-and-kill-switch.md), "What can go wrong" | `docs/runbooks/halted-account.md` |
 | A fresh run started while a rebalance was working | `operator approve` states the rebalance in progress in the approval, the engine checks it against the previous log, and the fresh run sends nothing for it and withholds every month as `rebalance-in-progress` until you clear it (ADR 0026, point 5) | `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance" |
+
+### IBKR lists an order, and its retirement
+
+From rules version 1.47.0, an IBKR broker snapshot that the engine accepted
+shows that a released order reached IBKR when one of its open-order rows has
+that order's account, client order ID and instrument exactly (ADR 0026,
+point 2, note of 2026-12-24). The engine never retires such an order as never
+sent, whether the adapter asks (session over) or you do (`--never-sent`),
+even if no fill or status report arrives and later snapshots leave it out.
+It refuses the retirement and marks the refusal in the log; the order stays
+working and holds the rebalance until IBKR reports it finished or you clear
+it. Other orders of the same rebalance still retire. A row on another
+instrument or account, or under another client order ID, names nothing: such
+an order still retires, as under 1.46.0 (Boost reads the listing the same way).
+
+| What you see | What the program does | What you do |
+| --- | --- | --- |
+| A retirement refused with `... which a venue record names, so it was sent or may have been` | The order is not retired; it is still working and holds the next rebalance as `rebalance-in-progress` | Check the order at IBKR. Once IBKR has filled or cancelled it, its report ends it; if it is gone at IBKR with no report, clear the rebalance (`docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance") |
+| A broker snapshot refused with `lists order <id>, which was retired as never sent` | The snapshot is refused and counts for nothing, the refusal is marked, and the run stops for a person: `-resume` and `-approval` both refuse the log ([restart](restart.md), "When the engine refuses a broker snapshot or reconciliation") | Keep the run stopped. Check order `<id>` at IBKR and cancel it there. There is no built way to restart from this log yet: open an issue and leave the log unchanged |
+| A fresh run's approval refused with `... cannot be read back: broker snapshot ... lists order <id>, which was retired as never sent ... No run starts from this log` | `operator approve` and the engine read the log back by the same check and refuse it, so no fresh run starts from it ([restart](restart.md), "Starting a fresh run") | As the row above: keep the run stopped, settle order `<id>` at IBKR, leave the log unchanged and open an issue |
+| A fresh run's approval refused with `... it ends with orders of two rebalances not terminal, ... because its run retired order <id> as never sent though a venue record earlier in the log names it, as rules before 1.47.0 did ...` | The log was recorded under rules before 1.47.0, whose run retired order `<id>` after an IBKR snapshot had listed it. Read back by the rule of 1.47.0 the order is still working, beside a later rebalance's orders, so the log reads as no single rebalance in progress and is refused rather than guessed | Keep the run stopped. Check order `<id>` at IBKR and cancel it there. Leave the log unchanged and open an issue: no run starts from this log yet |
+
+The check compares only those three fields, not the snapshot's time or the
+retirement's: a listing before the order was released names nothing, and the
+next listing after its retirement is refused as above. A retirement in one
+log and a listing in the next run's log are not compared (as before 1.47.0):
+this is a known limit, and the rule holds within one run's log only (ADR
+0026, note of 2026-12-24).
 
 ## Starting the Traditional IRA's engine in dry-run
 

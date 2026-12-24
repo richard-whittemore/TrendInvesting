@@ -635,3 +635,15 @@ func TestRulesVersionDeclaresUnreadableBalances(t *testing.T) {
 		t.Fatal("want 1.46.0 or later once an unstated or repeated balance is no longer read as stated")
 	}
 }
+
+// A momentum retirement of an order an accepted IRA broker snapshot listed
+// is now refused, and a snapshot listing a retired order is refused, where
+// 1.46.0 read both, so a journal holding either need not replay under the
+// earlier rules (ADR 0016; ADR 0026, point 2, note of 2026-12-24).
+func TestRulesVersionDeclaresMomentumListingRefusal(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.46.0" {
+		t.Fatal("want 1.47.0 or later once an IRA listing stops a momentum retirement")
+	}
+}

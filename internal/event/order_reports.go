@@ -39,6 +39,15 @@ var ErrNotReleased = errors.New("which this run never released")
 // CheckLifecycle, CheckRetire and CheckFill are the rule alone, changing
 // nothing: a caller with another book to ask reads a report here only once
 // both accept it, and a report the check accepts is always read.
+//
+// An IBKR broker snapshot's listing names an order too (ADR 0026, point 2,
+// note of 2026-12-24): a named order is never retired as never sent, and a
+// listing of an order already retired proves that retirement wrong. A caller
+// that reads listings asks CheckListings of each snapshot before
+// LearnListings, and learns nothing from one CheckListings refuses; which
+// snapshots count is the caller's choice (the momentum run: those its risk
+// gate accepted; restart read-back: every one of the account that decodes).
+// The reporter reads no listings.
 type OrderReports struct {
 	orders map[string]*ReportedOrder
 	fills  map[string]TargetWeightFillPayload
@@ -50,10 +59,13 @@ type ReportedOrder struct {
 	Filled   int64
 	Terminal bool
 	Fills    map[string]TargetWeightFillPayload // its fills read, by fill id
-	// Venue is set once a lifecycle report or a fill on it is read, or one
-	// the run refused names it (Refused): the venue received it, or may
-	// have, so it can no longer be retired as never sent.
+	// Venue is set once a lifecycle report or a fill on it is read, one the
+	// run refused names it (Refused), or an IRA broker snapshot the caller
+	// counts lists it (LearnListings): the venue received it, or may have,
+	// so it can no longer be retired as never sent.
 	Venue bool
+	// Retired is set once its retirement as never sent is read (Retire).
+	Retired bool
 }
 
 // NewOrderReports returns the rule with no order released.
@@ -160,6 +172,49 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 	return o, nil
 }
 
+// LearnListings reads, from a broker snapshot, which released orders IBKR
+// lists: a row of the snapshot's account with an order's exact client order
+// ID and instrument names it, so it reached IBKR and is never retired as
+// never sent (ADR 0026, point 2, note of 2026-12-24). A row that differs in
+// any of the three names nothing. A listing neither fills nor ends an order,
+// and a later snapshot that leaves it out undoes nothing. It checks nothing
+// itself: the caller asks CheckListings of the same snapshot first and calls
+// this only when that passes, and decides which snapshots count (the
+// momentum run: those its gate accepted; read-back: every one that decodes).
+func (r *OrderReports) LearnListings(p BrokerSnapshotPayload) {
+	for _, o := range r.listed(p) {
+		o.Venue = true
+	}
+}
+
+// CheckListings says why a broker snapshot is refused: it lists, by the same
+// exact rows as LearnListings, an order already retired as never sent, so
+// the retirement was wrong and the run stops for a person (ADR 0026, point
+// 2, note of 2026-12-24; fail closed, AGENTS.md). It compares the snapshot's
+// account itself, since it is asked before the risk gate reads the snapshot.
+// It changes nothing.
+func (r *OrderReports) CheckListings(p BrokerSnapshotPayload) error {
+	for _, o := range r.listed(p) {
+		if o.Retired {
+			return fmt.Errorf("lists order %s, which was retired as never sent: IBKR holds it, so the retirement was wrong. Keep the run stopped, check the order at IBKR and cancel it there (docs/manual/momentum.md, \"IBKR lists an order, and its retirement\")", o.Released.ClientOrderID)
+		}
+	}
+	return nil
+}
+
+// listed returns the released orders a broker snapshot's rows name exactly:
+// the snapshot's account, the order's client order ID and its instrument.
+func (r *OrderReports) listed(p BrokerSnapshotPayload) []*ReportedOrder {
+	var out []*ReportedOrder
+	for _, l := range p.OpenOrders {
+		o, ok := r.orders[l.ClientOrderID]
+		if ok && l.ClientOrderID != "" && o.Released.AccountID == p.AccountID && o.Released.InstrumentID == l.InstrumentID {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 // Refused reads, from a venue's report in that the run refused, only which
 // released orders it may be about (VenueReportNames): the venue may have
 // received each, so none is retired as never sent (Retire). Nothing else
@@ -187,16 +242,16 @@ func (r *OrderReports) Refused(in Envelope, others ...*OrderReports) {
 // send (the owner's decision of 2026-10-22; ADR 0026, point 2, "Boost",
 // amended 2026-10-22). It must name a released order that is not terminal,
 // describe it as released (OrderRetiredPayload's Describes), and name one no
-// venue has reported on: a lifecycle report or a fill shows the venue
-// received it, so it was sent, and one the run refused that it may have been
-// (Refused). Once read the order is terminal with nothing
+// venue has named (Venue): a lifecycle report, a fill or an IBKR listing
+// (LearnListings) shows the venue received it, so it was sent, and one the
+// run refused that it may have been (Refused). Once read the order is terminal with nothing
 // filled, so a later venue report on it is refused as on any terminal order.
 func (r *OrderReports) Retire(p OrderRetiredPayload) (*ReportedOrder, error) {
 	o, err := r.CheckRetire(p)
 	if err != nil {
 		return nil, err
 	}
-	o.Terminal = true
+	o.Terminal, o.Retired = true, true
 	return o, nil
 }
 

@@ -374,7 +374,7 @@ account.
 | A sale back to 98% was not placed because IBKR's values could not be read (`broker-values-unreadable`) or a sell this program did not release is working at IBKR (`unknown-working-sell`, CONTAINMENT REQUIRED). The program will not try again: sell by hand. The page carries the steps of [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely): stop the adapter, then the engine, cancel every open order on the instrument, confirm none is open, sell, and start again as a fresh run whose approval states the book after your sale | urgent | withheld sale |
 | A sale back to 98% was not placed because IBKR reported a net liquidation or mark of zero or less (`non-positive-broker-values`). It is decided again from the next positive snapshot, but until one comes nothing sells; the page carries the same hand-sale steps, so a sale you make cannot go out beside the program's | urgent | sale (the same sale withheld again at the next snapshot sends nothing more) |
 | The risk gate refused the sale back to 98% itself as larger than IBKR's holding (`broker-holding`), beside the refused-order alert. The refusal spends the attempt, so the program will not try again: sell by hand, with the same hand-sale steps | urgent | sale |
-| The margin-cushion alarm changed level ([margin warning](../runbooks/margin-warning.md)): warning (check the account the same day), urgent (the program sells back to 98% once; when the latest full IBKR snapshot is too old to size the sale, the page says instead that the sale was withheld to wait for a fresh account reading, that the adapter tries one extra full snapshot at once and the next scheduled one decides if that fails, and gives the steps for a sale by hand) or clear. It names the record it was judged from, a broker snapshot or a margin reading (one every 5 minutes while the market is open) | urgent for the urgent level; routine for warning and clear | change of level |
+| The margin-cushion alarm changed level ([margin warning](../runbooks/margin-warning.md)): warning (check the account the same day), urgent (the program sells back to 98% once; when the latest full IBKR snapshot is too old to size the sale, the page says instead that the sale was withheld to wait for a fresh account reading, that the adapter tries one extra full snapshot at once and the next scheduled one decides if that fails, and gives the steps for a sale by hand) or clear. It names the record it was judged from, a broker snapshot or a margin reading (one every 5 minutes while the market is open). An alarm raised for want of a reading says that a full IBKR snapshot taken with the market open could not read Excess Liquidity or net liquidation, stamped at least the stale period after the latest reading's stamp (or after the run's first full snapshot when there was none), and that this time counts closed-market hours, so the gap can be far longer than the stale period. The state-at-start page names such an alarm the same way | urgent for the urgent level; routine for warning and clear | change of level |
 | A full IBKR snapshot in the log lists open orders, net liquidation or, for the joint account, Excess Liquidity as unreadable ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). This is a second check: the adapter is built never to send such a snapshot. Positions that could not be read page as an unverifiable reconciliation instead. An IRA has no margin alarm, so Excess Liquidity alone never pages for it | urgent | value, from the first snapshot that misses it until one that reads it; values first missed by the same snapshot share a page. When all a page names have been read the dashboard stops listing it, with no further message, and a later failure is a new page. So is a snapshot recorded late, with an earlier time, that misses a value whose page has ended: one failure can then page twice. A snapshot the reporter cannot read at all has its own page (next row). One limit: a snapshot the engine refused but the log keeps can end a page early if it is later and read everything |
 | A broker snapshot record in the log cannot be read at all: it lists as unreadable a value the reporter does not know, is at a version it does not read, or holds figures or text that fail its checks ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). It pages whichever account the record names, for the joint account and an IRA alike. A damaged log is another matter: the whole journal is refused, with its own page | urgent | run of such records, from the first until a later snapshot for the account reads. Then the dashboard stops listing it, with no further message, and the next such record is a new page. A snapshot that reads but names another account, or is no later than the last one read, leaves the page standing; a record after it that cannot be read still pages again. The same limit as the row above: a snapshot the engine refused can end the page if it is later |
 | A sale back to 98% was released to be sent, sized from the IBKR snapshot it names; in dry-run, released and not sent | routine | sale (its client order ID) |
@@ -814,28 +814,58 @@ The delivery rules:
   taken it. One channel working does not make up for another failing.
 - A channel that failed is retried on the next run, and only that channel.
   A channel that already took the alert is not sent it again.
-- Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
-  that does not answer in time has failed and is retried next run. When a
-  request to ntfy or Pushover gets no answer at all in a run (it times out
-  or fails on the way), that channel is not asked again in that run: its
-  remaining alerts, the unit checks' pages and reminders, and a Pushover
-  cancel fail at once ("not tried: ntfy failed earlier in this firing
-  (...)", or pushover, the first failure in the brackets), stay due on that
-  channel alone, and are sent at the next run. An error answer to one
-  message (an HTTP 4xx or 5xx) fails only that message: the channel's other
-  alerts in the run are still sent. A channel that answers in time is sent
-  every alert of the run, however many there are and however long they take
-  together, each with its own full `-send-timeout`. So a channel that
-  stalls, however many alerts are waiting and however many runs it stays
-  stalled, costs each run at most 30 seconds, and the other channel is sent
-  every alert in the same run. GitHub has its own rule: it stops for the
-  run on a failed listing, a deadline, a rate limit, a server error or a
-  request that gets no answer (a 4xx answer to one delivery fails only
-  that one), and all its requests together are bounded to one `-send-timeout`
-  a run ("Alerts as GitHub Issues", below). The three stalled together cost at most 90
-  seconds of a run, well inside the 4 minutes after which the run is
-  stopped ("When the reporter runs"), so the unit, clock and Gateway checks
-  after the alerts always run too.
+- Each phone send gets its full `-send-timeout` (default 30 seconds). The reporter
+  stops asking ntfy or Pushover for the rest of the run after **one request
+  with no answer** (a timeout or transport failure) or **two slow answers**
+  on that channel. An answer is slow if it takes more than half the timeout
+  (over 15 seconds by default). Both successes and HTTP errors such as a
+  proxy's 502 or 504 count. Faster answers neither count nor reset the
+  count, so a healthy channel gets every alert however many are due.
+  The reporter saves a successful delivery even on the second slow
+  answer. An HTTP error leaves that alert due.
+
+  Later sends, including unit pages and reminders, and Pushover cancels
+  fail immediately on that channel. The log says "not tried: ntfy failed
+  earlier in this firing (...)" or "not tried: ntfy answered slowly twice
+  earlier in this firing (...)" (or "pushover"). The other channels keep
+  working. At the next run the count starts over and each channel is
+  retried for the alerts still due that it has yet to take. While a channel
+  stays slow, that can take several runs; an alert whose cause has ended in
+  the meantime is not sent.
+
+  **Known limits.** The reporter sets a phone channel aside for one firing
+  and tries alerts in the same order each firing. If the same first alerts
+  keep failing slowly, later alerts on that channel, such as a Halted alert
+  or a failed-unit page, can wait several firings. With both phone channels
+  set aside, an overdue-order warning that clears before the next firing
+  may never reach your phone. The dashboard lists the order only while it
+  is still waiting, so it is gone after it clears. A lasting record exists
+  only if the GitHub channel is set up, has not stopped for that run, and
+  created its issue.
+  Error responses that arrive just under half the timeout don't count
+  toward the two slow answers. Nothing bounds their total time, so many of
+  them can use up all of the service's four minutes in one firing, and
+  systemd then stops the run before the unit, clock and Gateway checks.
+  A planned capital-safety
+  follow-up will send urgent and new incidents first after a set-aside
+  and address the time spent waiting for those errors.
+
+  GitHub stops for the run on a failed listing, a deadline, a rate limit,
+  a server error or a request that gets no answer. A 4xx answer to one
+  delivery other than a rate limit fails only that delivery. All GitHub
+  requests together get one `-send-timeout` per run ("Alerts as GitHub
+  Issues", below).
+
+  At the default timeout, a stalled request costs at most 30 seconds, and
+  two slow answers at most about 60 seconds per phone channel. With GitHub's
+  30 seconds, the requests that stop a channel use at most about
+  60 + 60 + 30 = 150 seconds of the reporter's 4-minute `TimeoutStartSec`
+  ("When the reporter runs"). That is not a bound on the whole run: answers
+  that take half the timeout or less are not counted and have no combined
+  limit, and the unit, clock and Gateway checks have their own limits. A run
+  that goes past 4 minutes is stopped by systemd; every delivery is saved as
+  it is taken, so the next run carries on, and the outside heartbeat pages
+  if no run finishes for 20 minutes.
 - For reconciliation figures and the reasons a comparison failed, read the
   full alert on your own ntfy server or the dashboard. The public ntfy.sh
   relay gets a short form without figures. It names the instruments and cash
@@ -1848,8 +1878,9 @@ closed is an error); `-benchmark` (default SPY); `-heartbeat-sessions`
 (default 2 NYSE sessions with nothing written); `-account` (the systemd unit
 instance name used to build the account's units, such as `trad-ira`; required
 for momentum journals);
-`-send-timeout` (default 30 seconds per send; a phone channel that gets no
-answer in time is not asked again that run: "Where alerts go"); `-repeat-interval` (default 30
+`-send-timeout` (default 30 seconds per send, with one unanswered request or
+two slow answers stopping a phone channel for the run, as described in
+"Where alerts go"); `-repeat-interval` (default 30
 minutes; how often an unacknowledged Degraded, Halted or reconciliation alert
 that needs action is sent again; must be positive); `-ack-within` (default 10 minutes: how long
 an order to be sent may go unacknowledged by IBKR, from its commit, before an
