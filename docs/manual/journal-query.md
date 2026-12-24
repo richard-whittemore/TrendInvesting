@@ -432,11 +432,14 @@ adds nothing to `fills`, `totals` or `positions`.
 A `planned` row's `note` is the order's tag. For a sale back to 98% the table
 does not show how the quantity was calculated. That is recorded only in the
 `sale` field of the `strategy.order.planned` record in the log (the snapshot
-it was sized from, the working sells, and the share limits). On the server,
-read it with
-`sudo -u ti-trader grep '"strategy.order.planned"' <durable log>`, and match
-its `client_order_id` to the `released` and lifecycle rows and to the order
-reference at IBKR.
+it was sized from, the working sells, and the share limits). Verify the log
+with `journal-query orders` first: a log it refuses is not evidence, and only
+its committed groups count (an uncommitted tail a crash leaves is not part of
+the record). Then take the sale's client order id from that table and read
+just that order's planned record, for example on the server
+`sudo -u ti-trader grep '"strategy.order.planned"' <durable log> | grep '<client order id>'`.
+Match it to the `released` and lifecycle rows and to the order reference at
+IBKR.
 
 ## What can go wrong, and what the tool does
 

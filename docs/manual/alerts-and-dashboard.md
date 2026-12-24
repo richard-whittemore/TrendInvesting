@@ -2989,9 +2989,8 @@ the withheld pick above, five things page you for an IRA, and one does not:
 - A **sell is still incomplete** on the first session after the rebalance
   released it. Sells go first; once every sell has filled or reached another
   accepted terminal event, buys are budgeted from the cash the configured cash
-  rule allows ([momentum](momentum.md)). The page says "settled cash"; under
-  `total-cash`, which the Traditional IRA uses, unsettled sale proceeds count
-  too.
+  rule allows ([momentum](momentum.md)); under `total-cash`, which the
+  Traditional IRA uses, unsettled sale proceeds count too.
   A cancelled sell can leave unsold holdings when buys become eligible. The
   page comes on the first session it is still incomplete and again once at
   each later session while it stays so, naming
