@@ -838,10 +838,15 @@ The delivery rules:
   keep failing slowly, later alerts on that channel, such as a Halted alert
   or a failed-unit page, can wait several firings. With both phone channels
   set aside, an overdue-order warning that clears before the next firing
-  may never reach your phone. GitHub and the dashboard still carry it.
+  may never reach your phone. The dashboard lists the order only while it
+  is still waiting, so it is gone after it clears. A lasting record exists
+  only if the GitHub channel is set up, has not stopped for that run, and
+  created its issue.
   Error responses that arrive just under half the timeout don't count
-  toward the two slow answers. Many such errors can still use up most of
-  the service's four minutes in one firing. A planned capital-safety
+  toward the two slow answers. Nothing bounds their total time, so many of
+  them can use up all of the service's four minutes in one firing, and
+  systemd then stops the run before the unit, clock and Gateway checks.
+  A planned capital-safety
   follow-up will send urgent and new incidents first after a set-aside
   and address the time spent waiting for those errors.
 
