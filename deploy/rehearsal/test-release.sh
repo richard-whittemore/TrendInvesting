@@ -686,8 +686,36 @@ run v1.0.0 >/dev/null
 run v1.3.0 >/dev/null
 expect "status with equal stamps and no kept build of the engine" 0 "$(run --status)"
 says "status with equal stamps and no kept build of the engine" "operator: held back on the engine's build (hand-build), not v1.3.0's"
-# A stamp that is missing, given twice, or not the engine's and BUILD's proves nothing.
-for stamps in "" "v1.1.0" "hand-build v1.1.0"; do
+# Two copies of one stamp count as one (server.md, "Installing a build").
+stamped operator hand hand-build
+printf 'github.com/richard-whittemore/TrendInvesting/internal/buildinfo.Version=hand-build\000' >>"$TI_PREFIX/bin/operator"
+expect "status with repeated identical stamps" 0 "$(run --status)"
+says "status with repeated identical stamps" "operator: held back on the engine's build (hand-build), not v1.3.0's"
+# Two distinct stamps, a missing or mismatched stamp, or a malformed one
+# cannot prove a match (server.md, "Installing a release").
+stamped operator hand
+printf 'otherbuildinfo.Version=hand-build\n' >>"$TI_PREFIX/bin/operator"
+run --status >/dev/null
+says "status with a prefixed symbol" "operator: WARNING: UNPROVED"
+for earlier in no yes; do
+  stamped operator hand
+  if test "$earlier" = yes; then printf 'buildinfo.Version=hand-build\n' >>"$TI_PREFIX/bin/operator"; fi
+  printf 'buildinfo.Version=hand-build' >>"$TI_PREFIX/bin/operator"
+  run --status >/dev/null
+  says "status with an unterminated stamp at EOF (earlier stamp: $earlier)" "operator: WARNING: UNPROVED"
+done
+mkdir "$work/sort-error"
+cat >"$work/sort-error/sort" <<'STUB'
+#!/bin/bash
+if test "$1" != -u; then exec "$REAL_SORT" "$@"; fi
+head -n 1
+exit 2
+STUB
+chmod +x "$work/sort-error/sort"
+stamped operator hand hand-build v1.1.0
+expect "status after sort failed" 0 "$(REAL_SORT=$(command -v sort) PATH="$work/sort-error:$PATH" run --status)"
+says "status after sort emitted only the matching stamp and failed" "operator: WARNING: UNPROVED"
+for stamps in "" "v1.1.0" "hand-build v1.1.0" "hand-build+x" "hand-build/x"; do
   # shellcheck disable=SC2086  # one argument per stamp
   stamped operator hand $stamps
   run --status >/dev/null
