@@ -175,13 +175,15 @@ var whatToDo = []whatToDoEntry{
 	{"%s: the reporter cannot read the adapter's incomplete-read record",
 		"Read the adapter's journal for \"waiting for a complete IBKR reading\" and check IB Gateway yourself until the record reads again; never edit or remove the record.", nil, nil},
 	// The titles cmd/reporter sets itself: the account boundary, the summary
-	// with no channel, and the Gateway's session and reachability.
+	// with no channel, and the Gateway's session, start and reachability.
 	{"%s: account changed",
 		"Nothing, if the account changed as intended.", nil, nil},
 	{"%s: the daily summary has no channel: name your own ntfy server",
 		"Set up your own ntfy server (server, \"Your own ntfy server\"), put its URL in TI_NTFY_SERVER and keep ntfy in the unit's -channel.", nil, nil},
 	{"%s: %s session used by another login",
 		"Stop using that username elsewhere.", nil, nil},
+	{"%s: IB Gateway may be failing to start",
+		"Check the Gateway unit and login before taking action.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
 		"Do not restart the Gateway or start the adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row).", nil, nil},
 }

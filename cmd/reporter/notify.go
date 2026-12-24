@@ -361,6 +361,18 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		}
 		senders = routine
 	}
+	// A routing or delivery save persists every corrected clock. Recheck
+	// only those channels before sending. Other senders can share a
+	// channel name and keep their original due decision (server.md,
+	// "After a clock step").
+	correctionsSaved := false
+	save := func() error {
+		err := record()
+		if err == nil {
+			correctionsSaved = true
+		}
+		return err
+	}
 	var policyErr error
 	if policy != nil {
 		key := channelKey("escalation", a.Key)
@@ -369,7 +381,7 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		receiptsBefore := len(seen)
 		senders, a, every, policyErr = policy.routeAndCancel(senders, a, seen, sent, now, every)
 		if !before.Equal(sent[key]) || !observed.Equal(sent[channelKey("observed", a.Key)]) || receiptsBefore != len(seen) {
-			policyErr = errors.Join(policyErr, record())
+			policyErr = errors.Join(policyErr, save())
 		}
 	}
 
@@ -380,10 +392,9 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 			continue
 		}
 		key := channelKey(s.name(), a.Key)
-		// An unsaved correction cannot defer a reminder. Keep it in sent
-		// for any later successful write (server.md, "After a clock step").
+		// Keep the corrected timestamp in sent for any later save.
 		last := sent[key]
-		if slices.Contains(unsavedCorrections, key) {
+		if !correctionsSaved && slices.Contains(unsavedCorrections, key) {
 			last = time.Time{}
 		}
 		if echo || report.Due(a, seen[key], last, now, every) {
@@ -406,6 +417,9 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 	failures = append(failures, policyErr)
 	for _, s := range pending {
 		key := channelKey(s.name(), a.Key)
+		if correctionsSaved && slices.Contains(unsavedCorrections, key) && !report.Due(a, seen[key], sent[key], now, every) {
+			continue
+		}
 		repeat := 0
 		if seen[key] {
 			repeat = repeats[key] + 1
@@ -426,7 +440,7 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		if repeat > 0 {
 			repeats[key] = repeat
 		}
-		if err := record(); err != nil {
+		if err := save(); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -995,18 +1009,9 @@ func cutRunes(text string, limit int) string {
 	return string([]rune(text)[:limit-1]) + "\u2026"
 }
 
-// pushoverInstruction keeps the reporter's precautionary page distinct
-// from a confirmed logout (server.md, "The Gateway is logged out").
-func pushoverInstruction(a report.Alert) string {
-	if a.Kind == report.KindGatewayLoggedOut && strings.HasSuffix(a.Title, gatewayStartSuffix) {
-		return gatewayStartInstruction
-	}
-	return report.WhatToDoAbout(a)
-}
-
 // pushoverMessage is Pushover's short page for an alert
 // (docs/manual/alerts-and-dashboard.md, "Pushover details"), in order: the
-// title (the account and its state), what to do now (pushoverInstruction, the
+// title (the account and its state), what to do now (report.WhatToDoAbout, the
 // alert's manual row's instruction), where the full text is
 // (pushoverFullTextLine), and the alert key with its account. The body is
 // not sent: cut at Pushover's 1024 characters, a long page lost the
@@ -1014,7 +1019,7 @@ func pushoverInstruction(a report.Alert) string {
 // and the full-text line are never cut; the title gives way first, down to
 // pushoverTitleRoom characters, then the key and account.
 func pushoverMessage(a report.Alert) string {
-	return pushoverPage(a, pushoverInstruction(a))
+	return pushoverPage(a, report.WhatToDoAbout(a))
 }
 
 // pushoverPage formats the short page with the supplied instruction
@@ -1037,7 +1042,7 @@ func (p *pushoverSender) send(a report.Alert, repeat int) error {
 	// What to do and the priority come from the alert as raised; only the
 	// text the phone shows is masked (docs/manual/alerts-and-dashboard.md,
 	// "Account numbers on the phone").
-	do := phoneCopy(report.Alert{Body: pushoverInstruction(a), AccountID: a.AccountID}, p.account).Body
+	do := phoneCopy(report.Alert{Body: report.WhatToDoAbout(a), AccountID: a.AccountID}, p.account).Body
 	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
 	a = phoneCopy(a, p.account)
 	form := url.Values{

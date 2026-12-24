@@ -22,11 +22,6 @@ const (
 	gatewayPagesAfter = 10 * time.Minute
 	// gatewayRemindEvery is the reminder interval while it stays logged out.
 	gatewayRemindEvery = time.Hour
-
-	// The precaution and its phone instruction stay together even when
-	// the title names an instance (server.md, "The Gateway is logged out").
-	gatewayStartSuffix      = " may be failing to start"
-	gatewayStartInstruction = "Check the Gateway unit and login before taking action."
 )
 
 // gatewaySchedule is when the Gateway is documented to log in again: the
@@ -138,12 +133,12 @@ type hostGateway struct {
 	Resolving bool `json:"resolving,omitempty"`
 	// The restart rule's state (advanceRestartRule): the unit's restart count at
 	// the last good sample, the quiet baseline, the run of quiet firings, and
-	// whether a failing start is open and opened the outage alone.
+	// whether a failing start is open and is the only remaining cause.
 	Restarts     *int `json:"restarts,omitempty"`      // NRestarts at the last good sample
 	Baseline     *int `json:"baseline,omitempty"`      // NRestarts when the unit was last seen quiet twice in a row
 	Quiet        int  `json:"quiet,omitempty"`         // consecutive good quiet firings
 	StartFailing bool `json:"start_failing,omitempty"` // a failing start is open, until it closes
-	RestartOnly  bool `json:"restart_only,omitempty"`  // the outage was opened by the restart rule alone
+	RestartOnly  bool `json:"restart_only,omitempty"`  // only the restart rule holds the outage open
 	// Held is the end of the maintenance window that held this outage's page:
 	// a record only, that the outage was seen and not paged inside it
 	// (maintenance.go).
@@ -241,11 +236,11 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		h.Quiet = 0
 		if h.StartFailing {
 			restartOut = true
-			said += " " + target.unit() + " keeps failing to start; systemd could not be asked at this firing."
+			said += " For " + target.unit() + ", systemd could not be asked at this firing."
 		}
 	}
 	out = out || restartOut
-	// Only an outage the restart rule opened alone is closed by the unit being
+	// Only an outage the restart rule alone holds open is closed by the unit being
 	// quiet: the journal's evidence is closed only by a completed login or a
 	// restoration newer than the outage's start. With a silent journal the
 	// reporter can only tell that the start loop has ended.
@@ -351,19 +346,6 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		}
 		pruneErr = record()
 	}
-	// Without a baseline each restart could look like the first sample.
-	// Retry a failed cursor save before treating a non-active unit as a
-	// possible failing start (server.md, "The Gateway is logged out").
-	var saveErr error
-	precaution := false
-	if !out && rebased && !unit.active && !recorded {
-		saveErr = record()
-		if saveErr != nil {
-			precaution = true
-			out, restartOut, h.StartFailing = true, true, true
-			said += " " + target.unit() + " is not active and its restart baseline could not be saved. It may be failing to start."
-		}
-	}
 	// Unless owner intent skips the instance, an open outage is closed only
 	// by a completed login or a restored link
 	// NEWER than its start. Silence in the journals, or events older than the
@@ -387,6 +369,23 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		if h.Since == nil {
 			t := now
 			h.Since = &t
+		}
+	}
+	// An unresolved journal outage keeps its page. Otherwise retry a
+	// failed cursor save before raising a precaution, since without a
+	// baseline each restart could look like the first sample (server.md,
+	// "The Gateway is logged out").
+	var saveErr error
+	precaution := false
+	if !out && rebased && !unit.active && !recorded {
+		saveErr = record()
+		if saveErr != nil {
+			precaution = true
+			out, restartOut, h.StartFailing = true, true, true
+			// Any earlier journal outage has recovered. Only quiet samples
+			// are needed now, even if the login rotates out of the journal.
+			h.RestartOnly = true
+			said += " " + target.unit() + " is not active and its restart baseline could not be saved. It may be failing to start."
 		}
 	}
 	if !out {
@@ -425,9 +424,10 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// A later save can preserve the precautionary incident. Until a
 	// count or journal event confirms it, even a reminder must not
 	// prescribe a restart (server.md, "The Gateway is logged out").
-	if !precaution && h.RestartOnly && (h.Restarts == nil || h.Baseline == nil || *h.Restarts-*h.Baseline < gatewayRestartsPage) {
+	countConfirmed := h.Restarts != nil && h.Baseline != nil && *h.Restarts-*h.Baseline >= gatewayRestartsPage
+	if !precaution && (h.StartFailing || h.RestartOnly) && !ev.ibcOut && !countConfirmed {
 		precaution = true
-		said = ev.said + " The reporter has not confirmed two quiet checks in a row for " + target.unit() + "."
+		said += " The reporter has not confirmed two quiet checks in a row for " + target.unit() + "."
 	}
 	// Only IBC logout evidence can bring back the restart instruction during
 	// an open incident (docs/manual/server.md, "Gateway healer").
@@ -504,9 +504,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	} else if precaution {
 		a = report.Alert{
 			Key: key, Kind: report.KindGatewayLoggedOut, Severity: report.Urgent, AccountID: host, At: now, Repeat: true,
-			Title: host + (": IB Gateway" + gatewayStartSuffix),
-			Body:  fmt.Sprintf("Logout is unconfirmed. %s The check said: %s", gatewayStartInstruction, said),
+			Title: fmt.Sprintf("%s: IB Gateway may be failing to start", host),
 		}
+		a.Body = fmt.Sprintf("Logout is unconfirmed. %s The check said: %s", report.WhatToDoAbout(a), said)
 	}
 	if ev.resetWait {
 		a = report.GatewayResetWaitAlert(host, now, said)
@@ -529,13 +529,17 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		grace = ev.resetEnd
 	}
 	// A new or corrected start that cannot be saved restarts at every
-	// firing. A delivery already made for this outage also proves grace
-	// passed, even if the clock moved back into it (server.md, "After a
-	// clock step"; ADR 0019, "Alerting").
+	// firing. A moved delivery can also prove logout grace passed before
+	// the clock stepped back. During reset night the same key can mean
+	// an immediate reset notice, so its timestamp alone cannot prove that
+	// (server.md, "After a clock step"; ADR 0019, "Alerting").
 	if recorded || h.Resolving {
 		movedDeliveries = nil
 	}
-	waitForGrace := savedStart && len(movedDeliveries) == 0 && now.Sub(grace) < gatewayPagesAfter
+	pagedAfterGrace := slices.ContainsFunc(movedDeliveries, func(k string) bool {
+		return resetNightEnd(h.Sent[k].In(sched.loc)).IsZero()
+	})
+	waitForGrace := savedStart && !pagedAfterGrace && now.Sub(grace) < gatewayPagesAfter
 	if !ev.resetWait && (sched.inWindow(now) || waitForGrace) {
 		if policy != nil {
 			_, _, _, policyErr := policy.routeAndCancel(senders, a, seen, sent, now, gatewayRemindEvery)
@@ -663,17 +667,17 @@ func (h *hostGateway) advanceRestartRule(unit gatewayUnitSample) (open, closed, 
 		// baseline starts here. An open failing start stays open (and closes
 		// after two quiet firings from here).
 		h.Restarts, h.Baseline, h.Quiet = &cur, &cur, 0
-		return h.StartFailing, false, true, restartDetail(h.StartFailing, 0)
+		return h.StartFailing, false, true, ""
 	}
 	if *h.Baseline < 0 || *h.Restarts < 0 || *h.Baseline > *h.Restarts {
 		// A saved baseline that cannot be right is no baseline.
 		h.Restarts, h.Baseline, h.Quiet = &cur, &cur, 0
-		return h.StartFailing, false, true, restartDetail(h.StartFailing, 0) + " (the saved restart baseline was not valid and was reset)"
+		return h.StartFailing, false, true, " (the saved restart baseline was not valid and was reset)"
 	}
 	prev := *h.Restarts
 	if cur < prev {
 		h.Restarts, h.Baseline, h.Quiet = &cur, &cur, 0
-		return h.StartFailing, false, true, restartDetail(h.StartFailing, 0)
+		return h.StartFailing, false, true, ""
 	}
 	quiet := unit.active && cur == prev
 	if quiet {
@@ -689,24 +693,14 @@ func (h *hostGateway) advanceRestartRule(unit gatewayUnitSample) (open, closed, 
 	switch {
 	case rise >= gatewayRestartsPage:
 		h.StartFailing = true
-		return true, false, false, restartDetail(true, rise)
+		return true, false, false, fmt.Sprintf(" ti-gateway.service keeps failing to start: its restart count is %d above where it last stayed quiet.", rise)
 	case h.StartFailing && h.Quiet >= gatewayQuietToClose:
 		h.StartFailing = false
 		return false, true, false, ""
 	case h.StartFailing:
-		return true, false, false, restartDetail(true, 0)
+		return true, false, false, ""
 	}
 	return false, false, false, ""
-}
-
-func restartDetail(failing bool, rise int) string {
-	switch {
-	case !failing:
-		return ""
-	case rise > 0:
-		return fmt.Sprintf(" ti-gateway.service keeps failing to start: its restart count is %d above where it last stayed quiet.", rise)
-	}
-	return " ti-gateway.service keeps failing to start: it has not yet been quiet for two firings in a row."
 }
 
 // gatewayHolds matches the complete Gateway identity: the joint key is a

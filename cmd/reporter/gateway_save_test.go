@@ -463,3 +463,171 @@ func TestGatewayRestartAfterQuietCursorSave(t *testing.T) {
 		t.Fatalf("after restart: pages=%d resolutions=%v, want one page and one resolution", len(p.alerts), p.resolutions)
 	}
 }
+
+// A failed baseline save can overlap a completed login, but cannot
+// displace an unresolved logout (server.md, "The Gateway is logged out").
+func TestGatewayBaselineSaveDuringJournalOutage(t *testing.T) {
+	for _, recovered := range []bool{true, false} {
+		name := "unresolved logout"
+		if recovered {
+			name = "completed login"
+		}
+		t.Run(name, func(t *testing.T) {
+			g, path, _ := pagingGatewayFixture(t)
+			g.logout()
+			g.unit(9, "active", "running")
+			p := &policyRecorder{channel: "pushover"}
+			step := func(at time.Time, fault error) {
+				t.Helper()
+				if err := gatewaySaveStep(t, g, path, at, &pagingPolicy{}, p); !errors.Is(err, fault) {
+					t.Fatalf("%v: got %v, want %v", at, err, fault)
+				}
+			}
+			step(tuesday(9, 0), nil)
+			step(tuesday(9, 10), nil)
+			if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Title, "is logged out") {
+				t.Fatalf("opening logout page: %+v", p.alerts)
+			}
+			g.ibc() // The original logout has rotated away.
+			if recovered {
+				g.login(tuesday(10, 4))
+			}
+			g.unit(0, "reloading", "running")
+			fault := errors.New("disk full")
+			failFirstGatewayWrites(t, 2, fault)
+			step(tuesday(10, 5), fault)
+			h, err := loadHostGateway(path)
+			if err != nil || h.StartFailing != recovered {
+				t.Errorf("saved failing start=%v, want %v, err=%v", h.StartFailing, recovered, err)
+			}
+			g.unit(0, "active", "running")
+			step(tuesday(10, 10), nil)
+			if len(p.alerts) != 2 {
+				t.Fatalf("want one hourly reminder, got %+v", p.alerts)
+			}
+			a := p.alerts[1]
+			if recovered {
+				if !strings.Contains(a.Title, "may be failing to start") || strings.Contains(pushoverMessage(a), "systemctl restart") {
+					t.Errorf("unsafe reminder after login: %s", pushoverMessage(a))
+				}
+			} else if !strings.Contains(a.Title, "is logged out") || strings.Contains(a.Body, "keeps failing to start") {
+				t.Errorf("lost logout evidence: %+v", a)
+			}
+		})
+	}
+}
+
+// A failed unit check is still evidence on a precautionary reminder
+// (server.md, "The Gateway is logged out").
+func TestGatewayPrecautionReminderKeepsSampleFailure(t *testing.T) {
+	g, path, at := pagingGatewayFixture(t)
+	g.unit(0, "reloading", "running")
+	p := &policyRecorder{channel: "ntfy"}
+	fault := errors.New("disk full")
+	failFirstGatewayWrites(t, 2, fault)
+	if err := gatewaySaveStep(t, g, path, at, nil, p); !errors.Is(err, fault) {
+		t.Fatal(err)
+	}
+	g.flag("systemctl-fail", true)
+	if err := gatewaySaveStep(t, g, path, at.Add(time.Hour), nil, p); err == nil {
+		t.Fatal("expected a failed systemd sample")
+	}
+	if len(p.alerts) != 2 {
+		t.Fatalf("got %d pages, want a page and reminder", len(p.alerts))
+	}
+	body := p.alerts[1].Body
+	if !strings.Contains(body, "systemd could not be asked") || !strings.Contains(body, "two quiet checks") ||
+		strings.Contains(body, "keeps failing to start") {
+		t.Errorf("precautionary reminder lost evidence or asserted a failure: %s", body)
+	}
+}
+
+// A routing or delivery write saves every moved clock, including those
+// of channels still waiting to send (server.md, "After a clock step").
+func TestGatewayLateSaveBoundsRemainingReminders(t *testing.T) {
+	g, path, start := pagingGatewayFixture(t)
+	g.logout()
+	n, p := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+	for _, at := range []time.Time{start, start.Add(30 * time.Minute)} {
+		if err := pagingGatewayStep(t, g, path, at, n, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(n.alerts) != 1 || len(p.alerts) != 1 {
+		t.Fatal("expected both channels to take the first page")
+	}
+	fault := errors.New("disk full")
+	failFirstGatewayWrites(t, 2, fault)
+	back := start.Add(20 * time.Minute)
+	if err := pagingGatewayStep(t, g, path, back, n, p); !errors.Is(err, fault) {
+		t.Fatal(err)
+	}
+	check := func(wantN, wantP int) {
+		t.Helper()
+		if len(n.alerts) != wantN || len(p.alerts) != wantP {
+			t.Fatalf("ntfy=%d pushover=%d, want %d and %d", len(n.alerts), len(p.alerts), wantN, wantP)
+		}
+	}
+	check(2, 1)
+	if err := pagingGatewayStep(t, g, path, back.Add(time.Hour-time.Second), n, p); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 1)
+	if err := pagingGatewayStep(t, g, path, back.Add(time.Hour), n, p); err != nil {
+		t.Fatal(err)
+	}
+	check(3, 2)
+}
+
+func TestGatewayRoutingSaveBoundsMovedReminder(t *testing.T) {
+	now := tuesday(14, 0)
+	a := report.GatewayLoggedOutAlert("synthetic", now.Add(-time.Hour), now, "synthetic")
+	p := &policyRecorder{channel: "pushover"}
+	key := channelKey(p.name(), a.Key)
+	seen := map[string]bool{key: true}
+	sent := map[string]time.Time{key: now}
+	writes := 0
+	record := func() error {
+		writes++
+		return nil
+	}
+	if err := deliver([]sender{p}, a, seen, sent, map[string]int{}, now, time.Hour, record, &pagingPolicy{}, key); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 1 || len(p.alerts) != 0 {
+		t.Fatalf("got %d writes and %d pages, want only a routing save", writes, len(p.alerts))
+	}
+}
+
+// Reset notices share the logout key but bypass its grace
+// (alerts-and-dashboard.md, "Paging invariant").
+func TestGatewayMovedResetNoticeKeepsLogoutGrace(t *testing.T) {
+	g, path, _ := pagingGatewayFixture(t)
+	n, p := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+	g.logout()
+	if err := pagingGatewayStep(t, g, path, tuesday(0, 25), n, p); err != nil {
+		t.Fatal(err)
+	}
+	wait := stamp(tuesday(0, 26), "gateway-start: reset wait: login refused at 00:26 ET; waiting")
+	g.ibc(wait)
+	if err := pagingGatewayStep(t, g, path, tuesday(0, 35), n, p); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.alerts) != 1 || n.alerts[0].Kind != report.KindGatewayResetWait || len(p.alerts) != 0 {
+		t.Fatalf("want only an ntfy reset notice, got ntfy=%+v pushover=%+v", n.alerts, p.alerts)
+	}
+	g.ibc(wait, stamp(tuesday(0, 31), ibcStarting))
+	fault := errors.New("disk full")
+	failStateWrites(t, fault)
+	for _, minute := range []int{32, 39, 40} {
+		if err := pagingGatewayStep(t, g, path, tuesday(0, minute), n, p); !errors.Is(err, fault) {
+			t.Fatal(err)
+		}
+		if minute < 40 && (loggedOutPages(n) != 0 || loggedOutPages(p) != 0) {
+			t.Errorf("00:%d: premature logout pages ntfy=%d pushover=%d", minute, loggedOutPages(n), loggedOutPages(p))
+		}
+	}
+	if loggedOutPages(p) != 1 {
+		t.Errorf("want first Pushover logout at 00:40, got %d pages", loggedOutPages(p))
+	}
+}

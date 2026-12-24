@@ -173,8 +173,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   any configured duration delay. If a quiet period ends early and the
   reporter cannot save the revised escalation time, it skips only the delay.
   For “IB Gateway may be failing to start”, check the unit and login before
-  acting. A page can repeat at every eligible check
-  until its delivery is saved. The usual reminder interval then resumes.
+  acting. This advice also applies to reminders while the restart count
+  is below the threshold and logout remains unconfirmed. A page can repeat
+  at every eligible check until its delivery is saved. Saving corrected
+  delivery times restores the reminder interval immediately, even for
+  channels still waiting to send in that check.
   Acknowledge each [save warning](docs/manual/alerts-and-dashboard.md#paging-invariant)
   by hand. For Boost's automatic sale back to 98%, a
   refused venue report cannot mark the sale as filled or failed. The

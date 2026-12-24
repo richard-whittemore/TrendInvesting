@@ -308,3 +308,42 @@ func TestAdapterRecoveryDefersToUnreachableNotice(t *testing.T) {
 		t.Fatal("missing MaintenanceExpired or RelayCloseTimeout row")
 	}
 }
+
+// Both troubleshooting tables must give the phone's first instruction
+// (alerts-and-dashboard.md, "Pushover details"). The shorter class table
+// also needs to explain when the same title returns on a reminder.
+func TestGatewayStartPrecautionManualRows(t *testing.T) {
+	const format = "%s: IB Gateway may be failing to start"
+	root := repoRoot(t)
+	title := namesTitle(format)
+	do := report.WhatToDo(placeholderTitle(format))
+	for _, file := range []string{"alerts-and-dashboard.md", "server.md"} {
+		raw, err := os.ReadFile(filepath.Join(root, "docs", "manual", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := 0
+		for _, row := range strings.Split(string(raw), "\n") {
+			if !strings.HasPrefix(row, "|") || !title.MatchString(row) {
+				continue
+			}
+			rows++
+			cs := cells(row)
+			if len(cs) >= 3 && firstSentence(cs[len(cs)-1]) != do {
+				t.Errorf("%s: precaution instruction differs from phone %q: %s", file, do, row)
+			}
+			for _, want := range []string{"baseline", "reminder", "restart-only", "threshold"} {
+				if !strings.Contains(strings.ToLower(row), want) {
+					t.Errorf("%s: precaution row lacks %q: %s", file, want, row)
+				}
+			}
+		}
+		want := 1
+		if file == "alerts-and-dashboard.md" {
+			want = 2
+		}
+		if rows != want {
+			t.Errorf("%s: found %d precaution rows, want %d", file, rows, want)
+		}
+	}
+}
