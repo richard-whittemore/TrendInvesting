@@ -23,6 +23,18 @@ import (
 
 const clockFailure = "clock: skew of -7s against https://www.cloudflare.com (this clock minus the reference), more than the 2s tolerance."
 
+// withTestHost gives host alerts a name that survives phone redaction
+// (alerts-and-dashboard.md, "Account numbers on the phone"). Tests that
+// replace the process-wide lookup must run serially.
+func withTestHost(t *testing.T) string {
+	t.Helper()
+	const host = "trend-server"
+	saved := osHostname
+	osHostname = func() (string, error) { return host, nil }
+	t.Cleanup(func() { osHostname = saved })
+	return host
+}
+
 // standInCheck is a clock-check command whose answer the test sets: it prints
 // the message and exits 1 when the failure is set, 0 otherwise, and counts
 // how often it ran.
@@ -356,6 +368,7 @@ func incidentActions(r *relay, action string) []string {
 }
 
 func TestAPassingCheckAfterAPageResolvesTheIncident(t *testing.T) {
+	host := withTestHost(t)
 	r := &relay{sent: map[string][]string{}}
 	check := newStandInCheck(t)
 	dir := t.TempDir()
@@ -371,7 +384,7 @@ func TestAPassingCheckAfterAPageResolvesTheIncident(t *testing.T) {
 	if len(resolved) != 1 {
 		t.Fatalf("%d incidents-channel resolves, want 1 after the first passing check: %v", len(resolved), r.to("incidents.test"))
 	}
-	if want := `"dedup_key":"clock-drift:` + hostName() + `"`; !strings.Contains(resolved[0], want) {
+	if want := `"dedup_key":"clock-drift:` + host + `"`; !strings.Contains(resolved[0], want) {
 		t.Errorf("the resolve %s lacks %s", resolved[0], want)
 	}
 	// The next drift opens a new incident.
@@ -430,6 +443,7 @@ func TestAResolveThatFailsIsTriedAgainAtTheNextFiring(t *testing.T) {
 }
 
 func TestEveryAccountOnOneHostSharesOnePageForOneClockFault(t *testing.T) {
+	host := withTestHost(t)
 	r := &relay{sent: map[string][]string{}}
 	check := newStandInCheck(t)
 	check.fail(clockFailure)
@@ -455,8 +469,8 @@ func TestEveryAccountOnOneHostSharesOnePageForOneClockFault(t *testing.T) {
 		t.Errorf("the check ran %d times in two timer periods, want 2", check.runs())
 	}
 	for _, m := range got {
-		if !strings.Contains(m, hostName()) {
-			t.Errorf("the page does not name the host %q: %s", hostName(), m)
+		if !strings.Contains(m, host) {
+			t.Errorf("the page does not name the host %q: %s", host, m)
 		}
 	}
 }
