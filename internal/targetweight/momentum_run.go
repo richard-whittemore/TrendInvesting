@@ -1224,7 +1224,8 @@ func CheckMomentumListings(orders *event.OrderReports, p event.BrokerSnapshotPay
 		}
 	}
 	// Exact account, ID and instrument matches take precedence. A local
-	// ID on a different instrument still names no order for retirement.
+	// ID on a different instrument does not show its order as sent, so it
+	// never bars that order's retirement as never sent.
 	if err := orders.CheckListings(p); err != nil {
 		return err
 	}
@@ -1239,8 +1240,10 @@ func CheckMomentumListings(orders *event.OrderReports, p event.BrokerSnapshotPay
 }
 
 // applyBrokerSnapshot checks listings before the gate observes the snapshot.
-// Only an accepted snapshot names orders for retirement (ADR 0026, points
-// 2 and 5, notes of 2026-12-24).
+// Only a snapshot the gate accepted shows a listed order as sent, which bars
+// its retirement as never sent (event.OrderReports' LearnListings); a
+// refused snapshot shows nothing sent (ADR 0026, points 2 and 5, notes of
+// 2026-12-24).
 func (r *momentumRun) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, error) {
 	p, err := decodeVersions[event.BrokerSnapshotPayload](in, event.BrokerSnapshotVersions())
 	if err != nil {

@@ -219,6 +219,16 @@ starting with `tw-`. Cancel them or let them finish before the fresh run.
 Confirm cancellation or completion before reconciling. A new run has no
 release for those IDs ([Momentum](../manual/momentum.md#ibkr-lists-an-order-and-its-retirement)).
 
+**Before installing a Momentum 1.48.0 build**, with the old engine still
+running, read the IRA's current log back with the 1.48.0 operator build, on
+a copy of the log off the server: the 1.48.0 `operator approve -log <copy>`
+with `-out` naming a scratch file you then discard, or the 1.48.0
+`ti-engine shadow-replay -expected
+cmd/engine/testdata/shadow-replay-declared/1.48.0.json <folder>`. Install
+only if the log reads back. If it is refused, do not install and do not
+stop the old engine for the upgrade: leave the log unchanged and open an
+issue ([restart](../manual/restart.md#starting-a-fresh-run), step 2).
+
 1. Wait for the end of a session; reconcile under ADR 0019's recovery
    procedure (`reconciliation.md`, *Recover*). If they still run, stop the
    adapter, then the engine, as in "Upgrading the build", step 3. Start the
