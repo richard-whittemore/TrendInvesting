@@ -541,12 +541,11 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	s.markRetired(orders, retirements, envelopes, end)
 	for d, c := range closes {
 		at := c.at.UTC()
-		net := closeNet[at]
-		eligible := net > 0 && !withheld[at]
-		if unreadablePairs[at] && !eligible {
+		net, ok := closeNet[at]
+		if unreadablePairs[at] {
 			unknown[d] = true
 		}
-		if eligible && !unknown[d] && c.split > 0 {
+		if ok && net > 0 && !withheld[at] && !unknown[d] && c.split > 0 {
 			points = append(points, equityPoint{date: d, net: net, benchmark: c.split})
 		}
 	}
@@ -568,8 +567,9 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 // recordNet records net liquidation for costs and returns (ADR 0026 point 1,
 // manual, "Reading the figures"). Failed readings never enter netBy. A
 // read-time reading stays in closeNet for the exact-time and stale-decision
-// checks. An unreadable broker pair enters neither map. Its close is unknown
-// only if no other run supplies an eligible value at that time.
+// checks. An unreadable broker pair enters neither map, and its close is
+// unknown whatever another run read at that time, so the point is the same
+// before and after a restart.
 func (failure readingFailure) recordNet(asOf time.Time, net float64, netBy map[string]float64, closeNet map[time.Time]float64, unreadablePairs map[time.Time]bool) {
 	if failure == noReadingFailure {
 		netBy[dateOf(asOf)] = net
@@ -582,19 +582,17 @@ func (failure readingFailure) recordNet(asOf time.Time, net float64, netBy map[s
 }
 
 // pairEarlier collects net liquidation and benchmark closes before end from
-// earlier runs. Each configuration starts a run. A snapshot must name this
-// account, be later than the last one that stood across every earlier run,
-// and, within its run, be later than the run's last accepted snapshot and
-// state cash as the run's first did. A snapshot whose broker pair is
-// unreadable stands for nothing, so it advances only its own run's order:
-// a later run may still supply that close. Unreadable account snapshots or
-// decisions leave the point unknown (ADR 0015, manual, "Reading the
-// figures"). The current run can replace a shared date. Both paths pair by
-// close timestamp and check for stale decisions (ADR 0026 point 1, Boost
-// lessons L11).
+// earlier runs, by the rules the current run reads its own by: a snapshot
+// names this account, is later than the last taken and states cash as its
+// own run's first did (a run begins at its configuration). Unreadable
+// account snapshots or decisions, and an unreadable broker pair, leave the
+// point unknown (ADR 0015, manual, "Reading the figures"). The current run
+// can replace a shared date. Both paths pair by close timestamp and check
+// for stale decisions (ADR 0026 point 1, Boost lessons L11).
 func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, benchmark string, netBy map[string]float64, closeNet map[time.Time]float64, closes map[string]benchBar, withheld, unreadablePairs map[time.Time]bool, unknown map[string]bool) {
-	var last, runLast time.Time
-	taken, runTaken, runCash := false, false, false
+	var last time.Time
+	taken := false
+	runTaken, runCash := false, false
 	failed := failedReadings(earlier, account, strategy)
 	for i, e := range earlier {
 		if !e.EventTime.Before(end) {
@@ -608,16 +606,13 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 				continue
 			}
 			p, cash, err := readSnapshot(e, strategy)
-			if err != nil || p.AccountID != account || (taken && !p.AsOf.After(last)) || (runTaken && (!p.AsOf.After(runLast) || cash != runCash)) {
+			if err != nil || p.AccountID != account || (taken && !p.AsOf.After(last)) || (runTaken && cash != runCash) {
 				if err != nil {
 					unknown[accountPointDate(e)] = true
 				}
 				continue
 			}
-			runLast, runTaken, runCash = p.AsOf, true, cash
-			if failed[i] != unreadableBroker {
-				taken, last = true, p.AsOf
-			}
+			taken, last, runTaken, runCash = true, p.AsOf, true, cash
 			failed[i].recordNet(p.AsOf, p.NetLiquidation, netBy, closeNet, unreadablePairs)
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload

@@ -324,9 +324,10 @@ func TestBrokerSnapshotBatchInSummaryAndHistory(t *testing.T) {
 	}
 }
 
-// A fresh run can supply a close excluded in an earlier run. Its value must
-// survive the next restart (manual, "Reading the figures").
-func TestReplacementCloseSurvivesRestart(t *testing.T) {
+// A close an earlier run's unreadable broker pair ruled out stays unknown,
+// whatever a later run read at that close, both while that run is current
+// and after the next restart (ADR 0015; manual, "Reading the figures").
+func TestUnreadablePairCloseStaysUnknownAcrossRestart(t *testing.T) {
 	first, next, current := newStream(t), newStream(t), newStream(t)
 	first.session(0, "")
 	first.bar(0, "SPY", 100)
@@ -348,18 +349,19 @@ func TestReplacementCloseSurvivesRestart(t *testing.T) {
 		}
 		return got
 	}
+	wantUnknown := []string{day(1).Format(time.DateOnly)}
 	for name, inputs := range map[string]func(*stream) []event.Envelope{
 		"whole history": func(s *stream) []event.Envelope { return s.out },
 		"ForHistory":    cachedReadingInputs,
 	} {
 		t.Run(name, func(t *testing.T) {
-			before := summary(t, inputs(first), next.out)
-			after := summary(t, append(inputs(first), inputs(next)...), current.out)
-			if before.Costs.AverageNetLiquidation != 12001 || len(before.Equity.Points) != 3 || len(before.Equity.UnknownAccountPoints) != 0 {
-				t.Errorf("replacement close missing: average %v, %d closes, unknown %v", before.Costs.AverageNetLiquidation, len(before.Equity.Points), before.Equity.UnknownAccountPoints)
-			}
-			if !reflect.DeepEqual(after, before) {
-				t.Errorf("summary changed after restart: average %v, %d closes, unknown %v", after.Costs.AverageNetLiquidation, len(after.Equity.Points), after.Equity.UnknownAccountPoints)
+			for path, got := range map[string]report.Summary{
+				"current": summary(t, inputs(first), next.out),
+				"earlier": summary(t, append(inputs(first), inputs(next)...), current.out),
+			} {
+				if len(got.Equity.Points) != 2 || !reflect.DeepEqual(got.Equity.UnknownAccountPoints, wantUnknown) {
+					t.Errorf("%s: %d closes, unknown %v; want 2 and %v", path, len(got.Equity.Points), got.Equity.UnknownAccountPoints, wantUnknown)
+				}
 			}
 		})
 	}
