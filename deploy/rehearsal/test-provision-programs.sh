@@ -54,6 +54,19 @@ printf 'override data\n' >"$work/override/ti-data"
 mkdir -p "$work/source/dist"
 printf 'fallback data\n' >"$work/source/dist/ti-data"
 printf 'new-build\n' >"$work/dist/BUILD"
+# seal DIR: the checksum manifest deploy/build-engine.sh writes beside the
+# programs it built and their BUILD; a fixture that changes a program as
+# another build reseals it, and one that leaves a program out stands for a
+# build without it (docs/manual/server.md, Installing a build).
+seal() {
+  local p have=()
+  while IFS= read -r p; do
+    if test -f "$1/$p"; then have+=("$p"); fi
+  done <"$work/programs"
+  if test -f "$1/BUILD"; then have+=(BUILD); fi
+  (cd "$1" && sha256sum "${have[@]}") >"$1/checksums.txt"
+}
+seal "$work/dist"
 
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
@@ -184,6 +197,25 @@ cat >"$work/scenario.sh" <<'SCENARIO'
       printf 'new-build\n' >"$work/dist/BUILD"
     fi
   }
+  # A writer replaces a later helper with another build's while the first
+  # checksum pass is part way through, then pauses: every comparison of the
+  # build directory with the private copy agrees (server.md, Installing a build).
+  sha256sum() {
+    if test "${SWAP_HELPER:-0}" = prepass && test "$PWD" = "$work/dist" && test ! -e "$work/swap"; then
+      local f
+      for f in "$@"; do
+        command sha256sum "$f" || return 1
+        if test "$f" = ti-engine; then
+          printf '\177ELF\002\001\001' >"$work/dist/universe-rank"
+          head -c 11 /dev/zero >>"$work/dist/universe-rank"
+          printf '\076\000other-build universe-rank' >>"$work/dist/universe-rank"
+          echo swapped >"$work/swap"
+        fi
+      done
+      return 0
+    fi
+    command sha256sum "$@"
+  }
   rm() {
     guard "$@"
     command rm "$@"
@@ -230,8 +262,12 @@ cat >"$work/scenario.sh" <<'SCENARIO'
   }
   step_services
 SCENARIO
+# Each run starts from a complete build: a fixture that changed a program in
+# dist/ stands for another whole build, so its manifest is resealed unless
+# SEAL=0 keeps the one on disk.
 run_scenario() {
   rm -f "$work/queried" "$work/staged-path"
+  if test "${SEAL:-1}" = 1; then seal "$work/dist"; fi
   : >"$work/calls"
   set +e
   bash -e "$work/scenario.sh" >"$work/out" 2>&1
@@ -498,6 +534,92 @@ for swap in next copied; do
   rm -f "$work/swap"
   mv "$work/saved-program" "$work/dist/ti-reporter"
 done
+# The private copy must be one build: each selected program is checked
+# against the build's own checksum manifest, so a helper replaced before the
+# first checksum pass reaches it is refused and nothing is published.
+cp "$work/dist/universe-rank" "$work/saved-program"
+SWAP_HELPER=prepass refuse_unchanged 'a later helper replaced during the first checksum pass'
+test -e "$work/swap" || fail 'did not replace universe-rank during the first checksum pass'
+grep -Fq "$work/dist/universe-rank is not the program $work/dist/checksums.txt lists" "$work/out" || fail "missing mixed-build diagnostic: $(cat "$work/out")"
+rm -f "$work/swap"
+mv "$work/saved-program" "$work/dist/universe-rank"
+# A build without its manifest, or whose manifest does not list a selected
+# program, is refused rather than installed unchecked.
+rm "$work/dist/checksums.txt"
+SEAL=0 refuse_unchanged 'a build with no checksums.txt'
+grep -Fq "no checksums.txt in $work/dist for $(paste -sd ' ' "$work/release-programs"); deploy/build-engine.sh writes it" "$work/out" || fail "missing no-manifest diagnostic: $(cat "$work/out")"
+seal "$work/dist"
+grep -v ' universe-rank$' "$work/dist/checksums.txt" >"$work/short-sums"
+mv "$work/short-sums" "$work/dist/checksums.txt"
+SEAL=0 refuse_unchanged 'a manifest that does not list universe-rank'
+grep -Fq "$work/dist/checksums.txt does not list universe-rank once" "$work/out" || fail "missing unlisted-program diagnostic: $(cat "$work/out")"
+# A selected program the manifest lists but the build directory lacks is a
+# copy cut short, not a smaller selection: refused before anything is
+# installed, the engine included, so no install mixes two builds.
+for program in universe-rank ti-engine; do
+  seal "$work/dist"
+  mv "$work/dist/$program" "$work/saved-program"
+  SEAL=0 refuse_unchanged "a copy missing the $program its manifest lists"
+  grep -Fq "$work/dist/checksums.txt lists $program but $work/dist has no $program" "$work/out" || fail "missing incomplete-copy diagnostic for $program: $(cat "$work/out")"
+  mv "$work/saved-program" "$work/dist/$program"
+done
+# The manifest names its own BUILD: another build's BUILD beside it, or a
+# manifest with no BUILD line, is refused, even with no engine staged whose
+# stamp BUILD could be compared with.
+for staged in engine helpers; do
+  if test "$staged" = helpers; then mv "$work/dist/ti-engine" "$work/staged-engine"; fi
+  seal "$work/dist"
+  printf 'other-build\n' >"$work/dist/BUILD"
+  SEAL=0 refuse_unchanged "a BUILD from another build than its manifest ($staged staged)"
+  grep -Fq "$work/dist/BUILD is not the BUILD $work/dist/checksums.txt lists" "$work/out" || fail "missing BUILD-mismatch diagnostic ($staged staged): $(cat "$work/out")"
+  printf 'new-build\n' >"$work/dist/BUILD"
+  if test "$staged" = helpers; then mv "$work/staged-engine" "$work/dist/ti-engine"; fi
+done
+seal "$work/dist"
+grep -v ' BUILD$' "$work/dist/checksums.txt" >"$work/short-sums"
+mv "$work/short-sums" "$work/dist/checksums.txt"
+SEAL=0 refuse_unchanged 'a manifest that does not list BUILD'
+grep -Fq "$work/dist/checksums.txt does not list BUILD once" "$work/out" || fail "missing unlisted-BUILD diagnostic: $(cat "$work/out")"
+# A copy cut short after BUILD and its manifest, before any selected program
+# arrived, is refused too: only a copy with no BUILD, no checksums.txt and no
+# selected program is a data-only install (docs/manual/server.md, Installing
+# a build).
+seal "$work/dist"
+mkdir "$work/held-programs"
+while IFS= read -r program; do mv "$work/dist/$program" "$work/held-programs/"; done <"$work/release-programs"
+SEAL=0 refuse_unchanged 'a copy holding BUILD and checksums.txt but no selected program'
+grep -Fq "$work/dist/checksums.txt lists $(head -n 1 "$work/release-programs") but $work/dist has no $(head -n 1 "$work/release-programs")" "$work/out" || fail "missing cut-short diagnostic with no program staged: $(cat "$work/out")"
+# With no manifest, or no valid BUILD, and no program staged, the refusal
+# names no program.
+rm "$work/dist/checksums.txt"
+SEAL=0 refuse_unchanged 'a copy holding BUILD but no checksums.txt and no selected program'
+grep -Fq "no checksums.txt in $work/dist; deploy/build-engine.sh writes it, so copy the whole build again; nothing installed" "$work/out" || fail "wrong no-manifest diagnostic with no program staged: $(cat "$work/out")"
+printf 'not a build\n' >"$work/dist/BUILD"
+SEAL=0 refuse_unchanged 'a copy holding an invalid BUILD alone'
+grep -Fq "no valid BUILD in $work/dist; deploy/build-engine.sh writes it" "$work/out" || fail "wrong invalid-BUILD diagnostic with no program staged: $(cat "$work/out")"
+printf '%s  BUILD\n' "$(printf '0%.0s' $(seq 64))" >"$work/dist/checksums.txt"
+SEAL=0 refuse_unchanged 'a copy holding an invalid BUILD and checksums.txt but no selected program'
+grep -Fq "no valid BUILD in $work/dist for the build its checksums.txt lists; deploy/build-engine.sh writes it" "$work/out" || fail "wrong invalid-BUILD diagnostic with a manifest and no program staged: $(cat "$work/out")"
+rm "$work/dist/checksums.txt"
+printf 'new-build\n' >"$work/dist/BUILD"
+mv "$work/held-programs/"* "$work/dist/"
+rmdir "$work/held-programs"
+# The manifest lists each file once with a 64-character lowercase sha256: a
+# duplicated line or a malformed hash, for a selected program or for BUILD,
+# is refused.
+for listed in universe-rank BUILD; do
+  for flaw in duplicate short uppercase; do
+    seal "$work/dist"
+    case $flaw in
+      duplicate) awk -v f="$listed" '{ print } $2 == f { print }' "$work/dist/checksums.txt" >"$work/flawed-sums" && mv "$work/flawed-sums" "$work/dist/checksums.txt" ;;
+      short) awk -v f="$listed" '$2 == f { $1 = substr($1, 1, 63) } { print }' "$work/dist/checksums.txt" >"$work/flawed-sums" && mv "$work/flawed-sums" "$work/dist/checksums.txt" ;;
+      uppercase) awk -v f="$listed" '$2 == f { $1 = toupper($1) } { print }' "$work/dist/checksums.txt" >"$work/flawed-sums" && mv "$work/flawed-sums" "$work/dist/checksums.txt" ;;
+    esac
+    SEAL=0 refuse_unchanged "a manifest with a $flaw line for $listed"
+    grep -Fq "$work/dist/checksums.txt does not list $listed once" "$work/out" || fail "missing $flaw-line diagnostic for $listed: $(cat "$work/out")"
+  done
+done
+seal "$work/dist"
 rm "$work/dist/BUILD"
 PUBLISH_BUILD=1 refuse_unchanged 'BUILD published part way through snapshot'
 printf 'new-build\n' >"$work/dist/BUILD"
@@ -890,6 +1012,8 @@ REWRITE_DIST=1 run_services
 grep -qx other-build "$work/dist/BUILD" || fail 'TI_DIST was not rewritten'
 for original in "$work/original/"*; do
   program=${original##*/}
+  # The manifest is checked, not installed.
+  test "$program" != checksums.txt || continue
   cmp -s "$original" "$bin/$program" || fail "TI_DIST rewrite changed installed $program"
 done
 
@@ -917,9 +1041,14 @@ set -e
 test "$status" = 0 || fail 'build of a clean tree failed'
 printf 'test-clean-tree\n' >"$work/expected-build"
 cmp -s "$work/expected-build" "$work/build-output/BUILD" || fail 'build did not write binary stamp to selected output BUILD'
+# The build writes the manifest services checks every program against: one
+# line per program it built and one for its BUILD, in sha256sum's format.
+{ cat "$work/programs"; echo BUILD; } | (cd "$work/build-output" && xargs sha256sum) | sort >"$work/expected-sums"
+sort "$work/build-output/checksums.txt" 2>/dev/null | cmp -s "$work/expected-sums" - || fail "build did not write the checksum manifest of its programs: $(cat "$work/build-output/checksums.txt" 2>&1)"
 
 for failing_tool in make go; do
   printf 'stale-build\n' >"$BUILD_OUTPUT/BUILD"
+  printf 'stale sums\n' >"$BUILD_OUTPUT/checksums.txt"
   if test "$failing_tool" = make; then
     cat >"$work/build-tools/make" <<'MAKE'
 #!/bin/bash
@@ -935,13 +1064,14 @@ MAKE
   set -e
   test "$status" != 0 || fail "failed $failing_tool build succeeded"
   test ! -e "$BUILD_OUTPUT/BUILD" || fail "failed $failing_tool build retained stale BUILD"
+  test ! -e "$BUILD_OUTPUT/checksums.txt" || fail "failed $failing_tool build retained a stale checksum manifest"
   test ! -e "$BUILD_OUTPUT/observed" || fail 'BUILD existed during compilation'
   rm -f "$BUILD_OUTPUT/observed"
 done
 
 # Run the rehearsal's compilation block without Docker or Go. Its BUILD must
 # match the engine's and operator's embedded stamps (docs/manual/server.md, Installing a build).
-python3 - "$here/../rehearse.sh" "$work" <<'PYCODE' || fail 'rehearsal did not stamp its engine and operator with its BUILD'
+python3 - "$here/../rehearse.sh" "$work" <<'PYCODE' || fail 'rehearsal did not stamp its engine and operator with its BUILD, or write the manifest of its eight programs'
 from pathlib import Path
 import subprocess
 import sys
@@ -970,8 +1100,10 @@ test -s "$dist/BUILD"
 printf 'rehearsal\n' | cmp - "$dist/BUILD"
 cmp "$dist/ti-engine" "$dist/BUILD"
 cmp "$dist/operator" "$dist/BUILD"
+(cd "$dist" && sha256sum -c --status checksums.txt)
+test "$(awk '{ print $2 }' "$dist/checksums.txt" | sort | paste -sd ' ' -)" = "$({ cat "$4"; echo BUILD; } | sort | paste -sd ' ' -)"
 '''
-subprocess.run(['bash', '-c', script, 'rehearsal-build', str(work), str(work / 'rehearsal-dist')], check=True)
+subprocess.run(['bash', '-c', script, 'rehearsal-build', str(work), str(work / 'rehearsal-dist'), '', str(work / 'programs')], check=True)
 PYCODE
 
 if test "$failures" -gt 0; then echo "$failures provisioning program test(s) failed" >&2; exit 1; fi

@@ -107,6 +107,10 @@ printf '%s\n' rehearsal >"$work/dist/BUILD"
 for tool in reporter:ti-reporter dashboard:ti-dashboard journal-query:journal-query; do
   (cd "$repo" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$work/dist/${tool#*:}" "./cmd/${tool%%:*}")
 done
+# The checksum manifest of the programs built here and their BUILD, as
+# deploy/build-engine.sh writes it: services installs only what it lists
+# (docs/manual/server.md, Installing a build).
+(cd "$work/dist" && sha256sum ti-engine operator ti-reporter ti-dashboard journal-query BUILD) >"$work/dist/checksums.txt"
 echo "checkout $work/checkout, container $name, dashboard port $port"
 
 step "the stand-in for ntfy, Pushover and the alerts repository's issues, on the Mac's loopback port $sink_port"
@@ -193,6 +197,10 @@ up
 # The engine is in; later passes keep the stand-in the fixtures step installs,
 # which carries the same stamp.
 rm "$work/dist/ti-engine"
+# A build without the engine: its manifest does not list one either, or
+# services would refuse the copy as incomplete.
+grep -v ' ti-engine$' "$work/dist/checksums.txt" >"$work/checksums.txt.new"
+mv "$work/checksums.txt.new" "$work/dist/checksums.txt"
 ALLOWED="ti-reporter@boost.service ti-dashboard.service" inside boot
 binfmt_unchanged() {
   binfmt >"$work/binfmt-now"
