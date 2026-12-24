@@ -1,4 +1,4 @@
-"""Check saved margin readings before redelivery (ADR 0019, ADR 0027).
+"""Check saved margin readings and account snapshots before redelivery (ADR 0019, ADR 0027).
 
 Fail closed (AGENTS.md, docs/manual/ibkr-adapter.md, "The margin ratio").
 Judge parsed adapter entries on their content alone. Only a stop needs the
@@ -18,11 +18,21 @@ from wire import kinds
 
 
 class CannotJudge(ValueError):
-    """A saved margin entry does not state a usable reading."""
+    """A saved margin entry or account snapshot does not state a usable reading."""
 
 
 Refusal = namedtuple("Refusal", "ident where why content")
 SNAPSHOT_VERSIONS = (kinds.BROKER_SNAPSHOT_V1[1], kinds.BROKER_SNAPSHOT[1], kinds.BROKER_SNAPSHOT_FRACTIONAL[1])
+# The figures each account.snapshot version the adapter writes carries
+# (snapshot.account_snapshot_record), which orders are valued against (ADR
+# 0026 point 2). A version carries every figure it lists: version 3 states
+# no cash, and version 7 no settled cash.
+ACCOUNT_FIGURES = {
+    kinds.ACCOUNT_SNAPSHOT[1]: ("net_liquidation",),
+    kinds.ACCOUNT_SNAPSHOT_CASH[1]: ("net_liquidation", "settled_cash", "total_cash"),
+    kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1]: ("net_liquidation", "settled_cash", "total_cash"),
+    kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]: ("net_liquidation", "total_cash"),
+}
 
 
 def _content(item, where):
@@ -80,12 +90,22 @@ def margin_pair(item, where):
         versions = SNAPSHOT_VERSIONS
     elif kind == kinds.MARGIN_READING[0]:
         versions = (kinds.MARGIN_READING[1],)
+    elif kind == kinds.ACCOUNT_SNAPSHOT[0]:
+        versions = tuple(ACCOUNT_FIGURES)
     else:
         return None
     if type(version) is not int or version not in versions:
         raise CannotJudge(f"unknown schema_version {version!r} for {kind}")
     if not isinstance(payload, dict):
         raise CannotJudge("payload must be a JSON object")
+    if kind == kinds.ACCOUNT_SNAPSHOT[0]:
+        # The engine has no unset-figure check of its own, so a saved account
+        # snapshot's figures get the rule of a fresh read (ADR 0019,
+        # docs/manual/ibkr-adapter.md, "The margin ratio"). No ratio is taken
+        # from them, so no zero rule applies: a true zero is a balance.
+        for field in ACCOUNT_FIGURES[version]:
+            _amount(payload, field)
+        return None
 
     unreadable = []
     net_field = _net_field(kind, version, payload)
