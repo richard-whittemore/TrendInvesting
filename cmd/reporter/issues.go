@@ -610,10 +610,12 @@ func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, s
 			}
 			// Only a forgotten family's close is ever retried, and only of
 			// an alert this tracker took: any other record (a damaged
-			// state naming an active incident) would close an
-			// unacknowledged incident's issue, so it is refused, kept and
-			// closes nothing, and the alerts are still delivered (ADR 0019,
-			// "Alerting").
+			// state naming another family's incident, an engine-state
+			// halt say) would close that unacknowledged incident's issue,
+			// so it is refused, kept and closes nothing, and the alerts
+			// are still delivered (ADR 0019, "Alerting"). A forgotten
+			// family's retry closes its issue even while its fault is back,
+			// as every retry does; the next firing opens a new issue.
 			if !closeRetried(key) || !seen[channelKey(s.name(), key)] {
 				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: it names no alert of a forgotten family that this channel delivered, so it closes nothing", s.name(), k))
 				continue

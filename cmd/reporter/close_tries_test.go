@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,19 @@ func TestACloseRetryNamingAnActiveIncidentIsRefused(t *testing.T) {
 	}
 	if !seen[channelKey(issuesChannel, a.Key)] {
 		t.Fatal("the active incident's delivery record was dropped")
+	}
+	// The refused record is kept, in the state the firing saves, so the next
+	// firing refuses it again rather than forgetting the damage.
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := saveState(path, seen, sent, repeats, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, _, saved, _, err := loadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := saved[closeTriesKey(a.Key)]; !ok {
+		t.Fatal("the refused close-retry record was not kept in the saved state")
 	}
 }
 
@@ -95,5 +109,61 @@ func TestALegitimateCloseRetryStillCloses(t *testing.T) {
 	}
 	if _, ok := repeats[closeTriesKey(a.Key)]; ok {
 		t.Fatal("the close-retry record was kept after the close")
+	}
+}
+
+// Every family closeForgotten is given passes the check, and its close-retry
+// record still closes its issue: a history-unavailable and a
+// restored-log-newer alert of an account, an instance's incomplete-read page
+// and its unreadable-record notice.
+func TestACloseRetryOfEachForgottenFamilyStillCloses(t *testing.T) {
+	for _, key := range []string{
+		report.HistoryUnavailableKeyPrefix("joint") + "7",
+		report.RestoredLogNewerKeyPrefix("joint") + "a.log:b.log",
+		report.IncompleteReadKeyPrefix("joint") + "2024-01-02T15:00:00Z",
+		report.IncompleteReadUnreadableKeyPrefix("joint"),
+	} {
+		t.Run(key, func(t *testing.T) {
+			gh := &fakeGitHub{}
+			url := fakeGitHubServer(t, gh)
+			s := githubChannel(t, url, 5*time.Second)
+			a := haltAlert()
+			a.Key, a.Repeat = key, false
+			seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
+			s.records = repeats
+			if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }, nil); err != nil {
+				t.Fatal(err)
+			}
+			repeats[closeTriesKey(key)] = 1
+			if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err != nil {
+				t.Fatalf("a retried close of a forgotten family was refused: %v", err)
+			}
+			if issues := gh.snapshot(); len(issues) != 1 || issues[0].open {
+				t.Fatal("the retried close did not close its issue")
+			}
+			if _, ok := repeats[closeTriesKey(key)]; ok || seen[channelKey(issuesChannel, key)] {
+				t.Fatal("the closed alert's records were kept")
+			}
+		})
+	}
+}
+
+// The family check goes by each family's whole name: a key that only begins
+// like one, or of another family, is not a retried close.
+func TestOnlyAForgottenFamilysKeyIsARetriedClose(t *testing.T) {
+	for key, want := range map[string]bool{
+		report.HistoryUnavailableKeyPrefix("joint") + "7":                true,
+		report.RestoredLogNewerKeyPrefix("joint") + "a.log:b.log":        true,
+		report.IncompleteReadKeyPrefix("joint") + "2024-01-02T15:00:00Z": true,
+		report.IncompleteReadUnreadableKeyPrefix("joint"):                true,
+		"incomplete-readx:joint:2024-01-02T15:00:00Z":                    false,
+		"incomplete-read-unreadablex:joint":                              false,
+		"history-unavailablex:joint:7":                                   false,
+		"restored-log-newer":                                             false,
+		haltedEngineStateKey:                                             false,
+	} {
+		if got := closeRetried(key); got != want {
+			t.Errorf("closeRetried(%q) = %v, want %v", key, got, want)
+		}
 	}
 }
