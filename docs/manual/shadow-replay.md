@@ -446,9 +446,11 @@ The following checks still apply to older logs, even if replay stops early.
 - **Strategy identity.** A strategy identity difference or a refused
   candidate identity fails the replay. No rules change explains a
   configuration input or decision that carries a different strategy ID or
-  rules version from the candidate's own. A mismatch on the configuration
-  input still fails the replay if the candidate cannot wait for the
-  recorded approval or replay stops before it can list the difference.
+  rules version from the candidate's own. A configuration identity
+  mismatch still fails the replay if the candidate cannot wait for the
+  recorded approval or replay returns an error. For both current and
+  older rules, the `cannot be replayed` line lists each configuration
+  difference found before the error, including the identity mismatch.
 
 An interrupted replay never reaches a verdict. A log whose header and
 configuration name different strategies, or whose configuration's

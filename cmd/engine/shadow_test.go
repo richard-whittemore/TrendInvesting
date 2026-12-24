@@ -1181,11 +1181,14 @@ func TestShadowConfigurationIdentitySurvivesEarlyFailure(t *testing.T) {
 	recovery := recoverFile(t, current)
 	header := underRules(t, recovery.Header, "1.20.0")
 	older := rewriteLog(t, "older.log", recovery, header, nil, nil)
+	identity, _, _ := strings.Cut(recovery.Header.StrategyVersion, "+")
+	wantIdentity := "expected " + identity + ", candidate emitted boost/1.20.0"
 	changeShadowCompositionForLog(t, older, func(c *composition) {
 		c.configEnvelope.StrategyVersion = header.StrategyVersion
 	})
 	t.Run("approval setup", func(t *testing.T) {
 		changeShadowCompositionForLog(t, older, func(c *composition) {
+			c.configEnvelope.Sequence++
 			c.handler = replay.HandlerFunc(c.handler.Apply) // No AwaitApproval.
 		})
 		report, err := shadowReplayOf(t, current, older)
@@ -1195,12 +1198,15 @@ func TestShadowConfigurationIdentitySurvivesEarlyFailure(t *testing.T) {
 		if err == nil || strings.Contains(report, "PASS:") || !strings.Contains(report, "\nFAIL: a log recorded under older rules holds a strategy identity difference") {
 			t.Fatalf("want the configuration identity difference to fail the replay, got %v\n%s", err, report)
 		}
+		if !strings.Contains(report, wantIdentity) || !strings.Contains(report, "sequence: recorded 1, candidate 2") {
+			t.Fatalf("want both configuration differences alongside the approval failure, got\n%s", report)
+		}
 	})
 	t.Run("replay error", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		r := shadowLog(ctx, older, candidateBuild)
-		if r.Failure != context.Canceled.Error() || !r.IdentityRefused {
+		if !strings.HasPrefix(r.Failure, context.Canceled.Error()) || !strings.Contains(r.Failure, wantIdentity) || !r.IdentityRefused {
 			t.Fatalf("want cancellation to preserve the identity refusal, got failure %q, refused %v", r.Failure, r.IdentityRefused)
 		}
 	})
