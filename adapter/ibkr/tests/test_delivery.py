@@ -38,7 +38,7 @@ if str(tests_dir) not in sys.path:
 
 from decimal import Decimal
 
-from engine_double import CONFIGURATION_HASH, STRATEGY_VERSION, LoggedEngine, final_hash, run_approval
+from engine_double import CONFIGURATION_HASH, STRATEGY_VERSION, LoggedEngine, run_approval
 from fake_tws import ACCOUNT, FakeTWS, contract, execution
 from test_connection import Clock, config
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids, Unanswered
@@ -383,41 +383,6 @@ class DeliveryTests(unittest.TestCase):
 
     def test_late_bad_basis_queuing_retry(self):
         self.check_late_bad_basis(retry=True)
-
-    def test_unbound_reconnect_stops_before_delivery(self):
-        loop = self.loop()
-        loop.start()
-        entry = {"id": "ibkr:account.reconciliation:1", "event_type": RECONCILIATION, "schema_version": 1,
-                 "event_time": "2027-01-13T21:00:00Z", "payload": {"total_cash": 100000, "unreadable": []}}
-        loop.outbox.append(entry)
-        with self.assertRaisesRegex(OutboxInvalid, "reconciliation .* has no run"):
-            loop.step()
-        self.assertEqual(loop.outbox.load(), [entry])
-        self.assertEqual(self.engine.inputs(), [])
-
-    def test_fresh_book_after_refusal_never_gets_the_old_reconnect(self):
-        commit(self.engine, "bad:account.snapshot", kind=ACCOUNT_SNAPSHOT, version=3,
-               payload={"as_of": "2027-01-13T21:00:00Z", "positions": []})
-        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
-        loop = self.loop()
-        loop.start()
-        with self.assertRaisesRegex(ResolveRefused, "bad:account.snapshot .*unpaired"):
-            loop.step()
-        queued, = loop.outbox.load()
-        self.assertEqual(queued["event_type"], RECONCILIATION)
-        loop.close()
-
-        approval = run_approval(ACCOUNT, RUN + ".log", final_hash(self.engine_log), ({"SPY": 147}, 100000))
-        approval["approved_at"] = "2027-01-14T14:00:00Z"
-        engine = LoggedEngine(str(self.streams.parent / "fresh.log"), approval=approval)
-        write_stream(self.streams / "fresh", FRIDAY, session_envelopes([FRIDAY], run="fresh"))
-        fresh = self.loop(engine=engine, engine_log=str(engine.path))
-        fresh.start()
-        self.settle(fresh)
-        self.assertEqual([e["type"] for e in engine.inputs()], FIRST + DAY)
-        self.assertEqual(engine.inputs()[0]["sequence"], 3)
-        self.assertNotIn(queued["id"], [e["id"] for e in engine.received])
-        self.assertEqual(fresh.outbox.load(), [])
 
     def test_a_crash_after_the_record_and_before_the_outbox_write_delivers_once_from_a_fresh_snapshot(self):
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))

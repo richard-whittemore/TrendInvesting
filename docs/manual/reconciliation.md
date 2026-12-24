@@ -859,11 +859,6 @@ redelivers the corrected execution with its new commission, that correction
 would be counted twice. The first live statement settles this too. Interest
 and fees have no fill, so they are always the ledger's.
 
-For each post-close comparison the adapter also matches Flex commissions
-and corrections against earlier runs' fills that move that book. For
-example, a $1 purchase with a $1 commission reduces inherited cash by $2,
-even if Flex reports the same commission again.
-
 **The equity before a transfer** comes from the engine's close snapshots
 (the reading after each close), found back through the chain of runs:
 

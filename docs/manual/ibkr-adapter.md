@@ -96,13 +96,6 @@ that one from the same read, at a run's first delivery and at every later
 start and reconnect. The
 [glossary](glossary.md) lists all three meanings.
 
-A reconciliation queued at start or reconnect belongs to the run whose
-book it checks. A crash resume keeps that identity. A fresh run discards
-the earlier run's unsent reconciliation before it can reach the engine.
-If an uncommitted reconciliation has no run in the outbox, the adapter
-stops with `OutboxInvalid`. Leave the files intact and ask the developer
-to investigate.
-
 ### The book basis
 
 Before staging a new batch or staging a `queuing` batch again, the adapter
