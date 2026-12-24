@@ -3344,6 +3344,38 @@ fi
 
 if section durability; then
 
+# Damage the kept build during the wait, after its preflight check. The
+# final error must agree with the recovery check, even when other programs
+# came back (docs/manual/server.md, "If a release fails part way").
+for what in install save rollback; do
+  fresh_server
+  expect "prepare failed $what" 0 "$(run v1.0.0)"
+  flag='' fail_mv='' build=previous
+  case $what in
+    install) args=(--auto-only v1.2.0); flag=" --auto-only"; reason="release v1.2.0 not installed" ;;
+    save) args=(--engine v1.1.0); flag=" --engine"; fail_mv=$TI_PREFIX/releases/v1.1.0; reason="release v1.1.0 not recorded" ;;
+    rollback) args=(--rollback); build=current; fail_mv=$TI_PREFIX/bin/ti-dashboard; reason="not rolled back" ;;
+  esac
+  expect "failed $what, intact build" 1 "$(FAKE_MV_FAIL=$fail_mv run "${args[@]}")"
+  says "failed $what, intact build" "the $build build (v1.0.0) was put back"
+  if test -n "$fail_mv"; then rm -f "$fail_mv.failed-once"; fi
+  expect "failed $what, damaged build" 1 "$(TI_RELEASE_NOW=0 FAKE_TOUCH_AFTER_SLEEP=$TI_PREFIX/releases/v1.0.0/ti-reporter FAKE_MV_FAIL=$fail_mv run "${args[@]}")"
+  says "failed $what" "ALERT: the kept build v1.0.0 failed its checksums"
+  if grep -Fq "was put back" "$work/out"; then fail "failed $what claims recovery succeeded"; fi
+  case $(tail -1 "$work/out") in
+    *"$reason"*"build (v1.0.0) could NOT be put back"*"the programs in $TI_PREFIX/bin may be a mix of builds"*"ALERT above"*"sudo ti-release$flag <a good tag>"*) ;;
+    *) fail "failed $what omits the recovery failure or remedy: $(tail -1 "$work/out")" ;;
+  esac
+done
+
+# The original dashboard also fails its check after the programs come back
+# (docs/manual/server.md, "If a release fails part way").
+fresh_server
+fake_program "$TI_PREFIX/bin/ti-dashboard" "echo BAD"
+expect "dashboard down after recovery" 1 "$(run v1.2.0)"
+says "dashboard down after recovery" "WARNING: the dashboard is still not active on initial"
+says "dashboard down after recovery" "the previous build (initial) was put back but recovery is unfinished: the dashboard is not active; see the WARNING above"
+
 # Links planted during the wait, after check_state, must leave both records
 # intact if the second list fails to flush (docs/manual/server.md, "Release state").
 fresh_server
@@ -3748,6 +3780,7 @@ for f in bin bin/ti-engine bin/operator bin/BUILD; do
   expect "an engine put back, $f not flushed" 1 "$(FAKE_SYNC_FAIL="$f v1.2.0 *" synced --engine v1.2.0)"
   flushed "an engine put back" "$f v1.2.0 marked v1.0.0"
   says "an engine put back, $f not flushed" "the engine put back could not be forced to disk"
+  says "an engine put back, $f not flushed" "was put back but recovery is unfinished: the engine could not be forced to disk; see the WARNING above"
   on "an engine put back, $f not flushed" v1.0.0 v1.0.0
   expect "the engine's mark after $f not flushed" pending "$(pending)"
   expect "the programs' mark after $f not flushed" unmarked "$(marked)"
@@ -3933,6 +3966,7 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 expect "$what" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.2.0)"
 says "$what" "the programs put back could not be forced to disk"
+says "$what" "the previous build (v1.1.0) was put back but recovery is unfinished: the programs could not be forced to disk; see the WARNING above"
 says "$what" "the copies kept with v1.1.0 were left"
 for p in $weekend; do
   k=$TI_PREFIX/releases/v1.1.0/.$p-installed
@@ -3950,6 +3984,7 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.1.0" synced v1.2.0)"
 says "$what" "WARNING: the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after its kept copies were removed"
+says "$what" "was put back but recovery is unfinished: the build folder could not be forced to disk; see the WARNING above"
 test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "$what: the copy of ti-gateway-start was kept"
 expect "$what: the mark" marked "$(marked)"
 on "$what" v1.1.0 v1.0.0

@@ -88,8 +88,8 @@
 # current one and the previous one (the hand-installed build, on the first
 # release). A kept build is checked against its checksums before it is put
 # back. If any step of an install fails, or the dashboard does not stay up,
-# the build that was current is put back (every program it has; none removed)
-# and the script exits non-zero, recording nothing.
+# the script tries to put the current build back, reports the outcome and
+# exits non-zero (docs/manual/server.md, "If a release fails part way").
 #
 # Maintenance window: once the release is fetched and checked, ti-release
 # opens a maintenance window (ti-maintenance start; deploy/maintenance.sh)
@@ -1779,13 +1779,14 @@ restored_kept() {
   done
 }
 
-# put_back NAME: re-check the kept build NAME against its checksums and put it
-# back; says so loudly if it cannot. With --engine, ti-engine, operator and
+# put_back NAME REMEDY: re-check the kept build NAME against its checksums and
+# restore it. Return failure for a broken restore and record unfinished steps
+# in the caller's put_back_unfinished (server.md, "If a release fails part way").
+# With --engine, ti-engine, operator and
 # BUILD come back from keep_engine's copy. Without it the engine never moved,
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
-  local restored=1 engine_restored=1 remedy d=$releases/.engine-before/initial
-  remedy="sudo ti-release$(finish_flag) <a good tag>"
+  local restored=1 engine_restored=1 remedy=$2 d=$releases/.engine-before/initial
   if test "$engine" = 1; then
     if test ! -f "$d/ti-engine"; then
       log "there was no engine before this install"
@@ -1806,12 +1807,13 @@ put_back() {
       if flush_engine; then
         rm -f "$releases/.engine-before/pending" || engine_restored=0
       else
+        put_back_unfinished="the engine could not be forced to disk"
         log "WARNING: the engine put back could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished; check the disk, then run $remedy at the approved fresh run"
       fi
     fi
     if test "$engine_restored" = 1; then
       log "the engine and BUILD from before this install were put back"
-      if test -f "$d/operator"; then log "the operator from before this install was put back with its engine"; fi
+      if test -f "$d/operator"; then log "restored the operator from before this install with its engine"; fi
     else
       log "ALERT: the engine, operator and BUILD could not be put back; run $remedy"
       restored=0
@@ -1836,16 +1838,35 @@ put_back() {
   # The programs restore_kept put back may have no other copy, so they and bin
   # are on disk before the copies kept with NAME go.
   if ! flush_finished "$1"; then
+    put_back_unfinished+="${put_back_unfinished:+, }the programs could not be forced to disk"
     log "WARNING: the programs put back could not be forced to disk, so the copies kept with $1 were left and $releases/installing is kept, and the next --rollback will be refused; check the disk, then run $remedy"
   else
     drop_kept "$1"
     if flush "$releases/$1"; then
       rm -f "$releases/installing" || log "WARNING: could not remove $releases/installing, so the next --rollback will be refused"
     else
+      put_back_unfinished+="${put_back_unfinished:+, }the build folder could not be forced to disk"
       log "WARNING: the folder $releases/$1 could not be forced to disk after its kept copies were removed, so $releases/installing is kept and the next --rollback will be refused; check the disk, then run $remedy"
     fi
   fi
-  restart_dashboard_verified || log "the dashboard is still not active on $1: check journalctl -u ti-dashboard"
+  if ! restart_dashboard_verified; then
+    put_back_unfinished+="${put_back_unfinished:+, }the dashboard is not active"
+    log "WARNING: the dashboard is still not active on $1: check journalctl -u ti-dashboard"
+  fi
+}
+
+# die_after_put_back NAME REASON ROLE [NOTE]: the requested change failed
+# even if recovery succeeded (docs/manual/server.md, "If a release fails part way").
+die_after_put_back() {
+  local put_back_unfinished='' remedy message="$2; the $3 build ($1)"
+  remedy="sudo ti-release$(finish_flag) <a good tag>"
+  if ! put_back "$1" "$remedy"; then
+    die "$message could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy${4:-}"
+  fi
+  if test -n "$put_back_unfinished"; then
+    die "$message was put back but recovery is unfinished: $put_back_unfinished; see the WARNING above${4:-}"
+  fi
+  die "$message was put back${4:-}"
 }
 
 # snapshot_installed: keep the build now in bin, with its checksums, as
@@ -2158,12 +2179,11 @@ if test "$mode" = release; then
   keep_uncarried "$cur"
   if ! install_from "$stage" "$tag" || { test "$engine" = 0 && ! match_operator "$stage" "$tag"; } || ! restart_dashboard_verified; then
     log "$tag did not install, or the dashboard did not stay up on it; putting $cur back"
-    put_back "$cur" || true
-    die "release $tag not installed; the previous build ($cur) was put back"
+    die_after_put_back "$cur" "release $tag not installed" previous
   fi
   # Keep the new build; a folder of the same tag (the previous build, when its
   # tag is released again) is replaced only now that the release succeeded.
-  # If keeping it fails, the old build is put back and nothing is recorded.
+  # If keeping it fails, try to restore the old build (server.md, "If a release fails part way").
   kept=1
   if ! write_tags "$stage" "$tag" || ! check_tags "$stage" "$tag"; then
     kept=0
@@ -2195,8 +2215,7 @@ if test "$mode" = release; then
   fi
   if test "$kept" = 0; then
     log "$tag was installed but could not be kept under $releases; putting $cur back"
-    put_back "$cur" || true
-    die "release $tag not recorded; the previous build ($cur) was put back${kept_at:+; ALERT: the kept build is at $kept_at}"
+    die_after_put_back "$cur" "release $tag not recorded" previous "${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
   # previous goes first, as current_build expects.
   if test "$cur" != "$tag"; then write_state previous "$cur" || exit 1; fi
@@ -2295,8 +2314,7 @@ begin_moves "$prev" "$cur" "$(printf '%s' "$moving" | tr '\n' ' ')"
 keep_uncarried "$cur"
 if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine" = 0 && ! match_operator; } || ! restart_dashboard_verified; then
   log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back"
-  put_back "$cur" || true
-  die "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard); the current build ($cur) was put back"
+  die_after_put_back "$cur" "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard)" current
 fi
 # The programs put back from copies kept with $prev may have no other copy, so
 # they and bin are on disk before current names $prev or the copies kept with
