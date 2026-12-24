@@ -22,8 +22,9 @@ type LogReport struct {
 	// the log's header records (its strategy version, ADR 0016), empty when
 	// the header could not be read, when it names another strategy than the
 	// log's configuration does, when the configuration's strategy_id
-	// cannot be read, or when its opening input or a decision does not
-	// carry the header's identity (CheckRecordedIdentity): such a log is
+	// cannot be read, or when CheckRecordedIdentity refuses the log (its
+	// header's rules are not dot-separated numbers, or its opening input or
+	// a decision does not carry the header's identity): such a log is
 	// never classified as older, so its Failure decides the result.
 	RecordedStrategy, RecordedRules string
 	// CurrentRules is the newest rules version any copied log of the same
