@@ -983,10 +983,13 @@ The delivery rules:
   summary once.
 - **If a saved start time is ahead of the clock, the reporter checks the
   whole current log for missed alerts on that channel.** It compares every
-  stored start time with the firing's first clock reading and replaces
-  strictly later times with zero, even for channels set aside or omitted.
-  Old refusals can arrive. Recorded keys still prevent resends and
-  reminders follow their usual schedule. You can see a duplicate if a
+  stored start time with the earlier of the firing's two clock readings
+  and replaces strictly later times with zero, even for channels set aside
+  or omitted. Old alerts the channel never took can arrive, each once:
+  refusals, and acknowledged Halted and Degraded incidents too (an
+  emergency on Pushover). Recorded keys still prevent resends. A reminder
+  whose last send time is ahead of the clock waits until the clock passes
+  that time plus the repeat interval. You can see a duplicate if a
   restored file lacks the key or the reporter stopped between delivery
   and recording it.
 

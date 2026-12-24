@@ -87,6 +87,7 @@ func TestClockStepDeliversRefusalBeforeFiring(t *testing.T) {
 		{"clock set back", t0.Add(time.Hour), sample},
 		{"one nanosecond ahead", sample.Add(time.Nanosecond), sample},
 		{"clock passes baseline during unit sampling", sample.Add(time.Second), sample.Add(2 * time.Second)},
+		{"clock steps back during unit sampling", sample.Add(-15 * time.Second), sample.Add(-30 * time.Second)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBaselineRun(t, haltedEntries(t)[:4], delivered{Baselines: map[string]time.Time{"ntfy": tc.baseline}})

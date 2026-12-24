@@ -227,19 +227,6 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
-	// Use the earliest sample, before the clock can catch up during unit
-	// checks. Keep even an absent channel's entry so it cannot be mistaken
-	// for a new channel on return (server.md, "After a clock step").
-	corrected := false
-	for name, at := range baselines {
-		if at.After(sampledAt) {
-			baselines[name] = time.Time{}
-			corrected = true
-		}
-	}
-	if corrected {
-		_, _ = fmt.Fprintln(out, "reporter: resetting channel baselines ahead of the clock to allow missed alerts through")
-	}
 	// A maintenance window is open for this firing only if it was open when
 	// the firing started and is still open at the moment of each decision it
 	// holds (windowNow, asked at that moment with the clock at that moment):
@@ -272,6 +259,25 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	start := now()
+	// Compare with the earlier of the two clock readings, so a clock that
+	// catches up, or steps back, during the unit checks cannot hide a
+	// baseline ahead of it. Keep even an absent channel's entry so it cannot
+	// be mistaken for a new channel on return (server.md, "After a clock
+	// step").
+	earliest := sampledAt
+	if start.Before(earliest) {
+		earliest = start
+	}
+	corrected := false
+	for name, at := range baselines {
+		if at.After(earliest) {
+			baselines[name] = time.Time{}
+			corrected = true
+		}
+	}
+	if corrected {
+		_, _ = fmt.Fprintln(out, "reporter: resetting channel baselines ahead of the clock to allow missed alerts through")
+	}
 	pruned := pruneReceipts(seen, sent, repeats, start)
 	if pruned && !corrected {
 		if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
