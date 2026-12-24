@@ -85,12 +85,42 @@ It cannot tell you whether IBKR received it. Check even if no alert arrived.
 
 ## An urgent alarm
 
-1. **Read whether the sale waits.** If the page says *the automatic sale was
-   withheld to wait for a fresh account reading*, nothing
+1. **Read whether the sale waits.** The phone page from Pushover does not
+   say: it carries only the title, a short instruction, where the full text
+   is and the alert key
+   ([Pushover details](../manual/alerts-and-dashboard.md#where-alerts-go)).
+   For the urgent margin alarm it says `Full text: the reporter's other
+   channels and the dashboard` (the dashboard is left out once the alert is
+   only history). Read the full "margin cushion urgent" alert there: on the
+   [dashboard](../manual/alerts-and-dashboard.md), on your ntfy server or in
+   the private alerts repository. Its action sentence tells you which case
+   you are in:
+   - *The automatic sale was withheld to wait for a fresh account reading*:
+     the sale waited when the alarm was raised.
+   - *The program sells back to 98% of net liquidation once for this alarm*:
+     it did not wait. The sale may still have been withheld or refused and
+     left to you, so also look for "sale of ... withheld, sell by hand" and
+     "sale back to 98% refused, sell by hand" alerts (step 2).
+
+   **If you cannot read the dashboard or those channels**, read the durable log
+   on the server, as `ti-trader`. `journal-query refusals <log>` lists a
+   `sale-withheld` row with its reason (`stale-broker-snapshot` is a sale
+   waiting for a fresh reading; step 2 has the other reasons) and a `refused`
+   row for a sale the gate refused, and `grep '"risk.margin.alarm"' <log>`
+   shows the alarm itself. `journal-query orders <log>` cannot show whether
+   the sale went (below). If you cannot read the log either,
+   [check IBKR first](#before-you-intervene).
+
+   If the sale waited, nothing
    had been sold when the alarm was raised: it came from a reading during the
    day, and the latest full IBKR snapshot was too old to size the sale. **First
-   look for "sale back to 98% released for sending"** with the page or just
-   after it. The adapter takes one extra full snapshot at once. The program
+   look for "sale back to 98% released for sending"** with the alarm's alert
+   or just after it. Without the alerts, `journal-query orders <log>` cannot
+   tell you whether the sale went: a `released` SPY sell row does not say
+   which sale it belongs to, so do not take one as the sale back to 98%.
+   [Check IBKR first](#before-you-intervene) and recalculate from IBKR's
+   holding.
+   The adapter takes one extra full snapshot at once. The program
    can sell from it during the session. If no release alert arrived, read the adapter's
    journal (`journalctl -u ti-adapter-boost | grep 'extra full snapshot'`):
    `not sent` or `dropped unsent` means it failed and is not tried again for
@@ -109,11 +139,12 @@ It cannot tell you whether IBKR received it. Check even if no alert arrived.
    and one alert for each fill the engine accepts ("filled N of M").
    [Check the order reference at IBKR before you act](#before-you-intervene).
    If IBKR cancels or rejects it, the urgent page says "sale back to 98%
-   failed". Its count can miss a refused fill or a later execution.
+   failed". The count in that alert's full text can miss a refused fill or a
+   later execution.
    Follow [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely)
    from the start. Once nothing is working, use step 5 to check IBKR's
    executions and recalculate from the current holding, net liquidation
-   and price. Use the page's count only as a cross-check.
+   and price. Use the alert's count only as a cross-check.
 2. **If the sale was withheld or refused** (`sale-withheld` or `refused`
    in `journal-query refusals`):
    - `broker-values-unreadable`, or `unknown-working-sell` (only while the
@@ -127,10 +158,10 @@ It cannot tell you whether IBKR received it. Check even if no alert arrived.
      decides it again from the next good snapshot while the alarm is urgent
      (a stale one, from the next read at or after the alarm's reading).
      The first stale one of an outage alerts (once per stale episode), and the
-     urgent alarm's own page says its sale was withheld to wait; a
+     urgent alarm's own full text says its sale was withheld to wait; a
      non-positive one pages "sale withheld, sell by hand" once per sale,
-     with the hand-sale steps, since nothing sells until a positive
-     snapshot comes.
+     with the hand-sale steps in its full text, since nothing sells until a
+     positive snapshot comes.
      If the snapshots stay bad (the gateway is down: `gateway-login.md`), act
      by hand, but stop the adapter, then the engine, first ("Selling by hand
      safely", step 1, with its guard): the attempt is unspent, so the program
@@ -139,7 +170,7 @@ It cannot tell you whether IBKR received it. Check even if no alert arrived.
      IBKR's holding): the refusal spends the attempt, and the urgent "sale
      back to 98% refused, sell by hand" page says so. Check the holding at
      IBKR and, if still above 98%, sell back to 98% by hand, following the
-     steps the page gives ("Selling by hand safely").
+     steps the alert's full text gives ("Selling by hand safely").
    - **The adapter stopped with "the engine refused the input"** after the
      sale went out: the engine could not accept IBKR's report on it. Treat the
      sale as sent, and check its order and trades at IBKR before any sale by

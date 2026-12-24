@@ -17,8 +17,23 @@ Its counter and reset-wait state are in
 to recover this login. Its healer reservation is under
 `/var/lib/ti-gateway-heal/trad-ira/`. See
 [The Traditional IRA's Gateway](../manual/server.md#the-traditional-iras-gateway)
-for installation, adapter port migration and status checks. Reporter Gateway
-checks still cover the joint only. The procedures below describe the joint
+for installation, adapter port migration and status checks.
+
+Each reporter instance checks its own Gateway. Boost's reporter checks the
+joint Gateway (`ti-gateway`) and Boost's adapter.
+`ti-reporter@trad-ira` reads `/etc/trend-investing/gateway-trad-ira.env`,
+checks `ti-gateway@trad-ira` and `ti-adapter@trad-ira`, and keeps its record in
+`/var/lib/trend-investing/reports/host-gateway-trad-ira.json` (Boost's is
+`host-gateway.json` in the same folder). An IRA reporter whose
+`gateway-<instance>.env` is missing skips the Gateway check without a message;
+one whose file exists but cannot be read, or is invalid, fails that run.
+Boost's reporter, the joint Gateway's owner, reads no instance file.
+
+**A Roth IRA Gateway is not available.** The Roth is on hold, and provisioning
+writes no `gateway-roth-ira.env`, so the Roth's reporter skips the Gateway
+check. Do not start `ti-gateway@roth-ira.service`.
+
+The procedures below describe the joint
 selector; use the instance unit and paths above for Traditional IRA diagnosis.
 
 ## Login files and selection
@@ -33,8 +48,9 @@ Owner decision, 2026-11-02: each IBKR login has its own encrypted file
 
 `/etc/trend-investing/gateway-login` is non-secret and contains exactly one
 of `joint` or `live`, with an optional final newline. IRA logins are refused
-there: use `ti-gateway@trad-ira.service` or `ti-gateway@roth-ira.service`,
-which read their own `ibkr-login-<i>.env` directly. Provisioning creates it once
+there: an IRA's Gateway instance reads its own `ibkr-login-<i>.env` directly.
+For the Traditional IRA use `ti-gateway@trad-ira.service`; the Roth's is not
+provisioned (above). Provisioning creates it once
 as `joint` and never overwrites it. It is separate from `gateway.env`, which
 provisioning rewrites. A missing or invalid selector refuses Gateway startup
 with exit 64; it never falls back to another login.
@@ -61,7 +77,8 @@ script, renderer and unit are installed together, immediately followed by
 `daemon-reload`. Provisioning leaves Gateway restarts to the owner and reports
 a failed Gateway so the owner can resolve the error and restart it.
 
-Create optional login files on their first edit:
+Create optional login files on their first edit. The Roth file can be created,
+but its Gateway is not provisioned:
 
 ```sh
 sudo SUDO_EDITOR=nano ti-secrets edit ibkr-login-trad-ira.env
