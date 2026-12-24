@@ -199,6 +199,17 @@ def fills_since(fills, after, before=None):
     return kept
 
 
+def _finite(value):
+    """The Decimal of a JSON number or numeric text, or None for a bool, other text or "NaN"/"Infinity" (fail closed)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        cash = Decimal(str(value))
+    except ArithmeticError:
+        return None
+    return cash if cash.is_finite() else None
+
+
 def _cash(reading, slot, name, ident, *, starting_book=False):
     """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis")."""
     if reading is None:
@@ -220,7 +231,10 @@ def _cash(reading, slot, name, ident, *, starting_book=False):
         elif CASH in unreadable:
             reason = "listed unreadable"
         else:
-            return Decimal(str(reading["total_cash"]))
+            cash = _finite(reading["total_cash"])
+            if cash is not None:
+                return cash
+            reason = "not a number"
     raise ResolveRefused(
         f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
         "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md).")

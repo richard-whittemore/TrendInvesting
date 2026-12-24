@@ -428,6 +428,16 @@ class BookCashTests(unittest.TestCase):
         self.close(self.first)
         self.refused(self.first, "daily", "a.log", "b1:account.reconciliation", "listed unreadable")
 
+    def test_daily_cash_that_is_not_a_finite_number_is_refused(self):
+        # Decimal would read "NaN" and "Infinity", and a bool or other text
+        # would raise outside the documented stop (fail closed, AGENTS.md).
+        for value in ("NaN", "Infinity", True, "abc", [1]):
+            with self.subTest(value=value):
+                self.setUp()
+                self.reading(self.first, "b1:account.reconciliation", value)
+                self.close(self.first)
+                self.refused(self.first, "daily", "a.log", "b1:account.reconciliation", "not a number")
+
     def test_daily_zero(self):
         snapshot(self.first, "b1", {}, 0)
         daily, cumulative = self.bases(self.first)
