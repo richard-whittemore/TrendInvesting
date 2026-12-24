@@ -34,8 +34,9 @@ It proves, in order, and stops at the first that fails, exiting 1:
    release, committed in the log as another process reads it (ADR 0027
    section 4; the flush itself is not checked here), and the adapter's
    record already marks it as being handed over (docs/manual/redelivery.md,
-   "What it does"); every later check of what was sent compares each order's
-   ID, client order ID, side, quantity and limit with that one release;
+   "What it does"); every later check of what was sent expects that one
+   order: the release's client order ID, quantity and limit, a buy, under
+   the fake gateway's first order ID;
 4. a dropped link is reconnected and reconciled again, and a restart of
    the adapter on the same files reconciles and sends nothing again; the
    engine matches both reconciliations;
@@ -304,13 +305,14 @@ class PlacementGuard:
 
     def __init__(self, pending, accept):
         self.pending, self.accept = pending, accept
-        self.log_path, self.early = None, []
+        self.log_path, self.early, self.judged = None, [], 0
 
     def on_place(self, order_id, contract_, order_):
         try:
             why = unbacked(self.log_path, self.pending, order_)
         except Exception as err:  # the adapter must not take this for a hand-over's own failure
             why = "its record could not be read: {!r}".format(err)
+        self.judged += 1
         if why:
             self.early.append("order {} ({}): {}".format(order_id, order_.orderRef, why))
         self.accept(order_id, contract_, order_)
@@ -583,7 +585,7 @@ def rehearse(work, account):
         # order ID, and the release as released.
         sent_once = [(7, released.get("client_order_id"), "BUY", str(released.get("quantity")),
                       released.get("limit_price"))]
-        check(written["placed_before"] == [] and placed() == sent_once,
+        check(written["placed_before"] == [] and placed() == sent_once and guard.judged == 1,
               "the order went out once, only after the day's close released it, as released, the release committed in "
               "the engine's log and the hand-over marked when the gateway took it")
         check((contract.conId, contract.secType, contract.currency, contract.exchange) == (SPY_CON_ID, "STK", "USD",

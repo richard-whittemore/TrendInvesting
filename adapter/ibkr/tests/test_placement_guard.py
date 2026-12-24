@@ -13,6 +13,7 @@ if tests_dir not in sys.path:
 
 import rehearse_paper
 from relay import HANDING_OVER, RELEASED, SENT, PendingInput
+from test_relay import log_group, log_header
 
 ORDER = SimpleNamespace(orderRef="tw-synthetic", action="BUY", totalQuantity=10, lmtPrice=101.5, account="DU0000001")
 RELEASE = {"send": True, "client_order_id": "tw-synthetic", "side": "buy", "quantity": 10, "limit_price": 101.5,
@@ -60,6 +61,16 @@ class PlacementGuardTests(unittest.TestCase):
         for mark in (None, SENT):
             with self.subTest(mark=mark):
                 self.assert_fails(self.place(mark=mark), "not 'handing-over'")
+
+    def test_only_a_release_in_a_committed_group_counts(self):
+        # The real reader over a written log, no stand-in for log_groups.
+        PendingInput(self.pending).mark(ORDER.orderRef, HANDING_OVER)
+        log = Path(self.pending).with_name("engine.log")
+        entries = [("input", "market.session.closed", 1, {}), ("decision", RELEASED, 1, RELEASE)]
+        for committed, why in ((False, "no committed release in engine.log matches it"), (True, "")):
+            with self.subTest(committed=committed):
+                log.write_text(log_header() + "".join(log_group(1, entries, committed=committed)))
+                self.assertEqual(rehearse_paper.unbacked(log, self.pending, ORDER), why)
 
     def test_a_record_that_cannot_be_read_fails(self):
         self.assert_fails(self.place(read_error=ValueError("torn")), "its record could not be read: ValueError('torn')")
