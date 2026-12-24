@@ -151,7 +151,13 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 			alarm = nil
 			if p.Level != event.MarginAlarmClear {
 				line := fmt.Sprintf("The margin-cushion alarm is %s since %s.", p.Level, p.AsOf.UTC().Format(time.RFC3339))
-				alarm = []string{line + " " + p.Detail + ".", line}
+				detail := p.Detail
+				if p.Cause == event.MarginAlarmCauseNoReading {
+					// The engine's detail for this cause overstates the gap;
+					// say what its own page says (noReadingAccount).
+					detail = "The cause: " + noReadingAccount(p)
+				}
+				alarm = []string{line + " " + detail + ".", line}
 			}
 		}
 	}

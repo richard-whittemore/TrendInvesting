@@ -24,13 +24,14 @@ import (
 func marginAlarmAlert(account, instance string, e event.Envelope, p event.MarginAlarmPayload, fromReading, waits bool, attempt attemptAdvice) Alert {
 	severity := Routine
 	var reading string
+	detail := p.Detail + " "
 	switch p.Cause {
 	case event.MarginAlarmCauseNoReading:
-		last := "none in this run"
-		if p.LastReadingSet {
-			last = p.LastReadingAt.UTC().Format(time.RFC3339)
-		}
-		reading = fmt.Sprintf("no Excess Liquidity reading for %d minutes while the market is open (last reading: %s)", p.StaleMinutes, last)
+		// The engine's recorded detail for this cause states the gap as the
+		// stale period exactly, which noReadingAccount corrects, so the page
+		// leaves it out rather than say both.
+		detail = ""
+		reading = noReadingAccount(p)
 	case event.MarginAlarmCauseNonPositive:
 		reading = fmt.Sprintf("a net liquidation of %.2f, zero or less", p.NetLiquidation)
 	default:
@@ -55,9 +56,23 @@ func marginAlarmAlert(account, instance string, e event.Envelope, p event.Margin
 	return Alert{
 		Key: "margin-alarm:" + e.ID + "@" + account, Kind: KindMarginAlarm, Severity: severity, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: margin cushion %s", account, p.Level),
-		Body: fmt.Sprintf("The margin-cushion alarm is %s since %s: %s (%s; %s %s). %s %s",
-			p.Level, p.AsOf.UTC().Format(time.RFC3339), reading, thresholds, source, p.SnapshotID, p.Detail, action),
+		Body: fmt.Sprintf("The margin-cushion alarm is %s since %s: %s (%s; %s %s). %s%s",
+			p.Level, p.AsOf.UTC().Format(time.RFC3339), reading, thresholds, source, p.SnapshotID, detail, action),
 	}
+}
+
+// noReadingAccount is what triggered margin-cushion alarm p raised for want
+// of a reading: a full snapshot taken with the market open that cannot read
+// the cushion, stamped at least the stale period after the latest reading's
+// stamp, or after the run's first full snapshot when there is none (plan.md
+// section 5). The engine compares as-of stamps, and the time between counts
+// closed-market hours, so it never says the gap was the stale period exactly.
+func noReadingAccount(p event.MarginAlarmPayload) string {
+	last, after := "none in this run", "the run's first full snapshot"
+	if p.LastReadingSet {
+		last, after = p.LastReadingAt.UTC().Format(time.RFC3339), "the latest reading's stamp"
+	}
+	return fmt.Sprintf("a full IBKR snapshot taken while the market is open could not read Excess Liquidity or net liquidation, stamped at least %d minutes after %s (last reading: %s; that time counts closed-market hours too, so it can be far longer than %d minutes)", p.StaleMinutes, after, last, p.StaleMinutes)
 }
 
 // sale is one sale back to 98% the log records: its plan, its release once
