@@ -328,7 +328,9 @@ file counts when a leading piece of the part matches its prefix and the rest hol
 only `?`, `*`, hex digits and hyphens, so any UUID could follow (`*.sh` is not counted,
 since no UUID holds `.`, `s` or `h`). Before the parts are read, quotes and
 backslashes are removed and every expansion, command substitution or `$` reads as `*`
-(`${...}`, `$(...)`, `$NAME`, a backquoted span, `$1`, `$@`, the `$` of `$'...'`), since
+(`${...}`, `$(...)`, `$NAME`, a backquoted span, `$1`, `$@`); braces and ANSI-C quotes
+also read as `*` (a whole `$'...'` span, every `{...}` span, nested ones included, and
+any `{`, `}` or `,` left over: `se{t,}_env_*`, `se$'\x74'_env_*`), since
 the shell joins quoted pieces and an expansion can hold anything (`se"t"_env_*`,
 `se\t_env_*`, `se${Z}t_env_*` and ``se`true`t_env_*`` all count). These are examples, not every way to build the
 name. The check still reads only text: a step that reaches the environment file some

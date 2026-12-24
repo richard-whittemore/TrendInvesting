@@ -186,9 +186,14 @@ def globs_env_file(text):
     every expansion, command substitution or $ is read as * before quotes and backslashes go: each ${...},
     $(...), $NAME and backquoted span (a lone backquote to the end of its word), then any other $ with one
     following special parameter or digit ($1, $@, the $ of $'...' and $"..."). No $ or backquote is left
-    (se"t"_env_*, se${Z}t_env_*, se`true`t_env_*)."""
+    (se"t"_env_*, se${Z}t_env_*, se`true`t_env_*). An ANSI-C $'...' span and every brace span, nested ones
+    included, read as * too, and so does any {, } or , left over (se$'\x74'_env_*, se{t,}_env_*)."""
+    text = re.sub(r"\$'[^']*'?", "*", text)
     text = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*", "*", text)
     text = re.sub(r"`[^`]*`|`\S*", "*", text)
+    while re.search(r"\{[^{}]*\}", text):
+        text = re.sub(r"\{[^{}]*\}", "*", text)
+    text = re.sub(r"[{},]", "*", text)
     text = re.sub(r"\$[0-9@*#?$!-]?", "*", text)
     text = re.sub(r"[\"'\\]", "", text)
     for part in re.findall(r"[^\s/\"'`$(){};|&<>=,:]+", text):
@@ -585,7 +590,9 @@ class CIJobsTest(unittest.TestCase):
                        "/home/runner/work/*/*/s?t_e?v_*[!8]", "/home/runner/work/*/*/s?t_?nv_??[!b]*",
                        "/home/runner/work/*/*/se?_env_????????-????-????-[9ab]*", '*/*/se"t"_env_*',
                        "*/*/se't'_env_*", "*/*/se\\t_env_*", "*/*/se${Z}t_env_*", "*/*/se$'t'_env_*",
-                       '*/*/se$"t"_env_*', "*/*/se`true`t_env_*", "*/*/se$1t_env_*", "*/*/se$@t_env_*"):
+                       '*/*/se$"t"_env_*', "*/*/se`true`t_env_*", "*/*/se$1t_env_*", "*/*/se$@t_env_*",
+                       "*/*/se{t,}_env_*", "*/*/s{e,x}t_env_*", "*/*/se{t..t}_env_*", "*/*/set_e{n,}v_*",
+                       "*/*/se$'\\x74'_env_*"):
             with self.subTest(target=target):
                 new = '      - run: V=MAKE; echo "${V}FLAGS=-i" >> ' + target + "\n" + step
                 missing = unrun(self.makefile, self.changed(self.workflow, step, new))
