@@ -1456,6 +1456,22 @@ class ManifestRecoveryTest(unittest.TestCase):
             self.assertEqual([f["sha256"] for f in json.loads(manifest.read_text())["files"]],
                              [f["sha256"] for f in before["files"]])
 
+    def test_a_readable_manifest_whose_entry_contradicts_its_name_is_kept_for_a_person(self):
+        # ADR 0027: a readable manifest is the record of what the job published, so its remedy never
+        # suggests the rebuild that refuses a readable manifest.
+        for name in ("trad-ira-2026-11-23.jsonl", "trad-ira-2026-11-31.jsonl"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                job = warmed(root)
+                manifest = job.stream_dir() / "manifest.json"
+                contents = json.loads(manifest.read_text())
+                contents["files"][-1]["name"] = name
+                manifest.write_text(json.dumps(contents))
+                status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600))
+                self.assertEqual(status, 1)
+                self.assertIn("not that file's name or a span", err)
+                self.assertNotIn("--rebuild-manifest", err)
+                self.assertIn("bring it to the owner", err)
+
     def test_a_rebuild_refuses_a_file_that_differs(self):
         with tempfile.TemporaryDirectory() as root:
             job = warmed(root)

@@ -1384,6 +1384,11 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   or if a split or dividend recording appears while it runs (run it again).
   It refuses while the manifest can be read: a file the manifest lists that
   is gone is restored from the backup, never forgotten by a rebuild.
+- "the run's manifest lists ... which is not that file's name or a span of
+  sessions": the manifest reads, so it stays the record of what the job
+  published and `--rebuild-manifest` refuses it. Restore `manifest.json`
+  from the backup, unchanged; without one, leave it unchanged and bring it
+  to the owner.
 - "split and dividend recordings appeared or changed ... more than one
   firing checks": run the job once by hand with `--reencode-all` (it names
   the recordings); if a file then differs, see "A file already written
