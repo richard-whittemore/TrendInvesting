@@ -1,6 +1,7 @@
 package restart_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,10 @@ import (
 
 // resultEntry is a journalled reconciliation result of input, classified c.
 func resultEntry(t *testing.T, id, input, c string) journal.Entry {
+	return accountResultEntry(t, "joint", id, input, c)
+}
+
+func accountResultEntry(t *testing.T, account, id, input, c string) journal.Entry {
 	action := map[string]string{
 		event.ReconciliationPendingCashRead: event.ReconciliationActionAlert,
 		event.ReconciliationExplained:       event.ReconciliationActionContinue,
@@ -31,9 +36,118 @@ func resultEntry(t *testing.T, id, input, c string) journal.Entry {
 		scope = []string{event.ReconciliationComponentCash}
 	}
 	return recorded(t, journal.KindDecision, id, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, event.ReconciliationResultPayload{
-		AccountID: "joint", ReconciliationID: "morning:2026-10-20", InputID: input, Classification: c, Action: action, CashCompared: true, Currency: "USD",
+		AccountID: account, ReconciliationID: "morning:2026-10-20", InputID: input, Classification: c, Action: action, CashCompared: true, Currency: "USD",
 		Components: []event.ReconciliationComponent{cash}, ScopeCashComponents: scope,
 		Detail: c + ": x",
+	})
+}
+
+// Approval errors precede every cash outcome (ADR 0027, ADR 0015). A
+// starting book supersedes only an undecided difference (ADR 0019,
+// amended 2026-10-21).
+func checkCashOutcomes(t *testing.T, history []journal.Entry, proposal event.OperatorRunApprovedPayload, approvalError ...string) {
+	t.Helper()
+	const log = "run-1.log"
+	result := func(id, classification string) journal.Entry {
+		return accountResultEntry(t, proposal.AccountID, id, "reconciliation:7", classification)
+	}
+	pending := result("result:pending", event.ReconciliationPendingCashRead)
+	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+	check := func(name string, results []journal.Entry, startingBook *event.StartingBook, cashError string) {
+		t.Helper()
+		proposal.StartingBook = startingBook
+		err := restart.CheckPendingCash(slices.Concat(history, results), proposal, log)
+		want := approvalError
+		if len(want) == 0 && cashError != "" {
+			want = []string{cashError}
+		}
+		if len(want) == 0 {
+			if err != nil {
+				t.Errorf("CheckPendingCash(%s, book=%t) = %v, want nil", name, startingBook != nil, err)
+			}
+			return
+		}
+		for _, part := range append([]string{log}, want...) {
+			if err == nil || !strings.Contains(err.Error(), part) {
+				t.Errorf("CheckPendingCash(%s, book=%t) = %v, want %q and %q", name, startingBook != nil, err, log, want)
+				return
+			}
+		}
+	}
+	for _, startingBook := range []*event.StartingBook{nil, book} {
+		check("none", nil, startingBook, "")
+		for _, settled := range []string{event.ReconciliationExplained, event.ReconciliationUnexplained} {
+			check(settled, []journal.Entry{pending, result("result:settled", settled)}, startingBook, "")
+		}
+		check("unreadable", []journal.Entry{atVersion(pending, 0)}, startingBook, "result:pending in run-1.log")
+	}
+	check("pending", []journal.Entry{pending}, nil, "reconciliation morning:2026-10-20 (input reconciliation:7) found -500.00 USD")
+	check("pending", []journal.Entry{pending}, book, "")
+}
+
+// Only an approval input counts as an offer, and a Momentum acceptance
+// must identify one in its own input group (ADR 0027, note of 2026-10-28).
+func TestPendingCashWithoutAnApprovalInput(t *testing.T) {
+	checkCashOutcomes(t, nil, boostApprovalPayload(false, false))
+	proposal := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+	checkCashOutcomes(t, recordedLog(t), proposal)
+	checkAcceptedApproval(t, recordedLog(t), nil)
+	t.Run("approval only as a decision", func(t *testing.T) {
+		decision := recorded(t, journal.KindDecision, "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, map[string]string{})
+		checkCashOutcomes(t, recordedLog(t, decision), proposal)
+	})
+
+	accepted := recorded(t, journal.KindDecision, "acceptance", event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion,
+		event.RunApprovalAcceptedPayload{AccountID: iraLogAccount, ApprovalID: "approval", ApprovalSequence: 2})
+	second := accepted
+	second.Envelope.ID = "second-acceptance"
+	for name, entries := range map[string][]journal.Entry{
+		"orphan acceptance": recordedLog(t, accepted),
+		"unreadable orphan": recordedLog(t, atVersion(accepted, 99)),
+		"duplicate orphans": recordedLog(t, accepted, second),
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkCashOutcomes(t, entries, proposal, "cannot be read back")
+		})
+	}
+}
+
+// Only Momentum records an acceptance (ADR 0027, note of 2026-10-28).
+// An unreadable strategy cannot make a carried rebalance disappear (AGENTS.md).
+func TestAnAcceptanceRequiresAMomentumLog(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	run.approve("approval", run.hash, december())
+	accepted := run.recorder.Entries()[2]
+	proposal := boostApprovalPayload(false, false)
+	proposal.AccountID = iraLogAccount
+	for name, payload := range map[string]string{
+		"missing configuration":    "",
+		"unreadable configuration": `{`,
+		"no strategy":              `{"account_id":"DUIRA"}`,
+		"unknown strategy":         `{"account_id":"DUIRA","strategy_id":"other"}`,
+		"Boost":                    `{"account_id":"DUIRA","strategy_id":"boost"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			entries := []journal.Entry{accepted}
+			if payload != "" {
+				cfg := configurationEntry()
+				cfg.Envelope.Payload = []byte(payload)
+				entries = []journal.Entry{cfg, accepted}
+			}
+			checkApprovalRefusal(t, entries, proposal, accepted.Envelope.ID, "Momentum")
+			if _, err := restart.RebalanceAtEnd(entries, "run-1.log"); err == nil {
+				t.Error("RebalanceAtEnd read an acceptance without a Momentum configuration")
+			}
+		})
+	}
+	t.Run("Boost with its own approval", func(t *testing.T) {
+		approval := boostApprovalPayload(false, false)
+		entries := started(approvalEntry(t, approval), accepted)
+		checkApprovalRefusal(t, entries, approval, accepted.Envelope.ID, "Momentum")
+		// A Boost log has no rebalance in progress, so its refusal names none.
+		if err := restart.CheckPendingCash(entries, approval, "run-1.log"); err == nil || strings.Contains(err.Error(), "rebalance in progress") {
+			t.Errorf("CheckPendingCash = %v, want a refusal naming no rebalance in progress", err)
+		}
 	})
 }
 

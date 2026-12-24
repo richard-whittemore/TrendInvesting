@@ -412,17 +412,22 @@ func TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch(t *testing.T
 	entries := run.recorder.Entries()
 	proposal := boostApprovalPayload(true, false)
 	proposal.AccountID = iraLogAccount
+	iraProposal := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: ira.Momentum}
+	checkCashOutcomes(t, entries, iraProposal)
 	if err := restart.CheckApprovedLatch(entries, proposal, "run-1.log"); err != nil {
 		t.Errorf("an accepted IRA approval supplies no latch: %v", err)
 	}
 
 	// Momentum identifies the input by its acceptance. Each reader still
 	// refuses if the named input cannot be decoded (ADR 0015, ADR 0027).
+	schema5 := run.recorder.Entries()
 	for i := range entries {
 		if entries[i].Envelope.ID == "approval:accepted" {
+			schema5[i].Envelope.SchemaVersion = 5
 			entries[i].Envelope.Payload = json.RawMessage(`{}`)
 		}
 	}
+	checkCashOutcomes(t, schema5, iraProposal, "approval:accepted", "schema version 5 approval cannot state momentum")
 	checkApprovalRefusal(t, entries, proposal, "approval:accepted", "every key is required")
 }
 
@@ -538,6 +543,11 @@ func TestARefusedApprovalWithNoAcceptanceIsNotReadAsNone(t *testing.T) {
 	if err := restart.CheckIncidentInForce(run.recorder.Entries(), event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "approval:other-configuration") {
 		t.Errorf("CheckIncidentInForce = %v, want a refusal naming the unaccepted approval", err)
 	}
+	proposal := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+	checkCashOutcomes(t, run.recorder.Entries(), proposal, "cannot be read back", "approval:other-configuration and accepted none")
+	last := recorded(t, journal.KindInput, "approval:last", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, map[string]string{})
+	last.Envelope.Sequence = run.sequence + 1
+	checkCashOutcomes(t, append(run.recorder.Entries(), last), proposal, "cannot be read back", "approval:last and accepted none")
 }
 
 // TestAnyUnacceptedApprovalRefusesWhateverItNames: an approval input the run
