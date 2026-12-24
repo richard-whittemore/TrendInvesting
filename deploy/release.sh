@@ -1280,9 +1280,12 @@ moved_toward() {
 
 # write_list FILE FROM TO PROGRAMS: flush a fresh move list without following
 # a link planted after check_state. The file is created with O_EXCL and
-# O_NOFOLLOW, so any entry that appears after the removal, a link to a device
-# or a pipe included, is refused rather than written through
-# (docs/manual/server.md, "Release state").
+# O_NOFOLLOW, so any entry that appears between the removal and the creation,
+# a link to a device or a pipe included, is refused rather than written
+# through. It does not stop an entry being swapped after the creation: that
+# needs write access to releases/ while the run holds its lock, and the next
+# run's check_state refuses a link in releases/ (fail closed,
+# docs/manual/server.md, "Release state").
 write_list() {
   local names count
   names=$(printf '%s\n' "$4" | tr ' ' '\n' | sed '/^$/d' | sort -u) || return 1
