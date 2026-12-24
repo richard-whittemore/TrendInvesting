@@ -392,7 +392,10 @@ func datedByDayAlone(at time.Time) bool {
 // read carries 0 cents and its CashFault: in the window, counted or not, it
 // is that error, never a real 0 passed over, so another change cannot be
 // taken as the whole explanation. A fill's own commission, and a counted
-// cost now dated outside the window, add nothing whatever their amount.
+// cost now dated outside the window, are taken at 0: one never counted or
+// counted at 0 adds nothing whatever its amount; one counted at other cents
+// has those cents come off, or is its fault's error when its amount could
+// not be read.
 func TransfersIn(changes []Change, from, to time.Time, counted map[string]int64, currency string) (sum int64, ids []string, err error) {
 	ids = []string{}
 	matched := fillCommissions(changes)
