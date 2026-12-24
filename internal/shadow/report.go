@@ -23,9 +23,10 @@ type LogReport struct {
 	// the header could not be read, when it names another strategy than the
 	// log's configuration does, when the configuration's strategy_id
 	// cannot be read, or when CheckRecordedIdentity refuses the log (its
-	// header's rules are not dot-separated numbers, or its opening input or
-	// a decision does not carry the header's identity): such a log is
-	// never classified as older, so its Failure decides the result.
+	// header's rules are not dot-separated numbers, or one of its committed
+	// records, input or decision, does not carry the header's identity):
+	// such a log is never classified as older, so its Failure decides the
+	// result.
 	RecordedStrategy, RecordedRules string
 	// CurrentRules is the newest rules version any copied log of the same
 	// strategy records: the rules production runs now (ClassifyRules).

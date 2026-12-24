@@ -128,20 +128,23 @@ func CheckComposedVersion(composedVersion string) (strategy, rules string, err e
 }
 
 // ErrRecordedIdentity marks a recorded log whose header's strategy version
-// cannot be read, or whose opening input or a decision does not carry the
-// header's strategy ID and rules version (ADR 0016). The candidate is
+// cannot be read, or one of whose committed records, input or decision, does
+// not carry the header's strategy ID and rules version (ADR 0016;
+// docs/manual/shadow-replay.md, "What can go wrong"). The candidate is
 // compared with the recorded version, so a log whose records disagree with
 // its header proves nothing, whatever rules it records.
 var ErrRecordedIdentity = errors.New("the recorded log's strategy identity is refused")
 
 // CheckRecordedIdentity checks the identity recovery records, before
 // anything takes a recorded version (ADR 0016): the header's version must
-// decompose with dot-separated numbers for its rules, and the opening input,
-// a run's configuration, and every decision, refusal marks included, must
-// carry the header's exact strategy ID and rules version. Only the build may
-// differ. Later inputs are the adapter's and are left to the input checks.
-// Only committed records are checked: a torn tail is never replayed
-// (ADR 0027). The first record refused is named by its position, from 1.
+// decompose with dot-separated numbers for its rules, and every committed
+// record must carry the header's exact strategy ID and rules version: the
+// opening input, a run's configuration; every later input, the engine's run
+// approval and Flex inputs and the adapter's alike, since each is stamped
+// with the run's own strategy version; and every decision, refusal marks
+// included. Only the build may differ. Only committed records are checked:
+// a torn tail is never replayed (ADR 0027). The first record refused is
+// named by its position, from 1.
 func CheckRecordedIdentity(recovery journal.Recovery) error {
 	strategy, rules, _, err := event.DecomposeStrategyVersion(recovery.Header.StrategyVersion)
 	if err != nil {
@@ -151,9 +154,6 @@ func CheckRecordedIdentity(recovery journal.Recovery) error {
 		return fmt.Errorf("shadow: the log's header records rules version %q, which is not dot-separated numbers (%w)", Mask(rules), ErrRecordedIdentity)
 	}
 	for i, entry := range recovery.Entries {
-		if i > 0 && entry.Kind != journal.KindDecision {
-			continue
-		}
 		e := entry.Envelope
 		id, recordedRules, _, err := event.DecomposeStrategyVersion(e.StrategyVersion)
 		if err != nil {
