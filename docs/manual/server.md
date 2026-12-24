@@ -2001,6 +2001,15 @@ state: `Unrecognized Username or Password`, `LoginState is LOGGED_OUT`,
 `Login has completed`, `login retries stopped`, `gateway-start: starting IBC`,
 `gateway-start: cannot start IBC` and `gateway-start: reset wait:`.
 Unrelated `gateway-start:` diagnostics do not change the state.
+The reporter reads every line that holds `Login has completed`, but counts
+one as a completed login only by the healer's rule ("Gateway healer", above):
+after the journal's `<time> <host> <name>[<pid>]: ` prefix, the whole message
+is `IBC: Login has completed`, with IBC's own date and time stamp allowed in
+front. Any other line holding the phrase, such as a quoted or negated
+mention, or a line with no `<name>[<pid>]: ` before its message, is an IBC
+login event that is not a completed login. As IBC's newest login event it
+raises the logged-out page or keeps it open, and it never resolves the page
+or supersedes a reset wait.
 The reporter reads these lines in one go, in the order the journal wrote them,
 so a clock change cannot reorder them. A reset-wait record is superseded by
 any completed login written after it, whatever their dates say. It
@@ -2290,7 +2299,7 @@ open for this Gateway, stop and tell the developer. Do not follow these steps.
 3. `sudo rm -f /var/lib/ti-gateway/login-failures` if the page or the
    journal says retries stopped or the count cannot be trusted, then `sudo systemctl restart ti-gateway` and
    approve the phone prompt if one comes. Check `journalctl -u ti-gateway`
-   shows `Login has completed`. The page resolves within 5 minutes.
+   shows `IBC: Login has completed`. The page resolves within 5 minutes.
 
 If the page names the Traditional IRA's Gateway (`trad-ira`), the steps are the
 same with its own names: `ti-gateway-login` does not apply, its login file is
