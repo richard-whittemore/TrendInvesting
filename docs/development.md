@@ -307,9 +307,13 @@ name at run time: bash's `${!name}` indirect expansion; the runner's
 file-command folder and file names (`_runner_file_commands`, `set_env_`);
 `RUNNER_TEMP`, which holds them, except as the exact quoted words
 `"$RUNNER_TEMP"`, `"$RUNNER_TEMP/bin"` and `"$RUNNER_TEMP/deploy-jobs.json"`
-that `ci.yml` uses; `_temp`, `RUNNER_WORKSPACE` and `runner.temp`; a
-`github` index that is not one quoted literal, or `github.*`; and any
-`fromJSON`, `toJSON` or `format` call. The check still reads only text: a
+that `ci.yml` uses, followed by a space or the line end and not straight
+after `=` (so `"$RUNNER_TEMP";`, `"$RUNNER_TEMP/bin"/..` and
+`t="$RUNNER_TEMP"` all count); `_temp` and `RUNNER_WORKSPACE`; the
+`runner` context as `runner.temp`, `runner.*` or any `runner[...]` index;
+a `github` index that is not one quoted literal, or `github.*`; the words
+`printenv` and `eval`; and any `fromJSON`, `toJSON` or `format` call.
+These are examples, not every way to build the name. The check still reads only text: a
 step that reaches the environment file some other way (a relative glob after
 `cd "$RUNNER_TEMP"`, a walk up from another folder) is not seen by it, and
 is for review to refuse. `github.env` is matched in prose too, so a sentence
@@ -368,12 +372,21 @@ does not fail a run. The versions and checksums are unchanged by this.
   fails the check, even a quoted executable or a second command following
   a valid fetch. A multiline step name cannot supply a download.
   The guard also splits every line of every `run` value into shell words
-  with Python's `shlex`, which removes quotes and backslashes as the shell
-  does. A line whose words name `curl` or `wget` (alone, at the end of a
-  path, or in `$'...'` quoting) and is not a recognised download line fails
-  the check, so `c''url`, `cu\rl`, `"cu"rl`, `command curl` and `env curl`
-  are all refused. A line `shlex` cannot split (an unclosed quote) fails it
-  too.
+  with Python's `shlex`, which removes one layer of quotes and backslashes.
+  Comment lines are dropped first, since the shell never continues a
+  comment onto the next line. A line whose words name `curl` or `wget`
+  (alone, at the end of a path, with `${...}` or `$(...)` dropped from the
+  word, or as a glob with a letter or folder in it that the name matches)
+  and is not a recognised download line fails the check, so `c''url`,
+  `cu\rl`, `"cu"rl`, `command curl`, `env curl`, `cu${Z}rl` and
+  `/usr/bin/cur?` are all refused. A line holding `eval`, `sh -c` or
+  `bash -c`, a backquote outside single quotes, or `$'...'` quoting fails
+  it whatever it runs, and so does a line `shlex` cannot split (an unclosed
+  quote). These spellings are examples: the guard reads text and is not
+  exhaustive, and any other built-up spelling of a command name is for
+  review to refuse. The checks fail closed, so an apostrophe in a comment
+  after a command (`make lint # don't`) or in a heredoc line leaves an
+  unclosed quote and fails them too; reword it.
   Keep the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
