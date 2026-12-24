@@ -100,13 +100,38 @@ func TestARecordedRefusalMarkMustCarryItsHeadersIdentity(t *testing.T) {
 	}
 }
 
-// TestALaterInputsVersionIsNotJudged: an ordinary input after the opening
-// one is the adapter's, and its version is left to the input checks.
-func TestALaterInputsVersionIsNotJudged(t *testing.T) {
-	recovery := recorded(t, echo{version: testVersion}, sessionInputs(t))
-	recovery.Entries[2].Envelope.StrategyVersion = "momentum/9.9.9+adapter"
-	if err := CheckRecordedIdentity(recovery); err != nil {
-		t.Fatalf("a later input's version was judged: %v", err)
+// laterInputs are a session close, then the engine's run approval and a
+// Flex input, then a plain input after them, each recorded at testVersion.
+func laterInputs(t *testing.T) []event.Envelope {
+	t.Helper()
+	sessions := sessionInputs(t)
+	at := sessions[0].EventTime
+	approval := envelope(t, "operator-run-approved:test", event.OperatorRunApprovedEventType, at, 2, map[string]any{"approved": true})
+	approval.SchemaVersion, approval.Source = event.OperatorRunApprovedSchemaVersion, "engine"
+	flex := envelope(t, "flex-status:test", event.FlexStatusEventType, at, 3, map[string]any{"checked_at": at})
+	flex.SchemaVersion, flex.Source = event.FlexStatusSchemaVersion, event.FlexSource
+	sessions[1].Sequence = 4
+	return []event.Envelope{sessions[0], approval, flex, sessions[1]}
+}
+
+// TestALaterInputMustCarryItsHeadersIdentity: every input after the opening
+// one, the engine's run approval and Flex inputs included, is stamped with
+// the run's strategy version, so one naming another strategy or rules than
+// its log's header refuses the whole log before any input is applied, named
+// by its position (ADR 0016; docs/manual/shadow-replay.md, "What can go
+// wrong").
+func TestALaterInputMustCarryItsHeadersIdentity(t *testing.T) {
+	recovery := recorded(t, echo{version: testVersion}, laterInputs(t))
+	for _, tc := range []struct {
+		name     string
+		position int
+	}{{"run approval", 3}, {"Flex input", 5}, {"plain input", 7}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := recovery.Entries[tc.position-1]; got.Kind != journal.KindInput {
+				t.Fatalf("record %d is %s %s, not an input", tc.position, got.Kind, got.Envelope.Type)
+			}
+			replayWithRecorded(t, recovery, tc.position, nil)
+		})
 	}
 }
 
