@@ -134,6 +134,36 @@ and its record is `host-gateway-trad-ira.json`. Logout, unreachable-IBKR and
 reset-wait notices share that Gateway's incident; recovery of one Gateway
 cannot resolve the other's page or maintenance hold.
 
+If the reporter cannot save the Gateway state before a page is due, it
+still sends the page under the usual routing rules. If no outage start
+was saved yet, the ten minutes cannot be counted, so the page goes out at
+once rather than after them (a restart window still holds it). A saved
+start ahead of the clock after a clock step counts as not saved. With an
+escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
+such an outage waits for the session-near period while saves fail; ntfy
+still pages at every firing. Don't rely on the failing-start rule (the
+restart count) while saves fail: its baseline can't move, so it may not
+count a Gateway that keeps failing to start until a save works, and when
+it does page, the page may continue after the loop ends. A page sent
+while saves fail is not recorded, so it repeats at every firing, and
+each Pushover page must be acknowledged by hand. A delivery saved before
+the saves began failing keeps its usual reminder interval; after a clock
+step, its reminder waits until the clock passes the stored delivery time
+plus that interval.
+The full notice and the Pushover page both warn that the save failed:
+the title starts "State not saved. Acknowledge by hand.", and the full
+notice says what may repeat or be missed. The firing reports the
+write error and the incident stays open. On the next working firing, a
+reminder may repeat or the incident's clocks may restart. Only deliveries
+missing from the saved record can repeat early. A page whose delivery was
+never saved may get no all-clear if the Gateway logs in again first, so
+the warning asks you to acknowledge that page by hand. The warning is
+reported only when the last save before the page failed. Once the Gateway
+is back, its all-clear is still sent when the save fails, and may repeat
+at each firing until a save works. Only when that firing also clears an
+expired Pushover receipt does the all-clear wait for a firing whose save
+works.
+
 The instance reads its restart times directly from
 `/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without
 replacing Boost's environment settings. A missing file quietly skips that
@@ -1457,7 +1487,10 @@ triage job"). Each run is one poll:
    should the record be lost.
 4. For each new issue, it checks the gate (below) can run, fetches the
    journal slice, makes a fresh worktree of `main` in its own clone, fills
-   the Go module cache for `main`'s requirements (if any of this fails, no
+   the Go module cache for `main`'s requirements, and downloads the pinned
+   Python wheels `make check` installs (ruff and ruamel.yaml, named by
+   `main`'s `requirements.txt` files), hash-checked, into
+   `<gate folder>/wheels` (if any of this fails, no
    session is started, nothing is counted or posted, the log says why, and
    the next poll tries again), and starts one headless Claude Code session
    there, with a fixed prompt built into the program
@@ -1595,8 +1628,8 @@ The gate (the code the session wrote, when the job tests a fix):
   `TI_TEST_SOCKET_DIR`), so no host service's socket under `/tmp` is in
   reach; every write outside its run folder and the shared temporary
   folders; and every read under `/Users` but its run folder, the module
-  cache, the vulnerability database, the golden folder and the Go
-  toolchain. The ports in use are read again just before each command.
+  cache, the vulnerability database, the wheels, the golden folder and the
+  Go toolchain. The ports in use are read again just before each command.
   What remains: a program that starts listening on loopback while a
   command runs (up to `-check-timeout`, 45 minutes) is not denied to that
   command; IB Gateway's ports are always denied, so what is left is
@@ -1609,8 +1642,13 @@ The gate (the code the session wrote, when the job tests a fix):
   user's; the job starts `sudo` from `/` and the gate user enters the copy
   (`env -C`), since the copy is the gate user's alone; never in the job's clone or worktree, with an environment the job builds whole: an empty home, the
   module cache read-only and offline (`GOFLAGS=-mod=readonly`,
-  `GOPROXY=off`), Go's vulnerability database from a file, and no token of
-  any kind. Afterwards every process the gate user still runs is ended
+  `GOPROXY=off`), Go's vulnerability database from a file, the wheels
+  read-only (`TI_WHEEL_DIR`, so `make check` installs ruff and ruamel.yaml
+  with no index, their hashes still checked; a missing wheel fails the check
+  and the log names it), and no token of any kind. The wheels are fetched
+  with the gate's own `python3` (the first on its PATH; none fails the
+  preparation), so a platform wheel fits it. Afterwards every process the
+  gate user still runs is ended
   (`pkill -KILL -U` with the gate user's own UID, the only target the job
   ever gives it, after `sudo -l` confirms the rule allows exactly that),
   the job checks with `ps` that none is left (a process still listed is

@@ -511,8 +511,13 @@ strategies do. The refusal still reaches the adapter, which still stops.
 - **The reason may name account numbers**, when the report was for another
   account. The log is private and keeps them; `acknowledge-late-fill` masks
   them in what it prints.
-- **Only those four report types are marked.** Any other input the engine
-  refuses, an approval among them, is in the log with no mark (ADR 0027).
+- **From rules 1.46.0 a refused broker snapshot or reconciliation stops
+  the engine.** The log keeps the input and its refusal mark. Neither
+  the engine nor the adapter will start on that log. Any refusal mark
+  that cannot be fully validated against its own group also stops both
+  starts for a person, even if the approval states a starting book.
+  [Keep both stopped for investigation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+  Other input types carry no refusal mark (ADR 0027).
 - **A log written under earlier rules holds no such record whatever it
   refused.** The log's first line names its rules version; below 1.43.0,
   "no record" never means "counted".
@@ -527,23 +532,25 @@ strategies do. The refusal still reaches the adapter, which still stops.
   a report so marked, with one exception: in the adapter's check of those buys,
   a marked rejection or retirement still ends the sell, so a later fill of it
   refuses the buys. If a record is damaged, they can't tell whether the engine
-  counted the report. For the Traditional IRA, `operator approve` and the
-  fresh run's start check refuse the log (`cannot be read back`).
-- **For Boost, both checks refuse a damaged mark on evidence for the sale.**
-  When the log ended in an incident, they check its sales even if you clear
-  the incident or state the sale attempted. They also check any never-sent
-  settlements supplied to them, even if the log ended Normal. A damaged
-  mark beside or naming a retirement, fill or order status that may name
-  one of those orders, or the input a settlement names, stops both checks
+  counted the report. For the Traditional IRA, `operator approve` refuses
+  a log it cannot read back.
+- **For Boost, `operator approve` checks the evidence for a sale.**
+  When the log ended in an incident, the command checks its sales even if
+  you clear the incident or state the sale attempted. It also checks any
+  never-sent settlements supplied to it, even if the log ended Normal. A
+  damaged mark beside or naming a retirement, fill or order status that
+  may name one of those orders, or the input a settlement names, stops the command
   (`the sale attempt in ... cannot be read back`). A fill or status with
   an unknown order ID may name any order already released. A mark whose
-  input ID can't be read may name any input, so it stops both checks
+  input ID can't be read may name any input, so it stops the command
   wherever it stands once the log plans a sale of the incident or a
-  settlement is supplied. For damage elsewhere, `operator approve` warns `CHECK IBKR FIRST` and requires the book
-  ([operator](operator.md), "A refused report on a sale").
+  settlement is supplied. For damage elsewhere, `operator approve` warns
+  `CHECK IBKR FIRST` and requires the book ([operator](operator.md),
+  "A refused report on a sale"). The engine still refuses to start if it
+  cannot validate a mark.
 - The reporter refuses either log, as for any order record it cannot read.
-  The adapter does not start on it, for either strategy (`whether the engine of run ...
-  counted a report is not known`), and refuses the buys of a Momentum rebalance
+  The adapter stops for a person for either strategy and refuses the
+  buys of a Momentum rebalance
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
   at IBKR, and open an issue.
 - [`journal-query fills`](journal-query.md#refused-reports) gives the file
@@ -556,7 +563,7 @@ strategies do. The refusal still reaches the adapter, which still stops.
   over a processing failure.
 - Every `journal-query` report refuses the whole file if a target-weight
   fill is recorded as a decision or a refusal mark is grouped with any
-  input outside the four report types above. The error gives the fill's
+  input outside the six types above. The error gives the fill's
   line or the lines of the mark and its input, without quoting the records.
 - Journal-query's `totals`, `positions` and `reconcile` count no refused
   fill, and `reconcile` fails on any selection holding one, even one whose
@@ -579,7 +586,7 @@ strategies do. The refusal still reaches the adapter, which still stops.
 is recorded, `TestAReportOnlyTheGateRefusesLeavesTheHandlerAsItWas` that a
 refused report changes no book and still stops its order's retirement,
 `TestALogHoldingARefusedFillResumesUnderTheSameBuild`
-(`cmd/engine`) that a log holding a refusal resumes, and
+(`cmd/engine`) that a log holding a refused fill resumes, and
 `test_a_trade_the_engine_refused_is_said_to_be_in_no_book_and_is_never_acknowledged`
 (`adapter/ibkr`) what the command says. `TestRefusalsReadsEachMarkBesideItsInput`
 (`internal/journal`) checks how a record is read.
@@ -860,6 +867,13 @@ affected.
 invented SPY series (never market data). The demo starts on January 2, 2025
 and uses NYSE trading dates and closing times, including early closes. It
 refuses a series beyond the calendar's coverage before sending any inputs.
+Before it connects, it also refuses a configuration that is not Boost in
+dry-run (a paper or live Boost configuration, or a Momentum one), and one
+that is not the configuration the engine was started with: it loads the
+configuration as the engine does, strictly, reads the log's header as the
+engine's recovery does (a header of another log format or chain algorithm
+is refused), and the configuration's computed hash and strategy must be the
+ones that header names.
 It prints one line per session (the
 target, any order, "released (send false)" and the engine's "canceled
 (synthetic, never sent)" after it), then restarts a second engine from a
@@ -944,7 +958,8 @@ it sells again, sized from the 14 shares held.
   `TestADryRunEngineDecidesASyntheticIRAMonthAndStopsCleanly`,
   `TestAMomentumRunInLiveModeIsRefused`,
   `TestTheTradIRAEngineStartsAsItsUnitStartsIt`; in
-  `cmd/boost-demo`: `TestTheDemoDrivesTheRealEngineInDryRun`.
+  `cmd/boost-demo`: `TestTheDemoDrivesTheRealEngineInDryRun`,
+  `TestDemoRefusesAConfigurationThatIsNotTheLogsBoostDryRunBeforeConnecting`.
 
 ## Not built yet
 

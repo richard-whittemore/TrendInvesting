@@ -37,6 +37,47 @@ checked and approved, and the approval is recorded as the run's own input,
 so the record shows who allowed the restart, what they looked at, and what
 state the account was in.
 
+## When the engine refuses a broker snapshot or reconciliation
+
+From rules 1.46.0, refusing `account.broker.snapshot` or
+`account.reconciliation` stops the engine for a person to investigate.
+The log keeps the input and its `strategy.input.refused` mark. The engine
+applies no later input.
+
+**Neither the engine nor the adapter will start on that log.** This blocks
+`-resume` and a fresh run even if the approval states a starting book.
+
+**Any refusal mark that cannot be fully validated also stops both starts
+for a person**, even on a fill. The engine and adapter check each committed
+`strategy.input.refused` record against its own group. It must be a
+decision with a valid version 1 refusal or version 2 processing failure.
+Each top-level payload field must appear exactly once. The mark's `input_id` and
+`input_type` must match the group's input, and its envelope's
+`causation_id` must be that input's ID. A mark recorded as an input fails
+this check too. The adapter stops as soon as the group commits, regardless
+of which other inputs appear before or after it.
+
+**A committed line that repeats a key also stops both starts for a person**,
+whatever record it holds. Every line of the log must be exactly one JSON
+object, with nothing after it, stating each key once: in the line, in its
+record or commit, and in the record's envelope (the engine also treats a
+key in another case as a repeat). A repeated key can leave the record
+readable and its chain intact while an earlier copy says otherwise, a
+refusal type among them, so the starts refuse the line rather than read
+the last copy. The message names the record `inspect ambiguous record`.
+A line with anything after its object is refused as damage.
+
+**Keep the engine and adapter stopped for a person to investigate. Do not
+use the quarantine procedure until a recovery route for this case is built.**
+Leave the log in place and preserve the adapter's pending input unchanged.
+Do not start from an older log or as a first run.
+
+An older log can omit a halt, a sale attempt, Boost's latch or an unfinished
+IRA rebalance. Checking holdings, cash, executions and open orders at IBKR
+cannot establish all of that state. Approving another run against the same
+earlier log can also reuse the stopped run's approval ID and cause the
+adapter to retry its pending input.
+
 ## What the approval says
 
 A small file `operator approve` writes for you from the previous log
@@ -156,21 +197,24 @@ message says before you start the run ([operator](operator.md), "A refused
 report on a sale"). `-positions` takes whole shares only: if the account holds a
 fraction of a share, don't start the run, and open an issue.
 
-If a refusal mark is damaged or names the wrong input, `operator approve`
-can't tell whether the engine counted the report. It refuses the log with
-`cannot be read back` for the Traditional IRA. For Boost, it and the fresh
-run's start check refuse the log if a damaged mark stands beside or names
+If a mark on an order report or clearance is damaged or names the wrong
+input, [keep both programs stopped](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+Even if `operator approve` writes an approval, the engine refuses it.
+For the Traditional IRA, `operator approve` reports `cannot be read back`
+when it cannot tell whether the engine counted a report. For Boost,
+the command refuses the log if a damaged mark stands beside or names
 a retirement, fill or order status that may identify an incident sale or
 an order being settled, or the input a settlement names. If the mark's input
 ID is unreadable, either a planned sale of the incident or any settlement
-for the log is enough to refuse the reading. Both check the
+for the log is enough to refuse the reading. The command checks the
 sales of the incident the log ended in, even when the approval clears it
 or states the attempt spent.
 Neither `-clear-incident` nor `-sale-attempted` bypasses a refusal. Leave
 the log unchanged, check every open order at IBKR and open an issue.
 
-**A report the engine counted before it failed** (rules version 1.44.0 on)
-refuses the log the same way, saying the `state needs investigation`. The engine
+**An order report or clearance the engine counted before it failed**
+(rules version 1.44.0 on) blocks approval in the same cases. The message
+says the `state needs investigation`. The engine
 stopped itself at that report, and `-resume` refuses the log too, so a fresh run
 is the only way on once the cause is known. For Boost, if the mark affects
 neither an incident sale nor a settlement, `operator approve -log` warns
@@ -330,6 +374,7 @@ runbook"); the section is named where there is one.
 | `the approval in ... is for account "..."; this configuration decides "..."` | Refuses. | Approve the right account's log. |
 | `the approval in ... names ..., but the latest earlier run in ... is ...; approve the latest run` | Refuses, naming the latest run. | Approve that log. |
 | `the approval in ... names ... with final record hash ..., but that log's final record hash is ...` | Refuses: the approval is not of the log as it stands. | Write the approval again from the log (`operator approve` reads the hash from it). |
+| `the run stopped for a person at` a broker snapshot, reconciliation, invalid refusal mark or ambiguous record | The engine refuses both resume and a fresh run. The adapter also refuses the log. | [Keep both stopped for investigation](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Leave the log in place. Do not quarantine it. |
 | `the approval states ... twice; every key is stated once` or `the approval states ..., not ... as its schema names it; every key is spelt exactly` | Refuses: a key stated twice, or in another case, could carry a book, cash figure or latch the approval's checks never read. | Write the approval again with `operator approve`, which writes each key once, in lower case. |
 | `the approval states no ...; every key is required, null where there is none`, or `the approval in ... is refused: ...` (for example `boost latched is required`, `incident in force: sale attempted is required`, `the approval states no momentum.rebalance_in_progress`, or a schema version this build does not read) | Refuses rather than guess: a forgotten latch can never quietly switch the boost off. | Write every key, `null` where there is none; `operator approve` writes them all. |
 | `the approval in ... is Boost-shaped: it states Boost's latch and no momentum state`, or `the approval in ... states an IRA's momentum state and no latch, but this configuration is a Boost run's` | Refuses before anything is created: an IRA is approved with the rebalance its last run left in progress (or none), Boost with its latch, so a Boost-shaped approval can never start an IRA as if nothing were working (ADR 0026, point 5). | Write the approval with `operator approve -log <the IRA's latest log>`, which reads the strategy from the log ([operator](operator.md), "An approval"). For an IRA's first run, which has no log, the message says so: use `operator approve -first-run -strategy momentum`. |

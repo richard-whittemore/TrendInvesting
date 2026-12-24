@@ -3,12 +3,59 @@ package journal
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
+
+// UnmarshalJSON decodes one durable log line strictly: exactly one JSON
+// object (event.DecodeStrict). It keeps why the line is ambiguous, a key
+// stated twice in any case in the line, its record or commit, or the
+// record's envelope. encoding/json keeps the last copy and merges a
+// repeated object, so the chain can verify the decoded values while an
+// earlier copy says otherwise, whatever type the envelope decodes to. A
+// committed line so marked stops both starts for a person (ADR 0027,
+// docs/manual/restart.md).
+func (line *logLine) UnmarshalJSON(raw []byte) error {
+	type plain logLine
+	if err := event.DecodeStrict(raw, (*plain)(line)); err != nil {
+		return err
+	}
+	line.ambiguity = repeatedKey(raw, "durable log line", "record", "commit")
+	return nil
+}
+
+// repeatedKey reports the first key raw states twice, or, in a field named
+// one of within, below it; within ends at the record's envelope. It
+// returns "" when raw is unambiguous.
+func repeatedKey(raw []byte, what string, within ...string) string {
+	if err := event.RefuseDuplicateKeys(raw, what); err != nil {
+		return err.Error()
+	}
+	// raw decoded strictly, so it is valid JSON; a value that is not an
+	// object (null) leaves fields empty, with nothing below it to read.
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &fields)
+	for key, value := range fields {
+		for _, name := range within {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			var below []string
+			if name == "record" {
+				below = []string{"envelope"}
+			}
+			if why := repeatedKey(value, name, below...); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
+}
 
 // ResumeDivergenceError reports a restart whose handler, given a recorded
 // input, did not reproduce the records the durable log holds for it. The
@@ -52,11 +99,11 @@ func compareGroup(input string, want, got []Entry) *ResumeDivergenceError {
 // into a byte-identical log. The recovered log itself is never written: it
 // stays the evidence it is, torn tail included.
 //
-// A handler error the recorded run also met is part of the run and does not
-// stop the resume; an input that is not recorded again, or a group that
-// differs, does. Decisions regenerated here are not released again: what a
-// log holds may already have been sent, and matching it against the broker
-// is reconciliation's job (ADR 0019).
+// An ordinary refusal can be reproduced. A processing failure stops the
+// resume even when the group matches, as does an input that is not recorded
+// again or a group that differs. Decisions regenerated here are not released
+// again. What a log holds may already have been sent, and matching it against
+// the broker is reconciliation's job (ADR 0019).
 func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, recovery Recovery) error {
 	if recorder.log == nil {
 		return errors.New("journal: resume requires a durable recorder, so the resumed run keeps a durable log")
@@ -78,6 +125,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		_, applyErr := through.Apply(ctx, input)
 		var divergence *ResumeDivergenceError
 		var durability *DurabilityError
+		var failed *event.ProcessingFailedError
 		switch {
 		case errors.As(applyErr, &divergence), errors.As(applyErr, &durability):
 			return applyErr
@@ -85,6 +133,8 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 			recorder.expected = nil
 			recorder.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the input was not recorded again"}
 			return errors.Join(recorder.failed, applyErr)
+		case errors.As(applyErr, &failed):
+			return applyErr
 		}
 	}
 	return nil

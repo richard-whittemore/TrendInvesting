@@ -14,12 +14,13 @@
 //
 // The run's identity (configuration hash and strategy version) is read from
 // the engine's durable log header, so the envelopes carry the build the
-// engine was stamped with. `make demo-boost-dry-run` runs it against the
+// engine was stamped with. Before it dials, the demo refuses a
+// configuration that is not Boost in dry-run, or whose computed hash or
+// strategy is not the one the log header names. `make demo-boost-dry-run` runs it against the
 // real engine and then replays the durable log byte for byte.
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,8 +33,12 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 	"github.com/richard-whittemore/TrendInvesting/transport"
 )
+
+// dial connects to the engine's socket; a test counts the calls.
+var dial = transport.Dial
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -111,7 +116,10 @@ func run(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	client, err := transport.Dial(*socket)
+	if err := checkIdentity(*configPath, cfg, header); err != nil {
+		return err
+	}
+	client, err := dial(*socket)
 	if err != nil {
 		return fmt.Errorf("boost-demo: %w", err)
 	}
@@ -133,34 +141,62 @@ func run(args []string, out io.Writer) error {
 	return nil
 }
 
-// readLogHeader reads the durable log's first line (ADR 0027).
+// readLogHeader reads the durable log's header as the engine's recovery
+// reads it (journal.RecoverLogStart: decoded strictly, its log version and
+// chain algorithm checked; ADR 0027), stopping after the first committed
+// group.
 func readLogHeader(path string) (journal.LogHeader, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return journal.LogHeader{}, fmt.Errorf("boost-demo: open the engine's durable log: %w", err)
 	}
 	defer func() { _ = file.Close() }()
-	line, err := bufio.NewReader(file).ReadBytes('\n')
+	recovery, err := journal.RecoverLogStart(file, 1)
 	if err != nil {
-		return journal.LogHeader{}, fmt.Errorf("boost-demo: read the durable log header: %w", err)
+		return journal.LogHeader{}, fmt.Errorf("boost-demo: read the engine's durable log: %w", err)
 	}
-	var header journal.LogHeader
-	if err := json.Unmarshal(line, &header); err != nil {
-		return journal.LogHeader{}, fmt.Errorf("boost-demo: decode the durable log header: %w", err)
-	}
-	return header, nil
+	return recovery.Header, nil
 }
 
+// readConfiguration loads the configuration as the engine loads it
+// (targetweight.LoadConfiguration: decoded strictly, the load-time defaults
+// applied, validated), so its hash is the one the engine computed.
 func readConfiguration(path string) (event.TargetWeightConfigurationPayload, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("boost-demo: %w", err)
 	}
-	var cfg event.TargetWeightConfigurationPayload
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("boost-demo: decode %s: %w", path, err)
+	cfg, err := targetweight.LoadConfiguration(path, raw)
+	if err != nil {
+		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("boost-demo: %w", err)
 	}
-	return cfg, cfg.Validate()
+	return cfg, nil
+}
+
+// checkIdentity refuses, before anything dials the engine, a configuration
+// the demo must not play the adapter for: the demo sends invented inputs
+// under the adapter's source, so it runs only against a Boost dry-run (a
+// dry-run sends nothing; ADR 0026, point 3, "Mode"), and only with the
+// configuration whose hash and strategy the durable log header names (the
+// mode is part of that hash, ADR 0026, point 6; ADR 0016).
+func checkIdentity(path string, cfg event.TargetWeightConfigurationPayload, header journal.LogHeader) error {
+	if cfg.StrategyID != event.TargetWeightStrategyBoost {
+		return fmt.Errorf("boost-demo: the configuration in %s runs strategy %q; the demo plays the adapter only for %q", path, cfg.StrategyID, event.TargetWeightStrategyBoost)
+	}
+	if cfg.Mode != event.TradingModeDryRun {
+		return fmt.Errorf("boost-demo: the configuration in %s is mode %q; the demo runs only against a %s engine, which sends nothing", path, cfg.Mode, event.TradingModeDryRun)
+	}
+	if hash := event.TargetWeightConfigurationHash(cfg); hash != header.ConfigurationHash {
+		return fmt.Errorf("boost-demo: the configuration in %s has configuration hash %s, but the durable log header names %s: it is not the configuration the engine was started with", path, hash, header.ConfigurationHash)
+	}
+	strategyID, rulesVersion, _, err := event.DecomposeStrategyVersion(header.StrategyVersion)
+	if err != nil {
+		return fmt.Errorf("boost-demo: the durable log header's strategy version: %w", err)
+	}
+	if strategyID != cfg.StrategyID || rulesVersion != targetweight.RulesVersion {
+		return fmt.Errorf("boost-demo: the durable log header names strategy version %q, but this build runs %s at rules version %s", header.StrategyVersion, cfg.StrategyID, targetweight.RulesVersion)
+	}
+	return nil
 }
 
 // account is the simulated joint account. No order a dry-run releases is

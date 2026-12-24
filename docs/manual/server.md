@@ -1901,6 +1901,32 @@ default), and five minutes before to 30 minutes after the Sunday cold restart
 (08:55–09:30). The IBKR schedule is a separate paging rule. The incident record
 is `host-gateway.json` in `/var/lib/trend-investing/reports/`.
 
+**If the Gateway state could not be saved.** The reporter still sends any
+page due at that check. An outage whose start could not be saved pages at
+once, without the ten-minute wait (a restart window still holds it); so
+does a saved start ahead of the clock after a clock step. With an
+escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
+such an outage waits for the session-near period while saves fail; ntfy
+still pages at every check. Don't rely on the failing-start rule (the
+restart count) while saves fail: its baseline can't move, so it may not
+count a Gateway that keeps failing to start until a save works, and when
+it does page, the page may continue after the loop ends.
+A page sent while saves fail is not recorded, so it repeats at every check
+(each Pushover page needs acknowledging by hand). A delivery saved before
+the saves began failing keeps its usual reminder interval; after a clock
+step, its reminder waits until the clock passes the stored delivery time
+plus that interval. Both the full notice and the Pushover
+page warn you about the failed save; their title starts "State not saved.
+Acknowledge by hand." The check reports the write error and leaves the
+outage open. At the next successful check, a reminder may repeat or
+the outage clocks may restart if the reporter lost those updates. Deliveries
+it saved keep their usual reminder interval. If the page's delivery was
+never saved and the Gateway logs in again first, no all-clear may follow:
+acknowledge that page by hand, as its warning says. After a login, the
+all-clear is still sent when the save fails, and may repeat at each check
+until a save works (it waits for a working save only when that check also
+clears an expired Pushover receipt).
+
 **After a clock step.** If the server's clock is set back (a bad clock at
 boot, then a time correction), the journals can hold lines dated later than
 the time now. The reporter treats a line dated more than two minutes ahead of
