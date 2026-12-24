@@ -1,6 +1,7 @@
 package report
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -417,6 +418,13 @@ type incidentSale struct {
 	attempted   bool
 	order       string // the client order ID of the attempt this log planned
 	retirements restart.SaleRetirements
+	// refused holds the orders a retirement the log marks refused names:
+	// no later retirement of them takes the attempt back. held is set once
+	// the attempt's own retirement is so refused: that sale may have reached
+	// the venue, so the attempt stays spent whatever becomes of a later sale
+	// (restart.ReadEndState; ADR 0019, amended 2026-10-15).
+	refused map[string]bool
+	held    bool
 }
 
 // approved takes the incident the run's approval carries in force. An
@@ -456,8 +464,30 @@ func (i *incidentSale) withheld(p event.SaleWithheldPayload) {
 }
 
 func (i *incidentSale) retired(inputID string, p event.OrderRetiredPayload) {
+	if i.held || i.refused[p.ClientOrderID] {
+		return
+	}
 	if i.retirements.Retire(inputID, p) && i.attempted && p.ClientOrderID == i.order {
 		i.attempted, i.order = false, ""
+	}
+}
+
+// refusedRetirement takes retirement e, which the log marks refused: it
+// retired nothing, whatever its schema version, and no later retirement of
+// its order takes the attempt back, as restart.ReadEndState reads it (ADR
+// 0027, note of 2026-12-17). A retirement that is no JSON is one the tool
+// refuses to read at all.
+func (i *incidentSale) refusedRetirement(e event.Envelope) {
+	var named struct {
+		ClientOrderID string `json:"client_order_id"`
+	}
+	_ = json.Unmarshal(e.Payload, &named)
+	if i.refused == nil {
+		i.refused = map[string]bool{}
+	}
+	i.refused[named.ClientOrderID] = true
+	if i.attempted && named.ClientOrderID == i.order {
+		i.held = true
 	}
 }
 

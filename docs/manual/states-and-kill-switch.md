@@ -837,7 +837,12 @@ account (for the Traditional IRA, see the end of this section):
    stood then. If the tool refuses the flag, the log has recorded an attempt
    since: leave it out. A later incident on the instrument can change the
    case too, so if the account's state has changed since the page, go by the
-   list above.
+   list above. A retirement of the sale that the log marks refused takes
+   nothing back, and nor does any later retirement: the page, like the tool,
+   still says the log records the attempt. If a mark beside that retirement
+   cannot be read, the tool refuses the log, the reporter pages that it
+   cannot read the journal, and the dashboard's warning that the orders
+   cannot be read still says to leave the flag out.
 
    If your sale was not the incident's (an instrument outside a Degraded
    incident's scope, or an engagement's or an alarm's sale), leave the flag
