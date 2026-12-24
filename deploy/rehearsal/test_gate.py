@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / 'cmd/engine/testdata'
 MONTH = max((p for p in (DATA / 'shadow-replay').glob('momentum-*.log') if not p.stem.endswith('-held')),
             key=lambda p: tuple(map(int, p.stem.removeprefix('momentum-').split('.'))))
+# The configuration the latest committed log was recorded with: D7-F, since a
+# D7-L configuration is refused at start (ADR 0026, point 2 "D7-L").
+CONFIG = DATA / 'momentum-d7f-dry-run.json'
 CLOSE = '2025-01-31T21:00:00Z'
 SPEC = importlib.util.spec_from_file_location('engine_log', ROOT / 'adapter/marketdata/engine_log.py')
 log = importlib.util.module_from_spec(SPEC)
@@ -52,7 +55,7 @@ class MonthGate(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
         self.config = self.folder / 'trad-ira.config'
-        self.config.write_bytes((DATA / 'momentum-dry-run.json').read_bytes())
+        self.config.write_bytes(CONFIG.read_bytes())
         self.path = self.folder / 'month.log'
         self.path.write_bytes(MONTH.read_bytes())
 
