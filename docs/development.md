@@ -318,11 +318,15 @@ fails as `runner.*`); the `github` context used whole, before `)`, `]`, a comma,
 `GITHUB_OUTPUT`, `GITHUB_PATH`, `GITHUB_STATE` and `GITHUB_STEP_SUMMARY`, except as the
 exact quoted word (`"$GITHUB_PATH"`) followed by a space or the line end and not straight
 after `=` (so `"$(dirname "$GITHUB_OUTPUT")"` and `"${GITHUB_OUTPUT%/*}"` count); and a
-glob path part holding anything besides `*`, `?`, `[`, `]` and `!` that would match
+glob path part holding anything besides `*`, `?`, `[`, `]` and `!` that could match
 `_temp`, `_runner_file_commands` or a file in it (`set_env_`, `set_output_`,
 `add_path_`, `save_state_` or `step_summary_` and a UUID)
-(`/home/runner/work/_te*/_r*/set_e*`, `~/work/*/*/se?_env_??*`; a part of only `*` is
-not counted, since it names any file). These are examples, not every way to build the
+(`/home/runner/work/_te*/_r*/set_e*`, `~/work/*/*/se?_env_?[!1]*`; a part of only `*` is
+not counted, since it names any file). The check over-approximates and fails closed:
+every bracket class is read as `?`, a folder name must match the whole part, and a
+file counts when a leading piece of the part matches its prefix and the rest holds
+only `?`, `*`, hex digits and hyphens, so any UUID could follow (`*.sh` is not counted,
+since no UUID holds `.`, `s` or `h`). These are examples, not every way to build the
 name. The check still reads only text: a step that reaches the environment file some
 other way (a relative glob after `cd "$RUNNER_TEMP"`, a walk up from another folder, a
 sibling path kept in a quoted variable and then cut with `${d%/*}`, or a file name

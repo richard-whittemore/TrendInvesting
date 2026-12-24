@@ -170,20 +170,26 @@ MAKE_VARIABLE = re.compile(
     r"|runner\s*(?:\.\s*(?:temp|\*)|\[)|\b(?:fromjson|tojson|format)\s*\()"
     r'|(?<!"\$)GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)|GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)(?!"(?:\s|$))'
     r'|="\$GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)|(?i:\bgithub\s*(?:[)\],]|\|\||&&))')
-# A path part that is a glob holding something besides * ? [ ] ! counts when it would match the runner temp
-# folder, its file-commands folder or a file in it (/home/runner/work/_te*/_r*/set_e*). The runner names each
-# file a prefix and a UUID, so a sample of each prefix with every leading hex digit is matched. A part of only *
-# names any file and is left to the patterns above (docs/development.md, "What CI runs").
-ENV_FILE_PARTS = ("_temp", "_runner_file_commands", *(
-    f"{prefix}{digit}1b2c3d4-e5f6-4789-8abc-def012345678" for digit in "0123456789abcdef"
-    for prefix in ("set_env_", "set_output_", "add_path_", "save_state_", "step_summary_")))
+# A path part that is a glob holding something besides * ? [ ] ! counts when it could match the runner temp
+# folder, its file-commands folder or any file in it (/home/runner/work/_te*/_r*/set_e*). Every bracket class is
+# read as ?, which fails closed. A folder name is matched whole. A file is named by a prefix and a UUID, so a
+# part counts when a leading piece of it matches the prefix and the rest holds no literal a UUID cannot (any
+# ?, * or hex digit or hyphen can take part of some UUID). A part of only * names any file and is left to the
+# patterns above (docs/development.md, "What CI runs").
+ENV_FILE_FOLDERS = ("_temp", "_runner_file_commands")
+ENV_FILE_PREFIXES = ("set_env_", "set_output_", "add_path_", "save_state_", "step_summary_")
 
 
 def globs_env_file(text):
-    """Whether any glob path part in text would match ENV_FILE_PARTS."""
+    """Whether any glob path part in text could match ENV_FILE_FOLDERS or a file named by ENV_FILE_PREFIXES."""
     for part in re.findall(r"[^\s/\"'`$(){};|&<>=,:]+", text):
-        if (re.search(r"[*?\[]", part) and re.search(r"[^*?\[\]!]", part)
-                and any(fnmatch.fnmatchcase(name, part) for name in ENV_FILE_PARTS)):
+        if not (re.search(r"[*?\[]", part) and re.search(r"[^*?\[\]!]", part)):
+            continue
+        relaxed = re.sub(r"\[[^\]]*\]", "?", part)
+        if any(fnmatch.fnmatchcase(name, relaxed) for name in ENV_FILE_FOLDERS):
+            return True
+        if any(fnmatch.fnmatchcase(prefix, relaxed[:end]) and re.fullmatch(r"[0-9A-Fa-f?*-]*", relaxed[end:])
+               for prefix in ENV_FILE_PREFIXES for end in range(len(relaxed) + 1)):
             return True
     return False
 
@@ -566,7 +572,9 @@ class CIJobsTest(unittest.TestCase):
                        '"${{ (github || runner).env }}"', '"${{ join(runner.*, \' \') }}"/*/s*',
                        "/home/runner/work/*/*/set_e?v_??*", "~/work/*/*/se?_env_??*",
                        "/home/runner/work/*/*/s[e]t_env_[1-9a-f]*", "/home/runner/work/*/*/s?t_?nv_*-*",
-                       "/home/runner/work/*/_r?nner_file_*/x"):
+                       "/home/runner/work/*/_r?nner_file_*/x", "/home/runner/work/*/*/se?_env_?[!1]*",
+                       "/home/runner/work/*/*/s?t_e?v_*[!8]", "/home/runner/work/*/*/s?t_?nv_??[!b]*",
+                       "/home/runner/work/*/*/se?_env_????????-????-????-[9ab]*"):
             with self.subTest(target=target):
                 new = '      - run: V=MAKE; echo "${V}FLAGS=-i" >> ' + target + "\n" + step
                 missing = unrun(self.makefile, self.changed(self.workflow, step, new))
