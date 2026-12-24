@@ -227,6 +227,14 @@ explanation, such as `line 2: invalid record payload (withheld)`.
 to read the original report privately ([Refused reports](#refused-reports)).
 A refused broker snapshot or reconciliation [stops the engine](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
 Neither the engine nor the adapter will start on that log.
+Under `-account`, `refusals` lists a refused broker snapshot or
+reconciliation by the `account_id` its input names, even when the rest of
+that input is invalid, and never as the journal's own account. When the
+account cannot be read for certain (the input states no `account_id`,
+states it twice in any letter case, or states it as anything but a
+non-empty string), the row is kept under every `-account` filter, since it
+may be any account's. Either way its account cell still reads
+`(withheld)`, so read the account from the file's own line.
 
 Why was an order not sent, and did the engine change state?
 

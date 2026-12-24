@@ -35,6 +35,11 @@ type item struct {
 	// payload names one, otherwise the journal's single account (see
 	// attributeAccounts), otherwise empty.
 	account string
+	// accountUnknown is a refused observation whose input states no one
+	// account_id the query can read; every account filter keeps it, since
+	// it may be any account's (fail closed, AGENTS.md;
+	// docs/manual/journal-query.md, "Refused reports").
+	accountUnknown bool
 	// recordedScale keeps totals presentation tied to selected declarations,
 	// even when legacy arithmetic is upcast for replay (ADR 0026 D7-F).
 	recordedScale int64
@@ -348,6 +353,10 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			if mark, marked := evidence.marks[i]; fillsTable || !marked || mark.Damaged != nil {
 				continue
 			}
+			// The engine can refuse an observation for naming another
+			// account, so it is that account's, never the journal's.
+			it.account = observedAccount(env.Payload)
+			it.accountUnknown = it.account == ""
 		default:
 			continue
 		}
@@ -437,7 +446,9 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 // attributeAccounts gives a record that names no account (a fill, an order
 // lifecycle change, an engine-state change) the journal's account, when the
 // journal's other records name exactly one. With none or several it leaves
-// them unattributed rather than guessing.
+// them unattributed rather than guessing. A refused observation whose account
+// cannot be read is never given it: it stays unknown, and every account
+// filter keeps it (docs/manual/journal-query.md, "Refused reports").
 func attributeAccounts(items []item) {
 	seen := namedAccounts(items)
 	if len(seen) != 1 {
@@ -448,7 +459,7 @@ func attributeAccounts(items []item) {
 		only = account
 	}
 	for i := range items {
-		if items[i].account == "" {
+		if items[i].account == "" && !items[i].accountUnknown {
 			items[i].account = only
 		}
 	}
@@ -468,6 +479,42 @@ func namedAccounts(items []item) map[string]bool {
 		}
 	}
 	return seen
+}
+
+// observedAccount is the account_id a refused broker snapshot or
+// reconciliation names, read without validating the rest of its payload,
+// which the engine refused. It is empty unless the payload is a well-formed
+// object stating account_id exactly once, in any letter case (encoding/json
+// matches keys so), as a non-empty string: any other account, and a payload
+// that does not read, is ambiguous evidence (ADR 0015, fail closed).
+func observedAccount(payload []byte) string {
+	d := json.NewDecoder(bytes.NewReader(payload))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return ""
+	}
+	var account string
+	found := false
+	for d.More() {
+		k, err := d.Token()
+		if err != nil {
+			return ""
+		}
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil {
+			return ""
+		}
+		if key, _ := k.(string); !strings.EqualFold(key, "account_id") {
+			continue
+		}
+		if found || json.Unmarshal(value, &account) != nil {
+			return ""
+		}
+		found = true
+	}
+	if t, err := d.Token(); err != nil || t != json.Delim('}') {
+		return ""
+	}
+	return account
 }
 
 // versioned is a payload whose rules depend on its schema version. It asks for
