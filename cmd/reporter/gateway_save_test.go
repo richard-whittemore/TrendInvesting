@@ -491,15 +491,23 @@ func TestGatewayMovedResetNoticeKeepsLogoutGrace(t *testing.T) {
 	g.ibc(wait, stamp(tuesday(0, 31), ibcStarting))
 	fault := errors.New("disk full")
 	failStateWrites(t, fault)
-	// No logout page through 00:40: grace holds after the moved reset
-	// notice, and Pushover still waits out the delay saved for the reset
-	// wait (alerts-and-dashboard.md, "When Gateway state writes fail").
+	// With no escalation delay, only logout grace can hold Pushover
+	// (alerts-and-dashboard.md, "When Gateway state writes fail").
+	sched, err := gatewayScheduleFrom(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, minute := range []int{32, 39, 40} {
-		if err := pagingGatewayStep(t, g, path, tuesday(0, minute), n, p); !errors.Is(err, fault) {
+		err := gatewayStep(path, gatewayJournalChecker(g.path(), nil), func() (gatewayUnitSample, error) { return gatewayUnitSample{active: true}, nil },
+			"synthetic", sched, nil, "", nil, []sender{n, p}, nil, func() time.Time { return tuesday(0, minute) }, &pagingPolicy{})
+		if !errors.Is(err, fault) {
 			t.Fatal(err)
 		}
-		if loggedOutPages(n) != 0 || loggedOutPages(p) != 0 {
-			t.Errorf("00:%d: unexpected logout pages ntfy=%d pushover=%d", minute, loggedOutPages(n), loggedOutPages(p))
+		if minute < 40 && loggedOutPages(p) != 0 {
+			t.Errorf("00:%d: premature Pushover logout pages: %d", minute, loggedOutPages(p))
 		}
+	}
+	if loggedOutPages(p) != 1 {
+		t.Errorf("want first Pushover logout at 00:40, got %d pages", loggedOutPages(p))
 	}
 }
