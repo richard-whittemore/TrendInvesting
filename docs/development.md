@@ -302,11 +302,18 @@ and extra makefiles from environment variables (`MAKEFLAGS`,
 (through which a step sets variables for later steps; also spelled as the
 expression `github.env` or `github['env']`, in any case), anywhere in
 `ci.yml`, in the raw text or in a value as decoded, an action input or a
-comment, counts as no check run. The check matches these names as they
-are spelled in the file: a step that reaches the environment file only by
-building its name or path at run time (indirect expansion, a glob on the
-runner's file-command folder) is not seen by it, and is for review to
-refuse.
+comment, counts as no check run. So do the ways a step can build that
+name at run time: bash's `${!name}` indirect expansion; the runner's
+file-command folder and file names (`_runner_file_commands`, `set_env_`);
+`RUNNER_TEMP`, which holds them, except as the exact quoted words
+`"$RUNNER_TEMP"`, `"$RUNNER_TEMP/bin"` and `"$RUNNER_TEMP/deploy-jobs.json"`
+that `ci.yml` uses; `_temp`, `RUNNER_WORKSPACE` and `runner.temp`; a
+`github` index that is not one quoted literal, or `github.*`; and any
+`fromJSON`, `toJSON` or `format` call. The check still reads only text: a
+step that reaches the environment file some other way (a relative glob after
+`cd "$RUNNER_TEMP"`, a walk up from another folder) is not seen by it, and
+is for review to refuse. `github.env` is matched in prose too, so a sentence
+such as "GitHub. Environment" also fails the check; reword it.
 
 Separate layout checks use the parser's boundaries to compare the required
 job, deploy summary and deploy test step line by line, ignoring blank lines
@@ -360,6 +367,13 @@ does not fail a run. The versions and checksums are unchanged by this.
   Either word anywhere in a command outside the recognised download form
   fails the check, even a quoted executable or a second command following
   a valid fetch. A multiline step name cannot supply a download.
+  The guard also splits every line of every `run` value into shell words
+  with Python's `shlex`, which removes quotes and backslashes as the shell
+  does. A line whose words name `curl` or `wget` (alone, at the end of a
+  path, or in `$'...'` quoting) and is not a recognised download line fails
+  the check, so `c''url`, `cu\rl`, `"cu"rl`, `command curl` and `env curl`
+  are all refused. A line `shlex` cannot split (an unclosed quote) fails it
+  too.
   Keep the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
@@ -441,7 +455,9 @@ does not fail a run. The versions and checksums are unchanged by this.
   ruamel.yaml wheel. Every run checks the wheel's SHA-256 against
   `scripts/ci-jobs/requirements.txt` before installing a verified copy
   into a fresh private directory with `pip install --no-index`.
-  A mismatched cache entry stops the run. All these pip commands use
+  A mismatched cache entry stops the run, and so does a cached file over
+  1 MiB, refused before it is read (the pinned wheel is about 120 KB). All
+  these pip commands use
   `--require-hashes`. With `TI_WHEEL_DIR` set, neither installer asks an
   index ("Python lint"). The triage job fills that folder with
   `pip download --retries 5 --require-hashes` under a five-minute limit.
