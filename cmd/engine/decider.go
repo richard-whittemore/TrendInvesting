@@ -266,9 +266,17 @@ func (g *wireGuard) stopWith(cause error) error {
 	return cause
 }
 
-// afterReply is transport.ServerConfig.AfterReply: once a reply has been
-// written, it stops the run with the cause recorded (stopWith), if any.
-func (g *wireGuard) afterReply() {
+// afterReply stops the run after the reply write (ADR 0025, point 3).
+// A duplicate key bypasses answer, so record its refusal here without
+// replacing a failure from an earlier decision.
+func (g *wireGuard) afterReply(refusal error) {
+	if refusal != nil {
+		g.mu.Lock()
+		if g.failure() == nil {
+			_ = g.stopWith(refusal)
+		}
+		g.mu.Unlock()
+	}
 	if cause := g.failure(); cause != nil && g.stop != nil {
 		g.stop(cause)
 	}

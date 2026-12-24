@@ -561,7 +561,7 @@ func (s *rawEngine) send(t *testing.T, frame string) transport.Response {
 		if err := json.Unmarshal(line, &r); err != nil {
 			t.Fatal(err)
 		}
-		if r.Error != nil && r.Error.Code == transport.CodeInvalidFrame {
+		if r.Error != nil && r.Error.Message == "duplicate top-level JSON key" {
 			const want = `{"error":{"code":"invalid_frame","message":"duplicate top-level JSON key"}}`
 			if string(bytes.TrimSpace(line)) != want {
 				t.Fatalf("unexpected error fields: %s", line)
@@ -588,15 +588,63 @@ func engineEvidence(t *testing.T, opts options) map[string]string {
 	return files
 }
 
-func (s *rawEngine) reject(t *testing.T, frame string) {
+// main prints the run error once to the service journal (ADR 0025, point 3).
+// A repeated key leaves no trusted sender fields to include in that line.
+func (s *rawEngine) rejectAndStop(t *testing.T, ended <-chan error, frame string) {
 	t.Helper()
 	before := engineEvidence(t, s.opts)
+	records := len(recoverFile(t, s.opts.logPath).Entries)
 	r := s.send(t, frame)
-	if !maps.Equal(before, engineEvidence(t, s.opts)) {
-		t.Error("ambiguous request changed log or operator notes")
-	}
-	if r.Envelope != nil || r.Error == nil || r.Error.Code != transport.CodeInvalidFrame {
+	if r.Envelope != nil || r.Error == nil || r.Error.Code != transport.CodeInvalidFrame || r.Error.Message != "duplicate top-level JSON key" {
 		t.Fatalf("want duplicate refusal before decision, got decision=%t, error=%v", r.Envelope != nil, r.Error)
+	}
+	if err := awaitRunEnd(t, ended); err == nil || err.Error() != "duplicate top-level JSON key" {
+		t.Fatalf("want only the duplicate key reason in the service journal, got %v", err)
+	}
+	if !maps.Equal(before, engineEvidence(t, s.opts)) {
+		t.Fatal("ambiguous request changed log or operator notes")
+	}
+	if _, entries, err := journal.Read(bytes.NewReader(readFile(t, s.opts.outPath))); err != nil || len(entries) != records {
+		t.Fatalf("end journal has %d records, want %d: %v", len(entries), records, err)
+	}
+}
+
+func TestDuplicateKeyStopsTheRun(t *testing.T) {
+	version, hash := testIdentity(t)
+	bar := identityBar(t, &boostFeed{version: version, hash: hash}, 0, sourceMarketData, 2)
+	clean := string(wireBytes(t, bar))
+	for name, frame := range map[string]string{
+		"ForeignFirst": `{"source":"foreign",` + clean[1:],
+		"ForeignLast":  clean[:len(clean)-1] + `,"source":"foreign"}`,
+		"Unknown":      `{"extra\nfield":1,"extra\nfield":1,` + clean[1:],
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := boostOptions(t, t.TempDir())
+			ended := startRun(t, opts)
+			s := &rawEngine{opts: opts}
+			s.rejectAndStop(t, ended, frame)
+		})
+	}
+}
+
+func TestMalformedFrameDoesNotStopTheRun(t *testing.T) {
+	opts := boostOptions(t, t.TempDir())
+	stop := startEngine(t, opts)
+	s := &rawEngine{opts: opts}
+	before := engineEvidence(t, opts)
+	for _, frame := range []string{`{"source":`, `{"source":bad}`} {
+		r := s.send(t, frame)
+		if r.Error == nil || r.Error.Code != transport.CodeInvalidFrame || !maps.Equal(before, engineEvidence(t, opts)) {
+			t.Fatalf("want unrecorded invalid frame, got %+v", r)
+		}
+	}
+	version, hash := testIdentity(t)
+	bar := identityBar(t, &boostFeed{version: version, hash: hash}, 0, sourceMarketData, 2)
+	if r := s.send(t, string(wireBytes(t, bar))); r.Envelope == nil || r.Envelope.Sequence != bar.Sequence {
+		t.Fatalf("clean bar: %+v", r)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -605,21 +653,28 @@ func ambiguousBar(t *testing.T, in event.Envelope) string {
 	return `{"configuration_hash":"foreign",` + string(wireBytes(t, in)[1:])
 }
 
-// Check the same saved input on reconnect and as the first request after
-// restoring the durable log (ADR 0027, sections 4 and 6).
-func checkResumedRequests(t *testing.T, opts options, stop func() error, check func(*rawEngine)) {
+// Each refused retry stops its run. A resume that recorded nothing new
+// is only a copy, so keep resuming the original (ADR 0027, sections 4 and 6).
+func checkResumedRequests(t *testing.T, opts options, ended <-chan error, frames []string, check func(*rawEngine)) {
 	t.Helper()
-	s := &rawEngine{opts: opts}
-	check(s)
-	s.close()
-	if err := stop(); err != nil {
-		t.Fatal(err)
+	original := opts.logPath
+	if opts.resumePath != "" {
+		original = opts.resumePath
 	}
 	dir := filepath.Dir(opts.logPath)
-	opts.resumePath, opts.approvalPath = asCrashed(t, opts.logPath), ""
-	opts.logPath, opts.outPath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal")
-	stop = startEngine(t, opts)
-	s = &rawEngine{opts: opts}
+	for i, frame := range frames {
+		if i > 0 {
+			ended = startRun(t, opts)
+		}
+		s := &rawEngine{opts: opts}
+		s.rejectAndStop(t, ended, frame)
+		s.close()
+		opts.resumePath, opts.approvalPath = original, ""
+		name := "run-" + strconv.Itoa(i+2)
+		opts.logPath, opts.outPath = filepath.Join(dir, name+".log"), filepath.Join(dir, name+".journal")
+	}
+	stop := startEngine(t, opts)
+	s := &rawEngine{opts: opts}
 	check(s)
 	s.close()
 	if err := stop(); err != nil {
@@ -642,19 +697,15 @@ func TestEngineRefusesAmbiguousRequestsBeforeDelivery(t *testing.T) {
 		{"Type", "type", "type"},
 	} {
 		t.Run(tc.name+"ForeignLast", func(t *testing.T) {
-			opts := boostOptions(t, t.TempDir())
-			stop := startEngine(t, opts)
-			s := &rawEngine{opts: opts}
-			s.reject(t, clean[:len(clean)-1]+`,"`+tc.alias+`":"foreign"}`)
+			refuse := func(frame string) {
+				opts := boostOptions(t, t.TempDir())
+				s := &rawEngine{opts: opts}
+				s.rejectAndStop(t, startRun(t, opts), frame)
+			}
+			refuse(clean[:len(clean)-1] + `,"` + tc.alias + `":"foreign"}`)
 			if tc.alias != tc.key {
 				reversed := strings.Replace(clean, tc.key, tc.alias, 1)
-				s.reject(t, reversed[:len(reversed)-1]+`,"`+tc.key+`":"foreign"}`)
-			}
-			if r := s.send(t, clean); r.Envelope == nil || r.Envelope.Sequence != bar.Sequence {
-				t.Fatalf("clean bar: %+v", r)
-			}
-			if err := stop(); err != nil {
-				t.Fatal(err)
+				refuse(reversed[:len(reversed)-1] + `,"` + tc.key + `":"foreign"}`)
 			}
 		})
 		if tc.key == "source" || tc.key == "type" {
@@ -686,23 +737,15 @@ func TestEngineRefusesAmbiguousRequestsBeforeDelivery(t *testing.T) {
 		log, ledger := instanceDirs(t, "joint")
 		opts := inboxOptions(t, filepath.Dir(log))
 		opts.logPath, opts.cashLedger = log, ledger
-		stop := startEngine(t, opts)
-		// Finish a session before queuing the two records, so the log ends
-		// in a clean stop's mark for the crash stand-in to take off (ADR
-		// 0027, amended 2026-12-15).
+		ended := startRun(t, opts)
 		feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, opts.configPath), opts.build, 2)
 		feed.sessions(0, 1)
 		_ = feed.client.Close()
 		next := identityBar(t, feed, 1, sourceMarketData, feed.sequence)
 		pending := writeKillSwitch(t, opts.operatorDir, "joint", boostSession(1).Add(-time.Hour), true)
 		writeFile(t, ledger, ledgerRecord("T1"))
-		checkResumedRequests(t, opts, stop, func(s *rawEngine) {
-			s.reject(t, ambiguousBar(t, next))
-			s.close()
-			s.reject(t, ambiguousBar(t, next))
-			if s.opts.resumePath == "" {
-				return
-			}
+		frame := ambiguousBar(t, next)
+		checkResumedRequests(t, opts, ended, []string{frame, frame}, func(s *rawEngine) {
 			for range 2 {
 				r := s.send(t, string(wireBytes(t, next)))
 				if r.Envelope == nil || r.Envelope.Sequence != next.Sequence+2 {
@@ -732,40 +775,34 @@ func TestEngineRefusesAmbiguousRequestsBeforeDelivery(t *testing.T) {
 		recordedLog(t, log, opts, func(c composition, _ time.Time) event.Envelope {
 			return on.Envelope(2, c.strategyVersion, c.configurationHash)
 		})
-		stop := startEngine(t, opts)
+		ended := startRun(t, opts)
 		writeFile(t, ledger, ledgerRecord("T1"))
 		writeKillSwitch(t, opts.operatorDir, "joint", boostSession(0).Add(-time.Hour), false)
-		s := &rawEngine{opts: opts}
-		before := engineEvidence(t, opts)
-		s.reject(t, ambiguousBar(t, bar))
-		r := s.send(t, clean)
-		if r.Error == nil || r.Error.Code != transport.CodeDeciderFailed || r.Error.Sequence != 0 ||
-			!strings.Contains(r.Error.Message, "non-contiguous sequence") || !maps.Equal(before, engineEvidence(t, opts)) {
-			t.Fatalf("want stale sequence refusal without delivery, got %+v", r)
-		}
-		if err := stop(); err != nil {
-			t.Fatal(err)
-		}
+		checkResumedRequests(t, opts, ended, []string{ambiguousBar(t, bar)}, func(s *rawEngine) {
+			before := engineEvidence(t, s.opts)
+			r := s.send(t, clean)
+			if r.Error == nil || r.Error.Code != transport.CodeDeciderFailed || r.Error.Sequence != 0 ||
+				!strings.Contains(r.Error.Message, "non-contiguous sequence") || !maps.Equal(before, engineEvidence(t, s.opts)) {
+				t.Fatalf("want stale sequence refusal without delivery, got %+v", r)
+			}
+		})
 	})
 
 	t.Run("CommittedSuccess", func(t *testing.T) {
 		opts, cfg := paperBoostOptions(t, t.TempDir())
-		stop := startEngine(t, opts)
+		ended := startRun(t, opts)
 		feed := newBoostFeed(t, opts.socketPath, cfg, opts.build, paperFirstInput)
 		session := feedUntilReleased(t, feed)
 		_ = feed.client.Close()
-		checkResumedRequests(t, opts, stop, func(s *rawEngine) {
+		changed, stale := feed.last, feed.last
+		changed.CorrelationID += "changed"
+		stale.Sequence++
+		frame := ambiguousBar(t, feed.last)
+		frames := []string{frame, frame, ambiguousBar(t, changed), ambiguousBar(t, stale)}
+		checkResumedRequests(t, opts, ended, frames, func(s *rawEngine) {
 			before := engineEvidence(t, s.opts)
-			s.reject(t, ambiguousBar(t, feed.last))
-			for _, name := range []string{"ChangedContent", "IneligibleSequence"} {
+			for name, other := range map[string]event.Envelope{"ChangedContent": changed, "IneligibleSequence": stale} {
 				t.Run(name, func(t *testing.T) {
-					other := feed.last
-					if name == "ChangedContent" {
-						other.CorrelationID += "changed"
-					} else {
-						other.Sequence++
-					}
-					s.reject(t, ambiguousBar(t, other))
 					r := s.send(t, string(wireBytes(t, other)))
 					if r.Error == nil || r.Error.Code != transport.CodeDeciderFailed || !strings.Contains(r.Error.Message, "committed with different content") {
 						t.Fatalf("want conflict, got %+v", r)
@@ -788,7 +825,7 @@ func TestEngineRefusesAmbiguousRequestsBeforeDelivery(t *testing.T) {
 	for _, name := range []string{"CommittedRefusal", "DisplacedRefusal"} {
 		t.Run(name, func(t *testing.T) {
 			opts := inboxOptions(t, t.TempDir())
-			stop := startEngine(t, opts)
+			ended := startRun(t, opts)
 			writeKillSwitch(t, opts.operatorDir, "joint", boostSession(0).Add(-time.Hour), true)
 			in := bar
 			in.ID, in.Type, in.SchemaVersion, in.Source = "other-account", event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, event.AdapterIBKR
@@ -811,9 +848,9 @@ func TestEngineRefusesAmbiguousRequestsBeforeDelivery(t *testing.T) {
 			if name == "CommittedRefusal" {
 				in.Sequence, want.Sequence, want.Message = 3, 0, bare
 			}
-			checkResumedRequests(t, opts, stop, func(s *rawEngine) {
+			frame := ambiguousBar(t, in)
+			checkResumedRequests(t, opts, ended, []string{frame, frame}, func(s *rawEngine) {
 				before := engineEvidence(t, s.opts)
-				s.reject(t, ambiguousBar(t, in))
 				got := s.send(t, string(wireBytes(t, in)))
 				if got.Error == nil || *got.Error != want || !maps.Equal(before, engineEvidence(t, s.opts)) {
 					t.Fatalf("clean refusal = %v, want %v and unchanged evidence", got.Error, &want)

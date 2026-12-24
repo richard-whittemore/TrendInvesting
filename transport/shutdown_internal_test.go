@@ -50,7 +50,7 @@ func TestADecisionFinishedDuringShutdownIsNotDelivered(t *testing.T) {
 		s.stop() // Close begins as the decision finishes
 		return shutdownTestDecision(bar), nil
 	}
-	resp := s.respond(shutdownTestFrame(t))
+	resp, _ := s.respond(shutdownTestFrame(t))
 	if resp.Error == nil || resp.Error.Code != CodeUnavailable {
 		t.Fatalf("response %+v, want error code %s", resp, CodeUnavailable)
 	}
@@ -68,7 +68,7 @@ func TestADecisionBeforeShutdownIsDelivered(t *testing.T) {
 	s.decide = func(_ context.Context, bar event.Envelope) (event.Envelope, error) {
 		return shutdownTestDecision(bar), nil
 	}
-	resp := s.respond(shutdownTestFrame(t))
+	resp, _ := s.respond(shutdownTestFrame(t))
 	if resp.Error != nil || resp.Envelope == nil {
 		t.Fatalf("response %+v, want a decision", resp)
 	}

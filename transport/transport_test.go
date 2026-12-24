@@ -537,7 +537,7 @@ func TestAfterReplyRunsOnceTheReplyIsWritten(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	path := socketPath(t)
-	server, err := transport.Listen(path, failing, transport.ServerConfig{AfterReply: stop})
+	server, err := transport.Listen(path, failing, transport.ServerConfig{AfterReply: func(error) { stop() }})
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -573,7 +573,7 @@ func TestAfterReplyRunsWhenTheReplyCannotBeWritten(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	path := socketPath(t)
-	server, err := transport.Listen(path, gated, transport.ServerConfig{AfterReply: stop})
+	server, err := transport.Listen(path, gated, transport.ServerConfig{AfterReply: func(error) { stop() }})
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}

@@ -65,7 +65,9 @@ type ServerConfig struct {
 	// the answer reaches the client first, and an answer that cannot reach
 	// it still stops serving. It must not block on the server (Close waits
 	// for this goroutine).
-	AfterReply func()
+	// Only a repeated top-level key supplies a stop cause (ADR 0025,
+	// point 3). It is a fixed reason, independent of the sender's text.
+	AfterReply func(cause error)
 }
 
 func (c ServerConfig) maxFrameBytes() int {
@@ -343,10 +345,11 @@ func (s *Server) untrack(conn net.Conn) {
 }
 
 func (s *Server) handle(conn net.Conn) {
+	var unwritten error
 	if s.cfg.AfterReply != nil {
 		// A reply that could not be written, or a connection that ended,
 		// leaves nothing to wait for, so the hook runs on every exit too.
-		defer s.cfg.AfterReply()
+		defer func() { s.cfg.AfterReply(unwritten) }()
 	}
 	maxFrame := s.cfg.maxFrameBytes()
 	reader := newFrameReader(conn, maxFrame)
@@ -368,26 +371,34 @@ func (s *Server) handle(conn net.Conn) {
 			// connection that failed. Neither is recoverable here.
 			return
 		}
-		if writeFrame(conn, s.respond(frame), maxFrame) != nil {
+		reply, cause := s.respond(frame)
+		if writeFrame(conn, reply, maxFrame) != nil {
+			unwritten = cause
 			return
 		}
 		if s.cfg.AfterReply != nil {
-			s.cfg.AfterReply()
+			s.cfg.AfterReply(cause)
 		}
 	}
 }
 
-func (s *Server) respond(frame []byte) Response {
+// respond returns the wire reply and any cause for stopping after the write
+// (ADR 0025, point 3). Ordinary decoding errors leave the run active.
+func (s *Server) respond(frame []byte) (Response, error) {
 	var keys frameKeyScan
 	if err := keys.check(frame); err != nil {
-		return errorResponse(CodeInvalidFrame, err.Error(), "")
+		reply := errorResponse(CodeInvalidFrame, err.Error(), "")
+		if errors.Is(err, errDuplicateFrameKey) {
+			return reply, errDuplicateFrameKey
+		}
+		return reply, nil
 	}
 	var input event.Envelope
 	if err := json.Unmarshal(frame, &input); err != nil {
-		return errorResponse(CodeInvalidFrame, err.Error(), "")
+		return errorResponse(CodeInvalidFrame, err.Error(), ""), nil
 	}
 	if err := input.Validate(); err != nil {
-		return errorResponse(CodeInvalidEnvelope, err.Error(), input.ID)
+		return errorResponse(CodeInvalidEnvelope, err.Error(), input.ID), nil
 	}
 	decision, err := s.decideWithTimeout(input)
 	if err != nil {
@@ -395,9 +406,9 @@ func (s *Server) respond(frame []byte) Response {
 		if sequenced := (*SequencedError)(nil); errors.As(err, &sequenced) {
 			response.Error.Sequence = sequenced.Sequence
 		}
-		return response
+		return response, nil
 	}
-	return Response{Envelope: &decision, Error: nil}
+	return Response{Envelope: &decision, Error: nil}, nil
 }
 
 func decisionErrorCode(err error) string {
