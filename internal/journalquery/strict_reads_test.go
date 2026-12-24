@@ -349,17 +349,19 @@ func TestANestedKeyStatedTwiceIsRefused(t *testing.T) {
 	}
 }
 
-// growthOf is how many times longer load takes on 8n keys than on n, each
-// the fastest of three runs. A wall-clock ceiling fails on a slow or loaded
-// runner; a ratio does not, and it still separates a linear check (about 8)
-// from a quadratic one (about 64).
-func growthOf(t *testing.T, n int, load func(keys int)) float64 {
+// growthOf is how many times longer load takes on the input of 8n keys than
+// on the input of n, each the fastest of three runs. Each input is built
+// before its timing starts, so only load is timed. A wall-clock ceiling fails
+// on a slow or loaded runner; a ratio does not, and it still separates a
+// linear check (about 8) from a quadratic one (about 64).
+func growthOf(t *testing.T, n int, input func(keys int) []byte, load func(raw []byte)) float64 {
 	t.Helper()
 	fastest := func(keys int) time.Duration {
+		raw := input(keys)
 		best := time.Duration(math.MaxInt64)
 		for range 3 {
 			start := time.Now()
-			load(keys)
+			load(raw)
 			best = min(best, time.Since(start))
 		}
 		return max(best, time.Microsecond)
@@ -388,8 +390,10 @@ func distinctKeys(n int) string {
 // a damaged file is refused or read promptly rather than stalling a view
 // (docs/manual/journal-query.md, "Refused reports").
 func TestALargeObjectIsCheckedForRepeatsInLinearTime(t *testing.T) {
-	growth := growthOf(t, 6_250, func(n int) {
-		_, _ = journalquery.Load("journal", []byte("{"+strings.TrimSuffix(distinctKeys(n), ",")+"}\n"))
+	growth := growthOf(t, 6_250, func(n int) []byte {
+		return []byte("{" + strings.TrimSuffix(distinctKeys(n), ",") + "}\n")
+	}, func(raw []byte) {
+		_, _ = journalquery.Load("journal", raw)
 	})
 	if growth > linearGrowthLimit {
 		t.Errorf("eight times the keys took %.1f times as long, want under %d (linear)", growth, linearGrowthLimit)
@@ -406,8 +410,10 @@ func TestARecordLineIsCheckedForRepeatsInLinearTime(t *testing.T) {
 		"envelope": func(keys string) string { return strings.Replace(line, `"envelope":{`, `"envelope":{`+keys, 1) },
 	} {
 		var err error
-		growth := growthOf(t, 6_250, func(n int) {
-			_, err = journalquery.Load("journal", []byte(head+"\n"+mutate(distinctKeys(n))))
+		growth := growthOf(t, 6_250, func(n int) []byte {
+			return []byte(head + "\n" + mutate(distinctKeys(n)))
+		}, func(raw []byte) {
+			_, err = journalquery.Load("journal", raw)
 		})
 		if growth > linearGrowthLimit {
 			t.Errorf("%s: eight times the keys took %.1f times as long, want under %d (linear)", name, growth, linearGrowthLimit)
