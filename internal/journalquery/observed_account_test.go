@@ -15,6 +15,7 @@ func TestObservedAccountOfAnUnreadablePayloadIsUnknown(t *testing.T) {
 		"bad value":         `{"account_id":"DU7654321","cash":}`,
 		"bad account value": `{"account_id":DU7654321}`,
 		"empty":             ``,
+		"closed as a list":  `{"account_id":"DU7654321"]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := make(chan string, 1)
