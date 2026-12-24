@@ -197,7 +197,13 @@ func TestALineStatingAKeyTwiceIsRefused(t *testing.T) {
 		"payload": func(line string) string {
 			return strings.Replace(line, `"envelope":{`, `"envelope":{"payload":{"quantity":99,"account_id":"I"},`, 1)
 		},
-		"kind": func(line string) string { return strings.Replace(line, "{", `{"kind":"decision",`, 1) },
+		// In a durable log the kind is the record's, inside the line.
+		"kind": func(line string) string {
+			if strings.Contains(line, `"record":{`) {
+				return strings.Replace(line, `"record":{`, `"record":{"kind":"decision",`, 1)
+			}
+			return strings.Replace(line, "{", `{"kind":"decision",`, 1)
+		},
 	} {
 		for format, raw := range map[string][]byte{
 			"journal": build(t, wireInput(), fill),
@@ -215,7 +221,7 @@ func TestALineStatingAKeyTwiceIsRefused(t *testing.T) {
 			}
 			j, err := journalquery.Load(format, []byte(strings.Join(lines, "\n")))
 			if err != nil {
-				continue // refused whole, which is stricter still
+				t.Fatalf("%s/%s: %v, want the file loaded and the record refused when read", name, format, err)
 			}
 			for view, query := range allViews {
 				if _, err := query([]journalquery.Journal{j}, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "record 2") || !strings.Contains(err.Error(), "more than once") {
@@ -257,14 +263,99 @@ func TestErrorsNamingAnAccountMaskIt(t *testing.T) {
 		recs []rec
 		want string
 	}{
+		"approval": {[]rec{{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, event.OperatorRunApprovedPayload{
+			AccountID: id, PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+			ApprovedBy: "owner", ApprovedAt: d, Boost: event.BoostStateInForce{Latched: new(true)},
+			IncidentInForce: &event.IncidentInForce{IncidentID: "engine-state:x:1", State: event.EngineStateDegraded, ScopeInstrumentIDs: []string{"SPY"}, SaleAttempted: new(true), SaleRetiredAttempts: 1,
+				SaleSettlements: []event.NeverSentSettlement{{Log: "run-1.log", Retirement: event.OrderRetiredPayload{AccountID: "DU1100000", ClientOrderID: "c"}}}},
+		}}}, "the approval is for"},
 		"mixed scales": {[]rec{scaledFill(id, "f", "buy", 1, 10000, d), scaledSnapshot(id, 1, 0, d)}, "mixed quantity scales"},
 		"upcast":       {[]rec{scaledSnapshot(id, -1, 0, d), scaledSnapshot(id, 10000, 10000, d)}, "cannot upcast"},
 		"split view":   {[]rec{unknownView, split("AAA", 0, at(time.March, 3))}, "does not show whether"},
 		"split ticks":  {[]rec{scaledSnapshot(id, 1, 10000, at(time.January, 1)), split("AAA", 0, at(time.March, 3)), scaledFill(id, "f-1", "sell", 1, 10000, at(time.March, 4))}, "the split of AAA in account"},
 	} {
-		_, err := journalquery.Positions([]journalquery.Journal{load(t, "j", build(t, c.recs...))}, journalquery.Filter{})
-		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "<account …00>") {
-			t.Errorf("%s: %v, want %q with the account masked", name, err, c.want)
+		js := []journalquery.Journal{load(t, "j", build(t, c.recs...))}
+		named := false
+		for view, query := range allViews {
+			_, err := query(js, journalquery.Filter{})
+			if err != nil && strings.Contains(err.Error(), id) {
+				t.Errorf("%s/%s: %v names the account unmasked", name, view, err)
+			}
+			named = named || err != nil && strings.Contains(err.Error(), c.want) && strings.Contains(err.Error(), "<account …00>")
 		}
+		if !named {
+			t.Errorf("%s: no view gave %q with the account masked: %v", name, c.want, func() error { _, e := journalquery.Operator(js, journalquery.Filter{}); return e }())
+		}
+	}
+}
+
+// TestANestedKeyStatedTwiceIsRefused: the rule holds at any depth, in an
+// object or in an array's objects, in any letter case (ADR 0015, fail closed).
+func TestANestedKeyStatedTwiceIsRefused(t *testing.T) {
+	d := at(time.March, 2)
+	positions := `{"account_id":"I","as_of":"2026-03-02T21:00:00Z","net_liquidation":1,"currency":"USD","positions":[{"instrument_id":"AAA","quantity":1,"Quantity":2}]}`
+	released := event.OrderReleasedPayload{AccountID: "I", ClientOrderID: "c1", PlanID: "p", Tag: "t", InstrumentID: "AAA", Side: "sell",
+		Quantity: 5, LimitPrice: 2.5, Mode: "paper", Send: true, Figures: cashFigures}
+	raw, err := json.Marshal(released)
+	if err != nil {
+		t.Fatal(err)
+	}
+	figures := strings.Replace(string(raw), `"figures":{`, `"figures":{"x":1,"X":2,`, 1)
+	for name, r := range map[string]rec{
+		"in an array":  {journal.KindInput, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, d, json.RawMessage(positions)},
+		"in an object": dec(event.OrderReleasedEventType, released.SchemaVersion(), d, json.RawMessage(figures)),
+	} {
+		js := []journalquery.Journal{load(t, "j", build(t, wireInput(), r))}
+		for view, query := range allViews {
+			if _, err := query(js, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "record 2") || !strings.Contains(err.Error(), "more than once") {
+				t.Errorf("%s/%s: %v, want the nested repetition refused", name, view, err)
+			}
+		}
+	}
+}
+
+// TestAHeaderStatingAKeyTwiceIsRefused: the header decides the rules a file
+// is read under, so one stating a key twice is refused whole, in both formats.
+func TestAHeaderStatingAKeyTwiceIsRefused(t *testing.T) {
+	for format, raw := range map[string][]byte{
+		"journal": build(t, wireInput()),
+		"log":     buildLogVersion(t, "s", false, wireInput()),
+	} {
+		head, rest, _ := strings.Cut(string(raw), "\n")
+		mutated := strings.Replace(head, "{", `{"strategy_version":"x",`, 1) + "\n" + rest
+		_, err := journalquery.Load(format, []byte(mutated))
+		if err == nil || err.Error() != format+": refused, the header states a key twice" {
+			t.Errorf("%s: %v, want the header refused", format, err)
+		}
+		if _, err := journalquery.LoadFrom(format, strings.NewReader(mutated)); err == nil || err.Error() != format+": refused, the header states a key twice" {
+			t.Errorf("%s streamed: %v, want the header refused", format, err)
+		}
+	}
+}
+
+// TestRepeatedKeysInAMarkedFileGiveOnlyTheirLine: a file with a refusal mark
+// withholds what it records (docs/manual/journal-query.md, "Refused reports"),
+// so each repetition gives only its line and a fixed explanation.
+func TestRepeatedKeysInAMarkedFileGiveOnlyTheirLine(t *testing.T) {
+	marked := []rec{limitFill("refused", "buy", 1, 0, wireAt), markOf("e1", event.FillEventType)}
+	scale := rec{journal.KindInput, "test.unknown", 1, wireAt, json.RawMessage(`{"account_id":"I","quantity_scale":0,"quantity_scale":0}`)}
+	field := firstKeyTwice(t, limitFill("two", "buy", 3, 0, wireAt))
+	for name, c := range map[string]struct {
+		recs []rec
+		want string
+	}{
+		"scale": {append(marked, scale), "journal: line 4: invalid quantity metadata (withheld)"},
+		"field": {append(marked, field), "journal: line 4: invalid record payload (withheld)"},
+	} {
+		js := []journalquery.Journal{load(t, "journal", buildVersion(t, markVersion, c.recs...))}
+		if _, err := journalquery.Totals(js, journalquery.Filter{}); err == nil || err.Error() != c.want {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+	raw := string(buildVersion(t, markVersion, append(marked, limitFill("three", "buy", 3, 0, wireAt))...))
+	raw = strings.Replace(raw, `"envelope":{`, `"envelope":{"payload":{},`, 1)
+	js := []journalquery.Journal{load(t, "journal", []byte(raw))}
+	if _, err := journalquery.Orders(js, journalquery.Filter{}); err == nil || err.Error() != "journal: line 2: ambiguous record (withheld)" {
+		t.Errorf("line: %v, want the ambiguous record withheld", err)
 	}
 }

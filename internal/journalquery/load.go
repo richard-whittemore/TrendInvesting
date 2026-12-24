@@ -82,8 +82,9 @@ func journalLines(data []byte) []int {
 // case: journal.Read keeps the last copy, and the chain verifies the decoded
 // values, so an earlier copy could say otherwise (ADR 0015, fail closed).
 // records are data's lines after the header, blank lines skipped, as
-// journal.Read reads them and journalLines counts them.
-func markAmbiguousLines(data []byte, records []journal.Record) {
+// journal.Read reads them and journalLines counts them; when the two
+// disagree no record can be matched to its line, so the file is refused.
+func markAmbiguousLines(data []byte, records []journal.Record) error {
 	var lines [][]byte
 	n := 0
 	for line := range bytes.Lines(data) {
@@ -92,9 +93,25 @@ func markAmbiguousLines(data []byte, records []journal.Record) {
 			lines = append(lines, line)
 		}
 	}
+	if len(lines) != len(records) {
+		return fmt.Errorf("the journal's %d lines do not match its %d records", len(lines), len(records))
+	}
 	for i := range records {
 		records[i].Envelope.Ambiguity = repeatedKey(lines[i])
 	}
+	return nil
+}
+
+// headerAmbiguity refuses a file whose first line, its header, states a key
+// twice at any depth: the header names the rules the file is read under, and
+// the decoder keeps the last copy (ADR 0015, fail closed). It quotes nothing
+// recorded. A first line that is not JSON is left to the format's reader.
+func headerAmbiguity(name string, data []byte) error {
+	first, _, _ := bytes.Cut(data, []byte("\n"))
+	if !json.Valid(first) || refuseRepeatedKeys(first, "header") == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: refused, the header states a key twice", name)
 }
 
 // repeatedKey is why line, one decoded record, is ambiguous, or "": a key
@@ -130,6 +147,9 @@ func (w withheldError) Unwrap() error { return w.err }
 // anything else is trusted, so a tampered or truncated-in-the-middle file is
 // refused with the record at which it breaks.
 func Load(name string, data []byte) (Journal, error) {
+	if err := headerAmbiguity(name, data); err != nil {
+		return Journal{}, err
+	}
 	if isDurableLog(data) {
 		return loadDurableLog(name, data)
 	}
@@ -138,7 +158,10 @@ func Load(name string, data []byte) (Journal, error) {
 		var verification journal.Verification
 		verification, err = journal.VerifyRecords(header, records)
 		if err == nil {
-			markAmbiguousLines(data, records)
+			// A mismatch is refused below as a journal that does not verify.
+			err = markAmbiguousLines(data, records)
+		}
+		if err == nil {
 			j := Journal{Name: name, Header: header, Records: records, Verification: &verification}
 			if j.needsLines() {
 				j.markedLines = journalLines(data)
@@ -192,6 +215,9 @@ func LoadFrom(name string, r io.Reader) (Journal, error) {
 		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, reader.fault))
 	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
+		if err := headerAmbiguity(name, head); err != nil {
+			return Journal{}, err
+		}
 		loaded, err := loadDurableLogFrom(name, br)
 		// bufio can deliver a complete invalid line before exposing the
 		// read fault that came with it (io.Reader); the read fault is reported

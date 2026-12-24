@@ -112,12 +112,14 @@ func (j Journal) position(i int) item {
 }
 
 // problem reports only fixed wording and a location for a marked file.
-// Detail may quote any recorded value (docs/manual/journal-query.md, "Refused reports").
+// Detail may quote any recorded value (docs/manual/journal-query.md, "Refused reports"),
+// so in any other file its account numbers are masked
+// (docs/live-trading/lessons-2026-10.md L12).
 func (it item) problem(summary string, detail error) error {
 	if it.line != 0 {
 		return fmt.Errorf("%s: line %d: %s %s", it.journal, it.line, summary, withheld)
 	}
-	return fmt.Errorf("%s: record %d: %w", it.journal, it.seq, detail)
+	return withheldError{fmt.Sprintf("%s: record %d: %s", it.journal, it.seq, maskAccounts(detail.Error())), detail}
 }
 
 // asRefused excludes the report from every payload counted as accepted
@@ -270,7 +272,7 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			// 1 (no cash scope) included, by the rule every reader of a
 			// recorded approval applies (ADR 0015).
 			var p event.OperatorRunApprovedPayload
-			if err = event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
+			if err = refuseRepeatedKeys(env.Payload, env.Type); err != nil {
 				break
 			}
 			if p, err = event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion); err != nil {
@@ -282,7 +284,7 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			var p event.CorporateActionPayload
 			// Whether it is a split is read from the payload, so a key
 			// stated twice is refused before that is decided (ADR 0015).
-			if err = event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
+			if err = refuseRepeatedKeys(env.Payload, env.Type); err != nil {
 				break
 			}
 			if p, err = event.UpcastCorporateActionPayload(env.SchemaVersion, env.Payload); err != nil {
@@ -303,7 +305,7 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			var exit struct {
 				Reason string `json:"reason"`
 			}
-			if err = event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
+			if err = refuseRepeatedKeys(env.Payload, env.Type); err != nil {
 				break
 			}
 			if err = json.Unmarshal(env.Payload, &exit); err == nil {
@@ -485,7 +487,7 @@ func read(env event.Envelope, schemas []uint32, into any) error {
 	// letter case, so a payload stating a field twice would be read by
 	// whichever came last: it is ambiguous evidence and is refused (ADR
 	// 0015, fail closed).
-	if err := event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
+	if err := refuseRepeatedKeys(env.Payload, env.Type); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(env.Payload, into); err != nil {
@@ -633,9 +635,7 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 				return nil, it.problem("invalid quantity metadata", fmt.Errorf("%s: quantity_scale is stated %d times", record.Envelope.Type, n))
 			}
 			if units.QuantityScale != 0 && units.QuantityScale != event.FractionalQuantityScale {
-				// Any record can state this, read before it is validated, so
-				// its account number is masked (docs/live-trading/lessons-2026-10.md L12).
-				return nil, it.problem("unsupported quantity scale", fmt.Errorf("account %q: unsupported quantity scale %d", maskAccounts(dash(units.AccountID)), units.QuantityScale))
+				return nil, it.problem("unsupported quantity scale", fmt.Errorf("account %q: unsupported quantity scale %d", dash(units.AccountID), units.QuantityScale))
 			}
 			// The skipped equity-and-cash schema has no share units (ADR 0015).
 			if record.Envelope.Type == event.AccountSnapshotEventType && record.Envelope.SchemaVersion == event.AccountSnapshotSchemaVersion && units.QuantityScale != 0 {
@@ -659,7 +659,7 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 			}
 			it.recordedScale = scale
 			if previous, seen := journalScales[it.account]; seen && previous != scale && previous != 0 {
-				return nil, it.problem("mixed quantity scales", fmt.Errorf("account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", maskAccounts(dash(it.account)), previous, scale))
+				return nil, it.problem("mixed quantity scales", fmt.Errorf("account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", dash(it.account), previous, scale))
 			}
 			journalScales[it.account] = scale
 			if scale > scales[it.account] {
@@ -672,12 +672,56 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 		for _, it := range items {
 			if it.recordedScale == 0 && scales[it.account] == event.FractionalQuantityScale {
 				if err := it.upcastQuantities(); err != nil {
-					return nil, it.problem("cannot upcast whole-share quantity", fmt.Errorf("account %q: %w", maskAccounts(dash(it.account)), err))
+					return nil, it.problem("cannot upcast whole-share quantity", fmt.Errorf("account %q: %w", dash(it.account), err))
 				}
 			}
 		}
 	}
 	return decoded, nil
+}
+
+// refuseRepeatedKeys refuses payload, valid JSON, when any object in it, at
+// any depth and inside arrays too, states a key twice in any letter case:
+// encoding/json keeps the last copy, so the evidence is ambiguous (ADR 0015,
+// fail closed). A payload is valid JSON because its line decoded.
+func refuseRepeatedKeys(payload []byte, what string) error {
+	d := json.NewDecoder(bytes.NewReader(payload))
+	if err := repeatedKeyIn(d); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return nil
+}
+
+// repeatedKeyIn reads one value from d and reports the first key an object
+// in it states twice.
+func repeatedKeyIn(d *json.Decoder) error {
+	t, _ := d.Token()
+	switch t {
+	case json.Delim('{'):
+		var seen []string
+		for d.More() {
+			k, _ := d.Token()
+			key, _ := k.(string)
+			for _, earlier := range seen {
+				if strings.EqualFold(earlier, key) {
+					return fmt.Errorf("key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", key, earlier)
+				}
+			}
+			seen = append(seen, key)
+			if err := repeatedKeyIn(d); err != nil {
+				return err
+			}
+		}
+		_, _ = d.Token()
+	case json.Delim('['):
+		for d.More() {
+			if err := repeatedKeyIn(d); err != nil {
+				return err
+			}
+		}
+		_, _ = d.Token()
+	}
+	return nil
 }
 
 // countKey is how many top-level keys of payload, valid JSON, match key in

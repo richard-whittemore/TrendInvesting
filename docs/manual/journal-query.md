@@ -541,14 +541,18 @@ any record stating a `quantity_scale` other than 0 or 10000
 (`unsupported quantity scale`), or stating `quantity_scale` more than once in
 any letter case, even one of a type they pass over.
 
-Every payload it reads (each type above) is refused if it states a field
+Every payload it reads (each type above) is refused if any object in it, at
+any depth and inside lists too (a snapshot's position, say), states a key
 twice in any letter case (`key "..." is stated more than once`), since the
-decoder would keep whichever copy came last, and so is a record whose line
-or envelope states a key twice (two `payload` objects, say), in either
-format. Errors that name an account (`unsupported quantity scale`, `mixed
-quantity scales`, `cannot upcast whole-share quantity`, and the two split
-errors in `positions` and `reconcile`) mask its number to its last two
-characters (`<account …67>`). In a file with a refusal mark these errors
+decoder would keep whichever copy came last. So is a record whose line or
+envelope states a key twice (two `payload` objects, say), in either format,
+and a file whose header line states a key twice at any depth is refused
+whole (`refused, the header states a key twice`). Every error about a record
+masks any IBKR account number in it to its last two characters
+(`<account …67>`): `unsupported quantity scale`, `mixed quantity scales`,
+`cannot upcast whole-share quantity`, the two split errors in `positions`
+and `reconcile`, and an invalid payload's own validation text, an approval's
+say. In a file with a refusal mark these errors
 give only the line and a fixed explanation, as every payload error there
 does: `line N: invalid record payload (withheld)` for a field stated twice,
 `line N: ambiguous record (withheld)` for a line or envelope stating a key
