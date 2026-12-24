@@ -182,7 +182,7 @@ func TestGatewayAlreadyRestartedRecoversOnlyOwnAdapter(t *testing.T) {
 		if err := Run(unit, r, r, r, r, r, r, r.Log); err != nil {
 			t.Fatal(err)
 		}
-		assertSafetyTrace(t, r, []string{"gateway-heal: row=already-restarted step=adapter-start"}, []string{"start " + unit})
+		assertSafetyTrace(t, r, []string{"gateway-heal: row=already-restarted step=adapter-start-intended", "gateway-heal: row=already-restarted step=adapter-started"}, []string{"start " + unit})
 		if r.state != prior {
 			t.Fatal("adapter-only recovery changed restart reservation")
 		}
@@ -191,7 +191,7 @@ func TestGatewayAlreadyRestartedRecoversOnlyOwnAdapter(t *testing.T) {
 func TestGatewayResetFailedImmediatelyBeforeStartVetoes(t *testing.T) {
 	r := fixture()
 	r.onLog = func(line string) {
-		if line == "gateway-heal: row=eligible step=adapter-start" {
+		if line == "gateway-heal: row=eligible step=adapter-start-intended" {
 			r.onStatus = func(unit string) {
 				if unit == AdapterUnits[0] {
 					s := r.statuses[unit]
@@ -311,7 +311,7 @@ func TestGatewayAlreadyRestartedStillRequiresFreshGates(t *testing.T) {
 				row = "same-incident"
 			case "owner", "replacement", "deadline", "window":
 				r.onLog = func(line string) {
-					if line != "gateway-heal: row=already-restarted step=adapter-start" {
+					if line != "gateway-heal: row=already-restarted step=adapter-start-intended" {
 						return
 					}
 					switch kind {
@@ -377,7 +377,7 @@ func TestJournalReadCannotHideCounterOrScheduleChange(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			r := fixture()
 			r.onLog = func(line string) {
-				if line != "gateway-heal: row=eligible step=restart" {
+				if line != "gateway-heal: row=eligible step=restart-intended" {
 					return
 				}
 				r.onLines = func(invocation string) {
@@ -396,7 +396,7 @@ func TestJournalReadCannotHideCounterOrScheduleChange(t *testing.T) {
 				row = "window"
 			}
 			assertRun(t, r, row)
-			assertSafetyTrace(t, r, append(eligibleRows("reserve-restart", "restart"), "gateway-heal: row="+row+" step=before-restart"), nil)
+			assertSafetyTrace(t, r, append(eligibleRows("reserve-restart", "restart-intended"), "gateway-heal: row="+row+" step=restart-vetoed"), nil)
 		})
 	}
 }
@@ -408,14 +408,14 @@ func TestGatewayStatusOrJournalReadLogoutPreventsMutation(t *testing.T) {
 		for _, evidence := range []string{"gateway-status", "journal"} {
 			t.Run(mutation+"/"+evidence, func(t *testing.T) {
 				r := fixture()
-				step := "gateway-heal: row=eligible step=restart"
-				rows := eligibleRows("reserve-restart", "restart")
-				refusal := "before-restart"
+				step := "gateway-heal: row=eligible step=restart-intended"
+				rows := eligibleRows("reserve-restart", "restart-intended")
+				refusal := "restart-vetoed"
 				if mutation == "start" {
 					r.statuses[GatewayUnit] = Status{Active: "active", Invocation: "new-login", Started: r.loss.Add(time.Second)}
-					step = "gateway-heal: row=already-restarted step=adapter-start"
+					step = "gateway-heal: row=already-restarted step=adapter-start-intended"
 					rows = []string{step}
-					refusal = "before-adapter-start"
+					refusal = "adapter-start-vetoed"
 				}
 				gateway := r.statuses[GatewayUnit]
 				r.onLog = func(line string) {
@@ -456,14 +456,14 @@ func TestOwnerVetoDuringJournalReadIsHonoured(t *testing.T) {
 	for _, mutation := range []string{"restart", "start"} {
 		t.Run(mutation, func(t *testing.T) {
 			r := fixture()
-			step := "gateway-heal: row=eligible step=restart"
-			rows := eligibleRows("reserve-restart", "restart")
-			refusal := "before-restart"
+			step := "gateway-heal: row=eligible step=restart-intended"
+			rows := eligibleRows("reserve-restart", "restart-intended")
+			refusal := "restart-vetoed"
 			if mutation == "start" {
 				r.statuses[GatewayUnit] = Status{Active: "active", Invocation: "new-login", Started: r.loss.Add(time.Second)}
-				step = "gateway-heal: row=already-restarted step=adapter-start"
+				step = "gateway-heal: row=already-restarted step=adapter-start-intended"
 				rows = []string{step}
-				refusal = "before-adapter-start"
+				refusal = "adapter-start-vetoed"
 			}
 			gateway := r.statuses[GatewayUnit]
 			r.onLog = func(line string) {
@@ -492,7 +492,7 @@ func TestLogoutDuringFinalAdapterStatusDoesNotPreventStart(t *testing.T) {
 	r := fixture()
 	r.statuses[GatewayUnit] = Status{Active: "active", Invocation: "new-login", Started: r.loss.Add(time.Second)}
 	r.onLog = func(line string) {
-		if line != "gateway-heal: row=already-restarted step=adapter-start" {
+		if line != "gateway-heal: row=already-restarted step=adapter-start-intended" {
 			return
 		}
 		r.onStatus = func(unit string) {
@@ -502,7 +502,7 @@ func TestLogoutDuringFinalAdapterStatusDoesNotPreventStart(t *testing.T) {
 		}
 	}
 	assertRun(t, r, "already-restarted", "start "+AdapterUnits[0])
-	assertSafetyTrace(t, r, []string{"gateway-heal: row=already-restarted step=adapter-start"}, []string{"start " + AdapterUnits[0]})
+	assertSafetyTrace(t, r, []string{"gateway-heal: row=already-restarted step=adapter-start-intended", "gateway-heal: row=already-restarted step=adapter-started"}, []string{"start " + AdapterUnits[0]})
 	if LoggedIn(r.journals["new-login"]) {
 		t.Fatal("logout was not injected during the final adapter-status query")
 	}
@@ -552,7 +552,7 @@ func TestRestartCompletionSaveFailureStopsRecovery(t *testing.T) {
 	if err := r.run(); err == nil {
 		t.Fatal("completion save failure ignored")
 	}
-	assertSafetyTrace(t, r, eligibleRows("reserve-restart", "restart"), []string{"restart " + GatewayUnit})
+	assertSafetyTrace(t, r, eligibleRows("reserve-restart", "restart-intended"), []string{"restart " + GatewayUnit})
 }
 
 // When the final gate refuses, the release of the reservation is itself a

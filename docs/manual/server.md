@@ -1571,7 +1571,13 @@ logout or account evidence (ADR 0019).
 **Gateway healer.** When an adapter exits 3 and its own invocation journal
 contains the exact “a Gateway restart is the remedy” diagnostic, the root
 oneshot `ti-gateway-heal@.service` applies these gates. Every decision and step
-has the stable journal prefix `gateway-heal:` and a `row=` label. The
+has the stable journal prefix `gateway-heal:` and a `row=` label. In the
+`step=` label, `restart-intended` and `adapter-start-intended` mean only that
+the healer means to act: a final check can still refuse, shown as
+`restart-vetoed` or `adapter-start-vetoed`. Only `restarted` (the new Gateway
+invocation is confirmed) and `adapter-started` (systemd reported the start
+done) say it happened. An intended step with neither after it was not
+confirmed; read the lines that follow. The
 program comes with each release (`sudo ti-release <tag>`, "What a release
 carries" above); `deploy/provision.sh services` installs its unit and hooks,
 and installs the program itself only where no release is installed yet or the
@@ -1613,13 +1619,13 @@ invalidates the earlier completion.
 | Login counter nonempty before restart, or refused-login/retries-stopped/reset-wait evidence | `login-problem`: nothing; leave login recovery to the existing handling |
 | Gateway shows LOGGED_OUT, is inactive, or lacks current login evidence | `logged-out`: nothing |
 | Owner resets the adapter's failed state, or its invocation changes | `owner-stopped`: nothing; recovery requires the same invocation still in `failed` state at every re-check |
-| Another healer, for either Gateway, holds the shared lock | `another-healer`: wait for the lock within the same ten-minute recovery deadline |
+| Another healer, for either Gateway, holds the shared lock | `another-healer`: wait for the lock within the same ten-minute recovery deadline. Logged once when the wait starts (`step=wait`) and once when it ends: `step=acquired waited=<time>`, or `login-timeout`, `step=waiting-for-healer waited=<time>` |
 | Evidence cannot be read or validated, including the restart ledger | `evidence-error`: stop without another action; fix the named evidence fault |
 | Exact remedy absent, or incident-loss evidence missing or unusable | `no-remedy`: nothing; the invocation cannot establish this recovery incident |
 | Any other adapter exit | `other-exit`: nothing |
 | Restarted but no login within ten minutes | `login-timeout`: stop; the existing failed-unit hook and reporter still page |
 | Same failed invocation, or a failure predating the last restart, without a newer logged-in Gateway invocation | `same-incident`: nothing, even after two hours |
-| A restart is needed, but a relay is active or a hand-over is unresolved | `order-busy`: nothing; read and settle the adapter's evidence through the existing procedure |
+| A restart is needed, but a relay is active or a hand-over is unresolved | `order-busy`: nothing; read and settle the adapter's evidence through the existing procedure. The row ends with the account whose relay is running or whose hand-over is unresolved, and why |
 | The busy-order check itself cannot be made (a missing adapter folder, a permission or file fault) | `guard-unreadable`: nothing; the journal line names the fault, which is a server problem to fix, not an order. Recover as "After `guard-unreadable`", below, says |
 
 **After `guard-unreadable`.** If an IBKR-unreachable notice is open for this
