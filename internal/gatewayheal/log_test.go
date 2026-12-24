@@ -167,3 +167,25 @@ func TestContentionWaitIsLoggedToTheSecond(t *testing.T) {
 		t.Fatalf("journal=%q", r.logs)
 	}
 }
+
+// The timeout row states its wait to the second as well (server.md, Gateway
+// healer).
+func TestContentionTimeoutIsLoggedToTheSecond(t *testing.T) {
+	r := fixture()
+	r.onGlobalLock = func() (func(), error) {
+		r.at = r.at.Add(250 * time.Millisecond)
+		return nil, ErrAnotherHealer
+	}
+	if err := r.run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range r.logs {
+		if strings.Contains(line, "step=waiting-for-healer waited=") {
+			if strings.Contains(line, ".") {
+				t.Fatalf("waited= carries a fraction: %q", line)
+			}
+			return
+		}
+	}
+	t.Fatalf("no timeout row: %q", r.logs)
+}

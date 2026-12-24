@@ -1619,7 +1619,7 @@ invalidates the earlier completion.
 | Login counter nonempty before restart, or refused-login/retries-stopped/reset-wait evidence | `login-problem`: nothing; leave login recovery to the existing handling |
 | Gateway shows LOGGED_OUT, is inactive, or lacks current login evidence | `logged-out`: nothing |
 | Owner resets the adapter's failed state, or its invocation changes | `owner-stopped`: nothing; recovery requires the same invocation still in `failed` state at every re-check |
-| Another healer, for either Gateway, holds the shared lock | `another-healer`: wait for the lock within the same ten-minute recovery deadline. Logged once when the wait starts (`step=wait`) and once when it ends: `step=acquired waited=<time>`, or `login-timeout`, `step=waiting-for-healer waited=<time>` |
+| Another healer, for either Gateway, holds the shared lock | `another-healer`: wait for the lock within the same ten-minute recovery deadline. Logged once when the wait starts (`step=wait`) and once when it ends: `step=acquired waited=<time>`, or `login-timeout`, `step=waiting-for-healer waited=<time>`, the wait in whole seconds |
 | Evidence cannot be read or validated, including the restart ledger | `evidence-error`: stop without another action; fix the named evidence fault |
 | Exact remedy absent, or incident-loss evidence missing or unusable | `no-remedy`: nothing; the invocation cannot establish this recovery incident |
 | Any other adapter exit | `other-exit`: nothing |
