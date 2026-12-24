@@ -852,7 +852,9 @@ account (for the Traditional IRA, see the end of this section):
    the incident after such a refused retirement, or after a marked one; once
    they did, the earlier sale may have reached IBKR, so the attempt stays
    spent for the rest of that log, even if the later sale is retired as never
-   sent. The page, like the tool, then says to leave the flag out.
+   sent, and `-never-sent` for the later sale does not take it back: the
+   page, like the tool, then says to leave the flag out, even with
+   `-never-sent`.
 
    If your sale was not the incident's (an instrument outside a Degraded
    incident's scope, or an engagement's or an alarm's sale), leave the flag

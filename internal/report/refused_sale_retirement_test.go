@@ -417,9 +417,7 @@ func TestAnUnmarkedRetirementTheToolRefusesSpendsTheAttemptPastALaterSale(t *tes
 			s.tagged(degradedIncident)
 			s.retiredUnsent("sale-2", "joint")
 			s.rejectedTwice()
-			if toolAddsTheFlag(t, s) {
-				t.Fatal("setup: the tool takes the attempt back")
-			}
+			checkToolAttempted(t, s, true)
 			checkJournalPagesAgreeWithTool(t, s)
 			envelopes, err := report.Alerts(s.out, "boost")
 			if err != nil {
@@ -427,6 +425,58 @@ func TestAnUnmarkedRetirementTheToolRefusesSpendsTheAttemptPastALaterSale(t *tes
 			}
 			checkSpent(t, "envelopes", pageOn(t, envelopes, "replan-withheld:"))
 		})
+	}
+}
+
+// checkToolAttempted fails the test unless the operator tool reads the
+// stream as a stopped run's log and holds the incident's sale attempted =
+// want: a log the tool cannot read is a broken setup, not an answer.
+func checkToolAttempted(t *testing.T, s *stream, want bool, settlements ...event.NeverSentSettlement) {
+	t.Helper()
+	end, err := restart.ReadEndState(toolEntries(s), "joint", "run.log", settlements...)
+	if err != nil {
+		t.Fatalf("setup: the tool does not read the log: %v", err)
+	}
+	if end.SaleAttempted != want {
+		t.Fatalf("setup: the tool holds the sale attempted = %v, want %v", end.SaleAttempted, want)
+	}
+}
+
+// TestASaleSpentByAnEarlierSaleIsNotTakenBackByASettlement: once a sale
+// planned after a refused retirement leaves the attempt spent by the earlier
+// sale, the adapter's settlement of the later sale as never sent retires that
+// sale but does not take the attempt back, so operator approve refuses
+// -sale-attempted even with -never-sent, and no page offers it
+// (restart.ReadEndState, retireSale; ADR 0019, amended 2026-10-15).
+func TestASaleSpentByAnEarlierSaleIsNotTakenBackByASettlement(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.lifecycle(0, "life:sub", "sale-1", event.OrderLifecycleStatusSubmitted)
+	s.retiredUnsent("sale-1", "joint")
+	s.laterSale(1, "sale-2")
+	s.rejectedTwice()
+	settled := event.NeverSentSettlement{Log: "run.log", Run: "configuration@2024-01-02T20:00:00Z", InputID: "retired:sale-1", Evidence: event.NeverSentUnmarked,
+		Retirement: event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "sale-2", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+			Reason: event.OrderRetiredByOwnerReason, Detail: "the run ended first", RetiredBy: "owner", RetiredAt: day(2)}}
+	checkToolAttempted(t, s, true, settled)
+	if err := proposeSaleAttempted(t, s, settled); err == nil {
+		t.Fatal("setup: the tool accepts the flag with the later sale settled")
+	}
+	envelopes, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromLog, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, alerts := range map[string][]report.Alert{"envelopes": envelopes, "journal": fromLog} {
+		body := pageOn(t, alerts, "replan-withheld:")
+		checkSpent(t, path, body)
+		if strings.Contains(body, "add -sale-attempted after all") {
+			t.Errorf("%s: the page offers the flag with -never-sent, which the tool refuses:\n%s", path, body)
+		}
 	}
 }
 
@@ -447,9 +497,7 @@ func TestARefusedRetirementLaterAppliedLeavesNothingSpent(t *testing.T) {
 		AccountID: "joint", ClientOrderID: "sale-2", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
 		Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(2)})
 	s.rejectedTwice()
-	if !toolAddsTheFlag(t, s) {
-		t.Fatal("setup: the tool holds the attempt spent")
-	}
+	checkToolAttempted(t, s, false)
 	checkJournalPagesAgreeWithTool(t, s)
 	envelopes, err := report.Alerts(s.out, "boost")
 	if err != nil {

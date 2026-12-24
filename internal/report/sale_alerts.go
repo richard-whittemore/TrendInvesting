@@ -403,6 +403,11 @@ const (
 	// the tool refuses the flag and carries the attempt itself, unless the
 	// adapter's settlement takes the attempt back (restart.ReadEndState).
 	attemptSpent attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it and refuses the flag. Only if you also give -never-sent, and it settles this very sale as never sent, add -sale-attempted after all."
+	// attemptHeld is for an incident's sale whose attempt stays spent for the
+	// rest of the log (incidentSale.held): no settlement takes it back, so
+	// the tool refuses the flag even with -never-sent
+	// (restart.ReadEndState).
+	attemptHeld attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it and refuses the flag. An earlier sale may have reached IBKR, so the attempt stays spent even if -never-sent settles a later sale as never sent: leave the flag out then too."
 	// attemptNotIncidents is for any other sale: the flag would state an
 	// incident's sale, and the tool refuses it on a log that ended Normal.
 	attemptNotIncidents attemptAdvice = "In that command leave -sale-attempted out: the flag states an incident's one sale back to 98%, and this is not an incident's sale."
@@ -559,6 +564,8 @@ func (i *incidentSale) adviceFor(tag string) attemptAdvice {
 	switch {
 	case i.id == "" || tag != i.id:
 		return attemptNotIncidents
+	case i.attempted && i.held:
+		return attemptHeld
 	case i.attempted:
 		return attemptSpent
 	}
