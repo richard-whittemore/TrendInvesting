@@ -97,8 +97,11 @@ over" on Tuesday instead of sent.
   (`deploy/rehearse-paper.sh`) tries the whole run with the real engine and
   adapter, but against the same fake gateway the scenarios use
   (`adapter/ibkr/tests/fake_tws.py`), so it proves nothing about the real
-  Gateway. Only the hand-run first paper order
-  ([runbook](../runbooks/first-paper-order.md)) tries the real Gateway.
+  Gateway. The real Gateway is first tried on the server: the dry-run days
+  ([runbook](../runbooks/first-dry-run-day.md)) read the account and
+  reconcile against it, and the hand-run first paper order
+  ([runbook](../runbooks/first-paper-order.md)) is the first to send it an
+  order.
 
 ## What can go wrong, and what the program does then
 
