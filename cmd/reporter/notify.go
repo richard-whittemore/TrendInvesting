@@ -1212,8 +1212,8 @@ func checkAck(answer []byte) error {
 	return nil
 }
 
-// post posts form to endpoint and returns the whole answer, within the size
-// limit. A redirect is never followed. The status and acknowledgement are
+// post posts form to endpoint and returns the whole answer to a 2xx
+// status, within the size limit. A redirect is never followed. The status and acknowledgement are
 // checked before the answer is counted, so a failed send or cancel counts
 // toward the channel's stop (channelDown; alerts-and-dashboard.md, "Where
 // alerts go"). Only a cancel succeeds when the receipt is already gone.
