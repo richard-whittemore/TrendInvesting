@@ -67,7 +67,10 @@ const ChainAlgorithm = "seed=sha256(canonical_header_bytes); record=sha256(previ
 
 // maxLineBytes bounds one journal line while reading. A record is one
 // envelope and its payload, far smaller than this; the bound exists so a
-// corrupt file cannot make a verifier allocate without limit.
+// corrupt file cannot make a verifier allocate without limit. A journal's
+// line counts its newline against it (Read's bufio.Scanner); a durable log's
+// does not (readLogLine). Each writer refuses a line at its own reader's
+// bound (writeLine, checkLogLine), so nothing written is unreadable.
 const maxLineBytes = 8 << 20
 
 // Header is a journal's first line: what the run was, and how to check it.
@@ -233,9 +236,10 @@ func (e *ChainBrokenError) Error() string {
 
 // Write records header and every entry, in order, as a journal.
 //
-// Every entry passes envelope validation before writing (ADR 0017).
-// Encoding and I/O errors can still leave partial output; callers must
-// retain the error alongside that evidence.
+// Every entry passes envelope validation before writing (ADR 0017), and a
+// line longer than Read scans is refused rather than written (writeLine).
+// Encoding, line-length and I/O errors can still leave partial output;
+// callers must retain the error alongside that evidence.
 func Write(w io.Writer, header Header, entries []Entry) error {
 	if err := header.validate(); err != nil {
 		return err
@@ -260,7 +264,7 @@ func Write(w io.Writer, header Header, entries []Entry) error {
 	}
 
 	buffered := bufio.NewWriter(w)
-	if err := writeLine(buffered, header); err != nil {
+	if err := writeLine(buffered, header, "the header"); err != nil {
 		return err
 	}
 	chain := NewChain(header)
@@ -273,19 +277,28 @@ func Write(w io.Writer, header Header, entries []Entry) error {
 			Envelope:   entry.Envelope,
 			RecordHash: chain.Next(entry.Kind, entry.Envelope),
 		}
-		if err := writeLine(buffered, record); err != nil {
+		if err := writeLine(buffered, record, fmt.Sprintf("record %d", sequence)); err != nil {
 			return err
 		}
 	}
 	return buffered.Flush()
 }
 
-func writeLine(w *bufio.Writer, v any) error {
+// writeLine writes v as one journal line, refusing a line Read could not
+// scan: bufio.Scanner holds a line and its newline together within
+// maxLineBytes, so the newline counts against the bound. The writer refuses
+// at the reader's bound, never past it, so it never writes a journal no
+// verifier can read (ADR 0027: the 8 MiB line bound a reader needs to
+// resist a corrupt file).
+func writeLine(w *bufio.Writer, v any, what string) error {
 	// ADR 0017 hashes the payload bytes as supplied; encodeLine keeps them
 	// compact and unescaped.
 	encoded, err := encodeLine(v)
 	if err != nil {
 		return err
+	}
+	if len(encoded) > maxLineBytes {
+		return fmt.Errorf("journal: %s encodes to a %d-byte line with its newline; Read scans at most %d bytes a line, so it is not written", what, len(encoded), maxLineBytes)
 	}
 	if _, err := w.Write(encoded); err != nil {
 		return fmt.Errorf("journal: write line: %w", err)
