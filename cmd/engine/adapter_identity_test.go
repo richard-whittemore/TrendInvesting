@@ -549,7 +549,7 @@ func (s *rawEngine) send(t *testing.T, frame string) transport.Response {
 		}
 		if err != nil {
 			// On reconnect the previous handler may still hold the single
-			// slot (ADR 0014). Never retry on an established connection.
+			// slot (ADR 0025, point 3). Never retry on an established connection.
 			if !dial || len(line) != 0 || time.Now().After(deadline) {
 				t.Fatal(err)
 			}
@@ -687,8 +687,9 @@ func TestEngineRefusesAmbiguousRequestsBeforeDelivery(t *testing.T) {
 		opts := inboxOptions(t, filepath.Dir(log))
 		opts.logPath, opts.cashLedger = log, ledger
 		stop := startEngine(t, opts)
-		// A configuration alone is a start cut short, not a run to resume
-		// (ADR 0027). Finish a session before queuing the two records.
+		// Finish a session before queuing the two records, so the log ends
+		// in a clean stop's mark for the crash stand-in to take off (ADR
+		// 0027, amended 2026-12-15).
 		feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, opts.configPath), opts.build, 2)
 		feed.sessions(0, 1)
 		_ = feed.client.Close()
