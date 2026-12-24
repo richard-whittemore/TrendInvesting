@@ -626,7 +626,7 @@ before any install.
 - **PASS with declared differences:** read each one. Each should be what the
   cited ADR or manual section says the change does, and nothing else.
 - **FAIL:** do not approve the install. If the candidate refused a close
-  under the current rules, [stop and take the copied logs to the owner](#what-can-go-wrong).
+  under the current rules, [stop and take the report and the copied logs to the supervisor or owner](#what-can-go-wrong).
   Otherwise follow each instruction on the [final line](#reading-the-result)
   and run the replay again. Review each difference and declare only
   intentional changes in their PR. A declaration cannot repair a defect
