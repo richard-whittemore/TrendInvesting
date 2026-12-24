@@ -236,6 +236,14 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	if err == nil && id != strategy {
 		err = fmt.Errorf("its header records strategy %q, but its configuration names strategy_id %q, so it is not a run the engine recorded", strategy, id)
 	}
+	// Every committed record the replay compares or takes a version from
+	// must carry the header's identity (ADR 0016), checked before the
+	// configuration's recorded version is copied onto the composed one
+	// below. One that does not is classified under no rules, like a
+	// mismatched header, so it fails the replay beside any other log.
+	if err == nil {
+		err = shadow.CheckRecordedIdentity(recovery)
+	}
 	if err != nil {
 		report.RecordedStrategy, report.RecordedRules = "", ""
 		return fail("%v", err)
