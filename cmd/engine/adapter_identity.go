@@ -56,9 +56,11 @@ func servingIdentity(c composition) *adapterIdentity {
 	}
 }
 
-// check refuses a foreign sender or run before lookup or delivery (ADR 0025,
-// point 3 and docs/manual/engine.md, "What it is"). Envelope.Validate owns
-// presence. Compare each supplied stamp exactly, including the build (ADR 0016).
+// check refuses, before lookup or delivery, a foreign sender (ADR 0025,
+// point 3) or an input stamped for another run (docs/manual/engine.md, "What
+// it is"). Envelope.Validate owns presence. Each supplied stamp is compared
+// exactly, the build included, as the build is part of the strategy version
+// (ADR 0016).
 func (a *adapterIdentity) check(input event.Envelope) error {
 	if source, ok := a.sourceByType[input.Type]; !ok || input.Source != source {
 		return fmt.Errorf("engine: input %q of type %q names source %q, and this run's configuration names the adapter %q: this type is not allowed from that source on the socket (ADR 0025, point 3); it is not recorded, and the run stops",
