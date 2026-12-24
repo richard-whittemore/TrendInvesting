@@ -2138,7 +2138,9 @@ around the page, to the two data pages, or switch the colours. From the top:
   it every time. The page runs no scripts and loads nothing from anywhere
   else.
 - **The left column** lists each account with its engine state (normal,
-  degraded or halted, written out as well as coloured) and links to
+  degraded or halted, written out as well as coloured; after a fresh run, the
+  state its approval carried in force until a later engine-state record
+  changes it) and links to
   `/api/summary.json` and `/healthz`. On a narrow screen it moves above the
   rest.
 - **The row of figures** gives each account's net liquidation (what the
