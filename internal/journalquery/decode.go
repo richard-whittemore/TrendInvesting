@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
@@ -193,9 +194,13 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 	fills := map[string]seenFill{}
 	splits := map[string]item{}
 	delistings := map[string]item{}
+	input := -1
 	for i, record := range j.Records {
 		env := record.Envelope
 		it := j.position(i)
+		if record.Kind == journal.KindInput {
+			input = i
+		}
 		it.at, it.recordedAt = env.EventTime, env.RecordedAt
 		var err error
 		switch env.Type {
@@ -305,9 +310,15 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			}
 		case event.InputRefusedEventType:
 			// A refusal, or a processing failure, is read with its report
-			// (fillOutcomes); any other version is refused (ADR 0015).
+			// (fillOutcomes); any other version is refused (ADR 0015). A
+			// mark grouped as a decision names its input's line too, as
+			// every mark diagnostic does (docs/manual/journal-query.md,
+			// "Refused reports").
 			if env.SchemaVersion == event.InputRefusedSchemaVersion || env.SchemaVersion == event.InputProcessingFailedVersion {
 				continue
+			}
+			if record.Kind == journal.KindDecision && input >= 0 {
+				return nil, fmt.Errorf("%s: line %d: unsupported refusal mark schema version after input line %d", j.Name, it.line, j.position(input).line)
 			}
 			return nil, fmt.Errorf("%s: line %d: unsupported refusal mark schema version", j.Name, it.line)
 		case event.BrokerSnapshotEventType, event.ReconciliationEventType:
@@ -485,7 +496,14 @@ func read(env event.Envelope, schemas []uint32, into any) error {
 
 // readFill decodes Turtle and whole or fractional target-weight fills
 // (ADR 0026 D7-F); unknown versions or mismatched scales are refused.
+//
+// encoding/json keeps the last of two copies of a key, matched in any letter
+// case, so a fill stating a field twice would count whichever came last: it
+// is ambiguous evidence and is refused (ADR 0015, fail closed).
 func readFill(env event.Envelope) (*fill, error) {
+	if err := event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
+		return nil, err
+	}
 	if slices.Contains(event.TargetWeightFillVersions(), env.SchemaVersion) {
 		p := new(event.TargetWeightFillPayload)
 		if err := read(env, event.TargetWeightFillVersions(), p); err != nil {
@@ -590,7 +608,9 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 				return nil, it.problem("invalid quantity metadata", err)
 			}
 			if units.QuantityScale != 0 && units.QuantityScale != event.FractionalQuantityScale {
-				return nil, it.problem("unsupported quantity scale", fmt.Errorf("account %q: unsupported quantity scale %d", dash(units.AccountID), units.QuantityScale))
+				// Any record can state this, read before it is validated, so
+				// its account number is masked (docs/live-trading/lessons-2026-10.md L12).
+				return nil, it.problem("unsupported quantity scale", fmt.Errorf("account %q: unsupported quantity scale %d", maskAccounts(dash(units.AccountID)), units.QuantityScale))
 			}
 			// The skipped equity-and-cash schema has no share units (ADR 0015).
 			if record.Envelope.Type == event.AccountSnapshotEventType && record.Envelope.SchemaVersion == event.AccountSnapshotSchemaVersion && units.QuantityScale != 0 {
@@ -633,6 +653,13 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 		}
 	}
 	return decoded, nil
+}
+
+// maskAccounts replaces every IBKR account number in s, as internal/accountid
+// finds them, with a mask keeping its last two characters
+// (docs/live-trading/lessons-2026-10.md L12).
+func maskAccounts(s string) string {
+	return accountid.Replace(s, func(id string) string { return "<account …" + id[len(id)-2:] + ">" })
 }
 
 // upcastQuantities converts decoded legacy arithmetic to exact ticks, including

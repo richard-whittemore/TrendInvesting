@@ -319,11 +319,20 @@ account's sale back to 98%.
    in the engine's output. The `<file>.delivered` marker points to that input
    too. Both can appear **before a refusal**. Check the current run's
    durable log with the commands below. Match the account, time, action and
-   detail. If any refusal mark causes the report to show `(withheld)`,
-   read each indicated file line privately, including earlier requests.
-   Count the header and commit lines as [Refused reports](journal-query.md#refused-reports)
-   explains. The report's `seq` counts all records, including decisions, so it
-   can differ from the input number on the marker.
+   detail. In a log holding **any** refusal mark (from rules 1.43.0),
+   `journal-query operator` withholds all four for every request in that
+   file, and which input it is too: each row shows only its `journal`
+   column (`<run>.log:line N`) and `seq`, and the rest read `(withheld)`,
+   except a clearance the engine refused, which reads `refused, not
+   cleared` ([Refused reports](journal-query.md#refused-reports)). For such
+   a run, read each indicated line of the log privately on the server
+   (for Boost, `sudo -u ti-trader sed -n '<N>p'
+   /var/lib/trend-investing/engines/boost/<run>.log`), including earlier requests,
+   and match the account, time, action and detail there. Count the header
+   and commit lines as [Refused reports](journal-query.md#refused-reports)
+   explains; `-account` still selects by the account recorded. The report's
+   `seq` counts all records, including decisions, so it can differ from the
+   input number on the marker.
 3. **Accepted.** Check the engine's output through the end of that delivery
    for the same file. There must be **no** `engine: refused operator record
    <file>` line and **no** `<file>.refused` in `operator-notes`. Check both.
@@ -884,9 +893,12 @@ overwrites anything.
 
 `journal-query operator <log or journal> [...]` lists the kill switches, approvals and clearances
 (not acknowledgements, below): the time to the second, the account, which input, what you asked for, who recorded
-it and why. A refusal mark anywhere in the file hides these fields for
-every request. Read the indicated lines privately and check acceptance
-separately ([Checking the switch](#checking-the-switch)). Every report
+it and why. A refusal mark anywhere in the file withholds all of these for
+every request: each row keeps only its file line and `seq`, and a clearance
+the engine refused reads `refused, not cleared`. Read the indicated lines
+privately ([Refused reports](journal-query.md#refused-reports)), and check
+acceptance and the switch in force separately, as for any run
+([Checking the switch](#checking-the-switch)). Every report
 refuses a file with a target-weight fill recorded as a decision or a
 refusal mark beside an input the engine never marks. For example, an
 unmarked file can show the following rows.

@@ -184,9 +184,15 @@ either.
 **Every report, including `fills`, refuses the whole file** in either of
 these cases, even when a filter would hide the record.
 
-- A target-weight `execution.fill` (version 5 or 6) has a kind other than
-  `input`. The error identifies the fill's line, even if the file has no
-  refusal marks. A decision cannot supply a second copy of a refused trade.
+- A target-weight `execution.fill` (version 5 or 6) is recorded as a
+  `decision` in a file that otherwise verifies. The error identifies the
+  fill's line, even if the file has no refusal marks. A decision cannot
+  supply a second copy of a refused trade. A record whose kind is neither
+  `input` nor `decision`, or states none, fails the file's verification
+  first and never reaches this check: an end-of-run journal gives
+  `refused, the journal does not verify` with no line, and a durable log
+  `refused, the durable log does not verify`, at the damaged line where
+  it can be located.
 - A refusal mark is grouped with an input other than a fill, order status,
   retirement, rebalance clearance, broker snapshot or reconciliation. The
   [engine](engine.md#a-venue-report-the-engine-refuses) marks the last two
@@ -401,8 +407,10 @@ snapshot`, like a fill: it changed the position and nothing has checked it.
 Turtle fills do not name an account. They are counted toward the journal's
 account when the journal's records name exactly one account, counting every
 record that names one (a target-weight fill included) except a report the
-engine marked refused: the engine refuses one for naming another account,
-which does not make that account the journal's. `fills -account` still
+engine marked refused ([Refused reports](#refused-reports)): the engine
+refuses one for naming another account, which does not make that account
+the journal's. In a file with a refusal mark every account cell reads
+`(withheld)`, so read the attribution from the file's own lines. `fills -account` still
 selects a refused report by the account it names. Target-weight fills
 name their own account.
 
@@ -481,7 +489,9 @@ if **any** supplied file has a mark.
 When reporting a damaged mark or processing failure, the tool gives the
 mark's line and, for a grouped decision, the preceding input's line.
 A mark before the first input has no preceding input. The error
-`unsupported refusal mark schema version` gives only the mark's line.
+`unsupported refusal mark schema version` gives the mark's line and, for a
+mark grouped as a decision, `after input line N`; a mark before the first
+input, or recorded as an input, gives only its own line.
 A paired version 2 failure says
 `state needs investigation`. Errors never quote the recorded reason or
 validation text from a marked file. Reconciliation still reports counts of
@@ -496,7 +506,9 @@ refuses that file, unless a mark in it cannot be paired, which is reported
 instead (above) ([engine](engine.md#a-report-counted-before-the-engine-failed)).
 
 It reads fills of versions 4 (Turtle), 5 (whole-share target-weight) and
-6 (fractional target-weight); order lifecycle changes of versions 1 (Turtle
+6 (fractional target-weight), and refuses a fill stating any field twice, in
+any letter case (`key "..." is stated more than once`), since the decoder
+would keep whichever copy came last; order lifecycle changes of versions 1 (Turtle
 stop orders), 2 (whole-share venue reports), 3 (whole-share synthetic reports),
 4 (fractional venue reports) and 5 (fractional synthetic reports). A synthetic
 report at a venue version, or a venue report at a synthetic version, is refused.
@@ -526,7 +538,11 @@ snapshots of versions 3 (whole-share positions), 4 (whole-share positions and
 cash), 5 (fractional positions), 6 (fractional positions and cash) and 7
 (as 6, when IBKR gave no settled cash); cash is not reported. The equity-and-cash snapshot (version 2), which holds no
 positions, is passed over by design, but aggregations refuse a nonzero
-`quantity_scale` on that schema.
+`quantity_scale` on that schema. `totals`, `positions` and `reconcile` refuse
+any record stating a `quantity_scale` other than 0 or 10000
+(`unsupported quantity scale`), even one of a type they pass over; that error
+masks an account number it names to its last two characters
+(`<account …67>`).
 
 It does not report the broker snapshots, the margin readings and alarms, the marks, the bars, deposits,
 withdrawals and costs, withheld decisions, the morning reconciliation's results (`risk.reconciliation.result`;
