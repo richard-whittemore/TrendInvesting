@@ -800,8 +800,27 @@ The delivery rules:
 - A channel that failed is retried on the next run, and only that channel.
   A channel that already took the alert is not sent it again.
 - Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
-  that does not answer in time has failed and is retried next run, so one
-  stalled channel cannot hold up the other alerts.
+  that does not answer in time has failed and is retried next run. When a
+  request to ntfy or Pushover gets no answer at all in a run (it times out
+  or fails on the way), that channel is not asked again in that run: its
+  remaining alerts, the unit checks' pages and reminders, and a Pushover
+  cancel fail at once ("not tried: ntfy failed earlier in this firing
+  (...)", or pushover, the first failure in the brackets), stay due on that
+  channel alone, and are sent at the next run. An error answer to one
+  message (an HTTP 4xx or 5xx) fails only that message: the channel's other
+  alerts in the run are still sent. A channel that answers in time is sent
+  every alert of the run, however many there are and however long they take
+  together, each with its own full `-send-timeout`. So a channel that
+  stalls, however many alerts are waiting and however many runs it stays
+  stalled, costs each run at most 30 seconds, and the other channel is sent
+  every alert in the same run. GitHub has its own rule: it stops for the
+  run on a failed listing, a deadline, a rate limit, a server error or a
+  request that gets no answer (a 4xx answer to one delivery fails only
+  that one), and all its requests together are bounded to one `-send-timeout`
+  a run ("Alerts as GitHub Issues", below). The three stalled together cost at most 90
+  seconds of a run, well inside the 4 minutes after which the run is
+  stopped ("When the reporter runs"), so the unit, clock and Gateway checks
+  after the alerts always run too.
 - For reconciliation figures and the reasons a comparison failed, read the
   full alert on your own ntfy server or the dashboard. The public ntfy.sh
   relay gets a short form without figures. It names the instruments and cash
@@ -1814,7 +1833,8 @@ closed is an error); `-benchmark` (default SPY); `-heartbeat-sessions`
 (default 2 NYSE sessions with nothing written); `-account` (the systemd unit
 instance name used to build the account's units, such as `trad-ira`; required
 for momentum journals);
-`-send-timeout` (default 30 seconds per send); `-repeat-interval` (default 30
+`-send-timeout` (default 30 seconds per send; a phone channel that gets no
+answer in time is not asked again that run: "Where alerts go"); `-repeat-interval` (default 30
 minutes; how often an unacknowledged Degraded, Halted or reconciliation alert
 that needs action is sent again; must be positive); `-ack-within` (default 10 minutes: how long
 an order to be sent may go unacknowledged by IBKR, from its commit, before an
