@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -349,22 +351,33 @@ func TestANestedKeyStatedTwiceIsRefused(t *testing.T) {
 	}
 }
 
-// growthOf is how many times longer load takes on the input of 8n keys than
-// on the input of n. Each input is built before any timing starts, so only
-// load is timed. A wall-clock ceiling fails on a slow or loaded runner; a
-// ratio does not, and it still separates a linear check (about 8) from a
-// quadratic one (about 64). The two sizes are timed in turn, five times each,
-// and the fastest of each kept, so a burst of runner load slows both or
-// neither. A measurement over linearGrowthLimit is taken again, up to three
-// times, and the lowest kept: load spikes come and go, a quadratic read's
-// growth does not. It also returns how many measurements it took.
+// growthOf is how many times more processor time load uses on the input of 8n
+// keys than on the input of n, for the linear-time checks on the repeated-key
+// read (docs/manual/journal-query.md, "Refused reports"). Each input is built
+// before any timing starts. A wall-clock ceiling fails on a slow or loaded
+// runner; a ratio does not, and it still separates a linear check (about 8)
+// from a quadratic one (about 64). The ratio is of the whole process's
+// processor time, not elapsed time: on a crowded runner a long timing waits
+// for the processor more often than a short one, which inflates an
+// elapsed-time ratio, while the work a load does is the same however long it
+// waits. The process's other threads (the collector, the race detector) are
+// counted too; a collection before each timing keeps the last timing's garbage
+// from being charged to the next, and the repeats below ride out background
+// work that remains. Nothing else in the process may be working during a
+// timing, so a test that uses growthOf never runs in parallel. The two sizes
+// are timed in turn, five times each, and the fastest of each kept, so a burst
+// of extra work slows both or neither. A measurement over linearGrowthLimit is
+// taken again, up to three times, and the lowest kept: bursts come and go, a
+// quadratic read's growth does not. It also returns how many measurements it
+// took.
 func growthOf(t *testing.T, n int, input func(keys int) []byte, load func(raw []byte)) (growth float64, attempts int) {
 	t.Helper()
 	smallRaw, largeRaw := input(n), input(8*n)
 	timed := func(raw []byte) time.Duration {
-		start := time.Now()
+		runtime.GC()
+		start := processorTime(t)
 		load(raw)
-		return time.Since(start)
+		return processorTime(t) - start
 	}
 	growth = math.Inf(1)
 	for attempt := range 3 {
@@ -374,14 +387,28 @@ func growthOf(t *testing.T, n int, input func(keys int) []byte, load func(raw []
 			small = min(small, timed(smallRaw))
 			large = min(large, timed(largeRaw))
 		}
-		ratio := float64(large) / float64(max(small, time.Microsecond))
-		t.Logf("attempt %d: eight times the keys took %.1f times as long", attempt+1, ratio)
+		if small < time.Microsecond || large < time.Microsecond {
+			t.Fatalf("a timing used under a microsecond of processor time (n: %v, 8n: %v), too little to measure growth", small, large)
+		}
+		ratio := float64(large) / float64(small)
+		t.Logf("attempt %d: eight times the keys used %.1f times the processor time", attempt+1, ratio)
 		growth = min(growth, ratio)
 		if growth <= linearGrowthLimit {
 			break
 		}
 	}
 	return growth, attempts
+}
+
+// processorTime is the processor time this test process has used so far,
+// in user and system mode together.
+func processorTime(t *testing.T) time.Duration {
+	t.Helper()
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		t.Fatalf("reading the processor time used: %v", err)
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
 // linearGrowthLimit is the most growthOf may report for a check to count as
@@ -408,7 +435,7 @@ func TestALargeObjectIsCheckedForRepeatsInLinearTime(t *testing.T) {
 		_, _ = journalquery.Load("journal", raw)
 	})
 	if growth > linearGrowthLimit {
-		t.Errorf("eight times the keys took %.1f times as long, want under %d (linear)", growth, linearGrowthLimit)
+		t.Errorf("eight times the keys used %.1f times the processor time, want under %d (linear)", growth, linearGrowthLimit)
 	}
 }
 
@@ -428,7 +455,7 @@ func TestARecordLineIsCheckedForRepeatsInLinearTime(t *testing.T) {
 			_, err = journalquery.Load("journal", raw)
 		})
 		if growth > linearGrowthLimit {
-			t.Errorf("%s: eight times the keys took %.1f times as long, want under %d (linear)", name, growth, linearGrowthLimit)
+			t.Errorf("%s: eight times the keys used %.1f times the processor time, want under %d (linear)", name, growth, linearGrowthLimit)
 		}
 		if err != nil {
 			t.Errorf("%s: %v, want the journal read", name, err)
