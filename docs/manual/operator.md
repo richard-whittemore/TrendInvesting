@@ -322,8 +322,9 @@ account's sale back to 98%.
    match the account, time, action and detail in `journal-query operator`.
 
    If the log holds **any** refusal mark (from rules 1.43.0), the report
-   withholds all four fields and the input type for every request, even
-   earlier ones ([Refused reports](journal-query.md#refused-reports)).
+   withholds all four fields, the input type and who recorded it for every
+   request, even earlier ones: every cell but `journal` and `seq` reads
+   `(withheld)` ([Refused reports](journal-query.md#refused-reports)).
    Read each indicated line privately on the server. For example, if the
    `journal` column says `<run>.log:line 8` for Boost, run
    `sudo -u ti-trader sed -n '8p' /var/lib/trend-investing/engines/boost/<run>.log`.
