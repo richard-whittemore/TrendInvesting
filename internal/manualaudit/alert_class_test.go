@@ -529,7 +529,8 @@ func alertKinds(t *testing.T, root string) map[string]map[report.Kind]bool {
 // The one pointer to an alert literal it reads is &Alert{...} returned as it
 // stands by a declared function. Every other address of an alert literal, or of
 // a name alertNames finds, is refused; a plain local name that only takes a
-// call's alert may be returned by address. Every other address of a value whose
+// call's alert, bound once where it is declared (boundOnceLocally), may be
+// returned by address. Every other address of a value whose
 // type holds an alert (holdsAlertType) is refused too, returned or not: a
 // field, an element, a parameter or a type parameter, whatever call it came
 // from. So is a pointer method selected on such a value, which takes its
@@ -684,7 +685,7 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 					// alert's; any other returned address lends a held one.
 					_, literal := n.X.(*ast.CompositeLit)
 					local, plain := n.X.(*ast.Ident)
-					freshReturn := returned[n] && (literal || plain && held[local.Name] && !written[local.Name])
+					freshReturn := returned[n] && (literal || plain && held[local.Name] && !written[local.Name] && boundOnceLocally(typed, decl, local))
 					if tv, typed := typed.Types[n.X]; typed && holdsAlertType(tv.Type, map[types.Type]bool{}) && !freshReturn {
 						cannot(n, "the address of a value holding an alert")
 					}
@@ -854,7 +855,12 @@ type typeCheckResult struct {
 func typeCheck(src source) (*types.Info, []error) {
 	typeCheckMu.Lock()
 	defer typeCheckMu.Unlock()
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	info := &types.Info{
+		Types:      map[ast.Expr]types.TypeAndValue{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+	}
 	if len(src.files) == 0 {
 		return info, nil
 	}
@@ -881,6 +887,37 @@ func typeErrorProblems(srcs ...source) (problems []string) {
 		}
 	}
 	return problems
+}
+
+// boundOnceLocally reports that id names a variable declared inside a
+// function, not at package level, and that decl, function literals included,
+// binds or writes it exactly once: where it is declared. A returned address of
+// such a name is a fresh copy no other code can change.
+func boundOnceLocally(info *types.Info, decl ast.Decl, id *ast.Ident) bool {
+	v, ok := info.Uses[id].(*types.Var)
+	if !ok || v.IsField() || v.Pkg() == nil || v.Parent() == nil || v.Parent() == v.Pkg().Scope() {
+		return false
+	}
+	bindings, declared := 0, false
+	ast.Inspect(decl, func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.UnaryExpr, *ast.CallExpr:
+			return true // an address taken or a method called is not a binding
+		}
+		for _, target := range writtenBy(n) {
+			root := rootName(target)
+			if root == nil {
+				continue
+			}
+			if info.Defs[root] == v {
+				bindings, declared = bindings+1, true
+			} else if info.Uses[root] == v {
+				bindings++
+			}
+		}
+		return true
+	})
+	return bindings == 1 && declared
 }
 
 // implicitAlertAddress reports a pointer-receiver method selected on a value,
@@ -1421,6 +1458,17 @@ func f() {
 	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
 	b := box{}
 	mutate(&b)
+}`,
+		"returned address of a package variable from a call": `var tmpl = report.HistoryUnavailableAlert()
+
+func f() *report.Alert {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	return &tmpl
+}`,
+		"returned address of a local a closure reassigns": `func f() (*report.Alert, func()) {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	a := report.HistoryUnavailableAlert()
+	return &a, func() { a = report.HistoryUnavailableAlert() }
 }`,
 		"returned address of a field": `type server struct{ pending report.Alert }
 
