@@ -565,6 +565,24 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				heldBack(e, sell)
 			}
 		case event.OrderRetiredEventType:
+			// A retirement the log marks refused retired nothing, and no
+			// later retirement of its order takes the attempt back, as the
+			// operator tool reads it (restart.ReadEndState; ADR 0027, note
+			// of 2026-12-17, "a refused venue report is marked in the log").
+			// The journal path reads the marks as the tool does: a mark
+			// beside it, damaged or not, refuses it, and so does one that
+			// names it from outside its group or names no input readably,
+			// where the tool refuses the log. The envelope-only reader takes
+			// any mark naming it as one (fail closed, AGENTS.md).
+			refused := marks.names(e.ID)
+			if reports.accepted != nil {
+				_, refused = reports.refusals[i]
+				refused = refused || reports.misplaced[e.ID] != nil || reports.unreadableID != nil
+			}
+			if refused {
+				incident.refusedRetirement(e)
+				continue
+			}
 			// An input the engine refused when it does not read, so it
 			// retired nothing (ADR 0015).
 			var p event.OrderRetiredPayload
