@@ -12,7 +12,10 @@ import (
 // TestMomentumManualCashReadingMatchesIRAConfigs keeps the owner's buy-budget
 // explanation tied to the shipped D5 choice (ADR 0026, point 2, "Budget").
 // Both IRA configs select total cash under owner decision 2026-11-02
-// (plan decision D5); paper trading must show IBKR acceptance.
+// (plan decision D5). The real Traditional IRA is a Cash account (drill
+// checklist, correction of 2026-11-29); under plan decision D5 it becomes
+// an IRA Margin account before live, and until then IBKR requires settled
+// cash, so the step must say a buy funded by unsettled proceeds is refused.
 func TestMomentumManualCashReadingMatchesIRAConfigs(t *testing.T) {
 	root := repoRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "docs", "manual", "momentum.md"))
@@ -60,9 +63,13 @@ func TestMomentumManualCashReadingMatchesIRAConfigs(t *testing.T) {
 		"after the sells finish",
 		"stays invested as in the backtest",
 		"1% cash buffer still applies",
-		"No Borrow Margin",
-		"IBKR's acceptance of a buy funded by unsettled proceeds is shown by paper trading",
-		"a refusal is an order refused",
+		"The IRA never borrows",
+		"if IBKR refuses a buy funded by unsettled proceeds, that is an order refused",
+		"The real Traditional IRA is a Cash account today",
+		"is to become an IRA Margin account before live, the owner's pending step",
+		"a cash account needs settled cash for its stock purchases",
+		"until the switch IBKR refuses a buy funded by unsettled proceeds",
+		"A paper fill cannot show which type the real account is",
 		"two in a row stop the month's buys",
 		"never a borrowing",
 		"`settled-cash` is the alternative",
