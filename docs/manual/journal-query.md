@@ -429,6 +429,15 @@ own synthetic report on an order it never sent (versions 3 and 5, see `engine.md
 shows as `synthetic-lifecycle-canceled`; it is never an execution, so it
 adds nothing to `fills`, `totals` or `positions`.
 
+A `planned` row's `note` is the order's tag. For a sale back to 98% the table
+does not show how the quantity was calculated. That is recorded only in the
+`sale` field of the `strategy.order.planned` record in the log (the snapshot
+it was sized from, the working sells, and the share limits). On the server,
+read it with
+`sudo -u ti-trader grep '"strategy.order.planned"' <durable log>`, and match
+its `client_order_id` to the `released` and lifecycle rows and to the order
+reference at IBKR.
+
 ## What can go wrong, and what the tool does
 
 The tool prints its error on one line and exits with status 1. It prints no

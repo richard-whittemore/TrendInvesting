@@ -10,8 +10,9 @@ import (
 )
 
 // KindSellIncomplete pages an unfinished momentum sell once per session.
-// Sells finish first, then buys fit settled cash; a cancellation can leave
-// unsold holdings (docs/manual/momentum.md, "What can go wrong"; ADR 0026).
+// Sells finish first, then buys fit the configured cash rule; a cancellation
+// can leave unsold holdings (docs/manual/momentum.md, "What can go wrong";
+// ADR 0026).
 const KindSellIncomplete Kind = "sell-incomplete"
 
 // IncompleteSellAlerts returns one urgent page for each released sell of a
