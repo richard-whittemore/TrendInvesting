@@ -151,8 +151,9 @@ func TestTheCorrectedRetiredNoticeIsToldAfterThePlainOneWasDelivered(t *testing.
 }
 
 // TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance: a venue
-// report whose payload does not read, or names no readable client order ID,
-// may be about any order, so no retired order in that log can be said to
+// report whose payload does not read, names no readable client order ID, or
+// states that key twice or in another case (which encoding/json would match
+// without regard to case, keeping the last; ADR 0015), may be about any order, so no retired order in that log can be said to
 // have reached no venue (fail closed, AGENTS.md;
 // docs/manual/order-lifecycle.md). Well-formed reports naming other orders
 // leave the plain notice as it is.
@@ -162,12 +163,16 @@ func TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance(t *testing.
 		payload  string
 		cautious bool
 	}{
-		"lifecycle not JSON":         {event.OrderLifecycleEventType, `{"client_order_id": "tw-1"`, true},
-		"fill not JSON":              {event.FillEventType, `not json`, true},
-		"client order ID a number":   {event.OrderLifecycleEventType, `{"client_order_id": 5}`, true},
-		"client order ID empty":      {event.FillEventType, `{"client_order_id": ""}`, true},
-		"client order ID missing":    {event.OrderLifecycleEventType, `{"account_id": "joint"}`, true},
-		"another order, well-formed": {event.OrderLifecycleEventType, `{"client_order_id": "tw-9"}`, false},
+		"lifecycle not JSON":           {event.OrderLifecycleEventType, `{"client_order_id": "tw-1"`, true},
+		"value not JSON":               {event.FillEventType, `{"client_order_id": "tw-9", "fill": }`, true},
+		"fill not JSON":                {event.FillEventType, `not json`, true},
+		"client order ID a number":     {event.OrderLifecycleEventType, `{"client_order_id": 5}`, true},
+		"client order ID empty":        {event.FillEventType, `{"client_order_id": ""}`, true},
+		"client order ID missing":      {event.OrderLifecycleEventType, `{"account_id": "joint"}`, true},
+		"client order ID stated twice": {event.OrderLifecycleEventType, `{"client_order_id": "tw-1", "client_order_id": "tw-9"}`, true},
+		"client order ID mis-cased":    {event.FillEventType, `{"Client_Order_ID": "tw-9"}`, true},
+		"both casings stated":          {event.OrderLifecycleEventType, `{"Client_Order_ID": "tw-1", "client_order_id": "tw-9"}`, true},
+		"another order, well-formed":   {event.OrderLifecycleEventType, `{"client_order_id": "tw-9", "fill": {"client_order_id": "x"}}`, false},
 	} {
 		for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
 			t.Run(strategy+"/"+name, func(t *testing.T) {

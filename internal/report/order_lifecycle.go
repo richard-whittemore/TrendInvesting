@@ -310,8 +310,15 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 // loosely, as the day's summary reads it, so a report at a version not read,
 // or that does not validate, still counts as the venue's word on its order;
 // "" when its payload does not read as JSON or names no client order ID as
-// a non-empty string, a report that may then be about any order.
+// a non-empty string, a report that may then be about any order. A payload
+// whose top level states client_order_id twice, or in another case, is read
+// as naming none: encoding/json matches a key without regard to case and
+// keeps the last of a repeated key, so another copy could name an order the
+// decoded one does not (fail closed, ADR 0015).
 func reportNames(e event.Envelope) string {
+	if !clientOrderIDStatedOnce(e.Payload) {
+		return ""
+	}
 	var named struct {
 		ClientOrderID string `json:"client_order_id"`
 	}
@@ -319,6 +326,36 @@ func reportNames(e event.Envelope) string {
 		return ""
 	}
 	return named.ClientOrderID
+}
+
+// clientOrderIDStatedOnce reports whether raw is a JSON object whose top
+// level states client_order_id exactly once, spelt exactly, and no key that
+// matches it in another case. Only the top-level object's keys are read;
+// each value is skipped whole.
+func clientOrderIDStatedOnce(raw []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	stated := 0
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		key, _ := token.(string)
+		if strings.EqualFold(key, "client_order_id") {
+			if key != "client_order_id" {
+				return false
+			}
+			stated++
+		}
+		var skipped json.RawMessage
+		if decoder.Decode(&skipped) != nil {
+			return false
+		}
+	}
+	return stated == 1
 }
 
 // endSynthetic reads a dry-run engine's synthetic report on an order it
