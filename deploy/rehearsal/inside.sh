@@ -470,7 +470,7 @@ chmod 0755 "$sysd/systemctl"
 # so a stand-in journalctl answers with a completed login and a restored link.
 cat >"$sysd/journalctl" <<'SH'
 #!/bin/sh
-echo "2026-01-01T00:00:00+0000 host ibc[1]: Login has completed"
+echo "2026-01-01T00:00:00+0000 host ibc[1]: IBC: Login has completed"
 echo "2026-01-01T00:00:00+0000 host adapter[2]: ibkr link state=connected reason=restored"
 SH
 chmod 0755 "$sysd/journalctl"
