@@ -199,6 +199,22 @@ func TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent(t *testing.T
 					Side: o.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at})
 		},
 		"fill": func(s *stream, o event.OrderReleasedPayload, at time.Time) { s.filled(o, o.Quantity, at) },
+		"fill with a repeated ID": func(s *stream, _ event.OrderReleasedPayload, at time.Time) {
+			s.add(event.FillEventType, event.FillTargetWeightVersion, "fill", at,
+				json.RawMessage(`{"client_order_id":"tw-a","client_order_id":"other"}`))
+		},
+		"status with a repeated ID": func(s *stream, _ event.OrderReleasedPayload, at time.Time) {
+			s.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ack", at,
+				json.RawMessage(`{"client_order_id":"tw-a","CLIENT_ORDER_ID":"other"}`))
+		},
+		"status without a readable ID": func(s *stream, _ event.OrderReleasedPayload, at time.Time) {
+			s.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ack", at,
+				json.RawMessage(`{"status":"submitted"}`))
+		},
+		"fill with a mis-cased ID": func(s *stream, _ event.OrderReleasedPayload, at time.Time) {
+			s.add(event.FillEventType, event.FillTargetWeightVersion, "fill", at,
+				json.RawMessage(`{"CLIENT_ORDER_ID":"other"}`))
+		},
 		// The Boost fill rule refuses it, and it still names the order.
 		"fill past the order's quantity": func(s *stream, o event.OrderReleasedPayload, at time.Time) { s.filled(o, o.Quantity+1, at) },
 	} {

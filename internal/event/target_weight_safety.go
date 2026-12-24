@@ -1,7 +1,6 @@
 package event
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -40,7 +39,7 @@ func (p *KillSwitchPayload) UnmarshalJSON(raw []byte) error {
 		plain
 		Engaged *bool `json:"engaged"`
 	}
-	if err := json.Unmarshal(raw, &stated); err != nil {
+	if err := unmarshalUnique(raw, "kill switch payload", &stated); err != nil {
 		return err
 	}
 	if stated.Engaged == nil {
@@ -209,7 +208,7 @@ const CashDriftBound = 0.01
 // silence the alarm's missing-reading rule (plan.md section 5). A missing or
 // null open_orders or positions decodes as unstated, which Validate refuses
 // unless that component is marked unreadable (ADR 0019, "An unavailable balance is not
-// zero"). A top-level key stated twice is refused (refuseDuplicateKeys). A net
+// zero"). A key repeated in any object is refused (ADR 0015). A net
 // liquidation or excess liquidity left out or null is that component's
 // unreadable reading, as if the producer had listed it, and the rest of the
 // snapshot is kept. The figure at the read is never cleared: stated, even as
@@ -217,9 +216,6 @@ const CashDriftBound = 0.01
 // snapshot is refused, so an as-of-close snapshot is not rewritten into
 // another.
 func (p *BrokerSnapshotPayload) UnmarshalJSON(raw []byte) error {
-	if err := refuseDuplicateKeys(raw, "broker snapshot payload"); err != nil {
-		return err
-	}
 	type plain BrokerSnapshotPayload
 	var stated struct {
 		plain
@@ -228,7 +224,7 @@ func (p *BrokerSnapshotPayload) UnmarshalJSON(raw []byte) error {
 		ExcessLiquidity    *float64 `json:"excess_liquidity"`
 		ReadNetLiquidation *float64 `json:"read_net_liquidation"`
 	}
-	if err := json.Unmarshal(raw, &stated); err != nil {
+	if err := unmarshalUnique(raw, "broker snapshot payload", &stated); err != nil {
 		return err
 	}
 	if stated.MarketOpen == nil {

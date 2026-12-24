@@ -1,7 +1,6 @@
 package event
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -138,16 +137,22 @@ type AccountCashSnapshotPayload struct {
 // UnmarshalJSON preserves a missing total-cash field as unreadable rather
 // than zero (ADR 0019). Go-built payloads still explicitly marshal zero.
 func (p *AccountCashSnapshotPayload) UnmarshalJSON(raw []byte) error {
-	type alias AccountCashSnapshotPayload
+	// Embedding AccountPositionsSnapshotPayload itself would promote its
+	// UnmarshalJSON method and silently skip both cash fields (ADR 0019).
+	type positions AccountPositionsSnapshotPayload
 	var decoded struct {
-		alias
-		TotalCash *float64 `json:"total_cash"`
+		positions
+		SettledCash *float64 `json:"settled_cash"`
+		TotalCash   *float64 `json:"total_cash"`
 	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
+	if err := unmarshalUnique(raw, "account cash snapshot payload", &decoded); err != nil {
 		return err
 	}
-	*p = AccountCashSnapshotPayload(decoded.alias)
-	p.totalCashMissing = decoded.TotalCash == nil
+	*p = AccountCashSnapshotPayload{
+		AccountPositionsSnapshotPayload: AccountPositionsSnapshotPayload(decoded.positions),
+		SettledCash:                     decoded.SettledCash,
+		totalCashMissing:                decoded.TotalCash == nil,
+	}
 	if decoded.TotalCash != nil {
 		p.TotalCash = *decoded.TotalCash
 	}

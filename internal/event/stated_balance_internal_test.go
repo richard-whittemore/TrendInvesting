@@ -23,3 +23,25 @@ func TestRefuseDuplicateKeysRefusesWhatItMeetsAsMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestDuplicateScanConsumesEachNestedValue(t *testing.T) {
+	for _, raw := range []string{`{"a":[1,]}`, `{"a":[{}`, `{"a":{"x":1]`, `{"a":{"x":1,"X":2}}`} {
+		if err := RefuseDuplicatePayloadKeys([]byte(raw), "test"); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	if err := RefuseDuplicatePayloadKeys([]byte(`{"a":[1e999,{},[],null,true,"x"]}`), "test"); err != nil {
+		t.Errorf("the key scan interpreted a number as a float: %v", err)
+	}
+}
+
+// A refused payload remains evidence in an unambiguous envelope (ADR 0027).
+func TestTopLevelScanLeavesPayloadToItsReader(t *testing.T) {
+	raw := []byte(`{"payload":{"price":1,"price":2}}`)
+	if err := RefuseDuplicateKeys(raw, "envelope"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RefuseDuplicatePayloadKeys(raw, "payload"); err == nil {
+		t.Fatal("the recursive scan accepted a repeated price")
+	}
+}

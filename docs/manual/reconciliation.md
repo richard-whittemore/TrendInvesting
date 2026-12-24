@@ -356,9 +356,11 @@ engine refuses two records outright:
 - a broker snapshot that leaves net liquidation out but states IBKR's figure
   at the read (`read_net_liquidation`), as it refuses one that lists net
   liquidation unreadable beside that figure;
-- any record of either kind that states a top-level field twice, including
-  in another letter case. The engine would otherwise use whichever copy came
-  last.
+- either record if any object in it states a field twice, even in another
+  letter case or inside a list (for example, two quantities in one position).
+
+The engine applies the same check to margin readings, account snapshots,
+fills, order status reports and operator records.
 
 The journal keeps the record's bytes as they arrived. No writer in this
 project sends a missing balance or a repeated field, so these rules guard

@@ -1,7 +1,6 @@
 package event
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -47,7 +46,7 @@ func (p *MarginReadingPayload) UnmarshalJSON(raw []byte) error {
 		NetLiquidation  *float64 `json:"net_liquidation"`
 		ExcessLiquidity *float64 `json:"excess_liquidity"`
 	}
-	if err := json.Unmarshal(raw, &stated); err != nil {
+	if err := unmarshalUnique(raw, "margin reading payload", &stated); err != nil {
 		return err
 	}
 	if stated.NetLiquidation == nil || stated.ExcessLiquidity == nil {

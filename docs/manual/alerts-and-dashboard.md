@@ -2633,7 +2633,9 @@ account or does not follow the last accepted snapshot replaces none of them.
   retirement was wrong: the line then says "released (send requested)" and
   "retired as session over, but IBKR reported on it: check IBKR". The urgent
   "venue report ... not read" page comes with it, whether or not the report
-  matches the order as released.
+  matches the order as released. As in the retirement notice, if a report
+  omits the client order ID, repeats it, spells its key in another case or
+  gives no readable ID, the summary warns you to check every retired order.
   A retirement the engine
   refused, such as one of an order IBKR had already reported on, changes
   nothing: on the release's day the order still says "released (send

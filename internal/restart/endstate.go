@@ -603,6 +603,10 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 		}
 		return decode(env, &event.LimitOrderLifecyclePayload{})
 	case env.Type == event.BrokerSnapshotEventType:
+		// This partial reading bypasses BrokerSnapshotPayload.UnmarshalJSON.
+		if err := event.RefuseDuplicatePayloadKeys(env.Payload, "broker snapshot payload"); err != nil {
+			return fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+		}
 		var p struct {
 			AccountID  string `json:"account_id"`
 			OpenOrders []struct {

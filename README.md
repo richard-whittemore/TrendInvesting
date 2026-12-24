@@ -103,10 +103,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   total cash or a broker snapshot omits net liquidation or excess liquidity,
   or sends the figure as `null`, the engine uses the rest of the record.
   It refuses a snapshot that leaves net liquidation out but states IBKR's
-  figure at the read. It also refuses a record of either kind that repeats
-  a top-level field. A field repeated inside a nested row, such as a
-  position, is not yet refused
-  (`docs/manual/reconciliation.md`).
+  figure at the read. It also refuses either record if an object repeats
+  a field, even in another letter case or inside a [position or open
+  order](docs/manual/reconciliation.md#what-the-adapter-sends).
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log or one with a refusal mark it cannot validate.

@@ -1,7 +1,6 @@
 package event
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -90,7 +89,7 @@ func (p *AccountSnapshotPayload) UnmarshalJSON(data []byte) error {
 		alias
 		AvailableCash *float64 `json:"available_cash"`
 	}
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := unmarshalUnique(data, "account snapshot payload", &decoded); err != nil {
 		return err
 	}
 	*p = AccountSnapshotPayload(decoded.alias)

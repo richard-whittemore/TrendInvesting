@@ -1125,3 +1125,18 @@ func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 		}
 	}
 }
+
+// A listing with two client order IDs cannot clear the way for another
+// sale of the incident (ADR 0019, amended 2026-10-15).
+func TestSaleAttemptRefusesAmbiguousBrokerListing(t *testing.T) {
+	const sale = "joint-sale-1"
+	listing := saleListed(t, sale)
+	listing.Envelope.Payload = []byte(strings.Replace(string(listing.Envelope.Payload),
+		`"client_order_id":"joint-sale-1"`, `"client_order_id":"joint-sale-1","CLIENT_ORDER_ID":"other"`, 1))
+	listing.Envelope.PayloadHash = event.HashPayload(listing.Envelope.Payload)
+	entries := append(endedWithAnUnsentSale(t), listing, retiredEntry(t, sale))
+	_, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	if err == nil || !strings.Contains(err.Error(), "is stated more than once") {
+		t.Fatalf("ReadEndState = %v, want the repeated client order ID refused", err)
+	}
+}

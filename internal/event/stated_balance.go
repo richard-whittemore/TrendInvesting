@@ -6,47 +6,89 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 )
 
-// refuseDuplicateKeys refuses a JSON object that states any top-level key
-// twice. encoding/json matches keys case-insensitively, folding Unicode as
-// strings.EqualFold does (so "TOTAL_CASH" and "total_caſh" both set
-// total_cash), and keeps the last copy: a payload stating a balance, its
-// currency or its unreadable list twice would decide on whichever copy came
-// last. Such evidence is ambiguous, so it is refused rather than read (ADR
-// 0019, "An unavailable balance is not zero"; ADR 0015, fail closed). A value
-// that is not an object, and the syntax of the whole value, are left to the
-// caller's decoder (encoding/json checks it before calling UnmarshalJSON);
-// what this scan meets as malformed it refuses.
+// RefuseDuplicatePayloadKeys refuses repeated keys in any object in a payload,
+// including rows inside arrays. Each object has its own keys. A reader
+// must never choose between two statements of a balance or position by
+// their order (ADR 0015, ADR 0019, "An unavailable balance is not zero").
+// The caller's decoder still checks the whole value and its type.
+func RefuseDuplicatePayloadKeys(raw []byte, what string) error {
+	return keyScan{recursive: true}.check(raw, what)
+}
+
+// refuseDuplicateKeys leaves the contents of each field to its own
+// reader. In particular a durable log can hold a refused payload verbatim
+// without making the envelope itself ambiguous (ADR 0027).
 func refuseDuplicateKeys(raw []byte, what string) error {
+	return keyScan{}.check(raw, what)
+}
+
+// A partial reader can check just the one field it uses (VenueReportNames).
+type keyScan struct {
+	recursive bool
+	only      string
+}
+
+func (s keyScan) check(raw []byte, what string) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
-	open, err := decoder.Token()
-	if err != nil {
+	decoder.UseNumber()
+	if err := s.value(decoder); err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	if open != json.Delim('{') {
+	return nil
+}
+
+func (s keyScan) value(decoder *json.Decoder) error {
+	open, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	object := open == json.Delim('{')
+	if !object && (!s.recursive || open != json.Delim('[')) {
 		return nil
 	}
-	var seen []string
+	seen := make(map[string]string)
 	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		// Inside an object the decoder yields a key here or fails above.
-		key, _ := token.(string)
-		for _, earlier := range seen {
-			if strings.EqualFold(earlier, key) {
-				return fmt.Errorf("%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", what, key, earlier)
+		if object {
+			token, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			// Inside an object the decoder yields a key here or fails above.
+			key, _ := token.(string)
+			if s.only == "" || strings.EqualFold(s.only, key) {
+				folded := strings.Map(foldKeyRune, key)
+				if earlier, ok := seen[folded]; ok {
+					return fmt.Errorf("key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", key, earlier)
+				}
+				seen[folded] = key
 			}
 		}
-		seen = append(seen, key)
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return fmt.Errorf("%s: %w", what, err)
+		if s.recursive {
+			err = s.value(decoder)
+		} else {
+			var skipped json.RawMessage
+			err = decoder.Decode(&skipped)
+		}
+		if err != nil {
+			return err
 		}
 	}
-	return nil
+	_, err = decoder.Token() // the matching closing delimiter
+	return err
+}
+
+// foldKeyRune chooses the least rune in a Unicode simple fold cycle. This
+// matches encoding/json's strings.EqualFold (including ſ and S) without
+// comparing each key to every earlier one in a large object.
+func foldKeyRune(r rune) rune {
+	least := r
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		least = min(least, f)
+	}
+	return least
 }
 
 // withUnstated returns unreadable with component, which it does not list,

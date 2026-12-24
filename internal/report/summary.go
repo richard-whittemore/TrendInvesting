@@ -755,7 +755,6 @@ func (s *Summary) markRetired(index map[string]int, retirements map[string]bool,
 		return
 	}
 	var entries []journal.Entry
-	reported := map[string]bool{}
 	for _, e := range envelopes {
 		if !e.EventTime.Before(end) {
 			continue
@@ -770,16 +769,8 @@ func (s *Summary) markRetired(index map[string]int, retirements map[string]bool,
 		// marked retired. A dry-run's synthetic report is taken as an input
 		// nothing reads: a dry-run order is never retired.
 		kind := journal.KindInput
-		switch e.Type {
-		case event.OrderReleasedEventType, event.InputRefusedEventType:
+		if e.Type == event.OrderReleasedEventType || e.Type == event.InputRefusedEventType {
 			kind = journal.KindDecision
-		case event.OrderLifecycleEventType, event.FillEventType:
-			var named struct {
-				ClientOrderID string `json:"client_order_id"`
-			}
-			if json.Unmarshal(e.Payload, &named) == nil {
-				reported[named.ClientOrderID] = true
-			}
 		}
 		entries = append(entries, journal.Entry{Kind: kind, Envelope: e})
 	}
@@ -794,7 +785,9 @@ func (s *Summary) markRetired(index map[string]int, retirements map[string]bool,
 		}
 		line := s.order(index, o.ClientOrderID, o.InstrumentID, o.Side, o.Quantity, o.QuantityScale, o.LimitPrice)
 		line.Status, line.Reason, line.Send = OrderRetired, o.Retirement, o.Send
-		if reported[o.ClientOrderID] {
+		// Use the retirement notice's reading of an ambiguous report
+		// (docs/manual/alerts-and-dashboard.md, "Reading the figures").
+		if o.venueReported {
 			line.Status, line.Reason = OrderReleased, "retired as "+o.Retirement+", but IBKR reported on it: check IBKR"
 		}
 	}

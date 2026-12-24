@@ -17,8 +17,8 @@ import (
 // amended 2026-10-22; fail closed, AGENTS.md), whatever account the report
 // states.
 //
-// A report that states no such ID, a blank one or one that does not read may
-// be about any order released before it, so names holds every one. So may one
+// A report with a repeated, missing, blank or unreadable ID may be about
+// any order released before it, so names holds every one. So may one
 // whose ID matches no order the run had released: the ID may be damaged (cut
 // short, a trailing space). ADR 0026, point 2, "Boost", clarified 2026-12-16,
 // states both cases. An order released later is never named: the caller asks
@@ -32,7 +32,9 @@ func VenueReportNames(in Envelope, released func(clientOrderID string) bool) (na
 	var p struct {
 		ClientOrderID string `json:"client_order_id"`
 	}
-	if err := json.Unmarshal(in.Payload, &p); err != nil || strings.TrimSpace(p.ClientOrderID) == "" || !released(p.ClientOrderID) {
+	idKeys := keyScan{only: "client_order_id"}
+	if idKeys.check(in.Payload, in.Type) != nil || json.Unmarshal(in.Payload, &p) != nil ||
+		strings.TrimSpace(p.ClientOrderID) == "" || !released(p.ClientOrderID) {
 		return func(string) bool { return true }, true
 	}
 	return func(id string) bool { return id == p.ClientOrderID }, true
