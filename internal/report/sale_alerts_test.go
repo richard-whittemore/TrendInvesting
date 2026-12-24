@@ -849,7 +849,8 @@ func TestAnUnreadablePlanRefusesTheAlerts(t *testing.T) {
 func TestAMarginAlarmWithNoRatioSaysWhy(t *testing.T) {
 	s := newStream(t)
 	noReading := event.MarginAlarmPayload{AccountID: "joint", SnapshotID: "broker:n", AsOf: day(0), Level: event.MarginAlarmUrgent,
-		Cause: event.MarginAlarmCauseNoReading, Warning: 0.4, Urgent: 0.2, StaleMinutes: 30, Detail: "no reading"}
+		Cause: event.MarginAlarmCauseNoReading, Warning: 0.4, Urgent: 0.2, StaleMinutes: 30,
+		Detail: "no excess liquidity reading for 30 minutes while the market is open"}
 	s.add(event.MarginAlarmEventType, event.MarginAlarmSchemaVersion, "alarm:n1", day(0), noReading)
 	noReading.LastReadingAt, noReading.LastReadingSet = day(0).Add(-time.Hour), true
 	s.add(event.MarginAlarmEventType, event.MarginAlarmSchemaVersion, "alarm:n2", day(1), noReading)
@@ -873,6 +874,9 @@ func TestAMarginAlarmWithNoRatioSaysWhy(t *testing.T) {
 		if contains(got[i].Body, "for 30 minutes while the market is open") || !contains(got[i].Body, "counts closed-market hours") {
 			t.Errorf("alert %d overstates the gap: %q", i, got[i].Body)
 		}
+	}
+	if contains(got[0].Body, "  ") {
+		t.Errorf("a page without the engine's detail keeps a double space: %q", got[0].Body)
 	}
 	if !contains(got[0].Body, "none in this run") {
 		t.Errorf("a run with no reading yet says %q", got[0].Body)

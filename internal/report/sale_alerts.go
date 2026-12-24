@@ -24,6 +24,7 @@ import (
 func marginAlarmAlert(account, instance string, e event.Envelope, p event.MarginAlarmPayload, fromReading, waits bool, attempt attemptAdvice) Alert {
 	severity := Routine
 	var reading string
+	detail := p.Detail + " "
 	switch p.Cause {
 	case event.MarginAlarmCauseNoReading:
 		// The alarm fires on a full snapshot taken with the market open that
@@ -35,6 +36,10 @@ func marginAlarmAlert(account, instance string, e event.Envelope, p event.Margin
 		if p.LastReadingSet {
 			last, after = p.LastReadingAt.UTC().Format(time.RFC3339), "the latest reading"
 		}
+		// The engine's recorded detail for this cause states the gap as the
+		// stale period exactly, which the reading above corrects, so the page
+		// leaves it out rather than say both.
+		detail = ""
 		reading = fmt.Sprintf("a full IBKR snapshot taken while the market is open could not read Excess Liquidity or net liquidation, at least %d minutes after %s (last reading: %s; that time counts closed-market hours too, so it can be far longer than %d minutes)", p.StaleMinutes, after, last, p.StaleMinutes)
 	case event.MarginAlarmCauseNonPositive:
 		reading = fmt.Sprintf("a net liquidation of %.2f, zero or less", p.NetLiquidation)
@@ -60,8 +65,8 @@ func marginAlarmAlert(account, instance string, e event.Envelope, p event.Margin
 	return Alert{
 		Key: "margin-alarm:" + e.ID + "@" + account, Kind: KindMarginAlarm, Severity: severity, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: margin cushion %s", account, p.Level),
-		Body: fmt.Sprintf("The margin-cushion alarm is %s since %s: %s (%s; %s %s). %s %s",
-			p.Level, p.AsOf.UTC().Format(time.RFC3339), reading, thresholds, source, p.SnapshotID, p.Detail, action),
+		Body: fmt.Sprintf("The margin-cushion alarm is %s since %s: %s (%s; %s %s). %s%s",
+			p.Level, p.AsOf.UTC().Format(time.RFC3339), reading, thresholds, source, p.SnapshotID, detail, action),
 	}
 }
 
