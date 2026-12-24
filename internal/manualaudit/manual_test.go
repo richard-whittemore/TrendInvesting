@@ -1314,11 +1314,12 @@ func alerts(account string) Alert {
 // or is followed by ". " or "; " and a qualification. A qualification names no
 // class and does not say "class", apart from the conditional one written here in
 // full. The alert cell names no class and has no word "class", so a row states
-// one class. Each cell is read twice, with HTML entities decoded: as written,
-// and with HTML tags, comments and Markdown link targets removed, invisible
-// format characters dropped from both. A class name
-// is looked for in each reading's letters alone, so markup and punctuation
-// cannot split it, and a row is refused if either reading names one.
+// one class. Each cell is read twice, with HTML entities decoded and invisible
+// format characters dropped: as written, and with simple markup removed (an
+// HTML tag or comment up to its first ">", an inline link target up to its
+// first ")"). A class name is looked for in each reading's letters alone, and a
+// row is refused if either reading names one. Markup that quotes or nests those
+// characters, and reference-style links, are not removed.
 func alertRowHasClass(row string) bool {
 	c := cells(row)
 	if len(c) != 2 || namesPagingClass(c[0]) || saysClass(c[0]) {
@@ -1348,8 +1349,8 @@ var (
 )
 
 // readings is text with HTML entities decoded and invisible format characters
-// (soft hyphens, zero-width spaces) dropped, as written and with HTML tags,
-// comments and Markdown link targets removed.
+// (soft hyphens, zero-width spaces) dropped, as written and with simple HTML
+// tags, comments and inline link targets removed (see alertRowHasClass).
 func readings(text string) []string {
 	decoded := invisibleFormat.ReplaceAllString(html.UnescapeString(text), "")
 	return []string{decoded, unrenderedMarkup.ReplaceAllString(decoded, "")}
