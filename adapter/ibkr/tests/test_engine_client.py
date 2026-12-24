@@ -42,8 +42,9 @@ def reply_line(req, payload=b'{"decisions":[]}', drop=(), **overrides):
 
 RELEASE = b'{"decisions":[{"type":"order.released","payload":{"client_order_id":"tw-x","quantity":1}}]}'
 BENIGN = b'{"decisions":[]}'
-# Every wait in the stand-in engine's thread, and the test's wait for that
-# thread to end, is bounded: a test never hangs on a peer that misbehaves.
+# Every socket wait in the stand-in engine's thread (a held answer waits up
+# to HOLD instead), and the test's wait for that thread to end, is bounded: a
+# test never hangs on a peer that misbehaves.
 SERVER_WAIT = 5
 # How long a held reply is kept back: well past the client's own timeout in
 # the held-reply test, and past SERVER_WAIT, so a client that ignored its
@@ -106,9 +107,10 @@ class EngineClientTests(unittest.TestCase):
     def serve(self, *answers):
         """Serve one connection, answering each request with the next of answers (bytes, or a callable of it).
 
-        An answer of None closes the connection without a reply. Every wait in
-        the server's thread is bounded by SERVER_WAIT, and the test ends only
-        once that thread has ended (checked at cleanup, itself bounded).
+        An answer of None closes the connection without a reply. Every socket
+        wait in the server's thread is bounded by SERVER_WAIT (a held answer by
+        HOLD), and the test ends only once that thread has ended (checked at
+        cleanup, itself bounded).
         """
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.addCleanup(server.close)
@@ -148,9 +150,10 @@ class EngineClientTests(unittest.TestCase):
                 SERVER_WAIT))
         self.addCleanup(ended)
 
-    def held(self, release):
-        """An answer that keeps the connection open with no reply until release is set (at most HOLD seconds)."""
+    def held(self, release, holding):
+        """An answer that sets holding, then keeps the connection open with no reply until release is set (at most HOLD seconds)."""
         def answer(req):
+            holding.set()
             release.wait(HOLD)
         return answer
 
@@ -326,7 +329,8 @@ class EngineClientTests(unittest.TestCase):
         # nothing the adapter still waits on (ADR 0014: nothing pairs a reply
         # with its request beyond order).
         release = threading.Event()
-        self.serve(self.held(release), reply_line)
+        holding = threading.Event()
+        self.serve(self.held(release, holding), reply_line)
         # Cleanups run last-added first: the hold is let go before the
         # server's thread is joined.
         self.addCleanup(release.set)
@@ -336,7 +340,10 @@ class EngineClientTests(unittest.TestCase):
         with self.assertRaises(EngineUnavailable) as caught:
             client.decide(INPUT)
         elapsed = time.monotonic() - started
-        self.assertFalse(release.is_set(), "the engine still held the connection open when the client gave up")
+        # The client may give up before the stand-in has read the input on a
+        # busy machine; wait (bounded) until it holds, so the input count
+        # below is not a race.
+        self.assertTrue(holding.wait(SERVER_WAIT), "the stand-in engine never received the input")
         self.assertIn("timed out", str(caught.exception))
         self.assertNotIn("closed the connection", str(caught.exception))
         self.assertLess(elapsed, SERVER_WAIT, "the client gave up at its own timeout, not the engine's hold")
