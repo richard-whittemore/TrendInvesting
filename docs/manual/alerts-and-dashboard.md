@@ -825,41 +825,41 @@ The delivery rules:
   taken it. One channel working does not make up for another failing.
 - A channel that failed is retried on the next run, and only that channel.
   A channel that already took the alert is not sent it again.
+- In each run the reporter sends urgent account alerts before routine ones,
+  keeping the original order within each severity. This includes urgent
+  overdue-order warnings. The state-at-start page still comes first for a
+  new channel. The unit, clock and Gateway checks send their pages separately
+  after the account alerts.
 - Each phone send gets its full `-send-timeout` (default 30 seconds). The reporter
   stops asking ntfy or Pushover for the rest of the run after **one request
-  with no answer** (a timeout or transport failure) or **two slow answers**
-  on that channel. An answer is slow if it takes more than half the timeout
-  (over 15 seconds by default). Both successes and HTTP errors such as a
-  proxy's 502 or 504 count. Faster answers neither count nor reset the
-  count, so a healthy channel gets every alert however many are due.
-  The reporter saves a successful delivery even on the second slow
-  answer. An HTTP error leaves that alert due.
+  with no answer** (a timeout or transport failure) or **two slow or
+  unsuccessful answers** on that channel, in any combination. An answer is
+  slow if it takes more than half the timeout (over 15 seconds by default).
+  A failure, such as a proxy's 502 or an invalid Pushover acknowledgement,
+  counts even if it comes back immediately. A slow failure counts once.
+  Fast successes neither count nor reset the count. The reporter saves a
+  successful delivery even on the second counted answer. A failed send
+  leaves that alert due. Pushover sends and cancellations share one count.
+  A cancellation succeeds if Pushover says the receipt is already gone.
 
   Later sends, including unit pages and reminders, and Pushover cancels
   fail immediately on that channel. The log says "not tried: ntfy failed
-  earlier in this firing (...)" or "not tried: ntfy answered slowly twice
-  earlier in this firing (...)" (or "pushover"). The other channels keep
-  working. At the next run the count starts over and each channel is
+  earlier in this firing (...)" or "not tried: ntfy answered slowly or
+  unsuccessfully twice earlier in this firing" (or "pushover"). The other
+  channels keep working. At the next run the count starts over and each channel is
   retried for the alerts still due that it has yet to take. While a channel
-  stays slow, that can take several runs; an alert whose cause has ended in
-  the meantime is not sent.
+  stays slow, that can take several runs. An alert whose cause has ended in
+  the meantime may no longer be due.
 
   **Known limits.** The reporter sets a phone channel aside for one firing
-  and tries alerts in the same order each firing. If the same first alerts
-  keep failing slowly, later alerts on that channel, such as a Halted alert
-  or a failed-unit page, can wait several firings. With both phone channels
+  and tries alerts in the same order each firing. If the same first urgent
+  alerts keep failing, later alerts on that channel, such as a Halted alert
+  or a failed-unit page, can wait indefinitely. With both phone channels
   set aside, an overdue-order warning that clears before the next firing
   may never reach your phone. The dashboard lists the order only while it
   is still waiting, so it is gone after it clears. A lasting record exists
   only if the GitHub channel is set up, has not stopped for that run, and
   created its issue.
-  Error responses that arrive just under half the timeout don't count
-  toward the two slow answers. Nothing bounds their total time, so many of
-  them can use up all of the service's four minutes in one firing, and
-  systemd then stops the run before the unit, clock and Gateway checks.
-  A planned capital-safety
-  follow-up will send urgent and new incidents first after a set-aside
-  and address the time spent waiting for those errors.
 
   GitHub stops for the run on a failed listing, a deadline, a rate limit,
   a server error or a request that gets no answer. A 4xx answer to one
@@ -868,13 +868,14 @@ The delivery rules:
   Issues", below).
 
   At the default timeout, a stalled request costs at most 30 seconds, and
-  two slow answers at most about 60 seconds per phone channel. With GitHub's
-  30 seconds, the requests that stop a channel use at most about
+  two slow or unsuccessful answers cost at most about 60 seconds per phone
+  channel. With GitHub's 30 seconds, the requests that stop a channel
+  use at most about
   60 + 60 + 30 = 150 seconds of the reporter's 4-minute `TimeoutStartSec`
-  ("When the reporter runs"). That is not a bound on the whole run: answers
-  that take half the timeout or less are not counted and have no combined
-  limit, and the unit, clock and Gateway checks have their own limits. A run
-  that goes past 4 minutes is stopped by systemd; every delivery is saved as
+  ("When the reporter runs"). The whole run can take longer. Successful
+  answers that take half the timeout or less have no combined limit, and
+  the unit, clock and Gateway checks have their own limits. A run
+  that goes past 4 minutes is stopped by systemd. Every delivery is saved as
   it is taken, so the next run carries on, and the outside heartbeat pages
   if no run finishes for 20 minutes.
 - For reconciliation figures and the reasons a comparison failed, read the
@@ -907,7 +908,8 @@ The delivery rules:
 - ntfy takes a message of at most 4096 bytes. A longer one (an alert naming
   many instruments, or a long summary) is sent as numbered parts, each titled
   with the alert's title and "(1/3)", "(2/3)" and so on; read them in order.
-  The parts together are the whole message. The time limit
+  Each part counts as one answer. If a successful part triggers the stop,
+  the reporter finishes that message before skipping later alerts. The time limit
   (`-send-timeout`) covers all the parts of one message together, not each
   part, so a message that cannot be sent within it fails the ntfy channel
   only and the other channels are sent the alert without waiting. If one part
@@ -1890,7 +1892,7 @@ closed is an error); `-benchmark` (default SPY); `-heartbeat-sessions`
 instance name used to build the account's units, such as `trad-ira`; required
 for momentum journals);
 `-send-timeout` (default 30 seconds per send, with one unanswered request or
-two slow answers stopping a phone channel for the run, as described in
+two slow or unsuccessful answers stopping a phone channel for the run, as described in
 "Where alerts go"); `-repeat-interval` (default 30
 minutes; how often an unacknowledged Degraded, Halted or reconciliation alert
 that needs action is sent again; must be positive); `-ack-within` (default 10 minutes: how long

@@ -104,7 +104,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	summary := flags.Bool("summary", false, "also deliver the daily summary")
 	sessions := flags.Int("heartbeat-sessions", 2, "NYSE sessions that may close with nothing written to the journal before a heartbeat alert fires (at least 2); weekends and holidays close none")
 	accountName := flags.String("account", "", "deployment instance (%i, e.g. trad-ira), required for IRA alert unit commands; also the alert label when the journal cannot name its account (default label: the journal file's name)")
-	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed; a phone channel stops for the firing after one unanswered request or two answers taking more than half this long each, and GitHub's requests in one firing may take at most this long together")
+	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed. A phone channel stops for the firing after one unanswered request or two slow or unsuccessful answers. Slow means more than half this long. GitHub's requests in one firing may take at most this long together")
 	repeat := flags.Duration("repeat-interval", defaultRepeatInterval, "how often a Degraded, Halted or reconciliation alert that needs action is sent again until the journal records its acknowledgement (the owner's setting, ADR 0019); one for information is sent once")
 	secretsFile := flags.String("secrets-file", "", "KEY=VALUE file of channel secrets, read for any not set in the environment (under systemd: %d/secrets, the credential file)")
 	ackWithin := flags.Duration("ack-within", defaultAckWithin, "longest an order to be sent may go without the venue acknowledging it, from its commit, before an alert fires")
@@ -414,6 +414,12 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if !windowNow().IsZero() {
 		stateAtStartUnits = nil
 	}
+	// Keep the first alert for each key, then send urgent incidents first
+	// without reordering either severity (alerts-and-dashboard.md, "Where alerts go").
+	fresh := report.Fresh(alerts, nil)
+	sort.SliceStable(fresh, func(i, j int) bool {
+		return fresh[i].Severity == report.Urgent && fresh[j].Severity != report.Urgent
+	})
 	for _, group := range [][]sender{paging, trackers} {
 		if len(group) == 0 {
 			continue
@@ -423,7 +429,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 				failures = append(failures, err)
 			}
 		}
-		for _, a := range report.Fresh(alerts, nil) {
+		for _, a := range fresh {
 			if a.Ended {
 				continue // over, so no page to any channel (report.Alert.Ended)
 			}
