@@ -906,8 +906,11 @@ func classIndexOf(manual string) (classIndex chapter, problems []string) {
 	// Anything that could open a comment, tag or fence over the index is
 	// refused, closed or not, and in a code span too.
 	for _, line := range lines[:headings[0]] {
-		if htmlTag.MatchString(line) || fenceLine.MatchString(line) {
-			problems = append(problems, "the text before the alert class index holds a comment, HTML tag or fence (placeholders before the index must avoid angle brackets; write them in capitals, as in gateway-INSTANCE.env): "+line)
+		if htmlTag.MatchString(line) {
+			problems = append(problems, "the text before the alert class index holds a comment or HTML tag (placeholders before the index must avoid angle brackets; write them in capitals, as in gateway-INSTANCE.env): "+line)
+		}
+		if fenceLine.MatchString(line) {
+			problems = append(problems, "the text before the alert class index holds a code fence: "+line)
 		}
 		if displayMathLine(line) {
 			problems = append(problems, "a display-math line before the alert class index can hide it: "+line)

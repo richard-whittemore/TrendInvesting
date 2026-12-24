@@ -192,14 +192,14 @@ func rewrittenTitleProblems(src source, consts constants) (problems []string) {
 // the call. It is otherwise bound only by stateRetitler, and is not written
 // into, address-taken or a method receiver. present returns its
 // one parameter, and only sets that parameter's fields other than Kind. Every
-// call is checked, and internal/report is not dot-imported, which would bring
-// in names packageNames cannot see.
+// call is checked, and internal/report is imported under its own name: a dot or
+// renamed import spells its names in ways this audit cannot follow.
 func rewrittenSourceProblems(src source) (problems []string) {
 	declared := packageNames(src)
 	for _, f := range src.files {
 		for _, spec := range f.Imports {
-			if spec.Name != nil && spec.Name.Name == "." && spec.Path.Value == `"github.com/richard-whittemore/TrendInvesting/internal/report"` {
-				problems = append(problems, fmt.Sprintf("%s: a dot import of the report package, whose names this audit cannot follow", src.fset.Position(spec.Pos())))
+			if spec.Name != nil && spec.Name.Name != "report" && spec.Path.Value == `"github.com/richard-whittemore/TrendInvesting/internal/report"` {
+				problems = append(problems, fmt.Sprintf("%s: a dot import or renamed import of the report package, whose names this audit cannot follow", src.fset.Position(spec.Pos())))
 			}
 		}
 		for _, decl := range f.Decls {
@@ -522,10 +522,12 @@ func alertKinds(t *testing.T, root string) map[string]map[report.Kind]bool {
 // same function assigned to that variable.
 //
 // The one pointer to an alert literal it reads is &Alert{...} returned as it
-// stands by a declared function. Every other address of something holding an
-// alert literal is refused, and so is the type *Alert anywhere but as a whole
-// parameter, result or variable type, since a literal of such a type takes an
-// address without writing &.
+// stands by a declared function. Every other address of an alert literal, or of
+// a name alertNames finds, is refused; a name that only takes a call's alert
+// may be returned by address. So are a type declared from Alert, and the type
+// *Alert anywhere but as the whole type of a parameter, result, receiver,
+// struct field or variable, since a literal of such a type takes an address
+// without writing &.
 func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts constants) (problems []string) {
 	consts := src.consts()
 	var resolve func(e ast.Expr, consts constants, depth int) (string, bool)
@@ -545,8 +547,22 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 		return constString(e, consts, 0)
 	}
 	formats := titleFormats(src)
+	var packageVars []ast.Node
 	for _, f := range src.files {
 		for _, decl := range f.Decls {
+			if gd, ok := decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+				packageVars = append(packageVars, gd)
+			}
+		}
+	}
+	// written are the names that hold an alert literal or an Alert type;
+	// held adds those that take the alert a call returns.
+	packageWritten := alertNames(packageVars, nil, false)
+	packageHeld := alertNames(packageVars, nil, true)
+	for _, f := range src.files {
+		for _, decl := range f.Decls {
+			written := alertNames([]ast.Node{decl}, packageWritten, false)
+			held := alertNames([]ast.Node{decl}, packageHeld, true)
 			// locals are the values the declaration binds to each name; nil
 			// is a value the audit cannot read.
 			locals := map[string][]ast.Expr{}
@@ -573,6 +589,10 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 					}
 				}
 				switch n := n.(type) {
+				case *ast.TypeSpec:
+					if isAlertType(n.Type) {
+						cannot(n, "a type declared from Alert")
+					}
 				case *ast.Field:
 					wholeTypes[n.Type] = true
 				case *ast.StarExpr:
@@ -650,6 +670,9 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 					}
 					if id := rootName(n.X); id != nil {
 						addressed = append(addressed, id)
+						if written[id.Name] || held[id.Name] && !returned[n] {
+							cannot(id, "the address of an alert")
+						}
 					}
 				case *ast.CompositeLit:
 					if positionalAlert(n) {
@@ -659,11 +682,6 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 				return true
 			})
 			for _, id := range addressed {
-				for _, value := range locals[id.Name] {
-					if value != nil && holdsAlert(value) {
-						cannot(id, "the address of an alert")
-					}
-				}
 				bind(id, nil)
 			}
 			kindsOf := func(e ast.Expr) []report.Kind {
@@ -797,6 +815,94 @@ func alertLiteral(lit *ast.CompositeLit) bool {
 		key := types.ExprString(kv.Key)
 		return key == "Kind" || key == "Title"
 	})
+}
+
+// alertNames are known and the names nodes declare or write with an Alert type,
+// an alert literal or another such name, and, when calls is set, with the result
+// of a call to a function named ...Alert or ...Alerts. It reads syntax, so it
+// takes every name in such an expression as holding an alert.
+func alertNames(nodes []ast.Node, known map[string]bool, calls bool) map[string]bool {
+	names := maps.Clone(known)
+	if names == nil {
+		names = map[string]bool{}
+	}
+	involves := func(e ast.Expr) bool {
+		if e == nil {
+			return false
+		}
+		found := holdsAlert(e)
+		ast.Inspect(e, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Ident:
+				found = found || n.Name == "Alert" || names[n.Name]
+			case *ast.CallExpr:
+				fun := types.ExprString(n.Fun)
+				found = found || calls && (strings.HasSuffix(fun, "Alert") || strings.HasSuffix(fun, "Alerts"))
+			}
+			return !found
+		})
+		return found
+	}
+	for grew := true; grew; {
+		grew = false
+		mark := func(target ast.Expr, from ...ast.Expr) {
+			if target == nil {
+				return
+			}
+			if id := rootName(target); id != nil && id.Name != "_" && !names[id.Name] && slices.ContainsFunc(from, involves) {
+				names[id.Name], grew = true, true
+			}
+		}
+		for _, node := range nodes {
+			ast.Inspect(node, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.AssignStmt:
+					for i, lhs := range n.Lhs {
+						if len(n.Lhs) == len(n.Rhs) {
+							mark(lhs, n.Rhs[i])
+						} else {
+							mark(lhs, n.Rhs...)
+						}
+					}
+				case *ast.ValueSpec:
+					for _, name := range n.Names {
+						mark(name, append([]ast.Expr{n.Type}, n.Values...)...)
+					}
+				case *ast.Field:
+					for _, name := range n.Names {
+						mark(name, n.Type)
+					}
+				case *ast.RangeStmt:
+					mark(n.Key, n.X)
+					mark(n.Value, n.X)
+				}
+				return true
+			})
+		}
+	}
+	return names
+}
+
+// isAlertType reports Alert or report.Alert, or a pointer, slice, array, map or
+// channel of one.
+func isAlertType(e ast.Expr) bool {
+	switch t := e.(type) {
+	case *ast.ParenExpr:
+		return isAlertType(t.X)
+	case *ast.StarExpr:
+		return isAlertType(t.X)
+	case *ast.ArrayType:
+		return isAlertType(t.Elt)
+	case *ast.MapType:
+		return isAlertType(t.Value)
+	case *ast.ChanType:
+		return isAlertType(t.Value)
+	case *ast.Ident:
+		return t.Name == "Alert"
+	case *ast.SelectorExpr:
+		return types.ExprString(t) == "report.Alert"
+	}
+	return false
 }
 
 // holdsAlert reports an expression that is, or holds, an Alert literal or a
@@ -1048,6 +1154,43 @@ func f() {
 	}()
 	mutate(a)
 }`,
+		"address of a copy": `func f() {
+	a := report.Alert{Kind: report.KindRefusal, Title: "t"}
+	b := a
+	mutate(&b)
+}`,
+		"address of a range value": `func f() {
+	for _, a := range []report.Alert{{Kind: report.KindRefusal, Title: "t"}} {
+		mutate(&a)
+	}
+}`,
+		"address of a package variable": `var tmpl = report.Alert{Kind: report.KindRefusal, Title: "t"}
+
+func f() {
+	mutate(&tmpl)
+}`,
+		"address in a package slice": `var all = []report.Alert{{Kind: report.KindRefusal, Title: "t"}}
+
+func f() {
+	mutate(&all[0])
+}`,
+		"address of a built alert": `func f() {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	a := report.HistoryUnavailableAlert()
+	mutate(&a)
+}`,
+		"pointers to an alias": `type A = report.Alert
+
+func f() {
+	all := []*A{{Kind: report.KindRefusal, Title: "t"}}
+	mutate(all[0])
+}`,
+		"pointers to a defined type": `type A report.Alert
+
+func f() {
+	all := []*A{{Kind: report.KindRefusal, Title: "t"}}
+	mutate(all[0])
+}`,
 		"address of the alert": `func f() {
 	a := report.Alert{Kind: report.KindRefusal, Title: "t"}
 	mutate(&a)
@@ -1280,6 +1423,17 @@ import . "github.com/richard-whittemore/TrendInvesting/internal/report"
 	}
 }
 
+func TestARenamedImportOfTheReportPackageFails(t *testing.T) {
+	src := parseSource(t, `package main
+
+import r "github.com/richard-whittemore/TrendInvesting/internal/report"
+`)
+	problems := rewrittenSourceProblems(src)
+	if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "renamed import") }) {
+		t.Errorf("problems %q; want one naming the renamed import", problems)
+	}
+}
+
 func TestADisplayMathLineBeforeOrInsideTheClassIndexFails(t *testing.T) {
 	const row = "| `<account>: order refused (<reason>)` | Class: capital-safety |"
 	for _, manual := range []string{
@@ -1302,5 +1456,17 @@ func TestAnAngleBracketBeforeTheClassIndexSaysHowToWritePlaceholders(t *testing.
 	const want = "placeholders before the index must avoid angle brackets; write them in capitals, as in gateway-INSTANCE.env"
 	if len(problems) != 1 || !strings.Contains(problems[0], want) {
 		t.Errorf("problems %q; want one saying %q", problems, want)
+	}
+}
+
+func TestAFenceBeforeTheClassIndexGetsNoPlaceholderHint(t *testing.T) {
+	_, problems := classIndexOf("```\n```\n## Alert class index\n")
+	if len(problems) != 2 {
+		t.Fatalf("problems %q; want one for each fence line", problems)
+	}
+	for _, p := range problems {
+		if !strings.Contains(p, "holds a code fence: ```") || strings.Contains(p, "angle brackets") {
+			t.Errorf("problem %q; want the fence named without the placeholder hint", p)
+		}
 	}
 }
