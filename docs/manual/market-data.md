@@ -2324,17 +2324,28 @@ Recover the original listing from evidence.
    failed, repeat that warm-up.
 
 **A day a run already published, a missing streams folder, or a later
-recording.** The command refuses with "is already published to a run"
-(naming the stream file or manifest that reaches the day), "does not
-exist" (for `$data/streams`) or "records a session later than", and writes
-nothing. A run's engine may already have read the day's bars, and new
-bars, or only their new fetch time, would change its history under it
-(ADR 0027: an input the engine may have read is never rewritten). Keep the
-quarantined file and the run's files unchanged, and stop for a person:
-bring it to the owner. Before an account's first warm-up has written any
-stream there is no `$data/streams` yet; that case also goes to the
-orchestrator or the owner, who checks where the runs' streams are. The
-owner's path for a published day is a fresh run with its own warm-up
+recording.** The command writes nothing if you see any of these messages.
+
+- "is already published to a run" names the stream file or manifest that reaches the day.
+- "does not exist" refers to `$data/streams`.
+- "records a session later than" names a later grouped or universe recording.
+- "is not a grouped or universe recording of this job's naming" means the
+  job cannot determine the session from the file name.
+- "not that file's name or a span" means a manifest entry contradicts its
+  file name or lists a first session later than its last.
+
+Keep the quarantined file, the run's files and its manifest unchanged.
+Stop for a person and bring the refusal to the owner. A run's engine may
+already have read the day's bars. Changing even the fetch time would
+change its history (ADR 0027).
+
+Both accounts share `$data/streams`. The other account may already have
+published there, and Momentum creates `$data/streams/<instance>` for its
+lock before publishing. A failed first warm-up can therefore leave
+`$data/streams` present. If it is missing, ask the orchestrator or the
+owner to check where the runs' streams are.
+
+The owner's path for a published day is a fresh run with its own warm-up
 ([start a fresh run after an earlier one](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one);
 "A file already written differs", under [The daily data job](#the-daily-data-job)).
 Never restore the server snapshot ([server](server.md#backups)) to repair
@@ -2474,8 +2485,8 @@ including a file whose directory sync failed after the hard link.
 - `test_refetch.py` covers quarantine, credential handling, refusals,
   the refusal of a day a Boost or IRA run already published (or whose
   streams are missing or cannot be read, or whose manifest contradicts
-  its file names), a later grouped recording, a retraction under any file
-  name, and a retraction recorded during the request.
+  its file names), a later grouped or universe recording, a retraction
+  under any file name, and a retraction recorded during the request.
 - Tests in `adapter/marketdata/tests/`: `test_encode.py` (stream shape,
   adjustment, universe rows, byte-identical replays with the network
   disabled), `test_grouped.py` (raw status, New York dates across daylight
