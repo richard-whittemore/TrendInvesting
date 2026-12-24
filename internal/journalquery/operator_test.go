@@ -226,3 +226,46 @@ func TestAnEngineStateIsReadUnderItsVersionsRules(t *testing.T) {
 		t.Errorf("a version 2 record stating an order's instrument: %v", err)
 	}
 }
+
+// TestAFirstRunsApprovalNamesNoPreviousLogAndItsBook: a first run's
+// approval names no previous log and states the starting book the adapter
+// compares its first reading with, so the report says so rather than
+// leaving the previous log blank; a fresh run's approval stating a book
+// shows it too (ADR 0019 and ADR 0027, amended 2026-10-18). Only Boost's
+// approval shows the one sale back to 98%, the joint account's margin rule,
+// which an IRA never makes (docs/manual/states-and-kill-switch.md).
+func TestAFirstRunsApprovalNamesNoPreviousLogAndItsBook(t *testing.T) {
+	d := at(time.March, 2)
+	first := event.OperatorRunApprovedPayload{
+		AccountID: "A", ApprovedBy: "owner", ApprovedAt: d, Boost: event.BoostStateInForce{Latched: new(false)},
+		StartingBook: &event.StartingBook{Positions: []event.AccountPosition{{InstrumentID: "IEF", Quantity: 3}, {InstrumentID: "SPY", Quantity: 147}}, TotalCash: -4211.37, Currency: "USD"},
+	}
+	ira := first
+	ira.Boost, ira.Momentum = event.BoostStateInForce{}, &event.MomentumStateInForce{}
+	ira.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"}
+	stated := first
+	stated.PreviousLog, stated.PreviousLogFinalHash = "run-1.log", "sha256:"+strings.Repeat("0", 64)
+	carried := stated
+	carried.StartingBook, carried.Boost, carried.Momentum = nil, event.BoostStateInForce{}, &event.MomentumStateInForce{}
+	carried.IncidentInForce = &event.IncidentInForce{IncidentID: "engine-state:A:1", State: event.EngineStateHalted, SaleAttempted: new(false)}
+	js := []journalquery.Journal{load(t, "run.journal", build(t,
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, first},
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, ira},
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, stated},
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, carried},
+	))}
+	table, err := journalquery.Operator(js, journalquery.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{
+		"first run, no previous log, latched false; no incident; starting book holdings IEF 3;SPY 147, total cash -4211.37 USD",
+		"first run, no previous log, no rebalance in progress; no incident; starting book holdings none, total cash 10000 USD",
+		"after run-1.log, latched false; no incident; starting book holdings IEF 3;SPY 147, total cash -4211.37 USD",
+		"after run-1.log, no rebalance in progress; incident engine-state:A:1 in force, halted",
+	} {
+		if got := cell(table, i, "action"); got != want {
+			t.Errorf("row %d: %q, want %q", i, got, want)
+		}
+	}
+}

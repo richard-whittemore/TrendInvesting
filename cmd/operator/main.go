@@ -468,6 +468,13 @@ func approve(args []string, out io.Writer) error {
 		return fmt.Errorf("operator: %s cannot be read as a durable log (docs/runbooks/durable-log.md): %w", *logPath, err)
 	}
 	name := filepath.Base(*logPath)
+	// A log holding no committed record is an abandoned start the engine
+	// never resumes and skips when finding the latest run; one holding its
+	// configuration alone is a start cut short, resumed (ADR 0027, the
+	// restart model).
+	if len(recovery.Entries) == 0 {
+		return fmt.Errorf("operator: %s holds no committed record: a fresh run that crashed before its first record, or a resume that crashed before its first copy, leaves such a log, an abandoned start with nothing to resume or approve, which the engine skips when finding the latest run; keep it as evidence and start the fresh run again with -approval naming the latest run before it, or, if no earlier run holds a record, approve the account's first run with `operator approve -first-run` (docs/runbooks/durable-log.md)", name)
+	}
 	if restart.CutShort(recovery) {
 		return fmt.Errorf("operator: %s holds nothing past its configuration: its start was cut short, so resume it with the engine's -resume, and the approval it was started with if it had one (docs/runbooks/durable-log.md)", name)
 	}
@@ -674,7 +681,13 @@ func describe(out io.Writer, name, refusedSales string, end restart.EndState, ap
 		if orders := event.DescribeOrderScope(end.ScopeOrders, end.ScopeOrderInstruments, end.OrdersUnknown, ", "); orders != "" {
 			fmt.Fprintf(&b, ", %s", orders)
 		}
-		fmt.Fprintf(&b, ", its one sale back to 98%% attempted %t", *approval.IncidentInForce.SaleAttempted)
+		// The one sale back to 98% is the joint account's margin rule, which
+		// an IRA never makes (docs/manual/states-and-kill-switch.md, "The one
+		// sale back to 98%"); an IRA's approval stating one attempted still
+		// says so.
+		if !end.Momentum || *approval.IncidentInForce.SaleAttempted {
+			fmt.Fprintf(&b, ", its one sale back to 98%% attempted %t", *approval.IncidentInForce.SaleAttempted)
+		}
 		if !end.SaleAttempted && *approval.IncidentInForce.SaleAttempted {
 			b.WriteString(" (stated by -sale-attempted: the log records no attempt)")
 		}
