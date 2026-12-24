@@ -103,8 +103,8 @@ UNIT
   test "$(wc -l <"${prefix}-adapter-starts")" -eq 2 || fail "healer did not start adapter after login"
   test "$(stat -c '%u:%a' "$heal_state/last-restart.json")" = 0:600 || fail "restart state is not root-only"
   said=$(journalctl -u "$hook" --no-pager -o cat)
-  for n in restart login-completed adapter-start; do
-    grep -q "gateway-heal: row=eligible step=$n" <<<"$said" || fail "healer omitted $n"
+  for n in restart-intended restarted wait-login login-completed adapter-start-intended adapter-started; do
+    grep -qxF "gateway-heal: row=eligible step=$n" <<<"$said" || fail "healer omitted $n"
   done
   test "$(systemctl show -p CapabilityBoundingSet --value "$hook")" = cap_dac_read_search || fail "healer kept extra capabilities"
   test "$(systemctl show -p ReadOnlyPaths --value "$hook")" = /var/lib/trend-investing/adapters || fail "adapter evidence is not read-only"

@@ -152,7 +152,7 @@ func TestRemedyRestartsOnceThenStartsAdapter(t *testing.T) {
 	if r.state.LastRestart.IsZero() || r.state.Incident != "failed-run" {
 		t.Fatal("restart not durably reserved")
 	}
-	for _, step := range []string{"restart", "login-completed", "adapter-start"} {
+	for _, step := range []string{"restarted", "login-completed", "adapter-started"} {
 		if !strings.Contains(strings.Join(r.logs, "\n"), "step="+step) {
 			t.Errorf("missing %s", step)
 		}
@@ -488,7 +488,7 @@ func TestChangingEvidenceAfterWaitOrRestartFailsClosed(t *testing.T) {
 func TestTimeoutAlsoAppliesAfterFinalStatusRead(t *testing.T) {
 	r := fixture()
 	r.onLog = func(line string) {
-		if line == "gateway-heal: row=eligible step=adapter-start" {
+		if line == "gateway-heal: row=eligible step=adapter-start-intended" {
 			r.at = r.at.Add(9 * time.Minute)
 			r.onStatus = func(unit string) {
 				if unit == AdapterUnits[0] {

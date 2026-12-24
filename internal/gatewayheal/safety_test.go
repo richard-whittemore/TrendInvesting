@@ -82,7 +82,7 @@ func TestIncidentAndRateLimitSafetyRows(t *testing.T) {
 					t.Fatal("no-action changed the restart reservation")
 				}
 			} else {
-				assertSafetyTrace(t, r, eligibleRows("reserve-restart", "restart", "wait-login", "login-completed", "adapter-start"), []string{"restart " + GatewayUnit, "start " + AdapterUnits[0]})
+				assertSafetyTrace(t, r, eligibleRows("reserve-restart", "restart-intended", "restarted", "wait-login", "login-completed", "adapter-start-intended", "adapter-started"), []string{"restart " + GatewayUnit, "start " + AdapterUnits[0]})
 			}
 		})
 	}
@@ -131,7 +131,7 @@ func TestSystemctlReceivesTheSingleLoginDeadline(t *testing.T) {
 	if err := Run(AdapterUnits[0], r, r, r, r, r, r, r.Log); err != nil {
 		t.Fatal(err)
 	}
-	assertSafetyTrace(t, r.rig, eligibleRows("reserve-restart", "restart", "wait-login", "login-completed", "adapter-start"), []string{"restart " + GatewayUnit, "start " + AdapterUnits[0]})
+	assertSafetyTrace(t, r.rig, eligibleRows("reserve-restart", "restart-intended", "restarted", "wait-login", "login-completed", "adapter-start-intended", "adapter-started"), []string{"restart " + GatewayUnit, "start " + AdapterUnits[0]})
 	if !reflect.DeepEqual(r.deadlines, []time.Time{deadline}) {
 		t.Fatalf("deadlines=%v, want only %v", r.deadlines, deadline)
 	}
@@ -148,11 +148,11 @@ func TestLateEvidenceFailuresPreserveTraceAndStopActions(t *testing.T) {
 	}{
 		{"incident-loss", "loss", "", 0, nil},
 		{"restart-status", "status", "restart-action", 2, []string{"restart " + GatewayUnit}},
-		{"login-status", "status", "wait-login", 3, []string{"restart " + GatewayUnit}},
-		{"login-journal", "journal", "wait-login", 3, []string{"restart " + GatewayUnit}},
-		{"login-counter", "read", "wait-login", 3, []string{"restart " + GatewayUnit}},
-		{"adapter-remedy", "journal", "login-completed", 4, []string{"restart " + GatewayUnit}},
-		{"adapter-recheck", "read", "adapter-start", 5, []string{"restart " + GatewayUnit}},
+		{"login-status", "status", "wait-login", 4, []string{"restart " + GatewayUnit}},
+		{"login-journal", "journal", "wait-login", 4, []string{"restart " + GatewayUnit}},
+		{"login-counter", "read", "wait-login", 4, []string{"restart " + GatewayUnit}},
+		{"adapter-remedy", "journal", "login-completed", 5, []string{"restart " + GatewayUnit}},
+		{"adapter-recheck", "read", "adapter-start-intended", 6, []string{"restart " + GatewayUnit}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &safetyRig{rig: fixture()}
@@ -188,7 +188,7 @@ func TestLateEvidenceFailuresPreserveTraceAndStopActions(t *testing.T) {
 			}
 			var rows []string
 			if tc.steps > 0 {
-				rows = eligibleRows("reserve-restart", "restart", "wait-login", "login-completed", "adapter-start")[:tc.steps]
+				rows = eligibleRows("reserve-restart", "restart-intended", "restarted", "wait-login", "login-completed", "adapter-start-intended")[:tc.steps]
 			}
 			assertSafetyTrace(t, r.rig, rows, tc.calls)
 		})
@@ -255,10 +255,10 @@ func TestRestartIdentityMustBeConfirmedAndRemainStable(t *testing.T) {
 				}
 				r.statuses[unit] = s
 			}
-			rows := eligibleRows("reserve-restart", "restart")
+			rows := eligibleRows("reserve-restart", "restart-intended")
 			step := "restart-identity-unconfirmed"
 			if kind == "replacement-invocation" || kind == "replacement-start" {
-				rows = append(rows, eligibleRows("wait-login")...)
+				rows = append(rows, eligibleRows("restarted", "wait-login")...)
 				step = "gateway-changed"
 			}
 			if err := r.run(); err != nil {
@@ -280,7 +280,7 @@ func TestCounterReadAtDeadlineDoesNotWaitAgain(t *testing.T) {
 	if err := r.run(); err != nil {
 		t.Fatal(err)
 	}
-	rows := append(eligibleRows("reserve-restart", "restart", "wait-login"), "gateway-heal: row=login-timeout step=stop-existing-page-stands")
+	rows := append(eligibleRows("reserve-restart", "restart-intended", "restarted", "wait-login"), "gateway-heal: row=login-timeout step=stop-existing-page-stands")
 	assertSafetyTrace(t, r, rows, []string{"restart " + GatewayUnit})
 	if len(r.waits) != 0 {
 		t.Fatalf("waited after deadline: %v", r.waits)
@@ -304,7 +304,7 @@ func TestGatewayEachTriggerStartsOnlyOwnAdapter(t *testing.T) {
 			if err := Run(trigger, r, r, r, r, r, r, r.Log); err != nil {
 				t.Fatal(err)
 			}
-			assertSafetyTrace(t, r, eligibleRows("reserve-restart", "restart", "wait-login", "login-completed", "adapter-start"), []string{"restart " + gatewayForAdapter(trigger), "start " + trigger})
+			assertSafetyTrace(t, r, eligibleRows("reserve-restart", "restart-intended", "restarted", "wait-login", "login-completed", "adapter-start-intended", "adapter-started"), []string{"restart " + gatewayForAdapter(trigger), "start " + trigger})
 		})
 	}
 }
@@ -316,18 +316,18 @@ func TestEveryMutationRechecksAfterItsAuditWrite(t *testing.T) {
 				r := allFailedRig()
 				started := r.at
 				before := r.state
-				rows := eligibleRows("reserve-restart", "restart")
+				rows := eligibleRows("reserve-restart", "restart-intended")
 				var calls []string
-				step := "before-restart"
+				step := "restart-vetoed"
 				if target >= 0 {
-					rows = append(rows, eligibleRows("wait-login", "login-completed")...)
+					rows = append(rows, eligibleRows("restarted", "wait-login", "login-completed")...)
 					calls = append(calls, "restart "+GatewayUnit)
 					for i := 0; i < target; i++ {
-						rows = append(rows, eligibleRows("adapter-start")...)
+						rows = append(rows, eligibleRows("adapter-start-intended", "adapter-started")...)
 						calls = append(calls, "start "+AdapterUnits[i])
 					}
-					rows = append(rows, eligibleRows("adapter-start")...)
-					step = "before-adapter-start"
+					rows = append(rows, eligibleRows("adapter-start-intended")...)
+					step = "adapter-start-vetoed"
 				}
 				row := map[string]string{"deadline": "login-timeout", "counter": "login-problem", "gateway": "logged-out", "owner": "owner-stopped", "window": "window", "audit-error": "login-timeout"}[change]
 				targetLog := len(rows)
@@ -418,7 +418,7 @@ func TestColdWindowQuotesAndBoundaryUnion(t *testing.T) {
 				rows = append(rows, "gateway-heal: row=window step=wait-until="+tc.end)
 				waits = append(waits, end.Sub(r.at))
 			}
-			rows = append(rows, eligibleRows("reserve-restart", "restart", "wait-login", "login-completed", "adapter-start")...)
+			rows = append(rows, eligibleRows("reserve-restart", "restart-intended", "restarted", "wait-login", "login-completed", "adapter-start-intended", "adapter-started")...)
 			if err := r.run(); err != nil {
 				t.Fatal(err)
 			}

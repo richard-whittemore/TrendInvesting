@@ -23,6 +23,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // reasonPrefixes are the names of internal/event's closed sets of reasons the
@@ -1306,18 +1308,184 @@ func alerts(account string) Alert {
 	}
 }
 
-// alertRowHasClass enforces the paging invariant in alerts-and-dashboard.md.
-// The class must be attached to the alert row, not inherited from a heading.
+// alertRowHasClass enforces the paging invariant in alerts-and-dashboard.md,
+// "Alert class index": a row is an alert cell and a paging class cell, and the
+// class cell begins "Class: " and one supported class. The class ends the cell
+// or is followed by ". " or "; " and a qualification. A qualification names no
+// class and does not say "class", apart from the conditional one written here in
+// full. The alert cell names no class and has no word "class", so a row states
+// one class. Each cell is read twice, with HTML entities decoded and invisible
+// format characters dropped: as written, and with simple markup removed (an
+// HTML comment up to its first "-->", any other HTML tag up to its first ">",
+// an inline link target up to its first ")"). A class name is looked for in each reading's letters alone, and a
+// row is refused if either reading names one. Markup that quotes or nests those
+// characters, and reference-style links, are not removed.
 func alertRowHasClass(row string) bool {
-	return strings.Contains(row, "Class: capital-safety") || strings.Contains(row, "Class: operational")
+	c := cells(row)
+	if len(c) != 2 || namesPagingClass(c[0]) || saysClass(c[0]) {
+		return false
+	}
+	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
+		return true
+	}
+	m := pagingClassCell.FindStringSubmatch(c[1])
+	if len(m) != 2 || namesPagingClass(m[1]) {
+		return false
+	}
+	for _, v := range readings(m[1]) {
+		if strings.Contains(lettersOnly(v), "class") {
+			return false
+		}
+	}
+	return true
 }
+
+var (
+	pagingClassCell  = regexp.MustCompile(`^Class: (?:capital-safety|operational)(?:[.;] +(\S.*))?$`)
+	pagingClassWord  = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])class(?:es|ed)?(?:[^\p{L}\p{N}]|$)`)
+	pagingClassLabel = regexp.MustCompile(`(?i)class\s*:`)
+	invisibleFormat  = regexp.MustCompile(`\p{Cf}`)
+	unrenderedMarkup = regexp.MustCompile(`(?s)<!--.*?-->|<[^>]*>|\]\([^)]*\)`)
+)
+
+// readings is text with HTML entities decoded and invisible format characters
+// (soft hyphens, zero-width spaces) dropped, as written and with simple HTML
+// tags, comments and inline link targets removed (see alertRowHasClass).
+func readings(text string) []string {
+	decoded := invisibleFormat.ReplaceAllString(html.UnescapeString(text), "")
+	return []string{decoded, unrenderedMarkup.ReplaceAllString(decoded, "")}
+}
+
+// saysClass reports an alert cell that uses the word "class" or a "class:"
+// label in either reading.
+func saysClass(text string) bool {
+	for _, v := range readings(text) {
+		if pagingClassWord.MatchString(v) || pagingClassLabel.MatchString(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// lettersOnly is text's letters in lower case.
+func lettersOnly(text string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsLetter(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, text)
+}
+
+func namesPagingClass(text string) bool {
+	for _, v := range readings(text) {
+		letters := lettersOnly(v)
+		if strings.Contains(letters, "capitalsafety") || strings.Contains(letters, "operational") {
+			return true
+		}
+	}
+	return false
+}
+
 func TestAnAlertRowWithoutAClassFails(t *testing.T) {
-	if alertRowHasClass("| `alert` | does something | read the capital-safety chapter |") {
+	if alertRowHasClass("| `alert` | does something; read the capital-safety chapter |") {
 		t.Fatal("accepted a row without a class")
 	}
 	for _, class := range []string{"capital-safety", "operational"} {
-		if !alertRowHasClass("| `alert` | Class: " + class + ". Does something | Act |") {
+		if !alertRowHasClass("| `alert` | Class: " + class + ". Does something |") {
 			t.Fatal("rejected class", class)
+		}
+	}
+}
+
+func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
+	const conditional = "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session"
+	for _, row := range []string{
+		"| `alert` | does something. Class: operational |  x",
+		"| `alert` Class: operational | does something |",
+		"| `alert` | Read first. Class: operational |",
+		"| `alert` | Class: operationally |",
+		"| `alert` | Class: capital-safety-ish |",
+		"| `alert` | Class: operationl |",
+		"| `alert` 1Class: x | Class: operational |",
+		"| `alert` subclass: x | Class: operational |",
+		"| `alert` &#67;lass x | Class: operational |",
+		"| `alert` cl&shy;ass x | Class: operational |",
+		"| `alert` | Class: operational. capital<b></b>-safety |",
+		"| `alert` | Class: operational. [capital](x)-safety |",
+		"| `alert` | Class: operational. cap<!-- x -->ital-safety |",
+		"| `alert` | Class: operational. Cl<b></b>ass: x |",
+		"| `alert` | Class: operational. oper<wbr>ational |",
+		"| `alert` | Class: capital-safety. <i>o</i>perational |",
+		"| `alert` | Class: operational. capital[-](x.md)safety |",
+		"| `alert` <b>o</b>perational | Class: operational |",
+		"| `alert` <b>C</b>lass: urgent | Class: operational |",
+		"| `alert` | Class: operational, sometimes |",
+		"| `alert` | Class: operational.sometimes |",
+		"| `alert` | Class: operational; |",
+		"| `alert` | Class: operational. Class: capital-safety |",
+		"| `alert` | Class: operational; capital-safety |",
+		"| `alert` | Class: capital-safety; operational |",
+		"| `alert` | " + conditional + " or operational |",
+		"| `alert` | does something | Class: operational |",
+		"| `alert` | Class: operational; also capital safety |",
+		"| `alert` | Class: operational; also capital\u2011safety |",
+		"| `alert` | Class: operational; also capital\u2212safety |",
+		"| `alert` | Class: operational; also Capital_Safety |",
+		"| `alert` | Class: operational; also capitalsafety |",
+		"| `alert` | Class: operational. Class : urgent |",
+		"| `alert` | Class: capital-safety; operationally |",
+		"| `alert` | Class: capital-safety; Operational_only |",
+		"| `alert` Class: operational | Class: capital-safety |",
+		"| `alert` (operational) | Class: capital-safety |",
+		"| `alert` class | Class: capital-safety |",
+		"| `alert` | Class: operational; also capital\\-safety |",
+		"| `alert` | Class: operational; also capital&#8209;safety |",
+		"| `alert` | Class: operational; also capital&nbsp;safety |",
+		"| `alert` | Class: operational; also **capital**-safety |",
+		"| `alert` | Class: operational; also capital/safety |",
+		"| `alert` | Class: operational; also capital·safety |",
+		"| `alert` | Class: operational; also capital\u00adsafety |",
+		"| `alert` | Class: operational; also capital\u200bsafety |",
+		"| `alert` | Class: operational; also oper\u00adational |",
+		"| `alert` | Class: operational; also oper\u200bational |",
+		"| `alert` | Class: operational; also **o**perational |",
+		"| `alert` | Class: operational; also Class - x |",
+		"| `alert` | Class: operational; also Class = x |",
+		"| `alert` | Class: operational; also Class\uff1a x |",
+		"| `alert` | Class: operational; also Class&#58; x |",
+		"| `alert` | Class: operational; also class\\: x |",
+		"| `alert` | Class: operational; also Classes: x |",
+		"| `alert` | Class: operational; also classed x |",
+		"| `alert` capital\\-safety | Class: capital-safety |",
+		"| `alert` capital&#8209;safety | Class: capital-safety |",
+		"| `alert` capital&nbsp;safety | Class: capital-safety |",
+		"| `alert` **capital**-safety | Class: capital-safety |",
+		"| `alert` capital/safety | Class: capital-safety |",
+		"| `alert` capital·safety | Class: capital-safety |",
+		"| `alert` capital\u00adsafety | Class: capital-safety |",
+		"| `alert` **o**perational | Class: capital-safety |",
+		"| `alert` Class - x | Class: capital-safety |",
+		"| `alert` Class = x | Class: capital-safety |",
+		"| `alert` Class\uff1a x | Class: capital-safety |",
+		"| `alert` Class&#58; x | Class: capital-safety |",
+		"| `alert` class\\: x | Class: capital-safety |",
+		"| `alert` Classes: x | Class: capital-safety |",
+		"| `alert` classed | Class: capital-safety |",
+	} {
+		if alertRowHasClass(row) {
+			t.Errorf("accepted a malformed row: %s", row)
+		}
+	}
+	for _, cell := range []string{
+		"Class: capital-safety",
+		"Class: operational",
+		"Class: operational. routine; never paged",
+		"Class: operational; same Gateway incident. Read the healer journal.",
+		conditional,
+	} {
+		if !alertRowHasClass("| `alert` | " + cell + " |") {
+			t.Errorf("rejected a documented cell: %s", cell)
 		}
 	}
 }

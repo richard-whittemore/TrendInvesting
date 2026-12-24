@@ -166,6 +166,9 @@ func TestEveryGatewayRecoveryLocksEveryRelay(t *testing.T) {
 				if !errors.Is(err, gatewayheal.ErrOrderBusy) {
 					t.Fatalf("%s active: %v", name, err)
 				}
+				if !strings.HasPrefix(err.Error(), name+": ") {
+					t.Errorf("busy reason does not name %s: %v", name, err)
+				}
 				if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
 					t.Fatal(err)
 				}
