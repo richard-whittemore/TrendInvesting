@@ -383,7 +383,9 @@ def evaluate(expression, event):
 
 
 def interpolate(text, event):
-    """A string with each ${{ }} replaced by its value, as GitHub writes it."""
+    """A string with each ${{ }} replaced by its value. Python writes True and
+    None where GitHub writes true and an empty string; no text this is used on
+    depends on that difference."""
     return re.sub(r"\$\{\{.*?\}\}", lambda found: str(evaluate(found.group(0), event)), text)
 
 

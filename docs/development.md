@@ -126,7 +126,8 @@ ready for review cancels the unfinished light-set jobs of its last run, which
 the full run repeats on the same head; that run's `go (draft)` check also
 fails, which can only hold a merge back. Only a run for a push to the pull
 request (`synchronize`) or for marking it ready (`ready_for_review`) cancels a
-job, and only an unfinished job of an earlier run of the same pull request; an
+job, and only an unfinished job of another run of the same pull request
+(normally an earlier one; see the re-run case below); an
 `opened` or `reopened` run, an edit and a push to `main` cancel none. A re-run
 keeps its run's event, so re-running an older run of the pull request, a
 replaced head's or the draft run of the current head, cancels the unfinished
