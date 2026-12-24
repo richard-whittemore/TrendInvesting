@@ -320,7 +320,8 @@ through the fake gateway. It prints a `PASS` line for each of:
   it, as a whole-share SPY DAY limit order for your account tagged with its
   client order ID, and IBKR's acceptance reaching the engine. When the fake
   gateway takes the order, the release is already committed in the engine's
-  log and the adapter's record already marks it as being handed over;
+  log and the adapter's record already marks it as being handed over (as
+  the log reads; the flush to disk is not checked);
 - a dropped link and a restart, each reconciled again and matched by the
   engine, sending nothing twice;
 - the next day's fills, after the close, so that day's reading is stamped

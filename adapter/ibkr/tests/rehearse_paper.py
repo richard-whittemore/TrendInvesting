@@ -295,6 +295,32 @@ def unbacked(log_path, pending, order):
     return ""
 
 
+class PlacementGuard:
+    """IB Gateway's on_place: takes each order with accept, noting any with no record behind it (unbacked).
+
+    log_path is the engine's log the adapter is running on; set it before each
+    run, and call judge after it.
+    """
+
+    def __init__(self, pending, accept):
+        self.pending, self.accept = pending, accept
+        self.log_path, self.early = None, []
+
+    def on_place(self, order_id, contract_, order_):
+        try:
+            why = unbacked(self.log_path, self.pending, order_)
+        except Exception as err:  # the adapter must not take this for a hand-over's own failure
+            why = "its record could not be read: {!r}".format(err)
+        if why:
+            self.early.append("order {} ({}): {}".format(order_id, order_.orderRef, why))
+        self.accept(order_id, contract_, order_)
+
+    def judge(self):
+        """RehearsalFailed, naming each, if any order taken so far had no record behind it."""
+        if self.early:
+            raise RehearsalFailed("an order reached IB Gateway before its record: " + "; ".join(self.early))
+
+
 class Phase:
     """should_stop for one run of the adapter: acts on the fake gateway as each condition is met, then stops."""
 
@@ -368,20 +394,8 @@ def rehearse(work, account):
                        (account, "ExcessLiquidity", NET_LIQUIDATION, "USD")]
     gateway.positions = [(account, fake_contract(), Decimal(HELD), 395.0)]
     gateway.marks = {SPY_CON_ID: IBKR_LAST}
-    # The engine's log the adapter is running on, and each placement that had
-    # no record behind it when the gateway took it (unbacked).
-    on_log, early = {}, []
-
-    def on_place(order_id, contract_, order_):
-        try:
-            why = unbacked(on_log["path"], pending, order_)
-        except Exception as err:  # the adapter must not take this for a hand-over's own failure
-            why = "its record could not be read: {!r}".format(err)
-        if why:
-            early.append("order {} ({}): {}".format(order_id, order_.orderRef, why))
-        gateway.accept(order_id, contract_, order_)
-
-    gateway.on_place = on_place
+    guard = PlacementGuard(pending, gateway.accept)
+    gateway.on_place = guard.on_place
     calendar = {"day": eve}
 
     def evening(day):
@@ -417,7 +431,7 @@ def rehearse(work, account):
     log = (work / "adapter.log").open("w")
 
     def run(phase, engine_log):
-        on_log["path"] = engine_log
+        guard.log_path = engine_log
         status = adapter_main(argv(engine_log), api_factory=lambda cfg: gateway, should_stop=phase, err=log,
                               poll=0.01,
                               ibapi_version=lambda: tuple(int(p) for p in version.split(".")), protobuf_version=lambda: protobuf,
@@ -426,8 +440,7 @@ def rehearse(work, account):
         log.flush()
         # Judged here, after every run of the adapter, so that no path through
         # the rehearsal can pass over it.
-        if early:
-            raise RehearsalFailed("an order reached IB Gateway before its record: " + "; ".join(early))
+        guard.judge()
         if status != 0:
             raise RehearsalFailed("the adapter stopped (exit {}): {}".format(
                 status, (work / "adapter.log").read_text().strip().splitlines()[-1:]))
@@ -705,8 +718,8 @@ def rehearse(work, account):
         # -- 7. a holding no order explains --------------------------------
         gateway.positions = [(account, fake_contract(), Decimal(HELD + quantity - BEFORE_APPROVAL + 5), 395.0)]
         reconciled = len(of(resumed_log, RECONCILIATION_TYPE))
-        # Twenty steps past the reconciliation, as the restart in step 4 is
-        # given, so that an order sent after it would be seen.
+        # Twenty steps past the reconciliation, so that an order sent after
+        # it would be seen.
         next_start, seen = Phase([]), []
 
         def run_on():
