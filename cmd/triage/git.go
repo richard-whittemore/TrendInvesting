@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,8 +35,9 @@ const waitDelay = 5 * time.Second
 
 // execRunner runs programs for real, each in its own process group, killed
 // whole when its context ends; output past maxOutput is dropped from the
-// front. What a command printed never goes into an error: it may hold what
-// the journal slice held.
+// front. It puts nothing a command printed into an error, as that may hold
+// what the journal slice held; only pip's output is added to one, by its
+// caller (pipCause).
 type execRunner struct {
 	// stop, when set, ends the processes of the command that another macOS
 	// user owns, which this user cannot signal (gateBox).
@@ -141,6 +143,8 @@ type gitWorkspace struct {
 	fetchVulnDB func(ctx context.Context, dir string) error
 	// prepared is each worktree Prepare made: its .git file and its branch.
 	prepared map[string]preparedTree
+	// log is the poll's log; nil says nothing.
+	log io.Writer
 }
 
 // preparedTree is one worktree as Prepare made it.

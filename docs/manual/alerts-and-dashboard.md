@@ -1500,7 +1500,13 @@ triage job"). Each run is one poll:
    `<gate folder>/wheels`. It first takes them from the wheels already in
    that folder (`pip download --no-index --find-links`, the same hash check),
    and asks the index only if that fails for any reason, so a PyPI or network
-   fault does not stop a session while the folder satisfies the pins. Each
+   fault does not stop a session while the folder satisfies the pins. When
+   the folder does not serve and the index does, the poll's log says so in a
+   line starting `triage: the gate folder's wheels did not serve`, with the
+   end of what pip printed. A new pin or an empty folder does this normally;
+   a hash mismatch (`DO NOT MATCH THE HASHES`) means a wheel in the folder
+   was changed or damaged, so find out why. If both attempts fail, the log
+   gives pip's cause for each. Each
    attempt is bounded at five minutes (if any of this fails, no
    session is started, nothing is counted or posted, the log says why, and
    the next poll tries again), and starts one headless Claude Code session
