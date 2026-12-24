@@ -22,7 +22,8 @@ import "github.com/richard-whittemore/TrendInvesting/internal/event"
 // a person on every other code, with the input kept on its disk (ADR 0027
 // section 4).
 const (
-	// CodeInvalidFrame reports a frame that is not a JSON object.
+	// CodeInvalidFrame reports a frame that cannot be decoded as a request
+	// or repeats a top-level name (docs/manual/engine.md, "What it is").
 	CodeInvalidFrame = "invalid_frame"
 	// CodeInvalidEnvelope reports a frame that decodes but fails
 	// [event.Envelope.Validate].

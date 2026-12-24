@@ -82,7 +82,7 @@ func TestAProcessingFailureStopsTheRun(t *testing.T) {
 			if stopped != nil {
 				t.Errorf("the run was stopped with %v before the answer was written", stopped)
 			}
-			guard.afterReply()
+			guard.afterReply(nil)
 			if !errors.As(stopped, &failed) || !errors.As(guard.failure(), &failed) {
 				t.Errorf("the run was stopped with %v (failure %v), want the processing failure", stopped, guard.failure())
 			}
