@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
@@ -15,13 +16,9 @@ import (
 // for, and a size the machines it runs on hold comfortably (ADR 0017).
 //
 // ADR 0017 sizes it at about 2 GB resident: 2,000,000 records at ~1 kB a
-// record. Entries copies every payload, so while a journal is written from
-// it the payloads are held twice; with ADR 0017's ~1 kB average record
-// that puts the peak at roughly 4 GB for a run that reaches the bound, and
-// about 2 GB for the ~1,000,000-record run the bound is sized at twice. The
-// bound stays a tripwire for that run, but on a machine with less free
-// memory than that peak a run at the bound can fail in the allocator
-// before its journal is written.
+// record. WriteJournal writes the journal from the records held, with no
+// second copy of their payloads, so the payloads are held once while it is
+// written.
 const DefaultMaxRecords = 2_000_000
 
 // MaxEmissionsPerInput is the most decisions a Recorder journals for one
@@ -377,6 +374,23 @@ func (r *Recorder) Entries() []Entry {
 	}
 	return out
 }
+
+// WriteJournal writes the journal of everything recorded to w under header,
+// byte for byte the journal Write composes from Entries, and refusing what
+// Write refuses.
+//
+// It writes from the records the Recorder holds rather than a copy of them,
+// so a run at DefaultMaxRecords holds its payloads once while its journal is
+// written. Like Entries, it must not run while an input is being applied:
+// the Recorder holds no lock of its own, and its caller keeps every Apply
+// from overlapping a read of the records.
+func (r *Recorder) WriteJournal(w io.Writer, header Header) error {
+	return Write(w, header, r.entries)
+}
+
+// Len is how many records the Recorder holds: inputs and decisions, the
+// count Entries would return.
+func (r *Recorder) Len() int { return len(r.entries) }
 
 // Header returns the journal header for this run, with the span derived from
 // the inputs actually applied rather than supplied by a caller.
