@@ -407,7 +407,7 @@ const (
 	// rest of the log (incidentSale.held): no settlement takes it back, so
 	// the tool refuses the flag even with -never-sent
 	// (restart.ReadEndState).
-	attemptHeld attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it and refuses the flag. An earlier sale may have reached IBKR, so the attempt stays spent even if -never-sent settles a later sale as never sent: leave the flag out then too."
+	attemptHeld attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it and refuses the flag. A sale of this incident may have reached IBKR, so the attempt stays spent even with -never-sent: leave the flag out then too."
 	// attemptNotIncidents is for any other sale: the flag would state an
 	// incident's sale, and the tool refuses it on a log that ended Normal.
 	attemptNotIncidents attemptAdvice = "In that command leave -sale-attempted out: the flag states an incident's one sale back to 98%, and this is not an incident's sale."
