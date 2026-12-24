@@ -32,13 +32,18 @@ func TestALogWithNoCommittedRecordIsNotResumed(t *testing.T) {
 	if err == nil {
 		t.Fatal("an approval of a log holding no committed record was written")
 	}
-	for _, want := range []string{"run-2.log holds no committed record", "keep it as evidence", "-approval", "operator approve -first-run"} {
+	for _, want := range []string{"run-2.log holds no committed record", "keep it as evidence",
+		"-approval naming the latest run in the folder", "only if that latest run itself crashed, resume that log instead",
+		"`operator approve -first-run` (with `-strategy momentum` for an IRA)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q, want it to say %q", err, want)
 		}
 	}
-	if strings.Contains(err.Error(), "-resume") {
-		t.Errorf("refusal %q: the engine refuses to resume a log holding no committed record", err)
+	// Only the latest run is resumed, never the empty log itself.
+	for _, never := range []string{"resume it", "-resume run-2.log", "resume run-2.log", "latest run before it"} {
+		if strings.Contains(err.Error(), never) {
+			t.Errorf("refusal %q says %q: the engine refuses to resume a log holding no committed record and names the latest run in the folder", err, never)
+		}
 	}
 	if _, statErr := os.Stat(out); statErr == nil {
 		t.Error("an approval was written")
@@ -69,6 +74,17 @@ func TestAnIRAApprovalNamesNoSaleBackTo98(t *testing.T) {
 	}
 	if first, _, _ := strings.Cut(out, "\n"); strings.Contains(first, "98%") || strings.Contains(first, "sale") {
 		t.Errorf("printed %q: an IRA makes no sale back to 98%%", first)
+	}
+
+	// An IRA approval stating a hand sale attempted is refused, never
+	// written with the sale left unsaid.
+	stated := filepath.Join(dir, "c.json")
+	if _, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", stated, "-at", at,
+		"-sale-attempted", "-positions", "", "-cash", "1000", "-currency", "USD"); err == nil || !strings.Contains(err.Error(), "an IRA has no sale back to 98%") {
+		t.Errorf("an IRA approval stating the sale attempted: %v", err)
+	}
+	if _, err := os.Stat(stated); err == nil {
+		t.Error("an IRA approval stating the sale attempted was written")
 	}
 
 	boost := filepath.Join(dir, "run-2.log")

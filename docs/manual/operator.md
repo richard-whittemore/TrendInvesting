@@ -651,7 +651,7 @@ It reads the log and states what it ends in: its file name and the
 fingerprint of its last record, Boost's latch, and the incident it ended
 in (Degraded or Halted; which instruments, and `total-cash` when a
 [reconciliation](reconciliation.md) found cash it could not explain; and
-for Boost, whether that incident's one sale back to 98% was already attempted; an IRA makes no such sale, so its approval does not mention one unless you state it with `-sale-attempted`). That incident is carried into the
+for Boost, whether that incident's one sale back to 98% was already attempted; an IRA makes no such sale, so its approval does not mention one, and `-sale-attempted` on an IRA's log is refused). That incident is carried into the
 new run unless you clear it with `-clear-incident <incident id>`, which is
 the step ADR 0019's recovery procedure ends with, after you have reconciled
 the account. It prints what the approval says and the next step:
@@ -884,8 +884,10 @@ to read the attempt from the log, even with `-sale-attempted` or
 `-clear-incident` ([restart](restart.md), "Starting a fresh run").
 
 The tool refuses a log it cannot read, one holding no committed record
-(an abandoned start: keep it, and approve the latest run before it, or the
-account's first run with `-first-run` when there is none), one holding
+(an abandoned start: keep it, and approve the latest run in the folder, or,
+only if that latest run itself crashed, resume that run instead; with no
+earlier run, approve the account's first run with `-first-run`, adding
+`-strategy momentum` for an IRA), one holding
 nothing past its configuration (resume that one instead), an incident to clear that is not
 the one the log ended in, a log with a refused report that may be about a
 sale when you state no book, and an approval file that already exists. It never
@@ -915,8 +917,8 @@ An approval carrying an incident in force shows its whole scope, the
 instruments then the cash components, as in `incident engine-state:joint:3 in
 force, degraded on SPY;total-cash, sale attempted false`, so an account
 Degraded on its cash alone reads `degraded on total-cash`. The `sale
-attempted` part is Boost's alone: an IRA's approval leaves it out unless it
-states the sale attempted. A first run's approval reads `first run, no
+attempted` part is Boost's alone: an IRA's approval leaves it out, and one
+stating the sale attempted is refused. A first run's approval reads `first run, no
 previous log` in place of `after <log>`, and any approval that states a
 starting book ends with it, as in `starting book holdings SPY 147, total
 cash 1000 USD` (`holdings none` when the account held nothing). Orders follow
@@ -966,7 +968,7 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `operator: -currency "...": the adapter reads IBKR's cash in USD, so state IBKR's USD TotalCashValue with -currency USD` | Nothing written: a book in another currency could never match the adapter's reading | State the USD figure with `-currency USD` |
 | `operator: -at <time> is later than now: a starting book's approval time is its cutoff, so approve right after reading the book in IBKR, leaving out -at` | Nothing written | Leave `-at` out and approve right after you read the book |
 | `operator: open the previous log: ...` or `operator: <log> cannot be read as a durable log (docs/runbooks/durable-log.md): ...` | Nothing written | Check the path; a damaged log follows `docs/runbooks/durable-log.md`, "A log that cannot be read" |
-| `operator: <log> holds no committed record: ... an abandoned start with nothing to resume or approve ...` | Nothing written: the log holds only its header, left by a fresh run that crashed before its first record or a resume that crashed before its first copy, and the engine skips it when finding the latest run | Keep the log as evidence. Start the fresh run again with `-approval` naming the latest run before it (approve that one); if no earlier run holds a record, approve the account's first run with `-first-run` ([durable log runbook](../runbooks/durable-log.md)) |
+| `operator: <log> holds no committed record: ... an abandoned start with nothing to resume or approve ...` | Nothing written: the log holds only its header, left by a fresh run that crashed before its first record or a resume that crashed before its first copy, and the engine skips it when finding the latest run | Keep the log as evidence. Start the fresh run again with `-approval` naming the latest run in the folder (approve that one); only if that latest run itself crashed, resume that run instead. If no earlier run holds a record, approve the account's first run with `operator approve -first-run` (with `-strategy momentum` for an IRA) ([durable log runbook](../runbooks/durable-log.md)) |
 | `operator: <log> holds nothing past its configuration: its start was cut short, so resume it ...` | Nothing written | Resume that run with `-resume` ([restart](restart.md)) |
 | `restart: <log> records no incident, so there is none to clear: it ended normal`, or `restart: <log> ended <state> in incident <id>, so that is the incident to clear, not <id>` | Nothing written: `-clear-incident` names an incident the log did not end in | Leave `-clear-incident` out, or copy the incident ID from the tool's own output without it |
 | `operator: -sale-attempted states a sale made by hand, so state the book after it: -positions, -cash and -currency, read in IBKR once the sale has filled` (`approve`) | Nothing written: the flag states a hand sale, and the book after it is what the fresh run checks | Sell by hand first, read the book in IBKR once the sale has filled, and give all three with the flag; if you did not sell, leave the flag out |

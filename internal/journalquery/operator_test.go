@@ -268,4 +268,14 @@ func TestAFirstRunsApprovalNamesNoPreviousLogAndItsBook(t *testing.T) {
 			t.Errorf("row %d: %q, want %q", i, got, want)
 		}
 	}
+
+	// An IRA approval stating the sale attempted is refused, never listed
+	// with the sale left unsaid.
+	attempted := carried
+	attempted.IncidentInForce = &event.IncidentInForce{IncidentID: "engine-state:A:1", State: event.EngineStateHalted, SaleAttempted: new(true)}
+	if _, err := journalquery.Operator([]journalquery.Journal{load(t, "ira.journal", build(t,
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, attempted}))}, journalquery.Filter{}); err == nil ||
+		!strings.Contains(err.Error(), "an IRA has no sale back to 98%") {
+		t.Errorf("an IRA approval stating the sale attempted: %v", err)
+	}
 }

@@ -86,8 +86,9 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 					// The one sale back to 98% is the joint account's margin
 					// rule, which an IRA never makes (docs/manual/
 					// states-and-kill-switch.md, "The one sale back to 98%");
-					// an IRA's approval stating one attempted still shows it.
-					if p.Momentum == nil || *in.SaleAttempted {
+					// an IRA's approval stating it attempted is refused
+					// (event.OperatorRunApprovedPayload.Validate).
+					if p.Momentum == nil {
 						action += fmt.Sprintf(", sale attempted %t", *in.SaleAttempted)
 					}
 				default:
