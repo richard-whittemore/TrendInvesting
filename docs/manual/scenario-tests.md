@@ -75,8 +75,8 @@ taken in time and its close reached the engine late.
 **Shown to fail without the fix.** Against the adapter as it was before
 the fix of 2026-11-23 (dating an order by its close instead of by the day
 its input was recorded), scenarios 1 and 2 fail: the order is retired
-"session over" instead of sent. So do 3, the first part of 4, 6, 7 and 8,
-whose orders are also sent the morning after their close.
+"session over" instead of sent. So do 3, the first part of 4, 6, 7, 8 and
+9, whose orders are also sent the morning after their close.
 Against the adapter as it was before 2026-12-15 (counting weekdays, not
 NYSE sessions), the second row of 3 fails: the order is retired "session
 over" on Tuesday instead of sent.

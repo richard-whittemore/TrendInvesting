@@ -623,7 +623,8 @@ class IraPartialSaleTests(ScenarioTest):
                 s.book()
                 delivered.append(exec_id)
             elif delivered and any(j.awaiting_commission() for j in journals.values()):
-                held.append(exec_id)
+                # What the journal itself holds awaiting a commission, not the test's own ID.
+                held.extend(sorted(e for j in journals.values() for e in j._executions))
                 raise AdapterCrashed("synthetic: the adapter died between an execution and its commission")
             return False
         with mock.patch.object(reports.OrderReportJournal, "on_record", journalled):
@@ -644,7 +645,7 @@ class IraPartialSaleTests(ScenarioTest):
         self.assertEqual(len(s.gateway.placed), 1, "nothing but the sell placed while it works")
 
         # 10:10: the engine crashes again, its log now holding the fill and its fee, and is resumed from that log; the
-        # redelivery and the buy budget below are answered by an engine that rebuilt the fill from it.
+        # buy budget below is answered by an engine that rebuilt the fill from it.
         s.at(morning, 10, 10)
         s.crash_and_resume_engine("run-scenario-resumed-again")
         self.assertEqual([(f["payload"]["fill_id"], Decimal(str(f["payload"]["commission"]))) for f in s.of(FILL)],
