@@ -103,6 +103,15 @@ class RehearsalTests(unittest.TestCase):
         self.assertEqual(status, 0, out)
         self.assertIn("PASS: a first reading that is not the owner's starting book was never taken as the book", out)
 
+    def test_an_order_with_no_record_behind_it_fails_the_rehearsal(self):
+        # The guard's own cases are test_placement_guard.py's; this is that
+        # the rehearsal gives the gateway the guard and hears its verdict.
+        with mock.patch.object(rehearse_paper, "unbacked", return_value="synthetic: no record"):
+            status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")
+        self.assertEqual(status, 1, out)
+        self.assertIn("FAIL: an order reached IB Gateway before its record: order 7", out)
+        self.assertIn("synthetic: no record", out)
+
     def test_an_adapter_that_stops_fails_the_rehearsal(self):
         class Refusing(FakeTWS):
             def place_order(self, order_id, contract_, order_):
