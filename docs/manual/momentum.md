@@ -300,11 +300,10 @@ What Degraded and Halted then stop is in
 [states-and-kill-switch](states-and-kill-switch.md); the reasons and what
 to do are in `docs/runbooks/halted-account.md`.
 
-The adapter still mirrors the engine's check because the independent
-hard limits decided in the ADR 0026 amendment of 2026-12-24 are not built yet.
-
 The adapter checks the limits again before it calls IBKR (ADR 0026,
-point 3; "how the adapter's check is built", 2026-12-12). It reads the very
+point 3; "how the adapter's check is built", 2026-12-12). Today that check
+mirrors the engine's: the independent hard limits decided in the ADR 0026
+amendment of 2026-12-24 are not built yet. It reads the very
 file the engine runs with (`--engine-config`, the engine's `-config`), and
 uses it only while the file's configuration hash equals the hash the run's
 log records. The file is checked when the adapter starts, once the engine

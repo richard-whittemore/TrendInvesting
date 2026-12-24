@@ -1,6 +1,6 @@
 # Hard limits before the adapter sends an order
 
-**Decided by the owner on 2026-12-24.** The [ADR 0026 amendment of 2026-12-24](../adr/0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md#amendment-2026-12-24-owner-decision-the-adapters-hard-limits-are-its-own-not-a-mirror-of-the-engines) records the decisions.
+**Decided by the owner on 2026-12-24.** The text below is kept as the proposal the owner answered; its "Proposal only" and "Owner to set" wording describes it before that answer. The [ADR 0026 amendment of 2026-12-24](../adr/0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md#amendment-2026-12-24-owner-decision-the-adapters-hard-limits-are-its-own-not-a-mirror-of-the-engines) records the decisions.
 
 ## Purpose and status
 
