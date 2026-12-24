@@ -640,7 +640,7 @@ for tag in v1.0.0 v1.1.0; do
   else
     expect "a failed retry restores the engine" "echo ti-engine hand" "$(installed ti-engine)"
     says "a failed retry without the engine's build" "ALERT: no operator was kept"
-    says "a failed retry without the engine's build" "was put back but recovery is unfinished: the operator may not match the engine put back; see the WARNING above"
+    says "a failed retry without the engine's build" "was put back but recovery is unfinished: the operator may not match the engine put back; see the WARNING or ALERT above"
     expect "a failed retry leaves the newer operator" "echo operator v1.2.0" "$(installed operator)"
     expect "status after a failed retry without the engine's build" 0 "$(run --status)"
     says "status after a failed retry without the engine's build" "operator: WARNING: UNPROVED"
@@ -3375,7 +3375,7 @@ fresh_server
 fake_program "$TI_PREFIX/bin/ti-dashboard" "echo BAD"
 expect "dashboard down after recovery" 1 "$(run v1.2.0)"
 says "dashboard down after recovery" "WARNING: the dashboard could not be confirmed active on initial"
-says "dashboard down after recovery" "the previous build (initial) was put back but recovery is unfinished: the dashboard could not be confirmed active; see the WARNING above"
+says "dashboard down after recovery" "the previous build (initial) was put back but recovery is unfinished: the dashboard could not be confirmed active; see the WARNING or ALERT above"
 
 # Links planted during the wait, after check_state, must leave both records
 # intact if the second list fails to flush (docs/manual/server.md, "Release state").
@@ -3781,7 +3781,7 @@ for f in bin bin/ti-engine bin/operator bin/BUILD; do
   expect "an engine put back, $f not flushed" 1 "$(FAKE_SYNC_FAIL="$f v1.2.0 *" synced --engine v1.2.0)"
   flushed "an engine put back" "$f v1.2.0 marked v1.0.0"
   says "an engine put back, $f not flushed" "the engine put back could not be forced to disk"
-  says "an engine put back, $f not flushed" "was put back but recovery is unfinished: the engine could not be forced to disk; see the WARNING above"
+  says "an engine put back, $f not flushed" "was put back but recovery is unfinished: the engine could not be forced to disk; see the WARNING or ALERT above"
   on "an engine put back, $f not flushed" v1.0.0 v1.0.0
   expect "the engine's mark after $f not flushed" pending "$(pending)"
   expect "the programs' mark after $f not flushed" unmarked "$(marked)"
@@ -3967,7 +3967,7 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 expect "$what" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.2.0)"
 says "$what" "the programs put back could not be forced to disk"
-says "$what" "the previous build (v1.1.0) was put back but recovery is unfinished: the programs could not be forced to disk; see the WARNING above"
+says "$what" "the previous build (v1.1.0) was put back but recovery is unfinished: the programs could not be forced to disk; see the WARNING or ALERT above"
 says "$what" "the copies kept with v1.1.0 were left"
 for p in $weekend; do
   k=$TI_PREFIX/releases/v1.1.0/.$p-installed
@@ -3985,7 +3985,7 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.1.0" synced v1.2.0)"
 says "$what" "WARNING: the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after its kept copies were removed"
-says "$what" "was put back but recovery is unfinished: the build folder could not be forced to disk; see the WARNING above"
+says "$what" "was put back but recovery is unfinished: the build folder could not be forced to disk; see the WARNING or ALERT above"
 test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "$what: the copy of ti-gateway-start was kept"
 expect "$what: the mark" marked "$(marked)"
 on "$what" v1.1.0 v1.0.0
@@ -3997,10 +3997,12 @@ run v1.0.0 >/dev/null
 expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/installing FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.1.0)"
 rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
 says "$what" "WARNING: could not remove $TI_PREFIX/releases/installing, so the next --rollback will be refused; run sudo ti-release <a good tag>"
-says "$what" "the previous build (v1.0.0) was put back but recovery is unfinished: $TI_PREFIX/releases/installing could not be removed; see the WARNING above"
+says "$what" "the previous build (v1.0.0) was put back but recovery is unfinished: $TI_PREFIX/releases/installing could not be removed; see the WARNING or ALERT above"
 expect "$what: the mark" marked "$(marked)"
 # A put-back whose kept copies cannot be removed is not a finished recovery,
-# and each copy left keeps its checksum, so it can still be checked.
+# and each copy left loses its checksum, so no later put-back installs it and
+# the next install is refused until it is removed by hand (fail closed,
+# docs/manual/server.md, "If a release fails part way").
 what="a failed install whose kept copies cannot be removed"
 fresh_server
 run v1.0.0 >/dev/null
@@ -4008,13 +4010,34 @@ run --auto-only v1.1.0 >/dev/null
 expect "$what" 1 "$(FAKE_RM_FAIL="$TI_PREFIX/releases/v1.1.0/.*-installed" FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
 rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
 says "$what" "WARNING: could not remove the kept copy"
-says "$what" "the previous build (v1.1.0) was put back but recovery is unfinished: a copy kept with v1.1.0 could not be removed; see the WARNING above"
+says "$what" "the previous build (v1.1.0) was put back but recovery is unfinished: a copy kept with v1.1.0 could not be removed; see the WARNING or ALERT above"
 for p in $weekend; do
   k=$TI_PREFIX/releases/v1.1.0/.$p-installed
   if test "$p" = ti-gateway-start; then k=$TI_PREFIX/releases/v1.1.0/.starter-installed; fi
   test -e "$k" || fail "$what: the copy of $p was removed"
-  test -e "$k.sha256" || fail "$what: the checksum of the copy of $p left was removed"
+  test ! -e "$k.sha256" || fail "$what: the checksum of the copy of $p left was kept"
 done
+expect "$what: the next install" nonzero "$(nonzero "$(run v1.2.0)")"
+says "$what: the next install" "a copy kept with the current build (v1.1.0) failed its check"
+# The same after a rollback: the copies it put back but could not remove lose
+# their checksums, and the rollback does not say it finished.
+what="a rollback whose kept copies cannot be removed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL="$TI_PREFIX/releases/v1.1.0/.*-installed" run --rollback)"
+says "$what" "WARNING: could not remove the kept copy"
+says "$what" "the rollback to v1.1.0 is installed and recorded, but a copy kept with v1.1.0 could not be removed; see the WARNING or ALERT above"
+expect "$what: current" v1.1.0 "$(state current)"
+for p in $weekend; do
+  k=$TI_PREFIX/releases/v1.1.0/.$p-installed
+  if test "$p" = ti-gateway-start; then k=$TI_PREFIX/releases/v1.1.0/.starter-installed; fi
+  test -e "$k" || fail "$what: the copy of $p was removed"
+  test ! -e "$k.sha256" || fail "$what: the checksum of the copy of $p left was kept"
+done
+expect "$what: the next install" nonzero "$(nonzero "$(run v1.3.0)")"
+says "$what: the next install" "a copy kept with the current build (v1.1.0) failed its check"
 # From the hand-installed build, a rollback whose restored bin cannot be flushed
 # names the tag it was rolling back to: installing it finishes the run, and a
 # second rollback would put the hand-installed build back.

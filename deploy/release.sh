@@ -1741,15 +1741,21 @@ restore_kept() {
 # installed then (provision.sh services may install a newer one meanwhile)
 # instead of restoring these. That holds for a program this run left alone too:
 # what is installed is what the next run must be able to put back. A copy that
-# cannot be removed keeps its checksum, so it can still be checked, and the
-# call fails once every copy has been tried.
+# cannot be removed loses its checksum, so kept_ok refuses it: no later
+# put-back installs it, and the next install is refused until it is removed by
+# hand (fail closed, docs/manual/server.md, "If a release fails part way"). The
+# call fails once every copy has been tried if any copy was left.
 drop_kept() {
   local p k left=0
   for p in $programs; do
     k=$releases/$1/$(kept_name "$p")
     if test -f "$k" && ! rm -f "$k"; then
-      log "WARNING: could not remove the kept copy $k, so it and its checksum were left; remove both by hand before the next upgrade"
       left=1
+      if rm -f "$k.sha256"; then
+        log "WARNING: could not remove the kept copy $k; its checksum was removed, so it will not be put back and the next install is refused until it is removed by hand"
+      else
+        log "ALERT: could not remove the kept copy $k or its checksum $k.sha256, so a later failed install could put this old copy back; remove both by hand before the next install"
+      fi
       continue
     fi
     rm -f "$k.sha256" || true
@@ -1875,7 +1881,7 @@ die_after_put_back() {
     die "$message could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy${4:-}"
   fi
   if test -n "$put_back_unfinished"; then
-    die "$message was put back but recovery is unfinished: $put_back_unfinished; see the WARNING above${4:-}"
+    die "$message was put back but recovery is unfinished: $put_back_unfinished; see the WARNING or ALERT above${4:-}"
   fi
   die "$message was put back${4:-}"
 }
@@ -1996,12 +2002,13 @@ if test "$settled" != "$state_current"; then
     die "ALERT: the last run died as it recorded $settled, and the installed ${lost%% *} is not the copy kept with $settled ($releases/$settled/$(kept_name "${lost%% *}")): ${lost#* } (it may have been lost, removed or replaced since). The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Stop and ask the owner to decide which ${lost%% *} should be installed (docs/manual/server.md, After an install or rollback that died)"
   fi
   flush_finished "$settled" || die "the last run died as it recorded $settled, and its programs could not be forced to disk, so the copies kept with $settled were left, the records still name $state_current and $releases/installing is kept; nothing changed. Check the disk, then run ti-release again"
-  drop_kept "$settled" || true
+  settled_left=
+  if ! drop_kept "$settled"; then settled_left="; a copy kept with it could not be removed (see the WARNING or ALERT above), so the next install is refused until it is removed by hand"; fi
   # The copies are gone from the disk before current names the build, as in
   # put_back, or a power cut could bring them back for a later failed install.
   flush "$releases/$settled" || die "ALERT: the last run died as it recorded $settled, and the folder $releases/$settled could not be forced to disk after the copies kept with it were removed, so the records still name $state_current and $releases/installing is kept. Check the disk, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
   write_state current "$settled" || die "could not record $settled as the current build; nothing installed"
-  log "the last run died as it recorded $settled; it is now recorded as the current build"
+  log "the last run died as it recorded $settled; it is now recorded as the current build$settled_left"
 fi
 
 if test "$mode" = release; then
@@ -2344,7 +2351,8 @@ fi
 write_state previous "$cur" || exit 1
 # Before $prev is the current build: keep_uncarried never replaces a copy kept
 # with that one, so a later failed install would put these old ones back.
-drop_kept "$prev" || true
+prev_left=0
+drop_kept "$prev" || prev_left=1
 # The copies are gone from the disk before current names the build, as in
 # put_back and the settle step, or a power cut could bring them back.
 flush "$releases/$prev" || die "ALERT: the folder $releases/$prev could not be forced to disk after the copies kept with it were removed, so the records still name $cur and $releases/installing is kept: the rollback counts as unfinished. Check the disk, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
@@ -2355,3 +2363,6 @@ flush_finished "$prev" || die "$prev is installed but could not be forced to dis
 end_moves
 if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
 report "$cur" "$prev" "$before"
+if test "$prev_left" = 1; then
+  die "the rollback to $prev is installed and recorded, but a copy kept with $prev could not be removed; see the WARNING or ALERT above, and remove it by hand before the next install"
+fi
