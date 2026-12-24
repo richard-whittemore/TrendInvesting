@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // refuseDuplicateKeys refuses a JSON object that states any top-level key
@@ -17,7 +18,8 @@ import (
 // 0019, "An unavailable balance is not zero"; ADR 0015, fail closed). A value
 // that is not an object, and the syntax of the whole value, are left to the
 // caller's decoder (encoding/json checks it before calling UnmarshalJSON);
-// what this scan meets as malformed it refuses.
+// what this scan meets as malformed it refuses. Keys are looked up by their
+// foldedKey, so the scan is linear in the number of keys.
 func refuseDuplicateKeys(raw []byte, what string) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	open, err := decoder.Token()
@@ -27,7 +29,7 @@ func refuseDuplicateKeys(raw []byte, what string) error {
 	if open != json.Delim('{') {
 		return nil
 	}
-	var seen []string
+	seen := map[string]string{}
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -35,18 +37,36 @@ func refuseDuplicateKeys(raw []byte, what string) error {
 		}
 		// Inside an object the decoder yields a key here or fails above.
 		key, _ := token.(string)
-		for _, earlier := range seen {
-			if strings.EqualFold(earlier, key) {
-				return fmt.Errorf("%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", what, key, earlier)
-			}
+		folded := foldedKey(key)
+		if earlier, repeated := seen[folded]; repeated {
+			return fmt.Errorf("%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", what, key, earlier)
 		}
-		seen = append(seen, key)
+		seen[folded] = key
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
 	}
 	return nil
+}
+
+// foldedKey returns key with each rune replaced by the smallest rune of its
+// unicode.SimpleFold orbit, so foldedKey(a) == foldedKey(b) exactly when
+// strings.EqualFold(a, b): the case-insensitive match encoding/json uses to
+// set a field, which refuseDuplicateKeys refuses to let a repeated key
+// exploit (ADR 0015, fail closed). An invalid UTF-8 byte becomes U+FFFD, as
+// strings.EqualFold decodes it.
+func foldedKey(key string) string {
+	var folded strings.Builder
+	folded.Grow(len(key))
+	for _, r := range key {
+		smallest := r
+		for other := unicode.SimpleFold(r); other != r; other = unicode.SimpleFold(other) {
+			smallest = min(smallest, other)
+		}
+		folded.WriteRune(smallest)
+	}
+	return folded.String()
 }
 
 // withUnstated returns unreadable with component, which it does not list,
