@@ -24,7 +24,7 @@ class Host:
         self.name, self.setup, self.address, self.route = name, "configured", True, True
         self.links = f"  1 lo loopback carrier unmanaged\n  2 {name} ether routable {{setup}}\n  3 tailscale0 none routable unmanaged\n"
         self.broken, self.restarts, self.heals, self.clock, self.said = set(), 0, True, 10_000.0, []
-        self.commands = []
+        self.commands, self.restart_fails = [], False
 
     def run(self, *args, timeout=20):
         self.commands.append(args)
@@ -41,6 +41,8 @@ class Host:
                               if self.address else [{}])
         if args == ("systemctl", "restart", "systemd-networkd.service"):
             self.restarts += 1
+            if self.restart_fails:
+                raise subprocess.CalledProcessError(1, args)
             if self.heals:
                 self.setup, self.address, self.route = "configured", True, True
             return ""
@@ -208,7 +210,9 @@ class NetworkWatchdogTests(unittest.TestCase):
                     dict(last_restart=float("inf")), dict(backoff=1, last_restart=None),
                     dict(since=10**12), dict(since=10**400), dict(backoff=1, last_restart=10**12),
                     dict(backoff=1, last_restart=10**400),
-                    dict(restarted=1, since=None), dict(down=1, since=None), dict(interface=7), dict(message=None)):
+                    dict(restarted=1, since=None), dict(down=1, since=None),
+                    dict(attempts=-1), dict(attempts="x"), dict(attempts=1, since=None),
+                    dict(attempts=1, restarted=2, since=1.0), dict(interface=7), dict(message=None)):
             with self.subTest(bad=bad):
                 self.host = Host()
                 self.state.write_text(json.dumps(dict(fresh, **bad)))
@@ -403,6 +407,104 @@ class NetworkWatchdogTests(unittest.TestCase):
         self.host.lose()
         self.fire()
         self.assertEqual(json.loads(self.state.read_text())["interface"], "net9")
+
+    def test_an_unknown_reading_between_down_readings_starts_the_count_again(self):
+        self.fire()
+        self.host.lose()
+        self.fire()
+        self.host.broken = {"addr"}
+        self.assertEqual(self.fire(), 0)
+        self.assertEqual(self.saved()["down"], 0, "an unknown reading breaks the run of down readings")
+        self.host.broken = set()
+        self.fire()
+        self.assertEqual(self.host.restarts, 0, "two down readings in a row, with nothing between them")
+        self.fire()
+        self.assertEqual(self.host.restarts, 1)
+
+    def test_a_new_primary_interface_starts_the_down_count_again(self):
+        self.fire()
+        self.host.lose()
+        self.fire()
+        self.host.links = self.host.links.replace("net7", "net9")
+        self.host.name = "net9"
+        self.fire()
+        self.assertEqual((self.saved()["interface"], self.saved()["down"]), ("net9", 1))
+        self.assertEqual(self.host.restarts, 0, "one down reading of net7 and one of net9 are not two in a row")
+        self.fire()
+        self.assertEqual(self.host.restarts, 1)
+
+    def test_an_interruption_keeps_the_backoff_and_the_incident(self):
+        def unknown():
+            self.host.broken = {"addr"}
+
+        def new_interface():
+            self.host.links = self.host.links.replace("net7", "net9")
+            self.host.name = "net9"
+        for interrupt in (unknown, new_interface):
+            with self.subTest(interrupt=interrupt.__name__):
+                self.host = Host()
+                self.state.unlink(missing_ok=True)
+                self.fire()
+                self.host.lose()
+                self.host.heals = False
+                self.fire()
+                self.fire()
+                before = self.saved()
+                self.assertEqual((before["attempts"], before["backoff"], before["down"]), (1, 1, 2))
+                interrupt()
+                self.fire()
+                after = self.saved()
+                self.assertEqual(after["down"], 0 if interrupt is unknown else 1)
+                for key in ("attempts", "restarted", "backoff", "last_restart", "since", "page_runs", "message"):
+                    self.assertEqual(after[key], before[key], key)
+
+    def test_a_failed_restart_command_is_an_attempt_and_not_a_restart(self):
+        self.fire()
+        self.host.lose()
+        self.host.heals, self.host.restart_fails = False, True
+        self.fire()
+        self.assertEqual(self.fire(), 0)
+        self.assertEqual(self.host.restarts, 1)
+        self.assertEqual((self.saved()["attempts"], self.saved()["restarted"]), (1, 0))
+        self.come_back()
+        self.assertEqual(self.fire(), 1, "the recovery still pages")
+        self.assertIn("restarted 0 time(s) (1 of 1 restart command(s) failed) and the network is back",
+                      self.host.said[-1])
+
+    def test_a_successful_restart_is_counted_as_one(self):
+        self.fire()
+        self.host.lose()
+        self.host.heals = False
+        self.fire()
+        self.fire()
+        self.assertEqual((self.saved()["attempts"], self.saved()["restarted"]), (1, 1))
+        self.come_back()
+        self.assertEqual(self.fire(), 1)
+        self.assertIn("restarted 1 time(s) and the network is back", self.host.said[-1])
+        self.assertNotIn("failed)", self.host.said[-1])
+
+    def test_still_failed_reports_the_route_it_saw_not_a_working_network(self):
+        self.fire()
+        self.host.setup, self.host.heals, self.host.restart_fails = "failed", False, True
+        self.fire()
+        self.assertEqual(self.fire(), 1)
+        said = self.host.said[-1]
+        self.assertIn("still failed after 1 restart attempt(s) of systemd-networkd, 0 of them done", said)
+        self.assertIn("still has the default route", said)
+        self.assertNotIn("network works", said)
+
+    def test_a_state_saved_before_attempts_were_counted_keeps_its_pending_page(self):
+        message = "network-watchdog: net7 had failed; systemd-networkd was restarted 1 time(s) and the network is back"
+        old = dict(load().FRESH, interface="net7", restarted=0, since=self.host.clock - 600, page_runs=2,
+                   message=message)
+        old.pop("attempts")
+        self.state.write_text(json.dumps(old))
+        self.assertEqual([self.fire(), self.fire(), self.fire()], [1, 1, 0])
+        self.assertEqual(self.host.restarts, 0)
+        old = dict(old, restarted=1, page_runs=0, last_restart=self.host.clock - 60, backoff=1)
+        self.state.write_text(json.dumps(old))
+        self.assertEqual(self.fire(), 1, "the old restart count is taken as attempts, so the recovery pages")
+        self.assertIn("restarted 1 time(s) and the network is back", self.host.said[-1])
 
     def test_the_unit_is_confined_and_pages_through_the_existing_hook(self):
         unit = (SYSTEMD / "ti-network-watchdog.service").read_text()
