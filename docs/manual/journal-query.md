@@ -430,21 +430,12 @@ shows as `synthetic-lifecycle-canceled`; it is never an execution, so it
 adds nothing to `fills`, `totals` or `positions`.
 
 A `planned` row's `note` is the order's tag. For a sale back to 98% the table
-does not show how the quantity was calculated. That is recorded only in the
-`sale` field of the `strategy.order.planned` record in the log (the snapshot
-it was sized from, the working sells, and the share limits). Verify the log
-with `journal-query orders` first: a log it refuses is not evidence, and only
-its committed groups count (an uncommitted tail a crash leaves is not part of
-the record). Then take the sale's client order id from its `released` row
-(its `note` reads `client_order_id=...`; a `planned` row's `note` is only the
-tag) and read just that order's planned record, for example on the server
-`sudo -u ti-trader grep '"strategy.order.planned"' <durable log> | grep '<client order id>'`.
-A sale the risk gate refused has no `released` row, so no client order id in
-the table, no lifecycle rows and nothing at IBKR: find its planned records
-by its tag and instrument instead. A sale retired and planned again keeps
-its tag, with a new client order id each time, so take the last planned
-record before the `refused` row. For a released sale, match the record to
-the lifecycle rows and to the order reference at IBKR.
+does not show how the quantity was calculated, and `journal-query` prints none
+of it. The evidence is the order's `strategy.order.planned` record in the
+log: its holding, reference price, net liquidation and target weight, and in
+its `sale` field the snapshot it was sized from, the working sells and the
+share limits. Only a log `journal-query` verifies is evidence, and only its
+committed groups count.
 
 ## What can go wrong, and what the tool does
 
