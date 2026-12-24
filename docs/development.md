@@ -528,8 +528,10 @@ does not fail a run. The versions and checksums are unchanged by this.
 Each Go try, Ruff install and ruamel.yaml download or install, including pip's retries, runs under
 `timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
 The Go script reports which try timed out (124) or was killed (137) on stderr.
-The mutmut install has no deadline of its own yet. In CI it relies on the
-mutation job timeout.
+The mutmut install in `scripts/mutation/run.py` has the same 300 s deadline,
+pip's retries included: past it, pip is killed and the run stops with a
+message naming the deadline. The environment's stamp is written only after a
+finished install, so the next run rebuilds it.
 
 `make ci-jobs-test` checks the workflow steps, Go retries and pip flags.
 `scripts/ruff/test-ruff.sh` checks the Ruff install deadline with a temporary
