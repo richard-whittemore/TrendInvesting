@@ -196,7 +196,7 @@ dist() {
   printf 'test-build\n' >>"$1/ti-engine"
   # The reporter knows the host watch units its unit file names.
   printf 'ti-cpu-steal|ti-network-watchdog\n' >>"$1/ti-reporter"
-  (cd "$1" && sha256sum ti-engine ti-reporter ti-dashboard operator journal-query) >"$1/checksums.txt"
+  (cd "$1" && sha256sum ti-engine ti-reporter ti-dashboard operator journal-query BUILD) >"$1/checksums.txt"
 }
 
 # --- The TWS API pin each target installs from.

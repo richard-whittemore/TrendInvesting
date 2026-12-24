@@ -79,12 +79,16 @@ for tool in reporter:ti-reporter dashboard:ti-dashboard operator:operator journa
     -ldflags "-X github.com/richard-whittemore/TrendInvesting/internal/buildinfo.Version=$stamp" \
     -o "$out/${tool#*:}" "./cmd/${tool%%:*}"
 done
-# The checksum manifest of the eight, then the build identity the services
-# step requires beside ti-engine, published last: services installs a program
-# only when it is the one this manifest lists, so a private copy cannot mix
-# two builds (docs/manual/server.md, "Installing a build").
-(cd "$out" && sha256sum ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start ti-gateway-heal universe-rank) >"$out/.checksums.txt.new"
-mv -f "$out/.checksums.txt.new" "$out/checksums.txt"
+# The checksum manifest of the eight and of the BUILD about to be published,
+# then the build identity the services step requires beside ti-engine,
+# published last: services installs a program only when it and BUILD are the
+# ones this manifest lists, so a private copy cannot mix two builds
+# (docs/manual/server.md, "Installing a build").
 printf '%s\n' "$stamp" >"$out/.BUILD.new"
+{
+  (cd "$out" && sha256sum ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start ti-gateway-heal universe-rank)
+  printf '%s  BUILD\n' "$(sha256sum <"$out/.BUILD.new" | cut -d' ' -f1)"
+} >"$out/.checksums.txt.new"
+mv -f "$out/.checksums.txt.new" "$out/checksums.txt"
 mv -f "$out/.BUILD.new" "$out/BUILD"
 printf 'build-engine: %s/ti-engine, ti-reporter, ti-dashboard, operator, journal-query, ti-gateway-start, ti-gateway-heal and universe-rank for linux/%s stamped %s\n' "$out" "$goarch" "$stamp"

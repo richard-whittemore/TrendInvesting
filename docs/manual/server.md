@@ -77,16 +77,35 @@ Finish copying the build before running services. Under the lock, services
 copies `BUILD` and `checksums.txt` first, calculates the selected files'
 SHA-256 checksums in memory and verifies the private copies against them. It
 also compares the copies with the source files, checking `BUILD` and
-`checksums.txt` last. Then every selected Go program's private copy must
-match its one line in the copied `checksums.txt`, the manifest
-`deploy/build-engine.sh` writes of the eight programs it built, just before
-`BUILD`. Comparing the build directory with the private copy cannot see a
-helper replaced with another build's before the first checksum pass reached
-it; the manifest can. A build directory with no `checksums.txt`, one that
-does not list a selected program exactly once, or a program that does not
-match it, stops the install with nothing installed: copy the whole build
-directory again, or rebuild it. A difference or failed read stops the install
-too. All later checks and installs use the private copy.
+`checksums.txt` last. Then the private copies must be the one build the
+copied `checksums.txt` describes: the manifest `deploy/build-engine.sh`
+writes of the eight programs it built and of the `BUILD` beside them, just
+before `BUILD`. The private `BUILD` and every selected Go program in the
+build directory must match its one line there, and every selected program
+the manifest lists must be in the build directory. Comparing the build
+directory with the private copy cannot see a helper replaced with another
+build's before the first checksum pass reached it, or a copy of the build
+cut short; the manifest can. A build directory with no `checksums.txt`, one
+that does not list `BUILD` or a staged selected program exactly once, a
+`BUILD` or program that does not match it, or a selected program it lists
+that is missing from the build directory, stops the install with nothing
+installed: copy the whole build directory again, or rebuild it. A difference
+or failed read stops the install too. All later checks and installs use the
+private copy.
+
+**A build made before the manifest is refused.** `deploy/build-engine.sh`
+wrote no `checksums.txt` before this check was added, and copying such a
+build again changes nothing. Whenever services would install a Go program
+from the build directory (on a server with no release, or whose installed
+release does not carry every program, "Installing a release"), a build
+directory holding any such older Go program stops every services run with
+`no checksums.txt`, nothing installed: the unit files, settings, the
+Gateway files and `ti-data` are not installed either, so the data step
+("The data step" in the runbook) and a helpers-only install stop too.
+Before the next services run, rebuild `dist/` with the current
+`deploy/build-engine.sh` (from a clean checkout whose `deploy/build-engine.sh` writes `checksums.txt`)
+and copy the whole folder again, or, to install only `ti-data` or the unit
+files, take the older Go programs out of the build directory first.
 
 Services installs `operator` only after `ti-engine` and checks the installed
 engine and `BUILD` again before publishing `operator`. It stages each helper,
@@ -114,9 +133,11 @@ non-empty ASCII line, contain only letters, digits, dots, underscores or
 hyphens, and be at most 64 characters, with an optional final newline.
 The services step checks this and any installed `bin/BUILD`, and requires
 the staged engine to contain the BUILD stamp as a literal string before
-installing files. A missing staged program leaves an installed copy in place.
-With no copy installed, the engine and the Gateway healer are skipped and any
-other unit that needs its program fails.
+installing files. A program the build's `checksums.txt` does not list, and
+that is not in the build directory, leaves an installed copy in place; one it
+lists but that is missing stops the install (above). With no copy installed,
+the engine and the Gateway healer are skipped and any other unit that needs
+its program fails.
 
 If the staged engine has exactly the same bytes as the installed engine,
 the services step leaves the engine in place, updates `bin/BUILD` through a
@@ -360,7 +381,7 @@ There is no kill switch for automatic installs, because there is nothing to stop
 
 `deploy/auto_install.py` was written before this decision. It works out which programs these groups and times allow, but it installs nothing, nothing runs it, and it is not on the server. `--confirm` (above) was written for the same plan, and nothing uses it.
 
-**Upgrading from the six-program `ti-release`.** A build saved before `ti-gateway-heal` and `universe-rank` joined the release carries neither, and is marked as a six-program build. `ti-release` still accepts it as the build being replaced, as a rollback target and as the build put back after a failed upgrade, and checks every program it lists against its checksums (a mismatch or a name it does not know refuses it). A new release must carry every program. Before the first upgrade, `provision.sh services` keeps installing those two from the staged build, because the installed release does not carry them; the upgrade installs them from the release and keeps the copies that were installed with the six-program build, so a failed upgrade puts them back, and after a successful one a `--rollback` to the six-program build puts them back too. A rollback away from a six-program build keeps the copies installed then in the same way, so if that rollback fails they are put back with the build. Once copies have been put back, they are removed, so the next upgrade keeps whatever is installed then (a newer one that `provision.sh services` installed meanwhile), never the older copy. The copies are kept only after the last refusal, just before the install, so a run refused earlier (no maintenance window, an engine unit mid-restart) keeps nothing. Each kept copy's SHA-256 is recorded beside it (`.<program>-installed.sha256`, `.starter-installed.sha256` for the starter) and checked before the copy is installed: a copy that does not match, or has no recorded checksum, refuses the upgrade or rollback before anything is installed (`a copy kept with the ... build failed its check`). The `ti-release` before this one kept the starter with a five-program build without a checksum and left that `.starter-installed` in the current build's folder after any upgrade that failed and was put back, or was refused: such a copy that is byte-identical to the installed `ti-gateway-start` is dropped and kept again from the installed one, with its checksum; one that differs from it still refuses. A copy kept by a run that is then refused is removed with its checksum, so a refused run leaves neither behind, and a copy that fails at the moment it would be installed is not installed (`ALERT: the previous <program> was NOT put back`). Remove such a copy and its `.sha256` by hand only once the program installed now is known good, or install the program it stood for with `provision.sh services`. The six-program `ti-release`, installing a release that carries eight programs, saved that release's whole `checksums.txt` but only its own six programs: in a build marked as six-program, a listed `ti-gateway-heal` or `universe-rank` whose file is not in the folder is treated as not carried, so that build too can be upgraded from, rolled back to and put back. Rolling back to a six-program build that holds no kept copy of `ti-gateway-heal` or `universe-rank` (the upgrade away from it was made by a `ti-release` that did not keep them after a success) leaves that program as installed; to put the earlier one back, run `provision.sh services` with that build staged, which installs the programs the current build does not carry. The Python adapters and the data jobs are not in a release: they still install with `provision.sh`.
+**Upgrading from the six-program `ti-release`.** A build saved before `ti-gateway-heal` and `universe-rank` joined the release carries neither, and is marked as a six-program build. `ti-release` still accepts it as the build being replaced, as a rollback target and as the build put back after a failed upgrade, and checks every program it lists against its checksums (a mismatch or a name it does not know refuses it). A new release must carry every program. Before the first upgrade, `provision.sh services` keeps installing those two from the staged build, because the installed release does not carry them; the upgrade installs them from the release and keeps the copies that were installed with the six-program build, so a failed upgrade puts them back, and after a successful one a `--rollback` to the six-program build puts them back too. A rollback away from a six-program build keeps the copies installed then in the same way, so if that rollback fails they are put back with the build. Once copies have been put back, they are removed, so the next upgrade keeps whatever is installed then (a newer one that `provision.sh services` installed meanwhile), never the older copy. The copies are kept only after the last refusal, just before the install, so a run refused earlier (no maintenance window, an engine unit mid-restart) keeps nothing. Each kept copy's SHA-256 is recorded beside it (`.<program>-installed.sha256`, `.starter-installed.sha256` for the starter) and checked before the copy is installed: a copy that does not match, or has no recorded checksum, refuses the upgrade or rollback before anything is installed (`a copy kept with the ... build failed its check`). The `ti-release` before this one kept the starter with a five-program build without a checksum and left that `.starter-installed` in the current build's folder after any upgrade that failed and was put back, or was refused: such a copy that is byte-identical to the installed `ti-gateway-start` is dropped and kept again from the installed one, with its checksum; one that differs from it still refuses. A copy kept by a run that is then refused is removed with its checksum, so a refused run leaves neither behind, and a copy that fails at the moment it would be installed is not installed (`ALERT: the previous <program> was NOT put back`). Remove such a copy and its `.sha256` by hand only once the program installed now is known good, or install the program it stood for with `provision.sh services`. The six-program `ti-release`, installing a release that carries eight programs, saved that release's whole `checksums.txt` but only its own six programs: in a build marked as six-program, a listed `ti-gateway-heal` or `universe-rank` whose file is not in the folder is treated as not carried, so that build too can be upgraded from, rolled back to and put back. Rolling back to a six-program build that holds no kept copy of `ti-gateway-heal` or `universe-rank` (the upgrade away from it was made by a `ti-release` that did not keep them after a success) leaves that program as installed; to put the earlier one back, run `provision.sh services` with that build staged, which installs the programs the current build does not carry. This works only for a build made by a `deploy/build-engine.sh` that writes `checksums.txt` ("Installing a build"): services refuses an older build, and building an older commit runs that commit's own build script, which writes none. For such a build, the earlier program cannot be put back this way; install a newer build of it instead, from a current commit. The Python adapters and the data jobs are not in a release: they still install with `provision.sh`.
 
 Two things it never does. It never stops or starts an engine. And nothing is ever deployed because something was merged: a merge can make a tag and publish a release by itself, but only the command you run installs it.
 

@@ -880,23 +880,38 @@ check_build_copy() {
   fi
 }
 
-# require_one_build COPY PROGRAMS DIST: every program in PROGRAMS is, in the
-# private COPY, exactly the file the build's own manifest COPY/checksums.txt
-# lists (deploy/build-engine.sh writes it before BUILD). Comparing the build
-# directory with the private copy cannot see a helper another build replaced
-# before the first checksum pass reached it; the manifest can. No manifest,
-# no install (server.md, Installing a build).
+# require_one_build COPY PROGRAMS DIST: the private COPY is one build, the
+# one its own manifest COPY/checksums.txt describes (deploy/build-engine.sh
+# writes it, with a line for BUILD, just before BUILD). COPY/BUILD is the
+# file the manifest lists, and so is every program in PROGRAMS (the whole
+# selection) that is in COPY. A selected program the manifest lists but COPY
+# lacks is a copy cut short and is refused, so no install leaves another
+# build's copy of it beside this one; one the manifest does not list is not
+# part of this build and stays skipped. Comparing the build directory with
+# the private copy cannot see a helper another build replaced before the
+# first checksum pass reached it; the manifest can. No manifest, no install
+# (server.md, Installing a build).
 require_one_build() {
-  local copy=$1 programs=$2 dist=$3 p want got
-  test -f "$copy/checksums.txt" ||
-    die "no checksums.txt in $dist for $programs; deploy/build-engine.sh writes it, so copy the whole build again; nothing installed"
+  local copy=$1 programs=$2 dist=$3 p entry n want got staged=''
   for p in $programs; do
-    want=$(awk -v f="$p" '$2 == f { n++; h = $1 } END { if (n == 1 && length(h) == 64 && h ~ /^[0-9a-f]+$/) print h }' "$copy/checksums.txt") ||
+    if test -f "$copy/$p"; then staged="$staged $p"; fi
+  done
+  test -f "$copy/checksums.txt" ||
+    die "no checksums.txt in $dist for${staged}; deploy/build-engine.sh writes it, so copy the whole build again; nothing installed"
+  for p in BUILD $programs; do
+    entry=$(awk -v f="$p" '$2 == f { n++; h = $1 } END { print n + 0, ((n == 1 && length(h) == 64 && h ~ /^[0-9a-f]+$/) ? h : "-") }' "$copy/checksums.txt") ||
       die "cannot read $dist/checksums.txt; nothing installed"
-    test -n "$want" || die "$dist/checksums.txt does not list $p once; copy the whole build again; nothing installed"
+    n=${entry%% *} want=${entry#* }
+    if test "$n" = 0 && test "$p" != BUILD && test ! -f "$copy/$p"; then continue; fi
+    test "$want" != - || die "$dist/checksums.txt does not list $p once; copy the whole build again; nothing installed"
+    test -f "$copy/$p" ||
+      die "$dist/checksums.txt lists $p but $dist has no $p: the copy of the build is incomplete; copy the whole build again; nothing installed"
     got=$(cd -- "$copy" && sha256sum -- "$p") || die "cannot checksum the private copy of $p; nothing installed"
-    test "${got%% *}" = "$want" ||
+    if test "${got%% *}" != "$want"; then
+      test "$p" != BUILD ||
+        die "$dist/BUILD is not the BUILD $dist/checksums.txt lists: BUILD and the manifest come from different builds; copy the whole build again; nothing installed"
       die "$dist/$p is not the program $dist/checksums.txt lists: another build replaced it, or the build is incomplete; copy the whole build again; nothing installed"
+    fi
   done
 }
 
@@ -1055,7 +1070,7 @@ $busy"
   fi
   if test -n "$selected_go"; then
     valid_build_identity "$snapshot/BUILD" || die "no valid BUILD in $dist for $selected_go; deploy/build-engine.sh writes it"
-    require_one_build "$snapshot" "$selected_go" "$dist"
+    require_one_build "$snapshot" "$programs" "$dist"
   fi
   # Validate identities before installation (docs/manual/server.md, Installing a build).
   local old_build=none new_build=
@@ -1205,9 +1220,11 @@ CONF
   # The engine, the reporter, the dashboard, the owner's two tools and universe-rank (the
   # Go ranker the IRAs' data job runs: ti-data@.service), built for the
   # server by deploy/build-engine.sh (the server has no Go)
-  # and staged in TI_DIST (default dist/ beside deploy/). A missing staged
-  # program leaves any installed copy in place; its unit fails only if none
-  # is installed (docs/manual/server.md). The owner records instructions
+  # and staged in TI_DIST (default dist/ beside deploy/). A program the
+  # build's checksums.txt does not list and that is not staged leaves any
+  # installed copy in place; its unit fails only if none is installed. One
+  # the manifest lists but that is missing was refused above
+  # (docs/manual/server.md, Installing a build). The owner records instructions
   # as `sudo -u ti-operator operator ...` and runs `sudo -u ti-trader
   # journal-query ...` and `sudo -u ti-trader operator approve ...`: sudo's
   # PATH includes /usr/local/bin, where each is linked.

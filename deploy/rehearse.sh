@@ -66,13 +66,16 @@ done
 for tool in reporter:ti-reporter dashboard:ti-dashboard journal-query:journal-query gateway-start:ti-gateway-start gateway-heal:ti-gateway-heal universe-rank:universe-rank; do
   (cd "$repo" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$dist/${tool#*:}" "./cmd/${tool%%:*}")
 done
-# Publish the eight programs' checksum manifest, then the engine's stamp,
-# beside the completed build, as deploy/build-engine.sh does: services
-# installs only the programs the manifest lists (docs/manual/server.md,
-# Installing a build).
-(cd "$dist" && sha256sum ti-engine operator ti-reporter ti-dashboard journal-query ti-gateway-start ti-gateway-heal universe-rank) >"$dist/.checksums.txt.new"
-mv -f "$dist/.checksums.txt.new" "$dist/checksums.txt"
+# Publish the checksum manifest of the eight programs and their BUILD, then
+# the engine's stamp, beside the completed build, as deploy/build-engine.sh
+# does: services installs only the programs and BUILD the manifest lists
+# (docs/manual/server.md, Installing a build).
 printf '%s\n' rehearsal >"$dist/.BUILD.new"
+{
+  (cd "$dist" && sha256sum ti-engine operator ti-reporter ti-dashboard journal-query ti-gateway-start ti-gateway-heal universe-rank)
+  printf '%s  BUILD\n' "$(sha256sum <"$dist/.BUILD.new" | cut -d' ' -f1)"
+} >"$dist/.checksums.txt.new"
+mv -f "$dist/.checksums.txt.new" "$dist/checksums.txt"
 mv -f "$dist/.BUILD.new" "$dist/BUILD"
 # Compile-time clock injection only for the systemd healer drill. The normal
 # ti-gateway-heal binary above remains the one provisioning installs.

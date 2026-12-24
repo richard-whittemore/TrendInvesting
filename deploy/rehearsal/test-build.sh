@@ -50,8 +50,10 @@ check_build() {
   expect "BUILD matches the binary stamp" "$stamp" "$(cat "$dir/BUILD")"
   LC_ALL=C grep -qx '[A-Za-z0-9._-]\{1,64\}' "$dir/BUILD" || expect "BUILD fits services identity validation" valid invalid
   # The manifest services checks each program against (docs/manual/server.md,
-  # "Installing a build") lists all eight, and each matches.
-  expect "checksums.txt lists the eight programs" 8 "$(awk 'END { print NR }' "$dir/checksums.txt" 2>/dev/null)"
+  # "Installing a build") lists all eight and the BUILD beside them, and each
+  # matches.
+  expect "checksums.txt lists the eight programs and BUILD" 9 "$(awk 'END { print NR }' "$dir/checksums.txt" 2>/dev/null)"
+  expect "checksums.txt lists BUILD once" 1 "$(awk '$2 == "BUILD" { n++ } END { print n + 0 }' "$dir/checksums.txt" 2>/dev/null)"
   (cd "$dir" && sha256sum -c --status checksums.txt) || expect "checksums.txt matches the programs" match mismatch
   for p in $programs; do
     expect "$p is an ELF file for $goarch" "$machine" "$(elf_machine "$dir/$p")"
