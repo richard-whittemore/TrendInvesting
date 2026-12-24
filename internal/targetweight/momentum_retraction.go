@@ -60,7 +60,8 @@ func (r *momentumRun) applyRetraction(in event.Envelope) ([]event.Envelope, erro
 		return nil, fmt.Errorf("targetweight: retraction %s would leave no session after the last closed, %s, so whether it is the last before a rebalance cannot be known", in.ID, r.last)
 	}
 	// Check whether skipping this session makes a new decision due, and
-	// rank its snapshot before changing the calendar (ADR 0017).
+	// rank its snapshot before changing the calendar, so a ranking refusal
+	// leaves the calendar as it was (ADR 0026, point 5, "fail closed").
 	due := false
 	if next && !r.lastEnd.Before(r.h.decideFrom) {
 		was, _ := momentum.IsDecisionSession(r.last, p.Session)
