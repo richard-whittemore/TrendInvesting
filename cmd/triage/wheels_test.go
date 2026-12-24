@@ -32,24 +32,41 @@ func TestTheGateCommandReadsThePinnedWheels(t *testing.T) {
 	}
 }
 
-// pipStandIn records pip's command and writes the wheel it was asked for.
+// pipStandIn records pip's commands and writes the wheel it was asked for.
+// A command with no index fails with localErr, after a short wait and writing
+// a part of the download; every other command, and that one when localErr is
+// nil, fails with err.
 type pipStandIn struct {
-	argv     []string
-	env      []string
-	deadline time.Time
-	err      error
+	argv      []string
+	calls     [][]string
+	env       []string
+	deadline  time.Time
+	deadlines []time.Time // one a call, zero for none
+	failedAt  time.Time   // when the command with no index failed
+	localErr  error
+	err       error
 }
 
 func (p *pipStandIn) Run(ctx context.Context, _ string, env []string, name string, args ...string) (string, error) {
 	p.argv = append([]string{name}, args...)
+	p.calls = append(p.calls, p.argv)
 	p.env = env
 	p.deadline, _ = ctx.Deadline()
-	if p.err != nil {
+	p.deadlines = append(p.deadlines, p.deadline)
+	if p.err != nil && (p.localErr == nil || !slices.Contains(args, "--no-index")) {
 		return "", p.err
 	}
 	dest := args[slices.Index(args, "--dest")+1]
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return "", err
+	}
+	if p.localErr != nil && slices.Contains(args, "--no-index") {
+		if err := os.WriteFile(filepath.Join(dest, "partial.whl"), []byte("x"), 0o600); err != nil {
+			return "", err
+		}
+		time.Sleep(20 * time.Millisecond)
+		p.failedAt = time.Now()
+		return "", p.localErr
 	}
 	return "", os.WriteFile(filepath.Join(dest, "new.whl"), []byte("x"), 0o600)
 }
@@ -68,7 +85,7 @@ func TestTheJobFetchesThePinnedWheelsHashChecked(t *testing.T) {
 	if err := os.Chmod(filepath.Join(bin, "python3"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	pip := &pipStandIn{}
+	pip := &pipStandIn{localErr: errors.New("exit status 1")}
 	w := &gitWorkspace{run: pip, env: []string{"HOME=/Users/job", "PATH=/Users/job/bin:/usr/bin"},
 		gate: &gateBox{root: root, path: strings.Join([]string{filepath.Join(bin, "missing"),
 			filepath.Join(bin, "unrunnable"), filepath.Join(bin, "folder"), bin}, ":")}}
@@ -115,15 +132,79 @@ func TestTheJobFetchesThePinnedWheelsHashChecked(t *testing.T) {
 	}
 }
 
+// Wheels already in the folder that satisfy the pins are used with no index
+// asked, still hash-checked, so an index fault stops no session.
+func TestWheelsOnDiskAreUsedWithoutTheIndex(t *testing.T) {
+	tree, root := t.TempDir(), t.TempDir()
+	write(t, tree, toolRequirements[0], "x==1\n")
+	write(t, root, "wheels/old.whl", "old")
+	pip := &pipStandIn{}
+	w := &gitWorkspace{run: pip, gate: &gateBox{root: root}}
+	if err := w.fetchWheels(context.Background(), tree); err != nil {
+		t.Fatal(err)
+	}
+	if len(pip.calls) != 1 {
+		t.Fatalf("pip ran %d times, want once: %q", len(pip.calls), pip.calls)
+	}
+	command := strings.Join(pip.calls[0], " ")
+	for _, want := range []string{"pip download", "--no-index", "--find-links " + filepath.Join(root, "wheels"),
+		"--require-hashes", "--only-binary :all:", "--no-deps",
+		"-r " + filepath.Join(tree, toolRequirements[0])} {
+		if !strings.Contains(command, want) {
+			t.Errorf("pip's command lacks %q: %s", want, command)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "wheels", "new.whl")); err != nil {
+		t.Error(err)
+	}
+}
+
+// A folder that cannot satisfy the pins sends the job to the index, with the
+// same hash check, from an empty destination and under its own deadline.
+func TestTheIndexIsAskedWhenTheWheelsOnDiskDoNotServe(t *testing.T) {
+	tree, root := t.TempDir(), t.TempDir()
+	write(t, tree, toolRequirements[0], "x==1\n")
+	pip := &pipStandIn{localErr: errors.New("exit status 1")}
+	w := &gitWorkspace{run: pip, gate: &gateBox{root: root}}
+	start := time.Now()
+	if err := w.fetchWheels(context.Background(), tree); err != nil {
+		t.Fatal(err)
+	}
+	if len(pip.calls) != 2 || !slices.Contains(pip.calls[0], "--no-index") {
+		t.Fatalf("want the folder tried, then the index: %q", pip.calls)
+	}
+	index := pip.calls[1]
+	if slices.Contains(index, "--no-index") || slices.Contains(index, "--find-links") ||
+		!slices.Contains(index, "--require-hashes") {
+		t.Errorf("the index download is %q", index)
+	}
+	folder, own := pip.deadlines[0], pip.deadlines[1]
+	if folder.IsZero() || folder.After(start.Add(wheelTimeout+time.Second)) {
+		t.Errorf("the folder attempt's deadline %v is not bounded by %v", folder, wheelTimeout)
+	}
+	// A deadline shared with the folder attempt would end before this.
+	if own.Before(pip.failedAt.Add(wheelTimeout)) {
+		t.Errorf("the index download's deadline %v is not its own %v", own, wheelTimeout)
+	}
+	if _, err := os.Stat(filepath.Join(root, "wheels", "new.whl")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "wheels", "partial.whl")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a part of the failed attempt was kept: %v", err)
+	}
+}
+
 // A failed download is an error and leaves the folder as it was.
 func TestAFailedWheelDownloadIsAnError(t *testing.T) {
 	tree, root := t.TempDir(), t.TempDir()
 	write(t, tree, toolRequirements[0], "x==1\n")
 	write(t, root, "wheels/old.whl", "old")
-	w := &gitWorkspace{run: &pipStandIn{err: errors.New("exit status 1")}, gate: &gateBox{root: root}}
+	local, index := errors.New("hash mismatch"), errors.New("index unreachable")
+	w := &gitWorkspace{run: &pipStandIn{localErr: local, err: index}, gate: &gateBox{root: root}}
 	err := w.fetchWheels(context.Background(), tree)
-	if err == nil || !strings.Contains(err.Error(), "exit status 1") {
-		t.Fatalf("err %v, want pip's cause named", err)
+	if !errors.Is(err, index) || !errors.Is(err, local) ||
+		!strings.Contains(err.Error(), index.Error()) || !strings.Contains(err.Error(), local.Error()) {
+		t.Fatalf("err %v, want both attempts' causes named", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "wheels", "old.whl")); err != nil {
 		t.Error(err)

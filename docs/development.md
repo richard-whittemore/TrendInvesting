@@ -444,7 +444,9 @@ does not fail a run. The versions and checksums are unchanged by this.
   A mismatched cache entry stops the run. All these pip commands use
   `--require-hashes`. With `TI_WHEEL_DIR` set, neither installer asks an
   index ("Python lint"). The triage job fills that folder with
-  `pip download --retries 5 --require-hashes` under a five-minute limit.
+  `pip download --retries 5 --require-hashes` in up to two attempts: first
+  from the wheels already in the folder (`--no-index --find-links`), then,
+  if that fails, from the index, each under its own five-minute limit.
 
 Each Go try, Ruff install and ruamel.yaml download or install, including pip's retries, runs under
 `timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
