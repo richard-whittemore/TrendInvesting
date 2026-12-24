@@ -26,6 +26,18 @@ def factors(closes, splits=(), dividends=(), base=DAYS[0], sessions=DAYS):
 
 
 class ForwardFactorsTest(unittest.TestCase):
+    def test_invalid_close_or_converted_cash_does_not_echo_the_amount(self):
+        for closes, dividends, expected in (
+                ([-12345] * 5, [], "A on 2026-03-02: close"),
+                ([10**400] * 5, [], "A on 2026-03-02: close"),
+                ([10] * 5, [dict(div("2026-03-04", 1e308), currency="EUR")],
+                 "A dividend on 2026-03-04: converted cash")):
+            with self.subTest(expected=expected):
+                with self.assertRaises(adjust.CannotAdjust) as caught:
+                    adjust.forward_factors("A", DAYS, dict(zip(DAYS, closes)), [], dividends, DAYS[0],
+                                           rates={DAYS[1]: {"USD": 2}})
+                self.assertEqual(str(caught.exception), expected + " is not a positive finite number")
+
     def test_no_events_leaves_every_session_at_one(self):
         self.assertEqual(factors([10.0] * 5), {d: (1.0, 1.0) for d in DAYS})
 

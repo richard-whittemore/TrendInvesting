@@ -340,6 +340,11 @@ def read_key(path):
     raise Refused("{} is not set in the secrets file {}".format(KEY_NAME, path))
 
 
+def _diagnostic(text, key):
+    """Keep the Massive key out of stderr (manual, Market data, Recording)."""
+    print(text.replace(key, KEY_MASK) if key else text, file=sys.stderr)
+
+
 def _log_error(path, n, why):
     return Refused("the engine's durable log {} cannot be read at line {}: {}".format(path, n, why))
 
@@ -1685,10 +1690,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     if not skipped:
         _write_skipped_dividends(os.path.dirname(directory), skipped, session, remove=True)
     # After the stream is written, so every exclusion its encoding found is named.
-    for ticker in sorted(excluded):
-        for left in excluded[ticker]:
-            print("ti-data: excluded {} from {} to {} ({} sessions): {}".format(
-                ticker, left.first, left.last, left.sessions, left.reason), file=sys.stderr)
+    for line in encode.exclusion_lines(excluded):
+        _diagnostic("ti-data: " + line, key)
     return path
 
 
@@ -2015,13 +2018,10 @@ def main(argv, now=steps._now, client_factory=massive.Client, ranker=None, secto
                        dt.timedelta(minutes=args.settle_minutes), session=args.session,
                        backfill_from=args.backfill_from, client_factory=client_factory)
     except (NotAvailableYet, Busy) as e:
-        print("ti-data: " + (str(e).replace(key, KEY_MASK) if key else str(e)), file=sys.stderr)
+        _diagnostic("ti-data: " + str(e), key)
         return 0
     except Exception as e:   # every refusal, including MissingData, Gap, NotSettled and NotDurable
-        text = "{}: {}".format(type(e).__name__, e)
-        if key:
-            text = text.replace(key, KEY_MASK)
-        print("ti-data refused: " + text, file=sys.stderr)
+        _diagnostic("ti-data refused: {}: {}".format(type(e).__name__, e), key)
         return 1
     print(path)
     return 0

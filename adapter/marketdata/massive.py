@@ -204,6 +204,8 @@ def check_page(path, body):
 
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or not _row_shape(path, row):
+            if path.startswith(GROUPED) and isinstance(row, dict):
+                raise MarketDataError("grouped bars: bar {} requires a nonblank ticker T".format(index))
             raise MarketDataError("invalid result {} from {}".format(index, endpoint))
     if "next_url" in body:
         if path.startswith(GROUPED) or not rows:

@@ -37,6 +37,33 @@ def stream(directory, compact, excluded=None, optional=()):
 
 
 class FXEncodingTest(unittest.TestCase):
+    def test_compact_skipped_dividend_keeps_only_valid_currency_codes(self):
+        url = 'https://evil.example/x?apiKey=sk-SYNTHETIC'
+        for currency, expected in ((url, None), ([url], None), ('gbp', None), ('ZZZ', 'ZZZ')):
+            with self.subTest(currency=currency), tempfile.TemporaryDirectory() as d:
+                build(d)
+                set_currency(d, currency)
+                rates_record(d)
+                skipped = []
+                list(encode.iter_encode(d, FIRST, LAST, IDENTITY, required=['SPY', 'IEF'],
+                                        ranker=ranker, skipped=skipped))
+                [entry] = skipped
+                self.assertEqual(entry['currency'], expected)
+                self.assertNotIn(url, json.dumps(entry))
+                self.assertEqual((entry['ticker'], entry['ex_date']), ('CCC', '2026-11-27'))
+
+    def test_compact_skipped_dividend_labels_a_nonstandard_ticker(self):
+        url = 'https://evil.example/x?apiKey=sk-SYNTHETIC'
+        row = {'ticker': url, 'ex_dividend_date': '2026-11-27', 'currency': 'ZZZ'}
+        refusal = encode.adjust.SkippedDividend('skipped', LAST, row, reason='not covered')
+        skipped = []
+        with mock.patch.object(encode.adjust, 'forward_factors', side_effect=[refusal, {}]):
+            encode._member_factors_from(url, {FIRST: 50.0}, {}, [FIRST, LAST], ([], [row]),
+                                        None, skipped=skipped)
+        [entry] = skipped
+        self.assertEqual(entry['ticker'], '[nonstandard ticker]')
+        self.assertNotIn(url, json.dumps(entry))
+
     def test_converts_bars_and_compact_histories_from_recording(self):
         for compact in (False, True):
             with self.subTest(compact=compact), tempfile.TemporaryDirectory() as d:
@@ -66,8 +93,9 @@ class FXEncodingTest(unittest.TestCase):
                     got = stream(d, compact, excluded)
                     self.assertIn('CCC', excluded)
                     detail = excluded['CCC'][0].reason
-                    for expected in ['CCC', '2026-11-27', str(currency), reason, 'skipped']:
+                    for expected in ['CCC', '2026-11-27', currency or 'missing or malformed', reason, 'skipped']:
                         self.assertIn(expected, detail)
+                    self.assertNotIn('None', detail)
                     if compact:
                         h = next(e['payload'] for e in got if e['type'] == 'market.close.history'
                                  and e['payload']['instrument_id'] == 'CCC')
