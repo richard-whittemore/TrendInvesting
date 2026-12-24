@@ -573,6 +573,21 @@ latest decision and any `missing-mark` refusal.
 
 ### IBKR lists an order, and its retirement
 
+**Before a Momentum fresh run**, check the IRA's open orders in IBKR for
+client order IDs starting with `tw-`. Cancel those orders or let them finish
+first. Confirm none is still working or awaiting cancellation, then check
+the resulting holdings and cash before approving the run.
+
+From Momentum 1.48.0, each new broker snapshot that reaches the strategy
+for this account must pass two more checks (ADR 0026, points 2 and 5,
+2026-12-24). A repeated field in an open-order row makes the evidence
+ambiguous. Every literal lowercase `tw-` ID must appear in an earlier
+release in **this run**. The first snapshot and later snapshots count
+alike. A plan, a refused order or a rebalance carried over from another
+run supplies no release, even after you clear the rebalance. A legitimate
+working order from the last run or a hand order using that prefix can
+therefore stop the run. The prefix alone says nothing about who placed it.
+
 From rules version 1.47.0, an IBKR broker snapshot that the engine accepted
 shows that a released order reached IBKR when one of its open-order rows has
 that order's account, client order ID and instrument exactly (ADR 0026,
@@ -582,22 +597,36 @@ even if no fill or status report arrives and later snapshots leave it out.
 It refuses the retirement and marks the refusal in the log; the order stays
 working and holds the rebalance until IBKR reports it finished or you clear
 it. Other orders of the same rebalance still retire. A row on another
-instrument or account, or under another client order ID, names nothing: such
-an order still retires, as under 1.46.0 (Boost reads the listing the same way).
+instrument or account, or under another client order ID, supplies no
+evidence against retiring this order.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
+| `this run has no release for <id>` or a duplicate key in an open-order row | The engine refuses the whole snapshot before counting any row, records the refusal and stops. Approval checks even older logs in order and can refuse an unmarked snapshot for the same reason. | Keep the engine and adapter stopped. Check the order at IBKR. Preserve the logs and pending files and [investigate](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Open an issue. |
 | A retirement refused with `... which a venue record names, so it was sent or may have been` | The order is not retired; it is still working and holds the next rebalance as `rebalance-in-progress` | Check the order at IBKR. Once IBKR has filled or cancelled it, its report ends it; if it is gone at IBKR with no report, clear the rebalance (`docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance") |
 | A broker snapshot refused with `lists order <id>, which was retired as never sent` | The snapshot is refused and counts for nothing, the refusal is marked, and the run stops for a person: `-resume` and `-approval` both refuse the log ([restart](restart.md), "When the engine refuses a broker snapshot or reconciliation") | Keep the run stopped. Check order `<id>` at IBKR and cancel it there. There is no built way to restart from this log yet: open an issue and leave the log unchanged |
 | A fresh run's approval refused with `... cannot be read back: broker snapshot ... lists order <id>, which was retired as never sent ... No run starts from this log` | `operator approve` and the engine read the log back by the same check and refuse it, so no fresh run starts from it ([restart](restart.md), "Starting a fresh run") | As the row above: keep the run stopped, settle order `<id>` at IBKR, leave the log unchanged and open an issue |
 | A fresh run's approval refused with `... it ends with orders of two rebalances not terminal, ... because its run retired order <id> as never sent though a venue record earlier in the log names it, as rules before 1.47.0 did ...` | The log was recorded under rules before 1.47.0, whose run retired order `<id>` after an IBKR snapshot had listed it. Read back by the rule of 1.47.0 the order is still working, beside a later rebalance's orders, so the log reads as no single rebalance in progress and is refused rather than guessed | Keep the run stopped. Check order `<id>` at IBKR and cancel it there. Leave the log unchanged and open an issue: no run starts from this log yet |
 
-The check compares only those three fields, not the snapshot's time or the
-retirement's: a listing before the order was released names nothing, and the
-next listing after its retirement is refused as above. A retirement in one
-log and a listing in the next run's log are not compared (as before 1.47.0):
-this is a known limit, and the rule holds within one run's log only (ADR
-0026, note of 2026-12-24).
+The exact retirement check takes precedence over an unexplained ID in
+another row. A local ID on another instrument still names no order for
+retirement. A `tw-` ID this run never released stops it on **any**
+instrument. Neither check uses the snapshot's time to infer order
+identity. The engine cannot distinguish an old order if it has already
+released that ID again. Missing or altered references, missing snapshots
+and [delivery failures](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
+can also leave an order undetected.
+
+For [shadow replay](shadow-replay.md), the declaration in
+`cmd/engine/testdata/shadow-replay-declared/1.48.0.json` covers only
+new Momentum refusal records matching
+`input-refused:ibkr:account.broker.snapshot:*`. Use it with `-expected`
+to examine copied logs from earlier rules. Check each reason against the
+listing checks above. The pattern can also match unrelated snapshot
+refusals. Replay compares
+the stopping group and nothing later. A stopped replay under the newest
+recorded rules still fails even if every record matches or is declared.
+Boost remains on 1.47.0.
 
 ## Starting the Traditional IRA's engine in dry-run
 

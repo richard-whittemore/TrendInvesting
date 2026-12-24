@@ -759,6 +759,15 @@ func TestAListingAfterARetirementIsNotReadBack(t *testing.T) {
 		run.retire(buy)
 	}
 	o := orders[0]
+	other := o
+	other.InstrumentID = "OTHER"
+	run.listed("broker:other", other)
+	if err := run.errs["broker:other"]; err != nil {
+		t.Fatalf("post-retirement listing on another instrument: %v", err)
+	}
+	if got, err := restart.RebalanceAtEnd(run.recorder.Entries(), "run-1.log"); err != nil || got != nil {
+		t.Fatalf("other instrument: rebalance = %v, %v, want none", got, err)
+	}
 	run.listed("broker:listed", o)
 	if err := run.errs["broker:listed"]; err == nil || !strings.Contains(err.Error(), "retired as never sent") {
 		t.Fatalf("setup: the listing = %v, want it refused", err)
@@ -813,5 +822,27 @@ func TestAPre147RetirementOfAListedOrderIsRefusedForAPerson(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "which a momentum run never leaves") {
 		t.Errorf("refusal %q calls a pre-1.47.0 retirement a state no run leaves", err)
+	}
+}
+
+// Even an unmarked historical listing must be explained at its place in
+// the log. A later release cannot supply one (ADR 0026, points 2 and 5).
+func TestMomentumApprovalChecksListingsInLogOrder(t *testing.T) {
+	for _, tc := range []struct{ fields, want string }{
+		{`"client_order_id":"tw-old"`, "this run has no release for tw-old"},
+		{`"client_order_id":"tw-old","CLIENT_ORDER_ID":"hand"`, "duplicated key"},
+	} {
+		snapshot := recorded(t, journal.KindInput, "broker:old", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion,
+			json.RawMessage(`{"account_id":"`+iraLogAccount+`","as_of":"2025-01-31T21:00:00Z","market_open":true,
+			"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[{"broker_order_id":"broker",
+			"instrument_id":"AAA","status":"working","side":"buy","remaining_quantity":1,`+tc.fields+`}]}`))
+		entries := recordedLog(t, snapshot, decidedRecord(t, janDecision), releasedRecord(t, "tw-old", janDecision, event.OrderSideBuy))
+		approval := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+		_, readErr := restart.ReadEndState(entries, iraLogAccount, "old.log")
+		for _, err := range []error{readErr, restart.CheckRebalanceInProgress(entries, approval, "old.log")} {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "broker:old") || !strings.Contains(err.Error(), "old.log") {
+				t.Errorf("approval check = %v, want old.log and broker:old with %q", err, tc.want)
+			}
+		}
 	}
 }

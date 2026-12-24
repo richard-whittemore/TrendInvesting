@@ -1,0 +1,3 @@
+{"declarations": [
+  {"reference": "docs/manual/momentum.md#ibkr-lists-an-order-and-its-retirement", "reason": "Momentum now refuses a broker snapshot with a tw- ID the run never released or a repeated field in an open order. Check each reason by hand. This declares only the new refusal record and a stopped replay still fails.", "strategy": "momentum", "record_type": "strategy.input.refused", "kind": "new", "record_id": "input-refused:ibkr:account.broker.snapshot:*"}
+]}

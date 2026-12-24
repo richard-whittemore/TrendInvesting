@@ -11,6 +11,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // trySend sends one input of the given type, stamped as the feed stamps the
@@ -42,6 +43,17 @@ func (f *momentumFeed) trySend(eventType string, version uint32, id string, at t
 // docs/manual/restart.md, "When the engine refuses a broker snapshot or
 // reconciliation").
 func TestAListingOfARetiredMomentumOrderStopsTheRunAndBothStarts(t *testing.T) {
+	testMomentumListingStop(t, false)
+}
+
+// A fresh paper run has no release for the preceding run's retired order
+// (ADR 0026, points 2 and 5). Its first snapshot alone must stop both starts.
+func TestMomentumListingFromPreviousRunStopsBothStarts(t *testing.T) {
+	testMomentumListingStop(t, true)
+}
+
+func testMomentumListingStop(t *testing.T, nextRun bool) {
+	t.Helper()
 	dir := t.TempDir()
 	opts, cfg := paperMomentumOptions(t, dir)
 	stop := startEngine(t, opts)
@@ -75,14 +87,41 @@ func TestAListingOfARetiredMomentumOrderStopsTheRunAndBothStarts(t *testing.T) {
 	if err := feed.trySend(event.OrderRetiredEventType, retirement.SchemaVersion(), "retired:"+buy.ClientOrderID, at, retirement); err != nil {
 		t.Fatalf("setup: the retirement was refused: %v", err)
 	}
+	want := "retired as never sent"
+	if nextRun {
+		_ = feed.client.Close()
+		if err := stop(); err != nil {
+			t.Fatal(err)
+		}
+		previous := recoverFile(t, opts.logPath)
+		name := filepath.Base(opts.logPath)
+		end, err := restart.ReadEndState(previous.Entries, cfg.AccountID, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approval, err := restart.ProposeApproval(end, restart.ApprovalRequest{
+			AccountID: cfg.AccountID, PreviousLog: name, PreviousLogFinalHash: previous.FinalRecordHash,
+			ApprovedBy: "owner", ApprovedAt: at.Add(time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at = at.Add(2 * time.Hour)
+		opts.asOf = at.Format(time.RFC3339)
+		opts.logPath, opts.outPath = filepath.Join(dir, "second.log"), filepath.Join(dir, "second.journal")
+		opts.approvalPath = writeJSON(t, "second.json", approval)
+		stop = startEngine(t, opts)
+		feed = newMomentumFeed(t, opts.socketPath, cfg, "test-build", approvalSequence+1)
+		want = "this run has no release for " + buy.ClientOrderID
+	}
 	listing := event.BrokerSnapshotPayload{
 		AccountID: buy.AccountID, AsOf: at.Add(time.Minute), MarketOpen: true, Unreadable: []string{}, NetLiquidation: 10000, ExcessLiquidity: 10000,
 		Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-1", ClientOrderID: buy.ClientOrderID,
 			InstrumentID: buy.InstrumentID, Side: buy.Side, Status: event.BrokerOrderWorking, RemainingQuantity: buy.Quantity}},
 	}
 	if err := feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:listed", at.Add(time.Minute), listing); err == nil ||
-		!strings.Contains(err.Error(), "retired as never sent") {
-		t.Fatalf("the listing = %v, want it refused", err)
+		!strings.Contains(err.Error(), want) {
+		t.Fatalf("the listing = %v, want %s", err, want)
 	}
 	later := listing
 	later.OpenOrders = []event.BrokerOrder{}
@@ -102,6 +141,15 @@ func TestAListingOfARetiredMomentumOrderStopsTheRunAndBothStarts(t *testing.T) {
 		t.Fatalf("the log ends %s %s, %s; want the listing and its mark naming %s", before.Envelope.Type, before.Envelope.ID, last.Envelope.Type, buy.ClientOrderID)
 	}
 
+	input := log.Entries[len(log.Entries)-2].Envelope
+	reason, err := event.RefusalMarkReason(input, last.Envelope)
+	if err != nil || last.Envelope.ID != "input-refused:"+input.ID || last.Envelope.SchemaVersion != 1 || !strings.Contains(reason, want) {
+		t.Errorf("snapshot refusal = %q, %v, want a matching v1 mark with %q", reason, err, want)
+	}
+	if report, err := shadowReplayOf(t, opts.logPath); err == nil || !strings.Contains(report, "stopped:") || !strings.Contains(report, input.ID) || strings.Contains(report, "undeclared difference") {
+		t.Errorf("shadow replay = %v, want a stop at the listing: %s", err, report)
+	}
+
 	resume := momentumOptions(t, dir)
 	resume.mode, resume.configPath, resume.resumePath = modePaper, opts.configPath, opts.logPath
 	resume.outPath, resume.logPath = filepath.Join(dir, "resume.journal"), filepath.Join(dir, "resume.log")
@@ -115,4 +163,80 @@ func TestAListingOfARetiredMomentumOrderStopsTheRunAndBothStarts(t *testing.T) {
 		ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.February, 4, 13, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{},
 	})
 	refuse(t, "fresh run", fresh, "the run stopped for a person")
+}
+
+// ADR 0016 and ADR 0026 points 2 and 5 give only Momentum a new replay boundary.
+func TestMomentumListingRulesByStrategy(t *testing.T) {
+	for id, want := range map[string]string{"boost": "1.47.0", "momentum": "1.48.0"} {
+		if got := currentRulesOf(t, id); got != want {
+			t.Errorf("%s rules = %s, want %s", id, got, want)
+		}
+	}
+}
+
+// A changed delivery under a committed ID never reaches Momentum. The same
+// listing under a new ID stops even after resume (ADR 0027, re-delivery on
+// request and section 6, ADR 0026 points 2 and 5).
+func TestMomentumListingRedeliveryAndResume(t *testing.T) {
+	dir := t.TempDir()
+	opts, cfg := paperMomentumOptions(t, dir)
+	stop := startEngine(t, opts)
+	feed := newMomentumFeed(t, opts.socketPath, cfg, "test-build", approvalSequence+1)
+	at := time.Date(2025, time.January, 3, 15, 0, 0, 0, time.UTC)
+	p := event.BrokerSnapshotPayload{AccountID: cfg.AccountID, AsOf: at, MarketOpen: true,
+		NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
+	send := func(id string) error {
+		return feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, id, at, p)
+	}
+	for range 2 {
+		feed.sequence = approvalSequence + 1
+		if err := send("broker:first"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.OpenOrders = []event.BrokerOrder{{BrokerOrderID: "broker", ClientOrderID: "tw-old", InstrumentID: "AAA",
+		Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: 1}}
+	feed.sequence = approvalSequence + 1
+	if err := send("broker:first"); err == nil || !strings.Contains(err.Error(), "committed with different content") {
+		t.Fatalf("changed delivery = %v", err)
+	}
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	resume := momentumOptions(t, dir)
+	resume.mode, resume.configPath, resume.resumePath = modePaper, opts.configPath, asCrashed(t, opts.logPath)
+	resume.outPath, resume.logPath = filepath.Join(dir, "resume.journal"), filepath.Join(dir, "resume.log")
+	stop = startEngine(t, resume)
+	feed = newMomentumFeed(t, resume.socketPath, cfg, "test-build", approvalSequence+2)
+	const id = "ibkr:account.broker.snapshot:second"
+	at = at.Add(time.Minute)
+	p.AsOf = at
+	if err := send(id); err == nil || !strings.Contains(err.Error(), "this run has no release for tw-old") {
+		t.Fatalf("new listing after resume = %v", err)
+	}
+	_ = feed.client.Close()
+	var failed *event.ProcessingFailedError
+	if err := stop(); !errors.As(err, &failed) || !failed.Refused {
+		t.Fatalf("stop = %v", err)
+	}
+
+	// The earlier rules accepted this snapshot. Declaring its new mark
+	// cannot make a stopped replay pass (docs/manual/shadow-replay.md).
+	log := recoverFile(t, resume.logPath)
+	log.Entries = log.Entries[:len(log.Entries)-1]
+	unmarked := rewriteLog(t, "unmarked.log", log, log.Header, nil, nil)
+	retry := momentumOptions(t, filepath.Dir(unmarked))
+	retry.mode, retry.configPath, retry.resumePath = modePaper, opts.configPath, unmarked
+	if got := refusal(t, retry); !strings.Contains(got, id+" did not reproduce") {
+		t.Errorf("unmarked listing resumed without the expected divergence: %s", got)
+	}
+
+	before := rewriteLog(t, "before.log", log, underRules(t, log.Header, "1.47.0"), nil, nil)
+	report, err := shadowReplayOf(t, "-repo", filepath.Join("..", ".."), "-expected",
+		filepath.Join("testdata", "shadow-replay-declared", "1.48.0.json"), before)
+	if err == nil || !strings.Contains(report, "stopped:") || !strings.Contains(report, "  declared difference: account") ||
+		!strings.Contains(report, "input-refused:"+id) {
+		t.Fatalf("expected a declared mark and a stopped replay, got %v\n%s", err, report)
+	}
 }

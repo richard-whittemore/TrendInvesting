@@ -8,6 +8,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // configurationInput returns the log's first target-weight configuration
@@ -189,8 +190,8 @@ func cannotReadBack(logName string, err error) error {
 // is the same under any build (ADR 0027 refuses to recompute a run under
 // another build's rules), with one exception, which only makes it stricter:
 // IBKR's listings are read from every broker snapshot of the account that
-// decodes, marked refused or not, by the rule of 1.47.0, which runs before
-// 1.47.0 did not apply (ADR 0026, point 2, note of 2026-12-24). So for a log
+// decodes, marked refused or not, by the current listing rules
+// (ADR 0026, points 2 and 5, notes of 2026-12-24). So for a log
 // of rules before 1.47.0 an order a snapshot listed and its run then
 // retired, unmarked, is read here as working, not retired; where that
 // leaves orders of two rebalances working, the log is refused for a person,
@@ -305,20 +306,14 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 				refusedPrevious = &p.PreviousLog
 			}
 		}
-		// IBKR's listings: every broker snapshot of the log's account that
-		// decodes, marked or not, is read by the listing rule of 1.47.0
-		// (event.OrderReports' CheckListings, then LearnListings), more
-		// strictly than the run, which learns only from snapshots its gate
-		// accepted. A listing of an order retired as never sent proves the
-		// retirement wrong, so the log is not read back; an order a listing
-		// names is never retired here, which holds a log of rules before
-		// 1.47.0, whose run retired it unmarked, to the stricter rule (ADR
-		// 0026, point 2, note of 2026-12-24; fail closed, AGENTS.md).
+		// Check even unmarked historical snapshots before learning any
+		// row. Only preceding releases in this log can explain a tw- ID
+		// (ADR 0026, points 2 and 5, notes of 2026-12-24).
 		if env.Type == event.BrokerSnapshotEventType {
 			var p event.BrokerSnapshotPayload
 			if json.Unmarshal(env.Payload, &p) == nil && p.AccountID == accountID {
-				if err := reports.CheckListings(p); err != nil {
-					return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (same section)", env.ID, err))
+				if err := targetweight.CheckMomentumListings(reports, p, env.Payload); err != nil {
+					return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (docs/manual/momentum.md, \"IBKR lists an order, and its retirement\")", env.ID, err))
 				}
 				reports.LearnListings(p)
 			}

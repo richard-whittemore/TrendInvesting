@@ -214,6 +214,11 @@ The engine reads its settings from
 
 ### Start a fresh run after an earlier one
 
+**Before a Momentum fresh run**, check IBKR for working orders with a client order ID
+starting with `tw-`. Cancel them or let them finish before the fresh run.
+Confirm cancellation or completion before reconciling. A new run has no
+release for those IDs ([Momentum](../manual/momentum.md#ibkr-lists-an-order-and-its-retirement)).
+
 1. Wait for the end of a session; reconcile under ADR 0019's recovery
    procedure (`reconciliation.md`, *Recover*). If they still run, stop the
    adapter, then the engine, as in "Upgrading the build", step 3. Start the
