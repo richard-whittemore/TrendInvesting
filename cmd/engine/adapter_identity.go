@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
@@ -11,12 +13,14 @@ import (
 // SOURCE).
 const sourceMarketData = "marketdata"
 
-// adapterIdentity is the live engine's identity check (ADR 0025, point 3):
-// each type has exactly one socket source. Check every envelope because the
-// first after a reconnect can be one the adapter forwards (wireGuard.answer).
+// adapterIdentity checks the run and the one socket source for each
+// type (ADR 0016 and ADR 0025, point 3). Check every envelope, including
+// the first after a reconnect, which may be forwarded (wireGuard.answer).
 type adapterIdentity struct {
-	adapter      string
-	sourceByType map[string]string
+	adapter           string
+	configurationHash string
+	strategyVersion   string
+	sourceByType      map[string]string
 }
 
 // servingIdentity returns the socket identity check for every mode, including
@@ -26,7 +30,9 @@ type adapterIdentity struct {
 // engine did not record (docs/manual/restart.md, "Resuming after a crash").
 func servingIdentity(c composition) *adapterIdentity {
 	return &adapterIdentity{
-		adapter: c.adapter,
+		adapter:           c.adapter,
+		configurationHash: c.configurationHash,
+		strategyVersion:   c.strategyVersion,
 		sourceByType: map[string]string{
 			// The adapter stamps its own outbox entries (adapter/ibkr/loop.py).
 			event.AccountSnapshotEventType: c.adapter,
@@ -50,13 +56,34 @@ func servingIdentity(c composition) *adapterIdentity {
 	}
 }
 
-// check returns the refusal of input, or nil when its type is one the socket
-// takes and its source is that type's one sender (ADR 0025, point 3). The envelope's own text is quoted, so a sender cannot forge a line
-// in the engine's error output.
+// check refuses a foreign sender or run before lookup or delivery (ADR 0025,
+// point 3 and docs/manual/engine.md, "What it is"). Envelope.Validate owns
+// presence. Compare each supplied stamp exactly, including the build (ADR 0016).
 func (a *adapterIdentity) check(input event.Envelope) error {
-	if source, ok := a.sourceByType[input.Type]; ok && input.Source == source {
+	if source, ok := a.sourceByType[input.Type]; !ok || input.Source != source {
+		return fmt.Errorf("engine: input %q of type %q names source %q, and this run's configuration names the adapter %q: this type is not allowed from that source on the socket (ADR 0025, point 3); it is not recorded, and the run stops",
+			input.ID, input.Type, input.Source, a.adapter)
+	}
+	var differences []string
+	if got := input.ConfigurationHash; got != "" && got != a.configurationHash {
+		differences = append(differences, fmt.Sprintf("configuration_hash received %s, expected %s", quoteIdentity(got), quoteIdentity(a.configurationHash)))
+	}
+	if got := input.StrategyVersion; got != "" && got != a.strategyVersion {
+		differences = append(differences, fmt.Sprintf("strategy_version received %s, expected %s", quoteIdentity(got), quoteIdentity(a.strategyVersion)))
+	}
+	if len(differences) == 0 {
 		return nil
 	}
-	return fmt.Errorf("engine: input %q of type %q names source %q, and this run's configuration names the adapter %q: this type is not allowed from that source on the socket (ADR 0025, point 3); it is not recorded, and the run stops",
-		input.ID, input.Type, input.Source, a.adapter)
+	return fmt.Errorf("engine: refused input %s of type %q from %q for a different run (%s). It is not recorded and the run stops",
+		quoteIdentity(input.ID), input.Type, input.Source, strings.Join(differences, ", "))
+}
+
+// quoteIdentity bounds the diagnostic for the socket reply (ADR 0014) and
+// quotes sender text so it cannot forge a line in the engine's error output.
+func quoteIdentity(value string) string {
+	const limit = 128
+	if len(value) > limit {
+		return strconv.Quote(value[:limit]) + "..."
+	}
+	return strconv.Quote(value)
 }

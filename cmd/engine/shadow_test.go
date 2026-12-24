@@ -1317,3 +1317,20 @@ func TestShadowReportOutput(t *testing.T) {
 		})
 	}
 }
+
+// Only the opening envelope disagrees. The candidate can reproduce the
+// header hash, so replay reaches the configuration handler (ADR 0016).
+func TestShadowReplaysOpeningEnvelopeHashMismatch(t *testing.T) {
+	recovery := recoverFile(t, boostDryRunLog(t))
+	path := rewriteLog(t, "opening.log", recovery, recovery.Header, func(i int) bool { return i == 0 }, func(group []journal.Entry) {
+		group[0].Envelope.ConfigurationHash = flexHash
+	})
+	report := shadowLog(t.Context(), path, candidateBuild)
+	run := report.Run
+	if report.Undeclarable || report.Failure != "" || len(run.Differences) == 0 || run.Differences[0].Kind != shadow.KindConfiguration {
+		t.Fatalf("want a configuration difference and replay, got %+v", report)
+	}
+	if len(run.UnmatchedRefusedInputs) != 1 || !strings.Contains(run.UnmatchedRefusedInputs[0].Detail, "envelope "+flexHash) {
+		t.Fatalf("want the handler to refuse the opening envelope, got %+v", run)
+	}
+}
