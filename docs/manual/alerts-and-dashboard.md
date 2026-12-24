@@ -2569,7 +2569,11 @@ that dividend out of the stock's price history and records the skip. The
 dashboard shows each one on the IRA's card under **Dividends skipped for want
 of an exchange rate**, in a table of the **ticker**, the **ex-date** (the day
 the stock began trading without the dividend), the **currency** and **why**
-no rate was usable. A run with no skip shows no such card at all.
+no rate was usable. A ticker that is not a plain ticker shows as
+`[nonstandard ticker]`, and different stocks can share that label, so two
+rows that look the same are two stocks, not one skip counted twice; find them
+in the recording by ex-date and currency ([market data](market-data.md)). A
+run with no skip shows no such card at all.
 
 A skipped dividend leaves a step in the stock's adjusted prices on its
 ex-date, so the strategy's rule leaves that stock out of the rankings that
