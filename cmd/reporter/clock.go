@@ -26,11 +26,11 @@ import (
 // been sent, so it never holds one back (ADR 0019, "Alerting"); after it come
 // at most the clock alert or its resolve and the daily summary, two channels
 // at -send-timeout (30 s) each: the tail of the run is 45 + 60 + 60 = 165
-// seconds. The incident alerts before it are bounded only per send, so with
-// several on slow channels the run can pass the unit's TimeoutStartSec of 4
-// minutes (deploy/systemd/ti-reporter@.service) inside this step; systemd then
-// stops it and the next firing makes the period's check again. Tests shorten
-// them.
+// seconds. Phone requests taking at most half the send timeout have no
+// combined limit (channelDown), so a backlog can still take the run past
+// the unit's 4-minute TimeoutStartSec (deploy/systemd/ti-reporter@.service)
+// during this step. The next firing makes the period's check again. Tests
+// shorten the bounds.
 var (
 	clockCheckTimeout   = 40 * time.Second
 	clockCheckWaitDelay = 5 * time.Second

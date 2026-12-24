@@ -2,14 +2,19 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // stalledServer is a channel endpoint that takes each request and never
@@ -84,84 +89,180 @@ func TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring(t *testing.T) {
 	}
 }
 
-// slowServer is a channel endpoint that answers each request after delay:
-// an HTTP 500 to the first when failFirst, else a 2xx carrying Pushover's
-// acknowledgement (ntfy reads only the status). It counts the requests it
-// was asked and the ones it answered before the client gave up.
-func slowServer(t *testing.T, delay time.Duration, failFirst bool) (server *httptest.Server, asked, taken *atomic.Int32) {
+// delayedRelay delays one phone channel's answers while the other works.
+// A positive limit delays only the first few requests.
+type delayedRelay struct {
+	*relay
+	host          string
+	delay         time.Duration
+	status, limit int
+}
+
+func (r *delayedRelay) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := r.relay.RoundTrip(req)
+	if req.URL.Host == r.host && (r.limit == 0 || len(r.to(r.host)) <= r.limit) {
+		time.Sleep(r.delay)
+		resp.StatusCode = r.status
+		resp.Status = fmt.Sprintf("%d %s", r.status, http.StatusText(r.status))
+	}
+	return resp, err
+}
+
+const (
+	phoneTimeout = 300 * time.Millisecond
+	phoneUnit    = "ti-adapter-boost.service"
+	poHost       = "api.pushover.net"
+)
+
+// phoneFiring runs the journal alerts and then the failed-unit page. A
+// second firing in the same directory uses both delivery records.
+func phoneFiring(t *testing.T, dir string, at time.Time, transport http.RoundTripper) error {
 	t.Helper()
-	asked, taken = &atomic.Int32{}, &atomic.Int32{}
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := asked.Add(1)
-		_, _ = io.Copy(io.Discard, r.Body)
-		select {
-		case <-time.After(delay):
-		case <-r.Context().Done():
-			return // the client gave up: not taken
-		}
-		if failFirst && n == 1 {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		taken.Add(1)
-		_, _ = w.Write([]byte(pushoverOK))
-	}))
-	t.Cleanup(server.Close)
-	return server, asked, taken
+	systemd := newStandInSystemd(t)
+	systemd.fail(phoneUnit)
+	path := filepath.Join(dir, "run.log")
+	writeEntriesLog(t, path, everyOrderAlertEntries(t))
+	args := []string{"-journal", path, "-account", "trad-ira", "-state", filepath.Join(dir, "s.json"),
+		"-channel", "ntfy,pushover", "-send-timeout", phoneTimeout.String(),
+		"-units", phoneUnit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	return run(args, withPushover, func() time.Time { return at }, io.Discard, &http.Client{Transport: transport})
 }
 
-// slowFiring runs one firing against ntfy and Pushover endpoints that answer
-// after delay, and returns what each channel was asked and took, and its error.
-func slowFiring(t *testing.T, timeout, delay time.Duration, failFirst bool) (asked, taken map[string]int32, err error) {
+// phoneTitles compares the alerts by title, since the unit page's body
+// includes the time the reporter saw the failure.
+func phoneTitles(t *testing.T, r *relay, host string) []string {
 	t.Helper()
-	ntfy, ntfyAsked, ntfyTaken := slowServer(t, delay, failFirst)
-	po, poAsked, poTaken := slowServer(t, delay, failFirst)
-	secrets := map[string]string{"TI_PUSHOVER_APP_TOKEN": "app-token-secret-3", "TI_PUSHOVER_USER_KEY": "user-key-secret-8", "TI_PUSHOVER_URL": po.URL, "TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": ntfy.URL}
-	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pushover", "-send-timeout", timeout.String()}
-	at := t0.Add(time.Hour)
-	err = run(args, env(secrets), func() time.Time { return at }, &bytes.Buffer{}, http.DefaultClient)
-	return map[string]int32{"ntfy": ntfyAsked.Load(), "pushover": poAsked.Load()},
-		map[string]int32{"ntfy": ntfyTaken.Load(), "pushover": poTaken.Load()}, err
+	var titles []string
+	for _, msg := range r.to(host) {
+		title, body, _ := strings.Cut(msg, "\n")
+		if host == poHost {
+			form, err := url.ParseQuery(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			title = form.Get("title")
+		}
+		titles = append(titles, title)
+	}
+	return titles
 }
 
-// TestAHealthyChannelTakesEveryAlertOfAFiring: a channel that answers every
-// request in time is sent every alert of the firing, however long they take
-// together; only a request that gets no answer stops the channel for the rest
-// of the firing (alerts-and-dashboard.md, "Where alerts go").
-func TestAHealthyChannelTakesEveryAlertOfAFiring(t *testing.T) {
-	const timeout, delay = 300 * time.Millisecond, 200 * time.Millisecond
-	_, want, _ := slowFiring(t, timeout, 0, false)
-	for channel, n := range want {
-		if time.Duration(n)*delay <= timeout {
-			t.Fatalf("the firing sends %s only %d alerts: too few to take longer than one %s send timeout together", channel, n, timeout)
-		}
+// Two slow answers stop only that phone channel. The unit page must
+// still go out on the other one, and only untaken alerts stay due
+// (alerts-and-dashboard.md, "Where alerts go"; ADR 0019, "Alerting").
+func TestTwoSlowAnswersSetAsideOnlyThatChannelForOneFiring(t *testing.T) {
+	at := t0.Add(25 * time.Hour)
+	control := &relay{sent: map[string][]string{}}
+	if err := phoneFiring(t, t.TempDir(), at, control); err != nil {
+		t.Fatal(err)
 	}
-	_, taken, err := slowFiring(t, timeout, delay, false)
-	if err != nil {
-		t.Errorf("err = %v, want every alert delivered", err)
-	}
-	for channel, n := range want {
-		if taken[channel] != n {
-			t.Errorf("%s took %d of the firing's %d alerts; a channel that answers in time must be sent them all", channel, taken[channel], n)
-		}
+	for _, tc := range []struct {
+		channel, slow, healthy string
+		status                 int
+	}{
+		{"ntfy", ntfyHost, poHost, http.StatusOK},
+		{"pushover", poHost, ntfyHost, http.StatusOK},
+		{"ntfy", ntfyHost, poHost, http.StatusBadGateway},
+		{"pushover", poHost, ntfyHost, http.StatusGatewayTimeout},
+	} {
+		t.Run(fmt.Sprintf("%s %d", tc.channel, tc.status), func(t *testing.T) {
+			want := phoneTitles(t, control, tc.slow)
+			healthy := phoneTitles(t, control, tc.healthy)
+			if len(want) < 5 || count(healthy, phoneUnit+" failed") != 1 {
+				t.Fatalf("need a backlog and a failed-unit page, got %v and %v", want, healthy)
+			}
+			dir := t.TempDir()
+			r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: tc.slow, delay: 200 * time.Millisecond, status: tc.status}
+			begun := time.Now()
+			err := phoneFiring(t, dir, at, r)
+			if took := time.Since(begun); took > 3*phoneTimeout {
+				t.Errorf("firing took %s, want two slow answers plus room for the unit check", took)
+			}
+			if err == nil || !strings.Contains(err.Error(), "not tried: "+tc.channel+" answered slowly twice") {
+				t.Errorf("err = %v, want the reason later requests were not tried", err)
+			}
+			if got := phoneTitles(t, r.relay, tc.slow); !slices.Equal(got, want[:2]) {
+				t.Errorf("slow channel got %v, want only %v", got, want[:2])
+			}
+			if got := phoneTitles(t, r.relay, tc.healthy); !slices.Equal(got, healthy) {
+				t.Errorf("healthy channel got %v, want %v", got, healthy)
+			}
+			if tc.status == http.StatusOK {
+				want = want[2:]
+			} else if err == nil || strings.Count(err.Error(), fmt.Sprint(tc.status)) != 2 {
+				t.Errorf("err = %v, want both HTTP %d failures", err, tc.status)
+			}
+			next := &relay{sent: map[string][]string{}}
+			if err := phoneFiring(t, dir, at.Add(5*time.Minute), next); err != nil {
+				t.Fatal(err)
+			}
+			if got := phoneTitles(t, next, tc.slow); !slices.Equal(got, want) || len(next.to(tc.healthy)) != 0 {
+				t.Errorf("next firing sent %v, want %v, and repeated %d healthy deliveries", got, want, len(next.to(tc.healthy)))
+			}
+		})
 	}
 }
 
-// TestAnErrorAnswerDoesNotStopTheChannel: an HTTP error answer fails that one
-// message, never the channel: its other alerts in the firing are still sent
+// A fast channel gets every alert even when they take longer than a send
+// timeout together. One slow HTTP error fails only that message
 // (alerts-and-dashboard.md, "Where alerts go").
-func TestAnErrorAnswerDoesNotStopTheChannel(t *testing.T) {
-	const timeout, delay = 300 * time.Millisecond, 200 * time.Millisecond
-	_, want, _ := slowFiring(t, timeout, 0, false)
-	asked, taken, err := slowFiring(t, timeout, delay, true)
-	if err == nil || !strings.Contains(err.Error(), "500") {
-		t.Errorf("err = %v, want the one message's HTTP 500 named", err)
+func TestAHealthyChannelTakesEveryAlertOfAFiring(t *testing.T) {
+	at := t0.Add(25 * time.Hour)
+	control := &relay{sent: map[string][]string{}}
+	if err := phoneFiring(t, t.TempDir(), at, control); err != nil {
+		t.Fatal(err)
 	}
-	for channel, n := range want {
-		if asked[channel] != n || taken[channel] != n-1 {
-			t.Errorf("%s was asked %d and took %d of the firing's %d alerts; after one HTTP 500 it must still be sent the other %d", channel, asked[channel], taken[channel], n, n-1)
+	for _, host := range []string{ntfyHost, poHost} {
+		want := phoneTitles(t, control, host)
+		const fast = 80 * time.Millisecond
+		if time.Duration(len(want))*fast <= phoneTimeout {
+			t.Fatalf("too few alerts to exceed one send timeout on %s", host)
 		}
+		t.Run(host+" fast", func(t *testing.T) {
+			r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: host, delay: fast, status: http.StatusOK}
+			if err := phoneFiring(t, t.TempDir(), at, r); err != nil {
+				t.Fatal(err)
+			}
+			if got := phoneTitles(t, r.relay, host); !slices.Equal(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+		t.Run(host+" one slow error", func(t *testing.T) {
+			r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: host, delay: 200 * time.Millisecond, status: http.StatusInternalServerError, limit: 1}
+			if err := phoneFiring(t, t.TempDir(), at, r); err == nil || !strings.Contains(err.Error(), "500") {
+				t.Errorf("err = %v, want the one message's HTTP 500 named", err)
+			}
+			if got := phoneTitles(t, r.relay, host); !slices.Equal(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Sends and cancels count together, even with a fast answer between
+// the two slow ones (alerts-and-dashboard.md, "Where alerts go").
+func TestPushoverSendsAndCancelsShareSlowAnswers(t *testing.T) {
+	const slow = 200 * time.Millisecond
+	r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: poHost, delay: slow, status: http.StatusOK}
+	p := &pushoverSender{url: defaultPushoverURL, down: newChannelDown("pushover"), client: &http.Client{Transport: r, Timeout: phoneTimeout}}
+	if err := p.send(report.Alert{Title: "first"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	r.delay = 0
+	if err := p.send(report.Alert{Title: "second"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	r.delay = slow
+	if err := p.cancel("first"); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{p.cancel("second"), p.send(report.Alert{Title: "third"}, 0)} {
+		if err == nil || !strings.Contains(err.Error(), "not tried: pushover answered slowly twice") {
+			t.Errorf("err = %v, want no further requests", err)
+		}
+	}
+	if got := len(r.to(poHost)); got != 3 {
+		t.Errorf("Pushover got %d requests, want 3", got)
 	}
 }
 
