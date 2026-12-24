@@ -300,27 +300,26 @@ func secureEndpoint(endpoint string) bool {
 func channelKey(channel, alertKey string) string { return channel + "|" + alertKey }
 
 // channelDown tracks one phone channel for one firing. No answer stops
-// the channel immediately. Two answers taking more than half -send-timeout
-// each also stop it, whatever their HTTP status. Faster answers neither
-// count nor reset the count, so a healthy channel gets every alert. Later
+// the channel immediately. Two slow or unsuccessful answers also stop it.
+// Slow means more than half -send-timeout. A slow failure counts once.
+// Fast successes neither count nor reset the count. Later
 // sends and cancels fail at once as not tried. Each untaken alert stays due
 // through its own delivery record (channelKey) for the next firing
 // (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Where alerts go").
 //
-// At the server's 30-second timeout, the requests that stop a channel cost
-// at most about 60 seconds per phone channel, and with GitHub's separate
-// 30-second limit (issuesSender) 150 seconds of the unit's 4-minute
-// TimeoutStartSec (deploy/systemd/ti-reporter@.service). That bounds only
-// those requests: faster answers have no combined limit, and the unit, clock
-// and Gateway checks have their own bounds, so a run can still be stopped by
-// systemd; each delivery is saved as it is taken (alerts-and-dashboard.md,
-// "Where alerts go").
+// At the server's 30-second timeout, the two counted answers cost at most
+// about 60 seconds per phone channel. Both phones plus GitHub's separate
+// 30-second limit (issuesSender) can use about 150 seconds of the unit's
+// 4-minute TimeoutStartSec (deploy/systemd/ti-reporter@.service). Fast
+// successes have no combined limit, and the unit, clock and Gateway checks
+// have their own bounds. Systemd can still stop a run, so each delivery is
+// saved as it is taken (alerts-and-dashboard.md, "Where alerts go").
 //
 // A nil channelDown never marks the channel down.
 type channelDown struct {
 	channel string
 	mu      sync.Mutex
-	slow    bool
+	counted int
 	err     error
 }
 
@@ -351,11 +350,11 @@ func (d *channelDown) note(err error, elapsed, timeout time.Duration) {
 	}
 	if errors.Is(err, errNoAnswer) {
 		d.err = fmt.Errorf("not tried: %s failed earlier in this firing (%w)", d.channel, err)
-	} else if timeout > 0 && elapsed > timeout/2 {
-		if d.slow {
-			d.err = fmt.Errorf("not tried: %s answered slowly twice earlier in this firing (each took more than %s)", d.channel, timeout/2)
+	} else if err != nil || (timeout > 0 && elapsed > timeout/2) {
+		d.counted++
+		if d.counted == 2 {
+			d.err = fmt.Errorf("not tried: %s answered slowly or unsuccessfully twice earlier in this firing", d.channel)
 		}
-		d.slow = true
 	}
 }
 
@@ -1151,17 +1150,8 @@ func (p *pushoverSender) cancel(receipt string) error {
 	}
 	endpoint.Path = "/1/receipts/" + receipt + "/cancel.json"
 	endpoint.RawQuery = ""
-	code, body, err := p.post(endpoint.String(), url.Values{"token": {p.token}})
-	if err != nil {
-		return err
-	}
-	if code == http.StatusBadRequest && receiptUnknown(body) {
-		return nil
-	}
-	if code/100 != 2 {
-		return httpStatus(code)
-	}
-	return checkAck(body)
+	_, err = p.post(endpoint.String(), url.Values{"token": {p.token}}, true)
+	return err
 }
 
 // receiptUnknown reports whether a 400 answer says Pushover does not know the
@@ -1192,14 +1182,8 @@ func (s httpStatus) Error() string { return fmt.Sprintf("server answered HTTP %d
 // call posts form to endpoint and reads the answer back, returning the
 // receipt it carries (empty unless the message was an emergency).
 func (p *pushoverSender) call(endpoint string, form url.Values) (string, error) {
-	code, body, err := p.post(endpoint, form)
+	body, err := p.post(endpoint, form, false)
 	if err != nil {
-		return "", err
-	}
-	if code/100 != 2 {
-		return "", httpStatus(code)
-	}
-	if err := checkAck(body); err != nil {
 		return "", err
 	}
 	var ack struct {
@@ -1228,16 +1212,18 @@ func checkAck(answer []byte) error {
 	return nil
 }
 
-// post posts form to endpoint and returns the status code and the whole
-// answer, within the size limit. Sends and cancels share the same
-// channelDown. A redirect is never followed.
-func (p *pushoverSender) post(endpoint string, form url.Values) (code int, answer []byte, err error) {
+// post posts form to endpoint and returns the whole answer to a 2xx
+// status, within the size limit. A redirect is never followed. The status and acknowledgement are
+// checked before the answer is counted, so a failed send or cancel counts
+// toward the channel's stop (channelDown; alerts-and-dashboard.md, "Where
+// alerts go"). Only a cancel succeeds when the receipt is already gone.
+func (p *pushoverSender) post(endpoint string, form url.Values, cancel bool) (answer []byte, err error) {
 	if err := p.down.check(); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return 0, nil, errors.New("build request")
+		return nil, errors.New("build request")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// A redirect is never followed: it could carry the form, and the token in
@@ -1248,20 +1234,26 @@ func (p *pushoverSender) post(endpoint string, form url.Values) (code int, answe
 	defer func() { p.down.note(err, time.Since(start), client.Timeout) }()
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, noAnswer(transportFault(err))
+		return nil, noAnswer(transportFault(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusBadRequest {
-		return resp.StatusCode, nil, nil
+		return nil, httpStatus(resp.StatusCode)
 	}
 	answer, err = io.ReadAll(io.LimitReader(resp.Body, pushoverAnswerLimit+1))
 	if err != nil {
-		return 0, nil, noAnswer(errors.New("the answer could not be read in full"))
+		return nil, noAnswer(errors.New("the answer could not be read in full"))
 	}
 	if len(answer) > pushoverAnswerLimit {
-		return 0, nil, errors.New("the answer was longer than any Pushover answer")
+		return nil, errors.New("the answer was longer than any Pushover answer")
 	}
-	return resp.StatusCode, answer, nil
+	if resp.StatusCode == http.StatusBadRequest {
+		if cancel && receiptUnknown(answer) {
+			return nil, nil
+		}
+		return nil, httpStatus(resp.StatusCode)
+	}
+	return answer, checkAck(answer)
 }
 
 // receiptShape is what a Pushover receipt looks like: letters and digits.
