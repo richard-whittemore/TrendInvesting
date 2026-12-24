@@ -105,13 +105,15 @@ func TestMomentumAtomicRefusal(t *testing.T) {
 func TestMomentumRefusalAfterSellRelease(t *testing.T) {
 	for _, tc := range []struct {
 		name, close, retract, trigger string
+		compact                       bool
 	}{
-		{"decision session", "2025-01-31", "", event.SessionClosedEventType},
-		{"last pending history", "2025-01-30", "2025-01-31", event.CloseHistoryEventType},
+		{"decision session", "2025-01-31", "", event.SessionClosedEventType, true},
+		{"last pending history", "2025-01-30", "2025-01-31", event.CloseHistoryEventType, true},
+		{"late retraction", "2025-01-30", "2025-01-31", event.SessionRetractedEventType, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := dryRun(event.TradingModeDryRun)
-			opts.compact, opts.stopAfter, opts.lateRetract = true, tc.close, tc.retract
+			opts.compact, opts.stopAfter, opts.lateRetract = tc.compact, tc.close, tc.retract
 			run := simulateMomentum(t, opts)
 			last := run.inputs[len(run.inputs)-1]
 			orders := released(t, run.decisions)
@@ -134,7 +136,7 @@ func TestMomentumRefusalAfterSellRelease(t *testing.T) {
 			before, live := prefix(), prefix()
 			targetweight.CheckMomentumBuyFailure(t, live, before, last)
 			if !reflect.DeepEqual(live, before) {
-				t.Fatal("refusal changed the handler from the accepted prefix")
+				t.Error("refusal changed the handler from the accepted prefix")
 			}
 			requireSameDecisions(t, run.decisions, mustApply(t, live, last))
 			if !reflect.DeepEqual(live, run.handler) {

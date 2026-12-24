@@ -76,6 +76,13 @@ orders are for the next session, the first of the new month (plan section
 records one decision, decided or withheld with a reason, so a month is
 never skipped silently (ADR 0026, point 1).
 
+If the exchange [cancels the last session](momentum-universe.md#a-session-the-exchange-cancels)
+after the previous session has closed, the decision moves to that earlier
+close. If the engine cannot make or withhold that decision and refuses the
+retraction, it keeps the original calendar. A new retraction for the same
+day can still trigger the decision. Resending the identical message returns
+the original refusal.
+
 **2. The universe.** Every US common stock (Massive's listing type `CS`)
 whose raw close that session is at least $5, ranked by that one session's
 dollar volume (close x volume, unadjusted); the top **500** are kept. Ties

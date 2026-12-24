@@ -351,6 +351,8 @@ func TestAWithheldHistoriesMissingDecisionChecksTheAge(t *testing.T) {
 		f.closeWithSPY("2025-01-02")
 		mustApply(t, h, f.universe("2025-01-30"))
 		f.closeWithSPY("2025-01-30")
-		mustRefuse(t, h, f.retract("2025-01-31"), "implies an age of 1321 months")
+		in := f.retract("2025-01-31")
+		mustRefuse(t, h, in, "implies an age of 1321 months")
+		mustRefuse(t, h, in, "implies an age of 1321 months")
 	})
 }
