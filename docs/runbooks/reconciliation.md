@@ -60,8 +60,9 @@ stops ordering, not an order resting at the broker.
 
    Carrying that incident from such an IRA log today sets
    `orders_unknown`. All routine sells then stop until you clear it.
-   The tool refuses Boost logs that old. A later approval could also lose
-   the earlier history. If its row lists no orders and an earlier approval
+   The tool refuses Boost logs that old. An approval at version 7, carried
+   from such an older one, could also lose the earlier history: its build
+   could list orders but not mark them unknown. If its row lists no orders and an earlier approval
    carried the same incident, [recover](#recover) and clear it before
    restarting. See [An incident whose orders are unknown](../manual/restart.md#an-incident-whose-orders-are-unknown).
 
