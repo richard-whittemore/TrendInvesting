@@ -891,18 +891,32 @@ func typeErrorProblems(srcs ...source) (problems []string) {
 
 // boundOnceLocally reports that id names a variable declared inside a
 // function, not at package level, and that decl, function literals included,
-// binds or writes it exactly once: where it is declared. A returned address of
-// such a name is a fresh copy no other code can change.
+// binds or writes it exactly once, where it is declared, and takes its address
+// exactly once, by & or by a pointer method selected on it. A returned address
+// of such a name is a fresh copy no other code can change.
 func boundOnceLocally(info *types.Info, decl ast.Decl, id *ast.Ident) bool {
 	v, ok := info.Uses[id].(*types.Var)
 	if !ok || v.IsField() || v.Pkg() == nil || v.Parent() == nil || v.Parent() == v.Pkg().Scope() {
 		return false
 	}
-	bindings, declared := 0, false
+	is := func(e ast.Expr) bool {
+		root := rootName(e)
+		return root != nil && (info.Uses[root] == v || info.Defs[root] == v)
+	}
+	bindings, declared, addresses := 0, false, 0
 	ast.Inspect(decl, func(n ast.Node) bool {
-		switch n.(type) {
-		case *ast.UnaryExpr, *ast.CallExpr:
-			return true // an address taken or a method called is not a binding
+		switch n := n.(type) {
+		case *ast.UnaryExpr:
+			if n.Op == token.AND && is(n.X) {
+				addresses++
+			}
+			return true
+		case *ast.SelectorExpr:
+			if implicitAlertAddress(info, n) && is(n.X) {
+				addresses++
+			}
+		case *ast.CallExpr:
+			return true // a method called is not a binding
 		}
 		for _, target := range writtenBy(n) {
 			root := rootName(target)
@@ -917,7 +931,7 @@ func boundOnceLocally(info *types.Info, decl ast.Decl, id *ast.Ident) bool {
 		}
 		return true
 	})
-	return bindings == 1 && declared
+	return bindings == 1 && declared && addresses == 1
 }
 
 // implicitAlertAddress reports a pointer-receiver method selected on a value,
@@ -1469,6 +1483,11 @@ func f() *report.Alert {
 	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
 	a := report.HistoryUnavailableAlert()
 	return &a, func() { a = report.HistoryUnavailableAlert() }
+}`,
+		"returned address taken twice": `func f() (*report.Alert, *report.Alert) {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	a := report.HistoryUnavailableAlert()
+	return &a, &a
 }`,
 		"returned address of a field": `type server struct{ pending report.Alert }
 
