@@ -169,7 +169,8 @@ expired Pushover receipt does the all-clear wait for a firing whose save
 works.
 
 The instance reads its restart times directly from
-`/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without
+`/etc/trend-investing/gateway-INSTANCE.env` (`-gateway-instance-env`; INSTANCE
+is the Gateway's instance name), without
 replacing Boost's environment settings. A missing file quietly skips that
 instance's check (Roth today); an unreadable or invalid file fails the firing.
 All the detection grace, paging policy and hourly reminder rules above apply
@@ -240,6 +241,8 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety |
 | `<account>: the reporter cannot deliver to <channel>` | Class: capital-safety |
 | `<account>: account changed` | Class: operational. routine; never paged |
+| `<account>: daily summary <date>` | Class: capital-safety. Routine, sent only to your own ntfy server, with no paging delay. The program's rule has no entry for its kind, so it takes the default |
+| `<account>: the daily summary has no channel: name your own ntfy server` | Class: capital-safety. Routine, said once, with no paging delay |
 | `<account>: the history of earlier runs is unavailable` | Class: operational |
 | `<account>: a restored log looks newer than the current run` | Class: operational |
 | `<account>: rebalance withheld (<reason>)` | Class: capital-safety |
