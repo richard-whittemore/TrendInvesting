@@ -842,11 +842,16 @@ type frameProbe struct {
 
 func newFrameProbe(t *testing.T) *frameProbe {
 	t.Helper()
+	return newFrameProbeConfig(t, transport.ServerConfig{})
+}
+
+func newFrameProbeConfig(t *testing.T, cfg transport.ServerConfig) *frameProbe {
+	t.Helper()
 	p := new(frameProbe)
 	server, path := startServer(t, func(_ context.Context, in event.Envelope) (event.Envelope, error) {
 		p.calls.Add(1)
 		return in, nil
-	}, transport.ServerConfig{})
+	}, cfg)
 	t.Cleanup(func() {
 		done := make(chan error, 1)
 		go func() { done <- server.Close() }()
@@ -912,14 +917,15 @@ func (p *frameProbe) duplicate(t *testing.T, frame, clean string) {
 	p.exchange(t, clean, "", "bar-1")
 }
 
+// Each subtest dials its own server, so a reply left unread by one failed
+// subtest can never be taken as the next subtest's answer.
 func TestSocketRejectsRepeatedTopLevelKeys(t *testing.T) {
-	p := newFrameProbe(t)
 	payload := string(newBar(t, "bar-1", 1).Payload)
 	clean := barFrame(t, payload)
 	first := func(m string) string { return "{" + m + "," + clean[1:] }
 	last := func(m string) string { return clean[:len(clean)-1] + "," + m + "}" }
 	duplicate := func(name, frame string) {
-		t.Run(name, func(t *testing.T) { p.duplicate(t, frame, clean) })
+		t.Run(name, func(t *testing.T) { newFrameProbe(t).duplicate(t, frame, clean) })
 	}
 	for _, tc := range []struct{ name, key, alias, value string }{
 		{"ExactHash", "configuration_hash", "configuration_hash", "cfg-abc"},
@@ -951,7 +957,7 @@ func TestSocketRejectsRepeatedTopLevelKeys(t *testing.T) {
 		}
 		checkOrder("alias", alias, key)
 		t.Run("SingleAlias/"+tc.name, func(t *testing.T) {
-			got := p.exchange(t, strings.Replace(clean, key, alias, 1), "", "bar-1")
+			got := newFrameProbe(t).exchange(t, strings.Replace(clean, key, alias, 1), "", "bar-1")
 			if got.ConfigurationHash != "cfg-abc" || got.StrategyVersion != testStrategyVersion {
 				t.Fatalf("alias lost: %+v", got)
 			}
@@ -970,18 +976,31 @@ func TestSocketRejectsRepeatedTopLevelKeys(t *testing.T) {
 	for _, pair := range []string{`"a\"b":0,"A\u0022b":0`, `"😀":0,"\ud83d\ude00":1`, `"�":0,"\ud800":0`, "\"\xff\":0,\"�\":0"} {
 		duplicate("DecodedUnknownRepeat", last(pair))
 	}
-	name := strings.Repeat(`\"\\`, (transport.DefaultMaxFrameBytes-len(clean)-12)/8)
-	duplicate("LongRepeat", last(`"`+name+`":0,"`+name+`":1`))
+	// Two names filling the configured frame limit. The radix comparison is
+	// linear but visits each symbol once per bit, so the full default limit
+	// costs seconds under the race detector with atomic coverage and would
+	// race this exchange's deadline on a slow runner. The scan's work bound
+	// at default-limit name lengths is checked without a clock in
+	// TestFrameKeyComparisonMatchesEqualFold (ADR 0014, point 6).
+	t.Run("LongRepeat", func(t *testing.T) {
+		const limit = 64 << 10
+		name := strings.Repeat(`\"\\`, (limit-len(clean)-12)/8)
+		frame := last(`"` + name + `":0,"` + name + `":1`)
+		if len(frame)+1 > limit || len(frame)+1 < limit-16 {
+			t.Fatalf("frame of %d bytes does not fill the %d-byte limit", len(frame)+1, limit)
+		}
+		newFrameProbeConfig(t, transport.ServerConfig{MaxFrameBytes: limit}).duplicate(t, frame, clean)
+	})
 	for _, nested := range []string{`{"a":0,"A":1}`, `[{"a":1,"a":2}]`} {
 		t.Run("NestedRepeat", func(t *testing.T) {
-			got := p.exchange(t, barFrame(t, nested), "", "bar-1")
+			got := newFrameProbe(t).exchange(t, barFrame(t, nested), "", "bar-1")
 			if string(got.Payload) != nested {
 				t.Fatalf("payload changed to %s", got.Payload)
 			}
 		})
 	}
 	t.Run("SeparateScopes", func(t *testing.T) {
-		p.exchange(t, last(`"symbol":{"id":"a\",\\},[\"id\":0","sequence":[1,2]},"ß":1,"ss":2,"extra":1e400,"extrb":0`), "", "bar-1")
+		newFrameProbe(t).exchange(t, last(`"symbol":{"id":"a\",\\},[\"id\":0","sequence":[1,2]},"ß":1,"ss":2,"extra":1e400,"extrb":0`), "", "bar-1")
 	})
 	for _, bad := range []string{
 		strings.Replace(clean, `"configuration_hash":"cfg-abc",`, "", 1),
@@ -990,16 +1009,17 @@ func TestSocketRejectsRepeatedTopLevelKeys(t *testing.T) {
 		strings.Replace(clean, "AAPL", "MSFT", 1),
 		barFrame(t, `{"a": 1}`),
 	} {
-		t.Run("InvalidEnvelope", func(t *testing.T) { p.exchange(t, bad, transport.CodeInvalidEnvelope, "bar-1") })
+		t.Run("InvalidEnvelope", func(t *testing.T) { newFrameProbe(t).exchange(t, bad, transport.CodeInvalidEnvelope, "bar-1") })
 	}
 	for _, bad := range []string{"", "{", `{"\q":0}`, `{"\u12zz":1}`, `{"a":"\`, clean[:len(clean)-1], clean + "junk", clean + " {}", "{" + strings.Repeat(`"",`, 300000) + "}"} {
-		t.Run("Malformed", func(t *testing.T) { p.exchange(t, bad, transport.CodeInvalidFrame, "") })
+		t.Run("Malformed", func(t *testing.T) { newFrameProbe(t).exchange(t, bad, transport.CodeInvalidFrame, "") })
 	}
 	for _, root := range []string{"[]", `"a"`, "false", "12"} {
-		t.Run("NonObject", func(t *testing.T) { p.exchange(t, root, transport.CodeInvalidFrame, "") })
+		t.Run("NonObject", func(t *testing.T) { newFrameProbe(t).exchange(t, root, transport.CodeInvalidFrame, "") })
 	}
-	t.Run("NullRoot", func(t *testing.T) { p.exchange(t, "null", transport.CodeInvalidEnvelope, "") })
+	t.Run("NullRoot", func(t *testing.T) { newFrameProbe(t).exchange(t, "null", transport.CodeInvalidEnvelope, "") })
 	t.Run("Oversized", func(t *testing.T) {
+		p := newFrameProbe(t)
 		frame := first(`"id":"old"`)
 		p.exchange(t, frame+strings.Repeat(" ", transport.DefaultMaxFrameBytes-len(frame)), transport.CodeOversized, "")
 		p.exchange(t, clean, "", "bar-1")
