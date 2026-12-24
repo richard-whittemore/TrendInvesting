@@ -440,8 +440,11 @@ the record). Then take the sale's client order id from its `released` row
 tag) and read just that order's planned record, for example on the server
 `sudo -u ti-trader grep '"strategy.order.planned"' <durable log> | grep '<client order id>'`.
 A sale the risk gate refused has no `released` row, so no client order id in
-the table: find its planned record by its tag and instrument instead. Match
-the record to the lifecycle rows and to the order reference at IBKR.
+the table, no lifecycle rows and nothing at IBKR: find its planned records
+by its tag and instrument instead. A sale retired and planned again keeps
+its tag, with a new client order id each time, so take the last planned
+record before the `refused` row. For a released sale, match the record to
+the lifecycle rows and to the order reference at IBKR.
 
 ## What can go wrong, and what the tool does
 
