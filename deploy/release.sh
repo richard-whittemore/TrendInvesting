@@ -1278,11 +1278,14 @@ moved_toward() {
   moved_list "$1"
 }
 
-# write_list FILE FROM TO PROGRAMS: FILE as moved_list reads it, on disk.
+# write_list FILE FROM TO PROGRAMS: flush a fresh move list without following
+# a link planted after check_state (docs/manual/server.md, "Release state").
 write_list() {
-  local names
-  names=$(printf '%s\n' "$4" | tr ' ' '\n' | sed '/^$/d' | sort -u)
-  { printf '%s %s %s\n' "$2" "$3" "$(($(printf '%s\n' "$names" | wc -l)))" && printf '%s\n' "$names"; } >"$1" && flush "$1"
+  local names count
+  names=$(printf '%s\n' "$4" | tr ' ' '\n' | sed '/^$/d' | sort -u) || return 1
+  count=$(printf '%s\n' "$names" | wc -l) || return 1
+  rm -f "$1" || return 1
+  (set -C; printf '%s %s %d\n%s\n' "$2" "$3" "$count" "$names" >"$1") && flush "$1"
 }
 
 # begin_moves FROM TO PROGRAMS [UNDO]: write releases/installing for PROGRAMS

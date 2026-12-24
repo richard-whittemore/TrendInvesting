@@ -3303,6 +3303,30 @@ fi
 
 if section durability; then
 
+# Links planted during the wait, after check_state, must leave both records
+# intact if the second list fails to flush (docs/manual/server.md, "Release state").
+fresh_server
+expect "prepare move lists" 0 "$(run v1.0.0)"
+expect "leave an unfinished move" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run v1.1.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+cp "$TI_PREFIX/releases/moved" "$TI_PREFIX/releases/installing" "$work/"
+cat >"$work/stub/link-lists" <<'STUB'
+#!/bin/bash
+set -e
+cd "$TI_PREFIX/releases"
+ln -s moved moved.next.new
+ln -s installing installing.new
+echo "linked both temporary lists"
+STUB
+chmod +x "$work/stub/link-lists"
+expect "linked lists not flushed" 1 "$(TI_RELEASE_NOW=0 TI_RELEASE_SLEEP=$work/stub/link-lists FAKE_SYNC_FAIL="releases/installing.new *" synced v1.3.0)"
+says "linked lists" "linked both temporary lists"
+says "linked lists" "could not record what this run is about to replace; nothing installed"
+for f in moved installing; do
+  cmp -s "$work/$f" "$TI_PREFIX/releases/$f" || fail "writing through a temporary link changed $f"
+done
+on "linked lists not flushed" v1.0.0 v1.0.0
+
 # Each record reaches disk before its rename and the directory before the
 # next step, including recovery (docs/manual/server.md, "Release state").
 for at in previous.new previous current.new current recovery; do
