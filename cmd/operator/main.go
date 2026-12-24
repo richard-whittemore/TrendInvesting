@@ -492,6 +492,13 @@ func approve(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Only this account's own run is approved: a log naming another
+	// account, or whose identity is unreadable or contradicts its header,
+	// is refused before anything is written (docs/manual/restart.md, "A
+	// previous run of another account").
+	if _, err := restart.PreviousRun(recovery, *account, name); err != nil {
+		return fmt.Errorf("operator: %w", err)
+	}
 	// A fresh run without a stated book starts from the last close, which
 	// holds nothing of a refused report, and could sell the same shares again
 	// (ADR 0026, point 6). Any other refusal is given with this one: a book

@@ -211,16 +211,23 @@ func TestAnInputTheToolCannotRecordIsRefused(t *testing.T) {
 	}
 }
 
-// previousLog writes a durable log at path with decisions, or only a
-// configuration when there are no decisions (docs/manual/restart.md).
+// previousLog writes a durable log of account joint at path with
+// decisions, or only a configuration when there are no decisions
+// (docs/manual/restart.md).
 func previousLog(t *testing.T, path string, decisions ...event.Envelope) journal.Recovery {
+	t.Helper()
+	return previousLogOf(t, path, "joint", decisions...)
+}
+
+// previousLogOf is previousLog for a Boost run of account.
+func previousLogOf(t *testing.T, path, account string, decisions ...event.Envelope) journal.Recovery {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0/test"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0+test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,10 +238,10 @@ func previousLog(t *testing.T, path string, decisions ...event.Envelope) journal
 		}
 		when := time.Date(2026, time.October, 16, 20, 0, 0, 0, time.UTC)
 		return event.Envelope{ID: id, Type: eventType, SchemaVersion: uint32(version), EnvelopeVersion: event.CurrentEnvelopeVersion,
-			EventTime: when, RecordedAt: when, Sequence: sequence, Source: "test", StrategyVersion: "boost/1.6.0/test",
+			EventTime: when, RecordedAt: when, Sequence: sequence, Source: "engine", StrategyVersion: "boost/1.6.0+test",
 			ConfigurationHash: "sha256:cfg", PayloadHash: event.HashPayload(raw), Payload: raw}
 	}
-	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, 5, 1, map[string]string{"x": "y"})}}); err != nil {
+	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, 5, 1, map[string]string{"strategy_id": "boost", "account_id": account})}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(decisions) > 0 {
@@ -530,7 +537,7 @@ func TestTheApprovalWarnsOfAKillSwitchLeftEngaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0/test"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0+test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,9 +545,11 @@ func TestTheApprovalWarnsOfAKillSwitchLeftEngaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := r.Envelope(1, "boost/1.6.0/test", "sha256:cfg")
+	cfg := r.Envelope(1, "boost/1.6.0+test", "sha256:cfg")
 	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, 5, "engine"
-	for _, e := range []event.Envelope{cfg, r.Envelope(2, "boost/1.6.0/test", "sha256:cfg")} {
+	cfg.Payload = encoded(t, map[string]string{"strategy_id": "boost", "account_id": "joint"})
+	cfg.PayloadHash = event.HashPayload(cfg.Payload)
+	for _, e := range []event.Envelope{cfg, r.Envelope(2, "boost/1.6.0+test", "sha256:cfg")} {
 		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: e}}); err != nil {
 			t.Fatal(err)
 		}
@@ -604,7 +613,7 @@ func killSwitchLog(t *testing.T, dir, account string, more ...operator.Record) s
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.12.0/test"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.12.0+test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,11 +621,13 @@ func killSwitchLog(t *testing.T, dir, account string, more ...operator.Record) s
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := r.Envelope(1, "boost/1.12.0/test", "sha256:cfg")
+	cfg := r.Envelope(1, "boost/1.12.0+test", "sha256:cfg")
 	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, 5, "engine"
-	inputs := []event.Envelope{cfg, r.Envelope(2, "boost/1.12.0/test", "sha256:cfg")}
+	cfg.Payload = encoded(t, map[string]string{"strategy_id": "boost", "account_id": "joint"})
+	cfg.PayloadHash = event.HashPayload(cfg.Payload)
+	inputs := []event.Envelope{cfg, r.Envelope(2, "boost/1.12.0+test", "sha256:cfg")}
 	for i, m := range more {
-		inputs = append(inputs, m.Envelope(uint64(3+i), "boost/1.12.0/test", "sha256:cfg"))
+		inputs = append(inputs, m.Envelope(uint64(3+i), "boost/1.12.0+test", "sha256:cfg"))
 	}
 	for _, e := range inputs {
 		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: e}}); err != nil {
@@ -1135,7 +1146,7 @@ func momentumLog(t *testing.T, path string) []string {
 	}
 	cfg.Mode, cfg.AccountID = event.TradingModePaper, "DUIRA"
 	asOf := time.Date(2025, time.January, 2, 21, 0, 0, 0, time.UTC)
-	const version = "momentum/1.26.0/test"
+	const version = "momentum/1.26.0+test"
 	h, err := targetweight.New(version, cfg, targetweight.Options{DecideFrom: asOf})
 	if err != nil {
 		t.Fatal(err)
@@ -1354,4 +1365,24 @@ func testSource(eventType string) string {
 		return "engine"
 	}
 	return "test"
+}
+
+// TestAnotherAccountsLogIsNeverApproved: a previous log whose opening
+// configuration names another account is refused, and no approval is
+// written, so nothing it records reaches this account's next run
+// (docs/manual/restart.md, "A previous run of another account").
+func TestAnotherAccountsLogIsNeverApproved(t *testing.T) {
+	dir := t.TempDir()
+	halted := event.Envelope{ID: "engine-state:other:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
+		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
+	logPath := filepath.Join(dir, "run-1.log")
+	previousLogOf(t, logPath, "other", halted)
+	out := filepath.Join(dir, "a.json")
+	_, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+	if err == nil || !strings.Contains(err.Error(), "run-1.log") || !strings.Contains(err.Error(), `names account "other"`) {
+		t.Errorf("approve = %v, want a refusal naming run-1.log and its account", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("an approval was written for another account's log: %v", err)
+	}
 }

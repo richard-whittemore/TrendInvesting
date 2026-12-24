@@ -23,7 +23,7 @@ func TestALogWithNoCommittedRecordIsNotResumed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0/test")); err != nil {
+	if _, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0+test")); err != nil {
 		t.Fatal(err)
 	}
 	_ = file.Close()
