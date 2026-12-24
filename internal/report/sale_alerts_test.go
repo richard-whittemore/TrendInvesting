@@ -850,9 +850,10 @@ func TestAMarginAlarmWithNoRatioSaysWhy(t *testing.T) {
 	s := newStream(t)
 	noReading := event.MarginAlarmPayload{AccountID: "joint", SnapshotID: "broker:n", AsOf: day(0), Level: event.MarginAlarmUrgent,
 		Cause: event.MarginAlarmCauseNoReading, Warning: 0.4, Urgent: 0.2, StaleMinutes: 30,
-		Detail: "no excess liquidity reading for 30 minutes while the market is open"}
+		Detail: "no excess liquidity reading in the 30 minutes since the run's first broker snapshot, while the market is open"}
 	s.add(event.MarginAlarmEventType, event.MarginAlarmSchemaVersion, "alarm:n1", day(0), noReading)
 	noReading.LastReadingAt, noReading.LastReadingSet = day(0).Add(-time.Hour), true
+	noReading.Detail = "no excess liquidity reading for 30 minutes while the market is open"
 	s.add(event.MarginAlarmEventType, event.MarginAlarmSchemaVersion, "alarm:n2", day(1), noReading)
 	s.add(event.MarginAlarmEventType, event.MarginAlarmSchemaVersion, "alarm:p", day(2), event.MarginAlarmPayload{AccountID: "joint",
 		SnapshotID: "broker:p", AsOf: day(2), Level: event.MarginAlarmUrgent, Cause: event.MarginAlarmCauseNonPositive, ExcessLiquidity: -5,
@@ -871,9 +872,13 @@ func TestAMarginAlarmWithNoRatioSaysWhy(t *testing.T) {
 	// closed-market hours, so the alert never claims the gap was exactly
 	// the stale period of open market (plan.md section 5).
 	for i := 0; i < 2; i++ {
-		if contains(got[i].Body, "for 30 minutes while the market is open") || !contains(got[i].Body, "counts closed-market hours") {
+		if contains(got[i].Body, "30 minutes while the market is open") || contains(got[i].Body, "30 minutes since the run's first broker snapshot") ||
+			!contains(got[i].Body, "counts closed-market hours") {
 			t.Errorf("alert %d overstates the gap: %q", i, got[i].Body)
 		}
+	}
+	if !contains(got[0].Body, "30 minutes after the run's first full snapshot") || !contains(got[1].Body, "30 minutes after the latest reading's stamp") {
+		t.Errorf("the alerts do not name the gap's start:\n%s\n%s", got[0].Body, got[1].Body)
 	}
 	if contains(got[0].Body, "  ") {
 		t.Errorf("a page without the engine's detail keeps a double space: %q", got[0].Body)

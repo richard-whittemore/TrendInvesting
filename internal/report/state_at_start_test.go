@@ -108,9 +108,9 @@ func TestTheStateAtReporterStartNamesWhatIsInForce(t *testing.T) {
 	noReading := newStream(t)
 	noReading.add(event.MarginAlarmEventType, event.MarginAlarmSchemaVersion, "alarm:n", day(1), event.MarginAlarmPayload{AccountID: "joint",
 		SnapshotID: "broker:n", AsOf: day(1), Level: event.MarginAlarmUrgent, Cause: event.MarginAlarmCauseNoReading, Warning: 0.4, Urgent: 0.2,
-		StaleMinutes: 30, Detail: "no excess liquidity reading for 30 minutes while the market is open"})
+		StaleMinutes: 30, LastReadingAt: day(1).Add(-time.Hour), LastReadingSet: true, Detail: "no excess liquidity reading for 30 minutes while the market is open"})
 	a, ok = stateAtStart(t, noReading)
-	if !ok || !strings.Contains(a.Body, "stamped at least 30 minutes after") || strings.Contains(a.Body, "for 30 minutes while the market is open") {
+	if !ok || !strings.Contains(a.Body, "stamped at least 30 minutes after the latest reading's stamp") || strings.Contains(a.Body, "30 minutes while the market is open") {
 		t.Errorf("a no-reading alarm in force is not named as its page names it: %+v, %v", a, ok)
 	}
 }
