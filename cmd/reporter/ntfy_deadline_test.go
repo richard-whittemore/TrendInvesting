@@ -53,7 +53,12 @@ func TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts(t *testing.T) {
 	if paged.Load() != 1 || !seen[channelKey("incidents", "k")] {
 		t.Errorf("the incidents channel took the alert %d time(s); the ntfy deadline must not hold it back", paged.Load())
 	}
-	if got := received.Load(); got < 1 || got >= parts {
-		t.Errorf("ntfy received %d of %d parts, want at least one but fewer than all", got, parts)
+	// Part k reaches the server no earlier than k*perPart after the send
+	// begins, so one shared deadline lets at most timeout/perPart+1 parts
+	// start. A slower machine starts fewer; a longer or per-part deadline
+	// starts more.
+	most := int32(timeout/perPart) + 1
+	if got := received.Load(); got < 1 || got > most {
+		t.Errorf("ntfy received %d of %d parts, want 1 to %d within one %s deadline", got, parts, most, timeout)
 	}
 }
