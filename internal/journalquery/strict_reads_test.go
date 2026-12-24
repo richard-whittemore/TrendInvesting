@@ -350,26 +350,37 @@ func TestANestedKeyStatedTwiceIsRefused(t *testing.T) {
 }
 
 // growthOf is how many times longer load takes on the input of 8n keys than
-// on the input of n, each the fastest of three runs. Each input is built
-// before its timing starts, so only load is timed. A wall-clock ceiling fails
-// on a slow or loaded runner; a ratio does not, and it still separates a
-// linear check (about 8) from a quadratic one (about 64).
+// on the input of n. Each input is built before any timing starts, so only
+// load is timed. A wall-clock ceiling fails on a slow or loaded runner; a
+// ratio does not, and it still separates a linear check (about 8) from a
+// quadratic one (about 64). The two sizes are timed in turn, five times each,
+// and the fastest of each kept, so a burst of runner load slows both or
+// neither. A measurement over linearGrowthLimit is taken again, up to three
+// times, and the lowest kept: load spikes come and go, a quadratic read's
+// growth does not.
 func growthOf(t *testing.T, n int, input func(keys int) []byte, load func(raw []byte)) float64 {
 	t.Helper()
-	fastest := func(keys int) time.Duration {
-		raw := input(keys)
-		best := time.Duration(math.MaxInt64)
-		for range 3 {
-			start := time.Now()
-			load(raw)
-			best = min(best, time.Since(start))
-		}
-		return max(best, time.Microsecond)
+	smallRaw, largeRaw := input(n), input(8*n)
+	timed := func(raw []byte) time.Duration {
+		start := time.Now()
+		load(raw)
+		return time.Since(start)
 	}
-	small := fastest(n)
-	growth := float64(fastest(8*n)) / float64(small)
-	t.Logf("eight times the keys took %.1f times as long", growth)
-	return growth
+	lowest := math.Inf(1)
+	for attempt := range 3 {
+		small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+		for range 5 {
+			small = min(small, timed(smallRaw))
+			large = min(large, timed(largeRaw))
+		}
+		growth := float64(large) / float64(max(small, time.Microsecond))
+		t.Logf("attempt %d: eight times the keys took %.1f times as long", attempt+1, growth)
+		lowest = min(lowest, growth)
+		if lowest <= linearGrowthLimit {
+			break
+		}
+	}
+	return lowest
 }
 
 // linearGrowthLimit is the most growthOf may report for a check to count as
