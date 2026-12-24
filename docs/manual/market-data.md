@@ -141,7 +141,7 @@ A failed bar check stops publication. Recordings already made stay in place.
 Neither job replaces a bad recording. **Before moving a grouped file**, check
 for later `grouped_` or `universe_` recordings. If there is one, leave the
 file in place and stop for a person. Only `--refetch` makes that check.
-Ordinary backfill can fill the gap at the next firing. Follow
+Ordinary backfill does not make that check and would fetch a moved file again at the next firing, so stop both data timers before moving it. Follow
 [Re-fetching one grouped file](#re-fetching-one-grouped-file). Leave a bad
 `universe_` file in place for investigation.
 
@@ -571,9 +571,9 @@ With the name free it writes the current time. It neither checks published
 files nor prevents a job publishing while the recording is missing.
 
 **If someone already moved or replaced it**, stop the data timers for
-both accounts, let running jobs finish, then stop delivery. Allow no
-starts by hand or warm-ups for the old runs. Stop for a person before
-any further change or restart.
+both accounts and let running jobs finish. Allow no starts by hand or
+warm-ups for the old runs. Then stop for a person, who stops delivery
+before any further change or restart.
 
 **What to check with the owner.** Check every run folder under
 `/var/lib/trend-investing/data/streams/trad-ira/` and likewise for any

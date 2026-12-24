@@ -19,7 +19,7 @@ contradicts, a later `grouped_` or `universe_` recording in `DIR`, and a day any
 again just before the install.
 `--refetch-kind universe` is refused. Check for later recordings **before**
 quarantine. If any exist or you cannot tell, leave the file in place and
-stop for a person. Ordinary backfill can fill the gap without this check.
+stop for a person. Ordinary backfill does not make this check, so stop both data timers before moving a file.
 Keep both jobs idle through the re-fetch and stopped on refusal. Retry a
 bad Massive answer later. If the bars disagree, keep the quarantined file
 and the universe unchanged and stop for a person.
