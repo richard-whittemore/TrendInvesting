@@ -1218,10 +1218,10 @@ def _manifest_entry(path, first, last, without):
 MANIFEST_REMEDY = ("restore manifest.json from the backup, unchanged, or, without one, rebuild it by hand with "
                    "--rebuild-manifest, which takes in every file only if it encodes again byte for byte "
                    "(docs/manual/market-data.md, \"A job for the IRAs\")")
-# A readable manifest is the record of what the job published (ADR 0027), and --rebuild-manifest refuses one, so an
-# entry it holds that contradicts its own file name is kept as it is and stops for a person.
-MANIFEST_ENTRY_REMEDY = ("leave manifest.json and the run's files unchanged and bring it to the owner (never a server "
-                         "snapshot restore; docs/manual/market-data.md, \"A job for the IRAs\")")
+# A readable manifest is the record of what the job published (ADR 0027), and --rebuild-manifest refuses one, so a
+# manifest that contradicts itself or its files is kept as it is and stops for a person.
+MANIFEST_READABLE_REMEDY = ("leave manifest.json and the run's files unchanged and bring it to the owner (never a "
+                            "server snapshot restore; docs/manual/market-data.md, \"A job for the IRAs\")")
 
 
 def _read_manifest(directory, remedy=MANIFEST_REMEDY):
@@ -1405,7 +1405,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     listed = []
     for e in manifest["files"]:
         path = os.path.join(directory, e["name"])
-        first, last = _manifest_span(directory, instance, e, MANIFEST_ENTRY_REMEDY)
+        first, last = _manifest_span(directory, instance, e, MANIFEST_READABLE_REMEDY)
         if not os.path.exists(path):
             raise Refused("{} is missing: the job published it for the run (its manifest lists it), so nothing more "
                           "is written for the run: this stops the job for a person (restore it from the backup, "
@@ -1416,17 +1416,17 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                           "unchanged)".format(path, e["bytes"], e["sha256"]))
         if _last_session_of(path) != last:
             raise Refused("{} ends at {}, not at the {} its manifest lists; this stops the job for a person: {}".format(
-                path, _last_session_of(path), last, MANIFEST_REMEDY))
+                path, _last_session_of(path), last, MANIFEST_READABLE_REMEDY))
         if e["without_universe"] != _stream_without_universe(path):
             raise Refused("{}: manifest without_universe does not match its sha256-checked stream; this stops "
-                          "the job for a person: {}".format(path, MANIFEST_REMEDY))
+                          "the job for a person: {}".format(path, MANIFEST_READABLE_REMEDY))
         listed.append((first, last, path))
     names = {os.path.basename(p) for _, _, p in listed}
     unlisted = [(last, path) for last, path in existing if os.path.basename(path) not in names]
     spans = _spans([(last, path) for _, last, path in listed], base)
     if [(a, b) for a, b, _ in spans] != [(a, b) for a, b, _ in listed]:
         raise Refused("the run's manifest {} does not list one unbroken chain of files from the base {}; this stops "
-                      "the job for a person: {}".format(os.path.join(directory, MANIFEST), base, MANIFEST_REMEDY))
+                      "the job for a person: {}".format(os.path.join(directory, MANIFEST), base, MANIFEST_READABLE_REMEDY))
     _check_chain(spans, retracted)
     newest = spans[-1][1] if spans else None
     if unlisted and not rebuild and (len(unlisted) > 1 or (newest is not None and unlisted[0][0] <= newest)):

@@ -1527,6 +1527,50 @@ class ManifestRecoveryTest(unittest.TestCase):
                 self.assertIn("never a server snapshot restore", err)
                 self.assertNotIn("from the backup", err)
 
+    def kept_for_the_owner(self, job, reason):
+        """The firing refuses for ``reason`` and, the manifest being readable, names the owner and not the
+        rebuild that would refuse it (ADR 0027; manual, Market data, "A job for the IRAs")."""
+        status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600))
+        self.assertEqual(status, 1, err)
+        self.assertIn(reason, err)
+        self.assertNotIn("--rebuild-manifest", err)
+        self.assertIn("leave manifest.json and the run's files unchanged and bring it to the owner", err)
+        self.assertIn("never a server snapshot restore", err)
+        self.assertNotIn("from the backup", err)
+
+    def test_a_listed_file_ending_early_under_a_readable_manifest_is_kept_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            path = job.path(D(2026, 11, 25))
+            lines = path.read_text().splitlines(keepends=True)
+            cut = max(i for i, line in enumerate(lines)
+                      if '"type":"market.session.closed"' in line and '"2026-11-24T' in line)
+            path.write_text("".join(lines[:cut + 1]))
+            manifest = job.stream_dir() / "manifest.json"
+            contents = json.loads(manifest.read_text())
+            contents["files"][0].update(bytes=path.stat().st_size, sha256=sha256_of(path))
+            manifest.write_text(json.dumps(contents))
+            self.kept_for_the_owner(job, "not at the 2026-11-25 its manifest lists")
+
+    def test_wrong_omissions_in_a_readable_manifest_are_kept_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            manifest = job.stream_dir() / "manifest.json"
+            contents = json.loads(manifest.read_text())
+            contents["files"][-1]["without_universe"] = [contents["files"][-1]["last"]]
+            manifest.write_text(json.dumps(contents))
+            self.kept_for_the_owner(job, "manifest without_universe does not match")
+
+    def test_a_broken_chain_in_a_readable_manifest_is_kept_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            manifest = job.stream_dir() / "manifest.json"
+            contents = json.loads(manifest.read_text())
+            contents["files"][-1]["first"] = contents["files"][-1]["last"]
+            contents["files"][0]["first"] = contents["files"][0]["last"]
+            manifest.write_text(json.dumps(contents))
+            self.kept_for_the_owner(job, "does not list one unbroken chain")
+
     def test_a_rebuild_refuses_a_file_that_differs(self):
         with tempfile.TemporaryDirectory() as root:
             job = warmed(root)
