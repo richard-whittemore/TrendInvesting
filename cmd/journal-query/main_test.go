@@ -572,8 +572,9 @@ func TestReconcileWithTheRegistryAnchorChecksTheFinalRecordHash(t *testing.T) {
 
 // rawUnitDir is a temp directory whose name holds every raw unit count the
 // fractional-share tests forbid, so their checks can't depend on the random
-// name the test framework picks: each row of these reports names the
-// journal's path, which the checks remove before reading the cells.
+// name the test framework picks: a report with a journal column names the
+// journal's path in each row, and the checks remove it before reading the
+// cells.
 func rawUnitDir(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "units-12500-12501-59999-60000-72500")
 }
