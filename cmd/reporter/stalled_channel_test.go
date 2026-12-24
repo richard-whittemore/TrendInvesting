@@ -143,8 +143,8 @@ func loadedPhoneFiring(t *testing.T, dir string, at time.Time, transport http.Ro
 	systemd.fail(phoneUnit)
 	systemctl := systemd.systemctl()
 	if loaded > 0 {
-		systemctl = filepath.Join(t.TempDir(), "slow-systemctl")
-		script := fmt.Sprintf("#!/bin/sh\nsleep %.3f || exit 1\nexec %q \"$@\"\n", loaded.Seconds(), systemd.systemctl())
+		systemctl = filepath.Join(filepath.Dir(systemctl), "slow-systemctl")
+		script := fmt.Sprintf("#!/bin/sh\nsleep %.3f || exit 1\nexec \"${0%%/*}/systemctl\" \"$@\"\n", loaded.Seconds())
 		if err := os.WriteFile(systemctl, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -219,7 +219,7 @@ func TestTwoSlowOrUnsuccessfulAnswersSetAsideOnlyThatChannelForOneFiring(t *test
 				err = loadedPhoneFiring(t, dir, at, r, tc.loaded)
 				took = time.Since(begun)
 			})
-			if took > 2*tc.delay+tc.delay/2 {
+			if took != 2*tc.delay {
 				t.Errorf("firing took %s of its own time, want only the two slow answers (%s each)", took, tc.delay)
 			}
 			if err == nil || !strings.Contains(err.Error(), "not tried: "+tc.channel+" answered slowly or unsuccessfully twice") {
