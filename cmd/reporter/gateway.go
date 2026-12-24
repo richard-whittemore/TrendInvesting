@@ -411,14 +411,18 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Only presentation changes for link evidence with a completed IBC login;
 	// the host's incident, routing and clocks stay the same (docs/manual/server.md,
 	// "The Gateway is logged out" and "Gateway healer"; ADR 0019, "Alerting").
-	// A failing start that the restart rule alone holds open keeps the title
-	// and its refusal of a hand restart while an adapter's loss is unrestored,
-	// but says only what is known: the Gateway is not running, and a loss that
-	// does not establish the outage cannot claim three hours of unreachability.
+	// The title and its refusal of a hand restart stay while an adapter's loss
+	// is unrestored. The three-hour sentence is said only when a qualifying
+	// three-hour loss establishes the outage at this firing (ev.out); an
+	// incident held open without one says only what is known, that the link
+	// has not been restored, and that the Gateway keeps failing to start when
+	// the restart rule holds it.
 	if ev.ibkrUnreachable {
 		known := "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included)."
-		if restartOut && !ev.out {
+		if !ev.out && restartOut {
 			known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
+		} else if !ev.out {
+			known = "An adapter reports a lost IBKR link that has not been restored."
 		}
 		a.Title = fmt.Sprintf("%s: IB Gateway is logged in but IBKR's servers are unreachable", host)
 		a.Body = fmt.Sprintf("%s The affected accounts' adapters are named in the check evidence below. Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+

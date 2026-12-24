@@ -375,6 +375,14 @@ func TestGatewayAdapterStartKeepsUnreachableRefusal(t *testing.T) {
 			if a.Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
 				t.Errorf("the reminder after an adapter start lost the IBKR-unreachable wording: %s", a.Title)
 			}
+			// The first page had a qualifying three-hour loss; the reminder,
+			// held open with none, says only what is known.
+			if !strings.Contains(p.alerts[0].Body, "for over three hours") {
+				t.Errorf("the first page lost the three-hour sentence: %s", p.alerts[0].Body)
+			}
+			if strings.Contains(a.Body, "over three hours") || !strings.Contains(a.Body, "An adapter reports a lost IBKR link that has not been restored.") {
+				t.Errorf("the reminder with no qualifying three-hour loss does not say only what is known: %s", a.Body)
+			}
 			for c, message := range map[string]string{"full message": a.Body, "Pushover page": pushoverMessage(a)} {
 				refuse := strings.Index(message, "Do not restart the Gateway or start the")
 				if refuse < 0 || !strings.Contains(message[refuse:], "tell the developer") {
@@ -402,50 +410,64 @@ func TestGatewayAdapterStartKeepsUnreachableRefusal(t *testing.T) {
 	}
 }
 
-// A failing start the restart rule alone holds open, with an adapter's
-// unrestored loss, keeps the IBKR-unreachable title and its refusal of a hand
-// restart, but its body says only what is known: the Gateway keeps failing to
-// start and the lost link has not been restored, never three hours of
-// unreachability (docs/manual/server.md, "The Gateway is logged out").
+// A failing start with an adapter's unrestored loss keeps the
+// IBKR-unreachable title and its refusal of a hand restart in the full
+// message and on the phone. Without a qualifying three-hour loss at the
+// firing the body says only what is known: the Gateway keeps failing to start
+// and the lost link has not been restored; with one it keeps the three-hour
+// sentence (docs/manual/server.md, "The Gateway is logged out").
 func TestGatewayRestartRuleOutageWithUnrestoredLossKeepsRefusal(t *testing.T) {
-	start := tuesday(12, 0)
-	g := newStandInGateway(t)
-	g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted))
-	g.adapter(stamp(start.Add(-4*time.Hour), adapterStart), stamp(start.Add(-20*time.Minute), linkLost))
-	sched, err := gatewayScheduleFrom(func(string) string { return "" })
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &policyRecorder{channel: "ntfy"}
-	path := filepath.Join(t.TempDir(), "gateway.json")
-	restarts := 0
-	for _, at := range []time.Time{start, start.Add(5 * time.Minute), start.Add(10 * time.Minute), start.Add(20 * time.Minute)} {
-		if err := gatewayStep(path, gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"}), func() (gatewayUnitSample, error) {
-			restarts += 4
-			return gatewayUnitSample{restarts: restarts}, nil
-		}, "synthetic", sched, nil, "", nil, []sender{p}, nil, func() time.Time { return at }, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(p.alerts) != 1 {
-		t.Fatalf("want one restart-rule page, got %+v", p.alerts)
-	}
-	a := p.alerts[0]
-	if a.Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
-		t.Fatalf("restart-rule outage with an unrestored loss lost the refusal title: %s", a.Title)
-	}
-	for _, want := range []string{
-		"The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored.",
-		"Do not restart the Gateway or start the affected adapters yourself.",
+	const known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
+	const threeHours = "IBKR's servers have been unreachable from a logged-in Gateway for over three hours"
+	for name, c := range map[string]struct {
+		lossAge     time.Duration
+		want, never string
+	}{
+		"young_loss":      {20 * time.Minute, known, "over three hours"},
+		"qualifying_loss": {4 * time.Hour, threeHours, "an adapter reports a lost IBKR link"},
 	} {
-		if !strings.Contains(a.Body, want) {
-			t.Fatalf("body lacks %q: %s", want, a.Body)
-		}
-	}
-	for _, never := range []string{"over three hours", "unreachable from a logged-in Gateway", "sudo systemctl restart"} {
-		if strings.Contains(a.Body, never) {
-			t.Fatalf("body says %q: %s", never, a.Body)
-		}
+		t.Run(name, func(t *testing.T) {
+			start := tuesday(12, 0)
+			g := newStandInGateway(t)
+			g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted))
+			g.adapter(stamp(start.Add(-5*time.Hour), adapterStart), stamp(start.Add(-c.lossAge), linkLost))
+			sched, err := gatewayScheduleFrom(func(string) string { return "" })
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &policyRecorder{channel: "ntfy"}
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			restarts := 0
+			for _, at := range []time.Time{start, start.Add(5 * time.Minute), start.Add(10 * time.Minute), start.Add(20 * time.Minute)} {
+				if err := gatewayStep(path, gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"}), func() (gatewayUnitSample, error) {
+					restarts += 4
+					return gatewayUnitSample{restarts: restarts}, nil
+				}, "synthetic", sched, nil, "", nil, []sender{p}, nil, func() time.Time { return at }, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(p.alerts) != 1 {
+				t.Fatalf("want one page, got %+v", p.alerts)
+			}
+			a := p.alerts[0]
+			if a.Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
+				t.Fatalf("a failing start with an unrestored loss lost the refusal title: %s", a.Title)
+			}
+			if !strings.Contains(a.Body, c.want) || strings.Contains(a.Body, c.never) {
+				t.Fatalf("body wants %q and never %q: %s", c.want, c.never, a.Body)
+			}
+			for m, message := range map[string]string{"full message": a.Body, "Pushover page": pushoverMessage(a)} {
+				if !strings.Contains(message, "Do not restart the Gateway or start the") {
+					t.Errorf("%s does not refuse a hand restart: %s", m, message)
+				}
+				if strings.Contains(message, "sudo systemctl restart") {
+					t.Errorf("%s gives the logged-out restart: %s", m, message)
+				}
+			}
+			if strings.Contains(pushoverMessage(a), "over three hours") {
+				t.Errorf("the Pushover page claims three hours: %s", pushoverMessage(a))
+			}
+		})
 	}
 }
 

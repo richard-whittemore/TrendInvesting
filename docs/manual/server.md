@@ -1845,12 +1845,14 @@ IBC logout evidence. So while an incident stays open, IBC's newest login event
 is a completed login, and an adapter still shows a loss with no restoration,
 reconciliation or newer completed login since, every reminder keeps the
 IBKR-unreachable title and its refusal of any hand restart. That holds however
-young the loss and across adapter starts, in the full message and in the
-Pushover page. When a Gateway that keeps failing to start holds the incident
-open without a qualifying three-hour loss, the same title and refusal stay,
-but the message says only what is known: the Gateway keeps failing to start,
-and an adapter reports a lost IBKR link that has not been restored. It does
-not claim three hours of unreachability. The logged-out wording, with its hand
+young the loss and across adapter starts. The Pushover page carries the title
+and the refusal's what-to-do text, not the message body; the full message
+(ntfy and the alerts issue) carries the body. The body's three-hour sentence
+appears only when a qualifying three-hour loss establishes the outage at that
+firing. An incident held open without one keeps the same title and refusal,
+but its body says only what is known: an adapter reports a lost IBKR link
+that has not been restored, and, when the restart rule holds it, that the
+Gateway keeps failing to start. The logged-out wording, with its hand
 restart, comes back when IBC's newest login event is no longer a completed
 login (a logout, a refused login, stopped retries, or a Gateway start whose
 login has not completed, the healer's own restart included), when IBC's

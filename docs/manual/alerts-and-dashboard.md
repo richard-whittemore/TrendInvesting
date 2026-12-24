@@ -110,9 +110,11 @@ routing, reminders and resolution are unchanged. Inside a scheduled window or
 off-session with the default policy, it reaches the orchestrator's channels
 (the alerts repository and ntfy). The link-only notice reports IBKR's servers
 unreachable from a logged-in Gateway for over three hours (elapsed time,
-scheduled IBKR windows included); when a Gateway that keeps failing to start
-holds the incident open, it says instead that the Gateway keeps failing to
-start and an adapter reports a lost IBKR link that has not been restored. It names the affected accounts by their adapters' unresolved loss
+scheduled IBKR windows included) only when a qualifying three-hour loss
+establishes the outage at that firing; an incident held open without one says
+instead that an adapter reports a lost IBKR link that has not been restored
+and, when the Gateway keeps failing to start, says that too. The Pushover page
+carries the title and its what-to-do text, not this body. It names the affected accounts by their adapters' unresolved loss
 evidence; other accounts' trading status is not established. The Gateway healer
 acts only when an adapter stops at the end of a scheduled window.
 Do not restart the Gateway or start the adapters yourself. The healer may
