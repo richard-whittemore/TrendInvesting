@@ -26,11 +26,16 @@ func marginAlarmAlert(account, instance string, e event.Envelope, p event.Margin
 	var reading string
 	switch p.Cause {
 	case event.MarginAlarmCauseNoReading:
-		last := "none in this run"
+		// The alarm fires on a full snapshot taken with the market open that
+		// cannot read the cushion, at least the stale period after the latest
+		// reading, or after the run's first full snapshot when there is none
+		// (plan.md section 5). The time between counts closed-market hours,
+		// so the page never says the gap was the stale period exactly.
+		last, after := "none in this run", "the run's first full snapshot"
 		if p.LastReadingSet {
-			last = p.LastReadingAt.UTC().Format(time.RFC3339)
+			last, after = p.LastReadingAt.UTC().Format(time.RFC3339), "the latest reading"
 		}
-		reading = fmt.Sprintf("no Excess Liquidity reading for %d minutes while the market is open (last reading: %s)", p.StaleMinutes, last)
+		reading = fmt.Sprintf("a full IBKR snapshot taken while the market is open could not read Excess Liquidity or net liquidation, at least %d minutes after %s (last reading: %s; that time counts closed-market hours too, so it can be far longer than %d minutes)", p.StaleMinutes, after, last, p.StaleMinutes)
 	case event.MarginAlarmCauseNonPositive:
 		reading = fmt.Sprintf("a net liquidation of %.2f, zero or less", p.NetLiquidation)
 	default:

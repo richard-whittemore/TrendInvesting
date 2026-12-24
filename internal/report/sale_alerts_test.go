@@ -842,8 +842,9 @@ func TestAnUnreadablePlanRefusesTheAlerts(t *testing.T) {
 }
 
 // TestAMarginAlarmWithNoRatioSaysWhy: the alarm's other two causes carry no
-// ratio (plan.md section 5): no reading for the stale period while the market
-// is open, and a net liquidation of zero or less. The alert says which, and
+// ratio (plan.md section 5): a full snapshot taken with the market open that
+// cannot read the cushion, at least the stale period after the latest
+// reading, and a net liquidation of zero or less. The alert says which, and
 // when the last reading was.
 func TestAMarginAlarmWithNoRatioSaysWhy(t *testing.T) {
 	s := newStream(t)
@@ -859,9 +860,18 @@ func TestAMarginAlarmWithNoRatioSaysWhy(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("alerts = %+v", got)
 	}
-	for i, want := range []string{"no Excess Liquidity reading for 30 minutes", "last reading: 2024-01-02T20:00:00Z", "net liquidation of -1.00, zero or less"} {
+	for i, want := range []string{"could not read Excess Liquidity or net liquidation, at least 30 minutes after", "last reading: 2024-01-02T20:00:00Z", "net liquidation of -1.00, zero or less"} {
 		if !contains(got[i].Body, want) || got[i].Severity != report.Urgent {
 			t.Errorf("alert %d = %q, want %q at urgent", i, got[i].Body, want)
+		}
+	}
+	// The trigger is a full snapshot taken with the market open, at least
+	// the stale period after the latest reading; the time between counts
+	// closed-market hours, so the alert never claims the gap was exactly
+	// the stale period of open market (plan.md section 5).
+	for i := 0; i < 2; i++ {
+		if contains(got[i].Body, "for 30 minutes while the market is open") || !contains(got[i].Body, "counts closed-market hours") {
+			t.Errorf("alert %d overstates the gap: %q", i, got[i].Body)
 		}
 	}
 	if !contains(got[0].Body, "none in this run") {
