@@ -606,6 +606,11 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 				continue
 			}
 			p, cash, err := readSnapshot(e, strategy)
+			if err == nil && p.AccountID == account && failed[i] == unreadableBroker {
+				// Flagged before the order checks, so the point is unknown
+				// whether or not an earlier run already read this close.
+				unreadablePairs[p.AsOf.UTC()] = true
+			}
 			if err != nil || p.AccountID != account || (taken && !p.AsOf.After(last)) || (runTaken && cash != runCash) {
 				if err != nil {
 					unknown[accountPointDate(e)] = true

@@ -328,14 +328,34 @@ func TestBrokerSnapshotBatchInSummaryAndHistory(t *testing.T) {
 // whatever a later run read at that close, both while that run is current
 // and after the next restart (ADR 0015; manual, "Reading the figures").
 func TestUnreadablePairCloseStaysUnknownAcrossRestart(t *testing.T) {
+	unreadable := func(s *stream) {
+		s.reading("broker:1", "", day(1))
+		s.rewrite(len(s.out)-1, nil)
+	}
+	readable := func(s *stream) {
+		s.session(1, "")
+		s.netOf("broker:1", 16001, 0)
+	}
+	for scenario, order := range map[string][2]func(*stream){
+		"the earlier run's pair is unreadable": {unreadable, readable},
+		"the later run's pair is unreadable":   {readable, unreadable},
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			stayUnknown(t, order[0], order[1])
+		})
+	}
+}
+
+// stayUnknown checks that close 1 is unknown with the second run current
+// and after it becomes earlier, for both history inputs.
+func stayUnknown(t *testing.T, firstClose, nextClose func(*stream)) {
+	t.Helper()
 	first, next, current := newStream(t), newStream(t), newStream(t)
 	first.session(0, "")
 	first.bar(0, "SPY", 100)
-	first.reading("broker:1", "", day(1))
-	first.rewrite(len(first.out)-1, nil)
+	firstClose(first)
 	first.bar(1, "SPY", 100)
-	next.session(1, "")
-	next.netOf("broker:1", 16001, 0)
+	nextClose(next)
 	// Keep the current holdings and cash check identical across the restart.
 	for _, s := range []*stream{next, current} {
 		s.session(2, "")
