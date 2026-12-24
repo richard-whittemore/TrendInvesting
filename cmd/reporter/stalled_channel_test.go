@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,18 +19,56 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// stalledServer is a channel endpoint that takes each request and never
-// answers it, until the client gives up; it counts the requests.
-func stalledServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
+const stallTimeout = 400 * time.Millisecond
+
+// stalledFiring checks one unanswered request per firing (alerts-and-dashboard.md,
+// "Where alerts go"). Only the request deadline advances the bubble's clock,
+// so unrelated work on a loaded runner cannot consume the send budget. The
+// relay stalls every request to the stalled host, so asking it again would
+// also cost a second timeout. It returns the title the stalled host was asked
+// for and the run's error.
+func stalledFiring(t *testing.T, args []string, firing int, r *delayedRelay) (string, error) {
 	t.Helper()
-	var asked atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		_, _ = io.Copy(io.Discard, r.Body)
-		<-r.Context().Done()
-	}))
-	t.Cleanup(server.Close)
-	return server, &asked
+	at := t0.Add(time.Hour + time.Duration(firing)*5*time.Minute)
+	var err error
+	var took time.Duration
+	synctest.Test(t, func(t *testing.T) {
+		begun := time.Now()
+		err = run(args, withPushover, func() time.Time { return at }, io.Discard, &http.Client{Transport: r})
+		took = time.Since(begun)
+	})
+	if took != stallTimeout {
+		t.Errorf("firing %d with %s stalled took %s, want exactly one send timeout (%s)", firing, r.host, took, stallTimeout)
+	}
+	asked := phoneTitles(t, r.relay, r.host)
+	if len(asked) != 1 {
+		t.Errorf("firing %d: %s was asked %d times, want exactly once", firing, r.host, len(asked))
+		return "", err
+	}
+	return asked[0], err
+}
+
+// stallingRelay stalls every request to host, before the headers or, with
+// stallBody, after the first byte of a successful answer.
+func stallingRelay(host string, stallBody bool) *delayedRelay {
+	return &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: host, stallAt: 1, stallRest: true, stallBody: stallBody}
+}
+
+// controlTitles is what a channel is sent at the first firing when nothing
+// stalls: every due alert.
+func controlTitles(t *testing.T, channels, host string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	r := &relay{sent: map[string][]string{}}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", channels}
+	if err := run(args, withPushover, func() time.Time { return t0.Add(time.Hour) }, io.Discard, &http.Client{Transport: r}); err != nil {
+		t.Fatal(err)
+	}
+	titles := phoneTitles(t, r, host)
+	if len(titles) < 2 {
+		t.Fatalf("control firing sent %s %d alerts, want the journal's two or more", host, len(titles))
+	}
+	return titles
 }
 
 // TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring: a channel that
@@ -42,50 +79,37 @@ func stalledServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 // at the next firing (alerts-and-dashboard.md, "Where alerts go";
 // ADR 0019, "Alerting": one channel's fault must not silence another).
 func TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring(t *testing.T) {
-	const timeout = 400 * time.Millisecond
-	for _, stalled := range []string{"ntfy", "pushover"} {
-		t.Run("stalled "+stalled, func(t *testing.T) {
-			stall, asked := stalledServer(t)
-			po := &pushover{status: http.StatusOK, body: pushoverOK}
-			n := &ntfyRecorder{}
-			poURL := httptest.NewServer(http.HandlerFunc(po.handler))
-			defer poURL.Close()
-			ntfyURL := httptest.NewServer(http.HandlerFunc(n.handler))
-			defer ntfyURL.Close()
-			secrets := map[string]string{"TI_PUSHOVER_APP_TOKEN": "app-token-secret-3", "TI_PUSHOVER_USER_KEY": "user-key-secret-8", "TI_PUSHOVER_URL": poURL.URL, "TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": ntfyURL.URL}
-			if stalled == "ntfy" {
-				secrets["TI_NTFY_SERVER"] = stall.URL
-			} else {
-				secrets["TI_PUSHOVER_URL"] = stall.URL
-			}
+	for _, tc := range []struct{ channel, stalled, working string }{
+		{"ntfy", ntfyHost, poHost},
+		{"pushover", poHost, ntfyHost},
+	} {
+		t.Run("stalled "+tc.channel, func(t *testing.T) {
 			dir := t.TempDir()
-			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pushover", "-send-timeout", timeout.String()}
-			working := func() int {
-				if stalled == "ntfy" {
-					return len(po.received())
-				}
-				titles, _ := n.posted()
-				return len(titles)
-			}
+			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"),
+				"-channel", "ntfy,pushover", "-send-timeout", stallTimeout.String()}
+			everything := controlTitles(t, "ntfy,pushover", tc.working)
+			var first string
 			for firing := range 2 {
-				before := asked.Load()
-				at := t0.Add(time.Hour + time.Duration(firing)*5*time.Minute)
-				begun := time.Now()
-				err := run(args, env(secrets), func() time.Time { return at }, &bytes.Buffer{}, http.DefaultClient)
-				took := time.Since(begun)
-				if err == nil || !strings.Contains(err.Error(), stalled) {
-					t.Errorf("firing %d: err = %v, want the stalled %s channel named", firing, err, stalled)
+				r := stallingRelay(tc.stalled, false)
+				asked, err := stalledFiring(t, args, firing, r)
+				if err == nil || !strings.Contains(err.Error(), tc.channel) {
+					t.Errorf("firing %d: err = %v, want the stalled %s channel named", firing, err, tc.channel)
 				}
-				if got := asked.Load() - before; got != 1 {
-					t.Errorf("firing %d: the stalled %s channel was asked %d times; after one send timeout it must not be asked again in the firing", firing, stalled, got)
+				// The unanswered alert stays due: the next firing asks for
+				// the same one, not the next alert in the journal.
+				if firing == 0 {
+					first = asked
+				} else if asked != first {
+					t.Errorf("firing 1 asked %s for %q, want the unanswered %q again", tc.channel, asked, first)
 				}
-				// One send timeout, plus room for a slow machine, and well
-				// under two: a per-send bound alone spends one per alert.
-				if took > timeout+timeout/2 {
-					t.Errorf("firing %d took %s: the stalled %s channel spent more than one %s send timeout", firing, took, stalled, timeout)
+				// The working channel is sent every alert at the first firing
+				// and, having taken them, nothing again at the second.
+				want := everything
+				if firing == 1 {
+					want = nil
 				}
-				if firing == 0 && working() == 0 {
-					t.Errorf("the working channel took nothing while %s stalled", stalled)
+				if got := phoneTitles(t, r.relay, tc.working); !slices.Equal(got, want) {
+					t.Errorf("firing %d: the working channel was sent %q while %s stalled, want %q", firing, got, tc.channel, want)
 				}
 			}
 		})
@@ -94,13 +118,17 @@ func TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring(t *testing.T) {
 
 // delayedRelay delays one phone channel's answers while the other works.
 // A positive limit delays only the first few requests. At stallAt the
-// relay waits for the request's deadline without answering.
+// relay waits for the request deadline, either before the headers or,
+// with stallBody, after the first byte of a successful response; with
+// stallRest it does so for every later request to host as well.
 type delayedRelay struct {
 	*relay
 	host          string
 	delay         time.Duration
 	status, limit int
 	stallAt       int
+	stallRest     bool
+	stallBody     bool
 }
 
 func (r *delayedRelay) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -109,8 +137,13 @@ func (r *delayedRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	at := len(r.to(r.host))
-	if at == r.stallAt {
+	if at == r.stallAt || (r.stallRest && at > r.stallAt) {
 		_ = resp.Body.Close()
+		if r.stallBody {
+			resp.ContentLength = 100
+			resp.Body = io.NopCloser(io.MultiReader(strings.NewReader("{"), stalledTail{req.Context()}))
+			return resp, nil
+		}
 		<-req.Context().Done()
 		return nil, req.Context().Err()
 	}
@@ -407,6 +440,14 @@ func TestPushoverSendsAndCancelsShareSlowAnswers(t *testing.T) {
 	}
 }
 
+// stalledTail leaves a partial response unreadable until the send times out.
+type stalledTail struct{ ctx context.Context }
+
+func (s stalledTail) Read([]byte) (int, error) {
+	<-s.ctx.Done()
+	return 0, s.ctx.Err()
+}
+
 // TestAnNtfyAnswerWhoseBodyStallsIsNoAnswer: an ntfy server that sends a 200
 // status line and then never finishes the body has not answered: the send
 // fails, the alert stays due and is sent again at the next firing, and the
@@ -414,37 +455,21 @@ func TestPushoverSendsAndCancelsShareSlowAnswers(t *testing.T) {
 // most one send timeout, not one per alert (alerts-and-dashboard.md, "Where
 // alerts go"; ADR 0019, "Alerting").
 func TestAnNtfyAnswerWhoseBodyStallsIsNoAnswer(t *testing.T) {
-	const timeout = 400 * time.Millisecond
-	var asked atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.Header().Set("Content-Length", "100")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("{"))
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	}))
-	t.Cleanup(server.Close)
-	secrets := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL}
 	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-send-timeout", timeout.String()}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"),
+		"-channel", "ntfy", "-send-timeout", stallTimeout.String()}
+	var first string
 	for firing := range 2 {
-		before := asked.Load()
-		at := t0.Add(time.Hour + time.Duration(firing)*5*time.Minute)
-		begun := time.Now()
-		err := run(args, env(secrets), func() time.Time { return at }, &bytes.Buffer{}, http.DefaultClient)
-		took := time.Since(begun)
-		if err == nil || !strings.Contains(err.Error(), "ntfy") {
-			t.Errorf("firing %d: err = %v, want the ntfy channel named: a stalled body is no answer, not a delivery", firing, err)
+		r := stallingRelay(ntfyHost, true)
+		asked, err := stalledFiring(t, args, firing, r)
+		if err == nil || !strings.Contains(err.Error(), "ntfy") || !strings.Contains(err.Error(), "the answer could not be read in full") {
+			t.Errorf("firing %d: err = %v, want an incomplete ntfy answer", firing, err)
 		}
-		// Asked again at the second firing: the alert was not recorded as
-		// delivered and stays due.
-		if got := asked.Load() - before; got != 1 {
-			t.Errorf("firing %d: ntfy was asked %d times, want exactly 1: once its body stalls it must not be asked again in the firing, and the alert stays due for the next", firing, got)
-		}
-		if took > timeout+timeout/2 {
-			t.Errorf("firing %d took %s: a stalled ntfy body spent more than one %s send timeout", firing, took, timeout)
+		// A stalled body is no answer: the same alert is asked for again.
+		if firing == 0 {
+			first = asked
+		} else if asked != first {
+			t.Errorf("firing 1 asked ntfy for %q, want the unanswered %q again", asked, first)
 		}
 	}
 }
