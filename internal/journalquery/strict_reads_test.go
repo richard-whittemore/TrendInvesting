@@ -251,40 +251,64 @@ func TestARepeatedQuantityScaleIsRefused(t *testing.T) {
 }
 
 // TestErrorsNamingAnAccountMaskIt: every journal-query error that names an
-// account masks its number (docs/live-trading/lessons-2026-10.md L12).
+// account masks its number, even when the recorded id carries a control or
+// invisible character that quoting escapes into letters and digits
+// (docs/live-trading/lessons-2026-10.md L12).
 func TestErrorsNamingAnAccountMaskIt(t *testing.T) {
-	const id = "DU0000000"
+	const number, settled = "DU0000000", "DU7654321"
 	d := at(time.March, 2)
-	unknownView := snap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 11})
-	p := unknownView.payload.(event.AccountPositionsSnapshotPayload)
-	p.AccountID = id
-	unknownView.payload = p
-	for name, c := range map[string]struct {
-		recs []rec
-		want string
-	}{
-		"approval": {[]rec{{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, event.OperatorRunApprovedPayload{
-			AccountID: id, PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
-			ApprovedBy: "owner", ApprovedAt: d, Boost: event.BoostStateInForce{Latched: new(true)},
-			IncidentInForce: &event.IncidentInForce{IncidentID: "engine-state:x:1", State: event.EngineStateDegraded, ScopeInstrumentIDs: []string{"SPY"}, SaleAttempted: new(true), SaleRetiredAttempts: 1,
-				SaleSettlements: []event.NeverSentSettlement{{Log: "run-1.log", Retirement: event.OrderRetiredPayload{AccountID: "DU1100000", ClientOrderID: "c"}}}},
-		}}}, "the approval is for"},
-		"mixed scales": {[]rec{scaledFill(id, "f", "buy", 1, 10000, d), scaledSnapshot(id, 1, 0, d)}, "mixed quantity scales"},
-		"upcast":       {[]rec{scaledSnapshot(id, -1, 0, d), scaledSnapshot(id, 10000, 10000, d)}, "cannot upcast"},
-		"split view":   {[]rec{unknownView, split("AAA", 0, at(time.March, 3))}, "does not show whether"},
-		"split ticks":  {[]rec{scaledSnapshot(id, 1, 10000, at(time.January, 1)), split("AAA", 0, at(time.March, 3)), scaledFill(id, "f-1", "sell", 1, 10000, at(time.March, 4))}, "the split of AAA in account"},
-	} {
-		js := []journalquery.Journal{load(t, "j", build(t, c.recs...))}
-		named := false
-		for view, query := range allViews {
-			_, err := query(js, journalquery.Filter{})
-			if err != nil && strings.Contains(err.Error(), id) {
-				t.Errorf("%s/%s: %v names the account unmasked", name, view, err)
-			}
-			named = named || err != nil && strings.Contains(err.Error(), c.want) && strings.Contains(err.Error(), "<account …00>")
+	for _, prefix := range []string{"", "\t", "\x00", "\u200b"} {
+		id := prefix + number
+		unknownView := snap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 11})
+		p := unknownView.payload.(event.AccountPositionsSnapshotPayload)
+		p.AccountID = id
+		unknownView.payload = p
+		cases := map[string]struct {
+			recs []rec
+			want []string
+		}{
+			"mixed scales": {[]rec{scaledFill(id, "f", "buy", 1, 10000, d), scaledSnapshot(id, 1, 0, d)}, []string{"mixed quantity scales", "<account …00>"}},
+			"upcast":       {[]rec{scaledSnapshot(id, -1, 0, d), scaledSnapshot(id, 10000, 10000, d)}, []string{"cannot upcast", "<account …00>"}},
+			"split view":   {[]rec{unknownView, split("AAA", 0, at(time.March, 3))}, []string{"does not show whether", "<account …00>"}},
+			"split ticks":  {[]rec{scaledSnapshot(id, 1, 10000, at(time.January, 1)), split("AAA", 0, at(time.March, 3)), scaledFill(id, "f-1", "sell", 1, 10000, at(time.March, 4))}, []string{"the split of AAA in account", "<account …00>"}},
+			"scale":        {[]rec{scaledSnapshot(id, 1, 7, d)}, []string{"unsupported quantity scale", "<account …00>"}},
 		}
-		if !named {
-			t.Errorf("%s: no view gave %q with the account masked: %v", name, c.want, func() error { _, e := journalquery.Operator(js, journalquery.Filter{}); return e }())
+		if prefix == "" {
+			// The settlement names another account than the approval, so
+			// each number must be masked on its own.
+			cases["approval"] = struct {
+				recs []rec
+				want []string
+			}{[]rec{{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, event.OperatorRunApprovedPayload{
+				AccountID: id, PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+				ApprovedBy: "owner", ApprovedAt: d, Boost: event.BoostStateInForce{Latched: new(true)},
+				IncidentInForce: &event.IncidentInForce{IncidentID: "engine-state:x:1", State: event.EngineStateDegraded, ScopeInstrumentIDs: []string{"SPY"}, SaleAttempted: new(true), SaleRetiredAttempts: 1,
+					SaleSettlements: []event.NeverSentSettlement{{Log: "run-1.log", Retirement: event.OrderRetiredPayload{AccountID: settled, ClientOrderID: "c"}}}},
+			}}}, []string{"the approval is for", "<account …00>", "<account …21>"}}
+		}
+		for name, c := range cases {
+			name := fmt.Sprintf("%s/%q", name, prefix)
+			js := []journalquery.Journal{load(t, "j", build(t, c.recs...))}
+			named := false
+			for view, query := range allViews {
+				_, err := query(js, journalquery.Filter{})
+				if err == nil {
+					continue
+				}
+				for _, digits := range []string{"0000000", "7654321"} {
+					if strings.Contains(err.Error(), digits) {
+						t.Errorf("%s/%s: %v names an account unmasked", name, view, err)
+					}
+				}
+				all := true
+				for _, w := range c.want {
+					all = all && strings.Contains(err.Error(), w)
+				}
+				named = named || all
+			}
+			if !named {
+				t.Errorf("%s: no view gave all of %q: %v", name, c.want, func() error { _, e := journalquery.Operator(js, journalquery.Filter{}); return e }())
+			}
 		}
 	}
 }
@@ -311,6 +335,28 @@ func TestANestedKeyStatedTwiceIsRefused(t *testing.T) {
 				t.Errorf("%s/%s: %v, want the nested repetition refused", name, view, err)
 			}
 		}
+	}
+}
+
+// TestALargeObjectIsCheckedForRepeatsInLinearTime: the repeated-key check
+// reads a first line of 200,000 distinct keys, well inside the journal's
+// line limit, in about the time it takes to decode it, so a damaged file is
+// refused or read promptly rather than stalling a view
+// (docs/manual/journal-query.md, "Refused reports").
+func TestALargeObjectIsCheckedForRepeatsInLinearTime(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("{")
+	for i := range 200_000 {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `"k%d":0`, i)
+	}
+	b.WriteString("}\n")
+	start := time.Now()
+	_, _ = journalquery.Load("journal", []byte(b.String()))
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("checking 200,000 keys took %v, want well under 10s", took)
 	}
 }
 

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -698,16 +700,15 @@ func repeatedKeyIn(d *json.Decoder) error {
 	t, _ := d.Token()
 	switch t {
 	case json.Delim('{'):
-		var seen []string
+		seen := map[string]string{}
 		for d.More() {
 			k, _ := d.Token()
 			key, _ := k.(string)
-			for _, earlier := range seen {
-				if strings.EqualFold(earlier, key) {
-					return fmt.Errorf("key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", key, earlier)
-				}
+			folded := foldKey(key)
+			if earlier, ok := seen[folded]; ok {
+				return fmt.Errorf("key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", key, earlier)
 			}
-			seen = append(seen, key)
+			seen[folded] = key
 			if err := repeatedKeyIn(d); err != nil {
 				return err
 			}
@@ -724,6 +725,22 @@ func repeatedKeyIn(d *json.Decoder) error {
 	return nil
 }
 
+// foldKey is one spelling shared by exactly the keys strings.EqualFold holds
+// equal to key: each rune becomes the least rune of its unicode.SimpleFold
+// orbit, the simple case folding EqualFold compares by. Looking a key up by
+// it keeps the repeated-key check linear in an object's keys (ADR 0015).
+func foldKey(key string) string {
+	var b strings.Builder
+	for _, r := range key {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
+}
+
 // countKey is how many top-level keys of payload, valid JSON, match key in
 // any letter case, as encoding/json matches them.
 func countKey(payload []byte, key string) int {
@@ -736,11 +753,29 @@ func countKey(payload []byte, key string) int {
 	return n
 }
 
+// quoteEscape is one escape sequence strconv.Quote, and so %q, writes for a
+// character it will not print as itself.
+var quoteEscape = regexp.MustCompile(`\\(?:[abfnrtv\\"']|x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8})`)
+
 // maskAccounts replaces every IBKR account number in s, as internal/accountid
 // finds them, with a mask keeping its last two characters
-// (docs/live-trading/lessons-2026-10.md L12).
+// (docs/live-trading/lessons-2026-10.md L12). A quoted id may begin with an
+// escape such as \t or \u200b, whose letters and digits would join the number
+// into one longer token, so each escape divides the text like punctuation and
+// no number escapes the mask whatever the recorded id holds.
 func maskAccounts(s string) string {
-	return accountid.Replace(s, func(id string) string { return "<account …" + id[len(id)-2:] + ">" })
+	mask := func(t string) string {
+		return accountid.Replace(t, func(id string) string { return "<account …" + id[len(id)-2:] + ">" })
+	}
+	var b strings.Builder
+	at := 0
+	for _, loc := range quoteEscape.FindAllStringIndex(s, -1) {
+		b.WriteString(mask(s[at:loc[0]]))
+		b.WriteString(s[loc[0]:loc[1]])
+		at = loc[1]
+	}
+	b.WriteString(mask(s[at:]))
+	return b.String()
 }
 
 // upcastQuantities converts decoded legacy arithmetic to exact ticks, including

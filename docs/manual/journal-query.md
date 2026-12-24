@@ -551,8 +551,10 @@ whole (`refused, the header states a key twice`). Every error about a record
 masks any IBKR account number in it to its last two characters
 (`<account …67>`): `unsupported quantity scale`, `mixed quantity scales`,
 `cannot upcast whole-share quantity`, the two split errors in `positions`
-and `reconcile`, and an invalid payload's own validation text, an approval's
-say. In a file with a refusal mark these errors
+and `reconcile`, and an invalid payload's own validation text (an approval's,
+say). The number is masked even when the recorded id begins with a tab, a
+control character or an invisible one that the error prints as an escape
+(`"\t<account …67>"`). In a file with a refusal mark these errors
 give only the line and a fixed explanation, as every payload error there
 does: `line N: invalid record payload (withheld)` for a field stated twice,
 `line N: ambiguous record (withheld)` for a line or envelope stating a key
