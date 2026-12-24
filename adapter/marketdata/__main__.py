@@ -80,10 +80,8 @@ def main(argv):
                 universe_members=args.universe_members, base=args.base, first_sequence=args.first_sequence,
                 engine=args.engine, excluded=excluded,
                 ranker=encode.go_ranker(shlex.split(args.ranker)) if args.ranker else None)
-            for ticker in sorted(excluded):
-                for run in excluded[ticker]:
-                    print("marketdata: excluded {} from {} to {} ({} sessions): {}".format(
-                        ticker, run.first, run.last, run.sessions, run.reason), file=sys.stderr)
+            for line in encode.exclusion_lines(excluded):
+                print("marketdata: " + line, file=sys.stderr)
             print(encode.write_stream(args.stream, envelopes))
             return 0
         if args.what == "verify":

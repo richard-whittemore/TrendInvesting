@@ -66,8 +66,9 @@ class FXEncodingTest(unittest.TestCase):
                     got = stream(d, compact, excluded)
                     self.assertIn('CCC', excluded)
                     detail = excluded['CCC'][0].reason
-                    for expected in ['CCC', '2026-11-27', str(currency), reason, 'skipped']:
+                    for expected in ['CCC', '2026-11-27', currency or 'missing or malformed', reason, 'skipped']:
                         self.assertIn(expected, detail)
+                    self.assertNotIn('None', detail)
                     if compact:
                         h = next(e['payload'] for e in got if e['type'] == 'market.close.history'
                                  and e['payload']['instrument_id'] == 'CCC')
