@@ -195,7 +195,8 @@ func stripKey(t *testing.T, raw, key string) string {
 }
 
 // TestAVersion5SettlementStatesNoQuantityScale: quantity units came with
-// the IRA's fractional shares, after schema version 6, so a version 5
+// the IRA's fractional shares while schema version 6 was current, so a
+// version 5
 // approval's settlement retirement that states quantity_scale at all is
 // refused, while version 6 may state it (ADR 0015).
 func TestAVersion5SettlementStatesNoQuantityScale(t *testing.T) {
@@ -222,5 +223,18 @@ func TestAVersion5SettlementStatesNoQuantityScale(t *testing.T) {
 				t.Errorf("version 6 may state quantity_scale: %v", err)
 			}
 		}
+	}
+}
+
+// TestValidateSchemaRefusesAVersion5SettlementScale: a payload built in code
+// is held to the same versions as a decoded one (ADR 0015).
+func TestValidateSchemaRefusesAVersion5SettlementScale(t *testing.T) {
+	p := validOperatorRunApprovedSettled()
+	p.IncidentInForce.SaleSettlements[0].Retirement.QuantityScale = 10000
+	if err := p.ValidateSchema(5); err == nil || !strings.Contains(err.Error(), "quantity_scale") {
+		t.Errorf("ValidateSchema(5) with a scale = %v, want a refusal naming it", err)
+	}
+	if err := p.ValidateSchema(6); err != nil {
+		t.Errorf("ValidateSchema(6) with a scale: %v", err)
 	}
 }

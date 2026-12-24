@@ -457,6 +457,13 @@ func (p OperatorRunApprovedPayload) ValidateSchema(version uint32) error {
 	case version < orderInstrumentsVersion && in != nil && in.OrdersUnknown:
 		return fmt.Errorf("a schema version %d approval cannot state incident_in_force.orders_unknown; version %d states it", version, orderInstrumentsVersion)
 	}
+	if version < settlementScaleVersion && in != nil {
+		for i, settlement := range in.SaleSettlements {
+			if settlement.Retirement.QuantityScale != 0 {
+				return fmt.Errorf("a schema version %d approval cannot state incident_in_force.sale_settlements[%d].retirement.quantity_scale; version %d states it", version, i, settlementScaleVersion)
+			}
+		}
+	}
 	return p.Validate()
 }
 
@@ -546,8 +553,9 @@ var laterIncidentKeys = []struct {
 }
 
 // settlementScaleVersion is the first approval schema version whose
-// settlements' retirements may state a quantity scale: the scale came with
-// the IRA's fractional shares, after version 6 (ADR 0015; ADR 0026, point 5).
+// settlements' retirements may state a quantity scale: the IRA's
+// fractional shares brought the scale while version 6 was current (ADR
+// 0015; ADR 0026, D7-F amendment of 2026-10-30).
 const settlementScaleVersion = momentumVersion
 
 // checkSettlementScale refuses, under a version before
@@ -625,7 +633,10 @@ func DecodeOperatorRunApproved(raw []byte) (OperatorRunApprovedPayload, error) {
 // state an incident's sale_retired_attempts, versions 5 to 8 its
 // sale_settlements, versions 7 and 8 its scope_order_ids and version 8 its
 // scope_order_instruments and orders_unknown, each of which may be left out
-// as none (an order with no instrument stated freezes every instrument); only
+// as none (an order with no instrument stated freezes every instrument), and
+// refused when present under an earlier version whatever its value
+// (laterIncidentKeys); only versions 6 to 8 may state a settlement
+// retirement's quantity_scale (checkSettlementScale); only
 // versions 6 to 8 may state the momentum key, an IRA approval's, which must state its
 // rebalance_in_progress, null when none, and every key of a rebalance it
 // states (checkMomentumKeys; ValidateSchema); any other version is refused
