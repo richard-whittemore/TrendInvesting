@@ -419,7 +419,14 @@ import (
 //     A journal holding such a record can decide differently here.
 //     This stays at 1.46.0 because the only logs written by a 1.46.0
 //     build are the committed shadow logs, which CI replays.
-const RulesVersion = "1.46.0"
+//   - 1.47.0 refuses a momentum retirement of an order an accepted IRA
+//     broker snapshot lists exactly (account, client order ID and
+//     instrument), recording a strategy.input.refused version 1 record where
+//     1.46.0 retired the order, and refuses a broker snapshot that lists an
+//     order already retired as never sent, so the run stops for a person
+//     (ADR 0026, point 2, note of 2026-12-24; docs/manual/momentum.md).
+//     Boost, a dry-run and every other record are decided as 1.46.0 did.
+const RulesVersion = "1.47.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

@@ -164,7 +164,15 @@ func cannotReadBack(logName string, err error) error {
 // 0026, point 5: "Every planned, released and sent order, and the IRA phase
 // (sells sent, buys pending)"). It reads only what the log records, so it
 // is the same under any build (ADR 0027 refuses to recompute a run under
-// another build's rules):
+// another build's rules), with one exception, which only makes it stricter:
+// IBKR's listings are read from every broker snapshot of the account that
+// decodes, marked refused or not, by the rule of 1.47.0, which runs before
+// 1.47.0 did not apply (ADR 0026, point 2, note of 2026-12-24). So for a log
+// of rules before 1.47.0 an order a snapshot listed and its run then
+// retired, unmarked, is read here as working, not retired; where that
+// leaves orders of two rebalances working, the log is refused for a person,
+// naming that order, never read as either rebalance alone (fail closed,
+// AGENTS.md):
 //
 //   - the rebalance the run carried in is the one its sole
 //     strategy.run.approval-accepted decision states: the run records one
@@ -172,15 +180,18 @@ func cannotReadBack(logName string, err error) error {
 //     wherever it stands, counts for nothing (the log commits a refused
 //     approval with no mark of the refusal);
 //   - the orders are the run's own risk.order.released decisions and its
-//     dry-run synthetic reports, and the venue's lifecycle reports and
-//     fills, the retirements and the owner's clearances it was sent, read by
-//     the rule the momentum run applies and the reporter reads the log by
-//     (event.OrderReports), so a report or clearance that rule refuses is not
-//     taken as read here either. Nor is one the log marks as refused
-//     (journal.Refusals), as one only the run's risk gate refused: its order
-//     is as working here as the run held it (docs/manual/engine.md, "When two
-//     sells carry one IBKR order ID"). A log of rules before 1.43.0 marks
-//     none, so there a report only the gate refused is still read;
+//     dry-run synthetic reports, and IBKR's listings, the venue's lifecycle
+//     reports and fills, the retirements and the owner's clearances it was
+//     sent, read by the rule the momentum run applies (event.OrderReports),
+//     so a report or clearance that rule refuses is not taken as read here
+//     either. The reporter reads the venue's reports, retirements and
+//     clearances by the same rule, but not IBKR's listings, so it can show
+//     as retired an order a listing keeps working here. Nor is one the log
+//     marks as refused (journal.Refusals) taken as read, as one only the
+//     run's risk gate refused: its order is as working here as the run held
+//     it (docs/manual/engine.md, "When two sells carry one IBKR order ID").
+//     A log of rules before 1.43.0 marks none, so there a report only the
+//     gate refused is still read;
 //   - a carried rebalance, whose orders the run never released, stays in
 //     progress until a clearance names it and exactly its orders, as the run
 //     reads one (momentumRun.applyCleared).
@@ -209,6 +220,11 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	// a first run's, nil when it names none it can be read for.
 	var refusedPrevious *string
 	refusals := journal.Refusals(entries)
+	// unretired names each order whose retirement the log records unmarked,
+	// so its run read it, but which a venue record earlier in the log names,
+	// so it is not read here: a run of rules before 1.47.0 retired an order
+	// an IBKR listing had named (ADR 0026, point 2, note of 2026-12-24).
+	unretired := map[string]bool{}
 	for i, entry := range entries {
 		env := entry.Envelope
 		refusal, marked := refusals[i]
@@ -259,6 +275,24 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 				refusedPrevious = &p.PreviousLog
 			}
 		}
+		// IBKR's listings: every broker snapshot of the log's account that
+		// decodes, marked or not, is read by the listing rule of 1.47.0
+		// (event.OrderReports' CheckListings, then LearnListings), more
+		// strictly than the run, which learns only from snapshots its gate
+		// accepted. A listing of an order retired as never sent proves the
+		// retirement wrong, so the log is not read back; an order a listing
+		// names is never retired here, which holds a log of rules before
+		// 1.47.0, whose run retired it unmarked, to the stricter rule (ADR
+		// 0026, point 2, note of 2026-12-24; fail closed, AGENTS.md).
+		if env.Type == event.BrokerSnapshotEventType {
+			var p event.BrokerSnapshotPayload
+			if json.Unmarshal(env.Payload, &p) == nil && p.AccountID == accountID {
+				if err := reports.CheckListings(p); err != nil {
+					return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (same section)", env.ID, err))
+				}
+				reports.LearnListings(p)
+			}
+		}
 		// The venue's reports, retirements and clearances the run was sent;
 		// one the run refused, by its mark or by the same rule here, is read
 		// as nothing, but that a refused report still names its order, whose
@@ -287,7 +321,11 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		case event.OrderRetiredEventType:
 			var p event.OrderRetiredPayload
 			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil && p.AccountID == accountID {
-				_, _ = reports.Retire(p)
+				if _, err := reports.Retire(p); err != nil {
+					if o, ok := reports.Order(p.ClientOrderID); ok && o.Venue && !o.Terminal {
+						unretired[p.ClientOrderID] = true
+					}
+				}
 			}
 		case event.RebalanceClearedEventType:
 			var p event.RebalanceClearedPayload
@@ -332,6 +370,12 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	for _, id := range working {
 		o, _ := reports.Order(id)
 		if o.Released.Tag != tag {
+			for _, w := range working {
+				if unretired[w] {
+					return nil, "", cannotReadBack(logName, fmt.Errorf("it ends with orders of two rebalances not terminal, %s and %s, because its run retired order %s as never sent though a venue record earlier in the log names it, as rules before 1.47.0 did when IBKR had listed it; read by the rule of 1.47.0 that order is still working. "+
+						"Settle order %s at IBKR (check it and cancel it there), keep the run stopped, leave the log unchanged and open an issue: no run starts from this log (docs/manual/momentum.md, \"IBKR lists an order, and its retirement\")", tag, o.Released.Tag, w, w))
+				}
+			}
 			return nil, "", cannotReadBack(logName, fmt.Errorf("it ends with orders of two rebalances not terminal, %s and %s, which a momentum run never leaves", tag, o.Released.Tag))
 		}
 		if o.Released.Side == event.OrderSideSell {

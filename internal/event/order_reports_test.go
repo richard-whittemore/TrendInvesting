@@ -431,3 +431,122 @@ func TestTheIBKRAdaptersRetirementIsReadByOrderReports(t *testing.T) {
 		t.Fatalf("the retirement: %+v %v, want the order terminal with nothing filled", o, err)
 	}
 }
+
+// listingOf is an accepted IRA broker snapshot whose open orders are rows,
+// each a client order ID and an instrument.
+func listingOf(account string, rows ...[2]string) event.BrokerSnapshotPayload {
+	p := event.BrokerSnapshotPayload{AccountID: account, OpenOrders: []event.BrokerOrder{}}
+	for i, r := range rows {
+		p.OpenOrders = append(p.OpenOrders, event.BrokerOrder{BrokerOrderID: string(rune('1' + i)), ClientOrderID: r[0], InstrumentID: r[1], Side: event.OrderSideBuy, RemainingQuantity: 1})
+	}
+	return p
+}
+
+// An exact row (account, client order ID and instrument) of an accepted
+// snapshot names the released order, so it can't be retired as never sent;
+// a row that differs in any of the three names nothing (ADR 0026, point 2,
+// note of 2026-12-24).
+func TestOrderReportsAListingStopsARetirement(t *testing.T) {
+	a := event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 10}
+	retireA := event.OrderRetiredPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 10}
+	for name, tc := range map[string]struct {
+		listing event.BrokerSnapshotPayload
+		named   bool
+	}{
+		"exact row":        {listingOf("ira", [2]string{"tw-a", "AAA"}), true},
+		"other instrument": {listingOf("ira", [2]string{"tw-a", "BBB"}), false},
+		"other account":    {listingOf("joint", [2]string{"tw-a", "AAA"}), false},
+		"other client id":  {listingOf("ira", [2]string{"tw-z", "AAA"}), false},
+		"unreleased only":  {listingOf("ira", [2]string{"boost-1", "SPY"}), false},
+		"empty listing":    {listingOf("ira"), false},
+		"listed twice":     {listingOf("ira", [2]string{"tw-a", "AAA"}, [2]string{"tw-a", "AAA"}), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := event.NewOrderReports()
+			r.Release(a)
+			r.LearnListings(tc.listing)
+			o, _ := r.Order("tw-a")
+			if o.Venue != tc.named || o.Terminal || o.Filled != 0 {
+				t.Fatalf("order = %+v, want named %v, working and unfilled", o, tc.named)
+			}
+			_, err := r.CheckRetire(retireA)
+			if tc.named && (err == nil || !strings.Contains(err.Error(), "a venue record names")) {
+				t.Errorf("retiring a listed order = %v, want a refusal", err)
+			}
+			if !tc.named && err != nil {
+				t.Errorf("retiring an unlisted order = %v, want it read", err)
+			}
+		})
+	}
+	// A later snapshot that leaves the order out does not undo the listing.
+	r := event.NewOrderReports()
+	r.Release(a)
+	r.LearnListings(listingOf("ira", [2]string{"tw-a", "AAA"}))
+	r.LearnListings(listingOf("ira"))
+	if _, err := r.CheckRetire(retireA); err == nil {
+		t.Error("a later omission let a listed order retire")
+	}
+}
+
+// A listing of an order already retired as never sent proves the retirement
+// wrong, so the snapshot is refused; any other listing passes, and the check
+// changes nothing (ADR 0026, point 2, note of 2026-12-24).
+func TestOrderReportsCheckListingsRefusesARetiredOrdersListing(t *testing.T) {
+	r := event.NewOrderReports()
+	r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 10})
+	r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-c", InstrumentID: "CCC", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 10})
+	if err := r.CheckListings(listingOf("ira", [2]string{"tw-a", "AAA"})); err != nil {
+		t.Fatalf("listing a working order: %v", err)
+	}
+	if _, err := r.Retire(event.OrderRetiredPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 10}); err != nil {
+		t.Fatalf("retire: %v", err)
+	}
+	if err := r.Clear(event.RebalanceClearedPayload{AccountID: "ira", ClientOrderIDs: []string{"tw-c"}}); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	for name, listing := range map[string]event.BrokerSnapshotPayload{
+		"cleared order":    listingOf("ira", [2]string{"tw-c", "CCC"}),
+		"other instrument": listingOf("ira", [2]string{"tw-a", "BBB"}),
+		"other account":    listingOf("joint", [2]string{"tw-a", "AAA"}),
+		"other client id":  listingOf("ira", [2]string{"tw-z", "AAA"}),
+	} {
+		if err := r.CheckListings(listing); err != nil {
+			t.Errorf("%s: %v, want it to pass", name, err)
+		}
+	}
+	for name, listing := range map[string]event.BrokerSnapshotPayload{
+		"once":  listingOf("ira", [2]string{"tw-a", "AAA"}),
+		"twice": listingOf("ira", [2]string{"tw-a", "AAA"}, [2]string{"tw-a", "AAA"}),
+	} {
+		err := r.CheckListings(listing)
+		if err == nil || !strings.Contains(err.Error(), "tw-a") || !strings.Contains(err.Error(), "retired as never sent") {
+			t.Errorf("%s: listing the retired order = %v, want a refusal naming it", name, err)
+		}
+	}
+	if o, _ := r.Order("tw-a"); !o.Retired || !o.Terminal || o.Venue {
+		t.Errorf("retired order after the checks = %+v, want it unchanged", o)
+	}
+}
+
+// The refusal of a listing of a retired order sends the operator to the
+// manual section that says what to do, and that section exists
+// (docs/manual/momentum.md, "IBKR lists an order, and its retirement").
+func TestTheListingRefusalNamesAManualSectionThatExists(t *testing.T) {
+	const heading = "IBKR lists an order, and its retirement"
+	r := event.NewOrderReports()
+	r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 10})
+	if _, err := r.Retire(event.OrderRetiredPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 10}); err != nil {
+		t.Fatalf("retire: %v", err)
+	}
+	err := r.CheckListings(listingOf("ira", [2]string{"tw-a", "AAA"}))
+	if err == nil || !strings.Contains(err.Error(), `docs/manual/momentum.md, "`+heading+`"`) {
+		t.Errorf("refusal = %v, want it to name docs/manual/momentum.md, %q", err, heading)
+	}
+	manual, readErr := os.ReadFile("../../docs/manual/momentum.md")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !strings.Contains(string(manual), "\n### "+heading+"\n") {
+		t.Errorf("docs/manual/momentum.md has no heading %q", heading)
+	}
+}

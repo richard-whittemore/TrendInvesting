@@ -279,7 +279,7 @@ func (r *momentumRun) apply(in event.Envelope) ([]event.Envelope, error) {
 	case event.BrokerSnapshotEventType:
 		// The latest broker holdings and open orders size every sell (ADR
 		// 0026, point 2.5); an IRA has no margin alarm, so this emits nothing.
-		return r.h.applyBrokerSnapshot(in)
+		return r.applyBrokerSnapshot(in)
 	case event.OrderLifecycleEventType:
 		return r.refusedReport(in, r.applyLifecycle)
 	case event.FillEventType:
@@ -1203,6 +1203,28 @@ func (r *momentumRun) check(b *emissions, reb *rebalance, orders []event.OrderPl
 	return released
 }
 
+// applyBrokerSnapshot reads a broker snapshot. One that lists an order
+// already retired as never sent is refused before the gate reads it, so it
+// changes nothing (event.OrderReports' CheckListings); once the gate accepts
+// one, each released order it lists exactly is shown sent and is never
+// retired (event.OrderReports' LearnListings). A refused snapshot shows
+// nothing sent (ADR 0026, point 2, note of 2026-12-24).
+func (r *momentumRun) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, error) {
+	p, err := decodeVersions[event.BrokerSnapshotPayload](in, event.BrokerSnapshotVersions())
+	if err != nil {
+		return nil, err
+	}
+	if err := r.orders.CheckListings(p); err != nil {
+		return nil, refusal(in, err)
+	}
+	out, err := r.h.applyBrokerSnapshot(in)
+	if err != nil {
+		return out, err
+	}
+	r.orders.LearnListings(p)
+	return out, nil
+}
+
 // refusal is a venue report the rule refuses (event.OrderReports), naming
 // the report.
 func refusal(in event.Envelope, err error) error {
@@ -1265,7 +1287,8 @@ func (r *momentumRun) applyLifecycle(in event.Envelope) ([]event.Envelope, error
 // 2026-10-22, read alike here). By the shared report rule
 // (event.OrderReports' Retire) it must name an order this run released, as
 // released, that no venue has reported on, in a report this run read or
-// refused (refusedReport), and that is not terminal; it then
+// refused (refusedReport), or listed in a broker snapshot it accepted
+// (applyBrokerSnapshot), and that is not terminal; it then
 // ends the order with nothing filled, as a venue's cancellation of an
 // unfilled order would: the gate no longer counts a sell as pending, a buy
 // commits nothing more, a retired sell means the rebalance's buy phase is

@@ -20,13 +20,17 @@ import (
 )
 
 const (
-	data       = "../../cmd/engine/testdata/"
-	monthLog   = data + "shadow-replay/momentum-" + targetweight.RulesVersion + ".log"
-	monthClose = "2025-01-31T21:00:00Z"
+	data     = "../../cmd/engine/testdata/"
+	monthLog = data + "shadow-replay/momentum-" + targetweight.RulesVersion + ".log"
+	// monthConfig is the configuration the current rules' committed log was
+	// recorded with: D7-F, since a D7-L configuration is refused at start
+	// (ADR 0026, point 2 "D7-L"; docs/manual/momentum-minimum-lot.md).
+	monthConfig = data + "momentum-d7f-dry-run.json"
+	monthClose  = "2025-01-31T21:00:00Z"
 )
 
 func TestInstalledMonth(t *testing.T) {
-	cfg := contents(t, data+"momentum-dry-run.json")
+	cfg := contents(t, monthConfig)
 	log := contents(t, monthLog)
 	committed, _, stopped := bytes.Cut(log, []byte(`{"stopped":`))
 	if !stopped {
@@ -117,7 +121,7 @@ func TestRecordedEvidence(t *testing.T) {
 			}
 			path := filepath.Join(t.TempDir(), "month.log")
 			record(t, path, log.Header, log.Entries)
-			checkMonth(t, path, contents(t, data+"momentum-dry-run.json"), "test-build", monthClose, tc.want)
+			checkMonth(t, path, contents(t, monthConfig), "test-build", monthClose, tc.want)
 		})
 	}
 }
@@ -217,7 +221,7 @@ func TestApprovalHistory(t *testing.T) {
 			}
 			path := filepath.Join(dir, "month.log")
 			record(t, path, log.Header, month)
-			checkMonth(t, path, contents(t, data+"momentum-dry-run.json"), "test-build", monthClose, tc.want)
+			checkMonth(t, path, contents(t, monthConfig), "test-build", monthClose, tc.want)
 		})
 	}
 }
@@ -256,7 +260,7 @@ func TestFirstMonthHistory(t *testing.T) {
 			}
 			path := filepath.Join(dir, "month.log")
 			record(t, path, log.Header, log.Entries)
-			checkMonth(t, path, contents(t, data+"momentum-dry-run.json"), "test-build", monthClose, tc.want)
+			checkMonth(t, path, contents(t, monthConfig), "test-build", monthClose, tc.want)
 		})
 	}
 }
@@ -300,7 +304,7 @@ func TestLogDiagnostics(t *testing.T) {
 				write(t, path, tc.raw)
 			}
 			config := filepath.Join(dir, "trad-ira.config")
-			write(t, config, contents(t, data+"momentum-dry-run.json"))
+			write(t, config, contents(t, monthConfig))
 			if err := check(config, "test-build", path, monthClose); err == nil || err.Error() != tc.want {
 				t.Fatalf("check = %v, want %q", err, tc.want)
 			}
