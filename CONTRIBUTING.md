@@ -10,7 +10,7 @@ Before pushing, run the tests for what you changed and:
 make lint
 ```
 
-CI runs the complete gate, `make check`, on every push to a pull request, and nothing merges until it is green (`AGENTS.md`, rule 2). You can run it locally too. It verifies module integrity, formatting, `go vet`, Staticcheck, golangci-lint, the source-comment standard (no ticket or PR numbers in comments), race-enabled tests, the coverage threshold, known vulnerabilities, compilation, ruff over the adapters' Python, shellcheck over every tracked shell script, and the Python suites. The first run downloads the pinned Ruff linter and ruamel.yaml workflow parser into `~/.cache/trendinvesting/` (`docs/development.md`, "Python lint" and "Retried downloads").
+CI runs the complete gate, `make check`, on every push to a pull request that is not a draft, and nothing merges until it is green (`AGENTS.md`, rule 2). A draft runs only the light set, `make check-main` on amd64, the workflow lint and `rule-surface-append-only`; marking it ready for review runs the rest (`docs/development.md`, "What CI runs"). You can run it locally too. It verifies module integrity, formatting, `go vet`, Staticcheck, golangci-lint, the source-comment standard (no ticket or PR numbers in comments), race-enabled tests, the coverage threshold, known vulnerabilities, compilation, ruff over the adapters' Python, shellcheck over every tracked shell script, and the Python suites. The first run downloads the pinned Ruff linter and ruamel.yaml workflow parser into `~/.cache/trendinvesting/` (`docs/development.md`, "Python lint" and "Retried downloads").
 
 ## Changes
 

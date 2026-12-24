@@ -3,7 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+  # A draft runs the light set; marking it ready (ready_for_review) and every
+  # later push run the full set. No other action starts a run, so an edit to the
+  # title cannot cancel one (docs/development.md, "What CI runs").
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -30,19 +34,31 @@ concurrency:
 
 # Each job that `go` needs also has a concurrency group: a push to a pull
 # request (synchronize) cancels the job for the head it replaced, whose result
-# no merge can use. A reopened pull request's jobs are for the same head, so
-# they have groups of their own, as a run on main has: no event cancels a job
-# of the current head, or a started one on main. The groups that cancel are not
-# on the whole workflow, since `go` always runs: a cancelled run would last
-# until `go` got a runner, and the new head would wait for it. Here the
-# replaced run's `go` fails on its own commit (docs/development.md, "Local
-# checks").
+# no merge can use, and marking a draft ready (ready_for_review) cancels its
+# light-set jobs, which the full run repeats on the same head. A reopened pull
+# request's jobs are for the same head, so they have groups of their own, as a
+# run on main has: no event cancels a started job on main. The groups that
+# cancel are not on the whole workflow, since `go` always runs: a cancelled run
+# would last until `go` got a runner, and the new run would wait for it. Here
+# the replaced run's `go` fails, which can only hold a merge back
+# (docs/development.md, "Local checks").
+#
+# The full set (go-arm64, marketdata-amd64, the deploy shards and their
+# summary) runs on a push and on a pull request that is not a draft; a draft
+# skips it, so its run starts the light set and `go` alone. A draft cannot
+# merge, and its `go` is named `go (draft)`, so no draft's run supplies the
+# required `go` (docs/development.md, "What CI runs").
 jobs:
   go:
     # The one check the main-branch ruleset requires, so every gating job
     # must feed it: a job outside `needs` can fail without blocking a merge.
     # rule-surface-append-only runs only on a pull request and is skipped on
-    # a push to main, where there is no base to compare against.
+    # a push to main, where there is no base to compare against. On a draft the
+    # full set must be skipped and the light set succeed; anywhere else every
+    # job must succeed, so a skipped full-set job fails a pull request that can
+    # merge. The draft decision reads the event, as the full set's conditions
+    # do, never a job's result.
+    name: ${{ github.event.pull_request.draft && 'go (draft)' || 'go' }}
     if: always()
     needs:
       - go-amd64
@@ -62,23 +78,31 @@ jobs:
           LINT_RESULT: ${{ needs.workflow-and-shell-lint.result }}
           RULE_SURFACE_RESULT: ${{ needs.rule-surface-append-only.result }}
           EVENT_NAME: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           set -eu
           test "$AMD64_RESULT" = success
-          test "$ARM64_RESULT" = success
-          test "$MARKETDATA_RESULT" = success
-          test "$DEPLOY_RESULT" = success
           test "$LINT_RESULT" = success
           if test "$EVENT_NAME" = pull_request; then
             test "$RULE_SURFACE_RESULT" = success
           else
             test "$RULE_SURFACE_RESULT" = skipped
           fi
+          if test "$EVENT_NAME" = pull_request && test "$DRAFT" = true; then
+            test "$ARM64_RESULT" = skipped
+            test "$MARKETDATA_RESULT" = skipped
+            test "$DEPLOY_RESULT" = skipped
+            echo "Full set skipped, draft: it runs when the pull request is marked ready for review."
+          else
+            test "$ARM64_RESULT" = success
+            test "$MARKETDATA_RESULT" = success
+            test "$DEPLOY_RESULT" = success
+          fi
 
   rule-surface-append-only:
     concurrency:
       group: ci-rule-surface-append-only-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
     # A pull request may append a rule surface for a new RulesVersion; it may
     # not rewrite the one a released version already records. The Go test
     # beside RuleSurfaceFingerprints compares today's source against today's
@@ -132,7 +156,7 @@ jobs:
   workflow-and-shell-lint:
     concurrency:
       group: ci-workflow-and-shell-lint-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
     # actionlint and shellcheck are pinned release binaries verified by
     # SHA-256, not `tool` directives: actionlint's YAML dependency cannot
     # share this module's graph with golangci-lint's (see
@@ -172,9 +196,11 @@ jobs:
         run: actionlint
 
   go-arm64:
+    # Full set: skipped on a draft (see the note above the jobs).
+    if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
     concurrency:
       group: ci-go-arm64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Check out repository
@@ -197,9 +223,11 @@ jobs:
         run: make adapter-test
 
   marketdata-amd64:
+    # Full set: skipped on a draft (see the note above the jobs).
+    if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
     concurrency:
       group: ci-marketdata-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
     # make check's market-data suite, with the momentum memory-budget tests on
     # their two-year fixture: go-amd64 does not run it
     # (docs/development.md, "What CI runs").
@@ -229,6 +257,8 @@ jobs:
 
   deploy-amd64-shard:
     name: deploy-amd64-shard (${{ matrix.shard }})
+    # Full set: skipped on a draft (see the note above the jobs).
+    if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
     strategy:
       fail-fast: false
       matrix:
@@ -242,7 +272,7 @@ jobs:
           - 7
     concurrency:
       group: ci-deploy-amd64-shard-${{ matrix.shard }}-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
     # make check's deploy tests, the part go-amd64 does not run
     # (docs/development.md, "What CI runs").
     runs-on: ubuntu-24.04
@@ -272,9 +302,10 @@ jobs:
   deploy-amd64:
     concurrency:
       group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
     needs: deploy-amd64-shard
-    if: always()
+    # Full set; it still runs when a shard failed or was cancelled.
+    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -301,7 +332,7 @@ jobs:
   go-amd64:
     concurrency:
       group: ci-go-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
