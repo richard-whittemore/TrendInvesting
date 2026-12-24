@@ -260,8 +260,10 @@ func secureEndpoint(endpoint string) bool {
 // channelKey is the state-file key recording that one channel took one alert.
 func channelKey(channel, alertKey string) string { return channel + "|" + alertKey }
 
-// channelDown is one phone channel's failure earlier in the firing, the rule
-// the GitHub channel follows (issuesSender): every request keeps its own full
+// channelDown is one phone channel's failure earlier in the firing, like the
+// GitHub channel's down rule (issuesSender) but only on no answer: GitHub
+// also stops on a rate-limit or server-error answer and keeps a firing-wide
+// budget, which the phone channels do not. Here every request keeps its own full
 // send timeout (-send-timeout), and the channel is marked down for the rest
 // of the firing only when a request to it got no answer, by timeout or a
 // transport failure. An HTTP error answer fails that one message and never
@@ -873,7 +875,12 @@ func (n ntfySender) post(ctx context.Context, title, body string, severity repor
 		return noAnswer(errors.New("post failed"))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	// A body that times out or fails on the way is no answer, as for
+	// Pushover: the message is not taken and the channel is down for the
+	// rest of the firing (channelDown).
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return noAnswer(errors.New("the answer could not be read in full"))
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("server answered %s", resp.Status)
 	}

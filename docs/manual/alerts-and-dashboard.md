@@ -813,9 +813,10 @@ The delivery rules:
   together, each with its own full `-send-timeout`. So a channel that
   stalls, however many alerts are waiting and however many runs it stays
   stalled, costs each run at most 30 seconds, and the other channel is sent
-  every alert in the same run. GitHub stops for the run on a failure the
-  same way, and is also bounded to one `-send-timeout` a run ("Alerts as
-  GitHub Issues", below). The three stalled together cost at most 90
+  every alert in the same run. GitHub has its own rule: it stops for the
+  run on any failure, a rate limit or a server error, not only on no
+  answer, and all its requests together are bounded to one `-send-timeout`
+  a run ("Alerts as GitHub Issues", below). The three stalled together cost at most 90
   seconds of a run, well inside the 4 minutes after which the run is
   stopped ("When the reporter runs"), so the unit, clock and Gateway checks
   after the alerts always run too.

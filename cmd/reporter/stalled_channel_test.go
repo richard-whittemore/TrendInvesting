@@ -164,3 +164,45 @@ func TestAnErrorAnswerDoesNotStopTheChannel(t *testing.T) {
 		}
 	}
 }
+
+// TestAnNtfyAnswerWhoseBodyStallsIsNoAnswer: an ntfy server that sends a 200
+// status line and then never finishes the body has not answered: the send
+// fails, the alert stays due and is sent again at the next firing, and the
+// channel is down for the rest of the firing, so the stall costs a firing at
+// most one send timeout, not one per alert (alerts-and-dashboard.md, "Where
+// alerts go"; ADR 0019, "Alerting").
+func TestAnNtfyAnswerWhoseBodyStallsIsNoAnswer(t *testing.T) {
+	const timeout = 400 * time.Millisecond
+	var asked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("{"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	secrets := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL}
+	dir := t.TempDir()
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-send-timeout", timeout.String()}
+	for firing := range 2 {
+		before := asked.Load()
+		at := t0.Add(time.Hour + time.Duration(firing)*5*time.Minute)
+		begun := time.Now()
+		err := run(args, env(secrets), func() time.Time { return at }, &bytes.Buffer{}, http.DefaultClient)
+		took := time.Since(begun)
+		if err == nil || !strings.Contains(err.Error(), "ntfy") {
+			t.Errorf("firing %d: err = %v, want the ntfy channel named: a stalled body is no answer, not a delivery", firing, err)
+		}
+		// Asked again at the second firing: the alert was not recorded as
+		// delivered and stays due.
+		if got := asked.Load() - before; got != 1 {
+			t.Errorf("firing %d: ntfy was asked %d times, want exactly 1: once its body stalls it must not be asked again in the firing, and the alert stays due for the next", firing, got)
+		}
+		if took > timeout+timeout/2 {
+			t.Errorf("firing %d took %s: a stalled ntfy body spent more than one %s send timeout", firing, took, timeout)
+		}
+	}
+}
