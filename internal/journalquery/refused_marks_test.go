@@ -978,7 +978,7 @@ func TestARefusedObservationIsListedUnderItsOwnAccount(t *testing.T) {
 				} {
 					t.Run(setup+"/"+typ+"/"+name+"/"+format, func(t *testing.T) {
 						js := []journalquery.Journal{load(t, format, raw)}
-						for account, want := range map[string]bool{"I": c.ofI, "DU7654321": c.ofB} {
+						for account, want := range map[string]bool{"I": c.ofI, "DU7654321": c.ofB, "DU1111111": c.ofI && c.ofB} {
 							got, err := journalquery.Refusals(js, journalquery.Filter{Account: account})
 							if err != nil {
 								t.Fatalf("refusals of account %s: %v", account, err)
