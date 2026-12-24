@@ -112,8 +112,6 @@ code 322) for minutes, although the adapter had cancelled each, and the
 adapter stopped. Why Gateway refused them is not confirmed. The account
 summary is no longer used.
 
-The rules have not changed:
-
 - **Which figures.** Each balance is the figure IBKR sends for the whole
   account (its `NetLiquidation`, `TotalCashValue` and `ExcessLiquidity`)
   in the account's base currency, which must be US dollars. Total cash is
@@ -126,15 +124,27 @@ The rules have not changed:
   - the balance given in two currencies, so it is unclear which one is
     the total;
   - an extra row for it labelled `BASE` with a different amount;
-  - any of its rows that is not a number;
   - two different amounts for it in one download. The same amount
     written two ways (`512.30` and `512.300`) is not a difference.
+  - any row with a nonnumeric value or IBKR's **unset** marker of either
+    sign. Any figure of size 1.7 × 10³⁰⁸ or more (the marker itself is
+    about 1.798 × 10³⁰⁸), or one that rounds to that cut-off as the
+    engine's number, counts as the marker, and a non-zero figure too small to send
+    exactly (it would arrive as zero or with lost precision) is unreadable
+    too. So is a figure with so many digits that the engine, which receives
+    it as a binary number, would count different whole cents from it than
+    IBKR reported (for example `90071992547409.93`, which would arrive as
+    `90071992547409.94`). The same holds for the adapter's own valuation
+    at the close (cash plus each holding at its official close): one whose
+    whole cents would change on the way gives no valuation, and the
+    snapshots are stamped at their read time with that reason. An unset `SettledCash` row fails the read even
+    when the IRA can accept an absent row. An unset cash ledger row, or one
+    that names no currency, makes both total and settled cash unreadable.
 - **The margin ratio.** The adapter checks each US dollar balance even
   when the other is missing or unusable. A balance too large for the
-  engine's 64-bit floating-point numbers is unreadable. If positive net
-  liquidation or nonzero Excess Liquidity rounds to zero, that balance
-  is also unreadable (`net-liquidation unreadable: positive but zero in
-  the engine's numbers`, for example). When both balances are usable and
+  engine's 64-bit floating-point numbers is unreadable. Positive net
+  liquidation or nonzero Excess Liquidity too small for those numbers is
+  unreadable too, by the rule above. When both balances are usable and
   IBKR's net liquidation at the read is positive, the adapter divides
   Excess Liquidity by it using those same numbers. If the ratio is not
   finite or underflows to zero, the adapter marks Excess Liquidity
@@ -163,7 +173,12 @@ The rules have not changed:
   stated, finite, nonzero number. For a snapshot stamped at the close,
   the margin check uses IBKR's net liquidation at the read. As on a fresh
   read, only positive net liquidation calls for division. An unsafe ratio
-  or a reading the adapter cannot judge also stops the start.
+  or a reading the adapter cannot judge also stops the start. So does a
+  saved balance, or a close snapshot's close valuation, that the
+  unset-marker rule above refuses: the marker of either sign, a non-zero
+  figure too small for the engine's numbers, or a saved whole number the
+  engine's numbers cannot hold exactly. A record written by an older
+  adapter could hold one.
 
   This check covers the adapter's own records present at start. It cannot
   prevent the engine replaying its own log before it listens. It leaves
@@ -172,9 +187,11 @@ The rules have not changed:
 - **Cash in another currency.** IBKR also sends a cash line per currency
   the account holds (`CashBalance` and `TotalCashBalance`). The engine
   keeps its books in US dollars only. So if one of those lines shows a
-  non-zero amount in any currency other than US dollars, total cash is
-  unreadable, and the log names the currency (`total-cash unreadable:
-  cash in EUR`). A line of zero, or the `BASE` total line, is fine. Net
+  non-zero amount in any currency other than the cash figure's own (US
+  dollars), total cash and settled cash are both unreadable, settled cash
+  even when total cash is missing or unreadable itself, and the log names
+  the currency (`total-cash unreadable: cash in EUR`). A line of zero, or
+  a readable `BASE` total line, is fine. Net
   liquidation and Excess Liquidity are still read, since IBKR states
   them in US dollars.
 - **Only this read's own download counts.** IBKR's account-update
@@ -273,6 +290,11 @@ every attempt fails, the next scheduled full snapshot decides the sale
 again. An open-order list that never ends drops the link for a fresh one,
 also when IB Gateway has lost IBKR's servers meanwhile: the drop then
 waits for them to come back.
+
+If any last-trade tick (`LAST`) carries IBKR's unset marker of either
+sign, the adapter discards that request's price even if a valid tick
+follows. The holding has no IBKR last price from that request: an
+unset price is never stated as a mark (ADR 0019).
 
 ## The IRAs' adapter: one per account
 
@@ -737,7 +759,13 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   amounts or is not in US dollars, or IBKR does not answer in time, no record
   is made. A failed reading never stops the adapter, never counts as an
   incomplete account read and asks for no reconciliation. IBKR's "not set"
-  marker (a figure of about 1.8 followed by 308 digits) counts as no value.
+  marker (the largest number the engine's floats hold, about 1.798 × 10³⁰⁸)
+  counts as no value. The adapter's cut-off is lower than the marker itself:
+  any figure whose size is 1.7 × 10³⁰⁸ (the code's `1.7E308`) or more, of
+  either sign, counts as no value, and so
+  does a figure close enough below that cut-off to round to it as the
+  engine's number, a non-zero figure too small for the engine to hold
+  exactly, or one whose whole cents would change on the way to the engine.
   The same balance and margin ratio checks described under "The margin
   ratio" above apply here, including refusal on underflow to zero.
   Zero or negative net liquidation passes through as read and makes the

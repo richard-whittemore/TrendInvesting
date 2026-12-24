@@ -73,9 +73,30 @@ def unsafe_make_scope(scope):
     return not isinstance(env, dict) or "MAKEFLAGS" in env
 
 
+# The full set's condition: a job that holds it runs on a push and on a pull request that is not a draft, and is
+# skipped on a draft, which cannot merge. `go` fails unless such a job succeeded wherever it ran, so its checks
+# count as run; any other job condition counts as none (docs/development.md, "What CI runs").
+FULL_SET = "${{ github.event_name == 'push' || github.event.pull_request.draft != true }}"
+# The deploy summary's condition: the full set's, and still run when a shard failed or was cancelled.
+FULL_SET_SUMMARY = "${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}"
+# The jobs a draft skips, and the jobs it runs (docs/development.md, "What CI runs").
+FULL_SET_JOBS = {"go-arm64": FULL_SET, "marketdata-amd64": FULL_SET, "deploy-amd64-shard": FULL_SET,
+                 "deploy-amd64": FULL_SET_SUMMARY}
+LIGHT_SET_JOBS = {"go-amd64": None, "workflow-and-shell-lint": None,
+                  "rule-surface-append-only": "${{ github.event_name == 'pull_request' }}"}
+# The most jobs a draft's run may start, `go` included (docs/development.md, "What CI runs").
+DRAFT_JOB_LIMIT = 5
+# A job's concurrency setting: one group per job and pull request, a reopened run's and a run on main's their
+# own; a push that replaces the head, or marking the pull request ready, cancels the unfinished job.
+CANCEL = "${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}"
+GROUP = "${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}"
+
+
 def make_steps(job):
     """Steps whose make failures reach the gate (docs/development.md, "What CI runs")."""
-    if job.keys() & {"if", "continue-on-error", "defaults", "container"} or unsafe_make_scope(job):
+    if job.get("if", FULL_SET) != FULL_SET:
+        return []
+    if job.keys() & {"continue-on-error", "defaults", "container"} or unsafe_make_scope(job):
         return []
     steps = job.get("steps")
     if not isinstance(steps, list):
@@ -101,15 +122,15 @@ def targets_run(job):
 
 # The only keys a shard's job may hold, and its test step whole: a key spelled any other way, a condition among
 # them, is then refused without having to be recognised.
-SHARD_JOB_KEYS = ["name", "strategy", "concurrency", "runs-on", "steps"]
+SHARD_JOB_KEYS = ["name", "if", "strategy", "concurrency", "runs-on", "steps"]
 SHARD_TEST_STEP = """      - name: Run the deploy tests
         run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}"""
 
 DEPLOY_GATE = """    concurrency:
       group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
     needs: deploy-amd64-shard
-    if: always()
+    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -142,7 +163,8 @@ def deploy_targets(found):
     job = found["deploy-amd64-shard"]
     if gate != expected_deploy_gate():
         return set()
-    if list(job) != SHARD_JOB_KEYS or job["name"] != "deploy-amd64-shard (${{ matrix.shard }})":
+    if (list(job) != SHARD_JOB_KEYS or job["name"] != "deploy-amd64-shard (${{ matrix.shard }})"
+            or job["if"] != FULL_SET):
         return set()
     if job["strategy"] != {"fail-fast": "false", "matrix": {"shard": list(SHARD_IDS)}}:
         return set()
@@ -251,7 +273,11 @@ RESULTS = {"go-amd64": "AMD64_RESULT", "go-arm64": "ARM64_RESULT", "marketdata-a
            "rule-surface-append-only": "RULE_SURFACE_RESULT"}
 # The one job that runs only on a pull request: its result must be success there, and skipped on main.
 ON_PULL_REQUESTS = "rule-surface-append-only"
-GATE = """    if: always()
+# On a draft the check is named `go (draft)`, so no draft's run can supply the `go` the main-branch ruleset
+# requires: not one that ran before the pull request was marked ready, nor a re-run of it, whose event still
+# says draft (docs/development.md, "What CI runs").
+GATE = """    name: ${{{{ github.event.pull_request.draft && 'go (draft)' || 'go' }}}}
+    if: always()
     needs:
 {needs}
     runs-on: ubuntu-latest
@@ -260,6 +286,7 @@ GATE = """    if: always()
         env:
 {env}
           EVENT_NAME: ${{{{ github.event_name }}}}
+          DRAFT: ${{{{ github.event.pull_request.draft }}}}
         run: |
           set -eu
 {tests}
@@ -267,6 +294,12 @@ GATE = """    if: always()
             test "${on_pull_requests}" = success
           else
             test "${on_pull_requests}" = skipped
+          fi
+          if test "$EVENT_NAME" = pull_request && test "$DRAFT" = true; then
+{skipped}
+            echo "Full set skipped, draft: it runs when the pull request is marked ready for review."
+          else
+{succeeded}
           fi"""
 
 
@@ -285,8 +318,117 @@ def expected_check_text():
         needs="\n".join("      - " + job for job in RESULTS),
         env="\n".join("          {}: ${{{{ needs.{}.result }}}}".format(var, job) for job, var in RESULTS.items()),
         tests="\n".join('          test "${}" = success'.format(var) for job, var in RESULTS.items()
-                        if job != ON_PULL_REQUESTS),
-        on_pull_requests=RESULTS[ON_PULL_REQUESTS])
+                        if job in LIGHT_SET_JOBS and job != ON_PULL_REQUESTS),
+        on_pull_requests=RESULTS[ON_PULL_REQUESTS],
+        skipped="\n".join('            test "${}" = skipped'.format(var) for job, var in RESULTS.items()
+                          if job in FULL_SET_JOBS),
+        succeeded="\n".join('            test "${}" = success'.format(var) for job, var in RESULTS.items()
+                            if job in FULL_SET_JOBS))
+
+
+# The expression syntax ci.yml's conditions, names and concurrency settings use, and its Python spelling, so a
+# test can evaluate each for an event; any other token is refused, `!` among them, since GitHub binds it tighter
+# than `==` and Python's `not` looser (docs/development.md, "What CI runs"; GitHub Docs, "Evaluate expressions in
+# workflows and actions", "Operators").
+EXPRESSION_TOKEN = re.compile(r"\s+|github\.event_name|github\.event\.action|github\.event\.pull_request\.draft"
+                              r"|github\.event\.pull_request\.number|github\.run_id|github\.ref|matrix\.shard"
+                              r"|always\(\)|true|false|'[a-z_ ()]*'|==|!=|&&|\|\||\(|\)")
+PYTHON_SPELLING = {"github.event_name": "event_name", "github.event.action": "action",
+                   "github.event.pull_request.draft": "draft", "github.event.pull_request.number": "number",
+                   "github.run_id": "run_id", "github.ref": "ref", "matrix.shard": "shard", "always()": "True",
+                   "true": "true_", "false": "false_",
+                   "&&": "and", "||": "or"}
+
+
+class Operand:
+    """A context value or boolean literal. GitHub coerces null and false both to 0 for == and !=, Python does
+    not, so comparing null with a boolean is refused rather than mis-read (GitHub Docs, "Evaluate expressions
+    in workflows and actions", "Operators")."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def compared(self, other):
+        other = other.value if isinstance(other, Operand) else other
+        if {type(self.value), type(other)} == {type(None), bool}:
+            raise ValueError(f"null compared with a boolean: {self.value!r}, {other!r}")
+        return other
+
+    def __eq__(self, other):
+        return self.value == self.compared(other)
+
+    def __ne__(self, other):
+        return self.value != self.compared(other)
+
+    def __bool__(self):
+        return bool(self.value)
+
+    __hash__ = None
+
+
+def evaluate(expression, event):
+    """The value of one expression, with or without its ${{ }}, for event's context."""
+    found = re.fullmatch(r"\$\{\{(.*)\}\}", expression.strip(), re.S)
+    body, words, at = (found.group(1) if found else expression), [], 0
+    while at < len(body):
+        token = EXPRESSION_TOKEN.match(body, at)
+        if not token:
+            raise ValueError(f"unreadable expression: {expression!r}")
+        at = token.end()
+        if not token.group(0).isspace():
+            words.append(PYTHON_SPELLING.get(token.group(0), token.group(0)))
+    names = {name: Operand(value) for name, value in dict(event, true_=True, false_=False).items()}
+    found = eval(" ".join(words), {"__builtins__": {}}, names)
+    return found.value if isinstance(found, Operand) else found
+
+
+def interpolate(text, event):
+    """A string with each ${{ }} replaced by its value. Python writes True and
+    None where GitHub writes true and an empty string; no text this is used on
+    depends on that difference."""
+    return re.sub(r"\$\{\{.*?\}\}", lambda found: str(evaluate(found.group(0), event)), text)
+
+
+def push_event(run_id=1):
+    return {"event_name": "push", "action": None, "draft": None, "number": None, "run_id": run_id,
+            "ref": "refs/heads/main"}
+
+
+def pull_request_event(action, draft, run_id=1, number=7):
+    return {"event_name": "pull_request", "action": action, "draft": draft, "number": number, "run_id": run_id,
+            "ref": f"refs/pull/{number}/merge"}
+
+
+def runs(job, event):
+    """Whether the job starts for the event, by its own condition alone."""
+    return bool(evaluate(job.get("if", "true"), event)) if "if" in job else True
+
+
+def started(found, event):
+    """The jobs a run for the event starts, each matrix shard counted (docs/development.md, "What CI runs")."""
+    return [name + (f" ({shard})" if "strategy" in job else "")
+            for name, job in found.items() if runs(job, event)
+            for shard in (job["strategy"]["matrix"]["shard"] if "strategy" in job else [None])]
+
+
+def job_groups(found, event):
+    """Each started job's concurrency group and whether it cancels the unfinished job it joins."""
+    groups = {}
+    for name, job in found.items():
+        if "concurrency" not in job or not runs(job, event):
+            continue
+        for shard in (job["strategy"]["matrix"]["shard"] if "strategy" in job else [None]):
+            context = dict(event, shard=shard)
+            groups[(name, shard)] = (interpolate(job["concurrency"]["group"], context),
+                                     bool(evaluate(job["concurrency"]["cancel-in-progress"], context)))
+    return groups
+
+
+def cancelled_by(found, earlier, later):
+    """The jobs of the earlier run that the later run cancels: they share a group, and the later one cancels."""
+    before, after = job_groups(found, earlier), job_groups(found, later)
+    return {job for job, (group, _) in before.items()
+            if job in after and after[job][0] == group and after[job][1]}
 
 
 # The folder and start folder of each suite adapter-test must run.
@@ -330,8 +472,11 @@ class CIJobsTest(unittest.TestCase):
 
     def test_any_change_to_the_required_check_is_found(self):
         step = "      - name: Require every gating job\n"
-        first, deploy = '          test "$AMD64_RESULT" = success\n', '          test "$DEPLOY_RESULT" = success\n'
+        first, deploy = '          test "$AMD64_RESULT" = success\n', '            test "$DEPLOY_RESULT" = success\n'
         rule = '            test "$RULE_SURFACE_RESULT" = success\n'
+        draft = '          if test "$EVENT_NAME" = pull_request && test "$DRAFT" = true; then\n'
+        skipped = '            test "$ARM64_RESULT" = skipped\n'
+        name = "    name: ${{ github.event.pull_request.draft && 'go (draft)' || 'go' }}\n"
         runs_on = "      - rule-surface-append-only\n"
         for old, new in (("    if: always()\n    needs:", "    needs:"),
                          ("          set -eu\n" + first, first),
@@ -343,7 +488,13 @@ class CIJobsTest(unittest.TestCase):
                          (runs_on, runs_on + "    continue-on-error: true\n"),
                          (first, "          exit 0\n" + first),
                          (first, "          set +e\n" + first),
-                         (first, "          if false; then\n" + first + "          fi\n")):
+                         (first, "          if false; then\n" + first + "          fi\n"),
+                         (draft, '          if test "$EVENT_NAME" = pull_request; then\n'),
+                         (draft, '          if test "$DRAFT" != false; then\n'),
+                         (skipped, '            test "$ARM64_RESULT" != failure\n'),
+                         (skipped, ""),
+                         (name, ""),
+                         (name, "    name: go\n")):
             with self.subTest(old=old, new=new):
                 self.assertNotEqual(required_check(self.changed(self.workflow, old, new)), expected_check())
 
@@ -383,7 +534,8 @@ class CIJobsTest(unittest.TestCase):
 
     def test_a_quoted_step_name_cannot_restore_a_weakened_gate(self):
         workflow = self.changed(self.workflow, 'test "$AMD64_RESULT" = success', "true") + (
-            "      - run: echo hi\n        name: 'Report\n  go:\n" + expected_check_text() + "\n  #'\n")
+            "      - run: echo hi\n        name: 'Report\n  go:\n" + expected_check_text().replace("'", "''")
+            + "\n  #'\n")
         self.assertNotEqual(required_check(workflow), expected_check())
 
     def test_a_non_lowercase_condition_cannot_be_overlooked(self):
@@ -519,13 +671,18 @@ class CIJobsTest(unittest.TestCase):
         job = "  deploy-amd64-shard:\n"
         step = "      - name: Run the deploy tests\n"
         run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}\n"
+        named = ("    name: deploy-amd64-shard (${{ matrix.shard }})\n"
+                 "    # Full set: skipped on a draft (see the note above the jobs).\n")
+        condition = named + "    if: " + FULL_SET + "\n"
         for old, new in ((run, '        "if": matrix.shard != 2\n' + run),
                          (run, "        'if': matrix.shard != 2\n" + run),
                          (run, "        if : matrix.shard != 2\n" + run),
                          (run, run + '        "continue-on-error": true\n'),
                          (step, '      - "if": false\n        name: Run the deploy tests\n'),
-                         (job, job + '    "if": false\n'),
-                         (job, job + "    if : false\n")):
+                         (condition, named + '    "if": false\n'),
+                         (condition, named + "    if : false\n"),
+                         (condition, named + "    if: ${{ github.event_name == 'push' }}\n"),
+                         (condition, named)):
             with self.subTest(new=new):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
 
@@ -599,6 +756,175 @@ class CIJobsTest(unittest.TestCase):
                 self.assertTrue(set(SHARDS).issubset(missing), missing)
         self.assertTrue(set(SHARDS).issubset(unrun(self.makefile, self.changed(
             self.workflow, "\nenv:\n", "\nenv:\n  NOTE: _te*/set_e*\n"))))
+
+    def test_pull_requests_run_on_the_events_that_change_what_can_merge(self):
+        # Marking a draft ready starts the full set; no other event (an edited title) starts a run that could
+        # cancel one (docs/development.md, "What CI runs").
+        document = load_workflow(self.workflow, plain_keys=False)
+        self.assertEqual(document["on"]["pull_request"],
+                         {"types": ["opened", "synchronize", "reopened", "ready_for_review"]})
+        self.assertEqual(document["on"]["push"], {"branches": ["main"]})
+
+    def test_a_draft_skips_the_full_set_and_runs_the_light_set(self):
+        found = jobs(self.workflow)
+        self.assertEqual({name: found[name].get("if") for name in FULL_SET_JOBS}, FULL_SET_JOBS)
+        self.assertEqual({name: found[name].get("if") for name in LIGHT_SET_JOBS}, LIGHT_SET_JOBS)
+        self.assertEqual(set(found), {"go", *FULL_SET_JOBS, *LIGHT_SET_JOBS})
+        draft = pull_request_event("synchronize", True)
+        for name in FULL_SET_JOBS:
+            with self.subTest(job=name):
+                self.assertFalse(runs(found[name], draft))
+                self.assertTrue(runs(found[name], push_event()))
+                for action in ("opened", "synchronize", "reopened", "ready_for_review"):
+                    self.assertTrue(runs(found[name], pull_request_event(action, False)))
+        for name in LIGHT_SET_JOBS:
+            with self.subTest(job=name):
+                self.assertTrue(runs(found[name], draft))
+                self.assertTrue(runs(found[name], pull_request_event("ready_for_review", False)))
+
+    def test_a_draft_starts_at_most_five_jobs_and_a_ready_one_starts_them_all(self):
+        found = jobs(self.workflow)
+        everything = started(found, pull_request_event("synchronize", False))
+        self.assertEqual(len(everything), 14)
+        self.assertEqual(started(found, push_event()), [job for job in everything if job != ON_PULL_REQUESTS])
+        for action in ("opened", "synchronize", "reopened"):
+            with self.subTest(action=action):
+                draft = started(found, pull_request_event(action, True))
+                self.assertLessEqual(len(draft), DRAFT_JOB_LIMIT, draft)
+                self.assertEqual(sorted(draft), ["go", "go-amd64", "rule-surface-append-only",
+                                                 "workflow-and-shell-lint"])
+        for action in ("opened", "synchronize", "reopened", "ready_for_review"):
+            with self.subTest(action=action):
+                self.assertEqual(started(found, pull_request_event(action, False)), everything)
+
+    def test_the_required_check_is_named_go_only_where_it_can_merge(self):
+        name = jobs(self.workflow)["go"]["name"]
+        self.assertEqual(interpolate(name, push_event()), "go")
+        self.assertEqual(interpolate(name, pull_request_event("ready_for_review", False)), "go")
+        self.assertEqual(interpolate(name, pull_request_event("synchronize", False)), "go")
+        for action in ("opened", "synchronize", "reopened"):
+            with self.subTest(action=action):
+                self.assertEqual(interpolate(name, pull_request_event(action, True)), "go (draft)")
+
+    def gate_passes(self, event, results):
+        step = required_check(self.workflow)["steps"][0]
+        env = dict(os.environ, EVENT_NAME=event["event_name"],
+                   DRAFT="" if event["draft"] is None else str(event["draft"]).lower())
+        env.update({RESULTS[job]: result for job, result in results.items()})
+        run = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", step["run"]], capture_output=True,
+                             text=True, env=env)
+        return run.returncode == 0
+
+    def test_the_required_check_passes_only_when_every_job_it_expects_succeeded(self):
+        outcomes = ("success", "failure", "cancelled", "skipped")
+        ready = pull_request_event("synchronize", False)
+        draft = pull_request_event("synchronize", True)
+        for event, label in ((push_event(), "push"), (ready, "ready"), (draft, "draft")):
+            if event is draft:
+                good = {job: "skipped" if job in FULL_SET_JOBS else "success" for job in RESULTS}
+            else:
+                good = dict.fromkeys(RESULTS, "success")
+                if event["event_name"] == "push":
+                    good[ON_PULL_REQUESTS] = "skipped"
+            with self.subTest(event=label):
+                self.assertTrue(self.gate_passes(event, good))
+            for job in RESULTS:
+                for outcome in outcomes:
+                    if outcome == good[job]:
+                        continue
+                    with self.subTest(event=label, job=job, outcome=outcome):
+                        self.assertFalse(self.gate_passes(event, dict(good, **{job: outcome})))
+        # Every full-set job skipped, as on a draft, still fails a pull request that is not one.
+        skipped = {job: "skipped" if job in FULL_SET_JOBS else "success" for job in RESULTS}
+        self.assertFalse(self.gate_passes(ready, skipped))
+        self.assertFalse(self.gate_passes(dict(ready, draft=None), skipped))
+
+    def test_only_a_newer_run_of_the_same_pull_request_cancels_a_job(self):
+        found = jobs(self.workflow)
+        gating = {name for name in found if name != "go"}
+        for name in gating:
+            with self.subTest(job=name):
+                self.assertEqual(found[name]["concurrency"]["cancel-in-progress"], CANCEL)
+                self.assertTrue(found[name]["concurrency"]["group"].endswith("-" + GROUP))
+        self.assertNotIn("concurrency", found["go"])
+        every = {(name, shard) for name in gating
+                 for shard in (found[name]["strategy"]["matrix"]["shard"] if "strategy" in found[name] else [None])}
+        light = {job for job in every if job[0] in LIGHT_SET_JOBS}
+        actions = ("opened", "synchronize", "reopened", "ready_for_review")
+        for earlier in actions:
+            for draft in (True, False):
+                before = pull_request_event(earlier, draft, run_id=1)
+                ran = light if draft else every
+                for later, cancels in (("synchronize", earlier != "reopened"),
+                                       ("ready_for_review", earlier != "reopened"),
+                                       ("opened", False), ("reopened", False)):
+                    with self.subTest(earlier=earlier, draft=draft, later=later):
+                        after = pull_request_event(later, later != "ready_for_review" and draft, run_id=2)
+                        self.assertEqual(cancelled_by(found, before, after), ran if cancels else set())
+                with self.subTest(earlier=earlier, case="another pull request"):
+                    other = pull_request_event("synchronize", False, run_id=2, number=8)
+                    self.assertEqual(cancelled_by(found, before, other), set())
+                with self.subTest(earlier=earlier, case="a push to main"):
+                    self.assertEqual(cancelled_by(found, before, push_event(run_id=2)), set())
+        with self.subTest(case="main"):
+            for later in (push_event(run_id=2), pull_request_event("synchronize", False, run_id=2)):
+                self.assertEqual(cancelled_by(found, push_event(run_id=1), later), set())
+
+    def test_runs_on_main_share_one_group_that_never_cancels_a_started_run(self):
+        concurrency = load_workflow(self.workflow, plain_keys=False)["concurrency"]
+        self.assertEqual(concurrency["cancel-in-progress"], "false")
+        self.assertEqual(interpolate(concurrency["group"], push_event(run_id=1)),
+                         interpolate(concurrency["group"], push_event(run_id=2)))
+        self.assertNotEqual(interpolate(concurrency["group"], pull_request_event("synchronize", False, run_id=1)),
+                            interpolate(concurrency["group"], pull_request_event("synchronize", False, run_id=2)))
+
+    def test_every_action_is_pinned_to_a_commit(self):
+        for path in workflow_paths():
+            for line in read_workflow(path).splitlines():
+                found = re.match(r"\s*(?:-\s+)?uses:\s*(\S+)", line)
+                if found and not found.group(1).startswith("./"):
+                    with self.subTest(workflow=path.name, uses=found.group(1)):
+                        self.assertRegex(found.group(1), r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+
+    def test_the_expression_reader_refuses_what_it_does_not_know(self):
+        for expression in ("${{ github.event.pull_request.title }}", "${{ contains(github.ref, 'x') }}",
+                           "${{ success() }}", "${{ __import__('os') }}"):
+            with self.subTest(expression=expression):
+                with self.assertRaises(ValueError):
+                    evaluate(expression, push_event())
+
+    def test_the_expression_reader_refuses_what_python_would_read_differently_from_github(self):
+        # GitHub's `!` binds tighter than `==`, Python's `not` looser; and GitHub coerces null and false both to
+        # 0, so null == false there, never in Python. Refused rather than mis-read (GitHub Docs, "Evaluate
+        # expressions in workflows and actions", "Operators").
+        for expression, event in (("${{ !github.event.pull_request.draft }}", pull_request_event("opened", True)),
+                                  ("${{ !github.event.action == 'opened' }}", pull_request_event("opened", True)),
+                                  ("${{ github.event.pull_request.draft == false }}", push_event()),
+                                  ("${{ github.event.pull_request.draft != true }}", push_event()),
+                                  ("${{ false == github.event.pull_request.draft }}", push_event())):
+            with self.subTest(expression=expression):
+                with self.assertRaises(ValueError):
+                    evaluate(expression, event)
+        # A boolean compared with a boolean, and null with a string, mean the same in both.
+        self.assertTrue(evaluate("${{ github.event.pull_request.draft != true }}",
+                                 pull_request_event("opened", False)))
+        self.assertFalse(evaluate("${{ github.event.action == 'opened' }}", push_event()))
+
+    def test_re_running_an_older_run_of_the_pull_request_can_only_fail_the_newer_runs_go(self):
+        # A re-run keeps its run's payload, so a re-run draft `synchronize` run, or one delivered after the
+        # mark-ready run, joins the ready run's groups as a canceller (docs/development.md, "Local checks").
+        found = jobs(self.workflow)
+        light = {(name, None) for name in LIGHT_SET_JOBS}
+        ready = pull_request_event("ready_for_review", False, run_id=2)
+        for draft in (True, False):
+            older = pull_request_event("synchronize", draft, run_id=1)
+            with self.subTest(draft=draft):
+                cancelled = cancelled_by(found, ready, older)
+                self.assertEqual(cancelled, light if draft else set(job_groups(found, ready)))
+                good = dict.fromkeys(RESULTS, "success")
+                for job in sorted({name for name, _ in cancelled} & RESULTS.keys()):
+                    with self.subTest(draft=draft, cancelled=job):
+                        self.assertFalse(self.gate_passes(ready, dict(good, **{job: "cancelled"})))
 
     def test_adapter_test_runs_both_adapter_suites(self):
         self.assertEqual(adapter_suites(self.makefile), ADAPTER_SUITES)
