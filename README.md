@@ -163,7 +163,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   stays down and its safety checks pass. If IBKR's servers are unreachable
   from a logged-in Gateway, do not restart it or start its adapter by hand.
   Read that Gateway's healer journal, wait for the healer during a scheduled
-  window and otherwise stop and tell the developer.
+  window and otherwise stop and tell the developer. Even if the loss lines
+  disappear, reminders keep this advice until the incident closes or IBC
+  shows the Gateway is logged out.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled

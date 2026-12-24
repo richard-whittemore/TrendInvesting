@@ -62,8 +62,13 @@ type gatewayEvidence struct {
 	sessions    []time.Time
 	resetWait   bool
 	said        string
+	// Only ibcOut establishes logout from IBC itself. An adapter loss can
+	// set out even when IBC's journal is silent (server.md, "The Gateway is logged out").
+	ibcOut bool
 	// ibkrUnreachable selects wording only, from this firing's evidence; it
-	// never changes detection or persists (docs/manual/server.md, "Gateway healer").
+	// never changes detection (docs/manual/server.md, "Gateway healer"). The
+	// host record keeps the remedy it selected until the incident closes or
+	// ibcOut is seen.
 	// With IBC's newest login event a completed login, any adapter loss that no
 	// restoration, reconciliation or newer completed login has ended selects
 	// it, however young and across adapter starts: a start is not IBC logout
@@ -364,7 +369,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 				unrestored = append(unrestored, fmt.Sprintf("%s reports IBKR's servers lost (1100/2110) with no restoration or reconciliation since, an adapter start notwithstanding: %s", unit, l))
 			}
 		}
-		ev := gatewayEvidence{recoveredAt: recovered, ahead: ahead, resetEnd: resetEnd}
+		ev := gatewayEvidence{ibcOut: ibcOut, recoveredAt: recovered, ahead: ahead, resetEnd: resetEnd}
 		switch {
 		case len(reasons) > 0:
 			ev.out, ev.resetWait = true, resetWait
@@ -372,6 +377,8 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			status := "logged out"
 			if ev.ibkrUnreachable {
 				status = "logged in but IBKR's servers are unreachable"
+			} else if !ibcOut {
+				status = "no login evidence"
 			}
 			ev.said = "gateway: " + status + ": " + strings.Join(reasons, "; ")
 		case len(ibc) == 0:
