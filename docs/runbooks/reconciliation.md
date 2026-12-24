@@ -48,18 +48,20 @@ stops ordering, not an order resting at the broker.
    frozen. "every instrument frozen while one is named" means at least
    one order has no known instrument (an approval that recorded order
    IDs alone, or a missing or conflicting mapping), so every instrument
-   is frozen.
+   is frozen. "orders no record states (every instrument frozen)" means
+   the orders are unknown (`orders_unknown`), so every instrument is
+   frozen too. The row prints no schema version.
 
-   **Older logs.** An approval at version 6 or earlier could not list
-   orders. If the alert says "any orders the incident in force named",
+   **Older logs.** An older approval could not list orders, so its row
+   names none. If the alert says "any orders the incident in force named",
    that run's engine may still sell their instruments. Treat them as
    frozen. The alert tells you where to find the orders. To stop routine
    sells, use the kill switch (step 4).
 
    Carrying that incident from such an IRA log today sets
    `orders_unknown`. All routine sells then stop until you clear it.
-   The tool refuses Boost logs that old. A version 7 approval could lose
-   the earlier history. If it lists no orders and an earlier approval
+   The tool refuses Boost logs that old. A later approval could also lose
+   the earlier history. If its row lists no orders and an earlier approval
    carried the same incident, [recover](#recover) and clear it before
    restarting. See [An incident whose orders are unknown](../manual/restart.md#an-incident-whose-orders-are-unknown).
 
