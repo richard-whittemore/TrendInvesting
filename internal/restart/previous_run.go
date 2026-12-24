@@ -18,11 +18,14 @@ import (
 //
 // It holds only when the log's first entry is the engine's target-weight
 // configuration input at sequence 1 (ADR 0027, amended 2026-10-17), with no
-// ambiguous envelope and no key stated twice in its payload (ADR 0015); its
-// payload states "strategy_id" and "account_id" under exactly those names,
-// each a non-empty string, the account accountID; and its stamp, the log's
-// header and that entry agree on the run (ADR 0016's composed strategy
-// version, ADR 0017's identity rule), naming the same strategy. Comparisons
+// ambiguous envelope; its payload repeats no top-level key, in any case
+// (event.RefuseDuplicateKeys: a repeated key is ambiguous evidence, and the
+// identity is never read from whichever copy a decoder keeps) and states
+// "strategy_id" and "account_id" under exactly those names, each a
+// non-empty string, the account accountID; and its stamp, the log's header
+// and that entry agree on the run, naming the same strategy (ADR 0017's
+// identity rule: the header is the log's identity, checked against its
+// records; ADR 0016's composed strategy version). Comparisons
 // are within this one log: different runs may differ in build and rules
 // version.
 func PreviousRun(recovery journal.Recovery, accountID, logName string) (string, error) {

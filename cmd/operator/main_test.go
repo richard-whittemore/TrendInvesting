@@ -222,12 +222,19 @@ func previousLog(t *testing.T, path string, decisions ...event.Envelope) journal
 // previousLogOf is previousLog for a Boost run of account.
 func previousLogOf(t *testing.T, path, account string, decisions ...event.Envelope) journal.Recovery {
 	t.Helper()
+	return previousLogFrom(t, path, "boost/1.6.0+test", map[string]string{"strategy_id": "boost", "account_id": account}, decisions...)
+}
+
+// previousLogFrom is previousLog with the opening configuration's payload
+// and the strategy version the header and every stamp name.
+func previousLogFrom(t *testing.T, path, strategyVersion string, configuration any, decisions ...event.Envelope) journal.Recovery {
+	t.Helper()
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0+test"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", strategyVersion))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,10 +245,10 @@ func previousLogOf(t *testing.T, path, account string, decisions ...event.Envelo
 		}
 		when := time.Date(2026, time.October, 16, 20, 0, 0, 0, time.UTC)
 		return event.Envelope{ID: id, Type: eventType, SchemaVersion: uint32(version), EnvelopeVersion: event.CurrentEnvelopeVersion,
-			EventTime: when, RecordedAt: when, Sequence: sequence, Source: "engine", StrategyVersion: "boost/1.6.0+test",
+			EventTime: when, RecordedAt: when, Sequence: sequence, Source: "engine", StrategyVersion: strategyVersion,
 			ConfigurationHash: "sha256:cfg", PayloadHash: event.HashPayload(raw), Payload: raw}
 	}
-	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, 5, 1, map[string]string{"strategy_id": "boost", "account_id": account})}}); err != nil {
+	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, 5, 1, configuration)}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(decisions) > 0 {
@@ -1384,5 +1391,87 @@ func TestAnotherAccountsLogIsNeverApproved(t *testing.T) {
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Errorf("an approval was written for another account's log: %v", err)
+	}
+}
+
+// TestAForeignLogIsRefusedForItsIdentityFirst: another account's log is
+// refused for its identity before anything it records is read, so its own
+// end state, or the settlements file given for it, never answers in place
+// of the identity refusal (docs/manual/restart.md, "A previous run of
+// another account"; fail closed, AGENTS.md).
+func TestAForeignLogIsRefusedForItsIdentityFirst(t *testing.T) {
+	undecodable := event.Envelope{ID: "targets:other:1", Type: event.TargetsDecidedEventType, SchemaVersion: event.TargetsDecidedSchemaVersion,
+		Payload: json.RawMessage(`{"account_id":"other","strategy_id":"boost"}`)}
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{name: "an end state its own reading refuses"},
+		{name: "a settlements file that cannot be read", extra: []string{"-never-sent", "missing-settlements.jsonl"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "a.json")
+			previousLogOf(t, logPath, "other", undecodable)
+			args := append([]string{"approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-at", at}, tc.extra...)
+			for i, a := range args {
+				if a == "missing-settlements.jsonl" {
+					args[i] = filepath.Join(dir, a)
+				}
+			}
+			_, err := invoke(t, args...)
+			if err == nil || !strings.Contains(err.Error(), "run-1.log is refused as the previous run") || !strings.Contains(err.Error(), `names account "other"`) {
+				t.Errorf("approve = %v, want the identity refusal of run-1.log", err)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Errorf("an approval was written for another account's log: %v", err)
+			}
+		})
+	}
+}
+
+// TestAnUnreadableIdentityIsNeverApproved: a recovered log with committed
+// records past its configuration is approved only when its identity reads
+// without doubt; a configuration missing its account, with an empty
+// strategy, or stamped with another strategy's version is refused, naming
+// the log, and no approval is written (docs/manual/restart.md, "A previous
+// run of another account"; ADR 0017's identity rule).
+func TestAnUnreadableIdentityIsNeverApproved(t *testing.T) {
+	decided := event.Envelope{ID: "targets:joint:1", Type: event.TargetsDecidedEventType, SchemaVersion: event.TargetsDecidedSchemaVersion,
+		Payload: encoded(t, boostDecision(false))}
+	for _, tc := range []struct {
+		name            string
+		strategyVersion string
+		configuration   any
+		refusal         string
+	}{
+		{name: "its own run", strategyVersion: "boost/1.6.0+test", configuration: map[string]string{"strategy_id": "boost", "account_id": "joint"}},
+		{name: "no account_id", strategyVersion: "boost/1.6.0+test", configuration: map[string]string{"strategy_id": "boost"}, refusal: `"account_id"`},
+		{name: "an empty strategy_id", strategyVersion: "boost/1.6.0+test", configuration: map[string]string{"strategy_id": "", "account_id": "joint"}, refusal: `"strategy_id"`},
+		{name: "a stamp naming another strategy", strategyVersion: "momentum/1.6.0+test", configuration: map[string]string{"strategy_id": "boost", "account_id": "joint"}, refusal: "momentum"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath, out := filepath.Join(dir, "run-7.log"), filepath.Join(dir, "a.json")
+			if recovery := previousLogFrom(t, logPath, tc.strategyVersion, tc.configuration, decided); len(recovery.Entries) < 2 {
+				t.Fatalf("the log holds %d committed entries, want at least two", len(recovery.Entries))
+			}
+			_, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+			if tc.refusal == "" {
+				if err != nil {
+					t.Fatalf("its own run's log is refused: %v", err)
+				}
+				if _, err := os.Stat(out); err != nil {
+					t.Errorf("no approval was written for its own run: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "run-7.log is refused as the previous run") || !strings.Contains(err.Error(), tc.refusal) {
+				t.Errorf("approve = %v, want a refusal of run-7.log naming %s", err, tc.refusal)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Errorf("an approval was written for a log whose identity does not read: %v", err)
+			}
+		})
 	}
 }
