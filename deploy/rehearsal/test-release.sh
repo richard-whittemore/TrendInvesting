@@ -193,6 +193,8 @@ STUB
 # FAKE_RM_PLANT it plants a link to /dev/null where the removed entry was, as a
 # link made just after the removal would be; with FAKE_RM_PLANT_KIND=hard it
 # plants a hard link to releases/moved instead, a regular file that is a record.
+# It plants only at the first removal of each path and logs each entry it
+# planted to FAKE_RM_PLANT_LOG, so a test can tell a refused plant from none.
 real_rm=$(command -v rm)
 cat >"$work/path/rm" <<STUB
 #!/bin/bash
@@ -204,8 +206,9 @@ for a in "\$@"; do
 done
 "$real_rm" "\$@" || exit
 for a in "\$@"; do
-  if test -n "\${FAKE_RM_PLANT:-}" && [[ "\$a" == \$FAKE_RM_PLANT ]]; then
-    if test "\${FAKE_RM_PLANT_KIND:-}" = hard; then ln "\$TI_PREFIX/releases/moved" "\$a"; else ln -s /dev/null "\$a"; fi
+  if test -n "\${FAKE_RM_PLANT:-}" && [[ "\$a" == \$FAKE_RM_PLANT ]] && ! grep -q " \$a\$" "\$FAKE_RM_PLANT_LOG"; then
+    kind=\${FAKE_RM_PLANT_KIND:-link}
+    if test "\$kind" = hard; then ln "\$TI_PREFIX/releases/moved" "\$a"; else ln -s /dev/null "\$a"; fi && echo "\$kind \$a" >>"\$FAKE_RM_PLANT_LOG"
   fi
 done
 STUB
@@ -226,10 +229,12 @@ fresh_server() {
   : >"$work/gh.log"
   : >"$work/gh.log.verified"
   : >"$work/curl.log"
+  : >"$work/rm-plant.log"
 }
 export TI_RELEASE_URL=file://$work/rel TI_RELEASE_API=file://$work/api TI_RELEASE_NO_ROOT=1 TI_RELEASE_ANY_ARCH=1
 export TI_SYSTEMCTL=$work/stub/systemctl TI_GH=$work/stub/gh TI_RELEASE_SETTLE=0
 export FAKE_CTL_LOG=$work/ctl.log FAKE_GH_LOG=$work/gh.log FAKE_CURL_LOG=$work/curl.log
+export FAKE_RM_PLANT_LOG=$work/rm-plant.log
 # The maintenance window and the wait for a 5-minute mark: a stand-in
 # ti-maintenance and sleep that log into the systemctl log, so the order of
 # window, wait, install and close can be read from one file; the time is fixed
@@ -3348,6 +3353,7 @@ for kind in link hard; do
     cp "$TI_PREFIX/releases/moved" "$work/moved"
     expect "$f $kind planted after removal" 1 "$(FAKE_RM_PLANT="*/releases/$f" FAKE_RM_PLANT_KIND=$kind synced v1.1.0)"
     says "$f $kind planted after removal" "could not record what this run is about to replace; nothing installed"
+    grep -qx "$kind $TI_PREFIX/releases/$f" "$FAKE_RM_PLANT_LOG" || fail "$f $kind planted after removal: the entry was never planted"
     if grep -q "^releases/$f " "$FAKE_SYNC_LOG"; then fail "$f $kind planted after removal: written and flushed, not refused at creation"; fi
     for g in moved installing moved.next; do
       test ! -L "$TI_PREFIX/releases/$g" || fail "$f $kind planted after removal: $g became a link"
