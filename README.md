@@ -249,8 +249,10 @@ operator). The
 Python adapters and the data jobs still install with `provision.sh`
 (`docs/manual/server.md`, "Upgrading the programs").
 `provision.sh services` and `ti-release` share an installation lock.
-Services requires a valid `BUILD` for any staged Go programs it selects,
-even when installing only helpers.
+Services requires a valid `BUILD`, and the `checksums.txt` manifest
+`deploy/build-engine.sh` writes beside it, for any staged Go programs it
+selects, even when installing only helpers, and installs a program only when
+it matches that manifest, so one install cannot mix two builds.
 Before using the new services step, reinstall `ti-release` from the same
 checkout with `sudo deploy/release.sh --install`
 ([Installing a build](docs/manual/server.md#installing-a-build)).

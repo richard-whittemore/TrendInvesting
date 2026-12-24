@@ -186,7 +186,8 @@ elf() {
   esac
   head -c 44 /dev/zero >>"$1"
 }
-# dist DIR MACHINE: the five Go programs, all for MACHINE.
+# dist DIR MACHINE: the five Go programs, all for MACHINE, with the checksum
+# manifest deploy/build-engine.sh writes beside them.
 dist() {
   mkdir -p "$1"
   printf 'test-build\n' >"$1/BUILD"
@@ -195,6 +196,7 @@ dist() {
   printf 'test-build\n' >>"$1/ti-engine"
   # The reporter knows the host watch units its unit file names.
   printf 'ti-cpu-steal|ti-network-watchdog\n' >>"$1/ti-reporter"
+  (cd "$1" && sha256sum ti-engine ti-reporter ti-dashboard operator journal-query) >"$1/checksums.txt"
 }
 
 # --- The TWS API pin each target installs from.

@@ -54,6 +54,17 @@ printf 'override data\n' >"$work/override/ti-data"
 mkdir -p "$work/source/dist"
 printf 'fallback data\n' >"$work/source/dist/ti-data"
 printf 'new-build\n' >"$work/dist/BUILD"
+# seal DIR: the checksum manifest deploy/build-engine.sh writes beside the
+# programs it built; a fixture that changes a program as another build
+# reseals it (docs/manual/server.md, Installing a build).
+seal() {
+  local p have=()
+  while IFS= read -r p; do
+    if test -f "$1/$p"; then have+=("$p"); fi
+  done <"$work/programs"
+  (cd "$1" && sha256sum "${have[@]}") >"$1/checksums.txt"
+}
+seal "$work/dist"
 
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
@@ -184,6 +195,25 @@ cat >"$work/scenario.sh" <<'SCENARIO'
       printf 'new-build\n' >"$work/dist/BUILD"
     fi
   }
+  # A writer replaces a later helper with another build's while the first
+  # checksum pass is part way through, then pauses: every comparison of the
+  # build directory with the private copy agrees (server.md, Installing a build).
+  sha256sum() {
+    if test "${SWAP_HELPER:-0}" = prepass && test "$PWD" = "$work/dist" && test ! -e "$work/swap"; then
+      local f
+      for f in "$@"; do
+        command sha256sum "$f" || return 1
+        if test "$f" = ti-engine; then
+          printf '\177ELF\002\001\001' >"$work/dist/universe-rank"
+          head -c 11 /dev/zero >>"$work/dist/universe-rank"
+          printf '\076\000other-build universe-rank' >>"$work/dist/universe-rank"
+          echo swapped >"$work/swap"
+        fi
+      done
+      return 0
+    fi
+    command sha256sum "$@"
+  }
   rm() {
     guard "$@"
     command rm "$@"
@@ -230,8 +260,12 @@ cat >"$work/scenario.sh" <<'SCENARIO'
   }
   step_services
 SCENARIO
+# Each run starts from a complete build: a fixture that changed a program in
+# dist/ stands for another whole build, so its manifest is resealed unless
+# SEAL=0 keeps the one on disk.
 run_scenario() {
   rm -f "$work/queried" "$work/staged-path"
+  if test "${SEAL:-1}" = 1; then seal "$work/dist"; fi
   : >"$work/calls"
   set +e
   bash -e "$work/scenario.sh" >"$work/out" 2>&1
@@ -498,6 +532,25 @@ for swap in next copied; do
   rm -f "$work/swap"
   mv "$work/saved-program" "$work/dist/ti-reporter"
 done
+# The private copy must be one build: each selected program is checked
+# against the build's own checksum manifest, so a helper replaced before the
+# first checksum pass reaches it is refused and nothing is published.
+cp "$work/dist/universe-rank" "$work/saved-program"
+SWAP_HELPER=prepass refuse_unchanged 'a later helper replaced during the first checksum pass'
+test -e "$work/swap" || fail 'did not replace universe-rank during the first checksum pass'
+grep -Fq "$work/dist/universe-rank is not the program $work/dist/checksums.txt lists" "$work/out" || fail "missing mixed-build diagnostic: $(cat "$work/out")"
+rm -f "$work/swap"
+mv "$work/saved-program" "$work/dist/universe-rank"
+# A build without its manifest, or whose manifest does not list a selected
+# program, is refused rather than installed unchecked.
+rm "$work/dist/checksums.txt"
+SEAL=0 refuse_unchanged 'a build with no checksums.txt'
+grep -Fq "no checksums.txt in $work/dist for $(paste -sd ' ' "$work/release-programs"); deploy/build-engine.sh writes it" "$work/out" || fail "missing no-manifest diagnostic: $(cat "$work/out")"
+seal "$work/dist"
+grep -v ' universe-rank$' "$work/dist/checksums.txt" >"$work/short-sums"
+mv "$work/short-sums" "$work/dist/checksums.txt"
+SEAL=0 refuse_unchanged 'a manifest that does not list universe-rank'
+grep -Fq "$work/dist/checksums.txt does not list universe-rank once" "$work/out" || fail "missing unlisted-program diagnostic: $(cat "$work/out")"
 rm "$work/dist/BUILD"
 PUBLISH_BUILD=1 refuse_unchanged 'BUILD published part way through snapshot'
 printf 'new-build\n' >"$work/dist/BUILD"
@@ -890,6 +943,8 @@ REWRITE_DIST=1 run_services
 grep -qx other-build "$work/dist/BUILD" || fail 'TI_DIST was not rewritten'
 for original in "$work/original/"*; do
   program=${original##*/}
+  # The manifest is checked, not installed.
+  test "$program" != checksums.txt || continue
   cmp -s "$original" "$bin/$program" || fail "TI_DIST rewrite changed installed $program"
 done
 
@@ -917,9 +972,14 @@ set -e
 test "$status" = 0 || fail 'build of a clean tree failed'
 printf 'test-clean-tree\n' >"$work/expected-build"
 cmp -s "$work/expected-build" "$work/build-output/BUILD" || fail 'build did not write binary stamp to selected output BUILD'
+# The build writes the manifest services checks every program against: one
+# line per program it built, in sha256sum's format.
+(cd "$work/build-output" && xargs sha256sum <"$work/programs") | sort >"$work/expected-sums"
+sort "$work/build-output/checksums.txt" 2>/dev/null | cmp -s "$work/expected-sums" - || fail "build did not write the checksum manifest of its programs: $(cat "$work/build-output/checksums.txt" 2>&1)"
 
 for failing_tool in make go; do
   printf 'stale-build\n' >"$BUILD_OUTPUT/BUILD"
+  printf 'stale sums\n' >"$BUILD_OUTPUT/checksums.txt"
   if test "$failing_tool" = make; then
     cat >"$work/build-tools/make" <<'MAKE'
 #!/bin/bash
@@ -935,13 +995,14 @@ MAKE
   set -e
   test "$status" != 0 || fail "failed $failing_tool build succeeded"
   test ! -e "$BUILD_OUTPUT/BUILD" || fail "failed $failing_tool build retained stale BUILD"
+  test ! -e "$BUILD_OUTPUT/checksums.txt" || fail "failed $failing_tool build retained a stale checksum manifest"
   test ! -e "$BUILD_OUTPUT/observed" || fail 'BUILD existed during compilation'
   rm -f "$BUILD_OUTPUT/observed"
 done
 
 # Run the rehearsal's compilation block without Docker or Go. Its BUILD must
 # match the engine's and operator's embedded stamps (docs/manual/server.md, Installing a build).
-python3 - "$here/../rehearse.sh" "$work" <<'PYCODE' || fail 'rehearsal did not stamp its engine and operator with its BUILD'
+python3 - "$here/../rehearse.sh" "$work" <<'PYCODE' || fail 'rehearsal did not stamp its engine and operator with its BUILD, or write the manifest of its eight programs'
 from pathlib import Path
 import subprocess
 import sys
@@ -970,8 +1031,10 @@ test -s "$dist/BUILD"
 printf 'rehearsal\n' | cmp - "$dist/BUILD"
 cmp "$dist/ti-engine" "$dist/BUILD"
 cmp "$dist/operator" "$dist/BUILD"
+(cd "$dist" && sha256sum -c --status checksums.txt)
+test "$(awk '{ print $2 }' "$dist/checksums.txt" | sort | paste -sd ' ' -)" = "$(sort "$4" | paste -sd ' ' -)"
 '''
-subprocess.run(['bash', '-c', script, 'rehearsal-build', str(work), str(work / 'rehearsal-dist')], check=True)
+subprocess.run(['bash', '-c', script, 'rehearsal-build', str(work), str(work / 'rehearsal-dist'), '', str(work / 'programs')], check=True)
 PYCODE
 
 if test "$failures" -gt 0; then echo "$failures provisioning program test(s) failed" >&2; exit 1; fi

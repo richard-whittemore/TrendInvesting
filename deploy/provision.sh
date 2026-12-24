@@ -880,6 +880,26 @@ check_build_copy() {
   fi
 }
 
+# require_one_build COPY PROGRAMS DIST: every program in PROGRAMS is, in the
+# private COPY, exactly the file the build's own manifest COPY/checksums.txt
+# lists (deploy/build-engine.sh writes it before BUILD). Comparing the build
+# directory with the private copy cannot see a helper another build replaced
+# before the first checksum pass reached it; the manifest can. No manifest,
+# no install (server.md, Installing a build).
+require_one_build() {
+  local copy=$1 programs=$2 dist=$3 p want got
+  test -f "$copy/checksums.txt" ||
+    die "no checksums.txt in $dist for $programs; deploy/build-engine.sh writes it, so copy the whole build again; nothing installed"
+  for p in $programs; do
+    want=$(awk -v f="$p" '$2 == f { n++; h = $1 } END { if (n == 1 && length(h) == 64 && h ~ /^[0-9a-f]+$/) print h }' "$copy/checksums.txt") ||
+      die "cannot read $dist/checksums.txt; nothing installed"
+    test -n "$want" || die "$dist/checksums.txt does not list $p once; copy the whole build again; nothing installed"
+    got=$(cd -- "$copy" && sha256sum -- "$p") || die "cannot checksum the private copy of $p; nothing installed"
+    test "${got%% *}" = "$want" ||
+      die "$dist/$p is not the program $dist/checksums.txt lists: another build replaced it, or the build is incomplete; copy the whole build again; nothing installed"
+  done
+}
+
 # Publish one checked executable under the shared lock. The reserved name
 # beside it is reused after an interruption (server.md, Installing a build).
 publish_program() {
@@ -994,13 +1014,17 @@ $busy"
     done
     programs=${programs# }
   fi
-  # build-engine.sh withdraws BUILD first and publishes it last. Check it
-  # around the whole copy. Hash the selected files before copying any of
-  # them, including helpers a writer could replace before their turn
-  # (server.md, Installing a build).
+  # build-engine.sh withdraws BUILD and its checksum manifest first and
+  # publishes them last. Check both around the whole copy. Hash the selected
+  # files before copying any of them, including helpers a writer could
+  # replace before their turn (server.md, Installing a build).
   snapshot=$(mktemp -d "$lock/build.XXXXXXXX") || die "cannot make a private build copy; nothing installed"
-  if test -n "$programs" && test -f "$dist/BUILD"; then
-    cp "$dist/BUILD" "$snapshot/BUILD" || die "cannot copy $dist/BUILD; nothing installed"
+  if test -n "$programs"; then
+    for b in BUILD checksums.txt; do
+      if test -f "$dist/$b"; then
+        cp "$dist/$b" "$snapshot/$b" || die "cannot copy $dist/$b; nothing installed"
+      fi
+    done
   fi
   local data_job=${TI_DATA_BUILD:-$dist/ti-data} before after
   local inputs=()
@@ -1026,10 +1050,12 @@ $busy"
   for b in $programs; do check_build_copy "$dist/$b" "$snapshot/$b"; done
   if test -n "$programs"; then
     check_build_copy "$dist/BUILD" "$snapshot/BUILD"
+    check_build_copy "$dist/checksums.txt" "$snapshot/checksums.txt"
     require_native_programs "$snapshot" "$programs" "$dist"
   fi
   if test -n "$selected_go"; then
     valid_build_identity "$snapshot/BUILD" || die "no valid BUILD in $dist for $selected_go; deploy/build-engine.sh writes it"
+    require_one_build "$snapshot" "$selected_go" "$dist"
   fi
   # Validate identities before installation (docs/manual/server.md, Installing a build).
   local old_build=none new_build=

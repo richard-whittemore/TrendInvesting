@@ -25,8 +25,10 @@ or either installer may still be running, leave the lock alone and follow
 
 The supervisor runs installs one at a time under this shared lock. Leave
 the staged build alone until the install finishes. Services reads helpers
-one at a time, so replacing the build mid-read can mix programs from
-different builds. Taking over a stale lock is a manual runbook step.
+one at a time, but it installs a program only when its private copy is the
+file the build's own `checksums.txt` lists (below), so a program another
+build replaced part way through the read stops the install, and nothing is
+installed. Taking over a stale lock is a manual runbook step.
 A paused installer could still publish files if it resumes after a takeover.
 
 Services stops before installing files if a release or rollback is unfinished,
@@ -72,10 +74,19 @@ installed engine cannot read. Otherwise the installed `operator` is left as it
 is and the log says so, naming both builds; the other programs still go in.
 
 Finish copying the build before running services. Under the lock, services
-copies `BUILD` first, calculates the selected files' SHA-256 checksums in
-memory and verifies the private copies against them. It also compares the
-copies with the source files, checking `BUILD` last. A difference or failed
-read stops the install. All later checks and installs use the private copy.
+copies `BUILD` and `checksums.txt` first, calculates the selected files'
+SHA-256 checksums in memory and verifies the private copies against them. It
+also compares the copies with the source files, checking `BUILD` and
+`checksums.txt` last. Then every selected Go program's private copy must
+match its one line in the copied `checksums.txt`, the manifest
+`deploy/build-engine.sh` writes of the eight programs it built, just before
+`BUILD`. Comparing the build directory with the private copy cannot see a
+helper replaced with another build's before the first checksum pass reached
+it; the manifest can. A build directory with no `checksums.txt`, one that
+does not list a selected program exactly once, or a program that does not
+match it, stops the install with nothing installed: copy the whole build
+directory again, or rebuild it. A difference or failed read stops the install
+too. All later checks and installs use the private copy.
 
 Services installs `operator` only after `ti-engine` and checks the installed
 engine and `BUILD` again before publishing `operator`. It stages each helper,
@@ -91,7 +102,8 @@ By default `ti-data` comes from the same build directory.
 the build directory defaults to `dist/` beside `deploy/`.
 
 Whenever services selects any staged Go program, the build directory must
-contain a valid `BUILD`, even for helpers alone.
+contain a valid `BUILD` and the build's `checksums.txt`, even for helpers
+alone.
 `deploy/build-engine.sh` writes the build stamp of a clean, committed tree
 there. A dirty tree is refused, by `scripts/build-stamp.sh --require-clean`,
 which `deploy/build-data.sh` uses too. `TI_ALLOW_DIRTY=1` is for local experiments
