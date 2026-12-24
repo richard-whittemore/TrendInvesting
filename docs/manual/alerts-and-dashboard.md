@@ -105,16 +105,19 @@ row). A loss strictly older than that Gateway's newest completed login no
 longer counts; a stopped adapter then keeps only its own failed-unit page
 ([The Gateway is logged out](server.md#the-gateway-is-logged-out)). When IBC's newest login event is a completed login with no later
 logout, the title is “IB Gateway is logged in but IBKR's servers are unreachable”.
-Only the wording changes: the host Gateway incident key, detection grace,
-routing, reminders and resolution are unchanged. Inside a scheduled window or
+The host Gateway incident key, detection grace, routing, reminders and
+resolution are unchanged; the host's Gateway state keeps the notice selected
+(`ibkr_unreachable`) until the incident closes or IBC shows a logout. Inside a scheduled window or
 off-session with the default policy, it reaches the orchestrator's channels
 (the alerts repository and ntfy). The link-only notice reports IBKR's servers
 unreachable from a logged-in Gateway for over three hours (elapsed time,
 scheduled IBKR windows included) only when a qualifying three-hour loss
 establishes the outage at that firing; an incident held open without one says
-instead that an adapter reports a lost IBKR link that has not been restored
-and, when the Gateway keeps failing to start, says that too. The Pushover page
-carries the title and its what-to-do text, not this body. The full message names the affected accounts by their adapters' unresolved loss
+instead that an adapter reports a lost IBKR link that has not been restored,
+or, with no current loss evidence, only that the incident is still open after
+an earlier unreachable report, and, when the Gateway keeps failing to start,
+says that too. The Pushover page
+carries the title and its what-to-do text, not this body. When the check has current loss evidence, the full message names the affected accounts by their adapters' unresolved loss
 evidence; other accounts' trading status is not established. The Gateway healer
 acts only when an adapter stops at the end of a scheduled window.
 Do not restart the Gateway or start the adapters yourself. The healer may
@@ -211,7 +214,7 @@ stops or restarts cannot supply recovery. There are two exceptions. An outage
 found by the restart count alone ends once the Gateway is quiet at two firings
 in a row. And an instance Gateway switched off by the owner, as described
 above, has its incident resolved without establishing that IBKR was reached. Adapter process sampling and sampling
-incidents are not part of this check. No state-file keys are added. Previous-build
+incidents are not part of this check. The only state-file key added is `ibkr_unreachable` (above). Previous-build
 state loads normally: obsolete notice and adapter-loss fields are ignored, while the Gateway outage,
 delivery records, clocks and receipt-specific cancellations remain usable.
 

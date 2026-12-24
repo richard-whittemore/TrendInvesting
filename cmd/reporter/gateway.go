@@ -123,6 +123,9 @@ type hostGateway struct {
 	SessionNotices         []gatewaySessionNotice `json:"session_notices,omitempty"`
 	delivered
 	Since *time.Time `json:"logged_out_since,omitempty"`
+	// IBKRUnreachable keeps the guarded remedy for this incident across
+	// journal rotation (docs/manual/server.md, "The Gateway is logged out").
+	IBKRUnreachable bool `json:"ibkr_unreachable,omitempty"`
 	// Resolving is set when the Gateway has recovered but a channel has not yet
 	// taken the resolution: the next firing retries it and does not read the
 	// receipts that remain as an outage still open.
@@ -298,7 +301,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		h.Since = &t
 	}
 	record := func() error {
-		raw, err := json.Marshal(hostGateway{delivered: deliveredOf(seen, sent, repeats, nil), Since: h.Since, Resolving: h.Resolving, Restarts: h.Restarts, Baseline: h.Baseline, Quiet: h.Quiet, StartFailing: h.StartFailing, RestartOnly: h.RestartOnly, Held: h.Held, SessionNotifiedThrough: h.SessionNotifiedThrough, SessionNotices: h.SessionNotices})
+		state := h
+		state.delivered = deliveredOf(seen, sent, repeats, nil)
+		raw, err := json.Marshal(state)
 		if err != nil {
 			return err
 		}
@@ -340,9 +345,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if !skipped && !out && open && (h.Since == nil || ev.ahead != "" || ev.recoveredAt.Before(*h.Since)) {
 		out = true
 		if ev.ahead != "" {
-			said = ev.ahead + " (after a clock step); it cannot close the outage, still treated as logged out. " + said
+			said = ev.ahead + " (after a clock step); it cannot close the outage. " + said
 		} else {
-			said = "no completed login or restored link newer than the outage's start is in the journals (the evidence may have rotated away); still treated as logged out. " + said
+			said = "no completed login or restored link newer than the outage's start is in the journals (the evidence may have rotated away); the outage remains open. " + said
 		}
 		if h.Since == nil {
 			t := now
@@ -366,6 +371,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			h.Held = nil
 		}
 		h.Since, h.RestartOnly = nil, false
+		h.IBKRUnreachable = false
 		delete(sent, channelKey("escalation", key))
 		delete(sent, channelKey("observed", key))
 		if !deliveredAnywhere(seen, key) {
@@ -380,6 +386,13 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		t := now
 		h.Since = &t
 		h.RestartOnly = !ev.out && restartOut
+	}
+	// Only IBC logout evidence can bring back the restart instruction during
+	// an open incident (docs/manual/server.md, "Gateway healer").
+	if ev.ibcOut {
+		h.IBKRUnreachable = false
+	} else if ev.ibkrUnreachable {
+		h.IBKRUnreachable = true
 	}
 	if sent[channelKey("observed", key)].IsZero() {
 		sent[channelKey("observed", key)] = *h.Since
@@ -411,21 +424,27 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Only presentation changes for link evidence with a completed IBC login;
 	// the host's incident, routing and clocks stay the same (docs/manual/server.md,
 	// "The Gateway is logged out" and "Gateway healer"; ADR 0019, "Alerting").
-	// The title and its refusal of a hand restart stay while an adapter's loss
-	// is unrestored. The three-hour sentence is said only when a qualifying
-	// three-hour loss establishes the outage at this firing (ev.out); an
-	// incident held open without one says only what is known, that the link
-	// has not been restored, and that the Gateway keeps failing to start when
-	// the restart rule holds it.
-	if ev.ibkrUnreachable {
-		known := "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included)."
-		if !ev.out && restartOut {
-			known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
-		} else if !ev.out {
+	// The title and its refusal of a hand restart stay while the incident is
+	// open and IBC shows no logout. The three-hour sentence is said only when a
+	// qualifying three-hour loss establishes the outage at this firing
+	// (ev.out). The saved remedy alone establishes neither a current loss nor
+	// which adapters are affected, so it says only that the incident is open.
+	if h.IBKRUnreachable {
+		known := "The Gateway incident is still open. IBKR's servers were reported unreachable earlier in it, and this check shows no IBC logout."
+		if restartOut && !ev.ibkrUnreachable && !ev.out {
+			known += " The Gateway keeps failing to start."
+		}
+		if ev.ibkrUnreachable || ev.out {
 			known = "An adapter reports a lost IBKR link that has not been restored."
+			if ev.ibkrUnreachable && ev.out {
+				known = "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included)."
+			} else if restartOut {
+				known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
+			}
+			known += " The affected accounts' adapters are named in the check evidence below."
 		}
 		a.Title = fmt.Sprintf("%s: IB Gateway is logged in but IBKR's servers are unreachable", host)
-		a.Body = fmt.Sprintf("%s The affected accounts' adapters are named in the check evidence below. Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+
+		a.Body = fmt.Sprintf("%s Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+
 			"Remedy: Do not restart the Gateway or start the affected adapters yourself. The healer may still be on its way to its own adapter start, and an adapter may be handing an order over. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only; inside a scheduled IBKR window, wait for the healer: the adapter waits and the Gateway healer restarts the Gateway when the window ends. The Gateway healer acts only when an adapter stops at the end of a scheduled window, and only on exit 3 with the restart remedy, so no row for this outage means it may not have run. "+
 			"Otherwise stop and tell the developer, and give them the healer's row for this outage. The check said: %s",
 			known, h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
