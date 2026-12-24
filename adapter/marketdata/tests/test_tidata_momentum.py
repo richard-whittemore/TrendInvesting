@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from marketdata import encode, nyse_calendar, record, tidata
+from marketdata import encode, fx, kinds, massive, nyse_calendar, record, sectors, tidata
 from marketdata.tests.test_marketdata import grouped, midnight_ms
 from marketdata.tests.test_compact import (CHURN_DAILY_SHA256, CHURN_FIRST, CHURN_LAST, CHURN_NAMES, CHURN_RETRACTED,
                                            FakeRanker,
@@ -143,6 +143,7 @@ class MomentumJob:
         self.client = client or FakeMassive()
         self.ranker = ranker
         self.sectors_get = sectors_get
+        self.fx_get = lambda url: (fx_archive(), url)
 
     def write_log(self, inputs=()):
         write_momentum_log(self.log, self.cfg, inputs)
@@ -157,8 +158,7 @@ class MomentumJob:
         with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
             status = tidata.main(self.argv(*extra, ranker=ranker_path), now=lambda: now,
                                  client_factory=lambda key: self.client, ranker=self.ranker,
-                                 sectors_get=self.sectors_get,
-                                 fx_get=lambda url: (fx_archive(), url))
+                                 sectors_get=self.sectors_get, fx_get=self.fx_get)
         return status, out.getvalue(), err.getvalue()
 
     def stream_dir(self):
@@ -254,11 +254,20 @@ class MomentumOutputContractTest(unittest.TestCase):
         self.warm_up()
         self.assertEqual(self.job.main(after_settle(CHURN_LAST))[0], 0)
         before = self.job.path(CHURN_LAST).read_bytes()
-        self.job.client = mock.Mock(side_effect=AssertionError("fetched"))
+        self.job.client = mock.Mock()
+        self.job.sectors_get = mock.Mock(side_effect=OSError("sector source down"))
+        self.job.fx_get = mock.Mock(side_effect=massive.MarketDataError("ECB down"))
         status, out, err = self.job.main(after_settle(CHURN_LAST, minutes=600))
         self.assertEqual(status, 0, err)
         self.assertEqual(out.strip(), str(self.job.path(CHURN_LAST)))
         self.assertEqual(self.job.path(CHURN_LAST).read_bytes(), before)
+        self.assertEqual(self.job.client.method_calls, [])
+        # The latest session's missing sector labels and the ECB history are still asked for (manual, Market
+        # data); a source that fails is warned about and does not fail the firing.
+        self.job.sectors_get.assert_called_once_with(sectors.IWV_URL)
+        self.job.fx_get.assert_called_once_with(fx.URL)
+        self.assertIn("the sector labels of {} were not recorded".format(CHURN_LAST), err)
+        self.assertIn("ECB history fetch failed", err)
 
     def test_a_daily_firing_before_the_warm_up_is_refused_naming_it(self):
         status, _, err = self.job.main(after_settle(CHURN_LAST))
@@ -335,9 +344,12 @@ class MomentumHoldingsTest(unittest.TestCase):
         self.assertEqual(held.held(), ("AAA",))
 
     def test_positions_contract_documents_fractional_snapshots(self):
-        self.assertIn("6", tidata._positions.__doc__)
-        self.assertIn("ADR 0026", tidata._positions.__doc__)
-        self.assertIn("never read as holding nothing", tidata._positions.__doc__)
+        self.assertEqual(kinds.POSITIONS_SNAPSHOTS, (("account.snapshot", 3), ("account.snapshot", 4),
+                                                     ("account.snapshot", 6), ("account.snapshot", 7)))
+        doc = " ".join(tidata._positions.__doc__.split())
+        self.assertIn("account.snapshot versions 3, 4, 6 and 7", doc)
+        self.assertIn("ADR 0026 D7-F; ADR 0027", doc)
+        self.assertIn("never read as holding nothing", doc)
 
     def test_fractional_snapshot_and_fill_keep_holdings_coverage(self):
         inputs = [("account.snapshot", 6, {"positions": [
