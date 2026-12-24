@@ -145,14 +145,13 @@ GO_DISABLED = ["--invert-assignments=false", "--invert-bwassign=false", "--remov
 PY_SURVIVING = {"survived": "lived", "no tests": "not covered"}
 # mutmut statuses that are neither killed nor survived: counted, and each
 # mutant named in the report so a person can look at it.
-# Wall-clock bound on the mutmut install (docs/development.md, "Retried downloads").
-MUTMUT_INSTALL_SECONDS = 300
-
 PY_UNSETTLED = ("timeout", "suspicious", "skipped", "segfault")
 # mutmut statuses that are no result at all: the mutant was never checked,
 # or pytest stopped (exit 2, a collection error among its causes). Either
 # stops the run, which would otherwise report too few survivors.
 PY_UNCHECKED = ("not checked", "check was interrupted by user")
+# Wall-clock bound on the mutmut install (docs/development.md, "Retried downloads").
+MUTMUT_INSTALL_SECONDS = 300
 
 
 # ---- keys -------------------------------------------------------------------
