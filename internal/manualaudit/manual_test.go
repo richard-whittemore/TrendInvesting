@@ -1316,8 +1316,8 @@ func alerts(account string) Alert {
 // full. The alert cell names no class and has no word "class", so a row states
 // one class. Each cell is read twice, with HTML entities decoded and invisible
 // format characters dropped: as written, and with simple markup removed (an
-// HTML tag or comment up to its first ">", an inline link target up to its
-// first ")"). A class name is looked for in each reading's letters alone, and a
+// HTML comment up to its first "-->", any other HTML tag up to its first ">",
+// an inline link target up to its first ")"). A class name is looked for in each reading's letters alone, and a
 // row is refused if either reading names one. Markup that quotes or nests those
 // characters, and reference-style links, are not removed.
 func alertRowHasClass(row string) bool {
