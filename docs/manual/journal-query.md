@@ -498,9 +498,11 @@ validation text from a marked file. Reconciliation still reports counts of
 disagreements, refused fills and unchecked fills. Keep the original file
 private and unchanged.
 
-A damaged line cannot stall a report, in a marked file or any other: a line
-longer than 8 MiB is never read as a record, and a line with very many keys is
-refused or read in time proportional to its size.
+A damaged line cannot stall a report, in a marked file or any other: a file
+holding a line longer than 8 MiB, its header line included, is refused (only an
+unfinished line after a durable log's header may be left out instead, as a torn
+tail is), and a line with very many keys is refused or read in time proportional
+to its size.
 
 ## What it reads, and what it does not
 

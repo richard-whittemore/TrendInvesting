@@ -476,3 +476,18 @@ func TestARawBackslashBeforeAnAccountNumberIsMasked(t *testing.T) {
 		}
 	}
 }
+
+// TestAHeaderLineLongerThanALineMayBeIsRefused: a durable log whose header
+// line runs past the 8 MiB a line may take is refused at that line, not read
+// from its start (docs/manual/journal-query.md, "Refused reports").
+func TestAHeaderLineLongerThanALineMayBeIsRefused(t *testing.T) {
+	head, rest, _ := strings.Cut(string(buildLog(t, false, wireInput())), "\n")
+	raw := head + strings.Repeat(" ", 8<<20) + "not JSON\n" + rest
+	const want = "log: refused, the durable log does not verify at line 1"
+	if _, err := journalquery.Load("log", []byte(raw)); err == nil || err.Error() != want {
+		t.Errorf("Load: %v, want %q", err, want)
+	}
+	if _, err := journalquery.LoadFrom("log", strings.NewReader(raw)); err == nil || err.Error() != want {
+		t.Errorf("LoadFrom: %v, want %q", err, want)
+	}
+}
