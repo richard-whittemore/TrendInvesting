@@ -145,13 +145,18 @@ type LogWriter struct {
 
 // CreateLog writes header to w and flushes it, so a log exists on disk
 // before any input is recorded in it. w must be empty: a log is evidence,
-// and is never appended to by a second process (ADR 0018).
+// and is never appended to by a second process (ADR 0018). A header whose
+// line is longer than RecoverLog reads is refused before anything is
+// written.
 func CreateLog(w SyncWriter, header LogHeader) (*LogWriter, error) {
 	if err := header.validate(); err != nil {
 		return nil, err
 	}
 	encoded, err := encodeLine(header)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkLogLine(encoded, "the durable log header"); err != nil {
 		return nil, err
 	}
 	if err := writeAll(w, encoded); err != nil {
@@ -198,11 +203,11 @@ func (l *LogWriter) Append(group []Entry) error {
 		if err != nil {
 			return err
 		}
-		// RecoverLog reads a line under maxLineBytes, so a longer one would
-		// be committed and its decisions released, then the log refused as
-		// damaged on restart. Refuse it here, before anything is written.
-		if length := len(encoded) - 1; length > maxLineBytes {
-			return fmt.Errorf("journal: entry %d of a durable log group encodes to a %d-byte line; recovery reads at most %d bytes a line, so it is not written", sequence-l.sequence, length, maxLineBytes)
+		// A line longer than RecoverLog reads (maxLineBytes before its
+		// newline) would be committed and its decisions released, then the
+		// log refused as damaged on restart.
+		if err := checkLogLine(encoded, fmt.Sprintf("entry %d of a durable log group", sequence-l.sequence)); err != nil {
+			return err
 		}
 		buf.Write(encoded)
 	}
@@ -269,6 +274,17 @@ func validateGroup(group []Entry) error {
 		if err := entry.Envelope.Validate(); err != nil {
 			return fmt.Errorf("journal: entry %d of a durable log group: %w", i+1, err)
 		}
+	}
+	return nil
+}
+
+// checkLogLine refuses an encoded durable log line, newline included, that
+// RecoverLog would read as damage: one whose bytes before the newline exceed
+// maxLineBytes (readLogLine). The writer refuses at the reader's bound, never
+// past it, so whatever is flushed is recoverable (ADR 0027, fail closed).
+func checkLogLine(encoded []byte, what string) error {
+	if length := len(encoded) - 1; length > maxLineBytes {
+		return fmt.Errorf("journal: %s encodes to a %d-byte line; recovery reads at most %d bytes a line, so it is not written", what, length, maxLineBytes)
 	}
 	return nil
 }
@@ -380,7 +396,8 @@ func RecoverLog(r io.Reader) (Recovery, error) {
 // records (its configuration and approval, ADR 0027) never reads the rest of
 // a long log. FinalRecordHash is then the hash of the last group read, not
 // the log's, and a damaged or torn part, or a clean stop's mark, past those
-// groups is not seen. A log holding fewer groups is recovered whole.
+// groups is not seen. A log holding fewer groups is recovered whole. No
+// groups recovers the validated header alone.
 func RecoverLogStart(r io.Reader, groups int) (Recovery, error) {
 	return recoverLog(r, groups)
 }
@@ -414,6 +431,12 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 	}
 	if err := header.validate(); err != nil {
 		return Recovery{}, err
+	}
+
+	if groups == 0 {
+		// The count is compared only after a line is taken, so no groups
+		// asked for would otherwise read the whole log.
+		return Recovery{Header: header}, nil
 	}
 
 	scan := logScan{chain: newLogChain(header), offset: headerLine.n, committedOffset: headerLine.n}

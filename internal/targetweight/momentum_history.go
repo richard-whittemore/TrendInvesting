@@ -127,13 +127,16 @@ func (r *momentumRun) mergeHistories(date string) (reason, missing string, err e
 	if r.universe == nil || r.universe.Session != date {
 		return "", "", nil
 	}
+	ranked, closes, err := rankedMembers(r.rule, *r.universe)
+	if err != nil {
+		return "", "", err
+	}
 	if !r.compact {
-		if detail := r.barsMissing(*r.universe); detail != "" {
+		if detail := r.barsMissing(date, ranked); detail != "" {
 			return event.WithheldMissingBars, detail, nil
 		}
 		return "", "", nil
 	}
-	ranked, closes := rankedMembers(r.rule, *r.universe)
 	slices.Sort(ranked)
 	if len(histories) == 0 {
 		if len(ranked) > 0 {
@@ -148,19 +151,23 @@ func (r *momentumRun) mergeHistories(date string) (reason, missing string, err e
 }
 
 // barsMissing says why a decision in the bars input cannot be made from the
-// universe snapshot u of the last session closed: a member ranked from it
+// universe snapshot of the last session closed: a member ranked from it
 // has no bar in that session, as in a stream written without the members'
 // bars or with only the bars of the names held. Every member ranked needs
 // its bar (ADR 0026, point 5, "fail closed"): a member left out of a
 // session for bad data is left out of that session's snapshot too, so it is
 // not ranked from it.
-func (r *momentumRun) barsMissing(u event.UniverseSnapshotPayload) string {
-	ranked, _ := rankedMembers(r.rule, u)
-	without := slices.DeleteFunc(ranked, func(id string) bool { _, ok := r.raw[id]; return ok })
-	if len(without) == 0 {
+func (r *momentumRun) barsMissing(session string, ranked []string) string {
+	without := 0
+	for _, id := range ranked {
+		if _, ok := r.raw[id]; !ok {
+			without++
+		}
+	}
+	if without == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d of the %d members ranked from the universe snapshot of %s have no bar in that session, so the ranking cannot be scored; a run configured for bars needs a bar for every member ranked", len(without), len(ranked), u.Session)
+	return fmt.Sprintf("%d of the %d members ranked from the universe snapshot of %s have no bar in that session, so the ranking cannot be scored; a run configured for bars needs a bar for every member ranked", without, len(ranked), session)
 }
 
 // merge adds the histories of the members ranked to the run's adjusted
@@ -224,6 +231,10 @@ func MomentumHistoryRequest(cfg event.TargetWeightConfigurationPayload, u event.
 	if err := errors.Join(cfg.Validate(), u.Validate()); err != nil {
 		return HistoryRequest{}, fmt.Errorf("targetweight: %w", err)
 	}
+	rule := momentumRule(cfg.Momentum)
+	if err := rule.Validate(); err != nil {
+		return HistoryRequest{}, fmt.Errorf("targetweight: %w", err)
+	}
 	if cfg.Momentum.UniverseInput != event.UniverseInputCompact {
 		return HistoryRequest{}, fmt.Errorf("targetweight: a history request needs a configuration reading the compact universe input; this one reads bars (universe input %q)", cfg.Momentum.UniverseInput)
 	}
@@ -234,26 +245,31 @@ func MomentumHistoryRequest(cfg event.TargetWeightConfigurationPayload, u event.
 	if err != nil {
 		return HistoryRequest{}, fmt.Errorf("targetweight: %w", err)
 	}
-	req := HistoryRequest{Session: u.Session, DecisionSession: decide, Window: momentumWindow(cfg.Momentum), Members: []string{}}
+	req := HistoryRequest{Session: u.Session, DecisionSession: decide, Window: momentumWindow(rule), Members: []string{}}
 	if decide {
-		req.Members, _ = rankedMembers(momentumRule(cfg.Momentum), u)
+		req.Members, _, err = rankedMembers(rule, u)
+		if err != nil {
+			return HistoryRequest{}, err
+		}
 	}
 	return req, nil
 }
 
 // rankedMembers returns the members the rule ranks from u, in rank order,
-// with each one's raw close. The configuration and the snapshot are
-// validated before either caller ranks, so RankUniverse cannot refuse them;
-// were it to, no member is ranked, and a history set then matches nothing.
-func rankedMembers(rule momentum.Config, u event.UniverseSnapshotPayload) (ids []string, closes map[string]float64) {
-	members, _, _ := momentum.RankUniverse(rule, rows(u.Rows))
+// with each one's raw close. A ranking error must remain distinct from a
+// valid snapshot with no eligible members (ADR 0026, points 1 and 5).
+func rankedMembers(rule momentum.Config, u event.UniverseSnapshotPayload) (ids []string, closes map[string]float64, err error) {
+	members, _, err := momentum.RankUniverse(rule, rows(u.Rows))
+	if err != nil {
+		return nil, nil, fmt.Errorf("targetweight: %w", err)
+	}
 	ids = make([]string, len(members))
 	closes = make(map[string]float64, len(members))
 	for i, m := range members {
 		ids[i] = m.InstrumentID
 		closes[m.InstrumentID] = m.Close
 	}
-	return ids, closes
+	return ids, closes, nil
 }
 
 // checkUniverse refuses a snapshot from a source the configuration does not
@@ -286,7 +302,8 @@ func momentumRule(m event.MomentumConfiguration) momentum.Config {
 // longest lookback, the score's ScoreLookback+1 closes or the trend's
 // TrendCloses, and at least the BacktestHistorySessions a held name with a
 // gap is scored across (momentum.ScoreHeld; ADR 0026 point 5, amended
-// 2026-10-18).
-func momentumWindow(m event.MomentumConfiguration) int {
-	return max(m.ScoreLookback+1, m.TrendCloses, momentum.BacktestHistorySessions)
+// 2026-10-18). Callers must first validate the rule so momentum.MaxLength
+// bounds ScoreLookback and adding one cannot overflow.
+func momentumWindow(rule momentum.Config) int {
+	return max(rule.ScoreLookback+1, rule.TrendCloses, momentum.BacktestHistorySessions)
 }

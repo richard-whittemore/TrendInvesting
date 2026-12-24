@@ -30,6 +30,7 @@ expect() { # description expected actual
 clone=$work/repo
 git clone -q --shared "$repo" "$clone"
 cp "$repo/deploy/build-engine.sh" "$clone/deploy/build-engine.sh"
+cp "$repo/Makefile" "$clone/Makefile"
 git -C "$clone" -c user.name=test -c user.email=test@invalid commit -q --allow-empty -am "the build script under test"
 stamp=$(cd "$clone" && scripts/build-stamp.sh)
 case $stamp in *dirty*) expect "the clone is clean" clean "$stamp" ;; esac
@@ -113,6 +114,63 @@ expect "a stamp the services step would refuse is refused" 1 "$(run_build slash)
 grep -q "release/v1" "$work/slash.out" || expect "the refusal names the stamp" release/v1 "$(cat "$work/slash.out")"
 test ! -e "$work/slash" || expect "nothing is built under an unusable stamp" absent present
 git -C "$clone" tag -d release/v1 >/dev/null
+
+# Two builds of one checkout at once, one per architecture, never share a
+# file: each engine is built in a staging folder of its own run. The stand-in
+# go writes its GOARCH as the "binary" and holds each engine build until the
+# test releases it, so both engines are built before either run moves one.
+mkdir -p "$work/standin" "$work/gate"
+cat >"$work/standin/go" <<'STANDIN'
+#!/bin/bash
+out= pkg=
+while test $# -gt 0; do
+  case $1 in -o) out=$2; shift ;; ./cmd/*) pkg=$1 ;; esac
+  shift
+done
+mkdir -p "$(dirname "$out")" && echo "$GOARCH" >"$out"
+test "$pkg" = ./cmd/engine || exit 0
+test -z "${STANDIN_FAIL:-}" || exit 1
+touch "$STANDIN_GATE/built-$GOARCH"
+for _ in $(seq 600); do
+  test -e "$STANDIN_GATE/release-$GOARCH" && exit 0
+  sleep 0.1
+done
+exit 1
+STANDIN
+chmod 0755 "$work/standin/go"
+wait_for() { # path
+  for _ in $(seq 600); do
+    test -e "$1" && return 0
+    sleep 0.1
+  done
+  expect "the stand-in build reached ${1##*/}" present absent
+}
+standin_build() { # goarch
+  (cd "$clone" && PATH="$work/standin:$PATH" STANDIN_GATE="$work/gate" deploy/build-engine.sh --arch "$1" --out "$work/at once $1") >"$work/at-once-$1.out" 2>&1
+}
+standin_build amd64 & amd64_run=$!
+wait_for "$work/gate/built-amd64"
+standin_build arm64 & arm64_run=$!
+wait_for "$work/gate/built-arm64"
+test ! -e "$clone/bin/ti-engine" || expect "no engine is built at the shared bin/ti-engine" absent present
+touch "$work/gate/release-amd64"
+status=0
+wait "$amd64_run" || status=$?
+expect "the amd64 build beside an arm64 one succeeds" 0 "$status"
+touch "$work/gate/release-arm64"
+status=0
+wait "$arm64_run" || status=$?
+expect "the arm64 build beside an amd64 one succeeds" 0 "$status"
+for arch in amd64 arm64; do
+  expect "the $arch build holds its own engine" "$arch" "$(cat "$work/at once $arch/ti-engine" 2>/dev/null)"
+  expect "the $arch build leaves no staging folder" "" "$(find "$work/at once $arch" -mindepth 1 -type d)"
+done
+
+# A failed engine build removes its staging folder and publishes no build.
+status=0
+(cd "$clone" && PATH="$work/standin:$PATH" STANDIN_FAIL=1 deploy/build-engine.sh --out "$work/failed") >"$work/failed.out" 2>&1 || status=$?
+test "$status" -ne 0 || expect "a failed engine build fails the script" non-zero "$status"
+expect "a failed build leaves nothing behind" "" "$(find "$work/failed" -mindepth 1)"
 
 touch "$clone/untracked.go"
 expect "a dirty tree is refused for arm64" 1 "$(run_build dirty --arch arm64)"

@@ -53,16 +53,20 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 				row = []string{"rebalance-cleared", fmt.Sprintf("cleared %s: %s", p.DecisionID, strings.Join(p.ClientOrderIDs, ";")), p.Operator, p.Detail}
 			case it.approved != nil:
 				p := it.approved
-				// An IRA approval states its rebalance in progress, Boost's
-				// its latch (ADR 0026, point 5).
-				var action string
+				// A first run's approval names no previous log (ADR 0027,
+				// amended 2026-10-18). An IRA approval states its rebalance
+				// in progress, Boost's its latch (ADR 0026, point 5).
+				action := "after " + p.PreviousLog
+				if p.PreviousLog == "" {
+					action = "first run, no previous log"
+				}
 				switch r := p.Momentum; {
 				case r == nil:
-					action = fmt.Sprintf("after %s, latched %t; ", p.PreviousLog, *p.Boost.Latched)
+					action += fmt.Sprintf(", latched %t; ", *p.Boost.Latched)
 				case r.RebalanceInProgress == nil:
-					action = fmt.Sprintf("after %s, no rebalance in progress; ", p.PreviousLog)
+					action += ", no rebalance in progress; "
 				default:
-					action = fmt.Sprintf("after %s, rebalance %s in progress (%s: %s); ", p.PreviousLog, r.RebalanceInProgress.DecisionID,
+					action += fmt.Sprintf(", rebalance %s in progress (%s: %s); ", r.RebalanceInProgress.DecisionID,
 						r.RebalanceInProgress.Phase, strings.Join(r.RebalanceInProgress.ClientOrderIDs, ";"))
 				}
 				switch in := p.IncidentInForce; {
@@ -79,9 +83,28 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 					if orders := event.DescribeOrderScope(in.ScopeOrderIDs, in.ScopeOrderInstruments, in.OrdersUnknown, ";"); orders != "" {
 						action += ", " + orders
 					}
-					action += fmt.Sprintf(", sale attempted %t", *in.SaleAttempted)
+					// The one sale back to 98% is the joint account's margin
+					// rule, which an IRA never makes (docs/manual/
+					// states-and-kill-switch.md, "The one sale back to 98%");
+					// an IRA's approval stating it attempted is refused
+					// (event.OperatorRunApprovedPayload.Validate).
+					if p.Momentum == nil {
+						action += fmt.Sprintf(", sale attempted %t", *in.SaleAttempted)
+					}
 				default:
 					action += "no incident"
+				}
+				// The book the adapter compares the fresh run's first
+				// reading with (ADR 0019 and ADR 0027, amended 2026-10-18).
+				if b := p.StartingBook; b != nil {
+					holdings := make([]string, 0, len(b.Positions))
+					for _, position := range b.Positions {
+						holdings = append(holdings, fmt.Sprintf("%s %d", position.InstrumentID, position.Quantity))
+					}
+					if len(holdings) == 0 {
+						holdings = append(holdings, "none")
+					}
+					action += fmt.Sprintf("; starting book holdings %s, total cash %s %s", strings.Join(holdings, ";"), strconv.FormatFloat(b.TotalCash, 'f', -1, 64), b.Currency)
 				}
 				row = []string{"run-approved", action, p.ApprovedBy, "-"}
 			default:

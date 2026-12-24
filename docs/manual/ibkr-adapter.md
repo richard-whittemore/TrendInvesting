@@ -71,7 +71,7 @@ refuses `-mode live` until the limited-live gate (`cmd/engine/compose.go`).
 | Contracts (`snapshot.py`, `resolve_contracts`) | For an IRA only (`resolve_contracts`): asks IBKR, by name (a class share in IBKR's spelling, `BRK.B` as `BRK B`), for the contract of each instrument a delivery marks, as a US-dollar stock on SMART, and records the one contract IBKR answers (its contract number, SMART, its primary exchange, US dollars) with the mark. A name IBKR answers with no contract, more than one, or one that is not that name's own US-dollar stock gets no mark ("Contracts and marks for an IRA", below) | Built, against a stand-in for IB Gateway built from what IBKR's own `ibapi` hands the adapter |
 | Same-day probe (`probe.py`) | `python3 -m adapter.ibkr probe ...`: reads one start's journal lines and the engine's durable log, talks to nothing, and says check by check whether the start worked ("The same-day probe", below) | Built; run on the server after every adapter install |
 | Relay (`relay.py`) | Keeps the input waiting for the engine's reply in a small file on disk (the **pending file**), asks the engine for that reply again after either side restarts, and hands each released order marked `send` to the sender once, writing "about to send" before and "sent" after (the **hand-over** marks) ([re-delivery](redelivery.md)) | Built |
-| Saved margin readings (`outbox_guard.py`) | Checks margin readings and broker snapshots before the adapter resumes delivery or retries a pending input ("The margin ratio" below) | Built and tested with a stand-in engine |
+| Saved margin readings (`outbox_guard.py`) | Checks margin readings, broker snapshots and account snapshots before the adapter resumes delivery or retries a pending input ("The margin ratio" below) | Built and tested with a stand-in engine |
 | Sender (`sender.py`) | Sends a released order to IB Gateway only in paper, on a paper account the login manages, while the link is up and matched, as a DAY limit order in the account's configured share units released in today's New York session, under IBKR's next order number (never reused). Dry-run never sends. Live is refused | Built, against a stand-in for IB Gateway only |
 | Reports (`orders.py`, `reports.py`) | Turns IBKR's answers on this engine's orders into the engine's inputs: a status change (working, cancelling, cancelled, refused) and each fill with IBKR's commission and time. An order IBKR rejects under its order number with code 201 ("Order rejected") or 10243 ("Fractional-sized order cannot be placed via API"; ADR 0026, amendment of 2026-11-29) is recorded as refused (`invalid`) with IBKR's reason, whether or not IBKR showed it working first; an Inactive or Cancelled status of that order after IBKR's error is that same refusal, recorded once. A status before the error is held and read as that refusal only for an order IBKR has not shown (no openOrder yet). After IBKR has shown the order, an Inactive or Cancelled status that comes before the error stops the adapter, fail closed, with no refusal recorded, and you reconcile the order. Not yet observed against IBKR for 10243: the 2026-11-29 check was a what-if order, never placed, so the callback order IBKR uses for a placed fractional order is unconfirmed; the adapter accepts the status and the refusal in either order only for an order IBKR has not shown. A fill is recorded only once its commission arrives, at the price IBKR gives for that trade. IBKR can mark a price as not set: on an order's status that price is read as absent and nothing stops (an order with no fill has none), but a trade with no price stops the adapter (`UnreportableOrder`, "has price None") with no fill recorded, and you check the trade in IBKR. One login can serve several accounts: an order or trade IBKR names as another account's is skipped before its numbers and times are read, so a price there that is missing, infinite or not a number never stops this account's adapter, at a start, a reconnect or between them; the same on this account's own trade stops it. An open order or a trade that names no account at all stops the adapter (`AccountNotNamed`), whatever its numbers: nobody can tell whose it is, and skipping it could hide this account's own order, which would then be placed a second time (ADR 0025 point 5). One check does this wherever the adapter reads one: at a start or reconnect, with an order due, in every reading of the account (after the close, and during the session), and the moment one arrives in between. IBKR marks the end of its open-order list without saying which request it answers, so the adapter asks for one list at a time: a read waits for an earlier list to end (and drops the link if it never does) before it asks, so an earlier list's late orders are never read as a later one's. As a session starts, IB Gateway sends a list and an end-of-list mark nobody asked for; the adapter takes them before it asks for anything, waiting for that mark for at most 2 seconds after the last order Gateway sends unasked, and 10 seconds in all. If the connection closes, or IBKR sends an error that ends a connection (one under no order: IBKR's message about an order, under its order number, is kept and read as usual), during that wait, the connection attempt has failed and is tried again with the usual backoff; it is never reported connected. What is guaranteed at a start or reconnect: the open orders are taken as IBKR's whole list only when two reads in a row show the same orders in the same states, and the account read taken after them shows the same working orders; when it does not (an order filled, was cancelled or was placed while the adapter read), the orders and then the account are read again, up to four account reads. After each read the adapter waits until no open-order message has come for 2 seconds, and a read during or after which an order or an end-of-list mark arrived that no list was waiting for counts as no read, so two reads cut short the same way never pass. If the messages never pause for 2 seconds within 10 seconds, the link is dropped, made again and matched again, as after any drop; a link dropped during three reconciles in a row, with none completed between them, stops the adapter (`ReconcileIncomplete`). An execution in the account that arrives during these reads, and is not among the executions just read, has the orders and the account read again too; an order the engine released that fills meanwhile is then among them, and the start goes on. After three disagreements in a row, or four account reads that never agree with the orders, the adapter stops (`ReconcileIncomplete`) and nothing is sent. Outside a start or reconnect, the adapter also waits for that quiet before its next read whenever an order or an end-of-list mark arrived that no list was waiting for (IBKR's echo of an order the adapter itself just placed, matched to it by its order number, is expected and never makes a read wait), or a connection began without Gateway's unasked mark, so a link left one list behind is brought level before it is read again; a list that simply ends with no order (every list, while no order is open at IBKR) costs the next read no wait. What the first live IB Gateway must still confirm: that it sends its unasked mark before the adapter's first request, as the stand-in gateway does; an unasked mark that came later would cut one read short, which the quiet wait after it then catches | Built |
 | Real IBKR client (`real_client.py`) | The only part that imports `ibapi` | Built; it places an order only in paper, on a paper account the login manages, with `paper_sending_enabled` switched on, and the paper-account test against IBKR is still to be run by hand |
@@ -112,8 +112,6 @@ code 322) for minutes, although the adapter had cancelled each, and the
 adapter stopped. Why Gateway refused them is not confirmed. The account
 summary is no longer used.
 
-The rules have not changed:
-
 - **Which figures.** Each balance is the figure IBKR sends for the whole
   account (its `NetLiquidation`, `TotalCashValue` and `ExcessLiquidity`)
   in the account's base currency, which must be US dollars. Total cash is
@@ -126,15 +124,27 @@ The rules have not changed:
   - the balance given in two currencies, so it is unclear which one is
     the total;
   - an extra row for it labelled `BASE` with a different amount;
-  - any of its rows that is not a number;
   - two different amounts for it in one download. The same amount
     written two ways (`512.30` and `512.300`) is not a difference.
+  - any row with a nonnumeric value or IBKR's **unset** marker of either
+    sign. Any figure of size 1.7 × 10³⁰⁸ or more (the marker itself is
+    about 1.798 × 10³⁰⁸), or one that rounds to that cut-off as the
+    engine's number, counts as the marker, and a non-zero figure too small to send
+    exactly (it would arrive as zero or with lost precision) is unreadable
+    too. So is a figure with so many digits that the engine, which receives
+    it as a binary number, would count different whole cents from it than
+    IBKR reported (for example `90071992547409.93`, which would arrive as
+    `90071992547409.94`). The same holds for the adapter's own valuation
+    at the close (cash plus each holding at its official close): one whose
+    whole cents would change on the way gives no valuation, and the
+    snapshots are stamped at their read time with that reason. An unset `SettledCash` row fails the read even
+    when the IRA can accept an absent row. An unset cash ledger row, or one
+    that names no currency, makes both total and settled cash unreadable.
 - **The margin ratio.** The adapter checks each US dollar balance even
   when the other is missing or unusable. A balance too large for the
-  engine's 64-bit floating-point numbers is unreadable. If positive net
-  liquidation or nonzero Excess Liquidity rounds to zero, that balance
-  is also unreadable (`net-liquidation unreadable: positive but zero in
-  the engine's numbers`, for example). When both balances are usable and
+  engine's 64-bit floating-point numbers is unreadable. Positive net
+  liquidation or nonzero Excess Liquidity too small for those numbers is
+  unreadable too, by the rule above. When both balances are usable and
   IBKR's net liquidation at the read is positive, the adapter divides
   Excess Liquidity by it using those same numbers. If the ratio is not
   finite or underflows to zero, the adapter marks Excess Liquidity
@@ -148,8 +158,8 @@ The rules have not changed:
   read (ADR 0019). IBKR's two-decimal figures should never cause this.
 
   **At restart**, before retrying, removing or moving any input, the adapter
-  checks margin readings and broker snapshots in the pending file and every
-  outbox entry. This includes inputs the engine has committed and IDs already
+  checks margin readings, broker snapshots and account snapshots in the
+  pending file and every outbox entry. This includes inputs the engine has committed and IDs already
   settled for an ended run. With streams enabled it also checks the **whole**
   staged file of this run's last batch if queuing was interrupted or any
   part remains to queue. That includes lines already queued. A crash resume
@@ -163,7 +173,25 @@ The rules have not changed:
   stated, finite, nonzero number. For a snapshot stamped at the close,
   the margin check uses IBKR's net liquidation at the read. As on a fresh
   read, only positive net liquidation calls for division. An unsafe ratio
-  or a reading the adapter cannot judge also stops the start.
+  or a reading the adapter cannot judge also stops the start. So does a
+  saved balance, or a close snapshot's close valuation, that the
+  unset-marker rule above refuses: the marker of either sign, a non-zero
+  figure too small for the engine's numbers, or a saved whole number the
+  engine's numbers cannot hold exactly. A record written by an older
+  adapter could hold one.
+
+  The same unset-marker rule covers a saved engine account snapshot
+  (`account.snapshot`), which orders are valued against and which the
+  engine does not check for the marker itself. Its net liquidation, and
+  where its version carries them its settled cash and total cash, must each
+  be a stated, finite number the rule accepts, or the start stops, naming
+  the input and the field. The check goes by the snapshot's version, not the
+  account: version 3 carries no cash figures, versions 4 and 6 carry both,
+  and version 7 (written when IBKR gave no settled cash) carries total cash
+  only. An unknown version cannot be
+  judged and stops the start too. No ratio is taken from these figures, so
+  a zero is a balance here, not a stop. The stop message still begins
+  "Saved margin readings refused at start".
 
   This check covers the adapter's own records present at start. It cannot
   prevent the engine replaying its own log before it listens. It leaves
@@ -172,9 +200,11 @@ The rules have not changed:
 - **Cash in another currency.** IBKR also sends a cash line per currency
   the account holds (`CashBalance` and `TotalCashBalance`). The engine
   keeps its books in US dollars only. So if one of those lines shows a
-  non-zero amount in any currency other than US dollars, total cash is
-  unreadable, and the log names the currency (`total-cash unreadable:
-  cash in EUR`). A line of zero, or the `BASE` total line, is fine. Net
+  non-zero amount in any currency other than the cash figure's own (US
+  dollars), total cash and settled cash are both unreadable, settled cash
+  even when total cash is missing or unreadable itself, and the log names
+  the currency (`total-cash unreadable: cash in EUR`). A line of zero, or
+  a readable `BASE` total line, is fine. Net
   liquidation and Excess Liquidity are still read, since IBKR states
   them in US dollars.
 - **Only this read's own download counts.** IBKR's account-update
@@ -273,6 +303,11 @@ every attempt fails, the next scheduled full snapshot decides the sale
 again. An open-order list that never ends drops the link for a fresh one,
 also when IB Gateway has lost IBKR's servers meanwhile: the drop then
 waits for them to come back.
+
+If any last-trade tick (`LAST`) carries IBKR's unset marker of either
+sign, the adapter discards that request's price even if a valid tick
+follows. The holding has no IBKR last price from that request: an
+unset price is never stated as a mark (ADR 0019).
 
 ## The IRAs' adapter: one per account
 
@@ -737,7 +772,13 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   amounts or is not in US dollars, or IBKR does not answer in time, no record
   is made. A failed reading never stops the adapter, never counts as an
   incomplete account read and asks for no reconciliation. IBKR's "not set"
-  marker (a figure of about 1.8 followed by 308 digits) counts as no value.
+  marker (the largest number the engine's floats hold, about 1.798 × 10³⁰⁸)
+  counts as no value. The adapter's cut-off is lower than the marker itself:
+  any figure whose size is 1.7 × 10³⁰⁸ (the code's `1.7E308`) or more, of
+  either sign, counts as no value, and so
+  does a figure close enough below that cut-off to round to it as the
+  engine's number, a non-zero figure too small for the engine to hold
+  exactly, or one whose whole cents would change on the way to the engine.
   The same balance and margin ratio checks described under "The margin
   ratio" above apply here, including refusal on underflow to zero.
   Zero or negative net liquidation passes through as read and makes the
@@ -1060,7 +1101,7 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | A warning: "stream folder ... skipped: its log's first records cannot be read, so it cannot be matched to any run" | The warning that comes with the stop in the row above | As that row |
 | "the delivery record ... cannot be read" | The `.delivered` file beside the pending file holds something the adapter did not write | Restore it from the backup as it was; never edit it |
 | "the staged batch ... cannot be read" | This run's unfinished `.delivered.staged` file is missing, unreadable or differs in checksum or length from the `.delivered` record. At startup the adapter stops before sending even the part already in the outbox. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Check IBKR first for any orders named. Leave the adapter stopped and involve the developer to restore both files together from backup. Never edit either ([market data](market-data.md), "What can go wrong") |
-| "Saved margin readings refused at start" (`OutboxInvalid`) | The message gives each refused input's ID or position, location, reason and what the current engine log shows. A pending file that is not a JSON object (JSON `null` included), and a staged entry whose envelope is not an object, are refused as "cannot be judged". It also identifies orders released for the pending input, even if another input caused the stop. For a pending input with a usable ID, the adapter first reads the log twice. It compares the header's configuration hash and strategy version, the committed group count and the next sequence. It also compares committed input IDs, types, schema versions, sequences, payloads and marks, along with release payloads. The comparison excludes envelope timestamps, sources, correlation and causation IDs, and release envelope metadata. A mismatch or a broken record hash chain prevents it from listing orders. If it already found the input committed in an earlier run, that log must still show the input and every order it identified as unsent for that input. The message distinguishes an earlier run it could not identify from a named run whose log it could not read. If the pending input is "absent from the engine log on the first read" and no earlier run confirms a commit, the adapter checks the current log again. It reports "was not found committed" if the input is still absent, "commitment changed during the check" if the commit now appears, or "commitment could not be rechecked" if the log cannot be read or verified. In each case it asks you to check IBKR for any order the input released. An unmarked order or one cleared for resending may already be at IBKR | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** **Check IBKR for those orders first.** Leave the adapter stopped, keep all named files intact and give the message to the developer. Restarting repeats the check. No `relay.py resolve` option clears a refused margin reading |
+| "Saved margin readings refused at start" (`OutboxInvalid`) | The message gives each refused input's ID or position, location, reason and what the current engine log shows. A pending file that is not a JSON object (JSON `null` included), and a staged entry whose envelope is not an object, are refused as "cannot be judged". It also identifies orders released for the pending input, even if another input caused the stop. For a pending input with a usable ID, the adapter first reads the log twice. It compares the header's configuration hash and strategy version, the committed group count and the next sequence. It also compares committed input IDs, types, schema versions, sequences, payloads and marks, along with release payloads. The comparison excludes envelope timestamps, sources, correlation and causation IDs, and release envelope metadata. A mismatch or a broken record hash chain prevents it from listing orders. If it already found the input committed in an earlier run, that log must still show the input and every order it identified as unsent for that input. The message distinguishes an earlier run it could not identify from a named run whose log it could not read. If the pending input is "absent from the engine log on the first read" and no earlier run confirms a commit, the adapter checks the current log again. It reports "was not found committed" if the input is still absent, "commitment changed during the check" if the commit now appears, or "commitment could not be rechecked" if the log cannot be read or verified. In each case it asks you to check IBKR for any order the input released. An unmarked order or one cleared for resending may already be at IBKR | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** **Check IBKR for those orders first.** Leave the adapter stopped, keep all named files intact and give the message to the developer. Restarting repeats the check. No `relay.py resolve` option clears a refused margin reading or account snapshot |
 | "is not JSON", "is not ... as ... writes one", "is not a list of inputs as the adapter records them", "names one input twice", "is not a record of the run an input was sent to" or "is not a list of held reports", naming another of the adapter's files: `.handover.decisions`, `.run`, `.run-ended`, `.not-handed-over`, `.corrections`, `.late-fills`, `.outbox` or `.held` | The file holds something the adapter did not write. Nothing is sent; a settling command that reads the file refuses too | Never edit or delete it to get past the stop, and never put back an old `.outbox`: it would lose inputs recorded since. For `.handover.decisions` and `.run-ended`, follow [re-delivery](redelivery.md), "What can go wrong". For the others, leave the adapter stopped, check IBKR's open orders and today's trades, and tell the developer |
 | IBKR error 326 | At startup, or after the 30-second grace following its own session close, another program holds this engine's client ID; the adapter stops and never picks another | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Stop the other program. A transient 326 after its own close is retried as described under "Scheduled interruptions" |
 | "mode 'live' is disabled until the limited-live gate" (`LiveSendingDisabled`) | The adapter's configuration says `"mode": "live"`. It stops at start, before it contacts the engine or IBKR; nothing is sent. The engine refuses `-mode live` too. This message comes only when the account is not a paper one | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Changing the mode alone is not enough for paper: the account number must be the paper one (beginning `DU`) as well. Set `"mode"` to the engine's mode: `"paper"` with the paper account, or `"dry-run"` with `"paper_sending_enabled": false`. Then start the adapter |

@@ -46,7 +46,7 @@
       "file": "internal/journal/durable_log.go",
       "function": "(*LogWriter).Append",
       "statement": "return err",
-      "occurrence": 3,
+      "occurrence": 4,
       "category": "unreachable-by-construction",
       "reason": "encodeLine of the commit line this function has just built: a uint64 and a string, neither of which has a failing JSON encoding. The record lines before it, which carry timestamps, are the encoding that can fail, and TestAppendReturnsTimestampEncodingErrorsWithoutWriting covers that branch."
     },
@@ -175,6 +175,14 @@
       "statement": "return false, fmt.Errorf(\"engine: decode %s in %s: %w\", env.ID, logName, err)",
       "category": "unreachable-by-construction",
       "reason": "readDecision has just decoded the same bytes into a TargetsDecidedPayload and returned no error. The second decode reads only boost.latched_after, through the same JSON names, into a *bool where the payload has a bool, and neither type has an UnmarshalJSON of its own. encoding/json accepts the same values for both (true, false and null), so bytes the first decode accepted cannot fail the second. Reachable if the payload's latched_after stops being a bool or its JSON names change."
+    },
+    {
+      "file": "internal/targetweight/momentum_history.go",
+      "function": "MomentumHistoryRequest",
+      "statement": "return HistoryRequest{}, err",
+      "occurrence": 2,
+      "category": "unreachable-by-invariant",
+      "reason": "rankedMembers refuses only what momentum.RankUniverse refuses: an invalid rule, a row with an empty ID, a non-finite or negative close or volume, or a repeated row. MomentumHistoryRequest has already refused each of these: the rule by its own Validate call, and the rows by UniverseSnapshotPayload.Validate (finite non-negative close and volume, strictly ascending non-empty IDs)."
     }
   ]
 }

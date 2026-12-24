@@ -102,9 +102,9 @@ it touches Docker, so nothing is created.
   runs `provision.sh all` inside with `TI_TARGET=mac-mini`. On the Mac mini
   `all` is the `base`, `clock` and `services` steps; the Gateway and
   firewall steps say they have nothing to do.
-- **Every later time** it starts the container if it is stopped, copies the
-  checkout in again and provisions again. A second pass changes nothing
-  unless the checkout changed, and it never overwrites a file you filled in
+- **Every later time** it starts the container if it is stopped, copies
+  `deploy/` and any supplied build in again and provisions again. A second
+  pass changes nothing unless the checkout changed. It keeps files you filled in
   (the secrets, the account file, the adapter's configuration).
 - **`up.sh --recreate`** removes the container and creates it again from the
   current image, keeping every volume. Use it when the image changes (the
@@ -284,6 +284,13 @@ runbook copies to the x86_64 server, and `provision.sh services` refuses a
 program built for another architecture, installing nothing. The data job
 (`deploy/build-data.sh`) is pure Python and is the same file on both.
 
+**What is installed.** Set `TI_DIST` to the arm64 build folder before
+running `up.sh`. Without a build folder the launcher still provisions the
+container. Check the installed files with
+`docker exec ti ls -l /opt/trend-investing/bin`. The adapter is optional.
+Install the TWS API and the adapter separately as in
+[the Mac mini runbook](../runbooks/mac-mini.md), step 7.
+
 **The TWS API on arm64.** IBKR's pinned TWS API installer is for Linux x86_64
 only. It starts its own x86_64 Java and accepts no other, so it cannot run in
 the container. Under the Mac mini target, `provision.sh twsapi` instead uses
@@ -333,8 +340,6 @@ them in IBKR itself.
 
 ## What is not built yet
 
-- The adapter's installation in the container is a step of its own
-  (`provision.sh twsapi`, then `adapter`), not part of `up.sh`.
 - The dashboard on the Mac's loopback. The port is published, but the
   dashboard listens on the container's own loopback, so the Mac cannot reach
   it yet.

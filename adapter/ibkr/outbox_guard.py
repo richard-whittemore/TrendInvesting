@@ -1,4 +1,4 @@
-"""Check saved margin readings before redelivery (ADR 0019, ADR 0027).
+"""Check saved margin readings and account snapshots before redelivery (ADR 0019, ADR 0027).
 
 Fail closed (AGENTS.md, docs/manual/ibkr-adapter.md, "The margin ratio").
 Judge parsed adapter entries on their content alone. Only a stop needs the
@@ -8,19 +8,31 @@ import json
 import math
 import os
 from collections import defaultdict, namedtuple
+from decimal import Decimal
 
 import relay
 from delivery import DeliveryRecordInvalid
 from snapshot import BROKER_SNAPSHOT_TYPE, EXCESS, NET, margin_pair_problems
+from values import is_unset_figure
 from wire import kinds
 
 
 class CannotJudge(ValueError):
-    """A saved margin entry does not state a usable reading."""
+    """A saved margin entry or account snapshot does not state a usable reading."""
 
 
 Refusal = namedtuple("Refusal", "ident where why content")
 SNAPSHOT_VERSIONS = (kinds.BROKER_SNAPSHOT_V1[1], kinds.BROKER_SNAPSHOT[1], kinds.BROKER_SNAPSHOT_FRACTIONAL[1])
+# The figures each account.snapshot version the adapter writes carries
+# (snapshot.account_snapshot_record), which orders are valued against (ADR
+# 0026 point 2). A version carries every figure it lists: version 3 states
+# no cash, and version 7 no settled cash.
+ACCOUNT_FIGURES = {
+    kinds.ACCOUNT_SNAPSHOT[1]: ("net_liquidation",),
+    kinds.ACCOUNT_SNAPSHOT_CASH[1]: ("net_liquidation", "settled_cash", "total_cash"),
+    kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1]: ("net_liquidation", "settled_cash", "total_cash"),
+    kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]: ("net_liquidation", "total_cash"),
+}
 
 
 def _content(item, where):
@@ -44,6 +56,12 @@ def _amount(payload, field):
         raise CannotJudge(f"{field} overflows a float") from None
     if not math.isfinite(amount):
         raise CannotJudge(f"{field} is not finite")
+    # A saved figure gets the unset-figure rule of a fresh read (ADR 0019,
+    # docs/manual/ibkr-adapter.md), judged as stated: a record written before
+    # that rule may hold IBKR's unset marker beside a finite ratio, or a
+    # non-zero figure below the float's normal range.
+    if is_unset_figure(Decimal(value) if type(value) is int else Decimal(repr(amount))):
+        raise CannotJudge(f"{field} is IBKR's unset marker or cannot be sent exactly")
     return amount
 
 
@@ -72,12 +90,22 @@ def margin_pair(item, where):
         versions = SNAPSHOT_VERSIONS
     elif kind == kinds.MARGIN_READING[0]:
         versions = (kinds.MARGIN_READING[1],)
+    elif kind == kinds.ACCOUNT_SNAPSHOT[0]:
+        versions = tuple(ACCOUNT_FIGURES)
     else:
         return None
     if type(version) is not int or version not in versions:
         raise CannotJudge(f"unknown schema_version {version!r} for {kind}")
     if not isinstance(payload, dict):
         raise CannotJudge("payload must be a JSON object")
+    if kind == kinds.ACCOUNT_SNAPSHOT[0]:
+        # The engine has no unset-figure check of its own, so a saved account
+        # snapshot's figures get the rule of a fresh read (ADR 0019,
+        # docs/manual/ibkr-adapter.md, "The margin ratio"). No ratio is taken
+        # from them, so no zero rule applies: a true zero is a balance.
+        for field in ACCOUNT_FIGURES[version]:
+            _amount(payload, field)
+        return None
 
     unreadable = []
     net_field = _net_field(kind, version, payload)
@@ -90,6 +118,10 @@ def margin_pair(item, where):
             raise CannotJudge("as_of_close must be a boolean")
         if net_field == "read_net_liquidation" and payload.get(net_field) is None:
             raise CannotJudge("a close snapshot must state read_net_liquidation")
+        if net_field == "read_net_liquidation" and NET not in unreadable:
+            # The close valuation is what the engine sizes from (ADR 0019), so
+            # it is judged by the same rule though the ratio uses the read amount.
+            _amount(payload, "net_liquidation")
 
     excess = None if EXCESS in unreadable else _amount(payload, "excess_liquidity")
     nl = None if NET in unreadable else _amount(payload, net_field)

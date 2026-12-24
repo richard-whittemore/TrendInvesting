@@ -23,14 +23,13 @@ import (
 // process group is killed, and clockCheckWaitDelay bounds the wait for any
 // child that left the group yet still holds the output, so one check takes at
 // most 45 seconds. It runs only after every incident alert of the firing has
-// been sent, so it never holds one back (ADR 0019, "Alerting"); after it come
-// at most the clock alert or its resolve and the daily summary, two channels
-// at -send-timeout (30 s) each: the tail of the run is 45 + 60 + 60 = 165
-// seconds. The incident alerts before it are bounded only per send, so with
-// several on slow channels the run can pass the unit's TimeoutStartSec of 4
-// minutes (deploy/systemd/ti-reporter@.service) inside this step; systemd then
-// stops it and the next firing makes the period's check again. Tests shorten
-// them.
+// been sent, so it never holds one back (ADR 0019, "Alerting"). This bounds
+// the check alone, not the run: the Gateway check, the clock alert or its
+// resolve and the daily summary come after it, each bounded on its own, and
+// the phone requests before it are bounded per request (channelDown), not in
+// total. So a firing can still pass the unit's 4-minute TimeoutStartSec
+// (deploy/systemd/ti-reporter@.service); systemd then stops it, and the next
+// firing makes the period's check again. Tests shorten the bounds.
 var (
 	clockCheckTimeout   = 40 * time.Second
 	clockCheckWaitDelay = 5 * time.Second
@@ -304,9 +303,13 @@ func resolveAll(senders []sender, key string, seen map[string]bool, now time.Tim
 	return append(names, cancelled...), errors.Join(append(failures, err)...)
 }
 
+// osHostname looks up this machine's name for hostName; tests replace it so
+// a page's host does not depend on the machine the suite runs on.
+var osHostname = os.Hostname
+
 // hostName names this server in the clock alert; the clock is the host's.
 func hostName() string {
-	h, err := os.Hostname()
+	h, err := osHostname()
 	if err != nil || h == "" {
 		return "this server"
 	}

@@ -2,6 +2,8 @@ package targetweight_test
 
 import (
 	"bytes"
+	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -264,6 +266,47 @@ func TestCloseHistoryRules(t *testing.T) {
 			t.Fatalf("%d decisions at the decision session", len(targets(t, out)))
 		}
 	})
+}
+
+func TestMomentumRefusesOverlongWindowsBeforeDecide(t *testing.T) {
+	f := historyFixture{t: t, s: &stream{}}
+	var snap event.UniverseSnapshotPayload
+	decode(t, f.universe("2025-01-30"), &snap)
+	opts := targetweight.Options{DecideFrom: closeOf(snap.Session)}
+	defaults := momentum.FCombo()
+	for _, tc := range []struct {
+		name            string
+		lookback, trend int
+	}{
+		{"score lookback", momentum.MaxLength + 1, defaults.TrendCloses},
+		{"score lookback max int", math.MaxInt, defaults.TrendCloses},
+		{"trend closes", defaults.ScoreLookback, momentum.MaxLength + 1},
+		{"trend closes max int", defaults.ScoreLookback, math.MaxInt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := defaults
+			rule.ScoreLookback, rule.TrendCloses = tc.lookback, tc.trend
+			d, refusal := momentum.Decide(rule, momentum.Input{Sessions: []string{snap.Session}})
+			if refusal == nil || !strings.Contains(refusal.Error(), "above the operational ceiling") || !reflect.DeepEqual(d, momentum.Decision{}) {
+				t.Fatalf("Decide returned %+v, %v, want only a ceiling error", d, refusal)
+			}
+
+			cfg := momentumConfiguration()
+			cfg.Momentum.UniverseInput = event.UniverseInputCompact
+			cfg.Momentum.ScoreLookback, cfg.Momentum.TrendCloses = tc.lookback, tc.trend
+			h, err := targetweight.New(strategyVersion, cfg, opts)
+			if h != nil || err == nil || !strings.Contains(err.Error(), refusal.Error()) {
+				t.Errorf("New returned handler=%t, %v, want only %v", h != nil, err, refusal)
+			}
+			// A session that needs no ranking still needs a safe window.
+			for _, next := range []string{"2025-01-31", "2025-02-03"} {
+				req, err := targetweight.MomentumHistoryRequest(cfg, snap, next)
+				if err == nil || !strings.Contains(err.Error(), refusal.Error()) || !reflect.DeepEqual(req, targetweight.HistoryRequest{}) {
+					t.Errorf("MomentumHistoryRequest before %s returned %+v, %v, want only %v", next, req, err, refusal)
+				}
+			}
+		})
+	}
 }
 
 // TestMomentumHistoryRequestNamesTheMembersTheRunRanks pins the seam the

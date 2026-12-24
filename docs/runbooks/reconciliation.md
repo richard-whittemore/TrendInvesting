@@ -3,25 +3,25 @@
 This is the procedure for when IBKR's figures and the engine's record of an
 account disagree: the morning reconciliation found a difference, or the
 alert says an account went **Degraded** or **Halted** and names a
-reconciliation. It is written for the three live accounts, the joint
-account (Boost) and the two IRAs (momentum), under ADR 0019 as amended and
-ADR 0026, points 3 to 5. Read the whole alert first: it says the state the
-account is now in, what it still does and what it has stopped doing.
+reconciliation. It covers the joint account (Boost) and the Traditional
+IRA (Momentum) under ADR 0019 as amended and ADR 0026, points 3 to 5.
+Both trade on IBKR paper. The Roth IRA is on hold.
+Read the whole alert first. It tells you the account's state, what still
+goes through and what has stopped.
 
 **None of these accounts has stop orders at IBKR.** Earlier versions of
 this runbook were written for a strategy that kept a stop order per
 position; that does not apply here. The program's protection is that it
 stops ordering, not an order resting at the broker.
 
-> **Status.** The engine's side is built and tested against recorded
-> inputs: the comparison, the states and the alert
-> ([reconciliation](../manual/reconciliation.md)). The adapter's morning
-> reading is built and delivered to the engine: the adapter sends IBKR's
-> positions and cash with every day's file, and at every start and
-> reconnect once the engine holds a book (a fresh Boost run holds none until
-> its first delivered file), so a reconciliation runs by itself from then on
-> (Boost; the IRAs' inputs are not built). Rehearse this runbook in paper trading before live money
-> (below).
+> **Status.** Each adapter sends IBKR's positions and cash with the daily
+> delivery. Once the engine has an account snapshot, the adapter also sends
+> a reading at each start and reconnect. Both engines compare positions.
+> Only the Traditional IRA's engine compares cash on the server
+> ([reconciliation](../manual/reconciliation.md)). The [first-day
+> rehearsal](lightsail-deployment.md#what-was-rehearsed-and-what-was-not)
+> checks delivery for both accounts with a stand-in Gateway. Rehearse
+> this recovery procedure in paper trading before live money (below).
 
 ## First, in every case
 
@@ -38,12 +38,36 @@ stops ordering, not an order resting at the broker.
    | **Degraded** on `total-cash` (only the cash differs) | every sell | every buy |
    | **Degraded** on an order whose instrument is recorded (the alert shows it in brackets after the order) | sells of other instruments; for the joint account, the one sale back to 98% | every buy; every order on the order's instrument |
    | **Degraded** on an order whose instrument is not known (the alert says "every instrument is frozen while an order is named"), or on unknown orders ("orders no record states") | for the joint account only, the one sale back to 98%; no other sell, since the engine cannot tell which instrument to freeze and so freezes every one (fail closed) | every buy; every order on every instrument, until a fresh run you approve clears the incident |
-   | **Degraded**, carried in force by a fresh run you approved (the alert says "any orders the incident in force named") | sells of other instruments; possibly the engine's own sells of those orders' instruments, since the approval does not record the orders (the alert says where they are recorded); for the joint account, the one sale back to 98% | every buy; every order on the named instruments. To stop the sells of the orders' instruments too, engage the kill switch (step 4): it refuses every other order as well, every sell included, except that for the joint account the one sale back toward 98% still goes through it (ADR 0026, point 3); the IRA has no such sale, so for the IRA it refuses every order. It cancels nothing already at IBKR |
+   | **Degraded**, carried into a fresh run with a current approval | Routine sells outside the frozen instruments. Boost alone can still make its one sale back to 98% | Every buy. The engine freezes the named instruments and those of the named orders. If any order lacks a known instrument or `orders_unknown` is true, it freezes every instrument and stops all routine sells |
    | **Halted** | for the joint account only, the one sale back to 98% when Boost's exit fires or the margin alarm is urgent | every other order |
 
-   Neither state ends by itself: a later matching reconciliation does not
-   bring the account back to Normal. Only a fresh run you approve does
-   ([Recover](#recover)).
+   **Check the approval that carried the incident.** Run
+   `journal-query operator <log>` and read the `run-approved` row.
+   It names the carried orders. "(each freezing its instrument)" means
+   each order's instrument is known and only those instruments are
+   frozen. "every instrument frozen while one is named" means at least
+   one order has no known instrument (an approval that recorded order
+   IDs alone, or a missing or conflicting mapping), so every instrument
+   is frozen. "orders no record states (every instrument frozen)" means
+   the orders are unknown (`orders_unknown`), so every instrument is
+   frozen too. The row prints no schema version.
+
+   **Older logs.** An older approval could not list orders, so its row
+   names none. If the alert says "any orders the incident in force named",
+   that run's engine may still sell their instruments. Treat them as
+   frozen. The alert tells you where to find the orders. To stop routine
+   sells, use the kill switch (step 4).
+
+   Carrying that incident from such an IRA log today sets
+   `orders_unknown`. All routine sells then stop until you clear it.
+   The tool refuses Boost logs that old. An approval at version 7, carried
+   from such an older one, could also lose the earlier history: its build
+   could list orders but not mark them unknown. If its row lists no orders and an earlier approval
+   carried the same incident, [recover](#recover) and clear it before
+   restarting. See [An incident whose orders are unknown](../manual/restart.md#an-incident-whose-orders-are-unknown).
+
+   A later matching reconciliation does not bring the account back to
+   Normal. Only a fresh run whose approval clears the incident does.
 3. **[Acknowledge the alert](../manual/operator.md#acknowledging-an-alert)** so
    it stops repeating. The part after the last `@` in the key must match the
    installed account.
@@ -52,8 +76,9 @@ stops ordering, not an order resting at the broker.
    you must act at IBKR first, [stop the adapter, then the
    engine](../manual/engine.md#your-instructions-while-it-runs) (stopping the
    Gateway only delays: a released order goes out once it is back the same
-   day). The kill switch does not cancel an order already at IBKR: cancel
-   one in IBKR's own app.
+   day). The [kill switch](../manual/operator.md#the-kill-switch) stops
+   every new order except Boost's one sale back to 98% (ADR 0026, point 3).
+   It cancels nothing already at IBKR. Cancel those orders in IBKR's own app.
 5. **If the alert or `journal-query refusals` says CONTAINMENT REQUIRED**
    (`unknown-working-sell`): a sell order the program did not send is
    working at IBKR, and the program will not sell over it. At IBKR, cancel

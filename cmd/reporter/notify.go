@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -213,7 +214,7 @@ func ntfyFrom(getenv func(string) string, client *http.Client) (sender, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ntfySender{server: strings.TrimRight(server, "/"), topic: topic, client: client, public: public}, nil
+	return ntfySender{server: strings.TrimRight(server, "/"), topic: topic, client: client, public: public, down: newChannelDown("ntfy")}, nil
 }
 
 // pushoverFrom builds the Pushover channel from its secrets: the application's
@@ -236,7 +237,7 @@ func pushoverFrom(getenv func(string) string, client *http.Client) (sender, erro
 	if !secureEndpoint(endpoint) {
 		return nil, errors.New("reporter: TI_PUSHOVER_URL must be an https URL such as https://api.pushover.net/1/messages.json (http is allowed only for a loopback host)")
 	}
-	return &pushoverSender{url: endpoint, token: token, user: user, client: client}, nil
+	return &pushoverSender{url: endpoint, token: token, user: user, client: client, down: newChannelDown("pushover")}, nil
 }
 
 // secureEndpoint reports whether the address a secret is posted to is https,
@@ -260,6 +261,79 @@ func secureEndpoint(endpoint string) bool {
 // channelKey is the state-file key recording that one channel took one alert.
 func channelKey(channel, alertKey string) string { return channel + "|" + alertKey }
 
+// channelDown tracks one phone channel for one firing. No answer stops
+// the channel immediately. Two answers taking more than half -send-timeout
+// each also stop it, whatever their HTTP status. Faster answers neither
+// count nor reset the count, so a healthy channel gets every alert. Later
+// sends and cancels fail at once as not tried. Each untaken alert stays due
+// through its own delivery record (channelKey) for the next firing
+// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Where alerts go").
+//
+// At the server's 30-second timeout, the requests that stop a channel cost
+// at most about 60 seconds per phone channel, and with GitHub's separate
+// 30-second limit (issuesSender) 150 seconds of the unit's 4-minute
+// TimeoutStartSec (deploy/systemd/ti-reporter@.service). That bounds only
+// those requests: faster answers have no combined limit, and the unit, clock
+// and Gateway checks have their own bounds, so a run can still be stopped by
+// systemd; each delivery is saved as it is taken (alerts-and-dashboard.md,
+// "Where alerts go").
+//
+// A nil channelDown never marks the channel down.
+type channelDown struct {
+	channel string
+	mu      sync.Mutex
+	slow    bool
+	err     error
+}
+
+// newChannelDown is the channel's record for this firing, shared by every
+// copy of the channel's sender.
+func newChannelDown(channel string) *channelDown { return &channelDown{channel: channel} }
+
+// check refuses a request when the channel failed earlier in the firing.
+func (d *channelDown) check() error {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.err
+}
+
+// note records the outcome for later requests without changing this one's
+// result. The elapsed time includes reading the answer.
+func (d *channelDown) note(err error, elapsed, timeout time.Duration) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.err != nil {
+		return
+	}
+	if errors.Is(err, errNoAnswer) {
+		d.err = fmt.Errorf("not tried: %s failed earlier in this firing (%w)", d.channel, err)
+	} else if timeout > 0 && elapsed > timeout/2 {
+		if d.slow {
+			d.err = fmt.Errorf("not tried: %s answered slowly twice earlier in this firing (each took more than %s)", d.channel, timeout/2)
+		}
+		d.slow = true
+	}
+}
+
+// errNoAnswer marks a request that got no answer: it timed out or failed on
+// the way.
+var errNoAnswer = errors.New("no answer")
+
+// noAnswer is err, a request that got no answer, marked errNoAnswer; its text
+// is unchanged.
+func noAnswer(err error) error { return noAnswerError{err} }
+
+type noAnswerError struct{ err error }
+
+func (e noAnswerError) Error() string   { return e.err.Error() }
+func (e noAnswerError) Unwrap() []error { return []error{e.err, errNoAnswer} }
+
 // deliver sends an alert to every delivery channel it is due on
 // (report.Due: not yet taken, or a repeating, unacknowledged alert last taken
 // at least every ago) and records each success in seen and its time in sent.
@@ -274,7 +348,7 @@ func channelKey(channel, alertKey string) string { return channel + "|" + alertK
 // it made. The error joins every channel failure and every failed save.
 // policy routes the alert (alerts-and-dashboard.md, "Paging invariant"); a nil
 // policy sends it to every channel due at once, and the caller says why.
-func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy) error {
+func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, unsavedCorrections ...string) error {
 	// Account changes are routine notices, never pages, even when the
 	// paging delay is bypassed (manual, "The history across restarts").
 	if a.Kind == kindAccountChanged {
@@ -286,6 +360,18 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		}
 		senders = routine
 	}
+	// A routing or delivery save persists every corrected clock. Recheck
+	// only those channels before sending. Other senders can share a
+	// channel name and keep their original due decision (server.md,
+	// "After a clock step").
+	correctionsSaved := false
+	save := func() error {
+		err := record()
+		if err == nil {
+			correctionsSaved = true
+		}
+		return err
+	}
 	var policyErr error
 	if policy != nil {
 		key := channelKey("escalation", a.Key)
@@ -294,7 +380,7 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		receiptsBefore := len(seen)
 		senders, a, every, policyErr = policy.routeAndCancel(senders, a, seen, sent, now, every)
 		if !before.Equal(sent[key]) || !observed.Equal(sent[channelKey("observed", a.Key)]) || receiptsBefore != len(seen) {
-			policyErr = errors.Join(policyErr, record())
+			policyErr = errors.Join(policyErr, save())
 		}
 	}
 
@@ -305,7 +391,12 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 			continue
 		}
 		key := channelKey(s.name(), a.Key)
-		if echo || report.Due(a, seen[key], sent[key], now, every) {
+		// Keep the corrected timestamp in sent for any later save.
+		last := sent[key]
+		if !correctionsSaved && slices.Contains(unsavedCorrections, key) {
+			last = time.Time{}
+		}
+		if echo || report.Due(a, seen[key], last, now, every) {
 			pending = append(pending, s)
 		}
 	}
@@ -325,6 +416,9 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 	failures = append(failures, policyErr)
 	for _, s := range pending {
 		key := channelKey(s.name(), a.Key)
+		if correctionsSaved && slices.Contains(unsavedCorrections, key) && !report.Due(a, seen[key], sent[key], now, every) {
+			continue
+		}
 		repeat := 0
 		if seen[key] {
 			repeat = repeats[key] + 1
@@ -345,7 +439,7 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		if repeat > 0 {
 			repeats[key] = repeat
 		}
-		if err := record(); err != nil {
+		if err := save(); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -706,6 +800,8 @@ type ntfySender struct {
 	account       string
 	client        *http.Client
 	public        bool
+	// down tracks this channel's requests across the firing.
+	down *channelDown
 }
 
 func (ntfySender) name() string { return "ntfy" }
@@ -730,7 +826,9 @@ const ntfyMessageLimit = 4096
 // longest one send to one channel may take) is one deadline for every part
 // together, so a message that cannot be posted within it fails this channel
 // alone and the other channels are reached without waiting (ADR 0019,
-// "Alerting": one channel's fault must not silence another).
+// "Alerting": one channel's fault must not silence another). Each part
+// counts as one answer for channelDown; a part with no answer fails the send
+// at once.
 func (n ntfySender) send(a report.Alert, _ int) error {
 	a = phoneCopy(a, n.account)
 	body := a.Body
@@ -742,6 +840,13 @@ func (n ntfySender) send(a report.Alert, _ int) error {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, n.client.Timeout)
 		defer cancel()
+	}
+	// The channel is checked once per alert, never between its parts: a
+	// message that has started is finished within its own deadline, so a
+	// part already posted is never posted again for a slow-answer stop
+	// (alerts-and-dashboard.md, "Where alerts go").
+	if err := n.down.check(); err != nil {
+		return err
 	}
 	parts := splitMessage(report.WithPhoneAcknowledgement(body), ntfyMessageLimit)
 	for i, part := range parts {
@@ -776,7 +881,7 @@ func splitMessage(text string, limit int) []string {
 }
 
 // post sends one message to the topic, within the send's deadline ctx.
-func (n ntfySender) post(ctx context.Context, title, body string, severity report.Severity) error {
+func (n ntfySender) post(ctx context.Context, title, body string, severity report.Severity) (err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.server+"/"+url.PathEscape(n.topic), bytes.NewBufferString(body))
 	if err != nil {
 		return errors.New("build request")
@@ -786,16 +891,25 @@ func (n ntfySender) post(ctx context.Context, title, body string, severity repor
 	if severity == report.Urgent {
 		req.Header.Set("Priority", "5")
 	}
+	start := time.Now()
+	defer func() { n.down.note(err, time.Since(start), n.client.Timeout) }()
 	resp, err := n.client.Do(req)
 	if err != nil {
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
-			return fmt.Errorf("post failed: %w", urlErr.Err)
+			return noAnswer(fmt.Errorf("post failed: %w", urlErr.Err))
 		}
-		return errors.New("post failed")
+		return noAnswer(errors.New("post failed"))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	// A body that times out or fails on the way is no answer, as for
+	// Pushover: the send counts as failed, the alert stays due and the
+	// channel is down for the rest of the firing (channelDown). ntfy may
+	// already have published it, so the next firing can page it twice: a
+	// duplicate page rather than a lost alert (ADR 0019, "Alerting").
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return noAnswer(errors.New("the answer could not be read in full"))
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("server answered %s", resp.Status)
 	}
@@ -879,6 +993,8 @@ type pushoverSender struct {
 	client           *http.Client
 	// warn receives the reporter's fixed warnings; nil discards them.
 	warn io.Writer
+	// down tracks this channel's requests across the firing.
+	down *channelDown
 
 	mu      sync.Mutex
 	receipt string
@@ -1075,9 +1191,13 @@ func checkAck(answer []byte) error {
 }
 
 // post posts form to endpoint and returns the status code and the whole
-// answer, within the size limit. A redirect is never followed.
+// answer, within the size limit. Sends and cancels share the same
+// channelDown. A redirect is never followed.
 func (p *pushoverSender) post(endpoint string, form url.Values) (code int, answer []byte, err error) {
-	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err := p.down.check(); err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return 0, nil, errors.New("build request")
 	}
@@ -1086,9 +1206,11 @@ func (p *pushoverSender) post(endpoint string, form url.Values) (code int, answe
 	// it, to another address. The 3xx answer is then a failure.
 	client := *p.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	start := time.Now()
+	defer func() { p.down.note(err, time.Since(start), client.Timeout) }()
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, transportFault(err)
+		return 0, nil, noAnswer(transportFault(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusBadRequest {
@@ -1096,7 +1218,7 @@ func (p *pushoverSender) post(endpoint string, form url.Values) (code int, answe
 	}
 	answer, err = io.ReadAll(io.LimitReader(resp.Body, pushoverAnswerLimit+1))
 	if err != nil {
-		return 0, nil, errors.New("the answer could not be read in full")
+		return 0, nil, noAnswer(errors.New("the answer could not be read in full"))
 	}
 	if len(answer) > pushoverAnswerLimit {
 		return 0, nil, errors.New("the answer was longer than any Pushover answer")

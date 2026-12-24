@@ -105,16 +105,19 @@ row). A loss strictly older than that Gateway's newest completed login no
 longer counts; a stopped adapter then keeps only its own failed-unit page
 ([The Gateway is logged out](server.md#the-gateway-is-logged-out)). When IBC's newest login event is a completed login with no later
 logout, the title is “IB Gateway is logged in but IBKR's servers are unreachable”.
-Only the wording changes: the host Gateway incident key, detection grace,
-routing, reminders and resolution are unchanged. Inside a scheduled window or
+The host Gateway incident key, detection grace, routing, reminders and
+resolution are unchanged; the host's Gateway state keeps the notice selected
+(`ibkr_unreachable`) until the incident closes or IBC shows a logout. Inside a scheduled window or
 off-session with the default policy, it reaches the orchestrator's channels
 (the alerts repository and ntfy). The link-only notice reports IBKR's servers
 unreachable from a logged-in Gateway for over three hours (elapsed time,
 scheduled IBKR windows included) only when a qualifying three-hour loss
 establishes the outage at that firing; an incident held open without one says
-instead that an adapter reports a lost IBKR link that has not been restored
-and, when the Gateway keeps failing to start, says that too. The Pushover page
-carries the title and its what-to-do text, not this body. The full message names the affected accounts by their adapters' unresolved loss
+instead that an adapter reports a lost IBKR link that has not been restored,
+or, with no current loss evidence, only that the incident is still open after
+an earlier unreachable report, and, when the Gateway keeps failing to start,
+says that too. The Pushover page
+carries the title and its what-to-do text, not this body. When the check has current loss evidence, the full message names the affected accounts by their adapters' unresolved loss
 evidence; other accounts' trading status is not established. The Gateway healer
 acts only when an adapter stops at the end of a scheduled window.
 Do not restart the Gateway or start the adapters yourself. The healer may
@@ -138,35 +141,45 @@ and its record is `host-gateway-trad-ira.json`. Logout, unreachable-IBKR and
 reset-wait notices share that Gateway's incident; recovery of one Gateway
 cannot resolve the other's page or maintenance hold.
 
-If the reporter cannot save the Gateway state before a page is due, it
-still sends the page under the usual routing rules. If no outage start
-was saved yet, the ten minutes cannot be counted, so the page goes out at
-once rather than after them (a restart window still holds it). A saved
-start ahead of the clock after a clock step counts as not saved. With an
-escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
-such an outage waits for the session-near period while saves fail; ntfy
-still pages at every firing. Don't rely on the failing-start rule (the
-restart count) while saves fail: its baseline can't move, so it may not
-count a Gateway that keeps failing to start until a save works, and when
-it does page, the page may continue after the loop ends. A page sent
-while saves fail is not recorded, so it repeats at every firing, and
-each Pushover page must be acknowledged by hand. A delivery saved before
-the saves began failing keeps its usual reminder interval; after a clock
-step, its reminder waits until the clock passes the stored delivery time
-plus that interval.
-The full notice and the Pushover page both warn that the save failed:
-the title starts "State not saved. Acknowledge by hand.", and the full
-notice says what may repeat or be missed. The firing reports the
-write error and the incident stays open. On the next working firing, a
-reminder may repeat or the incident's clocks may restart. Only deliveries
-missing from the saved record can repeat early. A page whose delivery was
-never saved may get no all-clear if the Gateway logs in again first, so
-the warning asks you to acknowledge that page by hand. The warning is
-reported only when the last save before the page failed. Once the Gateway
-is back, its all-clear is still sent when the save fails, and may repeat
-at each firing until a save works. Only when that firing also clears an
-expired Pushover receipt does the all-clear wait for a firing whose save
-works.
+**When Gateway state writes fail.** The firing reports the error and sends
+any due page. If the last save before the page failed, the full notice and
+Pushover title start “State not saved. Acknowledge by hand.” Acknowledge
+each such emergency. Without its saved receipt the reporter cannot cancel
+it, and a login before any delivery was saved may bring no all-clear.
+
+- If the reporter cannot save a new outage start, it skips the ten-minute
+  grace and treats any `TI_ESCALATE_AFTER` duration as elapsed. The same
+  applies when the clock steps back and the reporter cannot save the
+  corrected start. The default `session` restriction, scheduled IBKR quiet
+  periods, restart windows and explicit maintenance holds still apply.
+- If a scheduled window is removed or a reset wait ends early, the
+  escalation delay still counts from the end the reporter saved for that
+  hold, so Pushover can wait up to the delay past the old end. This is a
+  known limitation. Detection grace and each channel's reminder interval
+  still apply.
+  After a backward clock step, a delivery time during reset night alone
+  cannot waive logout grace. It may belong to an immediate reset notice.
+- If the reporter cannot save the first or replacement restart baseline,
+  the firing fails with the `reporter: write state` warning. The restart
+  rule cannot detect a Gateway that keeps failing to start until a save
+  succeeds. Check the unit by hand with `systemctl status ti-gateway.service`,
+  or `systemctl status ti-gateway@trad-ira.service` for the Traditional
+  IRA's Gateway.
+  The failed save alone raises no page and cannot close an open outage
+  or suppress a due reminder.
+- A channel whose delivery could not be saved can get a page at every
+  eligible firing. A saved delivery keeps its deadline unless the clock
+  steps back past it. If the reporter cannot save the corrected delivery
+  time, that channel is due immediately when eligible. The first successful
+  save restores the reminder interval for every corrected channel, including
+  those still waiting to send in this firing and those currently ineligible.
+
+Once the reporter saves a delivery or corrected delivery time, that channel
+waits one hour from the saved time, or the configured escalation period if
+longer. This holds across reporter restarts. A save before delivery alone
+cannot establish that the channel took the page. An all-clear can also
+repeat until saved. If the same firing clears an expired Pushover receipt
+and cannot save that change, the all-clear waits for a successful save.
 
 The instance reads its restart times directly from
 `/etc/trend-investing/gateway-INSTANCE.env` (`-gateway-instance-env`; INSTANCE
@@ -211,7 +224,7 @@ stops or restarts cannot supply recovery. There are two exceptions. An outage
 found by the restart count alone ends once the Gateway is quiet at two firings
 in a row. And an instance Gateway switched off by the owner, as described
 above, has its incident resolved without establishing that IBKR was reached. Adapter process sampling and sampling
-incidents are not part of this check. No state-file keys are added. Previous-build
+incidents are not part of this check. The only state-file key added is `ibkr_unreachable` (above). Previous-build
 state loads normally: obsolete notice and adapter-loss fields are ignored, while the Gateway outage,
 delivery records, clocks and receipt-specific cancellations remain usable.
 
@@ -361,7 +374,7 @@ account.
 | A sale back to 98% was not placed because IBKR's values could not be read (`broker-values-unreadable`) or a sell this program did not release is working at IBKR (`unknown-working-sell`, CONTAINMENT REQUIRED). The program will not try again: sell by hand. The page carries the steps of [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely): stop the adapter, then the engine, cancel every open order on the instrument, confirm none is open, sell, and start again as a fresh run whose approval states the book after your sale | urgent | withheld sale |
 | A sale back to 98% was not placed because IBKR reported a net liquidation or mark of zero or less (`non-positive-broker-values`). It is decided again from the next positive snapshot, but until one comes nothing sells; the page carries the same hand-sale steps, so a sale you make cannot go out beside the program's | urgent | sale (the same sale withheld again at the next snapshot sends nothing more) |
 | The risk gate refused the sale back to 98% itself as larger than IBKR's holding (`broker-holding`), beside the refused-order alert. The refusal spends the attempt, so the program will not try again: sell by hand, with the same hand-sale steps | urgent | sale |
-| The margin-cushion alarm changed level ([margin warning](../runbooks/margin-warning.md)): warning (check the account the same day), urgent (the program sells back to 98% once; when the latest full IBKR snapshot is too old to size the sale, the page says instead that the sale was withheld to wait for a fresh account reading, that the adapter tries one extra full snapshot at once and the next scheduled one decides if that fails, and gives the steps for a sale by hand) or clear. It names the record it was judged from, a broker snapshot or a margin reading (one every 5 minutes while the market is open) | urgent for the urgent level; routine for warning and clear | change of level |
+| The margin-cushion alarm changed level ([margin warning](../runbooks/margin-warning.md)): warning (check the account the same day), urgent (the program sells back to 98% once; when the latest full IBKR snapshot is too old to size the sale, the page says instead that the sale was withheld to wait for a fresh account reading, that the adapter tries one extra full snapshot at once and the next scheduled one decides if that fails, and gives the steps for a sale by hand) or clear. It names the record it was judged from, a broker snapshot or a margin reading (one every 5 minutes while the market is open). An alarm raised for want of a reading says that a full IBKR snapshot taken with the market open could not read Excess Liquidity or net liquidation, stamped at least the stale period after the latest reading's stamp (or after the run's first full snapshot when there was none), and that this time counts closed-market hours, so the gap can be far longer than the stale period. The state-at-start page names such an alarm the same way | urgent for the urgent level; routine for warning and clear | change of level |
 | A full IBKR snapshot in the log lists open orders, net liquidation or, for the joint account, Excess Liquidity as unreadable ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). This is a second check: the adapter is built never to send such a snapshot. Positions that could not be read page as an unverifiable reconciliation instead. An IRA has no margin alarm, so Excess Liquidity alone never pages for it | urgent | value, from the first snapshot that misses it until one that reads it; values first missed by the same snapshot share a page. When all a page names have been read the dashboard stops listing it, with no further message, and a later failure is a new page. So is a snapshot recorded late, with an earlier time, that misses a value whose page has ended: one failure can then page twice. A snapshot the reporter cannot read at all has its own page (next row). One limit: a snapshot the engine refused but the log keeps can end a page early if it is later and read everything |
 | A broker snapshot record in the log cannot be read at all: it lists as unreadable a value the reporter does not know, is at a version it does not read, or holds figures or text that fail its checks ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). It pages whichever account the record names, for the joint account and an IRA alike. A damaged log is another matter: the whole journal is refused, with its own page | urgent | run of such records, from the first until a later snapshot for the account reads. Then the dashboard stops listing it, with no further message, and the next such record is a new page. A snapshot that reads but names another account, or is no later than the last one read, leaves the page standing; a record after it that cannot be read still pages again. The same limit as the row above: a snapshot the engine refused can end the page if it is later |
 | A sale back to 98% was released to be sent, sized from the IBKR snapshot it names; in dry-run, released and not sent | routine | sale (its client order ID) |
@@ -385,7 +398,7 @@ account.
 | A momentum exit or reduction was skipped or cut because its shares are counted as already being sold, though no order of the run is known to be working: a sell placed by hand that IBKR lists, or one you cleared that IBKR never reported ended | urgent, repeated until acknowledged | order: one per month and instrument |
 | An order to be sent was not acknowledged by IBKR within `-ack-within` of its commit ([order lifecycle](order-lifecycle.md)). A report that the engine reads counts as the acknowledgement. In a Boost run a fill is read by the risk gate's own rule, so a fill that names the order and fits it (part or whole, even one that arrives after IBKR canceled the order) acknowledges it, and a fill the gate refuses (past the order's size, for another account or side, or a fill number reused for a different execution) does not. A refused fill is paged at once as a report the engine did not read (two rows down), so an order that is then never acknowledged gets both pages | urgent | order (its client order ID) |
 | An order already alerted as unacknowledged has since been acknowledged | routine | order |
-| An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order; it also answers an earlier unacknowledged-order page for it |
+| An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. If a report from IBKR in the log names the order, the notice does not say no venue received it: it says IBKR reported on it and to check IBKR, and that report pages as "venue report ... not read" (the row below). That corrected notice is a separate message, sent once even when the plain notice was already sent. A report from IBKR that cannot be read, names no readable client order ID, or states the client order ID twice or in another case, counts as naming every retired order in the log, so each gets the corrected notice (after the plain one, if that was already sent). A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order, and the corrected notice once more per order; it also answers an earlier unacknowledged-order page for it |
 | A report from IBKR in the log that the engine did not read: it does not validate, is at a version this build does not read (its client order ID may then be unknown, so the alert names the report itself), does not match the order it names, or is marked in the log as refused, such as one that gives the order an IBKR order ID another order already carries ([order lifecycle](order-lifecycle.md)); in a Boost run, also every fill the engine refused, whether or not its order is acknowledged yet, once per fill, and every status report on an order you cleared as never sent or a dry run released, even one that matches the order, and, in a dry run, any report or fill. In every run, any report or fill recorded after its order was retired as never sent, whether or not it matches the order: IBKR received that order after all. If the report names Boost's automatic sale back to 98% released for sending, the warning tells you to check the order and its executions at IBKR before any sale by hand; if the log already shows that sale filled in full, it says instead that the risk is more shares sold than planned, not an unfilled sale | urgent | that report (its input ID) |
 | No sign of life from the engine | urgent | silence, keyed by the last activity |
 | The reporter cannot read the journal (its text says "The heartbeat is NOT checked" and why, whenever liveness is unmonitored) | urgent | account and problem |
@@ -715,8 +728,10 @@ did, or it expired, every held alert is judged afresh by the normal paths. A
 unit still failed pages once, as a new failure would (and is reminded hourly
 after that). A Gateway still logged out pages as soon as its outage is 10
 minutes old: the window never moved the outage's start, so an old outage pages
-at once and a short one is given the rest of its 10 minutes. A unit that
-recovered inside the window, or a Gateway that logged in again, resolves with
+at once and a short one is given the rest of its 10 minutes. If the reporter
+still cannot save the start when the window closes, the page is due at once
+under the [paging rules](#paging-invariant). A unit that recovered inside
+the window, or a Gateway that logged in again, resolves with
 no page at all, and a recovered unit's failed run is marked handled, so a late
 repeat of the same failure does not page it. That firing is at most 5 minutes
 after the window closes. A window that expires because `ti-release` died, or
@@ -799,9 +814,58 @@ The delivery rules:
   taken it. One channel working does not make up for another failing.
 - A channel that failed is retried on the next run, and only that channel.
   A channel that already took the alert is not sent it again.
-- Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
-  that does not answer in time has failed and is retried next run, so one
-  stalled channel cannot hold up the other alerts.
+- Each phone send gets its full `-send-timeout` (default 30 seconds). The reporter
+  stops asking ntfy or Pushover for the rest of the run after **one request
+  with no answer** (a timeout or transport failure) or **two slow answers**
+  on that channel. An answer is slow if it takes more than half the timeout
+  (over 15 seconds by default). Both successes and HTTP errors such as a
+  proxy's 502 or 504 count. Faster answers neither count nor reset the
+  count, so a healthy channel gets every alert however many are due.
+  The reporter saves a successful delivery even on the second slow
+  answer. An HTTP error leaves that alert due.
+
+  Later sends, including unit pages and reminders, and Pushover cancels
+  fail immediately on that channel. The log says "not tried: ntfy failed
+  earlier in this firing (...)" or "not tried: ntfy answered slowly twice
+  earlier in this firing (...)" (or "pushover"). The other channels keep
+  working. At the next run the count starts over and each channel is
+  retried for the alerts still due that it has yet to take. While a channel
+  stays slow, that can take several runs; an alert whose cause has ended in
+  the meantime is not sent.
+
+  **Known limits.** The reporter sets a phone channel aside for one firing
+  and tries alerts in the same order each firing. If the same first alerts
+  keep failing slowly, later alerts on that channel, such as a Halted alert
+  or a failed-unit page, can wait several firings. With both phone channels
+  set aside, an overdue-order warning that clears before the next firing
+  may never reach your phone. The dashboard lists the order only while it
+  is still waiting, so it is gone after it clears. A lasting record exists
+  only if the GitHub channel is set up, has not stopped for that run, and
+  created its issue.
+  Error responses that arrive just under half the timeout don't count
+  toward the two slow answers. Nothing bounds their total time, so many of
+  them can use up all of the service's four minutes in one firing, and
+  systemd then stops the run before the unit, clock and Gateway checks.
+  A planned capital-safety
+  follow-up will send urgent and new incidents first after a set-aside
+  and address the time spent waiting for those errors.
+
+  GitHub stops for the run on a failed listing, a deadline, a rate limit,
+  a server error or a request that gets no answer. A 4xx answer to one
+  delivery other than a rate limit fails only that delivery. All GitHub
+  requests together get one `-send-timeout` per run ("Alerts as GitHub
+  Issues", below).
+
+  At the default timeout, a stalled request costs at most 30 seconds, and
+  two slow answers at most about 60 seconds per phone channel. With GitHub's
+  30 seconds, the requests that stop a channel use at most about
+  60 + 60 + 30 = 150 seconds of the reporter's 4-minute `TimeoutStartSec`
+  ("When the reporter runs"). That is not a bound on the whole run: answers
+  that take half the timeout or less are not counted and have no combined
+  limit, and the unit, clock and Gateway checks have their own limits. A run
+  that goes past 4 minutes is stopped by systemd; every delivery is saved as
+  it is taken, so the next run carries on, and the outside heartbeat pages
+  if no run finishes for 20 minutes.
 - For reconciliation figures and the reasons a comparison failed, read the
   full alert on your own ntfy server or the dashboard. The public ntfy.sh
   relay gets a short form without figures. It names the instruments and cash
@@ -1814,7 +1878,9 @@ closed is an error); `-benchmark` (default SPY); `-heartbeat-sessions`
 (default 2 NYSE sessions with nothing written); `-account` (the systemd unit
 instance name used to build the account's units, such as `trad-ira`; required
 for momentum journals);
-`-send-timeout` (default 30 seconds per send); `-repeat-interval` (default 30
+`-send-timeout` (default 30 seconds per send, with one unanswered request or
+two slow answers stopping a phone channel for the run, as described in
+"Where alerts go"); `-repeat-interval` (default 30
 minutes; how often an unacknowledged Degraded, Halted or reconciliation alert
 that needs action is sent again; must be positive); `-ack-within` (default 10 minutes: how long
 an order to be sent may go unacknowledged by IBKR, from its commit, before an
@@ -2692,6 +2758,10 @@ account or does not follow the last accepted snapshot replaces none of them.
 Find the alert's title here, then read that chapter's "What can go wrong"
 table for what the program did and what you do. `<account>` is the account's
 name; the other words in angle brackets are filled in by the reporter.
+
+The Gateway reminder intervals below run from each channel's **saved**
+delivery time. If the reporter cannot save a delivery or a clock correction,
+a page can repeat at every eligible check (see [Paging invariant](#paging-invariant)).
 
 | Alert title | Urgency | Explained in |
 | --- | --- | --- |

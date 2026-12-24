@@ -11,8 +11,8 @@ Traditional IRA. It is not a claim that any strategy will be profitable.
 
 | Account | Rule | Where it stands |
 | --- | --- | --- |
-| Joint taxable account, on margin | **Boost**: SPY held at 98%, raised to 147% after a sharp drop in an uptrend, and held there until SPY closes back above its 5-day average | On IBKR paper trading since 2026-11-20, after a dry run on the server from late October. Its first paper order filled at the open on 2026-11-24. No live order goes out before the limited-live gate |
-| Traditional IRA | **Momentum**: each month, 25 large US stocks that rose most over the past year, with a bond sleeve that grows with the owner's age; buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account, so before it goes live the owner must settle whether its buys may spend unsettled sale proceeds there. The Roth IRA is on hold (owner decision of 2026-11-03): its configuration is kept, and nothing runs for it |
+| Joint taxable account, on margin | [**Boost**](docs/manual/boost.md) targets 98% in SPY. After a sharp drop in an uptrend, it raises the target to 147% until SPY closes strictly above its 5-day average | On IBKR paper trading since 2026-11-20, after a dry run on the server from late October. Its first paper order filled at the open on 2026-11-24. No live order goes out before the limited-live gate |
+| Traditional IRA | [**Momentum**](docs/manual/momentum.md) ranks qualifying US stocks each month by their adjusted return from 252 sessions ago to 21 sessions ago. It picks up to 25, highest return first, with at most three per labelled sector. The bond sleeve grows with the owner's age. Buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account, so before it goes live the owner must settle whether its buys may spend unsettled sale proceeds there. The Roth IRA is on hold (owner decision of 2026-11-03). Provisioning supplies its dry-run template and enables its data and reporter timers. Its engine and adapter stay stopped |
 
 The research that found them is kept. The edge search that produced Boost
 and Momentum stays live in `research/edge-search`. The earlier lines, a
@@ -99,10 +99,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log. [Keep both stopped for investigation](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
-- **At startup the adapter checks saved margin readings and broker snapshots**
-  before retrying, moving or removing inputs. It checks the pending input,
-  the entire outbox and this run's whole staged batch if any part remains
-  to queue. A zero in a readable balance, an unsafe margin ratio or a
+- **At startup the adapter checks saved margin readings, broker snapshots
+  and account snapshots** before retrying, moving or removing inputs. It
+  checks the pending input, the entire outbox and this run's whole staged
+  batch if any part remains to queue. A zero in a readable margin balance,
+  an unsafe margin ratio, IBKR's unset marker in a saved figure (an account
+  snapshot's net liquidation, settled cash or total cash included) or a
   reading it cannot judge stops the adapter with the files intact.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
@@ -161,11 +163,23 @@ each piece does, which decision backs it, and what can go wrong. Its table
   stays down and its safety checks pass. If IBKR's servers are unreachable
   from a logged-in Gateway, do not restart it or start its adapter by hand.
   Read that Gateway's healer journal, wait for the healer during a scheduled
-  window and otherwise stop and tell the developer.
+  window and otherwise stop and tell the developer. Even if the loss lines
+  disappear, reminders keep this advice until the incident closes or IBC
+  shows the Gateway is logged out.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
-  Gateway logged out) reach it only when a session is near, and are handled
-  without the owner otherwise. For Boost's automatic sale back to 98%, a
+  Gateway logged out) reach Pushover only when a session is near by default.
+  If the reporter cannot save a Gateway outage start, it skips grace and
+  any configured duration delay. If a quiet period ends early, the delay
+  still counts from the saved end of that period (a known limitation).
+  If the reporter cannot save the restart baseline, the check fails.
+  [Check the Gateway unit by hand](docs/manual/server.md#the-gateway-is-logged-out)
+  until saves work again. A page can repeat at every eligible check
+  until its delivery is saved. Saving corrected
+  delivery times restores the reminder interval immediately, even for
+  channels still waiting to send in that check.
+  Acknowledge each [save warning](docs/manual/alerts-and-dashboard.md#paging-invariant)
+  by hand. For Boost's automatic sale back to 98%, a
   refused venue report cannot mark the sale as filled or failed. The
   urgent warning tells you to check IBKR before selling by hand. The
   [failure alert](docs/manual/alerts-and-dashboard.md#what-triggers-an-alert)
@@ -291,8 +305,10 @@ run; the empty folder is kept, so a later run keeps `go test`'s cached
 results. A second `make check` in the same worktree while one is live is
 refused (`docs/development.md`, "Local checks").
 `CONTRIBUTING.md` covers the toolchain. CI runs `make check` on every pull
-request and checks that each deploy test belongs to exactly one of seven
-parallel shards.
+request that is not a draft and checks that each deploy test belongs to exactly
+one of seven parallel shards. A draft runs a light set (lint and the amd64 Go
+checks) and the rest when it is marked ready for review
+(`docs/development.md`, "What CI runs").
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety
