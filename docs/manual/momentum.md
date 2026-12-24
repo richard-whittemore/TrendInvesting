@@ -56,15 +56,17 @@ below gives the dry-run and the paper path side by side in step 5.
 
 ## What it is and why
 
-Each IRA runs the momentum "combination" the owner chose on 2026-10-14
+The Traditional IRA runs the momentum "combination" the owner chose on 2026-10-14
 (plan decision D1): `research/edge-search/momentum/defensive_v2.py` as the
 `F_COMBO` variant configures it (`research/edge-search/build_variants.py`;
-plan section 2, "Momentum, combination"). In one sentence: once a month,
-buy the 25 large US stocks that rose most over the past year (leaving out
-the last month), no more than 3 from one sector, more of the steadier ones
-and less of the jumpy ones, and move half the stock money into a bond fund
-when the market's own trend turns down. A bond sleeve sized by the owner's
-age sits beside it ([glide path](glide-path.md)).
+plan section 2, "Momentum, combination").
+
+At month-end, Momentum ranks qualifying US stocks by their adjusted return
+from 252 sessions ago to 21 sessions ago. It picks up to 25, highest return
+first, with at most three per labelled sector. Stocks without a sector label
+count toward the 25 only. It gives more weight to steadier stocks and moves
+half the stock money into a bond fund when the market's trend turns down.
+A bond sleeve sized by the owner's age sits beside it ([glide path](glide-path.md)).
 
 ## The rule, step by step
 

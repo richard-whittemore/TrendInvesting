@@ -5,6 +5,11 @@ Tailscale SSH, that takes Boost from "programs installed, secrets unlocked,
 Gateway logged in" to a dry-run engine that decides Monday's session after
 its close. Dry-run sends nothing to IBKR, ever.*
 
+**Current status.** Boost and the Traditional IRA have both completed
+these dry runs and now trade on IBKR paper. The Roth IRA is on hold.
+Use this checklist for a first dry run. For an existing account, follow
+[Restarting an engine](durable-log.md#restarting-an-engine).
+
 > **`sudo deploy/provision.sh services` keeps the `boost.config` you edit in
 > step 1.** It installs an engine configuration only when the server has
 > none, and puts the shipped one beside yours as `boost.config.example`
@@ -1223,7 +1228,7 @@ manual's "The same-day probe" says what each check means and what to do.
 still running, delivers it behind that morning's reading, with the proof
 the Flex reader (I-6) writes each morning before it.
 
-### The first IRA month-end, in dry-run (the slice's acceptance)
+### The first IRA month-end, in dry-run (example)
 
 For `TI_AS_OF=2026-11-30T21:00:00Z`:
 
@@ -1235,20 +1240,24 @@ For `TI_AS_OF=2026-11-30T21:00:00Z`:
 | Tue 1 Dec, minutes after | The adapter reads the account once, resolves the contract of every name it will mark (each ranked stock, SPY, IEF, SHY and the holdings: about 500 names, at most 40 requests a second, a slow answer asked once more), asks IBKR's last price for each under the same pace, and delivers the file with a mark and contract for each, before the session's close | `sudo journalctl -u ti-adapter@trad-ira -n 40 --no-pager`: `contracts resolved=N of M`, then `stream queued`; each `contract for X not resolved` names a stock that gets no mark |
 | Then | The engine decides the month, or withholds it with a stated reason; a dry-run records a synthetic cancel for each order it releases, so the buy phase is planned at the same close | the probe (I-8) again, with `--expect-batch`, on that morning's start or the adapter's journal since its start: its `latest decision` line |
 
-The slice is accepted when that first month-end is decided, or withheld
-with a stated reason (`stale-account-snapshot` without the proof by 09:00,
-`missing-universe`, `histories-missing`, and so on;
-`docs/manual/momentum.md`). The IRA's reporter and dashboard view are not
-part of this slice, so no page comes for a withheld IRA month yet: run the
-probe on the morning of 1 December and record its output.
+Run the probe that morning and record the decision or the reason it was
+withheld. The reporter [pages for a withheld rebalance](../manual/alerts-and-dashboard.md#what-pages-for-an-ira).
+The table illustrates a dry run. On the server the Traditional IRA
+decided that month in paper and its orders filled on 2026-12-01
+([Momentum](../manual/momentum.md#where-this-stands)).
 
 ## The Roth IRA and the measurement week
 
-Use the same Gateway and login as Boost and Traditional IRA (ADR 0026;
-owner decision 2026-10-28). The Roth adapter is client **13**, Traditional
-IRA is **12**, Boost is **11**. All remain dry-run. From the staged repository
-root on the server, install the new account's examples only when absent;
-never replace another account's configuration. Record the existing files'
+**Deferred. Stop here.** The Roth IRA is on hold. Provisioning supplies
+its dry-run template and enables its data and reporter timers. There is
+no [Roth Gateway](gateway-login.md#the-traditional-iras-gateway). Do not
+use either paper account's login or start a Roth engine or adapter.
+The rest of this section is the plan for a future three-account drill.
+
+The Roth adapter is client **13**, Traditional IRA is **12**, Boost is **11**.
+From the staged repository root on the server, install the new account's
+examples only when absent. Never replace another account's configuration.
+Record the existing files'
 checksums before and after, without printing their contents:
 
 ```bash
@@ -1279,7 +1288,7 @@ other two accounts; never copy their account values. Use a new Roth run
 name and its own starting-book approval. Warm it up before starting its
 adapter. Do not enable engines or adapters; each start remains the owner's
 step under ADR 0027. Enable and start `ti-flex@roth-ira.timer` once the
-account and shared Flex query credentials are ready (I-6). Restart any
+account and its own Flex query credentials are ready (I-6). Restart any
 already running Flex timers after installing their calendar drop-ins so
 the new schedule is in force.
 
@@ -1304,7 +1313,7 @@ L10).
 Then follow [Measuring the server](../manual/server.md#measuring-the-server)
 to install the memory recorder by hand, select seven UTC dates and enable
 its timer. Check the first JSONL record that same day with all three
-engines/adapters and the Gateway running. After the week, retain the JSONL,
+engines, adapters and their Gateways running. After the week, retain the JSONL,
 the report's peak/median figures, counts/gaps and schedule, and the owner's
 capacity decision. A missing day fails the report and requires a new
 recorded week; keep the failed one. No server upgrade, paper orders or
