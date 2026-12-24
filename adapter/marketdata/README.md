@@ -22,8 +22,9 @@ request and again just before installation. Both `--streams` and
 `--refetch-kind universe` are refused with `--refetch`.
 Check for later recordings **before** quarantine. If any exist or you
 cannot tell, leave the file in place and stop for a person. Ordinary
-backfill does not make this check, so stop both data timers before moving a
-file. Keep both jobs idle through the re-fetch and stopped on refusal. Retry
+backfill does not make this check, so stop every data timer (`ti-data.timer`
+and each `ti-data@*.timer`) before moving a file. Keep every data job idle
+through the re-fetch and stopped on refusal. Retry
 a bad Massive answer later. If the bars disagree, keep the quarantined file
 and the universe unchanged and stop for a person.
 

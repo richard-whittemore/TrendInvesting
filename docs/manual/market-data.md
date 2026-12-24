@@ -140,8 +140,11 @@ also pass the [encoder's checks](#checking-recordings-before-an-upgrade).
 A failed bar check stops publication. Recordings already made stay in place.
 Neither job replaces a bad recording. **Before moving a grouped file**, check
 for later `grouped_` or `universe_` recordings. If there is one, leave the
-file in place and stop for a person. Only `--refetch` makes that check.
-Ordinary backfill does not make that check and would fetch a moved file again at the next firing, so stop both data timers before moving it. Follow
+file in place and stop for a person, and do the same if you cannot tell
+(a recording whose name gives no valid date). Only `--refetch` makes that
+check: ordinary backfill would fetch a moved file again at its next firing,
+so stop every data timer (`ti-data.timer` and each `ti-data@*.timer`)
+before moving it. Follow
 [Re-fetching one grouped file](#re-fetching-one-grouped-file). Leave a bad
 `universe_` file in place for investigation.
 
@@ -1047,11 +1050,11 @@ in place. Follow [Recording](#recording) before retrying.
   For a confirmed closure never recorded, follow "A session the exchange
   cancels" above. If you quarantined a bad grouped file, follow
   [Re-fetching one grouped file](#re-fetching-one-grouped-file). Otherwise
-  restore it from the backup. Today the only
+  leave the folder unchanged and stop for a person. Today the only
   backup is Lightsail's daily snapshot: up to a day old, and restoring one
-  brings back the whole server as it was then, not one file
-  ([server](server.md), "Backups"). The same holds wherever this chapter
-  says "from the backup".
+  brings back the whole server as it was then, not one file, rolling back
+  both accounts' records ([server](server.md), "Backups"). The same caution
+  holds wherever this chapter says "from the backup".
 - **A history shorter than the indicators need** at the warm-up.
 - **The configuration is not usable**: "it is not a Boost configuration"
   (the engine's first input is another strategy's, or the file is), "warm_up_start
@@ -2308,8 +2311,8 @@ as that day's listing, changing the shared input the engines read
 `--refetch-kind universe` therefore fails without a request or a write.
 Recover the original listing from evidence.
 
-1. Stop both data timers and let running jobs finish. Keep both jobs idle
-   through step 2. Allow no starts by hand, warm-ups or retractions meanwhile.
+1. Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`) and
+   let running jobs finish. Keep every data job idle through step 2. Allow no starts by hand, warm-ups or retractions meanwhile.
    There is no lock between the last check and the install. If you cannot
    keep the jobs idle, stop for a person.
 
