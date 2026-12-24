@@ -425,6 +425,12 @@ type incidentSale struct {
 	// (restart.ReadEndState; ADR 0019, amended 2026-10-15).
 	refused map[string]bool
 	held    bool
+	// sales are the incident's sales this log planned; passed those whose
+	// retirement the log or the engine's rule refused and that no applied
+	// retirement has counted since (counted). The next sale planned spends
+	// the attempt for each one passed: it may have reached the venue
+	// (restart.ReadEndState, countPassed; ADR 0019, amended 2026-10-15).
+	sales, passed, counted map[string]bool
 }
 
 // approved takes the incident the run's approval carries in force. An
@@ -450,11 +456,46 @@ func (i *incidentSale) opened(recordID string) {
 // planned and withheld record an attempt of the incident's sale, and retired
 // takes back the one this log planned, when the engine applies the retirement
 // (targetweight.RetirementVerdict): any other leaves it spent (fail closed,
-// AGENTS.md).
+// AGENTS.md). Rules 1.41.0 and earlier could plan a later sale after a
+// refused retirement (targetweight.RulesVersion), so a sale planned after one
+// leaves the attempt spent for the rest of the log, whatever becomes of the
+// later sale, as the operator tool reads it (restart.ReadEndState).
 func (i *incidentSale) planned(p event.OrderPlannedPayload) {
 	if p.Sale != (event.SaleFigures{}) && i.id != "" && p.Tag == i.id {
+		for id := range i.passed {
+			if id != p.ClientOrderID {
+				i.count(id)
+				i.held = true
+			}
+		}
 		i.attempted, i.order = true, p.ClientOrderID
+		if i.sales == nil {
+			i.sales = map[string]bool{}
+		}
+		i.sales[p.ClientOrderID] = true
 	}
+}
+
+// refuse records that a retirement of the incident's sale id retired
+// nothing, unless an applied retirement counted the sale already.
+func (i *incidentSale) refuse(id string) {
+	if !i.sales[id] || i.counted[id] {
+		return
+	}
+	if i.passed == nil {
+		i.passed = map[string]bool{}
+	}
+	i.passed[id] = true
+}
+
+// count records that the incident's sale id is retired, and no longer
+// passed.
+func (i *incidentSale) count(id string) {
+	delete(i.passed, id)
+	if i.counted == nil {
+		i.counted = map[string]bool{}
+	}
+	i.counted[id] = true
 }
 
 func (i *incidentSale) withheld(p event.SaleWithheldPayload) {
@@ -464,13 +505,25 @@ func (i *incidentSale) withheld(p event.SaleWithheldPayload) {
 }
 
 func (i *incidentSale) retired(inputID string, p event.OrderRetiredPayload) {
-	if i.refused[p.ClientOrderID] && i.attempted && p.ClientOrderID == i.order {
-		i.held = true
-	}
-	if i.held || i.refused[p.ClientOrderID] {
+	id := p.ClientOrderID
+	if i.refused[id] {
+		i.refuse(id)
+		if i.attempted && id == i.order {
+			i.held = true
+		}
 		return
 	}
-	if i.retirements.Retire(inputID, p) && i.attempted && p.ClientOrderID == i.order {
+	if i.held {
+		return
+	}
+	if !i.retirements.Retire(inputID, p) {
+		i.refuse(id)
+		return
+	}
+	if i.sales[id] {
+		i.count(id)
+	}
+	if i.attempted && id == i.order {
 		i.attempted, i.order = false, ""
 	}
 }
@@ -493,6 +546,7 @@ func (i *incidentSale) refusedRetirement(e event.Envelope) {
 		i.refused = map[string]bool{}
 	}
 	i.refused[named.ClientOrderID] = true
+	i.refuse(named.ClientOrderID)
 	if i.attempted && named.ClientOrderID == i.order {
 		i.held = true
 	}

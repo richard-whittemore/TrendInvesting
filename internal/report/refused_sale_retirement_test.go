@@ -367,3 +367,95 @@ func TestAMarkTheToolCannotPlaceRefusesTheSalesRetirement(t *testing.T) {
 		})
 	}
 }
+
+// laterSale is the incident's sale client, planned and released on day n.
+func (s *stream) laterSale(n int, client string) {
+	s.salePlanned(n, client)
+	s.tagged(degradedIncident)
+	s.saleReleased(n, client, true)
+	s.tagged(degradedIncident)
+}
+
+// TestAnUnmarkedRetirementTheToolRefusesSpendsTheAttemptPastALaterSale: an
+// unmarked retirement of the incident's sale that the engine's own rule
+// refuses (targetweight.RetirementVerdict) retired nothing, and rules 1.41.0
+// and earlier could still plan a later sale after it. The operator tool then
+// holds the attempt spent by the earlier sale, whatever becomes of the later
+// one (restart.ReadEndState, countPassed), so no page says to add
+// -sale-attempted once the later sale is retired. The same holds for a
+// refused retirement of an earlier sale than the latest one planned (ADR
+// 0019, amended 2026-10-15; fail closed, AGENTS.md).
+func TestAnUnmarkedRetirementTheToolRefusesSpendsTheAttemptPastALaterSale(t *testing.T) {
+	for name, refused := range map[string]func(*stream){
+		"acknowledged": func(s *stream) {
+			s.lifecycle(0, "life:sub", "sale-1", event.OrderLifecycleStatusSubmitted)
+			s.retiredUnsent("sale-1", "joint")
+		},
+		"filled": func(s *stream) {
+			s.twFill(0, "fill:a", "sale-1", 5)
+			s.retiredUnsent("sale-1", "joint")
+		},
+		"an earlier sale's, acknowledged": func(s *stream) {
+			s.laterSale(0, "sale-0b")
+			s.lifecycle(0, "life:sub", "sale-1", event.OrderLifecycleStatusSubmitted)
+			s.retiredUnsent("sale-1", "joint")
+		},
+		"an earlier sale's, marked refused": func(s *stream) {
+			s.laterSale(0, "sale-0b")
+			s.retiredUnsent("sale-1", "joint")
+			s.markRetirement("sale-1", event.InputRefusedSchemaVersion)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			refused(s)
+			s.salePlanned(1, "sale-2")
+			s.tagged(degradedIncident)
+			s.saleReleased(1, "sale-2", true)
+			s.tagged(degradedIncident)
+			s.retiredUnsent("sale-2", "joint")
+			s.rejectedTwice()
+			if toolAddsTheFlag(t, s) {
+				t.Fatal("setup: the tool takes the attempt back")
+			}
+			checkJournalPagesAgreeWithTool(t, s)
+			envelopes, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSpent(t, "envelopes", pageOn(t, envelopes, "replan-withheld:"))
+		})
+	}
+}
+
+// TestARefusedRetirementLaterAppliedLeavesNothingSpent: a retirement of the
+// incident's sale refused only for naming another account retired nothing,
+// but a later one the engine applies retires the sale, so a sale planned
+// after it spends nothing for it, and the pages take the flag where the
+// operator tool does (restart.ReadEndState, countPassed;
+// targetweight.RetirementVerdict).
+func TestARefusedRetirementLaterAppliedLeavesNothingSpent(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.retiredUnsent("sale-1", "other")
+	s.retiredAgain(1, "sale-1")
+	s.laterSale(2, "sale-2")
+	s.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:sale-2", day(2), event.OrderRetiredPayload{
+		AccountID: "joint", ClientOrderID: "sale-2", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+		Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(2)})
+	s.rejectedTwice()
+	if !toolAddsTheFlag(t, s) {
+		t.Fatal("setup: the tool holds the attempt spent")
+	}
+	checkJournalPagesAgreeWithTool(t, s)
+	envelopes, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pageOn(t, envelopes, "replan-withheld:"), addsSaleAttempted) {
+		t.Error("envelopes: the tool accepts the flag, want the page to add it")
+	}
+}

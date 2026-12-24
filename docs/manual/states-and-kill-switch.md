@@ -846,7 +846,13 @@ account (for the Traditional IRA, see the end of this section):
    cannot be read still says to leave the flag out. A damaged mark beside
    another order's record does not stop the tool, so there the dashboard,
    like the tool, still lets the sale's own retirement take the attempt back,
-   beside its warning.
+   beside its warning. A retirement with no mark that the engine's own rule
+   still refuses (an order IBKR had acknowledged or filled, say) takes
+   nothing back either. Rules 1.41.0 and earlier could plan a later sale of
+   the incident after such a refused retirement, or after a marked one; once
+   they did, the earlier sale may have reached IBKR, so the attempt stays
+   spent for the rest of that log, even if the later sale is retired as never
+   sent. The page, like the tool, then says to leave the flag out.
 
    If your sale was not the incident's (an instrument outside a Degraded
    incident's scope, or an engagement's or an alarm's sale), leave the flag
