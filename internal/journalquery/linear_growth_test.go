@@ -25,9 +25,9 @@ func keysOf(n int) []byte { return make([]byte, n) }
 // TestGrowthOfRidesOutALoadBurst: a linear load that a burst of runner load
 // slows for longer than one measurement (seven timings of the larger input,
 // where one measurement takes five) is measured again and still counts as
-// linear, so the
-// linear-time checks guard the repeated-key read (docs/manual/journal-query.md,
-// "Refused reports") without failing on a busy machine.
+// linear, so the linear-time checks guard the repeated-key read
+// (docs/manual/journal-query.md, "Refused reports") without failing on a busy
+// machine.
 func TestGrowthOfRidesOutALoadBurst(t *testing.T) {
 	const n = 100
 	linear := func(keys int) time.Duration { return time.Duration(keys) * 10 * time.Microsecond }
