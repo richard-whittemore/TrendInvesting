@@ -424,10 +424,16 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Only presentation changes for link evidence with a completed IBC login;
 	// the host's incident, routing and clocks stay the same (docs/manual/server.md,
 	// "The Gateway is logged out" and "Gateway healer"; ADR 0019, "Alerting").
-	// The saved remedy alone establishes neither a three-hour loss at this
-	// firing nor which adapters are affected.
+	// The title and its refusal of a hand restart stay while the incident is
+	// open and IBC shows no logout. The three-hour sentence is said only when a
+	// qualifying three-hour loss establishes the outage at this firing
+	// (ev.out). The saved remedy alone establishes neither a current loss nor
+	// which adapters are affected, so it says only that the incident is open.
 	if h.IBKRUnreachable {
-		known := "The earlier IBKR link loss remains unresolved."
+		known := "The Gateway incident is still open. IBKR's servers were reported unreachable earlier in it, and IBC has shown no logout since."
+		if restartOut && !ev.ibkrUnreachable && !ev.out {
+			known += " The Gateway keeps failing to start."
+		}
 		if ev.ibkrUnreachable || ev.out {
 			known = "An adapter reports a lost IBKR link that has not been restored."
 			if ev.ibkrUnreachable && ev.out {

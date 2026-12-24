@@ -65,8 +65,10 @@ type gatewayEvidence struct {
 	// Only ibcOut establishes logout from IBC itself. An adapter loss can
 	// set out even when IBC's journal is silent (server.md, "The Gateway is logged out").
 	ibcOut bool
-	// ibkrUnreachable selects wording only, from this firing's evidence
-	// (docs/manual/server.md, "Gateway healer").
+	// ibkrUnreachable selects wording only, from this firing's evidence; it
+	// never changes detection (docs/manual/server.md, "Gateway healer"). The
+	// host record keeps the remedy it selected until the incident closes or
+	// ibcOut is seen.
 	// With IBC's newest login event a completed login, any adapter loss that no
 	// restoration, reconciliation or newer completed login has ended selects
 	// it, however young and across adapter starts: a start is not IBC logout
