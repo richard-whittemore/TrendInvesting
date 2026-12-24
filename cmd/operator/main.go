@@ -351,8 +351,9 @@ func install(path string, raw []byte, at time.Time) error {
 		return fmt.Errorf("operator: flush %s: %w", path, err)
 	case stepLink:
 		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("operator: %s already holds a record, which is never overwritten (ADR 0018): its name is the record's stated time, to the second, and its kind, so state a distinct time: "+
-				"run it again with -at a later second than %s that no record of this kind in the inbox states, or without -at once that second has passed", path, at.Format(time.RFC3339))
+			return fmt.Errorf("operator: %s already holds a record, which is never overwritten (ADR 0018); its name is the record's stated time, to the second, and its kind. "+
+				"It may be this same instruction, published by an earlier run whose flush failed: check it, the inbox and the run's durable log, and do not record it again if it is this same instruction. "+
+				"Only for a different instruction, run it again with -at a later second than %s that no record of this kind in the inbox states, or without -at once that second has passed", path, at.Format(time.RFC3339))
 		}
 		return fmt.Errorf("operator: install %s: %w", path, err)
 	default:
@@ -450,7 +451,10 @@ func approve(args []string, out io.Writer) error {
 		// A validated approval marshals (validated-payload-json).
 		raw, _ := json.MarshalIndent(approval, "", "  ")
 		if err := create(*outPath, append(raw, '\n')); err != nil {
-			return err
+			if !approvalWritten(err) {
+				return err
+			}
+			return errors.Join(describeFirstRun(out, approval, *outPath), err)
 		}
 		return describeFirstRun(out, approval, *outPath)
 	}
@@ -510,9 +514,22 @@ func approve(args []string, out io.Writer) error {
 	// A validated approval marshals (validated-payload-json).
 	raw, _ := json.MarshalIndent(approval, "", "  ")
 	if err := create(*outPath, append(raw, '\n')); err != nil {
-		return err
+		if !approvalWritten(err) {
+			return err
+		}
+		return errors.Join(describe(out, name, refusedSales.String(), end, approval, *outPath), err)
 	}
 	return describe(out, name, refusedSales.String(), end, approval, *outPath)
+}
+
+// approvalWritten reports whether create failed only after the whole
+// approval was at its name (its folder's flush failed). The approval is then
+// still printed, as what it states (a kill switch left engaged, a book, the
+// steps of a restart) is what the operator acts on, and the failure is
+// still returned.
+func approvalWritten(err error) bool {
+	var failed *publishError
+	return errors.As(err, &failed) && failed.step == stepSyncAfter
 }
 
 // startingBook reads the starting book from -positions, -cash and

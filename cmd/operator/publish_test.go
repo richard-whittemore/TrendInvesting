@@ -38,8 +38,9 @@ func approvalFolder(t *testing.T) (logPath, approvals string) {
 }
 
 // TestAnApprovalFailedBeforePublicationLeavesNothing: an approval is
-// evidence (ADR 0018), so a write or flush that fails leaves no file at its
-// name, and no temporary file behind, and nothing is reported written.
+// evidence (ADR 0018), so a flush of its contents that fails leaves no file
+// at its name, and no temporary file behind, and nothing is reported
+// written.
 func TestAnApprovalFailedBeforePublicationLeavesNothing(t *testing.T) {
 	original := flushFile
 	t.Cleanup(func() { flushFile = original })
@@ -116,12 +117,26 @@ func TestAnApprovalWhoseFolderFlushFailsSaysItIsWritten(t *testing.T) {
 
 	logPath, approvals := approvalFolder(t)
 	approval := filepath.Join(approvals, "a.json")
-	_, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", approval, "-at", at)
+	out, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", approval, "-at", at)
 	if err == nil || !strings.Contains(err.Error(), "the approval is already written at "+approval) {
 		t.Errorf("err %v, want it to say the approval is already written", err)
 	}
 	if names := folderNames(t, approvals); len(names) != 1 || names[0] != "a.json" {
 		t.Errorf("the approvals folder holds %v, want only a.json", names)
+	}
+	// The approval is whole at its name, so what it states is still printed:
+	// here the kill switch the run left engaged.
+	if !strings.Contains(out, "wrote "+approval) || !strings.Contains(out, "the kill switch was engaged when it ended") {
+		t.Errorf("printed %q, want the approval's description despite the failed folder flush", out)
+	}
+
+	first := filepath.Join(approvals, "first.json")
+	out, err = invoke(t, "approve", "-first-run", "-account", "joint", "-by", "owner", "-positions", "SPY=7", "-cash", "100", "-currency", "USD", "-out", first, "-at", at)
+	if err == nil || !strings.Contains(err.Error(), "the approval is already written at "+first) {
+		t.Errorf("first run: err %v, want it to say the approval is already written", err)
+	}
+	if !strings.Contains(out, "holdings SPY 7") || !strings.Contains(out, "wrote "+first) {
+		t.Errorf("first run: printed %q, want the book and the approval's path despite the failed folder flush", out)
 	}
 }
 
@@ -134,8 +149,16 @@ func TestARecordCollisionSaysHowToStateADistinctTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := invoke(t, args...)
-	if err == nil || !strings.Contains(err.Error(), "-at a later second than "+at) || strings.Contains(err.Error(), "record it again a second later") {
-		t.Errorf("err %v, want advice to state -at a later second", err)
+	if err == nil || strings.Contains(err.Error(), "record it again a second later") {
+		t.Fatalf("err %v, want the collision refused without the old advice", err)
+	}
+	// The record already there may be this same instruction, linked by an
+	// earlier run whose flush failed: recording it again at another time
+	// would deliver it twice, so the check comes before the new time.
+	msg := err.Error()
+	check, again := strings.Index(msg, "do not record it again if it is this same instruction"), strings.Index(msg, "-at a later second than "+at)
+	if check < 0 || again < 0 || check > again || !strings.Contains(msg, "check it, the inbox and the run's durable log") {
+		t.Errorf("err %v, want it to say to check the record there, and not to record the same instruction again, before advising a later -at", err)
 	}
 }
 
