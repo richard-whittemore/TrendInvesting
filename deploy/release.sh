@@ -2262,6 +2262,9 @@ write_state previous "$cur" || exit 1
 # Before $prev is the current build: keep_uncarried never replaces a copy kept
 # with that one, so a later failed install would put these old ones back.
 drop_kept "$prev"
+# The copies are gone from the disk before current names the build, as in
+# put_back and the settle step, or a power cut could bring them back.
+flush "$releases/$prev" || die "ALERT: the folder $releases/$prev could not be forced to disk after the copies kept with it were removed, so the records still name $cur and $releases/installing is kept: the rollback counts as unfinished. Check the disk, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
 write_state current "$prev" || exit 1
 finish=$prev
 if test "$prev" = initial; then finish='<tag>'; fi

@@ -3830,6 +3830,23 @@ says "$what" "finish it: sudo ti-release v1.0.0, which finishes the rollback"
 if grep -qF "roll back again" "$work/out"; then fail "$what says to roll back again: $(cat "$work/out")"; fi
 expect "$what: finished" 0 "$(run v1.0.0)"
 expect "$what: current after it" v1.0.0 "$(state current)"
+# A rollback whose build's folder cannot be forced to disk once the copies kept
+# with that build are gone: they could come back after a power cut while
+# current names the build, so it is not recorded and the mark stays; the run
+# after it settles it.
+what="a rollback whose folder cannot be flushed after its kept copies are dropped"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --rollback)"
+says "$what" "the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after the copies kept with it were removed"
+expect "$what: current" v1.3.0 "$(state current)"
+expect "$what: the mark" marked "$(marked)"
+test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "$what: a used copy was left"
+expect "$what: the next run" 1 "$(run --rollback)"
+says "$what: the next run" "now recorded as the current build"
+expect "$what: current after the next run" v1.1.0 "$(state current)"
 
 for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
   # shellcheck disable=SC2086  # the arguments are split on purpose
