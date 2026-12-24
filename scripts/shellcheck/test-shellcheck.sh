@@ -118,8 +118,10 @@ check_line=$(printf '%s\n' "$steps" | grep -n 'make check-main' | head -n 1 | cu
 
 # A push to a pull request cancels the unfinished jobs of the head it replaced,
 # and marking a draft ready cancels its light-set jobs, which the full run
-# repeats. No other event cancels a job: a reopened pull request's jobs are for
-# the same head, and they and a run on main have groups of their own. A pull
+# repeats; a re-run keeps its event, so re-running an older run does the same
+# to the newer run, which only blocks the merge. No other event cancels a job:
+# a reopened pull request's jobs are for the same head, and they and a run on
+# main have groups of their own. A pull
 # request's groups are on the jobs and never on the whole workflow or on `go`:
 # `go` always runs, so a cancelled run would last until `go` got a runner, and
 # the new head's jobs would wait for it (docs/development.md, "Local checks").

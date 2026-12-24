@@ -327,15 +327,43 @@ def expected_check_text():
 
 
 # The expression syntax ci.yml's conditions, names and concurrency settings use, and its Python spelling, so a
-# test can evaluate each for an event; any other token is refused (docs/development.md, "What CI runs").
+# test can evaluate each for an event; any other token is refused, `!` among them, since GitHub binds it tighter
+# than `==` and Python's `not` looser (docs/development.md, "What CI runs"; GitHub Docs, "Evaluate expressions in
+# workflows and actions", "Operators").
 EXPRESSION_TOKEN = re.compile(r"\s+|github\.event_name|github\.event\.action|github\.event\.pull_request\.draft"
                               r"|github\.event\.pull_request\.number|github\.run_id|github\.ref|matrix\.shard"
-                              r"|always\(\)|true|false|'[a-z_ ()]*'|==|!=|!|&&|\|\||\(|\)")
+                              r"|always\(\)|true|false|'[a-z_ ()]*'|==|!=|&&|\|\||\(|\)")
 PYTHON_SPELLING = {"github.event_name": "event_name", "github.event.action": "action",
                    "github.event.pull_request.draft": "draft", "github.event.pull_request.number": "number",
                    "github.run_id": "run_id", "github.ref": "ref", "matrix.shard": "shard", "always()": "True",
-                   "true": "True", "false": "False",
-                   "&&": "and", "||": "or", "!": "not"}
+                   "true": "true_", "false": "false_",
+                   "&&": "and", "||": "or"}
+
+
+class Operand:
+    """A context value or boolean literal. GitHub coerces null and false both to 0 for == and !=, Python does
+    not, so comparing null with a boolean is refused rather than mis-read (GitHub Docs, "Evaluate expressions
+    in workflows and actions", "Operators")."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def compared(self, other):
+        other = other.value if isinstance(other, Operand) else other
+        if {type(self.value), type(other)} == {type(None), bool}:
+            raise ValueError(f"null compared with a boolean: {self.value!r}, {other!r}")
+        return other
+
+    def __eq__(self, other):
+        return self.value == self.compared(other)
+
+    def __ne__(self, other):
+        return self.value != self.compared(other)
+
+    def __bool__(self):
+        return bool(self.value)
+
+    __hash__ = None
 
 
 def evaluate(expression, event):
@@ -349,7 +377,9 @@ def evaluate(expression, event):
         at = token.end()
         if not token.group(0).isspace():
             words.append(PYTHON_SPELLING.get(token.group(0), token.group(0)))
-    return eval(" ".join(words), {"__builtins__": {}}, dict(event))
+    names = {name: Operand(value) for name, value in dict(event, true_=True, false_=False).items()}
+    found = eval(" ".join(words), {"__builtins__": {}}, names)
+    return found.value if isinstance(found, Operand) else found
 
 
 def interpolate(text, event):
@@ -860,6 +890,39 @@ class CIJobsTest(unittest.TestCase):
             with self.subTest(expression=expression):
                 with self.assertRaises(ValueError):
                     evaluate(expression, push_event())
+
+    def test_the_expression_reader_refuses_what_python_would_read_differently_from_github(self):
+        # GitHub's `!` binds tighter than `==`, Python's `not` looser; and GitHub coerces null and false both to
+        # 0, so null == false there, never in Python. Refused rather than mis-read (GitHub Docs, "Evaluate
+        # expressions in workflows and actions", "Operators").
+        for expression, event in (("${{ !github.event.pull_request.draft }}", pull_request_event("opened", True)),
+                                  ("${{ !github.event.action == 'opened' }}", pull_request_event("opened", True)),
+                                  ("${{ github.event.pull_request.draft == false }}", push_event()),
+                                  ("${{ github.event.pull_request.draft != true }}", push_event()),
+                                  ("${{ false == github.event.pull_request.draft }}", push_event())):
+            with self.subTest(expression=expression):
+                with self.assertRaises(ValueError):
+                    evaluate(expression, event)
+        # A boolean compared with a boolean, and null with a string, mean the same in both.
+        self.assertTrue(evaluate("${{ github.event.pull_request.draft != true }}",
+                                 pull_request_event("opened", False)))
+        self.assertFalse(evaluate("${{ github.event.action == 'opened' }}", push_event()))
+
+    def test_re_running_an_older_run_of_the_pull_request_can_only_fail_the_newer_runs_go(self):
+        # A re-run keeps its run's payload, so a re-run draft `synchronize` run, or one delivered after the
+        # mark-ready run, joins the ready run's groups as a canceller (docs/development.md, "Local checks").
+        found = jobs(self.workflow)
+        light = {(name, None) for name in LIGHT_SET_JOBS}
+        ready = pull_request_event("ready_for_review", False, run_id=2)
+        for draft in (True, False):
+            older = pull_request_event("synchronize", draft, run_id=1)
+            with self.subTest(draft=draft):
+                cancelled = cancelled_by(found, ready, older)
+                self.assertEqual(cancelled, light if draft else set(job_groups(found, ready)))
+                good = dict.fromkeys(RESULTS, "success")
+                for job in sorted({name for name, _ in cancelled} & RESULTS.keys()):
+                    with self.subTest(draft=draft, cancelled=job):
+                        self.assertFalse(self.gate_passes(ready, dict(good, **{job: "cancelled"})))
 
     def test_adapter_test_runs_both_adapter_suites(self):
         self.assertEqual(adapter_suites(self.makefile), ADAPTER_SUITES)

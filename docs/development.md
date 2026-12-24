@@ -123,10 +123,17 @@ merge (`AGENTS.md`, rule 2); a draft runs the light set only ("What CI runs"). A
 new push cancels the unfinished jobs of the head it replaced, whose `go` check
 then fails; the merge reads only the current head's result. Marking a draft
 ready for review cancels the unfinished light-set jobs of its last run, which
-the full run repeats on the same head; that run's check also fails, which can
-only hold a merge back. No other event cancels a job. Don't re-run a replaced
-head's run by hand while the current head's is going: it would cancel the
-current head's jobs, whose `go` would then fail until they are run again.
+the full run repeats on the same head; that run's `go (draft)` check also
+fails, which can only hold a merge back. Only a run for a push to the pull
+request (`synchronize`) or for marking it ready (`ready_for_review`) cancels a
+job, and only an unfinished job of an earlier run of the same pull request; an
+`opened` or `reopened` run, an edit and a push to `main` cancel none. A re-run
+keeps its run's event, so re-running an older run of the pull request, a
+replaced head's or the draft run of the current head, cancels the unfinished
+jobs of the newer run, whose `go` then fails. The same happens when a push and
+an immediate mark-ready reach CI in the opposite order. Either way it only
+blocks the merge, never passes one; the remedy is to re-run the latest run, or
+to push again.
 
 On `main`, one CI run goes at a time and one waits. A run that has started is
 never cancelled; a waiting one is dropped when a newer merge's run arrives. So
@@ -260,7 +267,7 @@ waits until the pull request can merge:
 
 | Set | Jobs | Runs on |
 |---|---|---|
-| light | `go-amd64` (all of `make check-main`: lint and the race-enabled Go tests among it), `workflow-and-shell-lint`, `rule-surface-append-only`, and `go` | every run |
+| light | `go-amd64` (all of `make check-main`: lint and the race-enabled Go tests among it), `workflow-and-shell-lint`, `rule-surface-append-only`, and `go` | every run; `rule-surface-append-only` on a pull request only, skipped on a push to `main` |
 | full | `go-arm64`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
 
 A draft's push starts four jobs. Marking the pull request ready for review
