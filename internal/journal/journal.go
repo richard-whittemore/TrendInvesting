@@ -288,7 +288,8 @@ func Write(w io.Writer, header Header, entries []Entry) error {
 // scan: bufio.Scanner holds a line and its newline together within
 // maxLineBytes, so the newline counts against the bound. The writer refuses
 // at the reader's bound, never past it, so it never writes a journal no
-// verifier can read (ADR 0017, fail closed).
+// verifier can read (ADR 0027: the 8 MiB line bound a reader needs to
+// resist a corrupt file).
 func writeLine(w *bufio.Writer, v any, what string) error {
 	// ADR 0017 hashes the payload bytes as supplied; encodeLine keeps them
 	// compact and unescaped.

@@ -203,8 +203,9 @@ func (l *LogWriter) Append(group []Entry) error {
 		if err != nil {
 			return err
 		}
-		// A longer line would be committed and its decisions released, then
-		// the log refused as damaged on restart.
+		// A line longer than RecoverLog reads (maxLineBytes before its
+		// newline) would be committed and its decisions released, then the
+		// log refused as damaged on restart.
 		if err := checkLogLine(encoded, fmt.Sprintf("entry %d of a durable log group", sequence-l.sequence)); err != nil {
 			return err
 		}
