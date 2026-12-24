@@ -389,9 +389,10 @@ func datedByDayAlone(at time.Time) bool {
 // currency, the difference's (which Classify finds unverifiable: ADR 0019,
 // "Explained means"), or a sum that does not fit an int64, is an error (ADR
 // 0019, amended 2026-10-21 and 2026-12-04). A cost whose amount could not be
-// read carries 0 cents and its CashFault: it is that error, never a real 0
-// passed over, counted or not, so another change cannot be taken as the
-// whole explanation.
+// read carries 0 cents and its CashFault: in the window, counted or not, it
+// is that error, never a real 0 passed over, so another change cannot be
+// taken as the whole explanation. A fill's own commission, and a counted
+// cost now dated outside the window, add nothing whatever their amount.
 func TransfersIn(changes []Change, from, to time.Time, counted map[string]int64, currency string) (sum int64, ids []string, err error) {
 	ids = []string{}
 	matched := fillCommissions(changes)
