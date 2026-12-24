@@ -1310,10 +1310,11 @@ func alerts(account string) Alert {
 // "Alert class index": a row is an alert cell and a paging class cell, and the
 // class cell begins "Class: " and one supported class. The class ends the cell
 // or is followed by ". " or "; " and a qualification. A qualification names no
-// class, apart from the conditional one written here in full.
+// class, apart from the conditional one written here in full. The alert cell
+// names no class and has no word "class", so a row states one class.
 func alertRowHasClass(row string) bool {
 	c := cells(row)
-	if len(c) != 2 {
+	if len(c) != 2 || pagingClassName.MatchString(c[0]) || pagingClassWord.MatchString(c[0]) {
 		return false
 	}
 	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
@@ -1325,11 +1326,12 @@ func alertRowHasClass(row string) bool {
 
 var (
 	pagingClassCell = regexp.MustCompile(`^Class: (?:capital-safety|operational)(?:[.;] +(\S.*))?$`)
-	pagingClassName = regexp.MustCompile(`(?i)\bclass:|capital-safety|\boperational\b`)
+	pagingClassWord = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])class(?:[^\p{L}\p{N}]|$)`)
+	pagingClassName = regexp.MustCompile(`(?i)class[\s\p{Z}]*:|capital[\s\p{Z}\p{Pd}\p{Cf}_\x{2212}]*safety|(?:^|[^\p{L}\p{N}])operational`)
 )
 
 func TestAnAlertRowWithoutAClassFails(t *testing.T) {
-	if alertRowHasClass("| `alert` | does something | read the capital-safety chapter |") {
+	if alertRowHasClass("| `alert` | does something; read the capital-safety chapter |") {
 		t.Fatal("accepted a row without a class")
 	}
 	for _, class := range []string{"capital-safety", "operational"} {
@@ -1356,6 +1358,17 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"| `alert` | Class: capital-safety; operational |",
 		"| `alert` | " + conditional + " or operational |",
 		"| `alert` | does something | Class: operational |",
+		"| `alert` | Class: operational; also capital safety |",
+		"| `alert` | Class: operational; also capital\u2011safety |",
+		"| `alert` | Class: operational; also capital\u2212safety |",
+		"| `alert` | Class: operational; also Capital_Safety |",
+		"| `alert` | Class: operational; also capitalsafety |",
+		"| `alert` | Class: operational. Class : urgent |",
+		"| `alert` | Class: capital-safety; operationally |",
+		"| `alert` | Class: capital-safety; Operational_only |",
+		"| `alert` Class: operational | Class: capital-safety |",
+		"| `alert` (operational) | Class: capital-safety |",
+		"| `alert` class | Class: capital-safety |",
 	} {
 		if alertRowHasClass(row) {
 			t.Errorf("accepted a malformed row: %s", row)
