@@ -22,7 +22,8 @@ import (
 // treated as a named field, since sorting it away would report the wrong
 // element as "the same". Want and Got are the two values found there,
 // decoded from JSON: a number is a float64 when float64 holds its value
-// exactly and otherwise a json.Number holding its exact literal (see
+// exactly — and, for two numbers compared, the other's too — and otherwise
+// a json.Number holding its exact literal (see
 // envelopeTree, diffNumber and normalizeLoneNumber); an object or array is
 // the decoded map[string]any or []any, whose numbers are still json.Number
 // and are rendered by encodeValue by that same float64-when-exact rule; and
@@ -178,7 +179,10 @@ func diffAny(path string, want, got any) (foundPath string, wantVal, gotVal any,
 	if reflect.DeepEqual(want, got) {
 		return "", nil, nil, false
 	}
-	return path, want, got, true
+	// A pair of different JSON types (a number against null, a string, an
+	// object or an array) has no counterpart number to weigh a lossy
+	// conversion against, so each side is rendered as a lone value.
+	return path, normalizeLoneNumber(want), normalizeLoneNumber(got), true
 }
 
 // diffNumber compares two decoded JSON numbers and reports the pair in the
@@ -505,9 +509,10 @@ func renderValue(v any) string {
 // whole, and each member goes through normalizeLoneNumber first, so every
 // number inside it renders exactly as the same number reported on its own:
 // as its float64 value through CanonicalBytes when float64 holds it
-// exactly, and as its exact literal digits when float64 would lose them. Objects are written
-// with their keys in sorted order and each key and leaf through
-// CanonicalBytes, the same order and string encoding canonicalJSON uses.
+// exactly, and as its exact literal digits when float64 would lose them.
+// Objects are written with their keys in sorted order and each key and leaf
+// through CanonicalBytes, the same order and string encoding canonicalJSON
+// uses.
 // Invariant: no configuration or journal hash passes through encodeValue.
 func encodeValue(v any) json.RawMessage {
 	switch t := v.(type) {

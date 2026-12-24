@@ -948,9 +948,11 @@ func TestDiffDistinguishesAnAbsentFieldFromItsOwnMarkerText(t *testing.T) {
 // present on one side only can be a whole object or array, and the numbers
 // inside it are decoded as json.Number like every other payload number
 // (envelopeTree). Both renderings — String and MarshalJSON — must show each
-// of them as a JSON number with its exact literal digits: never quoted as a
-// string, which would misstate its JSON type, and never passed through
-// float64, which would turn 9007199254740993 (2^53+1) into 9007199254740992.
+// of them as a JSON number, never quoted as a string, which would misstate
+// its JSON type: as its float64 value when float64 holds it exactly (123.456,
+// 0.1, 2.75), and as its exact literal digits when float64 would lose them
+// (9007199254740993, 2^53+1, which float64 would turn into
+// 9007199254740992).
 func TestDiffRendersNumbersInsideAnAbsentCompositeAsExactJSONNumbers(t *testing.T) {
 	t.Parallel()
 
@@ -1116,12 +1118,13 @@ func TestDiffRendersAWalkedCompositeInTheCanonicalForm(t *testing.T) {
 	})
 
 	cases := []struct {
-		name string
-		want string
-		got  string
+		name        string
+		want        string
+		got         string
+		gotRendered string
 	}{
 		{name: "absent on the other side", want: `{"x":` + composite + `}`, got: `{}`},
-		{name: "faces a scalar on the other side", want: `{"x":` + composite + `}`, got: `{"x":5}`},
+		{name: "faces a scalar on the other side", want: `{"x":` + composite + `}`, got: `{"x":5.0}`, gotRendered: "5"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1142,6 +1145,83 @@ func TestDiffRendersAWalkedCompositeInTheCanonicalForm(t *testing.T) {
 			if line := report.String(); !strings.Contains(line, "want "+canonical+",") {
 				t.Fatalf("String() = %q, want it to show want as the canonical form %s", line, canonical)
 			}
+			if tc.gotRendered != "" {
+				if line := report.String(); !strings.HasSuffix(line, "got "+tc.gotRendered) {
+					t.Fatalf("String() = %q, want got rendered as %s", line, tc.gotRendered)
+				}
+			}
 		})
+	}
+}
+
+// TestDiffNormalisesANumberFacingAnotherJSONType: a number reported against
+// a value of another JSON type is rendered as a lone number is
+// (normalizeLoneNumber), on whichever side it sits.
+func TestDiffNormalisesANumberFacingAnotherJSONType(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, want, got, wantRendered, gotRendered string
+	}{
+		{name: "number against null", want: `{"s":1.50}`, got: `{"s":null}`, wantRendered: "1.5", gotRendered: "null"},
+		{name: "object against number", want: `{"x":{"a":1.0}}`, got: `{"x":1.0}`, wantRendered: `{"a":1}`, gotRendered: "1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			report, err := replay.Diff(
+				[]event.Envelope{fieldEnvelope("d-1", 1, tc.want)},
+				[]event.Envelope{fieldEnvelope("d-1", 1, tc.got)},
+			)
+			if err != nil {
+				t.Fatalf("Diff() error = %v", err)
+			}
+			if report == nil {
+				t.Fatal("Diff() = nil, want a report")
+			}
+			encoded, err := json.Marshal(report)
+			if err != nil {
+				t.Fatalf("json.Marshal(report) error = %v", err)
+			}
+			var decoded struct {
+				Want json.RawMessage `json:"want"`
+				Got  json.RawMessage `json:"got"`
+			}
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				t.Fatalf("json.Unmarshal(encoded) error = %v", err)
+			}
+			if string(decoded.Want) != tc.wantRendered || string(decoded.Got) != tc.gotRendered {
+				t.Fatalf("MarshalJSON want/got = %s/%s, want %s/%s", decoded.Want, decoded.Got, tc.wantRendered, tc.gotRendered)
+			}
+			line := report.String()
+			if !strings.Contains(line, "want "+tc.wantRendered+", got "+tc.gotRendered) {
+				t.Fatalf("String() = %q, want want %s, got %s", line, tc.wantRendered, tc.gotRendered)
+			}
+		})
+	}
+}
+
+// TestDiffRendersNumbersDirectlyInsideAnArrayAsLoneNumbers: an array
+// reported whole renders each number member as a lone number is: float64
+// when exact (1.0 as 1, 1E+2 as 100), the literal when float64 would lose it.
+func TestDiffRendersNumbersDirectlyInsideAnArrayAsLoneNumbers(t *testing.T) {
+	t.Parallel()
+
+	report, err := replay.Diff(
+		[]event.Envelope{fieldEnvelope("d-1", 1, `{"a":[1.0,1E+2,9007199254740993]}`)},
+		[]event.Envelope{fieldEnvelope("d-1", 1, `{}`)},
+	)
+	if err != nil {
+		t.Fatalf("Diff() error = %v", err)
+	}
+	if report == nil {
+		t.Fatal("Diff() = nil, want a report")
+	}
+	const want = "[1,100,9007199254740993]"
+	if side := presentSide(t, report); side != want {
+		t.Fatalf("MarshalJSON present side = %s, want %s", side, want)
+	}
+	if line := report.String(); !strings.Contains(line, want) {
+		t.Fatalf("String() = %q, want it to contain %s", line, want)
 	}
 }
