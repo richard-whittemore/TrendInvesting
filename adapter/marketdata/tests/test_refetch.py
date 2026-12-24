@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from marketdata import __main__ as cli
 from marketdata import encode, history, massive, record, steps, tidata
 from marketdata.tests.test_marketdata import FakeOpener, grouped
 from marketdata.tests.test_tidata import BASE, WARM, SYNTHETIC_VALUE, Job, after_settle
@@ -94,13 +95,41 @@ class RefetchTest(unittest.TestCase):
         self.credential.write_text("OTHER=anything\nMASSIVE_API_KEY=\n")
         self.refused("MASSIVE_API_KEY")
 
+    def test_both_commands_refuse_bad_grouped_fields_without_echoing_them(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        first, second = self.body["results"]
+        for body, rejected, reason in (
+                (dict(self.body, adjusted=url), url, "expected adjusted=false"),
+                (grouped(first, dict(second, t=url)), url, "bar 1 has a timestamp t that is not an integer"),
+                (grouped(first, dict(second, t=10**30)), str(10**30), "bar 1 has an out-of-range timestamp t"),
+                (grouped(first, dict(second, T=url, t=0)), url, "bar 1 timestamp t"),
+                (grouped(dict(first, T=url), dict(second, T=url)), url, "bar 1 has a missing or repeated ticker T"),
+                (grouped(first, dict(second, T=[url])), url, "bar 1 requires a nonblank ticker T")):
+            with self.subTest(command="marketdata", reason=reason):
+                client = massive.Client(SYNTHETIC_VALUE, opener=FakeOpener(body))
+                with (mock.patch.object(massive, "load_key", return_value=SYNTHETIC_VALUE),
+                      mock.patch.object(massive, "Client", return_value=client),
+                      mock.patch("logging.basicConfig"), mock.patch("sys.stderr", io.StringIO()) as err):
+                    status = cli.main(["universe", "--asof", str(DAY), "--out", str(self.data)])
+                self.assertEqual(status, 1)
+                self.assertFalse(self.path.exists())
+                self.assertNotIn(rejected, err.getvalue())
+                self.assertIn(reason, err.getvalue())
+            with self.subTest(command="ti-data", reason=reason):
+                self.body = body
+                status, out, err = self.refetch()
+                self.assertEqual((status, out), (1, ""))
+                self.assertFalse(self.path.exists())
+                self.assertNotIn(rejected, err)
+                self.assertIn(reason, err)
+
     def test_bad_answer_leaves_no_recording_or_directory(self):
         good = self.body
         other = good["results"][1]
         for body, reason in (
                 (dict(good, adjusted=True), "expected adjusted=false"),
                 (dict(good, results=[good["results"][0], dict(other, t=0)]), "expected 2026-03-10"),
-                (dict(good, results=[good["results"][0], dict(other, t=SYNTHETIC_VALUE)]), "invalid timestamp"),
+                (dict(good, results=[good["results"][0], dict(other, t=SYNTHETIC_VALUE)]), "timestamp t that is not an integer"),
                 (dict(good, results=[], resultsCount=0), "no bars"),
                 (dict(good, resultsCount=1), "invalid resultsCount"),
                 (403, "HTTP 403")):

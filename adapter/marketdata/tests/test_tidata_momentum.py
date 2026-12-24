@@ -856,6 +856,47 @@ class RankerConfigurationTest(unittest.TestCase):
 
 
 class ExclusionReportTest(unittest.TestCase):
+    def test_exclusion_does_not_print_an_untrusted_ticker_as_a_label(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            build(job.data)
+            path = job.data / "universe_2026-11-30.json"
+            rec = record.read(path)
+            path.unlink()
+            next(row for row in rec["bars"] if row["T"] == "DDD").update(T=url, c=None)
+            next(row for row in rec["tickers"] if row["ticker"] == "DDD").update(ticker=url)
+            record.write(job.data, rec)
+            status, out, err = job.main(after_settle(D(2026, 11, 30)), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertNotIn(url, out + err)
+            self.assertIn("excluded [nonstandard ticker] from 2026-11-30", err)
+
+    def test_published_exclusion_names_the_bad_close_without_printing_the_key(self):
+        from marketdata.tests.test_encode import rewrite
+        day = D(2026, 11, 27)
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            build(str(job.data))
+            rewrite(job.data, "grouped", str(day), "DDD", c=SYNTHETIC_VALUE)
+            status, out, err = job.main(after_settle(day), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertTrue(job.path(day).is_file())
+            self.assertNotIn(SYNTHETIC_VALUE, out + err)
+            self.assertRegex(err, r"ti-data: excluded DDD from 2026-11-27 to 2026-11-27 .*close is not a positive finite number")
+
+    def test_exclusion_masks_the_key_even_in_the_ticker(self):
+        from marketdata.tests.test_encode import break_bar
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            job.env_file.write_text("MASSIVE_API_KEY=DDD\n")
+            build(str(job.data))
+            break_bar(str(job.data), "2026-11-27", "DDD")
+            status, _, err = job.main(after_settle(D(2026, 11, 27)), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertIn("ti-data: excluded [MASSIVE_API_KEY] from", err)
+            self.assertNotIn("DDD", err)
+
     def test_a_member_left_out_for_bad_data_is_named_on_stderr(self):
         from marketdata.tests.test_encode import break_bar
         with tempfile.TemporaryDirectory() as root:

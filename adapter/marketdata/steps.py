@@ -14,6 +14,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import os
+import re
 import time
 import zoneinfo
 
@@ -22,6 +23,7 @@ from .massive import MarketDataError
 
 NEW_YORK = zoneinfo.ZoneInfo("America/New_York")
 SOURCE = "massive"
+PLAIN_TICKER = re.compile(r"[A-Z][A-Z0-9.\-]{0,9}")
 # A session is recorded only this long after its close, so intraday or
 # not-yet-final bars are never recorded as the day's close (a recording is
 # immutable). Massive's end-of-day aggregates are final well within it.
@@ -66,29 +68,37 @@ def require_settled(session, now=_now, settle=SETTLE):
 def _check_raw_bars(bars, adjusted, session, label):
     """Check every whole-market bar before filtering (manual, Market data, Recording)."""
     if adjusted is not False:
-        raise MissingData("{}: expected adjusted=false, got {!r}".format(label, adjusted))
+        raise MissingData("{}: expected adjusted=false".format(label))
     if not isinstance(bars, list):
         raise MissingData("{}: expected a list of bars".format(label))
     for index, row in enumerate(bars):
         stamp = row.get("t") if isinstance(row, dict) else None
         if type(stamp) is not int:
-            raise MissingData("{}: bar {} has invalid timestamp t={!r}".format(label, index, stamp))
+            raise MissingData("{}: bar {} has a timestamp t that is not an integer".format(label, index))
         try:
             day = _bar_day(row)
         except (OverflowError, OSError, ValueError):
-            raise MissingData("{}: bar {} has invalid timestamp t={!r}".format(label, index, stamp)) from None
+            raise MissingData("{}: bar {} has an out-of-range timestamp t (expected Unix milliseconds)".format(
+                label, index)) from None
         if day != session:
-            raise MissingData("{}: bar {} ({}) timestamp t={} is {} in New York, expected {}".format(
-                label, index, row.get("T"), stamp, day, session))
+            raise MissingData("{}: bar {} timestamp t is {} in New York, expected {}".format(
+                label, index, day, session))
+
+
+def ticker_label(ticker):
+    """Limit diagnostic labels without filtering the whole-market listing (manual, Market data, Recording)."""
+    return ticker if isinstance(ticker, str) and PLAIN_TICKER.fullmatch(ticker) else "[nonstandard ticker]"
 
 
 def check_bar_ticker(label, ticker, seen, error):
     """Raise ``error`` for a bar row's ticker that is missing, blank (empty or
     only white space, as the Massive page check refuses it) or already in
     ``seen``: the one ticker rule for fetched and recorded bars (manual,
-    Market data, Recording)."""
+    Market data, Recording). Each preceding bar added one unique ticker,
+    so the size of seen is the zero-based row index."""
     if not massive._text(ticker) or ticker in seen:
-        raise error("{} holds a missing or repeated ticker {!r}".format(label, ticker))
+        raise error("{}: bar {} has a missing or repeated ticker T (expected unique nonblank text)".format(
+            label, len(seen)))
     seen.add(ticker)
 
 
@@ -168,12 +178,22 @@ def fetch_context(label):
         raise type(e)("{}: {}".format(label, e), status=e.status) from None
 
 
+def bar_instruments(instruments):
+    """Check the entire list before any request, including session lookup (manual, Market data, Recording)."""
+    instruments = tuple(instruments)
+    if not instruments:
+        raise MissingData("no instruments configured")
+    for index, sym in enumerate(instruments):
+        if not isinstance(sym, str) or not PLAIN_TICKER.fullmatch(sym):
+            raise MissingData("configured instrument {} must be a plain ticker".format(index))
+    return instruments
+
+
 def fetch_bars(client, instruments, session, lookback_days=400, now=_now):
     """Daily bars for ``instruments`` ending at ``session``: raw, split-adjusted
     and dividend events. Every instrument must have the session's bar in both
     views, or the whole step fails."""
-    if not instruments:
-        raise MissingData("no instruments configured")
+    instruments = bar_instruments(instruments)
     first = session - dt.timedelta(days=lookback_days)
     out = {}
     for sym in instruments:

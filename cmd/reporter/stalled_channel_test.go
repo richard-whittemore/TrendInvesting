@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -130,13 +132,28 @@ const (
 // second firing in the same directory uses both delivery records.
 func phoneFiring(t *testing.T, dir string, at time.Time, transport http.RoundTripper) error {
 	t.Helper()
+	return loadedPhoneFiring(t, dir, at, transport, 0)
+}
+
+// loadedPhoneFiring is phoneFiring on a loaded machine: each unit check
+// takes at least loaded, as a busy test runner's process starts can.
+func loadedPhoneFiring(t *testing.T, dir string, at time.Time, transport http.RoundTripper, loaded time.Duration) error {
+	t.Helper()
 	systemd := newStandInSystemd(t)
 	systemd.fail(phoneUnit)
+	systemctl := systemd.systemctl()
+	if loaded > 0 {
+		systemctl = filepath.Join(filepath.Dir(systemctl), "slow-systemctl")
+		script := fmt.Sprintf("#!/bin/sh\nsleep %.3f || exit 1\nexec \"${0%%/*}/systemctl\" \"$@\"\n", loaded.Seconds())
+		if err := os.WriteFile(systemctl, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	path := filepath.Join(dir, "run.log")
 	writeEntriesLog(t, path, everyOrderAlertEntries(t))
 	args := []string{"-journal", path, "-account", "trad-ira", "-state", filepath.Join(dir, "s.json"),
 		"-channel", "ntfy,pushover", "-send-timeout", phoneTimeout.String(),
-		"-units", phoneUnit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		"-units", phoneUnit, "-systemctl", systemctl, "-journalctl", systemd.journalctl()}
 	return run(args, withPushover, func() time.Time { return at }, io.Discard, &http.Client{Transport: transport})
 }
 
@@ -170,17 +187,20 @@ func TestTwoSlowOrUnsuccessfulAnswersSetAsideOnlyThatChannelForOneFiring(t *test
 	}
 	for _, tc := range []struct {
 		channel, affected, healthy string
-		delay                      time.Duration
+		delay, loaded              time.Duration
 		status                     int
 	}{
-		{"ntfy", ntfyHost, poHost, 200 * time.Millisecond, http.StatusOK},
-		{"pushover", poHost, ntfyHost, 200 * time.Millisecond, http.StatusOK},
-		{"ntfy", ntfyHost, poHost, 200 * time.Millisecond, http.StatusBadGateway},
-		{"pushover", poHost, ntfyHost, 200 * time.Millisecond, http.StatusGatewayTimeout},
-		{"ntfy", ntfyHost, poHost, 100 * time.Millisecond, http.StatusBadGateway},
-		{"pushover", poHost, ntfyHost, 100 * time.Millisecond, http.StatusBadGateway},
+		{"ntfy", ntfyHost, poHost, 200 * time.Millisecond, 0, http.StatusOK},
+		{"pushover", poHost, ntfyHost, 200 * time.Millisecond, 0, http.StatusOK},
+		{"ntfy", ntfyHost, poHost, 200 * time.Millisecond, 0, http.StatusBadGateway},
+		{"pushover", poHost, ntfyHost, 200 * time.Millisecond, 0, http.StatusGatewayTimeout},
+		{"ntfy", ntfyHost, poHost, 100 * time.Millisecond, 0, http.StatusBadGateway},
+		{"pushover", poHost, ntfyHost, 100 * time.Millisecond, 0, http.StatusBadGateway},
+		// A loaded machine: the unit check is slow, so the firing's
+		// wall-clock time says nothing about this channel.
+		{"ntfy", ntfyHost, poHost, 100 * time.Millisecond, 800 * time.Millisecond, http.StatusBadGateway},
 	} {
-		t.Run(fmt.Sprintf("%s %d %s", tc.channel, tc.status, tc.delay), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s %d %s loaded %s", tc.channel, tc.status, tc.delay, tc.loaded), func(t *testing.T) {
 			want := phoneTitles(t, control, tc.affected)
 			healthy := phoneTitles(t, control, tc.healthy)
 			if len(want) < 5 || count(healthy, phoneUnit+" failed") != 1 {
@@ -188,10 +208,19 @@ func TestTwoSlowOrUnsuccessfulAnswersSetAsideOnlyThatChannelForOneFiring(t *test
 			}
 			dir := t.TempDir()
 			r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: tc.affected, delay: tc.delay, status: tc.status}
-			begun := time.Now()
-			err := phoneFiring(t, dir, at, r)
-			if took := time.Since(begun); took > 2*tc.delay+500*time.Millisecond {
-				t.Errorf("firing took %s, want two answers plus room for the unit check", took)
+			// The firing runs in a synctest bubble, so its clock moves only
+			// for the reporter's own sleeps and timers and the relay's
+			// delays, never for the unit check's process starts: the
+			// bound is the same on a loaded machine.
+			var err error
+			var took time.Duration
+			synctest.Test(t, func(t *testing.T) {
+				begun := time.Now()
+				err = loadedPhoneFiring(t, dir, at, r, tc.loaded)
+				took = time.Since(begun)
+			})
+			if took != 2*tc.delay {
+				t.Errorf("firing took %s of its own time, want only the two slow answers (%s each)", took, tc.delay)
 			}
 			if err == nil || !strings.Contains(err.Error(), "not tried: "+tc.channel+" answered slowly or unsuccessfully twice") {
 				t.Errorf("err = %v, want the reason later requests were not tried", err)
