@@ -3,6 +3,7 @@ package journalquery_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -919,6 +920,84 @@ func TestAProcessingFailureNamingNoCauseIsDamage(t *testing.T) {
 			_, err := query(js, journalquery.Filter{})
 			if err == nil || errors.Is(err, journal.ErrProcessingFailed) || !strings.Contains(err.Error(), "names no cause") {
 				t.Errorf("%s/%s: %v, want damage naming no cause", format, report, err)
+			}
+		}
+	}
+}
+
+// TestARefusedObservationIsListedUnderItsOwnAccount: the engine can refuse a
+// broker snapshot or reconciliation for naming another account, so refusals
+// lists one under the account its input names when that account_id is one
+// string stated once, and under every account filter when it cannot be read
+// so (fail closed, AGENTS.md; docs/manual/journal-query.md, "Refused
+// reports"). The account stays withheld, as every value in a marked file is.
+func TestARefusedObservationIsListedUnderItsOwnAccount(t *testing.T) {
+	const version = "boost/1.46.0+test"
+	d := at(time.March, 2)
+	other := cashSnap(at(time.January, 1))
+	p := other.payload.(event.AccountCashSnapshotPayload)
+	p.AccountID = "DU7654321"
+	other.payload = p
+	journals := map[string][]rec{
+		// The journal's records name only account I, so a guessed account
+		// would be I.
+		"one account":  {cashSnap(at(time.January, 1))},
+		"two accounts": {cashSnap(at(time.January, 1)), other},
+	}
+	observations := map[string]string{
+		event.BrokerSnapshotEventType: `"open_orders":[]`,
+		event.ReconciliationEventType: `"total_cash":123`,
+	}
+	accounts := map[string]struct {
+		payload  string
+		ofI, ofB bool
+	}{
+		// BODY is the observation's other field; stated twice, it makes
+		// the payload invalid while its account stays readable.
+		"names B":            {`{"account_id":"DU7654321",BODY}`, false, true},
+		"names B, invalid":   {`{"account_id":"DU7654321",BODY,BODY}`, false, true},
+		"names no account":   {`{BODY}`, true, true},
+		"names it twice":     {`{"account_id":"DU7654321","account_id":"I",BODY}`, true, true},
+		"names it in a case": {`{"account_id":"DU7654321","Account_ID":"I",BODY}`, true, true},
+		"names a number":     {`{"account_id":7654321,BODY}`, true, true},
+		"names it empty":     {`{"account_id":"",BODY}`, true, true},
+		"names null":         {`{"account_id":null,BODY}`, true, true},
+		"is not an object":   {`[{BODY}]`, true, true},
+	}
+	for setup, before := range journals {
+		for typ, body := range observations {
+			for name, c := range accounts {
+				in := rec{journal.KindInput, typ, event.BrokerSnapshotSchemaVersion, d, json.RawMessage(strings.ReplaceAll(c.payload, "BODY", body))}
+				if typ == event.ReconciliationEventType {
+					in.schema = event.ReconciliationSchemaVersion
+				}
+				recs := append(append([]rec{}, before...), in, markOf(fmt.Sprintf("e%d", len(before)+1), typ))
+				for format, raw := range map[string][]byte{
+					"log":     buildLogVersion(t, version, false, recs...),
+					"journal": buildVersion(t, version, recs...),
+				} {
+					t.Run(setup+"/"+typ+"/"+name+"/"+format, func(t *testing.T) {
+						js := []journalquery.Journal{load(t, format, raw)}
+						for account, want := range map[string]bool{"I": c.ofI, "DU7654321": c.ofB} {
+							got, err := journalquery.Refusals(js, journalquery.Filter{Account: account})
+							if err != nil {
+								t.Fatalf("refusals of account %s: %v", account, err)
+							}
+							var listed bool
+							for row := range got.Rows {
+								if cell(got, row, "event") == "report-refused" {
+									listed = true
+									if v := cell(got, row, "account"); v != "(withheld)" {
+										t.Errorf("refusals of account %s: account = %q, want it withheld", account, v)
+									}
+								}
+							}
+							if listed != want {
+								t.Errorf("refusals of account %s = %v, want the refused observation listed: %t", account, got.Rows, want)
+							}
+						}
+					})
+				}
 			}
 		}
 	}
