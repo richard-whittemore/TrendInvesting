@@ -151,15 +151,28 @@ func channelNames() []string {
 // buildSenders builds every channel named, each validated on its own: a
 // channel whose secret or setting is empty or malformed, or whose name is
 // unknown, is set aside as a fault and the others are still built, so one
-// bad secret never silences every channel (ADR 0019, "Alerting"). The error
+// bad secret never silences every channel (ADR 0019, "Alerting"). A name
+// given more than once is built from its first entry only, so one endpoint
+// has one sender and one set of set-aside counters (alerts and dashboard,
+// "Where alerts go"). Each later entry is a fault under the name marked
+// "(repeated)", never the bare name: a fault under the bare name would mark
+// the working channel set aside, and a recovered alert's record would be
+// held for it, silencing the next one (awaitingResolve). The error
 // is set only when no channel that reaches a person was built: it joins every
 // fault, since nothing can then deliver.
 func buildSenders(channels string, getenv func(string) string, client *http.Client, out io.Writer) ([]sender, []channelFault, error) {
 	var senders []sender
 	var faults []channelFault
 	reaches := false
+	named := map[string]bool{}
 	for _, c := range strings.Split(channels, ",") {
 		name := strings.TrimSpace(c)
+		if named[name] {
+			err := fmt.Errorf("reporter: channel %q named more than once in -channel; only its first entry is used", name)
+			faults = append(faults, channelFault{channel: faultName(name) + " (repeated)", err: err})
+			continue
+		}
+		named[name] = true
 		if name == "stdout" {
 			senders = append(senders, stdoutSender{out: out})
 			continue
@@ -175,14 +188,7 @@ func buildSenders(channels string, getenv func(string) string, client *http.Clie
 			p.warn = out
 		}
 		if err != nil {
-			// The state file is JSON, which cannot hold a name that is not
-			// UTF-8: such a name is kept quoted, so its fault keys read back
-			// the same at the next firing and the working channels still
-			// deliver (ADR 0019, "Alerting").
-			if !utf8.ValidString(name) {
-				name = strconv.Quote(name)
-			}
-			faults = append(faults, channelFault{channel: name, err: err})
+			faults = append(faults, channelFault{channel: faultName(name), err: err})
 			continue
 		}
 		senders = append(senders, s)
@@ -197,6 +203,17 @@ func buildSenders(channels string, getenv func(string) string, client *http.Clie
 		return nil, faults, errors.Join(errs...)
 	}
 	return senders, faults, nil
+}
+
+// faultName is a channel's name as a fault carries it. The state file is
+// JSON, which cannot hold a name that is not UTF-8: such a name is kept
+// quoted, so its fault keys read back the same at the next firing and the
+// working channels still deliver (ADR 0019, "Alerting").
+func faultName(name string) string {
+	if !utf8.ValidString(name) {
+		return strconv.Quote(name)
+	}
+	return name
 }
 
 // ntfyFrom builds the ntfy channel from its secrets: the topic, which is the

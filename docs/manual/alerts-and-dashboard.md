@@ -804,6 +804,11 @@ written as escapes, so the reporter's saved state still reads back. Only when
 no channel that reaches you is left does the run stop before sending
 anything.
 
+A channel named twice (`-channel pushover,pushover`) is used once, and each
+later entry is reported as a fault of the channel "pushover (repeated)", like
+any channel set aside, until you take the extra name out; the first entry still
+delivers.
+
 `stdout` is only an echo for whoever is watching the terminal. It reaches no
 one else, so it never counts as a delivery: `-channel stdout` alone is refused,
 and a run that has only echoed an alert will send it again next time.
