@@ -158,8 +158,8 @@ summary is no longer used.
   read (ADR 0019). IBKR's two-decimal figures should never cause this.
 
   **At restart**, before retrying, removing or moving any input, the adapter
-  checks margin readings and broker snapshots in the pending file and every
-  outbox entry. This includes inputs the engine has committed and IDs already
+  checks margin readings, broker snapshots and account snapshots in the
+  pending file and every outbox entry. This includes inputs the engine has committed and IDs already
   settled for an ended run. With streams enabled it also checks the **whole**
   staged file of this run's last batch if queuing was interrupted or any
   part remains to queue. That includes lines already queued. A crash resume
@@ -182,12 +182,13 @@ summary is no longer used.
 
   The same unset-marker rule covers a saved engine account snapshot
   (`account.snapshot`), which orders are valued against and which the
-  engine does not check for the marker itself. Its net liquidation, and on
-  the IRAs its settled cash and total cash, must each be a stated, finite
-  number the rule accepts, or the start stops, naming the input and the
-  field. Only the figures its version carries are required: Boost's
-  snapshot has no cash figures, and an IRA snapshot written without
-  settled cash (version 7) has none to check. An unknown version cannot be
+  engine does not check for the marker itself. Its net liquidation, and
+  where its version carries them its settled cash and total cash, must each
+  be a stated, finite number the rule accepts, or the start stops, naming
+  the input and the field. The check goes by the snapshot's version, not the
+  account: version 3 carries no cash figures, versions 4 and 6 carry both,
+  and version 7 (written when IBKR gave no settled cash) carries total cash
+  only. An unknown version cannot be
   judged and stops the start too. No ratio is taken from these figures, so
   a zero is a balance here, not a stop. The stop message still begins
   "Saved margin readings refused at start".

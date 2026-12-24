@@ -25,8 +25,8 @@ Refusal = namedtuple("Refusal", "ident where why content")
 SNAPSHOT_VERSIONS = (kinds.BROKER_SNAPSHOT_V1[1], kinds.BROKER_SNAPSHOT[1], kinds.BROKER_SNAPSHOT_FRACTIONAL[1])
 # The figures each account.snapshot version the adapter writes carries
 # (snapshot.account_snapshot_record), which orders are valued against (ADR
-# 0026 point 2). A version carries every figure it lists; version 7 alone
-# states no settled cash.
+# 0026 point 2). A version carries every figure it lists: version 3 states
+# no cash, and version 7 no settled cash.
 ACCOUNT_FIGURES = {
     kinds.ACCOUNT_SNAPSHOT[1]: ("net_liquidation",),
     kinds.ACCOUNT_SNAPSHOT_CASH[1]: ("net_liquidation", "settled_cash", "total_cash"),

@@ -949,6 +949,15 @@ class StartTests(unittest.TestCase):
                                         event_time=AT, payload=record.payload, run=fixtures.RUN))
                 loop.start()
 
+    def test_the_judged_versions_are_exactly_those_the_adapter_writes(self):
+        # A version the adapter starts writing must be added to the restart
+        # check, or every restart with one saved would stop.
+        import config
+        import outbox_guard
+        written = set(config.CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS)
+        written |= {outbox_guard.kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]}
+        self.assertEqual(set(outbox_guard.ACCOUNT_FIGURES), written)
+
     def test_a_figure_its_version_carries_must_be_a_stated_number(self):
         for version, fields in ACCOUNT_FIELDS.items():
             for field in fields:
