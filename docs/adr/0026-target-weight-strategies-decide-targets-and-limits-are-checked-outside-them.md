@@ -2567,10 +2567,14 @@ approved every recommendation in them, so every condition, reservation,
 count and stop those sections state is part of this amendment, including
 "The proposed limits" opening checks (account and contract match, the
 release's figures matched and validated, the configuration hash check
-kept, the engine's risk flag never granting an exemption). The summary
-below never narrows or loosens a section: where the two read differently,
-the stricter reading holds, and a case neither settles stops before
-sending and pages.
+kept, the engine's risk flag never granting an exemption). The sections
+adopted are those of the proposal as it stood at commit f9638d70; a later
+edit to the proposal changes nothing here without a dated ADR change. The
+owner's explicit choices below override any contrary proposal text (the
+covered-sell exemptions in decisions 2, 6 and 7, and keeping the mirror in
+decision 9). Where a decision is silent, the summary never narrows or
+loosens a section: the stricter reading holds, and a case neither settles
+stops before sending and pages.
 
 1. **Coverage** (“The proposed limits” and “What stays engine-only”).
    The adapter checks the order against its own reading of IBKR. It stops
@@ -2627,8 +2631,9 @@ sending and pages.
 
 7. **Daily caps** (“Cap orders per account per day”). Limit adapter
    submissions per account per New York day to **2 for Boost** and
-   **80 for Momentum**. Resends count, and so does every other submission
-   the proposal's section counts. The count is reserved durably and
+   **80 for Momentum**. Resends count, and so does every other buy
+   submission and every sell that is not covered, as the proposal's
+   section counts them. The count is reserved durably and
    carries across restarts and new runs; if it cannot be proved, the
    adapter stops and pages. Covered sells do not count and
    the cap never blocks them. There is no other bypass.
