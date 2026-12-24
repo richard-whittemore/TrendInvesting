@@ -501,8 +501,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// can still be running, inside the reducer, after ServeContext returns
 	// control here. guard.awaitIdle(), immediately below, is this run's own
 	// wait for that goroutine — see decider.go's wireGuard doc comment for
-	// why this is necessary and what it costs — so recorder.Entries()/
-	// Header() cannot race a decision still writing to the recorder.
+	// why this is necessary and what it costs — so recorder.Header()/
+	// WriteJournal() cannot race a decision still writing to the recorder.
 	//
 	// A connection that stops mid-stream — the adapter's socket read fails,
 	// or it closes cleanly — costs this run nothing on its own:
@@ -524,7 +524,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// (decider.go's wireGuard doc comment: Server.decideWithTimeout spawns
 	// that goroutine without ever tracking it). awaitIdle is this run's own
 	// wait for that goroutine, whichever call currently holds guard's lock
-	// — so recorder.Header()/Entries() below can never read the recorder
+	// — so recorder.Header()/WriteJournal() below can never read the recorder
 	// while a decision it does not know has finished is still writing to
 	// it.
 	guard.awaitIdle()
@@ -543,8 +543,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		// Guarded anyway, matching this project's fail-closed style.
 		return errors.Join(serveErr, fmt.Errorf("engine: %w", headerErr))
 	}
-	entries := recorder.Entries()
-	if installed, writeErr := writeJournal(opts.outPath, header, entries); writeErr != nil {
+	writeRecorded := func(w io.Writer) error { return recorder.WriteJournal(w, header) }
+	if installed, writeErr := writeJournal(opts.outPath, writeRecorded); writeErr != nil {
 		// Fail closed (docs/development.md principle 4: "Fail closed on
 		// unknown schemas, missing sequences, stale data, or uncertain
 		// brokerage state"; applied here to a journal write, the same
@@ -557,7 +557,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return errors.Join(serveErr, journalWriteFailure(installed, writeErr))
 	}
 	if _, err := fmt.Fprintf(out, "wrote %s: %d record(s) over %s to %s\n",
-		opts.outPath, len(entries),
+		opts.outPath, recorder.Len(),
 		header.SpanStart.UTC().Format(time.RFC3339), header.SpanEnd.UTC().Format(time.RFC3339)); err != nil {
 		return errors.Join(serveErr, fmt.Errorf("engine: report the run: %w", err))
 	}
@@ -565,7 +565,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// resumed (ADR 0027, amended 2026-12-15). Only a run asked to stop, and
 	// ending with no error, is marked; one holding nothing past its
 	// configuration decided nothing and is restarted as a start cut short.
-	if serveErr != nil || ctx.Err() == nil || len(entries) <= 1 {
+	if serveErr != nil || ctx.Err() == nil || recorder.Len() <= 1 {
 		return serveErr
 	}
 	if err := log.MarkStopped(); err != nil {
@@ -642,6 +642,9 @@ func journalWriteFailure(installed bool, err error) error {
 // hard-linked into place, so an interrupted write can never leave a partial
 // file that reads like a complete journal and a concurrent writer can never
 // replace one that already arrived. There is deliberately no overwrite path.
+// write composes the journal into the temporary file; a run passes its
+// recorder's WriteJournal, which writes from the records held rather than a
+// copy of them.
 //
 // Both the temporary file's directory and the flushed one are the path's
 // directory as spelled (journal.SplitAsSpelled), never filepath.Dir's
@@ -651,7 +654,7 @@ func journalWriteFailure(installed bool, err error) error {
 // installed reports whether the journal is at path: the link is the commit
 // point, and the directory flush is a step after it, so a flush failure
 // returns installed true with its error.
-func writeJournal(path string, header journal.Header, entries []journal.Entry) (installed bool, err error) {
+func writeJournal(path string, write func(io.Writer) error) (installed bool, err error) {
 	directory, _ := journal.SplitAsSpelled(path)
 	file, err := os.CreateTemp(directory, ".journal-*.partial")
 	if err != nil {
@@ -665,7 +668,7 @@ func writeJournal(path string, header journal.Header, entries []journal.Entry) (
 		_ = os.Remove(temporary)
 	}()
 
-	if err := journal.Write(file, header, entries); err != nil {
+	if err := write(file); err != nil {
 		return false, err
 	}
 	if err := file.Sync(); err != nil {
