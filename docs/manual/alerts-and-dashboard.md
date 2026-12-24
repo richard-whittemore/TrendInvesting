@@ -1490,7 +1490,11 @@ triage job"). Each run is one poll:
    the Go module cache for `main`'s requirements, and downloads the pinned
    Python wheels `make check` installs (ruff and ruamel.yaml, named by
    `main`'s `requirements.txt` files), hash-checked, into
-   `<gate folder>/wheels` (if any of this fails, no
+   `<gate folder>/wheels`. It first takes them from the wheels already in
+   that folder (`pip download --no-index --find-links`, the same hash check),
+   and asks the index only if that fails for any reason, so a PyPI or network
+   fault does not stop a session while the folder satisfies the pins. Each
+   attempt is bounded at five minutes (if any of this fails, no
    session is started, nothing is counted or posted, the log says why, and
    the next poll tries again), and starts one headless Claude Code session
    there, with a fixed prompt built into the program

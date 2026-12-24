@@ -243,7 +243,8 @@ tokens or enter them.
    `GOVULNDB`, since the gate has no network. Before each session it also
    downloads the pinned ruff and ruamel.yaml wheels, hash-checked, with
    `python3 -m pip download` into `/Users/Shared/ti-triage-gate/wheels`,
-   which the gate installs from (`TI_WHEEL_DIR`); `python3` with `pip`
+   which the gate installs from (`TI_WHEEL_DIR`), asking PyPI only when the
+   wheels already there do not satisfy the pins; `python3` with `pip`
    (Homebrew's) must be on the plist's `PATH`. Nothing to do here but create
    the folder. To use the golden scenarios in the gate, copy the golden
    folder where the gate user can read it
