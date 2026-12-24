@@ -48,6 +48,18 @@ func columnOf(t journalquery.Table, column string) []string {
 	return out
 }
 
+// fewestAllocs is the fewest allocations one call of f makes in 100 calls.
+// The race detector drops a random share of sync.Pool puts, so a single
+// call's count, or an average of a few, varies with it; the fewest does not,
+// and an allocation f always makes still raises it.
+func fewestAllocs(f func()) float64 {
+	fewest := testing.AllocsPerRun(1, f)
+	for range 99 {
+		fewest = min(fewest, testing.AllocsPerRun(1, f))
+	}
+	return fewest
+}
+
 func TestUnmarkedObservationsAddNoRows(t *testing.T) {
 	const version = "boost/1.46.0+test"
 	observations := []rec{
@@ -70,7 +82,7 @@ func TestUnmarkedObservationsAddNoRows(t *testing.T) {
 			// item costs space even when the view discards it before printing.
 			if name == "fills" || name == "refusals" {
 				allocs := func(js []journalquery.Journal) float64 {
-					return testing.AllocsPerRun(10, func() { _, _ = view(js, journalquery.Filter{}) })
+					return fewestAllocs(func() { _, _ = view(js, journalquery.Filter{}) })
 				}
 				if got, want := allocs(observed), allocs(baseline); got > want {
 					t.Errorf("unmarked observations allocated %g times, skipped inputs %g", got, want)
