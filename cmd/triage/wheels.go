@@ -62,13 +62,13 @@ func (w *gitWorkspace) fetchWheels(ctx context.Context, tree string) error {
 		_, err := w.run.Run(ctx, w.gate.root, w.wheelEnv(), python, append(slices.Clip(args), extra...)...)
 		return err
 	}
-	if download("--no-index", "--find-links", dir) != nil {
+	if folderErr := download("--no-index", "--find-links", dir); folderErr != nil {
 		// Nothing the failed attempt left is kept.
 		if err := os.RemoveAll(next); err != nil {
 			return errors.New("the wheels' folder could not be cleared")
 		}
 		if err := download(); err != nil {
-			return fmt.Errorf("pip download failed: %w", err)
+			return fmt.Errorf("pip download failed: %w; the folder's wheels did not serve: %w", err, folderErr)
 		}
 	}
 	entries, err := os.ReadDir(next)
@@ -101,8 +101,9 @@ func (w *gitWorkspace) fetchWheels(ctx context.Context, tree string) error {
 // job can tell, the one the gate installs them with, and a platform wheel
 // fits it (a bare name would be looked up on the job's own PATH). If the
 // gate's own lookup differs and no fetched wheel fits its interpreter, its
-// install, which has no index, fails closed. None on the gate's PATH is an error: the gate could not install
-// them either. With no gate PATH set, python3 by name.
+// install, which has no index, fails closed. None on the gate's PATH is an
+// error: the gate could not install them either. With no gate PATH set,
+// python3 by name.
 func (w *gitWorkspace) gatePython() (string, error) {
 	if w.gate.path == "" {
 		return "python3", nil
