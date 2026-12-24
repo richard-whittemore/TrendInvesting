@@ -310,11 +310,13 @@ class LateDeliveryTests(ScenarioTest):
 class ReplyLostTests(ScenarioTest):
     """The engine's reply lost on the socket after its durable commit, with the adapter and the engine both
     restarted from disk (docs/manual/redelivery.md, "What it does": the adapter asks again under the same ID and
-    the resumed engine hands over the reply it recorded; ADR 0027 sections 4 and 6)."""
+    the engine, still running or resumed from its log, hands over the reply it recorded; ADR 0027, amendment of
+    2026-10-17 "re-delivery on request", adding to its sections 4 and 6)."""
 
-    def reply_lost_on_tuesday_and_both_restarted(self):
+    def reply_lost_on_tuesday_and_both_restarted(self, crash_engine=True):
         """Tuesday 6:05: the adapter sends Monday's close, the engine commits it and the socket closes before the
-        reply is read; the engine then crashes and is resumed from its log. Nothing has reached IBKR."""
+        reply is read. With crash_engine, the engine then crashes at 6:10 and is resumed from its log; without it,
+        the same engine process keeps running. Nothing has reached IBKR."""
         s = self.begin(MONDAY)
         status = self.morning(TUESDAY, lambda: False, drop_reply_to=close_id(MONDAY))
         self.assertEqual(status, 1, s.log_tail())
@@ -322,22 +324,16 @@ class ReplyLostTests(ScenarioTest):
         self.assertTrue(s.committed(close_id(MONDAY)))
         self.assertEqual(s.gateway.placed, [])
         self.assertIsNone(s.engine_process.poll(), "the engine kept running after its reply's socket closed")
-        crashed = s.decisions(close_id(MONDAY))
-        s.crash_and_resume_engine("run-scenario-resumed")
-        self.assertEqual(s.decisions(close_id(MONDAY)), crashed, "the resumed log holds the crashed run's reply")
+        if crash_engine:
+            crashed = s.decisions(close_id(MONDAY))
+            s.at(TUESDAY, 6, 10)
+            s.crash_and_resume_engine("run-scenario-resumed")
+            self.assertEqual(s.decisions(close_id(MONDAY)), crashed, "the resumed log holds the crashed run's reply")
         return s, self.released(MONDAY)
 
-    def test_5a_a_reply_lost_after_the_commit_is_handed_over_once_the_same_day(self):
-        """Scenario 5a, the reply lost on the socket and both programs restarted the same morning
-        (docs/manual/redelivery.md, "What it does"; docs/manual/paper-trading.md, "A paper day").
-
-        | When | What happens | Checked |
-        | Tuesday 6:05 a.m. | The engine commits Monday's close; the socket closes before the adapter reads the reply | nothing sent |
-        | Tuesday 6:10 a.m. | The engine crashes and is resumed from its log | the resumed log holds the same reply |
-        | Tuesday 6:20 a.m. | The adapter starts and asks again for the waiting input's reply | sent once, on Tuesday; not retired |
-        | Tuesday 6:30 a.m. | The adapter starts again | nothing sent again; no second order in the log |
-        """
-        s, released = self.reply_lost_on_tuesday_and_both_restarted()
+    def assert_handed_over_once_on_tuesday(self, s, released):
+        """The adapter started at 6:20 sends the order once and does not retire it; started again at 6:30, it sends
+        nothing more, and the engine's log holds Monday's close once."""
         s.at(TUESDAY, 6, 20)
         self.assertEqual(s.adapter(lambda: self.sent_or_retired() and s.outbox_empty()), 0, s.log_tail())
         self.assertEqual(self.retired(released["client_order_id"]), [], s.log_tail())
@@ -352,6 +348,35 @@ class ReplyLostTests(ScenarioTest):
         self.assert_sent_on(released, TUESDAY)
         self.assertEqual([i["id"] for i in s.inputs()].count(close_id(MONDAY)), 1)
         self.assertEqual(self.released(MONDAY), released)
+
+    def test_5a_a_reply_lost_after_the_commit_is_handed_over_once_the_same_day(self):
+        """Scenario 5a, the reply lost on the socket and both programs restarted the same morning
+        (docs/manual/redelivery.md, "What it does"; docs/manual/paper-trading.md, "A paper day").
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | The engine commits Monday's close; the socket closes before the adapter reads the reply | nothing sent |
+        | Tuesday 6:10 a.m. | The engine crashes and is resumed from its log | the resumed log holds the same reply |
+        | Tuesday 6:20 a.m. | The adapter starts and asks again for the waiting input's reply | sent once, on Tuesday; not retired |
+        | Tuesday 6:30 a.m. | The adapter starts again | nothing sent again; no second order in the log |
+        """
+        s, released = self.reply_lost_on_tuesday_and_both_restarted()
+        self.assert_handed_over_once_on_tuesday(s, released)
+
+    def test_5c_a_reply_lost_after_the_commit_is_handed_over_once_by_the_same_running_engine(self):
+        """Scenario 5c, the reply lost on the socket and only the adapter restarted: the engine process that wrote
+        the lost reply keeps running (docs/manual/redelivery.md, "What it does": the engine looks up what it
+        recorded for that input and sends back exactly that reply).
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | The engine commits Monday's close; the socket closes before the adapter reads the reply | nothing sent; the engine still runs |
+        | Tuesday 6:20 a.m. | The adapter starts and asks the same engine again for the waiting input's reply | sent once, on Tuesday; not retired |
+        | Tuesday 6:30 a.m. | The adapter starts again | nothing sent again; no second order in the log |
+        """
+        s, released = self.reply_lost_on_tuesday_and_both_restarted(crash_engine=False)
+        engine = s.engine_process
+        self.assert_handed_over_once_on_tuesday(s, released)
+        self.assertIs(s.engine_process, engine)
+        self.assertIsNone(engine.poll(), "the engine that lost the reply served it again and still runs")
 
     def test_5b_a_reply_lost_after_the_commit_and_asked_for_the_next_morning_is_retired(self):
         """Scenario 5b, the reply lost on the socket, the engine resumed, and the adapter not started again until

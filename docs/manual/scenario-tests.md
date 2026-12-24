@@ -38,8 +38,10 @@ IB Gateway by the same stand-in the adapter's other tests and the paper
 rehearsal use (it answers in the shapes IBKR's own `ibapi` delivers), the
 Flex reader's executions proof by its file written exactly as the reader
 writes it, and Massive by invented prices. Every account number and price is
-invented, and so is every contract number but SPY's, which is IBKR's own. The tests start one engine per scenario and
-stop only that engine.
+invented, and so is every contract number but SPY's, which is IBKR's own. The tests start one engine per scenario at a
+time and stop only that engine. Scenarios 5a and 5b also kill it (SIGKILL,
+that one process) and start a second engine resumed from its log, as after a
+crash.
 
 ## The scenarios
 
@@ -57,6 +59,7 @@ when, what happens, and what is checked. In plain words:
 | 4 | Friday's close first sent to the engine on Wednesday (Monday's reading of Friday was recorded, then the adapter died before Friday's close went) | The engine decides Friday and releases an order; its day is Friday's, long over, so the adapter retires it (`session over`, by the adapter) and nothing is sent | [paper trading](paper-trading.md), "The link stayed down past the end of the order's day" |
 | 5 | The adapter dies just after reading the engine's reply to Monday's close, before acting on it, and starts again Wednesday morning | It asks the engine for the waiting reply again; the order's day is Tuesday, when the input was recorded, so it is retired `session over` and never sent | the same |
 | 5a | The engine commits Monday's close and the reply is lost on the socket before the adapter reads it; the engine crashes and is resumed from its log, and the adapter starts again Tuesday morning | It asks again and the resumed engine hands over the same reply; the order is sent once, on Tuesday, and a further start sends nothing more | [re-delivery](redelivery.md), "What it does" |
+| 5c | The same lost reply, with the engine still running and only the adapter started again Tuesday morning | The same engine process hands over its recorded reply; the order is sent once, on Tuesday, and a further start sends nothing more | [re-delivery](redelivery.md), "What it does" |
 | 5b | The same lost reply and engine resume, with the adapter not started again until Wednesday morning | The order's day is still Tuesday, when the input was recorded, so it is retired `session over` and never sent | [paper trading](paper-trading.md), "A paper day" |
 | 6 | IB Gateway's socket closes just before an order is placed | The adapter stops and sends nothing, and stops again if started with nothing decided. A `relay.py resolve ... --resend` on the order's day lets it go out once; the same command the next day is refused, and nothing is sent | [paper trading](paper-trading.md), "IB Gateway closed the connection as an order went out" |
 | 7 | A fill at 10:00, then the next morning's close | The Flex reader's proof lists the 10:00 fill; the reading stands for the close with no cash drift and nothing unexplained; the engine's reconciliation is matched or explained by the fill, the account stays Normal, and the engine decides the day | [paper trading](paper-trading.md), "A paper day"; [reconciliation](reconciliation.md) |

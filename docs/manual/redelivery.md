@@ -411,7 +411,8 @@ and after a crash.
   before the adapter reads a byte of the reply; the engine is then killed and
   resumed from its log, and the adapter started again. Started the same
   morning, it asks again and hands the order to IBKR once, and a further
-  start sends nothing more (`test_5a_...`); started the next morning, the
+  start sends nothing more (`test_5a_...`; `test_5c_...` the same with the
+  engine that lost the reply still running); started the next morning, the
   order keeps its original recorded date, so it is retired `session over`
   and never sent (`test_5b_...`).
 

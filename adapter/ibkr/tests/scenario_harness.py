@@ -19,8 +19,10 @@ DAY limit order. Every component reads the same Clock:
 
 Only IBKR (the Gateway and its Flex statement) and Massive are stood in for;
 every price, account and contract ID here is synthetic. The harness starts
-one engine process per scenario and stops only that exact process, waiting
-for it (never a broad or group signal).
+one engine process per scenario at a time and stops only that exact
+process, waiting for it (never a broad or group signal): close() stops it
+with SIGTERM, and crash_and_resume_engine kills it with SIGKILL and starts a
+second, resumed from its log.
 """
 import contextlib
 import io
