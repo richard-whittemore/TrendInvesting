@@ -20,6 +20,16 @@ It keeps the data job's name, `marketdata`, when forwarding bars, session
 closes, calendars, session retractions, close histories and universe
 snapshots. Each name is allowed only for its own messages.
 
+The engine also checks every message, including a retry, against its own
+configuration hash (`configuration_hash`) and full strategy version
+(`strategy_version`, including the build, ADR 0016). Both fields are
+already required on the socket. A missing or empty field still fails
+envelope validation. A different value **stops the run** before the engine
+looks up a previous reply, delivers operator or Flex records or spends a
+sequence. The engine logs the refusal in the service journal. It adds
+nothing to the durable log and writes only the earlier records to the
+end-of-run journal.
+
 Your instructions go through the [operator inbox](operator.md), where the
 engine checks their times. Run approvals and Flex records come from their
 own files. None of these can come over the socket. A resume or shadow
@@ -460,6 +470,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `targetweight: retirement ... names order ..., which a venue has named or reported executed, in a record read or refused` (Boost), or `... retires order ..., which a venue record names, so it was sent or may have been` (the Traditional IRA) | The order may have reached IBKR, so the engine refuses to count it as never sent, and plans nothing in its place: "A refused report from IBKR, and the order it names", below. | Do not retire it again. Look in IBKR for the order and any fill of it, then start a fresh run you approve with what the account really holds ([restart](restart.md)); in Boost, if the order is the sale back to 98%, the approval states it attempted, and any sale still needed is yours to make by hand. |
 | `the run stops for a person to investigate ...: the engine counted ... and then failed, so its state needs investigation` | The engine counted a report and then failed at what should follow, such as planning the buys after the last sale. It records that, answers the adapter, and stops with an error, so its unit fails and you are paged. `-resume` refuses the log. | "A report counted before the engine failed", below. Leave the log unchanged, check every open order and trade at IBKR, and open an issue. |
 | `input "..." of type "..." names source "...", and this run's configuration names the adapter "ibkr"` | The source is unknown or the message type is not allowed for that source. Even a message labelled `ibkr` is refused if it carries an operator instruction or a data job message. In dry-run, paper or live the engine decides nothing from it and stops with an error, so its unit fails and you are paged (ADR 0025, point 3). The service journal gives the ID, type and source. The durable log has no record of the message. | Stop the sender. Compare the ID, type and source in the engine service journal with the adapter’s pending input. If a foreign process sent it, keep that process stopped. If the configured adapter sent it, leave the adapter stopped and open an issue. Preserve its [pending file and outbox](redelivery.md). The adapter retries the same input, so check that the installed builds agree on that type and source before restarting. [Resume after a crash](../runbooks/durable-log.md#resume-after-a-crash) requires the original engine build. A [new engine build](../runbooks/durable-log.md#upgrading-the-build) requires a fresh approval. If a resume was itself stopped this way before it recorded anything new, its log is only a copy: resume the run it copied, which the engine names. |
+| `refused input` for a different run, naming `configuration_hash` or `strategy_version` | The sender and engine disagree about the configuration, strategy, rules version or build. The engine stops without recording the exchange. The service journal shows the received and expected values even if the sender lost the reply. Long values are shortened for display. | Stop the sender and preserve the [pending file and outbox](redelivery.md). Check that the adapter reads the log belonging to the engine whose socket it uses. Compare the pending input with the log header and check the account, mode and build. Leave the adapter stopped if you cannot explain the difference. Follow the [restart instructions](restart.md) once the cause is clear. Never edit the pending input to make it match. |
 | `... was recorded at sequence N with incomplete decisions, so the run stops` and `emission K of event ... cannot be journalled` | The engine stops with an error even if a deadline or shutdown interrupted the reply. It releases **none** of that input's decisions and leaves no clean-stop mark. The durable log still holds the input and any valid decisions before the first invalid one. It has no separate record of the failure. | Stop the adapter, preserve the files and service output, and open an issue. Check orders and fills against IBKR before approving a [fresh run](restart.md). Do not infer delivery from that last group. Check any affected instruction or Flex input by hand. The running engine leaves the failed input out of its delivery count and writes it no `.delivered` marker. An operator instruction is still not delivered again: a later start finds its ID in any log in the `-log` folder. A Flex input is skipped only by a resume of that run; a fresh run reads the Flex ledger again and delivers the input anew, so check it in the fresh run's log. A fresh run starts with its kill switch released, so check which switch is in force ([operator](operator.md#checking-the-switch)) and write a new instruction if it is not the one you want. |
 | `... was given sequence N and not recorded; the run stops, so its log ends at sequence N-1`, or, when the disk failed, `engine: recording failed, so the run stops; recover the log to see where it ends` | The durable log could not be written (the disk is full, or failing), or the run reached one of its own limits (the records one run may hold, or the decisions one input may cause: ADR 0017); the text says which. It releases nothing more and stops: a decision is never answered before it is on disk (ADR 0027). The process exits with an error. | Free space (`df -h /var/lib/trend-investing`). After a disk failure, stop the adapter and recover the log to see where it ends ([restart](restart.md#resuming-after-a-crash)); the rest of this cell is for a limit. The adapter retries an unrecorded input with the sequence it first sent. If operator or Flex inputs were recorded before it in that exchange, that sequence is already taken: the engine's refusal to the adapter, in the adapter's log, says `recorded through sequence` and names the last one (the engine's own stop message does not). The resumed engine refuses the retry as out of order, and the adapter does not renumber it. Then stop the adapter, preserve its [pending file and outbox](redelivery.md), and open an issue. The log omits the failed input and a resumed run may stop the same way. Open an issue and approve a fresh run after reconciling the account. |
 | `the engine refused the input: timeout: ...` in the **adapter's** log (`journalctl -u ti-adapter-boost`), saying `decision abandoned` or `this decision's deadline passed while it was still running ...; no further decisions will be made` | A decision took longer than `-decision-timeout` (5 seconds). The engine can no longer vouch for its state, so it decides nothing more, though it stays running and prints nothing about it itself. The adapter stops with the input unanswered. | Stop the adapter, then the engine, as two commands: `sudo systemctl stop ti-adapter-boost`, then `sudo systemctl stop ti-engine@boost` (for the Traditional IRA, `ti-adapter@trad-ira`, then `ti-engine@trad-ira`). If the first fails, stop there and read the adapter's log. Stopping only the engine is not enough: an order it has released waits in the adapter. Then start a fresh run you approve ([restart](restart.md)), and only then the adapter; if it stops saying the input `awaits its reply from an earlier engine run`, settle that as [paper trading](paper-trading.md), "What can go wrong", says. Open an issue: no decision should take that long. If the engine reports `with incomplete decisions`, `was given sequence N and not recorded` or `recording failed`, follow the matching row above. A recording failure still stops the run with an error during a timeout or shutdown. |
@@ -482,9 +493,9 @@ The reporter's own alerts about a silent engine are in
 A report of what became of an order can be one the engine must refuse: a
 trade on an order it never released, one that takes an order past its
 shares, a cancellation of an order already ended, a retirement or a
-clearance that names the wrong order. The engine's log keeps every input it
-was sent, refused or not (ADR 0027), so it would otherwise hold that trade
-looking just like one the engine counted.
+clearance that names the wrong order. The engine's log keeps every input the
+strategy receives, even one it refuses (ADR 0027), so it would otherwise
+hold that trade looking just like one the engine counted.
 
 From rules version 1.43.0 the engine writes one record beside a refused
 trade (`execution.fill`), order status (`execution.order.lifecycle`),
@@ -865,17 +876,24 @@ affected.
 
 ## Try it
 
+**Never run `boost-demo` on the server or point it at a live engine's
+socket.** Use the isolated dry-run engine started by the command below.
+The demo reads a log and connects to a socket supplied separately.
+A mismatch stops the engine it reaches. Two engines with the same
+configuration and build can have identical stamps.
+
 `make demo-boost-dry-run` builds a stamped engine and plays the adapter with an
 invented SPY series (never market data). The demo starts on January 2, 2025
 and uses NYSE trading dates and closing times, including early closes. It
 refuses a series beyond the calendar's coverage before sending any inputs.
 Before it connects, it also refuses a configuration that is not Boost in
 dry-run (a paper or live Boost configuration, or a Momentum one), and one
-that is not the configuration the engine was started with: it loads the
-configuration as the engine does, strictly, reads the log's header as the
-engine's recovery does (a header of another log format or chain algorithm
-is refused), and the configuration's computed hash and strategy must be the
-ones that header names.
+that disagrees with the supplied log. It loads the configuration strictly,
+reads the header as the engine does during recovery and rejects an unknown
+log format or chain algorithm. It checks the computed hash, strategy and
+rules version against the header, then sends the log's hash and full
+strategy version with every message.
+
 It prints one line per session (the
 target, any order, "released (send false)" and the engine's "canceled
 (synthetic, never sent)" after it), then restarts a second engine from a
@@ -951,6 +969,9 @@ it sells again, sized from the 14 shares held.
   `TestTheAccountMustMatchTheMode`,
   `TestAForeignEnvelopeIsRefusedUnrecordedAndStopsTheRun`,
   `TestARunStoppedByAForeignEnvelopeResumes`,
+  `TestForeignRunStampsStopBeforeRecording`,
+  `TestMissingStampKeepsEnvelopeValidationAndMatchingPairCommits`,
+  `TestRunIdentityAfterQueueCommit`,
   `TestAnUnstampedBuildIsRefusedInEveryMode`, `TestTheBacktestModeIsRefused`,
   `TestARetiredTurtleConfigurationIsRefusedInEveryMode`,
   `TestTheMakefileStampsTheBuildTheEngineRecords`,

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,8 +15,10 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
 // foreignSource names no adapter a configuration can name (ADR 0025, point
@@ -372,5 +375,136 @@ func TestARunStoppedByAForeignEnvelopeResumes(t *testing.T) {
 	recovery := recoverFile(t, last.logPath)
 	if !logHoldsInput(recovery, "session:0") || !logHoldsInput(recovery, "session:2") || logHoldsInput(recovery, foreign.ID) {
 		t.Fatal("the resumed log must hold the sessions before and after the refusal, and not the refused envelope")
+	}
+}
+
+// The socket already requires both fields. The identity check compares
+// each claim independently, including the build (ADR 0016, docs/manual/engine.md).
+func TestAdapterIdentityChecksEachSuppliedStamp(t *testing.T) {
+	version := "boost/1.0.0+" + strings.Repeat("b", 160)
+	identity := servingIdentity(composition{adapter: event.AdapterIBKR, configurationHash: flexHash, strategyVersion: version})
+	for _, tc := range []struct{ name, hash, version, want string }{
+		{"matching", flexHash, version, ""},
+		{"missing hash", "", version, ""},
+		{"missing version", flexHash, "", ""},
+		{"neither", "", "", ""},
+		{"foreign hash alone", "other", "", "configuration_hash"},
+		{"foreign version alone", "", version + " ", "strategy_version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := event.Envelope{Type: event.AccountSnapshotEventType, Source: event.AdapterIBKR,
+				ConfigurationHash: tc.hash, StrategyVersion: tc.version}
+			err := identity.check(in)
+			if tc.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" {
+				requireText(t, err, tc.want)
+			}
+		})
+	}
+}
+
+// A foreign stamp stops the run before queued work or a committed reply
+// (ADRs 0016, 0025 and 0027, docs/manual/engine.md).
+func TestForeignRunStampsStopBeforeRecording(t *testing.T) {
+	for _, name := range []string{"configuration_hash", "strategy_version", "committed ID", "long stamps"} {
+		t.Run(name, func(t *testing.T) {
+			opts := inboxOptions(t, t.TempDir())
+			ended := startRun(t, opts)
+			feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, opts.configPath), opts.build, 2)
+			in := identityBar(t, feed, 0, sourceMarketData, feed.sequence)
+			if name == "committed ID" {
+				if _, err := feed.client.Decide(t.Context(), in); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pending := writeKillSwitch(t, opts.operatorDir, feed.account, boostSession(0).Add(-time.Hour), true)
+			before := readFile(t, opts.logPath)
+			records := len(recoverFile(t, opts.logPath).Entries)
+			var want []string
+			switch name {
+			case "configuration_hash", "committed ID":
+				in.ConfigurationHash = "foreign\nhash"
+				want = []string{"configuration_hash", strconv.Quote(in.ConfigurationHash), feed.hash}
+			case "strategy_version":
+				in.StrategyVersion = feed.version + "-other"
+				want = []string{"strategy_version", in.StrategyVersion, feed.version}
+			case "long stamps":
+				in.ConfigurationHash = strings.Repeat("x", transport.DefaultMaxFrameBytes-2048)
+				in.StrategyVersion = "other"
+				want = []string{"configuration_hash", "strategy_version", "other"}
+			}
+			_, err := feed.client.Decide(t.Context(), in)
+			var reply *transport.ProtocolError
+			if !errors.As(err, &reply) || reply.Code != transport.CodeDeciderFailed || reply.Sequence != 0 || !strings.Contains(reply.Message, want[0]) {
+				t.Fatalf("want %s refusal without an applied sequence, got %v (durable log grew by %d bytes)", want[0], err, len(readFile(t, opts.logPath))-len(before))
+			}
+			requireText(t, err, append(want, in.ID, in.Type, in.Source, "not recorded", "run stops")...)
+			if len(reply.Message) > 2048 || strings.ContainsAny(reply.Message, "\r\n") || strings.Contains(reply.Message, "SPY") {
+				t.Fatal("refusal should be bounded, single-line and omit the payload")
+			}
+			requireText(t, awaitRunEnd(t, ended), reply.Message)
+			if !bytes.Equal(before, readFile(t, opts.logPath)) {
+				t.Fatal("refusal changed the durable log")
+			}
+			if _, entries, err := journal.Read(bytes.NewReader(readFile(t, opts.outPath))); err != nil || len(entries) != records {
+				t.Fatalf("end journal has %d records, want %d: %v", len(entries), records, err)
+			}
+			if _, err := os.Stat(noteFor(opts.operatorDir, pending.FileName(), deliveredSuffix)); !os.IsNotExist(err) {
+				t.Fatalf("operator record marked delivered: %v", err)
+			}
+		})
+	}
+}
+
+func TestMissingStampKeepsEnvelopeValidationAndMatchingPairCommits(t *testing.T) {
+	opts := boostOptions(t, t.TempDir())
+	stop := startEngine(t, opts)
+	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, opts.configPath), opts.build, 2)
+	bar := identityBar(t, feed, 0, sourceMarketData, feed.sequence)
+	before := readFile(t, opts.logPath)
+	in := bar
+	in.StrategyVersion = ""
+	_, err := feed.client.Decide(t.Context(), in)
+	var reply *transport.ProtocolError
+	if !errors.As(err, &reply) || reply.Code != transport.CodeInvalidEnvelope || !bytes.Equal(before, readFile(t, opts.logPath)) {
+		t.Fatalf("want existing envelope refusal with no write, got %v", err)
+	}
+	if _, err := feed.client.Decide(t.Context(), bar); err != nil {
+		t.Fatal(err)
+	}
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !logHoldsInput(recoverFile(t, opts.logPath), bar.ID) {
+		t.Fatal("matching bar was not committed")
+	}
+}
+
+// A crash after an operator commit leaves the saved adapter sequence stale.
+// No adapter group committed to adjust that sequence (ADR 0027, section 4).
+func TestRunIdentityAfterQueueCommit(t *testing.T) {
+	first := startDeliveryRun(t, deliveryOptions(t))
+	on, _ := switchPair(t)
+	if _, err := first.engine.Apply(t.Context(), on.Envelope(2, "test", flexHash)); err != nil {
+		t.Fatal(err)
+	}
+	d := first.resume(t)
+	d.guard.identity = servingIdentity(composition{adapter: event.AdapterIBKR, configurationHash: flexHash, strategyVersion: "test"})
+	in := identityBar(t, &boostFeed{hash: flexHash, version: "test"}, 0, sourceMarketData, 2)
+	before := readFile(t, d.opts.logPath)
+	_, err := d.decide(t.Context(), in)
+	requireText(t, err, "non-contiguous sequence")
+	if err := d.guard.failure(); err != nil {
+		t.Fatalf("matching stale request stopped the run: %v", err)
+	}
+	in.StrategyVersion = "other"
+	_, err = d.decide(t.Context(), in)
+	requireText(t, err, "strategy_version")
+	requireText(t, d.guard.failure(), "strategy_version")
+	if !bytes.Equal(before, readFile(t, d.opts.logPath)) {
+		t.Fatal("retry changed the resumed log")
 	}
 }
