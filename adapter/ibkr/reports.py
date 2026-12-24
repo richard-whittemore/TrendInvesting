@@ -100,6 +100,7 @@ from orders import CommissionReport, ExecutionReport, OpenOrderRecord, OrderStat
 from snapshot import Record
 from quantities import INT64_MAX, shares, units, valid_scale
 import report_versions
+from values import UNSET_FIGURE
 from wire import kinds
 
 LIFECYCLE_TYPE, LIFECYCLE_VERSION = kinds.ORDER_LIFECYCLE_LIMIT
@@ -110,9 +111,6 @@ FILL_FRACTIONAL_VERSION = kinds.TARGET_WEIGHT_FILL_FRACTIONAL[1]
 BASE_CURRENCY = "USD"
 SIDES = {"BUY": "buy", "SELL": "sell"}
 EXECUTION_SIDES = {"BOT": "buy", "SLD": "sell"}
-# ibapi marks an unset price with sys.float_info.max (UNSET_DOUBLE); any
-# figure this large is that marker, never a price or a commission.
-UNSET_FIGURE = Decimal("1.7E308")
 # The ADR 0022 statuses that end an order.
 TERMINAL = kinds.LIFECYCLE_TERMINAL
 # The fields of one held report in the held reports file.

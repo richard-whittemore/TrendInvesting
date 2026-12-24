@@ -49,6 +49,7 @@ one-off market-data snapshot: a quote, a previous close or a delayed price
 is never taken for it, and only a request that completed with no price that
 is not valid gives one.
 """
+import decimal
 import logging
 import math
 from collections import namedtuple
@@ -63,7 +64,7 @@ from masking import mask_accounts
 from orders import FINISHED, UnrecognisedOrderReport, names_this_account, open_order_record, order_key, order_label
 from sender import CURRENCY, EXCHANGE, SEC_TYPE
 from spelling import ibkr_symbol
-from values import to_decimal
+from values import is_unset_figure, to_decimal
 from quantities import SCALE, quantity_scale, units, shares
 from wire import kinds
 
@@ -377,8 +378,9 @@ def _summary_outcome(conn, summary, balances, invalid):
         problems = []
         margin = margin_balance_problems(balances)
         for tag in summary.tags:
-            if tag in invalid and tag == TOTAL_CASH and summary.foreign_cash:
-                problems.append("{} unreadable: cash in {}".format(MARKERS[tag], ", ".join(summary.foreign_cash)))
+            foreign = summary.foreign_by_balance.get(tag) if tag in summary.taken_by_ledger else None
+            if tag in invalid and foreign:
+                problems.append("{} unreadable: cash in {}".format(MARKERS[tag], ", ".join(foreign)))
             elif tag in invalid and margin.get(tag):
                 problems.append("{} unreadable: {}".format(MARKERS[tag], margin[tag]))
             elif tag in invalid:
@@ -528,11 +530,10 @@ def read_marks(conn, con_ids):
     to the configuration's mark_timeout, which outlasts the 11-second window
     at whose end IBKR ends a snapshot (config.MARK_TIMEOUT). A symbol has a mark only when
     its request completed (IBKR ended its snapshot) and every LAST price it
-    carried was finite and positive, the mark being the last of them. A
-    request refused (IBKR's error under it, such as no market-data
-    permission), one that ended with no LAST price or carried any price
-    that is not finite and positive, and one not ended in time (cancelled)
-    give no mark: an uncertain price is never stated as the mark (ADR 0019).
+    carried was set, finite and positive, the mark being the last of them.
+    An unset or invalid LAST fails the whole request, even if a valid tick
+    follows. A refusal (such as no market-data permission), no LAST or a
+    timeout (cancelled) also gives no mark (ADR 0019).
     Nothing here raises: with the link down there are no marks, not even a
     batch's read before it went.
     """
@@ -544,6 +545,20 @@ def read_marks(conn, con_ids):
         if not conn.connected:
             return {}
     return prices
+
+
+def _finite_positive(price):
+    """True when a LAST price is a real, finite, positive number (ADR 0019).
+
+    A bool is no price, and an integer too large for a float is not finite
+    here: this never raises, so read_marks keeps its contract.
+    """
+    if not isinstance(price, (int, float)) or isinstance(price, bool):
+        return False
+    try:
+        return math.isfinite(price) and price > 0
+    except OverflowError:
+        return False
 
 
 def _read_mark_batch(conn, con_ids):
@@ -567,11 +582,14 @@ def _read_mark_batch(conn, con_ids):
                 continue
             if event.name == "tick_price" and event.args[1] == LAST_PRICE_TICK:
                 price = event.args[2]
-                if isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price) \
-                        and price > 0:
-                    prices[req_id] = to_decimal(price, "mark")
-                else:
+                if not _finite_positive(price):
                     failed.add(req_id)
+                    continue
+                mark = to_decimal(price, "mark")
+                if is_unset_figure(mark):
+                    failed.add(req_id)
+                else:
+                    prices[req_id] = mark
             elif event.name in ("tick_snapshot_end", "error"):
                 if event.name == "error":
                     failed.add(req_id)
@@ -769,7 +787,10 @@ def close_valuation(reading, closes):
     for the close is valued at the close, the price its marks are, never at
     IBKR's own valuation at the read, which moves with after-hours trading.
     A holding with no official close, or a total cash that could not be
-    read, gives no valuation (ValueError).
+    read, gives no valuation (ValueError), and so does a valuation that
+    values.is_unset_figure refuses, such as one whose whole cents change on
+    the way to the engine: it would not be the valuation the engine sizes
+    from (ADR 0019).
     """
     if CASH in reading.unread or POSITIONS in reading.unread:
         raise ValueError("the account cannot be valued at the close: its {} could not be read".format(
@@ -778,10 +799,28 @@ def close_valuation(reading, closes):
     if missing:
         raise ValueError("the account cannot be valued at the close: {} has no official close".format(
             ", ".join(missing)))
+    # Exact or none: a sum Decimal's default precision would round is not the
+    # account's valuation (ADR 0019).
+    exact = decimal.Context(prec=decimal.MAX_PREC, traps=[decimal.Inexact, decimal.InvalidOperation])
     total = reading.balances[TOTAL_CASH].amount
-    for symbol in sorted(reading.positions):
-        total += reading.positions[symbol] * to_decimal(closes[symbol], "close")
+    if not total:
+        # A zero is plain zero: its written exponent carries no cents and,
+        # summed exactly, would only add digits (ADR 0019).
+        total = decimal.Decimal(0)
+    try:
+        for symbol in sorted(reading.positions):
+            total = exact.add(total, exact.multiply(reading.positions[symbol], to_decimal(closes[symbol], "close")))
+    except (decimal.Inexact, decimal.InvalidOperation):
+        raise ValueError("the account cannot be valued at the close: its valuation is not exact") from None
+    _sendable_valuation(total)
     return total
+
+
+def _sendable_valuation(net_liquidation):
+    """Raise ValueError unless net_liquidation reaches the engine as the same figure, to the cent (ADR 0019)."""
+    if is_unset_figure(net_liquidation):
+        raise ValueError("the account cannot be valued at the close: its valuation {} cannot be sent to the engine "
+                         "to the cent".format(net_liquidation))
 
 
 def broker_snapshot_record(reading, market_open, marks=None, close=None, why="", net_liquidation=None,
@@ -790,7 +829,8 @@ def broker_snapshot_record(reading, market_open, marks=None, close=None, why="",
 
     With close, an aware datetime before the read, the snapshot is as of
     that close, its read time beside it, valued at the close: net_liquidation
-    (close_valuation, which must be given) is its net liquidation, IBKR's
+    (close_valuation, which must be given and which values.is_unset_figure
+    must not refuse) is its net liquidation, IBKR's
     own at the read stated beside it as read_net_liquidation, cash_drift
     the cash drift the adapter accepted and unexplained_cash that drift
     added up (book_basis; each zero when not given). Otherwise why, which
@@ -809,6 +849,8 @@ def broker_snapshot_record(reading, market_open, marks=None, close=None, why="",
     as_of, as_of_close = _as_of(reading, close, why)
     if as_of_close and net_liquidation is None:
         raise ValueError("a snapshot as of the close is valued at the close: its net liquidation is stated")
+    if as_of_close:
+        _sendable_valuation(net_liquidation)
     if not as_of_close and (net_liquidation is not None or cash_drift is not None or unexplained_cash is not None):
         raise ValueError("a snapshot at its read time is IBKR's own reading: no valuation at the close, cash "
                          "drift or unexplained cash is stated")
@@ -849,7 +891,8 @@ def account_snapshot_record(reading, as_of, net_liquidation=None, version=ACCOUN
     (ADR 0019), so a reading without them gives no snapshot (ValueError).
     net_liquidation, for a reading as of the close, is its valuation at the
     close (close_valuation; ADR 0019, amended 2026-10-18); without it the
-    snapshot states IBKR's own at the read. Version 4 (an IRA's momentum
+    snapshot states IBKR's own at the read; a net_liquidation
+    values.is_unset_figure refuses gives no snapshot (ValueError). Version 4 (an IRA's momentum
     engine, ADR 0026 point 2) adds IBKR's settled cash and total cash from
     the same reading, and needs both: a reading missing either gives no
     snapshot at all, never one with a zero or with only one of them. Version 6
@@ -873,6 +916,8 @@ def account_snapshot_record(reading, as_of, net_liquidation=None, version=ACCOUN
     if with_cash and not cash_balances <= set(reading.balances):
         raise ValueError("an account snapshot at version {} needs IBKR's {}, and the reading holds {}".format(
             version, ", ".join(sorted(cash_balances)), ", ".join(sorted(reading.balances)) or "no balance"))
+    if net_liquidation is not None:
+        _sendable_valuation(net_liquidation)
     balance = reading.balances[NET_LIQUIDATION]
     payload = {
         "account_id": reading.account_id,

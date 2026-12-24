@@ -63,8 +63,8 @@ from account import (EXCESS_LIQUIDITY, NET_LIQUIDATION, SnapshotIncomplete, _ser
 from connection import NotConnected
 from delivery import QUEUING, SESSION_OPEN, _remaining, market_open, nyse_calendar
 from relay import read_engine_log
-from reports import UNSET_FIGURE
 from snapshot import BROKER_SNAPSHOT_TYPE, NET, OPEN_ORDERS, POSITIONS, margin_balance_problems
+from values import is_unset_figure
 from wire import kinds
 
 log = logging.getLogger("ibkr")
@@ -281,8 +281,8 @@ class MarginReadings:
     def _read(self, conn):
         """((net liquidation, Excess Liquidity, IBKR's time after the download), ""), or (None, why) when any was not read.
 
-        IBKR's marker for a figure it left unset (reports.UNSET_FIGURE) is no
-        value, of either sign.
+        A figure values.is_unset_figure refuses, by that function's full rule,
+        is unavailable evidence (ADR 0019).
 
         The account values alone: no positions and no open orders are asked
         for, and the link is neither waited level nor dropped
@@ -317,7 +317,7 @@ class MarginReadings:
             return None, "a margin balance cannot be used: " + ", ".join(
                 "{} {}".format(tag, why or "is not finite") for tag, why in sorted(problems.items()))
         amounts = [balances.get(tag) for tag in (NET_LIQUIDATION, EXCESS_LIQUIDITY)]
-        if any(a is None or a.currency != CURRENCY or abs(a.amount) >= UNSET_FIGURE for a in amounts):
+        if any(a is None or a.currency != CURRENCY or is_unset_figure(a.amount) for a in amounts):
             return failed
         try:
             at = _server_time(conn, conn.config.request_timeout)

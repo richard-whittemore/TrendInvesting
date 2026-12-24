@@ -175,6 +175,14 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(SnapshotInvalid):
             read_snapshot(h.conn)
 
+    def test_an_unset_balance_invalidates_the_snapshot(self):
+        for value in (sys.float_info.max, -sys.float_info.max, "1e1000000"):
+            with self.subTest(value=value):
+                h = connected()
+                h.fake.summary = full_summary()[:2] + [(ACCOUNT, "ExcessLiquidity", str(value), "USD")]
+                with self.assertRaisesRegex(SnapshotInvalid, "ExcessLiquidity"):
+                    read_snapshot(h.conn)
+
     def test_duplicate_position_row_is_invalid(self):
         for symbol, quantity in [("AAA", "1"), ("BBB", "1"), ("AAA", "0")]:
             with self.subTest(symbol=symbol, quantity=quantity):
