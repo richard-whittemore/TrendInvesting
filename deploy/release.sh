@@ -387,7 +387,7 @@ esac
 # before changes. Read each name once, under the lock for writes. Only absence
 # means no build. Check raw lines before substitution loses NULs or newlines.
 check_state() {
-  local name value problem='' saved folder moved links
+  local name value problem='' saved folder moved links links_status line
   state_recovery=
   # Never consult records, locks or kept copies through a redirected store.
   if test -L "$releases"; then
@@ -454,25 +454,40 @@ sys.stdout.buffer.write(line)
   if ! state_entry "$releases/.engine-before/pending" file >/dev/null; then
     problem="${problem:+$problem, }malformed $releases/.engine-before/pending"
   fi
+  # The engine snapshot put back after an unfinished --engine install is
+  # never reached through a link, nor taken from a non-directory: a foreign
+  # engine set would be installed as the engine from before
+  # (docs/manual/server.md, "Release state").
+  if ! state_entry "$releases/.engine-before" directory >/dev/null; then
+    problem="${problem:+$problem, }malformed $releases/.engine-before"
+  elif ! state_entry "$releases/.engine-before/initial" directory >/dev/null; then
+    problem="${problem:+$problem, }malformed $releases/.engine-before/initial"
+  fi
   # A link directly in releases is refused in every mode: the prune's rm -rf
   # and writes into a build folder or .engine-before would follow it
-  # (docs/manual/server.md, "Release state").
-  if ! links=$(python3 -I -c '
+  # (docs/manual/server.md, "Release state"). The scan itself decides: it
+  # exits 3 when it found one and prints each name escaped, so no name is
+  # lost to line splitting.
+  links=$(python3 -I -c '
 import os, stat, sys
 try:
     entries = os.scandir(sys.argv[1])
 except (FileNotFoundError, NotADirectoryError):
     sys.exit(0)
+found = False
 with entries:
     for entry in entries:
         if stat.S_ISLNK(entry.stat(follow_symlinks=False).st_mode):
-            print(entry.name)
-' "$releases" 2>/dev/null); then
-    problem="${problem:+$problem, }cannot check saved builds in $releases"
-  else
-    while IFS= read -r name; do
-      test -z "$name" || problem="${problem:+$problem, }malformed $releases/$name"
+            found = True
+            print("malformed " + os.path.join(sys.argv[1], entry.name.encode("unicode_escape").decode("ascii")))
+sys.exit(3 if found else 0)
+' "$releases" 2>/dev/null) && links_status=0 || links_status=$?
+  if test "$links_status" = 3 && test -n "$links"; then
+    while IFS= read -r line; do
+      problem="${problem:+$problem, }$line"
     done <<<"$links"
+  elif test "$links_status" != 0; then
+    problem="${problem:+$problem, }cannot check saved builds in $releases"
   fi
   if test -e "$releases" && test ! -d "$releases"; then
     problem="$releases is not a directory"

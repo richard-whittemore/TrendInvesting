@@ -2667,7 +2667,7 @@ fi
 exec "$real_awk" "\$@"
 STUB
 chmod +x "$work/path/awk"
-for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat linked-moved linked-moved-rollback linked-moved-next linked-moved-next-rollback moved-read moved-next-read installing-read linked-entry engine-pending-stat open-current-tags read-current-tags tags-open tags-read \
+for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat linked-moved linked-moved-rollback linked-moved-next linked-moved-next-rollback moved-read moved-next-read installing-read linked-entry newline-entry engine-pending-stat engine-snapshot-link engine-snapshot-file engine-before-link open-current-tags read-current-tags tags-open tags-read \
     installing-link neither linked-build damaged-build dangling-auto dangling-rollback linked-mark mark-stat \
     listing build-stat releases-file releases-dangling releases-linked orphan-marker \
     replaced-stat replaced-file replaced-link replaced-dangling tags-stat tags-link tags-dangling tags-fifo current-fifo \
@@ -2843,6 +2843,33 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
       echo preserve >"$TI_PREFIX/elsewhere/note"
       ln -s "$TI_PREFIX/elsewhere" "$release_dir/v0.9.0"
       reason="malformed $release_dir/v0.9.0" ;;
+    newline-entry)
+      # A link whose name is only a newline is refused like any other.
+      mkdir "$TI_PREFIX/elsewhere"
+      echo preserve >"$TI_PREFIX/elsewhere/note"
+      ln -s "$TI_PREFIX/elsewhere" "$release_dir/"$'\n'
+      reason="malformed $release_dir/\\n" ;;
+    engine-snapshot-link | engine-snapshot-file | engine-before-link)
+      # The engine snapshot put back after an unfinished install is never
+      # reached through a link, nor taken from a file in its place.
+      mkdir -p "$TI_PREFIX/foreign/initial"
+      cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$TI_PREFIX/foreign/initial/"
+      printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$TI_PREFIX/foreign/initial/checksums.txt"
+      : >"$TI_PREFIX/foreign/pending"
+      reason="malformed $release_dir/.engine-before/initial"
+      case $bad in
+        engine-snapshot-link)
+          mkdir "$release_dir/.engine-before"
+          : >"$release_dir/.engine-before/pending"
+          ln -s "$TI_PREFIX/foreign/initial" "$release_dir/.engine-before/initial" ;;
+        engine-snapshot-file)
+          mkdir "$release_dir/.engine-before"
+          : >"$release_dir/.engine-before/pending"
+          echo preserve >"$release_dir/.engine-before/initial" ;;
+        engine-before-link)
+          ln -s "$TI_PREFIX/foreign" "$release_dir/.engine-before"
+          reason="malformed $release_dir/.engine-before" ;;
+      esac ;;
     engine-pending-stat)
       # The engine snapshot's pending mark is never taken as absent.
       mkdir -p "$release_dir/.engine-before"
