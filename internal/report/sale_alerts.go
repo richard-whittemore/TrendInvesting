@@ -464,6 +464,9 @@ func (i *incidentSale) withheld(p event.SaleWithheldPayload) {
 }
 
 func (i *incidentSale) retired(inputID string, p event.OrderRetiredPayload) {
+	if i.refused[p.ClientOrderID] && i.attempted && p.ClientOrderID == i.order {
+		i.held = true
+	}
 	if i.held || i.refused[p.ClientOrderID] {
 		return
 	}
@@ -475,13 +478,17 @@ func (i *incidentSale) retired(inputID string, p event.OrderRetiredPayload) {
 // refusedRetirement takes retirement e, which the log marks refused: it
 // retired nothing, whatever its schema version, and no later retirement of
 // its order takes the attempt back, as restart.ReadEndState reads it (ADR
-// 0027, note of 2026-12-17). A retirement that is no JSON is one the tool
-// refuses to read at all.
+// 0027, note of 2026-12-17). One whose order ID does not decode may be the
+// attempt's, and the tool refuses the log at it, so no later retirement takes
+// the attempt back (fail closed, AGENTS.md).
 func (i *incidentSale) refusedRetirement(e event.Envelope) {
 	var named struct {
 		ClientOrderID string `json:"client_order_id"`
 	}
-	_ = json.Unmarshal(e.Payload, &named)
+	if json.Unmarshal(e.Payload, &named) != nil {
+		i.held = true
+		return
+	}
 	if i.refused == nil {
 		i.refused = map[string]bool{}
 	}

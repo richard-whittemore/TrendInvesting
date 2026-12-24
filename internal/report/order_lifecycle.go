@@ -242,9 +242,6 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				continue
 			}
 			if e.Type == event.OrderRetiredEventType {
-				if accepted != nil {
-					accepted[i] = marked == nil
-				}
 				if marked == nil {
 					retire(e, strategyID, byID, reports, boost)
 				}

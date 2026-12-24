@@ -840,9 +840,13 @@ account (for the Traditional IRA, see the end of this section):
    list above. A retirement of the sale that the log marks refused takes
    nothing back, and nor does any later retirement: the page, like the tool,
    still says the log records the attempt. If a mark beside that retirement
-   cannot be read, the tool refuses the log, the reporter pages that it
+   cannot be read, or a mark names it from the wrong place or names no
+   record readably, the tool refuses the log, the reporter pages that it
    cannot read the journal, and the dashboard's warning that the orders
-   cannot be read still says to leave the flag out.
+   cannot be read still says to leave the flag out. A damaged mark beside
+   another order's record does not stop the tool, so there the dashboard,
+   like the tool, still lets the sale's own retirement take the attempt back,
+   beside its warning.
 
    If your sale was not the incident's (an instrument outside a Degraded
    incident's scope, or an engagement's or an alarm's sale), leave the flag
