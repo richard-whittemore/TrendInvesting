@@ -427,17 +427,34 @@ runbook"); the section is named where there is one.
    orders. Cancel them or let them finish first. Confirm they have ended
    and reconcile the account.
 2. Before installing a Momentum 1.48.0 build, with the old engine still
-   running, read the IRA's current log back with the 1.48.0 operator build:
-   on a copy of the log off the server (as [shadow replay](shadow-replay.md)
-   step 2 copies one), run either the 1.48.0 `operator approve -log <copy>`
-   with `-out` naming a scratch file you then discard, or the 1.48.0
-   `ti-engine shadow-replay -expected
-   cmd/engine/testdata/shadow-replay-declared/1.48.0.json <folder>`.
-   Install only if the log reads back. If it is refused (for example `this
-   run has no release for <id>` or `... No run starts from this log`), do
-   not install and do not stop the old engine for the upgrade: leave the
-   log unchanged and open an issue
+   running, read the IRA's current log back with the 1.48.0 `operator`
+   tool. On a copy of the log off the server (as [shadow replay](shadow-replay.md)
+   step 2 copies one), run
+
+   ```
+   operator approve -log <copy> -account <the IRA's account ID> -by owner -out <scratch file>
+   ```
+
+   (the command of [operator, "An approval"](operator.md#an-approval),
+   with the copy as `-log` and a scratch file as `-out`, which you then
+   discard). This is the required check: it reads the log back as a fresh
+   run would. Install only if it reads back. These refusals block the
+   install: `... cannot be read back ...`, `this run has no release for
+   <id>`, and a repeated field in an open-order row (`open order <n>: key
+   ... is stated more than once`). If you get one, do not install and do
+   not stop the old engine for the upgrade: leave the log unchanged and
+   open an issue
    ([Momentum](momentum.md#ibkr-lists-an-order-and-its-retirement)).
+   A refusal that asks for a stated book (`-positions`, `-cash`,
+   `-currency`), a cash figure, or an incident clearance
+   (`-clear-incident`) is not a read-back refusal: the log read back, and
+   you handle it as [operator, "An approval"](operator.md#an-approval)
+   says when you approve the real fresh run.
+   You may also run the 1.48.0 `ti-engine shadow-replay -expected
+   cmd/engine/testdata/shadow-replay-declared/1.48.0.json <folder>` as an
+   additional check. It does not read the log back as a restart does, so
+   it does not replace `operator approve`; but a FAIL from it also means do
+   not install.
 3. For Momentum, use matching engine and operator builds with rules 1.48.0 or later.
    Do not roll back for a fresh run. Version 1.47.0 still blocks a
    committed observation refusal but can accept a clean predecessor

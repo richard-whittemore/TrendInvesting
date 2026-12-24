@@ -251,7 +251,15 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	// so it is not read here: a run of rules before 1.47.0 retired an order
 	// an IBKR listing had named (ADR 0026, point 2, note of 2026-12-24).
 	unretired := map[string]bool{}
-	momentum := IsMomentumLog(entries)
+	// Only a log whose configuration reads cleanly as Boost's keeps the
+	// listing rule of 1.47.0; any other, its strategy missing, unreadable or
+	// unknown, is read by Momentum's stricter rule, so an unread strategy
+	// never loosens the check (ADR 0026, points 2 and 5, notes of
+	// 2026-12-24). An approval acceptance still needs a log that reads as
+	// Momentum's.
+	strategy, strategyErr := logStrategy(entries, logName)
+	momentum := strategyErr == nil && strategy == event.TargetWeightStrategyMomentum
+	boostListings := strategyErr == nil && strategy == event.TargetWeightStrategyBoost
 	for i, entry := range entries {
 		env := entry.Envelope
 		refusal, marked := refusals[i]
@@ -261,7 +269,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		if entry.Kind == journal.KindDecision {
 			switch env.Type {
 			case event.RunApprovalAcceptedEventType:
-				if !IsMomentumLog(entries) {
+				if !momentum {
 					return nil, "", acceptanceOutsideMomentum(logName, env.ID)
 				}
 				carried, _, err = readAcceptance(env, entries[input], accountID, logName, accepted)
@@ -310,14 +318,15 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		}
 		// Check even unmarked historical snapshots before learning any
 		// row. In a Momentum log only preceding releases in this log can
-		// explain a tw- ID (ADR 0026, points 2 and 5, notes of 2026-12-24);
-		// any other strategy's log keeps the listing rule of 1.47.0
+		// explain a tw- ID (ADR 0026, points 2 and 5, notes of 2026-12-24),
+		// and so in any log not read as Boost's; a Boost log keeps the
+		// listing rule of 1.47.0
 		// (event.OrderReports' CheckListings), as its rules version is
 		// unchanged (ADR 0016; keep strategies separate, AGENTS.md).
 		if env.Type == event.BrokerSnapshotEventType {
 			var p event.BrokerSnapshotPayload
 			if json.Unmarshal(env.Payload, &p) == nil && p.AccountID == accountID {
-				if momentum {
+				if !boostListings {
 					if err := targetweight.CheckMomentumListings(reports, p, env.Payload); err != nil {
 						return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (docs/manual/momentum.md, \"IBKR lists an order, and its retirement\")", env.ID, err))
 					}

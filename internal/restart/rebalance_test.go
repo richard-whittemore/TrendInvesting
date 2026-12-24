@@ -878,3 +878,29 @@ func TestABoostLogKeepsItsListingRule(t *testing.T) {
 		t.Errorf("a Boost log listing an order it retired as never sent: %v, want it not read back", err)
 	}
 }
+
+// A log whose configuration states no strategy, or one that cannot be read,
+// is not read as Boost's: it gets the stricter listing rule, so a tw- ID it
+// never released is not read back (ADR 0026, points 2 and 5, notes of
+// 2026-12-24): only a log that reads as Boost's keeps Boost's rule.
+func TestALogOfNoReadableStrategyGetsTheMomentumListingRule(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config json.RawMessage
+	}{
+		{"no strategy_id", json.RawMessage(`{"account_id":"` + iraLogAccount + `"}`)},
+		{"unreadable strategy_id", json.RawMessage(`{"strategy_id":7,"account_id":"` + iraLogAccount + `"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := recorded(t, journal.KindInput, "configuration:unknown", event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, tc.config)
+			snapshot := recorded(t, journal.KindInput, "broker:carried", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion,
+				json.RawMessage(`{"account_id":"`+iraLogAccount+`","as_of":"2025-01-31T21:00:00Z","market_open":true,
+				"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[{"broker_order_id":"broker",
+				"instrument_id":"SPY","status":"working","side":"sell","remaining_quantity":1,"client_order_id":"tw-carried"}]}`))
+			got, err := restart.RebalanceAtEnd([]journal.Entry{config, snapshot}, "unknown.log")
+			if got != nil || err == nil || !strings.Contains(err.Error(), "cannot be read back") || !strings.Contains(err.Error(), "tw-carried") || !strings.Contains(err.Error(), "unknown.log") {
+				t.Errorf("a log of %s listing an unreleased tw- ID: rebalance = %v, %v, want it not read back", tc.name, got, err)
+			}
+		})
+	}
+}
