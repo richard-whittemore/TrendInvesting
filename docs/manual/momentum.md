@@ -600,7 +600,8 @@ the checkout, once the build with this slice is installed (`sudo ti-release
    the folder's root), so the IRA's real first run is a first run, not a
    fresh run after the demo.
 
-The same steps are rehearsed in a container by `deploy/rehearse.sh`, and in
+The same steps are rehearsed in a container by `deploy/rehearse.sh`, which
+fails unless the feed prints exactly the one line of step 5, and in
 `cmd/engine` by `TestTheShippedIRAConfigurationRecordsTheMonthWithheld`.
 
 ## What backs this
