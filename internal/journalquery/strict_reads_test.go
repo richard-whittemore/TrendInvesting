@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -349,11 +351,16 @@ func TestANestedKeyStatedTwiceIsRefused(t *testing.T) {
 	}
 }
 
-// growthOf is how many times longer load takes on the input of 8n keys than
-// on the input of n. Each input is built before any timing starts, so only
-// load is timed. A wall-clock ceiling fails on a slow or loaded runner; a
-// ratio does not, and it still separates a linear check (about 8) from a
-// quadratic one (about 64). The two sizes are timed in turn, five times each,
+// growthOf is how many times more processor time load uses on the input of
+// 8n keys than on the input of n. Each input is built before any timing
+// starts, so only load is timed. A wall-clock ceiling fails on a slow or
+// loaded runner; a ratio does not, and it still separates a linear check
+// (about 8) from a quadratic one (about 64). The ratio is of processor time,
+// not elapsed time: on a crowded runner a long timing waits for the processor
+// more often than a short one, which inflates an elapsed-time ratio, while
+// the work a load does is the same however long it waits. A collection runs
+// before each timing, so garbage left by the last one is not charged to the
+// next. The two sizes are timed in turn, five times each,
 // and the fastest of each kept, so a burst of runner load slows both or
 // neither. A measurement over linearGrowthLimit is taken again, up to three
 // times, and the lowest kept: load spikes come and go, a quadratic read's
@@ -362,9 +369,10 @@ func growthOf(t *testing.T, n int, input func(keys int) []byte, load func(raw []
 	t.Helper()
 	smallRaw, largeRaw := input(n), input(8*n)
 	timed := func(raw []byte) time.Duration {
-		start := time.Now()
+		runtime.GC()
+		start := processorTime(t)
 		load(raw)
-		return time.Since(start)
+		return processorTime(t) - start
 	}
 	growth = math.Inf(1)
 	for attempt := range 3 {
@@ -382,6 +390,17 @@ func growthOf(t *testing.T, n int, input func(keys int) []byte, load func(raw []
 		}
 	}
 	return growth, attempts
+}
+
+// processorTime is the processor time this test process has used so far,
+// in user and system mode together.
+func processorTime(t *testing.T) time.Duration {
+	t.Helper()
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		t.Fatalf("reading the processor time used: %v", err)
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
 // linearGrowthLimit is the most growthOf may report for a check to count as
