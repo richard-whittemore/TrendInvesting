@@ -527,3 +527,26 @@ func TestOrderReportsCheckListingsRefusesARetiredOrdersListing(t *testing.T) {
 		t.Errorf("retired order after the checks = %+v, want it unchanged", o)
 	}
 }
+
+// The refusal of a listing of a retired order sends the operator to the
+// manual section that says what to do, and that section exists
+// (docs/manual/momentum.md, "IBKR lists an order, and its retirement").
+func TestTheListingRefusalNamesAManualSectionThatExists(t *testing.T) {
+	const heading = "IBKR lists an order, and its retirement"
+	r := event.NewOrderReports()
+	r.Release(event.OrderReleasedPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 10})
+	if _, err := r.Retire(event.OrderRetiredPayload{AccountID: "ira", ClientOrderID: "tw-a", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 1, LimitPrice: 10}); err != nil {
+		t.Fatalf("retire: %v", err)
+	}
+	err := r.CheckListings(listingOf("ira", [2]string{"tw-a", "AAA"}))
+	if err == nil || !strings.Contains(err.Error(), `docs/manual/momentum.md, "`+heading+`"`) {
+		t.Errorf("refusal = %v, want it to name docs/manual/momentum.md, %q", err, heading)
+	}
+	manual, readErr := os.ReadFile("../../docs/manual/momentum.md")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !strings.Contains(string(manual), "\n### "+heading+"\n") {
+		t.Errorf("docs/manual/momentum.md has no heading %q", heading)
+	}
+}

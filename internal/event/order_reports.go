@@ -39,6 +39,15 @@ var ErrNotReleased = errors.New("which this run never released")
 // CheckLifecycle, CheckRetire and CheckFill are the rule alone, changing
 // nothing: a caller with another book to ask reads a report here only once
 // both accept it, and a report the check accepts is always read.
+//
+// An IBKR broker snapshot's listing names an order too (ADR 0026, point 2,
+// note of 2026-12-24): a named order is never retired as never sent, and a
+// listing of an order already retired proves that retirement wrong. A caller
+// that reads listings asks CheckListings of each snapshot before
+// LearnListings, and learns nothing from one CheckListings refuses; which
+// snapshots count is the caller's choice (the momentum run: those its risk
+// gate accepted; restart read-back: every one of the account that decodes).
+// The reporter reads no listings.
 type OrderReports struct {
 	orders map[string]*ReportedOrder
 	fills  map[string]TargetWeightFillPayload
@@ -51,9 +60,9 @@ type ReportedOrder struct {
 	Terminal bool
 	Fills    map[string]TargetWeightFillPayload // its fills read, by fill id
 	// Venue is set once a lifecycle report or a fill on it is read, one the
-	// run refused names it (Refused), or an accepted IRA broker snapshot
-	// lists it (LearnListings): the venue received it, or may have, so it
-	// can no longer be retired as never sent.
+	// run refused names it (Refused), or an IRA broker snapshot the caller
+	// counts lists it (LearnListings): the venue received it, or may have,
+	// so it can no longer be retired as never sent.
 	Venue bool
 	// Retired is set once its retirement as never sent is read (Retire).
 	Retired bool
@@ -163,12 +172,15 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 	return o, nil
 }
 
-// LearnListings reads, from a broker snapshot the run accepted, which
-// released orders IBKR lists: a row of the snapshot's account with an order's
-// exact client order ID and instrument names it, so it reached IBKR and is
-// never retired as never sent (ADR 0026, point 2, note of 2026-12-24). A row
-// that differs in any of the three names nothing. A listing neither fills nor
-// ends an order, and a later snapshot that leaves it out undoes nothing.
+// LearnListings reads, from a broker snapshot, which released orders IBKR
+// lists: a row of the snapshot's account with an order's exact client order
+// ID and instrument names it, so it reached IBKR and is never retired as
+// never sent (ADR 0026, point 2, note of 2026-12-24). A row that differs in
+// any of the three names nothing. A listing neither fills nor ends an order,
+// and a later snapshot that leaves it out undoes nothing. It checks nothing
+// itself: the caller asks CheckListings of the same snapshot first and calls
+// this only when that passes, and decides which snapshots count (the
+// momentum run: those its gate accepted; read-back: every one that decodes).
 func (r *OrderReports) LearnListings(p BrokerSnapshotPayload) {
 	for _, o := range r.listed(p) {
 		o.Venue = true
@@ -184,7 +196,7 @@ func (r *OrderReports) LearnListings(p BrokerSnapshotPayload) {
 func (r *OrderReports) CheckListings(p BrokerSnapshotPayload) error {
 	for _, o := range r.listed(p) {
 		if o.Retired {
-			return fmt.Errorf("lists order %s, which was retired as never sent: IBKR holds it, so the retirement was wrong. Keep the run stopped, check the order at IBKR and cancel it there (docs/manual/momentum.md, \"A listing proves a retirement wrong\")", o.Released.ClientOrderID)
+			return fmt.Errorf("lists order %s, which was retired as never sent: IBKR holds it, so the retirement was wrong. Keep the run stopped, check the order at IBKR and cancel it there (docs/manual/momentum.md, \"IBKR lists an order, and its retirement\")", o.Released.ClientOrderID)
 		}
 	}
 	return nil

@@ -2530,6 +2530,12 @@ has that order's account, client order ID and instrument exactly. IBKR
 received that order, so it can't be retired as never sent, whether the
 adapter or the owner asks, even if no fill or status report arrives and later
 snapshots leave it out. The listing alone neither fills nor ends the order,
-and it leaves the retirement of other orders unchanged. A listing of an IRA
-order already retired as never sent proves that retirement wrong: the engine
-refuses the snapshot and the run stops for a person.
+and it leaves the retirement of other orders unchanged. A listing, in the
+same run's log, of an IRA order already retired as never sent proves that
+retirement wrong: the engine refuses the snapshot and the run stops for a
+person.
+
+Known limit: the rule holds within one run's log only. A retirement recorded
+in one run's log and a listing in a later run's log (after a fresh run) are
+not compared, as before 1.47.0; carrying retired orders into a fresh run is
+left to its own change.

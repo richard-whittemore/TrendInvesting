@@ -758,9 +758,50 @@ func TestAListingAfterARetirementIsNotReadBack(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "retired as never sent") || !strings.Contains(err.Error(), o.ClientOrderID) {
 			t.Errorf("%s: rebalance = %s, %v; want a refusal naming %s", name, describeRebalance(got), err, o.ClientOrderID)
 		}
+		// No fresh run starts from this log, so the refusal sends the owner
+		// to what to do instead, never to starting one.
+		if err != nil && (!strings.Contains(err.Error(), listingSection) || strings.Contains(err.Error(), "Starting a fresh run") || !strings.Contains(err.Error(), "log unchanged")) {
+			t.Errorf("%s: refusal %q, want it to keep the log unchanged and name %s, not \"Starting a fresh run\"", name, err, listingSection)
+		}
 		empty := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
 		if err := restart.CheckRebalanceInProgress(entries, empty, "run-1.log"); err == nil {
 			t.Errorf("%s: an approval stating no rebalance was accepted", name)
 		}
+	}
+}
+
+// listingSection is the manual section on a listing and a retirement of the
+// same order.
+const listingSection = `docs/manual/momentum.md, "IBKR lists an order, and its retirement"`
+
+// A run before 1.47.0 retired an order an IBKR snapshot had listed, and
+// recorded the retirement unmarked; read-back, by the stricter rule, keeps
+// the order working, so a later rebalance's working orders make two
+// rebalances in progress. That log is refused for a person, and the refusal
+// names the order whose retirement is not read and says why, rather than
+// calling it a state a momentum run never leaves (ADR 0026, point 2, note of
+// 2026-12-24; fail closed, AGENTS.md).
+func TestAPre147RetirementOfAListedOrderIsRefusedForAPerson(t *testing.T) {
+	feb := "targets-decided:DUIRA:2025-02-28T21:00:00Z"
+	snapshot := recorded(t, journal.KindInput, "broker:listed", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, event.BrokerSnapshotPayload{
+		AccountID: iraLogAccount, AsOf: afterMonth, MarketOpen: true, Unreadable: []string{}, NetLiquidation: 10000, ExcessLiquidity: 10000,
+		Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{{BrokerOrderID: "1", ClientOrderID: "DUIRA-1", InstrumentID: "AAA",
+			Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: 10}}})
+	retired := recorded(t, journal.KindInput, "retired:DUIRA-1", event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, event.OrderRetiredPayload{
+		AccountID: iraLogAccount, ClientOrderID: "DUIRA-1", InstrumentID: "AAA", Side: event.OrderSideBuy, Quantity: 10, LimitPrice: 50,
+		Reason: event.OrderRetiredSessionOver, Detail: "the session was over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: afterMonth})
+	entries := recordedLog(t, decidedRecord(t, janDecision), releasedRecord(t, "DUIRA-1", janDecision, event.OrderSideBuy), snapshot, retired,
+		releasedRecord(t, "DUIRA-2", feb, event.OrderSideBuy))
+	got, err := restart.RebalanceAtEnd(entries, "run-1.log")
+	if err == nil {
+		t.Fatalf("rebalance = %s, want the log refused", describeRebalance(got))
+	}
+	for _, want := range []string{"cannot be read back", "DUIRA-1", "before 1.47.0", "log unchanged", listingSection} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not say %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "which a momentum run never leaves") {
+		t.Errorf("refusal %q calls a pre-1.47.0 retirement a state no run leaves", err)
 	}
 }

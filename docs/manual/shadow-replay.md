@@ -576,7 +576,11 @@ with `-expected` when the copied IRA logs were recorded under rules before
 retirement whatever the reason: a log that goes on to a decision after the
 refusal (the order now stays working, so a later month is withheld) still
 fails until you have looked at it, and so does a log whose snapshot is newly
-refused because it lists an order already retired.
+refused because it lists an order already retired. A declaration matches a
+record's type, kind, session and ID only, never its reason, so check by hand
+that each record it declares gives the reason `... which a venue record
+names, so it was sent or may have been`; one with any other reason is a
+change to look at, not this one.
 
 1.46.0 has no file either. It can change a decision where a reconciliation
 (`account.reconciliation`) left out, or sent as `null`, its total cash; where
