@@ -892,10 +892,55 @@ func reconciliationAlert(account string, boost bool, e event.Envelope, p event.R
 		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: reconciliation %s (%s)", account, p.Classification, p.ReconciliationID),
 		Body: fmt.Sprintf("Reconciliation %s at %s %s found %s. %s. %s Check the named positions and cash at the broker.%s",
-			p.ReconciliationID, when, book, doubt, p.Detail, effect, recovery),
+			p.ReconciliationID, when, book, doubt, detailInShares(p), effect, recovery),
 		PublicBody: fmt.Sprintf("Reconciliation %s at %s found %s. %s Figures are in the journal (journal-query) and the dashboard.%s",
 			p.ReconciliationID, when, publicDoubt, effect, recovery),
 	}
+}
+
+// detailInShares is p's detail as the owner reads it. An unexplained result
+// at four-place fixed point journals each position difference in integer
+// ticks, kept byte for byte so shadow replay under one rules version
+// reproduces it (ADR 0016); the alert states each in shares instead, the form
+// the unverifiable detail uses (ADR 0026, D7-F; docs/manual/reconciliation.md,
+// "What you see"). Cash stays in cents, as journalled. Each
+// unexplained position component's journalled text must be exactly one of the
+// detail's "; "-separated parts; otherwise, and for every other result, the
+// detail is returned unchanged, so no figure is ever invented.
+func detailInShares(p event.ReconciliationResultPayload) string {
+	const leadIn = "unexplained: "
+	body, ok := strings.CutPrefix(p.Detail, leadIn)
+	if !ok || p.Classification != event.ReconciliationUnexplained || p.QuantityScale != event.FractionalQuantityScale {
+		return p.Detail
+	}
+	parts := strings.Split(body, "; ")
+	for _, c := range p.Components {
+		if c.Explained || c.Component == event.ReconciliationComponentCash {
+			continue
+		}
+		recorded := fmt.Sprintf("%s: book %d, expected %d, broker %d (residual %+d)", c.InstrumentID, c.Book, c.Expected, c.Observed, c.Residual)
+		at := -1
+		for i, part := range parts {
+			if part != recorded {
+				continue
+			}
+			if at >= 0 {
+				return p.Detail
+			}
+			at = i
+		}
+		if at < 0 {
+			return p.Detail
+		}
+		residual := event.FormatQuantity(c.Residual, p.QuantityScale)
+		if c.Residual > 0 {
+			residual = "+" + residual
+		}
+		parts[at] = fmt.Sprintf("%s: book %s, expected %s, broker %s (residual %s)", c.InstrumentID,
+			event.FormatQuantity(c.Book, p.QuantityScale), event.FormatQuantity(c.Expected, p.QuantityScale),
+			event.FormatQuantity(c.Observed, p.QuantityScale), residual)
+	}
+	return leadIn + strings.Join(parts, "; ")
 }
 
 // pendingCashAlert states a pending cash read (ADR 0019, amended
