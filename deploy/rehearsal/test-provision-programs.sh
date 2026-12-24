@@ -597,6 +597,10 @@ grep -Fq "no checksums.txt in $work/dist; deploy/build-engine.sh writes it, so c
 printf 'not a build\n' >"$work/dist/BUILD"
 SEAL=0 refuse_unchanged 'a copy holding an invalid BUILD alone'
 grep -Fq "no valid BUILD in $work/dist; deploy/build-engine.sh writes it" "$work/out" || fail "wrong invalid-BUILD diagnostic with no program staged: $(cat "$work/out")"
+printf '%s  BUILD\n' "$(printf '0%.0s' $(seq 64))" >"$work/dist/checksums.txt"
+SEAL=0 refuse_unchanged 'a copy holding an invalid BUILD and checksums.txt but no selected program'
+grep -Fq "no valid BUILD in $work/dist for the build its checksums.txt lists; deploy/build-engine.sh writes it" "$work/out" || fail "wrong invalid-BUILD diagnostic with a manifest and no program staged: $(cat "$work/out")"
+rm "$work/dist/checksums.txt"
 printf 'new-build\n' >"$work/dist/BUILD"
 mv "$work/held-programs/"* "$work/dist/"
 rmdir "$work/held-programs"

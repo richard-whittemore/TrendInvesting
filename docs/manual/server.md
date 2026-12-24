@@ -126,8 +126,8 @@ By default `ti-data` comes from the same build directory.
 the build directory defaults to `dist/` beside `deploy/`.
 
 When services copies programs from the build directory (on a server with no
-release, or whose installed release leaves some program other than the engine
-for services to install), and it selects any staged Go program, or the build
+release, or whose installed release does not carry every program, "Installing
+a release"), and it selects any staged Go program, or the build
 directory holds `BUILD` or `checksums.txt`, the build directory must contain a
 valid `BUILD` and the build's `checksums.txt`, and every selected program that
 manifest lists. On a server whose release carries every program, services
