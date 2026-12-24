@@ -93,7 +93,8 @@ func FCombo() Config {
 // Validate accepts: 100000 sessions, about 400 years of daily bars. It is an
 // operational limit, not a strategy parameter (docs/manual/momentum.md,
 // "What can go wrong"): it keeps the scorers' ScoreLookback+1 from
-// overflowing once Validate has run, and is far above any length the rule
+// overflowing once Validate has run, bounds TrendCloses the same way so
+// neither window length is unbounded, and is far above any length the rule
 // uses (ADR 0026 point 6).
 const MaxLength = 100_000
 
