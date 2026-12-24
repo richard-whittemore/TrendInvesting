@@ -110,7 +110,11 @@ routing, reminders and resolution are unchanged. Inside a scheduled window or
 off-session with the default policy, it reaches the orchestrator's channels
 (the alerts repository and ntfy). The link-only notice reports IBKR's servers
 unreachable from a logged-in Gateway for over three hours (elapsed time,
-scheduled IBKR windows included). It names the affected accounts by their adapters' unresolved loss
+scheduled IBKR windows included) only when a qualifying three-hour loss
+establishes the outage at that firing; an incident held open without one says
+instead that an adapter reports a lost IBKR link that has not been restored
+and, when the Gateway keeps failing to start, says that too. The Pushover page
+carries the title and its what-to-do text, not this body. The full message names the affected accounts by their adapters' unresolved loss
 evidence; other accounts' trading status is not established. The Gateway healer
 acts only when an adapter stops at the end of a scheduled window.
 Do not restart the Gateway or start the adapters yourself. The healer may
@@ -165,7 +169,8 @@ expired Pushover receipt does the all-clear wait for a firing whose save
 works.
 
 The instance reads its restart times directly from
-`/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without
+`/etc/trend-investing/gateway-INSTANCE.env` (`-gateway-instance-env`; INSTANCE
+is the Gateway's instance name), without
 replacing Boost's environment settings. A missing file quietly skips that
 instance's check (Roth today); an unreadable or invalid file fails the firing.
 All the detection grace, paging policy and hourly reminder rules above apply
@@ -236,6 +241,8 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety |
 | `<account>: the reporter cannot deliver to <channel>` | Class: capital-safety |
 | `<account>: account changed` | Class: operational. routine; never paged |
+| `<account>: daily summary <date>` | Class: capital-safety. Routine, sent only to your own ntfy server, with no paging delay. The program's rule has no entry for its kind, so it takes the default |
+| `<account>: the daily summary has no channel: name your own ntfy server` | Class: capital-safety. Routine, said once, with no paging delay |
 | `<account>: the history of earlier runs is unavailable` | Class: operational |
 | `<account>: a restored log looks newer than the current run` | Class: operational |
 | `<account>: rebalance withheld (<reason>)` | Class: capital-safety |
@@ -1490,7 +1497,17 @@ triage job"). Each run is one poll:
    the Go module cache for `main`'s requirements, and downloads the pinned
    Python wheels `make check` installs (ruff and ruamel.yaml, named by
    `main`'s `requirements.txt` files), hash-checked, into
-   `<gate folder>/wheels` (if any of this fails, no
+   `<gate folder>/wheels`. It first takes them from the wheels already in
+   that folder (`pip download --no-index --find-links`, the same hash check),
+   and asks the index only if that fails for any reason, so a PyPI or network
+   fault does not stop a session while the folder satisfies the pins. When
+   the folder does not serve and the index does, the poll's log says so in a
+   line starting `triage: the gate folder's wheels did not serve`, with the
+   end of what pip printed. A new pin or an empty folder does this normally;
+   a hash mismatch (`DO NOT MATCH THE HASHES`) means a wheel in the folder
+   was changed or damaged, so find out why. If both attempts fail, the log
+   gives pip's cause for each. Each
+   attempt is bounded at five minutes (if any of this fails, no
    session is started, nothing is counted or posted, the log says why, and
    the next poll tries again), and starts one headless Claude Code session
    there, with a fixed prompt built into the program
@@ -2138,7 +2155,9 @@ around the page, to the two data pages, or switch the colours. From the top:
   it every time. The page runs no scripts and loads nothing from anywhere
   else.
 - **The left column** lists each account with its engine state (normal,
-  degraded or halted, written out as well as coloured) and links to
+  degraded or halted, written out as well as coloured; after a fresh run, the
+  state its approval carried in force until a later engine-state record
+  changes it) and links to
   `/api/summary.json` and `/healthz`. On a narrow screen it moves above the
   rest.
 - **The row of figures** gives each account's net liquidation (what the

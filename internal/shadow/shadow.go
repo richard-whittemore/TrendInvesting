@@ -127,6 +127,47 @@ func CheckComposedVersion(composedVersion string) (strategy, rules string, err e
 	return strategy, rules, nil
 }
 
+// ErrRecordedIdentity marks a recorded log whose header's strategy version
+// cannot be read, or one of whose committed records, input or decision, does
+// not carry the header's strategy ID and rules version (ADR 0016;
+// docs/manual/shadow-replay.md, "What can go wrong"). The candidate is
+// compared with the recorded version, so a log whose records disagree with
+// its header proves nothing, whatever rules it records.
+var ErrRecordedIdentity = errors.New("the recorded log's strategy identity is refused")
+
+// CheckRecordedIdentity checks the identity recovery records, before
+// anything takes a recorded version (ADR 0016): the header's version must
+// decompose with dot-separated numbers for its rules, and every committed
+// record must carry the header's exact strategy ID and rules version: the
+// opening input, a run's configuration; every later input, the engine's run
+// approval and Flex inputs and the adapter's alike, since each is stamped
+// with the run's own strategy version; and every decision, refusal marks
+// included. Only the build may differ. Only committed records are checked:
+// a torn tail is never replayed (ADR 0027). The first record refused is
+// named by its position, from 1.
+func CheckRecordedIdentity(recovery journal.Recovery) error {
+	strategy, rules, _, err := event.DecomposeStrategyVersion(recovery.Header.StrategyVersion)
+	if err != nil {
+		return fmt.Errorf("shadow: the log's header records a strategy version that cannot be read: %w (%w)", err, ErrRecordedIdentity)
+	}
+	if _, ok := rulesNumbers(rules); !ok {
+		return fmt.Errorf("shadow: the log's header records rules version %q, which is not dot-separated numbers (%w)", Mask(rules), ErrRecordedIdentity)
+	}
+	for i, entry := range recovery.Entries {
+		e := entry.Envelope
+		id, recordedRules, _, err := event.DecomposeStrategyVersion(e.StrategyVersion)
+		if err != nil {
+			return fmt.Errorf("shadow: record %d (%s %q) does not carry its header's strategy identity %s/%s: its strategy version cannot be read: %v (%w)",
+				i+1, Mask(e.Type), Mask(e.ID), Mask(strategy), Mask(rules), Mask(err.Error()), ErrRecordedIdentity)
+		}
+		if id != strategy || recordedRules != rules {
+			return fmt.Errorf("shadow: record %d (%s %q) does not carry its header's strategy identity: the header records %s/%s, the record %s/%s (%w)",
+				i+1, Mask(e.Type), Mask(e.ID), Mask(strategy), Mask(rules), Mask(id), Mask(recordedRules), ErrRecordedIdentity)
+		}
+	}
+	return nil
+}
+
 // Replay applies every input of recovery to candidate, composed exactly as
 // the engine composes its handler (a journal.Recorder behind a
 // replay.Engine, cmd/engine's run), and compares the group each input
@@ -137,13 +178,20 @@ func CheckComposedVersion(composedVersion string) (strategy, rules string, err e
 // The build and the output sequence are ignored so an earlier change
 // does not cause a difference in every record after it.
 //
-// A log that commits nothing, or opens with a decision, is refused: it is
-// not a run, and is never read as one with no sessions. After the candidate's
-// engine returns event.ProcessingFailedError the replay stops: a driver
+// A log whose records do not carry its header's identity
+// (CheckRecordedIdentity) is refused before any input is applied. A log that
+// commits nothing, or opens with a decision, is refused: it is not a run,
+// and is never read as one with no sessions. After the candidate's engine
+// returns event.ProcessingFailedError the replay stops: a driver
 // applies nothing further (ADR 0027, note of 2026-12-17).
 func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Handler, composedVersion string) (Run, error) {
 	strategy, rules, err := CheckComposedVersion(composedVersion)
 	if err != nil {
+		return Run{}, err
+	}
+	// Before any input is applied, so a bad record in a later group refuses
+	// the whole log and no session of it is counted.
+	if err := CheckRecordedIdentity(recovery); err != nil {
 		return Run{}, err
 	}
 	groups, err := groupsOf(recovery.Entries)

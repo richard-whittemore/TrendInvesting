@@ -50,11 +50,27 @@ fi
 # Install only the bytes checked here. The shared cache never enters Python's import path.
 python3 -I -S - "$dir/ruamel_yaml-$version-py3-none-any.whl" "$hash" "$tmp" <<'PY'
 import hashlib
+import os
 from pathlib import Path
+import stat
 import sys
 
+# The pinned wheel is about 120 KB. A cached file over 1 MiB is not that wheel, so it is refused before it is
+# read, and no more than that is ever read even if the file grows after the size check. Anything but a regular
+# file (a FIFO, a device) is refused too: the open does not wait for a FIFO's writer, and the check is made on
+# what was opened, so the path cannot be swapped between check and read (docs/development.md, "Retried downloads").
+limit = 1024 * 1024
 wheel = Path(sys.argv[1])
-data = wheel.read_bytes()
+descriptor = os.open(wheel, os.O_RDONLY | os.O_NONBLOCK)
+opened = os.fstat(descriptor)
+if not stat.S_ISREG(opened.st_mode):
+    sys.exit(f"run.sh: {wheel} is not a regular file")
+if opened.st_size > limit:
+    sys.exit(f"run.sh: {wheel} is larger than {limit} bytes")
+with os.fdopen(descriptor, "rb") as file:
+    data = file.read(limit + 1)
+if len(data) > limit:
+    sys.exit(f"run.sh: {wheel} is larger than {limit} bytes")
 if hashlib.sha256(data).hexdigest() != sys.argv[2]:
     sys.exit(f"run.sh: SHA-256 mismatch for {wheel}")
 Path(sys.argv[3], wheel.name).write_bytes(data)

@@ -91,7 +91,8 @@ It doesn't notice when only some of a file's or class's functions are skipped:
 - **By hand, on a checkout**: `make mutation`. It needs Go and a Python 3.12
   (`MUTATION_PYTHON=/path/to/python3.12 make mutation` when `python3` is
   another version); it builds mutmut's own environment under `.mutation/`
-  the first time. The first run took about 5 minutes for Go and 98 minutes for Python on
+  the first time. That install has five minutes, pip's retries included;
+  past them the run stops and says so, and the next run builds it again. The first run took about 5 minutes for Go and 98 minutes for Python on
   the Mac mini, shared with other work at the time; mutmut's timeout has
   since been cut to five times the tests' own time (it was fifteen), which
   shortens the Python part. The weekly job allows four hours. On 2026-12-12

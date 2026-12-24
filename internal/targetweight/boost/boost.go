@@ -66,10 +66,21 @@ type Indicators struct {
 	exit  sma
 }
 
-// NewIndicators returns empty indicators for p's lengths.
+// MaxIndicatorLength is the longest indicator NewIndicators builds: 100000
+// sessions, about 400 years of daily bars. It is an operational limit, not
+// one of Boost's parameters (docs/manual/boost.md, "What can go wrong"): it
+// keeps every window NewIndicators preallocates within reach, and is far
+// above the lengths the rule uses (template.py:33-37).
+const MaxIndicatorLength = 100_000
+
+// NewIndicators returns empty indicators for p's lengths, refusing a length
+// below 1 or above MaxIndicatorLength before anything is allocated.
 func NewIndicators(p Parameters) (*Indicators, error) {
 	if p.RSIPeriod < 1 || p.TrendDays < 1 || p.ExitSMA < 1 {
 		return nil, fmt.Errorf("boost: indicator lengths must be at least 1 (rsi %d, trend %d, exit %d)", p.RSIPeriod, p.TrendDays, p.ExitSMA)
+	}
+	if p.RSIPeriod > MaxIndicatorLength || p.TrendDays > MaxIndicatorLength || p.ExitSMA > MaxIndicatorLength {
+		return nil, fmt.Errorf("boost: indicator lengths must be at most the operational ceiling %d (rsi %d, trend %d, exit %d)", MaxIndicatorLength, p.RSIPeriod, p.TrendDays, p.ExitSMA)
 	}
 	return &Indicators{
 		rsi:   newRSI(p.RSIPeriod),

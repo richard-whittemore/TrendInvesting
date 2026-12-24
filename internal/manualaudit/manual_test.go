@@ -15,7 +15,8 @@
 // The reasons are read from internal/event's closed sets and the titles from
 // every way internal/report sets an alert's Title, so a new reason or alert
 // fails this test until a chapter explains it, and a constant or title the
-// reader cannot classify fails it too rather than being skipped.
+// reader cannot classify fails it too rather than being skipped. The alert
+// class index is also held to report.Alert.Class (classIndexProblems).
 package manualaudit
 
 import (
@@ -24,6 +25,7 @@ import (
 	"go/parser"
 	"go/token"
 	"html"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -291,16 +293,9 @@ func isEventTypeOrVersion(name string, e ast.Expr, consts constants) bool {
 	return false
 }
 
-// titlesIn returns the format string of every alert title in a report
-// package, from each Title field or assignment, whether it is set from a
-// string literal, a constant, fmt.Sprintf with a literal or constant format,
-// or a call to one of the package's own functions whose every return is one
-// of these, and whether it is a keyed field, an assignment or the Title's
-// place in an Alert literal that lists its fields by position; and a
-// problem, naming its position, for every Title set any other way and every
-// positional Alert literal whose Title it cannot place, so a title the reader
-// cannot see fails the audit.
-func titlesIn(src source) (titles, problems []string) {
+// titleFormats reads the format strings an expression gives an alert's Title
+// (titlesIn says which forms it reads).
+func titleFormats(src source) func(e ast.Expr, depth int) ([]string, bool) {
 	consts := src.consts()
 	funcs := map[string]*ast.FuncDecl{}
 	for _, f := range src.files {
@@ -310,7 +305,6 @@ func titlesIn(src source) (titles, problems []string) {
 			}
 		}
 	}
-	seen := map[string]bool{}
 	var formats func(e ast.Expr, depth int) ([]string, bool)
 	formats = func(e ast.Expr, depth int) ([]string, bool) {
 		if depth > 16 {
@@ -354,6 +348,21 @@ func titlesIn(src source) (titles, problems []string) {
 		})
 		return out, readable && len(out) > 0
 	}
+	return formats
+}
+
+// titlesIn returns the format string of every alert title in a report
+// package, from each Title field or assignment, whether it is set from a
+// string literal, a constant, fmt.Sprintf with a literal or constant format,
+// or a call to one of the package's own functions whose every return is one
+// of these, and whether it is a keyed field, an assignment or the Title's
+// place in an Alert literal that lists its fields by position; and a
+// problem, naming its position, for every Title set any other way and every
+// positional Alert literal whose Title it cannot place, so a title the reader
+// cannot see fails the audit.
+func titlesIn(src source) (titles, problems []string) {
+	formats := titleFormats(src)
+	seen := map[string]bool{}
 	add := func(e ast.Expr) {
 		vs, ok := formats(e, 0)
 		if !ok {
@@ -860,29 +869,14 @@ func TestEveryAlertTitleIsExplainedInExactlyOneRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, index, found := strings.Cut(string(raw), "## Alert class index\n")
-	if !found {
-		t.Fatal("missing alert class index")
-	}
-	index, _, _ = strings.Cut(index, "\n## ")
-	classIndex := chapter{name: "alert class index"}
-	for _, line := range strings.Split(index, "\n") {
-		if strings.HasPrefix(line, "| `") {
-			classIndex.rows = append(classIndex.rows, line)
-			if !alertRowHasClass(line) {
-				t.Errorf("alert row without a class: %s", line)
-			}
-		}
+	classIndex, problems := classIndexOf(string(raw))
+	for _, p := range problems {
+		t.Error(p)
 	}
 	for _, title := range titles {
 		rows := matchedRows([]chapter{classIndex}, titleCell(title))
 		if len(rows) != 1 {
 			t.Errorf("alert %q needs exactly one class-index row; got %d", title, len(rows))
-		}
-		for _, row := range rows {
-			if !alertRowHasClass(row.row) {
-				t.Errorf("alert row without a class: %s", row.row)
-			}
 		}
 		if rows := rowsMatching(chapters, titleCell(title)); len(rows) != 1 {
 			t.Errorf("alert title %q (written as %s) begins %d \"What can go wrong\" rows %v; want exactly one",
@@ -890,6 +884,74 @@ func TestEveryAlertTitleIsExplainedInExactlyOneRow(t *testing.T) {
 		}
 	}
 }
+
+// classIndexOf returns the manual's alert class index, and a problem for each
+// of its rows that alertRowHasClass refuses.
+func classIndexOf(manual string) (classIndex chapter, problems []string) {
+	classIndex = chapter{name: "alert class index"}
+	// A lone carriage return ends a line in Markdown but not in the split below.
+	if strings.Contains(manual, "\r") {
+		return classIndex, []string{"carriage return in docs/manual/alerts-and-dashboard.md"}
+	}
+	lines := strings.Split(manual, "\n")
+	var headings []int
+	for i, line := range lines {
+		if line == "## Alert class index" {
+			headings = append(headings, i)
+		}
+	}
+	if len(headings) != 1 {
+		return classIndex, []string{fmt.Sprintf("the alert manual has %d alert class index headings; want one", len(headings))}
+	}
+	// Anything that could open a comment, tag or fence over the index is
+	// refused, closed or not, and in a code span too.
+	for _, line := range lines[:headings[0]] {
+		if htmlTag.MatchString(line) {
+			problems = append(problems, "the text before the alert class index holds a comment or HTML tag (placeholders before the index must avoid angle brackets; write them in capitals, as in gateway-INSTANCE.env): "+line)
+		}
+		if fenceLine.MatchString(line) {
+			problems = append(problems, "the text before the alert class index holds a code fence: "+line)
+		}
+		if displayMathLine(line) {
+			problems = append(problems, "a display-math line before the alert class index can hide it: "+line)
+		}
+	}
+	for _, line := range lines[headings[0]+1:] {
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
+		if displayMathLine(line) {
+			problems = append(problems, "the alert class index holds a display-math line: "+line)
+		}
+		if fenceLine.MatchString(line) || strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+			problems = append(problems, "the alert class index holds a code block: "+line)
+		}
+		header := line == "| Alert text | Paging class |" || line == "| --- | --- |"
+		switch {
+		case header:
+		case strings.Contains(line, "|"):
+			classIndex.rows = append(classIndex.rows, line)
+			if !alertRowHasClass(line) {
+				problems = append(problems, rowRefusal(line)+": "+line)
+			}
+		case strings.ContainsAny(line, "<>[]"):
+			problems = append(problems, "the alert class index holds markup that can hide rows: "+line)
+		}
+	}
+	return classIndex, problems
+}
+
+// displayMathLine reports a line that opens or closes a block of GitHub
+// display math, inside which a table does not render.
+func displayMathLine(line string) bool { return strings.TrimSpace(line) == "$$" }
+
+// htmlTag is the start of an HTML tag or comment anywhere in a line, and
+// fenceLine a line that begins a code fence, inside a quote or list item
+// included.
+var (
+	htmlTag   = regexp.MustCompile(`<[A-Za-z!?/]`)
+	fenceLine = regexp.MustCompile("^[\\s>*+0-9.)-]*(?:```|~~~)")
+)
 
 func TestEveryRowSaysAllThreeThings(t *testing.T) {
 	for _, c := range readManual(t, repoRoot(t)) {
@@ -1313,16 +1375,22 @@ func alerts(account string) Alert {
 // class cell begins "Class: " and one supported class. The class ends the cell
 // or is followed by ". " or "; " and a qualification. A qualification names no
 // class and does not say "class", apart from the conditional one written here in
-// full. The alert cell names no class and has no word "class", so a row states
-// one class. Each cell is read twice, with HTML entities decoded and invisible
-// format characters dropped: as written, and with simple markup removed (an
-// HTML comment up to its first "-->", any other HTML tag up to its first ">",
-// an inline link target up to its first ")"). A class name is looked for in each reading's letters alone, and a
-// row is refused if either reading names one. Markup that quotes or nests those
-// characters, and reference-style links, are not removed.
+// full. A code span in the class cell holds none of "<", ">", "]" and "(",
+// which the markup-stripped reading would take as markup though a code span
+// shows them. The alert cell names no class and has no word "class", so a row states
+// one class. Each cell holds only what plainCell allows and no word that only
+// resembles a class word (nearClassWord), and is read twice,
+// with HTML entities decoded and invisible format characters dropped: as
+// written, and with simple markup removed (an HTML comment or tag, which only
+// a code span can hold here, and an inline link target). A class name is looked
+// for in each reading's letters alone, and a row is refused if either reading
+// names one.
 func alertRowHasClass(row string) bool {
 	c := cells(row)
-	if len(c) != 2 || namesPagingClass(c[0]) || saysClass(c[0]) {
+	if len(c) != 2 || !plainCell.MatchString(c[0]) || !plainCell.MatchString(c[1]) || markupInCodeSpan(c[1]) || namesPagingClass(c[0]) || saysClass(c[0]) {
+		return false
+	}
+	if _, _, near := nearClassWord(row); near {
 		return false
 	}
 	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
@@ -1347,6 +1415,76 @@ var (
 	invisibleFormat  = regexp.MustCompile(`\p{Cf}`)
 	unrenderedMarkup = regexp.MustCompile(`(?s)<!--.*?-->|<[^>]*>|\]\([^)]*\)`)
 )
+
+// plainCell is all an index cell may hold: the ASCII letters, digits, spaces
+// and punctuation the index uses; one inline link form, whose destination
+// holds no character reference; and code spans of printable ASCII or the dash
+// the program writes in a title, without "&" or a backtick. Anything else,
+// "&", "<", ">", other brackets, backslashes, emphasis and every other letter
+// or symbol outside ASCII included, is refused.
+var plainCell = regexp.MustCompile("^(?:[A-Za-z0-9 '(),.:;-]" +
+	"|\\[[A-Za-z0-9 '(),.:;-]*\\]\\([A-Za-z0-9._/#%:=+~-]*\\)" +
+	"|`[A-Za-z0-9 !\"#$%'()*+,./:;<=>?@\\[\\\\\\]^_{|}~\u2014-]+`)*$")
+
+// classWords are the words a class is written with, each with how many edits
+// from it still read as it.
+var classWords = map[string]int{"class": 1, "safety": 1, "capital": 2, "operational": 2, "capitalsafety": 2}
+
+var asciiWord = regexp.MustCompile(`[A-Za-z0-9]+`)
+
+// nearClassWord returns the first word that is not a class word but reads as
+// one, such as one with a capital I for its l, and the class word it reads as.
+// Everyday words this close, "safely" and "operation" among them, are refused
+// too: the index must be worded without them.
+func nearClassWord(text string) (word, class string, near bool) {
+	for _, word := range asciiWord.FindAllString(text, -1) {
+		for _, class := range slices.Sorted(maps.Keys(classWords)) {
+			if d := editDistance(strings.ToLower(word), class); d > 0 && d <= classWords[class] {
+				return word, class, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func markupInCodeSpan(cell string) bool {
+	return slices.ContainsFunc(codeSpan.FindAllString(cell, -1), func(span string) bool {
+		return strings.ContainsAny(span, "<>](")
+	})
+}
+
+// rowRefusal says why alertRowHasClass refused row, where it can.
+func rowRefusal(row string) string {
+	if word, class, near := nearClassWord(row); near {
+		return fmt.Sprintf("alert row: word %q is too close to class word %q; reword it", word, class)
+	}
+	if c := cells(row); len(c) == 2 && markupInCodeSpan(c[1]) {
+		return `alert row whose class cell has a code span holding "<", ">", "]" or "("`
+	}
+	return "alert row without a class"
+}
+
+// editDistance is the fewest letters inserted, removed or changed to make a
+// into b, both ASCII.
+func editDistance(a, b string) int {
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		diagonal := row[0]
+		row[0] = i
+		for j := 1; j <= len(b); j++ {
+			change := diagonal
+			if a[i-1] != b[j-1] {
+				change++
+			}
+			diagonal = row[j]
+			row[j] = min(change, row[j]+1, row[j-1]+1)
+		}
+	}
+	return row[len(b)]
+}
 
 // readings is text with HTML entities decoded and invisible format characters
 // (soft hyphens, zero-width spaces) dropped, as written and with simple HTML
@@ -1402,6 +1540,14 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 	const conditional = "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session"
 	for _, row := range []string{
 		"| `alert` | does something. Class: operational |  x",
+		"| `alert` | Class: operational. See `<` [capital-](abc)safety `>` |",
+		"| `alert` | Class: operational. See `x](` [capital-](abc)safety |",
+		"| `alert` | Class: operational. `<` [Cl](abc)ass: capital `>` |",
+		"| `alert` | Class: operational. Run `a <b` |",
+		"| `alert` | Class: capital-safety. See [server](server.md#when-another-login) and run `a <b> [c]` |",
+		"| `alert` | Class: operational. Run `a> b` |",
+		"| `alert` | Class: operational. Run `a[0]` |",
+		"| `alert` | Class: operational. Run `f(x` |",
 		"| `alert` Class: operational | does something |",
 		"| `alert` | Read first. Class: operational |",
 		"| `alert` | Class: operationally |",
@@ -1472,6 +1618,36 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"| `alert` class\\: x | Class: capital-safety |",
 		"| `alert` Classes: x | Class: capital-safety |",
 		"| `alert` classed | Class: capital-safety |",
+		// Each renders as one class name: the markup quotes or nests the
+		// character the simple removal ends at, or is not removed at all.
+		"| `alert` | Class: capital-safety; oper<b title=\"x>y\">ational |",
+		"| `alert` | Class: capital-safety; [oper](x(y)z)ational |",
+		"| `alert` | Class: capital-safety; [oper](x((y))z)ational |",
+		"| `alert` | Class: capital-safety; [oper](x.md \"a)b\")ational |",
+		"| `alert` | Class: capital-safety; [oper](<x)y>)ational |",
+		"| `alert` | Class: capital-safety; [oper](x\\)y)ational |",
+		"| `alert` | Class: operational. capital[-][r]safety |",
+		"| `alert` | Class: capital-safety; [oper][]ational |",
+		"| `alert` | Class: capital-safety; oper![](x.png)ational |",
+		"| `alert` | Class: capital-safety; oper<![CDATA[>x]]>ational |",
+		"| `alert` | Class: capital-safety; oper<?a >b?>ational |",
+		"| `alert` | Class: capital-safety; Cl<b title=\"x>y\"></b>ass: urgent |",
+		"| `alert` oper<b title=\"x>y\"></b>ational | Class: capital-safety |",
+		"| `alert` [oper](x(y)z)ational | Class: capital-safety |",
+		"| `alert` \\`<b title=\"x>y\">` | Class: capital-safety |",
+		"| `alert` | Class: operational. [capital-](a&#41b)safety |",
+		"| `alert` [Cl](a&#41b)ass: urgent | Class: operational |",
+		"| `alert` | Class: operational. Really \u0441apital-safety |",
+		"| `alert` | Class: operational. Really `\u0441apital-safety` |",
+		"| `alert` \uff4fperational | Class: capital-safety |",
+		"| `alert` | Class: operational. See &lt;[capital-](abc)safety&gt; |",
+		"| `alert` | Class: operational. [&#93;&#40;capital-](abc)safety |",
+		"| `alert` &lt;[Cl](abc)ass: capital&gt; | Class: operational |",
+		"| `alert` | Class: operational. Really capitaI-safety |",
+		"| `alert` | Class: operational. Really 0perational |",
+		"| `alert` | Class: operational. Really \u24d2\u24d0\u24df\u24d8\u24e3\u24d0\u24db-safety |",
+		"| `<\u0441apital-safety>` | Class: operational |",
+		"| `<capitaI-safety>` | Class: operational |",
 	} {
 		if alertRowHasClass(row) {
 			t.Errorf("accepted a malformed row: %s", row)
@@ -1482,10 +1658,23 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"Class: operational",
 		"Class: operational. routine; never paged",
 		"Class: operational; same Gateway incident. Read the healer journal.",
+		"Class: capital-safety. See [server](server.md#when-another-login) and run `a -b`",
 		conditional,
 	} {
 		if !alertRowHasClass("| `alert` | " + cell + " |") {
 			t.Errorf("rejected a documented cell: %s", cell)
+		}
+	}
+}
+
+func TestARowRefusedForANearClassWordSaysWhich(t *testing.T) {
+	for row, want := range map[string]string{
+		"| `alert` | Class: operational. Restart it safely |": `alert row: word "safely" is too close to class word "safety"`,
+		"| `an operation failed` | Class: operational |":      `alert row: word "operation" is too close to class word "operational"`,
+	} {
+		_, problems := classIndexOf("## Alert class index\n\n" + row + "\n")
+		if len(problems) != 1 || !strings.HasPrefix(problems[0], want) {
+			t.Errorf("problems %q; want one beginning %q", problems, want)
 		}
 	}
 }

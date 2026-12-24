@@ -302,11 +302,44 @@ and extra makefiles from environment variables (`MAKEFLAGS`,
 (through which a step sets variables for later steps; also spelled as the
 expression `github.env` or `github['env']`, in any case), anywhere in
 `ci.yml`, in the raw text or in a value as decoded, an action input or a
-comment, counts as no check run. The check matches these names as they
-are spelled in the file: a step that reaches the environment file only by
-building its name or path at run time (indirect expansion, a glob on the
-runner's file-command folder) is not seen by it, and is for review to
-refuse.
+comment, counts as no check run. So do the ways a step can build that
+name at run time: bash's `${!name}` indirect expansion; the runner's
+file-command folder and file names (`_runner_file_commands`, `set_env_`);
+`RUNNER_TEMP`, which holds them, except as the exact quoted words
+`"$RUNNER_TEMP"`, `"$RUNNER_TEMP/bin"` and `"$RUNNER_TEMP/deploy-jobs.json"`
+that `ci.yml` uses, followed by a space or the line end and not straight
+after `=` (so `"$RUNNER_TEMP";`, `"$RUNNER_TEMP/bin"/..` and
+`t="$RUNNER_TEMP"` all count); `_temp` and `RUNNER_WORKSPACE`; the
+`runner` context as `runner.temp`, `runner.*` or any `runner[...]` index;
+a `github` index that is not one quoted literal, or `github.*`; the words
+`printenv` and `eval`; any `fromJSON`, `toJSON` or `format` call (`join(runner.*, ' ')`
+fails as `runner.*`); the `github` context used whole, before `)`, `]`, a comma, `||` or
+`&&` (`(github).env`); the runner's other file commands beside the environment file,
+`GITHUB_OUTPUT`, `GITHUB_PATH`, `GITHUB_STATE` and `GITHUB_STEP_SUMMARY`, except as the
+exact quoted word (`"$GITHUB_PATH"`) followed by a space or the line end and not straight
+after `=` (so `"$(dirname "$GITHUB_OUTPUT")"` and `"${GITHUB_OUTPUT%/*}"` count); and a
+glob path part holding anything besides `*`, `?`, `[`, `]` and `!` that could match
+`_temp`, `_runner_file_commands` or a file in it (`set_env_`, `set_output_`,
+`add_path_`, `save_state_` or `step_summary_` and a UUID)
+(`/home/runner/work/_te*/_r*/set_e*`, `~/work/*/*/se?_env_?[!1]*`; a part of only `*` is
+not counted, since it names any file). The check over-approximates and fails closed:
+every bracket class is read as `?`, a folder name must match the whole part, and a
+file counts when a leading piece of the part matches its prefix and the rest holds
+only `?`, `*`, hex digits and hyphens, so any UUID could follow (`*.sh` is not counted,
+since no UUID holds `.`, `s` or `h`). Before the parts are read, quotes and
+backslashes are removed and every expansion, command substitution or `$` reads as `*`
+(`${...}`, `$(...)`, `$NAME`, a backquoted span, `$1`, `$@`); braces and ANSI-C quotes
+also read as `*` (a whole `$'...'` span, every `{...}` span, nested ones included, and
+any `{`, `}` or `,` left over: `se{t,}_env_*`, `se$'\x74'_env_*`), since
+the shell joins quoted pieces and an expansion can hold anything (`se"t"_env_*`,
+`se\t_env_*`, `se${Z}t_env_*` and ``se`true`t_env_*`` all count). These are examples, not every way to build the
+name. The check still reads only text: a step that reaches the environment file some
+other way (a relative glob after `cd "$RUNNER_TEMP"`, a walk up from another folder, a
+sibling path kept in a quoted variable and then cut with `${d%/*}`, or a file name
+computed rather than globbed) is not seen by it, and is for review to refuse; a robust
+text refusal of these would refuse ordinary path handling too. These words are matched in prose and comments too:
+a sentence such as "GitHub. Environment" or "on GitHub, a job", or a comment naming `eval`,
+`printenv` or a `format(` call, fails the check; reword it.
 
 Separate layout checks use the parser's boundaries to compare the required
 job, deploy summary and deploy test step line by line, ignoring blank lines
@@ -360,6 +393,46 @@ does not fail a run. The versions and checksums are unchanged by this.
   Either word anywhere in a command outside the recognised download form
   fails the check, even a quoted executable or a second command following
   a valid fetch. A multiline step name cannot supply a download.
+  The guard also splits every line of every `run` value into shell words
+  with Python's `shlex`, which removes one layer of quotes and backslashes.
+  Comment lines are dropped first, since the shell never continues a
+  comment onto the next line. A line whose words name `curl` or `wget`
+  (alone, at the end of a path, with `${...}` or `$(...)` dropped from the
+  word, or as a glob whose last part holds a letter, `?` or `[` and matches the name)
+  and is not a recognised download line fails the check, so `c''url`,
+  `cu\rl`, `"cu"rl`, `command curl`, `env curl`, `cu${Z}rl` and
+  `/usr/bin/cur?` are all refused. A glob of four `?` matches both names,
+  so even `echo ????` is refused. Each word is also read as bash's brace
+  expansion would make it (`{a,b}` and a one-character `{x..y}`, nested
+  braces innermost first; past 64 alternatives, or for a stepped range
+  `{x..y..n}`, the word is refused), so
+  `{c''url,URL}` and `{cu,}rl` are refused, read whole with a leading `$`
+  or the braces of `${NAME}` dropped (`timeout 10 $curl`), and cut at each `${...}`,
+  `$(...)` or `$NAME`, since IFS splitting can make a command of the text
+  before one (`c''url${IFS}URL`). A brace is read as expanding even when
+  quoted, which fails closed. A command named by an expansion is refused
+  too: a word holding `$` where the shell looks for a command, at the line
+  start or after `;`, `|`, `&`, `(` or `)`, after any `NAME=value` prefixes,
+  reserved words (`if`, `then`, `do`, `!` and the like) and the wrappers
+  `command`, `builtin`, `exec`, `env`, `nohup` and `nice` with their
+  options (`c=cu; ${c}rl URL`, `X=1 $c URL`, `env X=1 $c URL`). A wrapper's
+  option argument ends the scan (`nice -n 5 $c`, `timeout 10 $c`); that is
+  left to review, since telling option arguments apart needs each tool's
+  syntax. A line holding `eval`, `sh -c` or
+  `bash -c` (a `c` in any later short-flag word on the line, so `bash -o pipefail -c` too), a backquote outside single quotes, or `$'...'` quoting (a
+  `$'` anywhere, even inside single quotes) fails
+  it whatever it runs, and so does a line `shlex` cannot split (an unclosed
+  quote). The `-c` scan reads every later word on the line, past any
+  operator, so `bash a.sh && tar -czf a.tgz d` fails too; split such a line
+  in two. It is not limited to the shell's own words because an operator
+  inside `$(...)` (`bash $(echo x; echo -c) ...`) would end that scan early.
+  These spellings are examples: the guard reads text and is not
+  exhaustive, and any other built-up spelling of a command name is for
+  review to refuse. The checks fail closed, so an apostrophe in a comment
+  after a command (`make lint # don't`) or in a heredoc line leaves an
+  unclosed quote and fails them too; reword it. This stays as it is: telling
+  a comment or a heredoc body apart from shell text needs a shell parser,
+  and a text rule that guessed wrong would let a command through.
   Keep the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
@@ -441,16 +514,24 @@ does not fail a run. The versions and checksums are unchanged by this.
   ruamel.yaml wheel. Every run checks the wheel's SHA-256 against
   `scripts/ci-jobs/requirements.txt` before installing a verified copy
   into a fresh private directory with `pip install --no-index`.
-  A mismatched cache entry stops the run. All these pip commands use
+  A mismatched cache entry stops the run, and so does a cached file over
+  1 MiB, refused before it is read (the pinned wheel is about 120 KB), or
+  anything at that path but a regular file (a FIFO or a device), refused
+  without waiting on it. All
+  these pip commands use
   `--require-hashes`. With `TI_WHEEL_DIR` set, neither installer asks an
   index ("Python lint"). The triage job fills that folder with
-  `pip download --retries 5 --require-hashes` under a five-minute limit.
+  `pip download --retries 5 --require-hashes` in up to two attempts: first
+  from the wheels already in the folder (`--no-index --find-links`), then,
+  if that fails, from the index, each under its own five-minute limit.
 
 Each Go try, Ruff install and ruamel.yaml download or install, including pip's retries, runs under
 `timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
 The Go script reports which try timed out (124) or was killed (137) on stderr.
-The mutmut install has no deadline of its own yet. In CI it relies on the
-mutation job timeout.
+The mutmut install in `scripts/mutation/run.py` has the same 300 s deadline,
+pip's retries included: past it, pip is killed and the run stops with a
+message naming the deadline. The environment's stamp is written only after a
+finished install, so the next run rebuilds it.
 
 `make ci-jobs-test` checks the workflow steps, Go retries and pip flags.
 `scripts/ruff/test-ruff.sh` checks the Ruff install deadline with a temporary

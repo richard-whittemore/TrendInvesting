@@ -3,12 +3,17 @@ package journalquery
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
@@ -109,12 +114,14 @@ func (j Journal) position(i int) item {
 }
 
 // problem reports only fixed wording and a location for a marked file.
-// Detail may quote any recorded value (docs/manual/journal-query.md, "Refused reports").
+// Detail may quote any recorded value (docs/manual/journal-query.md, "Refused reports"),
+// so in any other file its account numbers are masked
+// (docs/live-trading/lessons-2026-10.md L12).
 func (it item) problem(summary string, detail error) error {
 	if it.line != 0 {
 		return fmt.Errorf("%s: line %d: %s %s", it.journal, it.line, summary, withheld)
 	}
-	return fmt.Errorf("%s: record %d: %w", it.journal, it.seq, detail)
+	return withheldError{fmt.Sprintf("%s: record %d: %s", it.journal, it.seq, maskAccounts(detail.Error())), detail}
 }
 
 // asRefused excludes the report from every payload counted as accepted
@@ -193,9 +200,19 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 	fills := map[string]seenFill{}
 	splits := map[string]item{}
 	delistings := map[string]item{}
+	input := -1
 	for i, record := range j.Records {
 		env := record.Envelope
 		it := j.position(i)
+		if record.Kind == journal.KindInput {
+			input = i
+		}
+		// A line or envelope stating a key twice verified on the copy the
+		// decoder kept, so what it records is ambiguous (ADR 0015, fail
+		// closed; event.Envelope.Ambiguity).
+		if env.Ambiguity != "" {
+			return nil, it.problem("ambiguous record", errors.New(env.Ambiguity))
+		}
 		it.at, it.recordedAt = env.EventTime, env.RecordedAt
 		var err error
 		switch env.Type {
@@ -257,6 +274,9 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			// 1 (no cash scope) included, by the rule every reader of a
 			// recorded approval applies (ADR 0015).
 			var p event.OperatorRunApprovedPayload
+			if err = refuseRepeatedKeys(env.Payload, env.Type); err != nil {
+				break
+			}
 			if p, err = event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion); err != nil {
 				err = fmt.Errorf("%s: %w", env.Type, err)
 			}
@@ -264,6 +284,11 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			it.at, it.account = it.approved.ApprovedAt, it.approved.AccountID
 		case event.MarketCorporateActionEventType:
 			var p event.CorporateActionPayload
+			// Whether it is a split is read from the payload, so a key
+			// stated twice is refused before that is decided (ADR 0015).
+			if err = refuseRepeatedKeys(env.Payload, env.Type); err != nil {
+				break
+			}
 			if p, err = event.UpcastCorporateActionPayload(env.SchemaVersion, env.Payload); err != nil {
 				err = fmt.Errorf("%s: %w", env.Type, err)
 			} else if p.Kind != event.CorporateActionKindSplit {
@@ -281,6 +306,9 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			// any other version is refused rather than guessed (ADR 0015).
 			var exit struct {
 				Reason string `json:"reason"`
+			}
+			if err = refuseRepeatedKeys(env.Payload, env.Type); err != nil {
+				break
 			}
 			if err = json.Unmarshal(env.Payload, &exit); err == nil {
 				if exit.Reason != event.ExitReasonDelisting {
@@ -305,9 +333,15 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			}
 		case event.InputRefusedEventType:
 			// A refusal, or a processing failure, is read with its report
-			// (fillOutcomes); any other version is refused (ADR 0015).
+			// (fillOutcomes); any other version is refused (ADR 0015). A
+			// mark grouped as a decision names its input's line too, as
+			// every mark diagnostic does (docs/manual/journal-query.md,
+			// "Refused reports").
 			if env.SchemaVersion == event.InputRefusedSchemaVersion || env.SchemaVersion == event.InputProcessingFailedVersion {
 				continue
+			}
+			if record.Kind == journal.KindDecision && input >= 0 {
+				return nil, fmt.Errorf("%s: line %d: unsupported refusal mark schema version after input line %d", j.Name, it.line, j.position(input).line)
 			}
 			return nil, fmt.Errorf("%s: line %d: unsupported refusal mark schema version", j.Name, it.line)
 		case event.BrokerSnapshotEventType, event.ReconciliationEventType:
@@ -451,6 +485,13 @@ func read(env event.Envelope, schemas []uint32, into any) error {
 	if !known {
 		return fmt.Errorf("%s at schema version %d, which this build does not read (it reads %v)", env.Type, env.SchemaVersion, schemas)
 	}
+	// encoding/json keeps the last of two copies of a key, matched in any
+	// letter case, so a payload stating a field twice would be read by
+	// whichever came last: it is ambiguous evidence and is refused (ADR
+	// 0015, fail closed).
+	if err := refuseRepeatedKeys(env.Payload, env.Type); err != nil {
+		return err
+	}
 	if err := json.Unmarshal(env.Payload, into); err != nil {
 		return fmt.Errorf("decode %s: %w", env.Type, err)
 	}
@@ -485,6 +526,7 @@ func read(env event.Envelope, schemas []uint32, into any) error {
 
 // readFill decodes Turtle and whole or fractional target-weight fills
 // (ADR 0026 D7-F); unknown versions or mismatched scales are refused.
+// A field stated twice is refused by read.
 func readFill(env event.Envelope) (*fill, error) {
 	if slices.Contains(event.TargetWeightFillVersions(), env.SchemaVersion) {
 		p := new(event.TargetWeightFillPayload)
@@ -589,6 +631,11 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 			if err := json.Unmarshal(record.Envelope.Payload, &units); err != nil {
 				return nil, it.problem("invalid quantity metadata", err)
 			}
+			// The decoder keeps the last of two copies in any case, so a
+			// repeated scale is ambiguous and refused (ADR 0015).
+			if n := countKey(record.Envelope.Payload, "quantity_scale"); n > 1 {
+				return nil, it.problem("invalid quantity metadata", fmt.Errorf("%s: quantity_scale is stated %d times", record.Envelope.Type, n))
+			}
 			if units.QuantityScale != 0 && units.QuantityScale != event.FractionalQuantityScale {
 				return nil, it.problem("unsupported quantity scale", fmt.Errorf("account %q: unsupported quantity scale %d", dash(units.AccountID), units.QuantityScale))
 			}
@@ -633,6 +680,109 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 		}
 	}
 	return decoded, nil
+}
+
+// refuseRepeatedKeys refuses payload, valid JSON, when any object in it, at
+// any depth and inside arrays too, states a key twice in any letter case:
+// encoding/json keeps the last copy, so the evidence is ambiguous (ADR 0015,
+// fail closed). A payload is valid JSON because its line decoded.
+func refuseRepeatedKeys(payload []byte, what string) error {
+	d := json.NewDecoder(bytes.NewReader(payload))
+	if err := repeatedKeyIn(d); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return nil
+}
+
+// repeatedKeyIn reads one value from d and reports the first key an object
+// in it states twice.
+func repeatedKeyIn(d *json.Decoder) error {
+	t, _ := d.Token()
+	switch t {
+	case json.Delim('{'):
+		seen := map[string]string{}
+		for d.More() {
+			k, _ := d.Token()
+			key, _ := k.(string)
+			folded := foldKey(key)
+			if earlier, ok := seen[folded]; ok {
+				return fmt.Errorf("key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", key, earlier)
+			}
+			seen[folded] = key
+			if err := repeatedKeyIn(d); err != nil {
+				return err
+			}
+		}
+		_, _ = d.Token()
+	case json.Delim('['):
+		for d.More() {
+			if err := repeatedKeyIn(d); err != nil {
+				return err
+			}
+		}
+		_, _ = d.Token()
+	}
+	return nil
+}
+
+// foldKey is one spelling shared by exactly the keys strings.EqualFold holds
+// equal to key: each rune becomes the least rune of its unicode.SimpleFold
+// orbit, the simple case folding EqualFold compares by. Looking a key up by
+// it keeps the repeated-key check linear in an object's keys (ADR 0015).
+func foldKey(key string) string {
+	var b strings.Builder
+	for _, r := range key {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
+}
+
+// countKey is how many top-level keys of payload, valid JSON, match key in
+// any letter case, as encoding/json matches them.
+func countKey(payload []byte, key string) int {
+	n := 0
+	for _, k := range topLevelKeys(payload) {
+		if strings.EqualFold(k, key) {
+			n++
+		}
+	}
+	return n
+}
+
+// quoteEscape is one escape sequence strconv.Quote, and so %q, writes for a
+// character it will not print as itself.
+var quoteEscape = regexp.MustCompile(`\\(?:[abfnrtv\\"']|x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8})`)
+
+// maskAccounts replaces every IBKR account number in s, as internal/accountid
+// finds them, with a mask keeping its last two characters
+// (docs/live-trading/lessons-2026-10.md L12). A quoted id may begin with an
+// escape such as \t or \u200b, whose letters and digits would join the number
+// into one longer token, so each escape divides the text like punctuation. Text
+// printed unquoted may hold a backslash that begins no escape, so the whole
+// text is masked first and the escapes divide only the result: dividing can
+// add masks, never remove one, and no number escapes the mask whatever the
+// recorded text holds. The first mask can also take an escape that is itself
+// shaped like a number (%q writes U+10027 as \U00010027, shown as
+// \<account …27>), so an error can name an account the record does not hold;
+// that reveals nothing.
+func maskAccounts(s string) string {
+	mask := func(t string) string {
+		return accountid.Replace(t, func(id string) string { return "<account …" + id[len(id)-2:] + ">" })
+	}
+	s = mask(s)
+	var b strings.Builder
+	at := 0
+	for _, loc := range quoteEscape.FindAllStringIndex(s, -1) {
+		b.WriteString(mask(s[at:loc[0]]))
+		b.WriteString(s[loc[0]:loc[1]])
+		at = loc[1]
+	}
+	b.WriteString(mask(s[at:]))
+	return b.String()
 }
 
 // upcastQuantities converts decoded legacy arithmetic to exact ticks, including

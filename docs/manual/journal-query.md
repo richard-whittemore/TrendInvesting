@@ -184,9 +184,15 @@ either.
 **Every report, including `fills`, refuses the whole file** in either of
 these cases, even when a filter would hide the record.
 
-- A target-weight `execution.fill` (version 5 or 6) has a kind other than
-  `input`. The error identifies the fill's line, even if the file has no
-  refusal marks. A decision cannot supply a second copy of a refused trade.
+- A target-weight `execution.fill` (version 5 or 6) is recorded as a
+  `decision` in a file that otherwise verifies. The error identifies the
+  fill's line, even if the file has no refusal marks. A decision cannot
+  supply a second copy of a refused trade. A record whose kind is neither
+  `input` nor `decision`, or states none, fails the file's verification
+  first and never reaches this check: an end-of-run journal gives
+  `refused, the journal does not verify` with no line, and a durable log
+  `refused, the durable log does not verify`, at the damaged line where
+  it can be located.
 - A refusal mark is grouped with an input other than a fill, order status,
   retirement, rebalance clearance, broker snapshot or reconciliation. The
   [engine](engine.md#a-venue-report-the-engine-refuses) marks the last two
@@ -401,8 +407,10 @@ snapshot`, like a fill: it changed the position and nothing has checked it.
 Turtle fills do not name an account. They are counted toward the journal's
 account when the journal's records name exactly one account, counting every
 record that names one (a target-weight fill included) except a report the
-engine marked refused: the engine refuses one for naming another account,
-which does not make that account the journal's. `fills -account` still
+engine marked refused ([Refused reports](#refused-reports)): the engine
+refuses one for naming another account, which does not make that account
+the journal's. In a file with a refusal mark every account cell reads
+`(withheld)`, so read the attribution from the file's own lines. `fills -account` still
 selects a refused report by the account it names. Target-weight fills
 name their own account.
 
@@ -481,12 +489,20 @@ if **any** supplied file has a mark.
 When reporting a damaged mark or processing failure, the tool gives the
 mark's line and, for a grouped decision, the preceding input's line.
 A mark before the first input has no preceding input. The error
-`unsupported refusal mark schema version` gives only the mark's line.
+`unsupported refusal mark schema version` gives the mark's line and, for a
+mark grouped as a decision, `after input line N`; a mark before the first
+input, or recorded as an input, gives only its own line.
 A paired version 2 failure says
 `state needs investigation`. Errors never quote the recorded reason or
 validation text from a marked file. Reconciliation still reports counts of
 disagreements, refused fills and unchecked fills. Keep the original file
 private and unchanged.
+
+A damaged line cannot stall a report, in a marked file or any other: a file
+holding a line longer than 8 MiB, its header line included, is refused (only an
+unfinished line after a durable log's header may be left out instead, as a torn
+tail is), and a line with very many keys is refused or read in time proportional
+to its size.
 
 ## What it reads, and what it does not
 
@@ -526,7 +542,32 @@ snapshots of versions 3 (whole-share positions), 4 (whole-share positions and
 cash), 5 (fractional positions), 6 (fractional positions and cash) and 7
 (as 6, when IBKR gave no settled cash); cash is not reported. The equity-and-cash snapshot (version 2), which holds no
 positions, is passed over by design, but aggregations refuse a nonzero
-`quantity_scale` on that schema.
+`quantity_scale` on that schema. `totals`, `positions` and `reconcile` refuse
+any record stating a `quantity_scale` other than 0 or 10000
+(`unsupported quantity scale`), or stating `quantity_scale` more than once in
+any letter case, even one of a type they pass over.
+
+Every payload it reads (each type above) is refused if any object in it, at
+any depth and inside lists too (a snapshot's position, say), states a key
+twice in any letter case (`key "..." is stated more than once`), since the
+decoder would keep whichever copy came last. So is a record whose line or
+envelope states a key twice (two `payload` objects, say), in either format,
+and a file whose header line states a key twice at any depth is refused
+whole (`refused, the header states a key twice`). Every error about a record
+masks any IBKR account number in it to its last two characters
+(`<account …67>`): `unsupported quantity scale`, `mixed quantity scales`,
+`cannot upcast whole-share quantity`, the two split errors in `positions`
+and `reconcile`, and an invalid payload's own validation text (an approval's,
+say). The number is masked even when the recorded id begins with a tab, a
+control character or an invisible one that the error prints as an escape
+(`"\t<account …67>"`), and when text the error prints as recorded, a record's
+type or an instrument id, puts a backslash before it (`\<account …67>`). In
+a file with a refusal mark these errors give only the line and a fixed
+explanation, as every payload error there does: `line N: invalid record payload (withheld)` for a field stated twice,
+`line N: ambiguous record (withheld)` for a line or envelope stating a key
+twice, `line N: invalid quantity metadata (withheld)` for a repeated scale,
+and the error's own summary (`line N: unsupported quantity scale
+(withheld)`, say) for the others.
 
 It does not report the broker snapshots, the margin readings and alarms, the marks, the bars, deposits,
 withdrawals and costs, withheld decisions, the morning reconciliation's results (`risk.reconciliation.result`;

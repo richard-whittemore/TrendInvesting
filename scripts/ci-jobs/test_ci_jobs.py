@@ -1,5 +1,6 @@
 """Check CI coverage, the required job and retried downloads (docs/development.md, "What CI runs" and
 "Retried downloads"). Read the Makefile as text and job boundaries from the parsed workflows."""
+import fnmatch
 import hashlib
 import json
 import os
@@ -152,8 +153,59 @@ def deploy_targets(found):
 
 
 # Make's flag and makefile variables, and the file a step writes to set any variable for later steps, under
-# its variable name or as the expression github.env, github['env'] (expressions ignore case).
-MAKE_VARIABLE = re.compile(r"MAKE[A-Z_]|MFLAGS|GITHUB_ENV|(?i:github\s*(?:\.\s*env|\[\s*['\"]env['\"]\s*\]))")
+# its variable name or as the expression github.env, github['env'] (expressions ignore case). A name built at
+# run time counts too: bash's ${!name} indirect expansion; the runner's file-commands folder and set_env_ file
+# names; the runner temp folder that holds them, except the exact quoted "$RUNNER_TEMP", "$RUNNER_TEMP/bin" and
+# "$RUNNER_TEMP/deploy-jobs.json" words ci.yml uses, when not assigned straight after =; its _temp name,
+# RUNNER_WORKSPACE beside it, and runner.temp, runner.* or runner[...]; printenv and eval; and any github context indexed by anything but one quoted literal, or any fromJSON, toJSON or format
+# call, which can spell github.env without naming it. The runner's other file commands sit beside that file, so
+# GITHUB_OUTPUT, GITHUB_PATH, GITHUB_STATE and GITHUB_STEP_SUMMARY count too, except as the exact quoted word
+# ("$GITHUB_PATH") followed by a space or the line end and not straight after =; and so does the github context
+# used whole, before ), ], a comma, || or && ((github).env) (docs/development.md, "What CI runs").
+MAKE_VARIABLE = re.compile(
+    r"MAKE[A-Z_]|MFLAGS|GITHUB_ENV|\$\{!|_runner_file_commands|set_env_|_temp\b|RUNNER_WORKSPACE"
+    r'|(?<!"\$)RUNNER_TEMP|RUNNER_TEMP(?!(?:/bin|/deploy-jobs\.json)?"(?:\s|$))'
+    r"|(?i:github\s*(?:\.\s*env|\[\s*['\"]env['\"]\s*\]|\[(?!\s*(?:'[^']*'|\"[^\"]*\")\s*\])|\.\s*\*)"
+    r'|="\$RUNNER_TEMP|\bprintenv\b|\beval\b'
+    r"|runner\s*(?:\.\s*(?:temp|\*)|\[)|\b(?:fromjson|tojson|format)\s*\()"
+    r'|(?<!"\$)GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)|GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)(?!"(?:\s|$))'
+    r'|="\$GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)|(?i:\bgithub\s*(?:[)\],]|\|\||&&))')
+# A path part that is a glob holding something besides * ? [ ] ! counts when it could match the runner temp
+# folder, its file-commands folder or any file in it (/home/runner/work/_te*/_r*/set_e*). Every bracket class is
+# read as ?, which fails closed. A folder name is matched whole. A file is named by a prefix and a UUID, so a
+# part counts when a leading piece of it matches the prefix and the rest holds no literal a UUID cannot (any
+# ?, * or hex digit or hyphen can take part of some UUID). A part of only * names any file and is left to the
+# patterns above (docs/development.md, "What CI runs").
+ENV_FILE_FOLDERS = ("_temp", "_runner_file_commands")
+ENV_FILE_PREFIXES = ("set_env_", "set_output_", "add_path_", "save_state_", "step_summary_")
+
+
+def globs_env_file(text):
+    """Whether any glob path part in text could match ENV_FILE_FOLDERS or a file named by ENV_FILE_PREFIXES.
+    The shell joins quoted pieces and drops backslashes before it globs, and an expansion can hold anything, so
+    every expansion, command substitution or $ is read as * before quotes and backslashes go: each ${...},
+    $(...), $NAME and backquoted span (a lone backquote to the end of its word), then any other $ with one
+    following special parameter or digit ($1, $@, the $ of $'...' and $"..."). No $ or backquote is left
+    (se"t"_env_*, se${Z}t_env_*, se`true`t_env_*). An ANSI-C $'...' span and every brace span, nested ones
+    included, read as * too, and so does any {, } or , left over (se$'\x74'_env_*, se{t,}_env_*)."""
+    text = re.sub(r"\$'[^']*'?", "*", text)
+    text = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*", "*", text)
+    text = re.sub(r"`[^`]*`|`\S*", "*", text)
+    while re.search(r"\{[^{}]*\}", text):
+        text = re.sub(r"\{[^{}]*\}", "*", text)
+    text = re.sub(r"[{},]", "*", text)
+    text = re.sub(r"\$[0-9@*#?$!-]?", "*", text)
+    text = re.sub(r"[\"'\\]", "", text)
+    for part in re.findall(r"[^\s/\"'`$(){};|&<>=,:]+", text):
+        if not (re.search(r"[*?\[]", part) and re.search(r"[^*?\[\]!]", part)):
+            continue
+        relaxed = re.sub(r"\[[^\]]*\]", "?", part)
+        if any(fnmatch.fnmatchcase(name, relaxed) for name in ENV_FILE_FOLDERS):
+            return True
+        if any(fnmatch.fnmatchcase(prefix, relaxed[:end]) and re.fullmatch(r"[0-9A-Fa-f?*-]*", relaxed[end:])
+               for prefix in ENV_FILE_PREFIXES for end in range(len(relaxed) + 1)):
+            return True
+    return False
 
 
 def names_make_variable(node):
@@ -162,7 +214,7 @@ def names_make_variable(node):
         return any(names_make_variable(key) or names_make_variable(value) for key, value in node.items())
     if isinstance(node, list):
         return any(names_make_variable(item) for item in node)
-    return isinstance(node, str) and bool(MAKE_VARIABLE.search(node))
+    return isinstance(node, str) and bool(MAKE_VARIABLE.search(node) or globs_env_file(node))
 
 
 def unrun(makefile, workflow):
@@ -175,7 +227,8 @@ def unrun(makefile, workflow):
     # later steps through GITHUB_ENV; any of these names in the raw text or in a decoded value counts as no
     # check run (docs/development.md, "What CI runs").
     if ("defaults" not in document and not unsafe_make_scope(document)
-            and not MAKE_VARIABLE.search(workflow) and not names_make_variable(document)):
+            and not MAKE_VARIABLE.search(workflow) and not globs_env_file(workflow)
+            and not names_make_variable(document)):
         for name in required:
             run.update(targets_run(found[name]))
         if "deploy-amd64" in required:
@@ -497,11 +550,55 @@ class CIJobsTest(unittest.TestCase):
                          (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ GitHub.Env }}"\n' + step),
                          (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github[\'env\'] }}"\n' + step),
                          (step, '      - env:\n          FLAGS: "MAK\\\n            EFLAGS=-i"\n        run: "true"\n' + step),
+                         (step, '      - run: V=MAKE; N=GITHUB_; N=${N}ENV; echo "${V}FLAGS=-i" >> "${!N}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$RUNNER_TEMP"/*/set_e*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${RUNNER_TEMP}/x/../y"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ runner.temp }}"/*/set_e*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> ~/work/_temp/*/set_e*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$RUNNER_WORKSPACE"/../*/*/set_e*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> _runner_file_commands/x\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> */set_env_x\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ fromJSON(toJSON(github)).env }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github[format(\'env\')] }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ GitHub[Format(\'{0}nv\', \'e\')] }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github[matrix.k] }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github[\'\' || \'env\'] }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github.*.env }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ runner[\'temp\'] }}"/*/s*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ runner.*[0] }}"/*/s*\n' + step),
+                         (step, '      - run: cd "$RUNNER_TEMP"; V=MAKE; echo "${V}FLAGS=-i" >> */s*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$RUNNER_TEMP/bin"/../*/s*\n' + step),
+                         (step, '      - run: t="$RUNNER_TEMP" ; V=MAKE; echo "${V}FLAGS=-i" >> $t/*/s*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$(printenv GITHUB_E""NV)"\n' + step),
+                         (step, '      - run: N=GITHUB_E; eval "echo \\${V}FLAGS=-i >> \\$${N}NV"\n' + step),
                          (job, job + '    env:\n      "GNUMAKE\\x46LAGS": -i\n'),
                          ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
             with self.subTest(new=new):
                 missing = unrun(self.makefile, self.changed(self.workflow, old, new))
                 self.assertTrue(set(SHARDS).issubset(missing), missing)
+
+    def test_an_env_file_path_built_from_a_glob_or_a_sibling_file_is_found(self):
+        # Each reaches the runner's set_env_ file without naming GITHUB_ENV, _temp or set_env_ in full.
+        step = "      - name: Run the deploy tests\n"
+        for target in ("/home/runner/work/_te*/_r*/set_e*", "~/work/_tem*/*/set_e*", "/home/runner/work/_t?mp/x",
+                       '"$(dirname "$GITHUB_OUTPUT")"/"$f"', '"${GITHUB_OUTPUT%/*}"/"$f"', '"${GITHUB_PATH}"/../"$f"',
+                       '$GITHUB_STATE/../"$f"', '"${{ (github).env }}"', '"${{ ( GitHub ).env }}"',
+                       '"${{ (github || runner).env }}"', '"${{ join(runner.*, \' \') }}"/*/s*',
+                       "/home/runner/work/*/*/set_e?v_??*", "~/work/*/*/se?_env_??*",
+                       "/home/runner/work/*/*/s[e]t_env_[1-9a-f]*", "/home/runner/work/*/*/s?t_?nv_*-*",
+                       "/home/runner/work/*/_r?nner_file_*/x", "/home/runner/work/*/*/se?_env_?[!1]*",
+                       "/home/runner/work/*/*/s?t_e?v_*[!8]", "/home/runner/work/*/*/s?t_?nv_??[!b]*",
+                       "/home/runner/work/*/*/se?_env_????????-????-????-[9ab]*", '*/*/se"t"_env_*',
+                       "*/*/se't'_env_*", "*/*/se\\t_env_*", "*/*/se${Z}t_env_*", "*/*/se$'t'_env_*",
+                       '*/*/se$"t"_env_*', "*/*/se`true`t_env_*", "*/*/se$1t_env_*", "*/*/se$@t_env_*",
+                       "*/*/se{t,}_env_*", "*/*/s{e,x}t_env_*", "*/*/se{t..t}_env_*", "*/*/set_e{n,}v_*",
+                       "*/*/se$'\\x74'_env_*"):
+            with self.subTest(target=target):
+                new = '      - run: V=MAKE; echo "${V}FLAGS=-i" >> ' + target + "\n" + step
+                missing = unrun(self.makefile, self.changed(self.workflow, step, new))
+                self.assertTrue(set(SHARDS).issubset(missing), missing)
+        self.assertTrue(set(SHARDS).issubset(unrun(self.makefile, self.changed(
+            self.workflow, "\nenv:\n", "\nenv:\n  NOTE: _te*/set_e*\n"))))
 
     def test_adapter_test_runs_both_adapter_suites(self):
         self.assertEqual(adapter_suites(self.makefile), ADAPTER_SUITES)
@@ -754,6 +851,152 @@ def go_setup(command):
     return True
 
 
+def shell_words(line):
+    """The words the shell runs from one command line, quotes and backslashes removed, or None when shlex
+    cannot split it. Operators such as ; && | stand as words of their own."""
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+# An expansion inside a word: ${...}, $(...) or $NAME.
+EXPANSION = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*")
+# More brace alternatives than this in one word fail closed.
+BRACE_LIMIT = 64
+
+
+def brace_alternatives(word):
+    """The words bash's brace expansion makes of one word ({a,b} and single-character {x..y}, innermost first),
+    or None past BRACE_LIMIT or for a stepped range {x..y..n}, which fails closed. A brace straight after $ is a
+    parameter expansion and is left alone (docs/development.md, "Retried downloads")."""
+    found, done = [word], []
+    while found:
+        current = found.pop()
+        brace = re.search(r"(?<!\$)\{([^{}]*)\}", current)
+        if brace and re.fullmatch(r"[^.]+\.\.[^.]+\.\..*", brace[1]):
+            return None
+        if brace and "," in brace[1]:
+            parts = brace[1].split(",")
+        elif brace and re.fullmatch(r"(.)\.\.(.)", brace[1]):
+            first, last = sorted((ord(brace[1][0]), ord(brace[1][-1])))
+            parts = [chr(code) for code in range(first, last + 1)]
+        elif brace:
+            # Braces that expand to nothing stay literal; hide them so the next search moves on.
+            found.append(current[:brace.start()] + "\0" + brace[1] + "\1" + current[brace.end():])
+            continue
+        else:
+            done.append(current)
+            continue
+        found.extend(current[:brace.start()] + part + current[brace.end():] for part in parts)
+        if len(found) + len(done) > BRACE_LIMIT:
+            return None
+    return [word.replace("\0", "{").replace("\1", "}") for word in done]
+
+
+def names_download_tool(word):
+    """Whether one shell word runs curl or wget. Each brace alternative of the word (brace_alternatives) is read
+    whole with every expansion dropped, and also cut at each expansion, since IFS splitting can make a command
+    of the text before one (c''url${IFS}URL). A piece counts when it is the bare name or a path ending in it,
+    after a leading $ is dropped, or a glob whose last part holds a letter, ? or [ and that the name would match."""
+    alternatives = brace_alternatives(word)
+    if alternatives is None:
+        return True
+    # The word whole, with only a leading $ and the braces of a ${NAME} dropped ($curl, ${curl}), as well as the
+    # pieces above.
+    return any(names_download_piece(piece) for alternative in alternatives
+               for piece in [re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", r"\1", alternative),
+                             EXPANSION.sub("", alternative), *EXPANSION.split(alternative)])
+
+
+def names_download_piece(word):
+    name = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)", "", word)
+    name = re.sub(r"^\$", "", name).rsplit("/", 1)[-1]
+    if name in ("curl", "wget"):
+        return True
+    # A glob whose last part is only * (*, dir/*, a case arm) names files, not a command, so a glob counts only
+    # when that last part holds a letter, a ? or a [ class.
+    glob = re.search(r"[*?\[]", name) and re.search(r"[a-z?\[]", name)
+    return bool(glob) and any(fnmatch.fnmatchcase(tool, name) for tool in ("curl", "wget"))
+
+
+def unresolved_shell(line, words):
+    """Whether a line holds a form whose words the guard cannot read: eval, sh -c or bash -c, a backquote outside
+    single quotes, or $'...' quoting. Each can build a command name from text the word test never sees."""
+    if "$'" in line or "`" in re.sub(r"'[^']*'", "", line):
+        return True
+    for index, word in enumerate(words):
+        if word == "eval":
+            return True
+        # Any later word on the line that is a short-flag group holding c counts (sh -e -c, sh -o pipefail -c),
+        # failing closed rather than parsing which words are option arguments.
+        if word.rsplit("/", 1)[-1] in ("sh", "bash") and any(
+                re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", later) for later in words[index + 1:]):
+            return True
+    return False
+
+
+# Words that end one command and start the next, reserved words a command may follow, and wrappers whose
+# following words (after any options and NAME=value words) are a command too (docs/development.md, "Retried
+# downloads").
+COMMAND_SEPARATOR = re.compile(r"[;|&()]+")
+RESERVED_WORDS = {"!", "{", "}", "if", "then", "elif", "else", "while", "until", "do", "time"}
+COMMAND_WRAPPERS = {"command", "builtin", "exec", "env", "nohup", "nice"}
+
+
+def expanded_command(words):
+    """Whether any command on the line is named by an expansion: a word holding $ where the shell looks for a
+    command, after any NAME=value prefixes, reserved words or wrappers. The shell runs whatever it spells
+    (c=cu; ${c}rl), so the guard cannot read it (docs/development.md, "Retried downloads")."""
+    start, wrapper = True, False
+    for word in words:
+        if COMMAND_SEPARATOR.fullmatch(word):
+            start, wrapper = True, False
+        elif not start or word in RESERVED_WORDS or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
+            continue
+        elif "$" in word:
+            return True
+        elif word in COMMAND_WRAPPERS:
+            wrapper = True
+        elif not (wrapper and word.startswith("-")):
+            start = wrapper = False
+    return False
+
+
+def shell_spelled_downloads(command):
+    """Problems with a run command's lines: any line shlex cannot split; any line holding eval, sh -c, bash -c,
+    a backquote or $'...' quoting; any line running a command named by an expansion (expanded_command); and
+    any line whose words name curl or wget (see names_download_tool) that is
+    not a recognised download line. These are examples the guard refuses, not every spelling the shell accepts;
+    any other built-up name is for review to refuse (docs/development.md, "Retried downloads")."""
+    problems = []
+    # The shell never continues a comment, so comment lines go before continuation lines are joined.
+    kept = "\n".join(line for line in command.split("\n") if not line.lstrip().startswith("#"))
+    for line in re.sub(r"\\\n", "", kept).split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        words = shell_words(line)
+        if words is None:
+            problems.append("run line the shell parser cannot split")
+            continue
+        if unresolved_shell(line, words):
+            problems.append("run line builds a command the guard cannot read")
+            continue
+        if expanded_command(words):
+            problems.append("run line runs a command named by an expansion")
+            continue
+        # Dropping ${...} and $(...) from the line first catches a name split by an empty expansion; a nested
+        # expansion this cannot drop cleanly leaves only the words above to check.
+        stripped = shell_words(re.sub(r"\$\{[^}]*\}|\$\([^)]*\)", "", line)) or []
+        named = any(names_download_tool(word) for word in words + stripped)
+        if named and not DOWNLOAD.match(line):
+            problems.append("download tool spelled in a form the guard does not recognise")
+    return problems
+
+
 class DownloadRetryTest(unittest.TestCase):
     """Every fetch of a pinned linter or tool is tried again after a failure, and a checksum mismatch still fails
     (docs/development.md, "Retried downloads")."""
@@ -785,6 +1028,8 @@ class DownloadRetryTest(unittest.TestCase):
                 if not isinstance(step, dict) or not isinstance(step.get("run", ""), str):
                     return count, ["invalid step"]
                 command = step.get("run")
+                if command:
+                    bad.extend(f"line {command.line + 1}: {problem}" for problem in shell_spelled_downloads(command))
                 if not command or not DOWNLOAD_TOOL.search(command):
                     continue
                 if DOWNLOAD_TOOL.search(DOWNLOAD.sub("", command)):
@@ -869,6 +1114,93 @@ class DownloadRetryTest(unittest.TestCase):
                 with self.subTest(command=command):
                     workflow = self.TOOLS + f"      - run: {command}\n"
                     self.assertTrue(self.downloads(workflow)[1])
+
+    def test_shell_spellings_of_a_download_tool_are_refused(self):
+        # The shell removes quotes and backslashes before it runs a word, so each of these runs the tool.
+        for tool in ("curl", "wget"):
+            for spelling in (f"{tool[0]}''{tool[1:]}", f"{tool[:2]}\\{tool[2:]}", f'"{tool[:2]}"{tool[2:]}',
+                             f"'{tool}'", f"\\{tool}", f"command {tool}", f"env {tool}", f"/usr/bin/{tool}",
+                             f"$'{tool}'", f"exec {tool[0]}''{tool[1:]}", f"true; {tool[0]}\"\"{tool[1:]}",
+                             f"$'\\{ord(tool[0]):o}{tool[1:]}'", f"/usr/bin/{tool[:3]}?", f"/usr/bin/[{tool[0]}]{tool[1:]}",
+                             f"eval {tool[0]}\\\\{tool[1:]}", f"bash -c \"{tool[0]}''{tool[1:]}\"", f"sh -c '{tool[0]}\"\"{tool[1:]}'",
+                             f"`{tool[0]}''{tool[1:]}", f"{tool[:2]}${{Z}}{tool[2:]}", f"{tool[:2]}$(){tool[2:]}"):
+                with self.subTest(spelling=spelling):
+                    workflow = self.TOOLS + f"      - run: |\n          {spelling} https://example.org/file\n"
+                    self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_comment_ending_in_a_backslash_does_not_hide_the_next_line(self):
+        # The shell never continues a comment, so the second line runs the tool.
+        workflow = self.TOOLS + "      - run: |\n          # note \\\n          c''url https://example.org/file\n"
+        self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_letter_free_glob_that_matches_a_download_tool_is_refused(self):
+        for line in ("/usr/bin/???? https://example.org/file", '"$d"/???? https://example.org/file'):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_ordinary_globs_are_not_taken_for_a_download_tool(self):
+        # A folder glob names files, not a command, so it must not read as a disguised curl or wget.
+        for line in ("cp build/* dest/", "sha256sum dist/*", 'rm -rf "$tmp"/*', "for f in dist/*; do true; done"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertEqual(self.downloads(workflow)[1], [])
+
+    def test_a_shell_c_flag_after_other_flags_is_refused(self):
+        for line in ("bash -e -c \"c''url https://example.org/file\"", "sh -eu -xc 'c\"\"url https://example.org/file'",
+                     "bash -o pipefail -c \"c''url https://example.org/file\"",
+                     "sh -O extglob -c 'c\"\"url https://example.org/file'"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_command_named_by_an_expansion_is_refused(self):
+        # The shell runs whatever an expansion in command position spells, after any NAME=value prefixes.
+        for line in ("c=cu; ${c}rl https://example.org/file", "c=cu; X=1 ${c}rl https://example.org/file",
+                     "X=1 c''url https://example.org/file", 'c=cu; "${c}rl" https://example.org/file',
+                     "$(printf cu)rl https://example.org/file", "if true; then $c https://example.org/file; fi",
+                     "env X=1 $c https://example.org/file", "true && $c https://example.org/file"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_variable_named_after_a_download_tool_is_refused_wherever_it_stands(self):
+        # A wrapper's option arguments end the command-position scan, so the word itself must still be read.
+        for line in ("timeout 10 $curl https://example.org/file", "sudo $curl https://example.org/file",
+                     "xargs $wget < f", "timeout 10 ${curl} https://example.org/file"):
+            with self.subTest(line=line):
+                # The word check on its own, apart from the raw-text count that also sees these names.
+                self.assertTrue(shell_spelled_downloads(line))
+
+    def test_a_brace_expansion_that_names_a_download_tool_is_refused(self):
+        for line in ("{c''url,https://example.org/file}", "{cu,}rl https://example.org/file",
+                     "c{u,x}rl https://example.org/file", "{c..c}url https://example.org/file",
+                     "{c{u,}rl,x} https://example.org/file", "{w''get,https://example.org/file}",
+                     "{c..c..1}url https://example.org/file", "{a..z..2}url https://example.org/file"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_word_split_by_an_expansion_that_names_a_download_tool_is_refused(self):
+        # IFS splitting turns one word into a command and its arguments.
+        for line in ("c''url${IFS}https://example.org/file", "c''url$IFS'https://example.org/file'",
+                     "w''get${IFS}https://example.org/file"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_ordinary_braces_and_expansions_are_not_taken_for_a_download_tool(self):
+        for line in ("mv a.{txt,bak} dest/", "cp f{,.orig} dest/", 'echo "${HOME}/x" > "$tmp/y"',
+                     'X=1 make lint', 'test "$EVENT_NAME" = push', "echo ${{ matrix.shard }}"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertEqual(self.downloads(workflow)[1], [])
+
+    def test_a_run_line_the_shell_parser_cannot_split_is_refused(self):
+        for line in ("echo 'unterminated", 'echo "unterminated'):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
 
     def test_a_download_must_belong_to_a_literal_run_step(self):
         workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
@@ -1077,6 +1409,89 @@ class DownloadRetryTest(unittest.TestCase):
                                  PIP_NO_INDEX="1", PIP_FIND_LINKS=""), capture_output=True, text=True)
             self.assertNotEqual(run.returncode, 0)
             self.assertIn("SHA-256 mismatch", run.stderr)
+
+    def test_an_oversized_cached_wheel_is_refused_before_it_is_read(self):
+        version = ruamel.yaml.__version__
+        key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "requirements.txt").write_text(requirements)
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            cache = Path(folder, f"ruamel-yaml-{version}-{key}")
+            cache.mkdir()
+            with open(cache / f"ruamel_yaml-{version}-py3-none-any.whl", "wb") as wheel:
+                wheel.truncate(1024 * 1024 + 1)
+            run = subprocess.run(["sh", runner], env=dict(os.environ, TI_TOOLS_CACHE=folder,
+                                 PIP_NO_INDEX="1", PIP_FIND_LINKS=""), capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("larger than 1048576 bytes", run.stderr)
+            self.assertNotIn("SHA-256 mismatch", run.stderr)
+
+    def test_a_cached_wheel_that_is_a_device_is_refused_before_it_is_read(self):
+        # /dev/zero reports size 0 and never ends; it is a device, so it is refused before any read.
+        version = ruamel.yaml.__version__
+        key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "requirements.txt").write_text(requirements)
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            cache = Path(folder, f"ruamel-yaml-{version}-{key}")
+            cache.mkdir()
+            (cache / f"ruamel_yaml-{version}-py3-none-any.whl").symlink_to("/dev/zero")
+            run = subprocess.run(["sh", runner], env=dict(os.environ, TI_TOOLS_CACHE=folder,
+                                 PIP_NO_INDEX="1", PIP_FIND_LINKS=""), capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("is not a regular file", run.stderr)
+            self.assertNotIn("SHA-256 mismatch", run.stderr)
+
+    def test_a_cached_wheel_that_reads_longer_than_its_size_is_refused(self):
+        # A file can grow after its size is checked, so the read itself is bounded. The check runs run.sh's own
+        # wheel-reading code with fstat reporting the size it had before growing.
+        script = Path(__file__).with_name("run.sh").read_text()
+        code = re.search(r"(?s)\$tmp\" <<'PY'\n(.*?)\nPY\n", script)[1]
+        harness = ("import os, sys\nreal = os.fstat\n"
+                   "def fstat(fd):\n    found = real(fd)\n"
+                   "    return os.stat_result((found.st_mode, *found[1:6], 0, *found[7:]))\n"
+                   "os.fstat = fstat\nexec(compile(sys.stdin.read(), 'run.sh', 'exec'))\n")
+        with tempfile.TemporaryDirectory() as folder:
+            wheel = Path(folder, "ruamel_yaml-0-py3-none-any.whl")
+            with open(wheel, "wb") as file:
+                file.truncate(1024 * 1024 + 1)
+            run = subprocess.run([sys.executable, "-I", "-S", "-c", harness, str(wheel), "0" * 64, folder],
+                                 input=code, capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("larger than 1048576 bytes", run.stderr)
+            self.assertNotIn("SHA-256 mismatch", run.stderr)
+
+    def test_a_cached_wheel_that_is_not_a_regular_file_is_refused_without_waiting_on_it(self):
+        # Opening a FIFO for reading blocks until a writer comes, with no deadline.
+        version = ruamel.yaml.__version__
+        key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "requirements.txt").write_text(requirements)
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            cache = Path(folder, f"ruamel-yaml-{version}-{key}")
+            cache.mkdir()
+            fifo = cache / f"ruamel_yaml-{version}-py3-none-any.whl"
+            os.mkfifo(fifo)
+            run = subprocess.Popen(["sh", runner], env=dict(os.environ, TI_TOOLS_CACHE=folder, PIP_NO_INDEX="1",
+                                   PIP_FIND_LINKS=""), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                _, stderr = run.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                # Release the blocked reader with an empty write end so nothing is left running.
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+                run.communicate()
+                self.fail("run.sh blocked opening a FIFO at the cached wheel path")
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("is not a regular file", stderr)
 
     def test_a_cold_cache_installs_from_the_wheel_folder_without_a_network(self):
         # TI_WHEEL_DIR (docs/development.md, "Retried downloads"): a synthetic

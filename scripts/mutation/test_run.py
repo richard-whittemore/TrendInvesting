@@ -514,5 +514,50 @@ class Targets(unittest.TestCase):
             self.assertTrue(any(run.in_scope(n) for n in mutants), module)
 
 
+class MutmutInstall(unittest.TestCase):
+    """The mutmut install has a deadline of its own, like the Ruff install
+    (docs/development.md, "Retried downloads")."""
+
+    def install(self, pip):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            if "pip" in cmd:
+                return pip(cmd, **kwargs)
+            Path(cmd[-1]).mkdir(parents=True)  # python -m venv <dir>
+            return mock.Mock(returncode=0)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run.subprocess, "run", fake_run):
+            out = Path(tmp)
+            try:
+                run.venv_python(out, "python3", lambda m: None)
+                raised = None
+            except SystemExit as e:
+                raised = e
+            stamped = (out / "venv" / "requirements.sha256").exists()
+        return calls, raised, stamped
+
+    def test_the_pip_install_runs_under_a_five_minute_deadline(self):
+        calls, raised, stamped = self.install(lambda cmd, **kwargs: mock.Mock(returncode=0))
+        pip = [kwargs for cmd, kwargs in calls if "pip" in cmd]
+        self.assertEqual(len(pip), 1)
+        self.assertEqual(pip[0].get("timeout"), 300)
+        self.assertIsNone(raised)
+        self.assertTrue(stamped)
+
+    def test_an_install_past_its_deadline_stops_the_run_and_records_nothing(self):
+        def hang(cmd, **kwargs):
+            raise run.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+        _, raised, stamped = self.install(hang)
+        self.assertIsNotNone(raised)
+        self.assertIn("300", str(raised.code))
+        self.assertIn("mutmut", str(raised.code))
+        # No stamp: the next run rebuilds the environment instead of trusting
+        # a half-finished install.
+        self.assertFalse(stamped)
+
+
 if __name__ == "__main__":
     unittest.main()
