@@ -360,7 +360,9 @@ engine refuses two records outright:
   letter case or inside a list (for example, two quantities in one position).
 
 The engine applies the same check to margin readings, account snapshots,
-fills, order status reports and operator records.
+fills, order status reports and three operator records: the kill switch, a
+cleared rebalance and an alert acknowledgement. Order retirements and price
+marks are not checked this way yet.
 
 The journal keeps the record's bytes as they arrived. No writer in this
 project sends a missing balance or a repeated field, so these rules guard

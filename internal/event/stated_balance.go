@@ -18,14 +18,18 @@ func RefuseDuplicatePayloadKeys(raw []byte, what string) error {
 	return keyScan{recursive: true}.check(raw, what)
 }
 
-// refuseDuplicateKeys leaves the contents of each field to its own
-// reader. In particular a durable log can hold a refused payload verbatim
+// refuseDuplicateKeys refuses a key stated twice at the top level of
+// raw only, and leaves the contents of each field to its own reader. In particular a durable log can hold a refused payload verbatim
 // without making the envelope itself ambiguous (ADR 0027).
 func refuseDuplicateKeys(raw []byte, what string) error {
 	return keyScan{}.check(raw, what)
 }
 
-// A partial reader can check just the one field it uses (VenueReportNames).
+// keyScan refuses a key stated twice in a JSON object, matching keys as
+// encoding/json does (case-insensitively, with its Unicode folding).
+// recursive extends the check to every nested object and array; only, when
+// set, checks just that one key, so a partial reader can check the one field
+// it uses (VenueReportNames).
 type keyScan struct {
 	recursive bool
 	only      string
