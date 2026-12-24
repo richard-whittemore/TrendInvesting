@@ -196,6 +196,11 @@ dist() {
   printf 'test-build\n' >>"$1/ti-engine"
   # The reporter knows the host watch units its unit file names.
   printf 'ti-cpu-steal|ti-network-watchdog\n' >>"$1/ti-reporter"
+  seal "$1"
+}
+# seal DIR: that manifest. A fixture that changes a program reseals it, so
+# only the check under test can refuse the folder.
+seal() {
   (cd "$1" && sha256sum ti-engine ti-reporter ti-dashboard operator journal-query BUILD) >"$1/checksums.txt"
 }
 
@@ -412,14 +417,16 @@ if called "$test_bin/"; then fail "a refused dist/ installed something: $(cat "$
 
 dist "$work/mixed" 62
 elf "$work/mixed/journal-query" 183
+seal "$work/mixed"
 if FAKE_DIST=$work/mixed scenario "" x86_64 services; then fail "Lightsail services accepted one arm64 program"; fi
-said "journal-query" || fail "the refusal does not name the arm64 program: $(cat "$work/out")"
+said "$work/mixed/journal-query is not a Linux program for this machine (x86_64; its ELF machine is 183)" || fail "the refusal does not name the arm64 program and its architecture: $(cat "$work/out")"
 if called "$test_bin/"; then fail "a dist/ with one arm64 program installed the others: $(cat "$work/calls")"; fi
 
 dist "$work/notelf" 62
 echo '#!/bin/sh' >"$work/notelf/operator"
+seal "$work/notelf"
 if FAKE_DIST=$work/notelf scenario "" x86_64 services; then fail "Lightsail services accepted a Go program that is not ELF"; fi
-said "operator" || fail "the refusal does not name the non-ELF program: $(cat "$work/out")"
+said "$work/notelf/operator is not a Linux program for this machine (x86_64; its ELF machine is none, not ELF)" || fail "the refusal does not name the non-ELF program: $(cat "$work/out")"
 
 FAKE_DIST=$work/arm64 scenario mac-mini aarch64 services || fail "Mac mini services refused an arm64 dist/: $(cat "$work/out")"
 if FAKE_DIST=$work/amd64 scenario mac-mini aarch64 services; then fail "Mac mini services accepted an x86_64 dist/"; fi

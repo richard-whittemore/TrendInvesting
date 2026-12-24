@@ -589,6 +589,15 @@ mkdir "$work/held-programs"
 while IFS= read -r program; do mv "$work/dist/$program" "$work/held-programs/"; done <"$work/release-programs"
 SEAL=0 refuse_unchanged 'a copy holding BUILD and checksums.txt but no selected program'
 grep -Fq "$work/dist/checksums.txt lists $(head -n 1 "$work/release-programs") but $work/dist has no $(head -n 1 "$work/release-programs")" "$work/out" || fail "missing cut-short diagnostic with no program staged: $(cat "$work/out")"
+# With no manifest, or no valid BUILD, and no program staged, the refusal
+# names no program.
+rm "$work/dist/checksums.txt"
+SEAL=0 refuse_unchanged 'a copy holding BUILD but no checksums.txt and no selected program'
+grep -Fq "no checksums.txt in $work/dist; deploy/build-engine.sh writes it, so copy the whole build again; nothing installed" "$work/out" || fail "wrong no-manifest diagnostic with no program staged: $(cat "$work/out")"
+printf 'not a build\n' >"$work/dist/BUILD"
+SEAL=0 refuse_unchanged 'a copy holding an invalid BUILD alone'
+grep -Fq "no valid BUILD in $work/dist; deploy/build-engine.sh writes it" "$work/out" || fail "wrong invalid-BUILD diagnostic with no program staged: $(cat "$work/out")"
+printf 'new-build\n' >"$work/dist/BUILD"
 mv "$work/held-programs/"* "$work/dist/"
 rmdir "$work/held-programs"
 # The manifest lists each file once with a 64-character lowercase sha256: a

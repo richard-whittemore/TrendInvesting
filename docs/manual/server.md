@@ -68,7 +68,9 @@ server, then run
 The services step installs all eight programs from `deploy/build-engine.sh`,
 including `ti-engine`. `operator` goes in only beside the engine build it
 came with, the rule `ti-release` follows: its build stamp must be the staged
-engine's own stamp and the staged `BUILD`. A newer `operator` could write a fresh-run approval the
+engine's own stamp and the staged `BUILD`. For a build whose `checksums.txt`
+lists no `ti-engine` (the Mac mini's container rehearsal trims one to be so),
+it must be the installed engine's stamp and `bin/BUILD` instead. A newer `operator` could write a fresh-run approval the
 installed engine cannot read. Otherwise the installed `operator` is left as it
 is and the log says so, naming both builds; the other programs still go in.
 On a server with no release, services installs only a whole build: every
@@ -123,10 +125,13 @@ By default `ti-data` comes from the same build directory.
 `TI_DATA_BUILD` can select a different data-job file. With `TI_DIST` unset,
 the build directory defaults to `dist/` beside `deploy/`.
 
-Whenever services selects any staged Go program, or the build directory
-holds `BUILD` or `checksums.txt`, the build directory must contain a valid
-`BUILD` and the build's `checksums.txt`, and every selected program that
-manifest lists. A data-only install copies `ti-data` alone (or names it with
+When services copies programs from the build directory (on a server with no
+release, or whose installed release leaves some program other than the engine
+for services to install), and it selects any staged Go program, or the build
+directory holds `BUILD` or `checksums.txt`, the build directory must contain a
+valid `BUILD` and the build's `checksums.txt`, and every selected program that
+manifest lists. On a server whose release carries every program, services
+reads neither file. A data-only install copies `ti-data` alone (or names it with
 `TI_DATA_BUILD`): no `BUILD`, no `checksums.txt` and no Go program.
 `deploy/build-engine.sh` writes the build stamp of a clean, committed tree
 there. A dirty tree is refused, by `scripts/build-stamp.sh --require-clean`,

@@ -897,7 +897,7 @@ require_one_build() {
     if test -f "$copy/$p"; then staged="$staged $p"; fi
   done
   test -f "$copy/checksums.txt" ||
-    die "no checksums.txt in $dist for${staged}; deploy/build-engine.sh writes it, so copy the whole build again; nothing installed"
+    die "no checksums.txt in $dist${staged:+ for$staged}; deploy/build-engine.sh writes it, so copy the whole build again; nothing installed"
   for p in BUILD $programs; do
     entry=$(awk -v f="$p" '$2 == f { n++; h = $1 } END { print n + 0, ((n == 1 && length(h) == 64 && h ~ /^[0-9a-f]+$/) ? h : "-") }' "$copy/checksums.txt") ||
       die "cannot read $dist/checksums.txt; nothing installed"
@@ -1072,7 +1072,9 @@ $busy"
   # selected program arrived (a copy cut short); only one with neither and no
   # selected program is data-only (docs/manual/server.md, Installing a build).
   if test -n "$selected_go" || test -f "$snapshot/BUILD" || test -f "$snapshot/checksums.txt"; then
-    valid_build_identity "$snapshot/BUILD" || die "no valid BUILD in $dist for ${selected_go:-the build its checksums.txt lists}; deploy/build-engine.sh writes it"
+    local wanted=$selected_go
+    if test -z "$wanted" && test -f "$snapshot/checksums.txt"; then wanted='the build its checksums.txt lists'; fi
+    valid_build_identity "$snapshot/BUILD" || die "no valid BUILD in $dist${wanted:+ for $wanted}; deploy/build-engine.sh writes it"
     require_one_build "$snapshot" "$programs" "$dist"
   fi
   # Validate identities before installation (docs/manual/server.md, Installing a build).
@@ -1091,8 +1093,10 @@ $busy"
   # "Installing a build"; ADR 0027 section 6). Decided here, before anything
   # is installed: a staged engine's own stamp and BUILD must both be the build in
   # the operator's stamp. A real build always stages the engine here, since
-  # its manifest lists all eight and a copy without one was refused above;
-  # the installed-engine branch only keeps an unexpected copy fail-closed.
+  # its manifest lists all eight and a copy without one was refused above. The
+  # installed-engine branch serves a build whose manifest lists no engine, as
+  # the Mac mini container rehearsal trims one to be
+  # (deploy/mac-mini/test-container.sh).
   local operator_ok=0
   if test -z "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && test -f "$snapshot/operator"; then
     local op_stamp='' eng_stamp='' eng_file=$bin/ti-engine build_file=$bin/BUILD build_seen
