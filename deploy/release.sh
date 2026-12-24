@@ -541,10 +541,11 @@ with entries:
 # folder is missing, since only those two folders survive a prune and a run
 # that dies between the rename and the note leaves exactly one missing. Two
 # missing folders are ambiguous, so no tag is guessed. Only a run installing a
-# tag moves that tag's folder to .replaced, so while releases/installing is
-# there a missing folder of any other tag is not the kept one and no tag is
-# guessed either (fail closed, docs/manual/server.md, "If a release fails part
-# way").
+# tag moves that tag's folder to .replaced, after releases/installing names
+# that tag and before the note, so the missing folder is named only when
+# installing is a readable regular file naming it as the destination; with no
+# such record no tag is guessed (fail closed, docs/manual/server.md, "If a
+# release fails part way").
 kept_tag() {
   local t cur=$state_current prev=$state_previous missing='' to
   t=$(cat "$releases/.replaced/TAG" 2>/dev/null || true)
@@ -557,8 +558,11 @@ kept_tag() {
     fi
     missing=$cur
   fi
-  if test -n "$missing" && test -e "$releases/installing"; then
-    to=$(head -n 1 "$releases/installing" 2>/dev/null | awk '{ print $2 }' || true)
+  if test -n "$missing"; then
+    to=''
+    if test -f "$releases/installing" && test ! -L "$releases/installing"; then
+      to=$(head -n 1 "$releases/installing" 2>/dev/null | awk '{ print $2 }' || true)
+    fi
     if test "$to" != "$missing"; then missing=''; fi
   fi
   if test -n "$missing"; then
