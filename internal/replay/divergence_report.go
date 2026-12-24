@@ -21,10 +21,13 @@ import (
 // an array element ("payload.units[2].price"); array position is never
 // treated as a named field, since sorting it away would report the wrong
 // element as "the same". Want and Got are the two values found there,
-// decoded from JSON: an ordinary number is a float64, an integer literal
-// float64 cannot carry exactly is a json.Number holding its exact digits
-// instead (see envelopeTree and diffNumber), and a path present on only one
-// side holds an absentField, with the matching *Absent flag also set.
+// decoded from JSON: a number is a float64 when float64 holds its value
+// exactly and otherwise a json.Number holding its exact literal (see
+// envelopeTree, diffNumber and normalizeLoneNumber); an object or array is
+// the decoded map[string]any or []any, whose numbers are still json.Number
+// and are rendered by encodeValue by that same float64-when-exact rule; and
+// a path present on only one side holds an absentField, with the matching
+// *Absent flag also set.
 //
 // WantAbsent/GotAbsent, not the value at Want/Got, are what a caller must
 // check for absence: a path can be genuinely present with a value that
@@ -494,14 +497,18 @@ func renderValue(v any) string {
 // insignificant whitespace, so the result is always exactly `{"v":<value>}`
 // and the strip is unconditional.
 //
-// A decoded object or array is walked here rather than handed to
-// CanonicalBytes whole, so a json.Number anywhere inside it — one side of a
-// field present on one side only can be an entire object or array — gets
-// the same verbatim treatment as a top-level one. Objects are written with
-// their keys in sorted order and each key and leaf through CanonicalBytes,
-// the same order and string encoding canonicalJSON uses. Only this
-// reporter's rendering changes; canonical configuration and journal hashes
-// never pass through encodeValue.
+// A json.Number passed in directly is written as its literal: the callers
+// have already decided its representation (diffNumber reports both sides of
+// a pair as literals when either would lose value through float64;
+// normalizeLoneNumber converts a lone safe one to float64 first). A decoded
+// object or array is walked here rather than handed to CanonicalBytes
+// whole, and each member goes through normalizeLoneNumber first, so every
+// number inside it renders exactly as the same number reported on its own:
+// as its float64 value through CanonicalBytes when float64 holds it
+// exactly, and as its exact literal digits when float64 would lose them. Objects are written
+// with their keys in sorted order and each key and leaf through
+// CanonicalBytes, the same order and string encoding canonicalJSON uses.
+// Invariant: no configuration or journal hash passes through encodeValue.
 func encodeValue(v any) json.RawMessage {
 	switch t := v.(type) {
 	case json.Number:
@@ -527,7 +534,7 @@ func encodeValue(v any) json.RawMessage {
 			}
 			buf.Write(encodeValue(k))
 			buf.WriteByte(':')
-			buf.Write(encodeValue(t[k]))
+			buf.Write(encodeValue(normalizeLoneNumber(t[k])))
 		}
 		buf.WriteByte('}')
 		return buf.Bytes()
@@ -538,7 +545,7 @@ func encodeValue(v any) json.RawMessage {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			buf.Write(encodeValue(elem))
+			buf.Write(encodeValue(normalizeLoneNumber(elem)))
 		}
 		buf.WriteByte(']')
 		return buf.Bytes()
