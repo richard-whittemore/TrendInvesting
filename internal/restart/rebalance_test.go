@@ -412,6 +412,7 @@ func TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch(t *testing.T
 	entries := run.recorder.Entries()
 	proposal := boostApprovalPayload(true, false)
 	proposal.AccountID = iraLogAccount
+	checkCashOutcomes(t, entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: ira.Momentum})
 	if err := restart.CheckApprovedLatch(entries, proposal, "run-1.log"); err != nil {
 		t.Errorf("an accepted IRA approval supplies no latch: %v", err)
 	}
@@ -538,6 +539,11 @@ func TestARefusedApprovalWithNoAcceptanceIsNotReadAsNone(t *testing.T) {
 	if err := restart.CheckIncidentInForce(run.recorder.Entries(), event.OperatorRunApprovedPayload{AccountID: iraLogAccount}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "approval:other-configuration") {
 		t.Errorf("CheckIncidentInForce = %v, want a refusal naming the unaccepted approval", err)
 	}
+	proposal := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+	checkCashOutcomes(t, run.recorder.Entries(), proposal, "cannot be read back", "approval:other-configuration and accepted none")
+	last := recorded(t, journal.KindInput, "approval:last", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, map[string]string{})
+	last.Envelope.Sequence = run.sequence + 1
+	checkCashOutcomes(t, append(run.recorder.Entries(), last), proposal, "cannot be read back", "approval:last and accepted none")
 }
 
 // TestAnyUnacceptedApprovalRefusesWhateverItNames: an approval input the run

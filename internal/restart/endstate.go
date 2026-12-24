@@ -841,8 +841,20 @@ func pendingRefusal(logName string, pending []PendingCashRead) error {
 // approved log leaves a pending cash difference undecided: a fresh run starts
 // with none pending, so the difference would be forgotten; the starting book
 // the owner checked in IBKR supersedes it (ADR 0019, amended 2026-10-21).
+// Even with a starting book, the log's own approval must be identifiable
+// and readable at its recorded schema (ADR 0027, ADR 0015).
 // logName names the approved log in a refusal.
 func CheckPendingCash(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
+	i, err := approvalIndex(entries, logName)
+	if err != nil {
+		return err
+	}
+	if i >= 0 {
+		env := entries[i].Envelope
+		if _, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion); err != nil {
+			return fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
+		}
+	}
 	pending, err := pendingCashAtEnd(entries, logName)
 	if err != nil || len(pending) == 0 || approval.StartingBook != nil {
 		return err
