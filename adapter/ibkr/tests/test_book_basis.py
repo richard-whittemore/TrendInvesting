@@ -28,11 +28,11 @@ FILL = {"account_id": ACCOUNT, "client_order_id": "tw-1", "fill_id": "f1", "inst
         "quantity": 9, "price": 401.25, "commission": 1.0, "filled_at": "2027-01-14T15:00:00Z"}
 
 
-def snapshot(engine, ident, positions, cash):
+def snapshot(engine, ident, positions, cash, version=3):
     """A batch's account snapshot and the reconciliation of the same reading, as the adapter derives their IDs."""
     commit(engine, ident + ":account.reconciliation", kind="account.reconciliation", payload={
         "as_of": "2027-01-13T21:00:00Z", "total_cash": cash, "unreadable": []})
-    commit(engine, ident + ":account.snapshot", kind="account.snapshot", version=3, payload={
+    commit(engine, ident + ":account.snapshot", kind="account.snapshot", version=version, payload={
         "as_of": "2027-01-13T21:00:00Z", "positions": [{"instrument_id": s, "quantity": q}
                                                         for s, q in sorted(positions.items())]})
 
@@ -81,8 +81,7 @@ class BookBasisTests(unittest.TestCase):
             with self.subTest(version=version):
                 first, fresh, cache = (str(self.root / "{}{}".format(name, version)) for name in ("a.log", "b.log", "basis"))
                 engine = LoggedEngine(first, approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
-                commit(engine, "b1:account.snapshot", kind="account.snapshot", version=version, payload={
-                    "as_of": "2027-01-13T21:00:00Z", "positions": []})
+                snapshot(engine, "b1", {}, 90, version)
                 LoggedEngine(fresh, approval=run_approval(ACCOUNT, previous_log=Path(first).name,
                                                           previous_log_final_hash=final_hash(first)))
                 for read in ("walked", "kept"):
@@ -97,8 +96,7 @@ class BookBasisTests(unittest.TestCase):
             "as_of": "2027-01-13T21:00:00Z", "total_cash": 90.0, "unreadable": []})
 
     def book_at(self, engine, ident, version):
-        commit(engine, ident + ":account.snapshot", kind="account.snapshot", version=version, payload={
-            "as_of": "2027-01-13T21:00:00Z", "positions": []})
+        snapshot(engine, ident, {}, 90, version)
 
     def test_cash_is_verified_only_by_a_book_or_result_newer_than_the_last_cashless_snapshot(self):
         # The engine's log keeps a snapshot it refused, such as a version 4
@@ -213,16 +211,6 @@ class BookBasisTests(unittest.TestCase):
         self.assertEqual((unexplained.cash, unexplained.fills, unexplained.source), (daily.cash, daily.fills,
                                                                                       daily.source))
 
-    def test_a_snapshot_whose_cash_was_not_read_has_no_cash(self):
-        engine = LoggedEngine(str(self.root / "a.log"))
-        commit(engine, "b1:account.reconciliation", kind="account.reconciliation", payload={
-            "total_cash": 0, "unreadable": ["total-cash"]})
-        commit(engine, "b1:account.snapshot", kind="account.snapshot", version=3, payload={
-            "as_of": "2027-01-13T21:00:00Z", "positions": []})
-        daily, unexplained = previous_close(str(self.root / "a.log"))
-        self.assertIsNone(daily.cash)
-        self.assertIsNone(unexplained)
-
     # -- the runs before this one, read once per run --------------------------
     def chain(self):
         """a.log, the account's first run, with a snapshot and a fill; b.log, a fresh run approving it, with a fill."""
@@ -282,6 +270,10 @@ class BookBasisTests(unittest.TestCase):
             "a cash that is not a number": lambda kept: kept["daily"].update(cash="NaN"),
             "a cash that is infinite": lambda kept: kept["unexplained"].update(cash="Infinity"),
             "a cash that is not text": lambda kept: kept["daily"].update(cash=90),
+            "daily cash missing": lambda kept: kept["daily"].pop("cash"),
+            "cumulative cash missing": lambda kept: kept["unexplained"].pop("cash"),
+            "daily cash null": lambda kept: kept["daily"].update(cash=None),
+            "cumulative cash null": lambda kept: kept["unexplained"].update(cash=None),
             "a position held as true": lambda kept: kept["daily"].update(positions={"SPY": True}),
             "a time that is not text": lambda kept: kept["daily"].update(as_of=5),
             "a basis that is not an object": lambda kept: kept.update(daily=[]),
@@ -375,6 +367,334 @@ class BookBasisTests(unittest.TestCase):
         sell = dict(FILL, fill_id="f2", side="sell", quantity=2, price=10.005, commission=0.004)
         self.assertEqual(holdings_after({"SPY": 2}, [sell]), {})
         self.assertEqual(cash_change([FILL, sell]), Decimal("-3612.25") + Decimal("20.01") - Decimal("0.00"))
+
+
+class BookCashTests(unittest.TestCase):
+    """Only the newest applicable reading for each basis counts (docs/manual/ibkr-adapter.md)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.cache = self.root / "pending.json.basis"
+        self.first = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100)))
+
+    def fresh(self, name="b.log", book=None, version=3):
+        approval = run_approval(ACCOUNT, "a.log", final_hash(self.first.path), book)
+        if version < 3:
+            del approval["starting_book"]
+        return LoggedEngine(str(self.root / name), approval=approval, approval_version=version)
+
+    def bases(self, engine):
+        return previous_close(str(engine.path), str(self.cache))
+
+    def refused(self, engine, slot, name, ident, reason):
+        before = self.cache.read_bytes() if self.cache.exists() else None
+        with self.assertRaises(ResolveRefused) as caught:
+            self.bases(engine)
+        self.assertEqual(str(caught.exception),
+                         f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
+                         "Check IBKR and approve a fresh run with -positions, -cash and -currency USD "
+                         "(docs/manual/restart.md).")
+        self.assertEqual(self.cache.read_bytes() if self.cache.exists() else None, before)
+
+    @staticmethod
+    def result(ident, classification, compared=True):
+        return {"type": "risk.reconciliation.result", "payload": {
+            "input_id": ident, "classification": classification, "cash_compared": compared}}
+
+    def reading(self, engine, ident, cash, *results, listed=False, at="2027-01-13T21:00:00Z"):
+        engine.decisions[ident] = list(results)
+        payload = {"as_of": at, "unreadable": ["total-cash"] if listed else []}
+        if cash != "missing":
+            payload["total_cash"] = cash
+        commit(engine, ident, kind="account.reconciliation", payload=payload)
+
+    def close(self, engine, ident="b1:account.snapshot"):
+        commit(engine, ident, kind="account.snapshot", version=3, payload={
+            "as_of": "2027-01-13T21:00:00Z", "positions": []})
+
+    def test_daily_missing_blocks_older_book(self):
+        self.reading(self.first, "b1:account.reconciliation", "missing")
+        self.close(self.first)
+        self.refused(self.fresh(), "daily", "a.log", "b1:account.reconciliation", "missing")
+
+    def test_daily_null(self):
+        snapshot(self.first, "b1", {}, None)
+        self.refused(self.first, "daily", "a.log", "b1:account.reconciliation", "null")
+
+    def test_daily_listed_zero(self):
+        self.reading(self.first, "b1:account.reconciliation", 0, listed=True)
+        self.close(self.first)
+        self.refused(self.first, "daily", "a.log", "b1:account.reconciliation", "listed unreadable")
+
+    def test_daily_cash_that_is_not_a_finite_number_is_refused(self):
+        # Decimal would read "NaN" and "Infinity", and a bool or other text
+        # would raise outside the documented stop (fail closed, AGENTS.md).
+        for value in ("NaN", "Infinity", True, "abc", [1]):
+            with self.subTest(value=value):
+                self.setUp()
+                self.reading(self.first, "b1:account.reconciliation", value)
+                self.close(self.first)
+                self.refused(self.first, "daily", "a.log", "b1:account.reconciliation", "not a number")
+
+    def test_daily_zero(self):
+        snapshot(self.first, "b1", {}, 0)
+        daily, cumulative = self.bases(self.first)
+        self.assertEqual((daily.cash, cumulative.cash), (Decimal(0), Decimal(100)))
+
+    def test_daily_zero_requires_unambiguous_readability(self):
+        ident = "b1:account.reconciliation"
+        commit(self.first, ident, kind="account.reconciliation", payload={
+            "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "currency": "", "Unreadable": ["total-cash"]})
+        self.close(self.first)
+        self.refused(self.fresh(), "daily", "a.log", ident, "invalid unreadable list")
+
+    def test_conflicting_cash_spellings_are_refused(self):
+        ident = "b1:account.reconciliation"
+        commit(self.first, ident, kind="account.reconciliation", payload={
+            "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "Total_Cash": None, "unreadable": []})
+        self.close(self.first)
+        self.refused(self.first, "daily", "a.log", ident, "ambiguous total_cash")
+
+    def test_explained_cash_requires_a_valid_unreadable_list(self):
+        for n, fields in enumerate(({}, {"unreadable": None}, {"unreadable": "positions"}, {"unreadable": [0]},
+                                    {"unreadable": ["unknown"]}, {"unreadable": ["positions", "positions"]},
+                                    {"unreadable": [], "Unreadable": ["total-cash"]})):
+            with self.subTest(fields=fields):
+                ident = f"R{n}"
+                self.first.decisions[ident] = [self.result(ident, "explained")]
+                commit(self.first, ident, kind="account.reconciliation", payload={
+                    "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "currency": "USD", **fields})
+                self.refused(self.first, "cumulative", "a.log", ident, "invalid unreadable list")
+
+    def test_unpaired_snapshot(self):
+        for ident in ("b1:account.snapshot", "no-suffix"):
+            with self.subTest(ident=ident):
+                self.close(self.first, ident)
+                self.refused(self.first, "daily", "a.log", ident, "unpaired")
+
+    def test_historical_matched_missing(self):
+        snapshot(self.first, "valid", {}, 90)
+        self.reading(self.first, "P", "missing", self.result("P", "matched"))
+        self.refused(self.fresh(), "cumulative", "a.log", "P", "missing")
+
+    def test_explained_null(self):
+        self.reading(self.first, "P", None, self.result("P", "explained"))
+        self.refused(self.fresh(), "cumulative", "a.log", "P", "null")
+
+    def test_explained_zero(self):
+        self.reading(self.first, "P", 0, self.result("P", "explained"))
+        self.assertEqual(self.bases(self.fresh())[1].cash, Decimal(0))
+
+    def test_explained_listed_zero(self):
+        self.reading(self.first, "P", 0, self.result("P", "explained"), listed=True)
+        self.refused(self.first, "cumulative", "a.log", "P", "listed unreadable")
+
+    def test_bad_pair_both_orders(self):
+        ident = "b1:account.reconciliation"
+        for slot in ("daily", "cumulative"):
+            with self.subTest(slot=slot):
+                engine = self.fresh(slot + ".log")
+                if slot == "cumulative":
+                    self.close(engine)
+                self.reading(engine, ident, None, self.result(ident, "matched"))
+                if slot == "daily":
+                    self.close(engine)
+                self.refused(engine, slot, engine.path.name, ident, "null")
+
+    def pending(self, cash):
+        engine = self.fresh()
+        self.reading(engine, "P", cash, self.result("P", "pending-cash-read"))
+        return engine
+
+    def settle(self, engine, outcome="explained", own="unexplained"):
+        self.reading(engine, "Q", 95, self.result("P", outcome), self.result("Q", own),
+                     at="2027-01-14T16:00:00Z")
+
+    def test_no_reset_until_explained(self):
+        self.assertEqual(self.bases(self.pending(None))[1].cash, Decimal(100))
+
+    def test_unexplained_settlement(self):
+        engine = self.pending(None)
+        self.settle(engine, outcome="unexplained")
+        self.assertEqual(self.bases(engine)[1].cash, Decimal(100))
+
+    def test_uncompared_missing(self):
+        self.reading(self.first, "P", "missing", self.result("P", "matched", False))
+        self.assertEqual(self.bases(self.first)[1].cash, Decimal(100))
+
+    def test_settled_uses_p_cutoff(self):
+        engine = self.pending(80)
+        commit(engine, "fill", kind="execution.fill", version=5, payload=FILL)
+        self.settle(engine)
+        basis = self.bases(engine)[1]
+        self.assertEqual((basis.cash, basis.as_of, basis.fills),
+                         (Decimal(80), datetime(2027, 1, 13, 21, tzinfo=timezone.utc), [FILL]))
+
+    def test_late_p_missing(self):
+        engine = self.pending("missing")
+        self.settle(engine)
+        self.refused(engine, "cumulative", "b.log", "P", "missing")
+
+    def test_delayed_p_null_after_cache(self):
+        engine = self.pending(None)
+        self.assertEqual(self.bases(engine)[1].cash, Decimal(100))
+        self.assertTrue(self.cache.exists())
+        commit(engine, "fill", kind="execution.fill", version=5, payload=FILL)
+        self.reading(engine, "between", 85, self.result("between", "unexplained"))
+        self.assertEqual(self.bases(engine)[1].fills, [FILL])
+        self.settle(engine)
+        self.refused(engine, "cumulative", "b.log", "P", "null")
+
+    def test_q_also_matches(self):
+        engine = self.pending(None)
+        self.settle(engine, own="matched")
+        self.assertEqual(self.bases(engine)[1].cash, Decimal(95))
+
+    def test_approval_missing_or_null(self):
+        digest = final_hash(self.first.path)
+        for reason in ("missing", "null"):
+            with self.subTest(reason=reason):
+                approval = run_approval(ACCOUNT, "a.log", digest, ({}, None))
+                if reason == "missing":
+                    del approval["starting_book"]["total_cash"]
+                engine = LoggedEngine(str(self.root / (reason + ".log")), approval=approval)
+                self.refused(engine, "daily", engine.path.name, "operator-run-approved:" + digest, reason)
+
+    def test_empty_approval_cannot_clear(self):
+        snapshot(self.first, "bad", {}, None)
+        self.refused(self.fresh(), "daily", "a.log", "bad:account.reconciliation", "null")
+
+    def test_ordinary_inheritance(self):
+        for version in (1, 2, 3):
+            with self.subTest(version=version):
+                daily, cumulative = self.bases(self.fresh(f"v{version}.log", version=version))
+                self.assertEqual((daily.cash, cumulative.cash), (Decimal(100), Decimal(100)))
+
+    def test_daily_only_zero(self):
+        engine = LoggedEngine(str(self.root / "alone.log"))
+        snapshot(engine, "b1", {"SPY": 2}, 0)
+        daily, cumulative = self.bases(engine)
+        self.assertTrue(daily.cashless)
+        self.assertEqual(daily.cash, Decimal(0))
+        self.assertEqual(cumulative, daily._replace(positions={}))
+
+    def test_cache_zero(self):
+        # A zero for either basis must survive a cache hit (ADR 0019).
+        first = self.fresh("zero.log", book=({}, 0))
+        fresh = LoggedEngine(str(self.root / "next.log"), approval=run_approval(
+            ACCOUNT, first.path.name, final_hash(first.path)))
+        walked = self.bases(fresh)
+        first.path.unlink()
+        self.assertEqual(self.bases(fresh), walked)
+        self.assertEqual([basis.cash for basis in walked], [Decimal(0), Decimal(0)])
+
+    def test_v5_cache_rebuilds_and_stops(self):
+        self.reading(self.first, "b1:account.reconciliation", 0, listed=True)
+        self.close(self.first)
+        engine = self.fresh()
+        old = {"version": 5, "key": {"run": "b.log", "previous_log": "a.log",
+                                    "previous_log_final_hash": final_hash(self.first.path)},
+               "daily": {"positions": {}, "cash": "0", "fills": [], "source": "a.log", "refused": "",
+                         "as_of": "2027-01-13T21:00:00+00:00", "cashless": True},
+               "unexplained": None, "later": [], "complete": []}
+        self.cache.write_text(json.dumps(old))
+        self.refused(engine, "daily", "a.log", "b1:account.reconciliation", "listed unreadable")
+
+    def test_v6_null_slot_is_absence(self):
+        first = LoggedEngine(str(self.root / "alone.log"))
+        snapshot(first, "b1", {}, 0)
+        fresh = LoggedEngine(str(self.root / "next.log"), approval=run_approval(
+            ACCOUNT, first.path.name, final_hash(first.path)))
+        daily, cumulative = self.bases(fresh)
+        kept = json.loads(self.cache.read_text())
+        self.assertEqual(kept["version"], 6)
+        self.assertIsNone(kept["unexplained"])
+        first.path.unlink()
+        self.assertEqual(self.bases(fresh), (daily, daily._replace(positions={})))
+        self.assertTrue(cumulative.cashless)
+
+    def test_bad_slot_not_promoted(self):
+        self.reading(self.first, "P", 0, self.result("P", "explained"), listed=True)
+        self.close(self.first)
+        daily = self.fresh("daily.log")
+        snapshot(daily, "valid", {}, 90)
+        with self.subTest(slot="cumulative"):
+            self.refused(daily, "cumulative", "a.log", "P", "listed unreadable")
+        cumulative = self.fresh("cumulative.log")
+        self.reading(cumulative, "Q", 80, self.result("Q", "matched"))
+        with self.subTest(slot="daily"):
+            self.refused(cumulative, "daily", "a.log", "b1:account.snapshot", "unpaired")
+
+    def test_satisfied_slot_ignores_older_bad(self):
+        snapshot(self.first, "bad", {}, None)
+        daily = self.fresh()
+        snapshot(daily, "good", {}, 90, version=4)
+        for _ in range(2):
+            current, earlier = self.bases(daily)
+            self.assertEqual((current.cash, earlier.cash), (Decimal(90), Decimal(100)))
+            self.assertTrue(current.cashless)
+
+    def test_satisfied_cumulative_ignores_older_bad(self):
+        self.reading(self.first, "P", None, self.result("P", "explained"))
+        engine = self.fresh()
+        self.reading(engine, "Q", 80, self.result("Q", "matched"))
+        for _ in range(2):
+            daily, cumulative = self.bases(engine)
+            self.assertEqual((daily.cash, cumulative.cash), (Decimal(100), Decimal(80)))
+
+    def test_current_verified_reset_agrees_with_and_without_cache(self):
+        snapshot(self.first, "b1", {}, 90)
+        engine = self.fresh()
+        self.assertTrue(self.bases(engine)[0].cashless)
+        self.reading(engine, "Q", 80, self.result("Q", "matched"), at="2027-01-14T16:00:00Z")
+        warm = self.bases(engine)
+        self.assertEqual(warm, previous_close(str(engine.path)))
+        self.assertFalse(warm[0].cashless)
+        self.assertEqual(warm[1].cash, Decimal(80))
+
+    def test_warm_cache_bad_current(self):
+        engine = self.fresh()
+        self.assertEqual(self.bases(engine)[0].cash, Decimal(100))
+        self.assertTrue(self.cache.exists())
+        snapshot(engine, "bad", {}, None)
+        self.refused(engine, "daily", "b.log", "bad:account.reconciliation", "null")
+
+    def test_cache_miss_rebuilds(self):
+        snapshot(self.first, "good", {}, 90)
+        engine = self.fresh()
+        walked = self.bases(engine)
+        self.assertEqual([basis.cash for basis in walked], [Decimal(90), Decimal(100)])
+        good = json.loads(self.cache.read_text())
+        for stale in ({"key": {}}, {"version": 4}):
+            with self.subTest(stale=stale):
+                self.cache.write_text(json.dumps(dict(good, daily=None, **stale)))
+                with self.assertNoLogs("ibkr", level="WARNING"):
+                    self.assertEqual(self.bases(engine), walked)
+                self.assertEqual(json.loads(self.cache.read_text()), good)
+
+    def test_rebuild_bad_history(self):
+        self.cache.write_text("{")
+        snapshot(self.first, "bad", {}, None)
+        with self.assertLogs("ibkr", level="WARNING") as logged:
+            self.refused(self.fresh(), "daily", "a.log", "bad:account.reconciliation", "null")
+        self.assertIn(f"the kept bases file {self.cache} does not read", logged.output[0])
+
+    def test_rebuild_chain_fault(self):
+        engine = self.fresh()
+        self.bases(engine)
+        original = self.first.path.read_text()
+        for fault in ("hash", "missing"):
+            with self.subTest(fault=fault):
+                self.cache.write_text("{")
+                if fault == "hash":
+                    self.first.path.write_text(original.replace('"source":"engine"', '"source":"changed"', 1))
+                else:
+                    self.first.path.unlink()
+                with self.assertLogs("ibkr", level="WARNING"), self.assertRaisesRegex(ResolveRefused, "a[.]log"):
+                    self.bases(engine)
+                self.assertEqual(self.cache.read_text(), "{")
 
 
 def order_fill(client, ident, commission, minute, side="buy", instrument="TLT", day="2027-01-14T15"):

@@ -157,9 +157,9 @@ starting book. The pairing replaces the input ID's final `:account.snapshot`
 with `:account.reconciliation`; the paired input must not list `total-cash`
 in `unreadable`. A refused snapshot is still a recorded input and counts
 for this rule, even when it has no decisions. This applies to both Boost
-and momentum. The adapter would refuse that snapshot as the previous close,
-so a fresh run without a stated book would hold no book and halt on its
-first reading. First define
+and momentum. Without a stated book the adapter would refuse that
+snapshot at its first [basis selection](ibkr-adapter.md#the-book-basis).
+First define
 [`engine_account`](operator.md#reading-the-account) and replace `<instance>`
 with `boost` or `trad-ira`. Check the account in IBKR and approve the fresh
 run with the book you find there, typed right after reading it.
@@ -358,7 +358,7 @@ clear the incident rather than carry it.
 
 ## What can go wrong, and what the engine does then
 
-Every check below is made before the engine opens its socket, so a refused
+Every engine check below is made before the engine opens its socket, so a refused
 start decides nothing and sends nothing. Messages are quoted from what the
 engine prints (after `engine:`, or `restart:` where the row shows it); the rest names the files and values
 concerned. Read them with `journalctl -u ti-engine@<instance> -n 20`. A message
@@ -371,6 +371,7 @@ runbook"); the section is named where there is one.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
+| `adapter stopped: ResolveRefused: daily book in <log>, input <id> has no readable total_cash` (or `cumulative book`) in the adapter journal | The adapter stops at basis selection before staging the batch. An approval without a book leaves the same problem. | Check the account and orders in IBKR. For unsent orders or an unanswered input follow the [relay settlement instructions](ibkr-adapter.md#the-settling-commands-at-a-glance). With the engine stopped, use `settle-ended-run` for orders never sent before approving, and pass the settlement file to `operator approve -never-sent`. [Approve a fresh run](#what-the-approval-says) with the checked holdings and USD TotalCashValue (`-positions`, `-cash`, `-currency USD`). [Never round fractional holdings](operator.md). Stop and ask for help if you see any. If the reason is `invalid unreadable list`, `ambiguous total_cash` or `not a number`, the earlier log's evidence itself is malformed: keep every file intact and ask the developer before approving anything, since `operator approve` may not read that log. Once the fresh engine is running, settle any earlier unanswered input with `resolve --run-ended` before starting the adapter, or it will stop on that input. |
 | `... already holds an earlier run's durable log, ..., so this is a fresh run, and a fresh run decides nothing until the owner's approval is recorded` | Refuses to start, naming the latest log. | Write the approval with `operator approve` and set `TI_RESTART_ARGS=-approval <file>` (durable log runbook, "Start a fresh run after an earlier one"). After a crash, resume instead; the message ends `that run was stopped cleanly, so it is not resumed` when the latest run did not crash. |
 | `... holds no earlier run, so this is the account's first run, and a first paper run decides nothing until the owner's approval states the starting book ...` (or `a first live run`) | Refuses: a paper or live account's first run needs an approval that states the book you checked in IBKR. | Write it with `operator approve -first-run` ([operator](operator.md), "An approval") and set `TI_RESTART_ARGS=-approval <file>`. |
 | `the approval in ... names an earlier run, "...", but ... holds no earlier run's durable log (*.log): this is a first run ...` | Refuses: the approval is a fresh run's, and the folder holds no run. | Check the folder first: if the account has run before, its logs are missing, so find them. For a true first run, write the approval with the command the message names: `operator approve -first-run`, with `-strategy momentum` for an IRA. |

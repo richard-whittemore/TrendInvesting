@@ -60,7 +60,7 @@ import loop as loop_module
 from orders import AccountNotNamed
 from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
 from orders import BrokerOrdersIncomplete
-from relay import OUTBOX_SUFFIX, RELEASED
+from relay import OUTBOX_SUFFIX, RELEASED, ResolveRefused
 from reports import FILL_TYPE, FILL_VERSION
 from snapshot import BROKER_SNAPSHOT_TYPE
 from sender import SESSION_ZONE
@@ -532,6 +532,68 @@ class PostCloseTests(unittest.TestCase):
         """From here the adapter writes account.snapshot version 4, with IBKR's settled cash."""
         self.snapshot_version = 4
         self.fake.summary = list(self.fake.summary) + [(ACCOUNT, "SettledCash", "100000.00", "USD")]
+
+    def paired_close(self, ident, version, cash, unreadable):
+        at = "2027-01-13T21:00:00Z"
+        commit(self.engine, ident + ":" + RECONCILIATION, kind=RECONCILIATION,
+               payload={"as_of": at, "total_cash": cash, "unreadable": unreadable})
+        scale = 10000 if version == 5 else 0
+        commit(self.engine, ident + ":" + ACCOUNT_SNAPSHOT, kind=ACCOUNT_SNAPSHOT, version=version,
+               payload={"as_of": at, "quantity_scale": scale, "positions": [
+                   {"instrument_id": "SPY", "quantity": 147 * (scale or 1)}]})
+
+    def test_own_listed_zero(self):
+        self.paired_close("bad", 3, 0, ["total-cash"])
+        with self.assertRaisesRegex(ResolveRefused, "daily book in engine[.]log, input bad:account[.]reconciliation "
+                                                    "has no readable total_cash [(]listed unreadable[)]"):
+            self.deliver()
+        self.assertFalse(self.sent(BAR))
+
+    def test_inherited_unreadable(self):
+        with self.assertRaisesRegex(ResolveRefused, "daily book in engine[.]log, input bad:account[.]reconciliation "
+                                                    "has no readable total_cash [(]listed unreadable[)]"):
+            self.fresh_run(lambda: self.paired_close("bad", 3, 90, ["total-cash"]))
+        self.assertEqual(self.engine.inputs(), [])
+
+    def comparison(self, loop, shares, cash):
+        reading = SimpleNamespace(as_of=datetime.fromtimestamp(EVENING, timezone.utc), positions={"SPY": shares},
+                                  balances={"TotalCashValue": SimpleNamespace(amount=Decimal(cash))})
+        reasons = []
+        drift, cumulative, unverified = loop._since_previous_close(reading, Decimal(100000), reasons)
+        return drift, cumulative, unverified, reasons
+
+    def test_paired_cashless_transition(self):
+        for version in (3, 5):
+            with self.subTest(version=version):
+                self.restart_engine(run_approval(ACCOUNT, starting_book=STARTING_BOOK))
+                self.paired_close(str(version), version, 100000, [])
+                loop = self.loop(account_snapshot_version=4)
+                self.assertEqual(self.comparison(loop, 147, "100000"), (0, 0, False, []))
+                drift, cumulative, _, reasons = self.comparison(loop, 147, "100000.01")
+                self.assertEqual((drift, cumulative), (Decimal("0.01"), Decimal("0.01")))
+                self.assertIn("states no cash", reasons[0])
+                loop.close()
+
+    def test_recovery_fill_edges(self):
+        self.paired_close("book", 3, 100000, [])
+        for n, at in enumerate(("2027-01-13T21:00:00Z", "2027-01-14T15:00:00Z", "2027-01-14T22:05:00Z")):
+            fill = {"account_id": ACCOUNT, "client_order_id": "tw-test", "fill_id": str(n), "instrument_id": "SPY",
+                    "side": "buy", "quantity": (1, 2, 4)[n], "price": 1, "commission": 0, "filled_at": at}
+            commit(self.engine, "fill-" + str(n), kind=FILL_TYPE, version=FILL_VERSION, payload=fill)
+        self.assertEqual(self.comparison(self.loop(), 150, "99997"), (0, 0, False, []))
+
+    def test_restart_outbox_fee(self):
+        at = "2027-01-14T15:00:00Z"
+        fill = {"account_id": ACCOUNT, "client_order_id": "tw-test", "fill_id": "0001f4e8.t.01.01",
+                "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 1, "filled_at": at}
+        self.journal_cost(fill["fill_id"], "commission", -1, at)
+        loop = self.loop()
+        loop.submit(FILL_TYPE, FILL_VERSION, fill, at, input_id="fill")
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=fill)
+        loop.close()
+        restarted = self.loop()
+        self.assertEqual(len(restarted.outbox.load()), 1)
+        self.assertEqual(self.comparison(restarted, 148, "99998"), (0, 0, False, []))
 
     def test_a_first_cash_book_after_a_book_without_cash_needs_cash_the_chain_verifies(self):
         # The owner's starting cash is 10 less than IBKR's: while the book
