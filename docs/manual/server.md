@@ -1341,9 +1341,13 @@ interface is the one that carries the default route. After a boot with
 no route it is the only Ethernet interface that `systemd-networkd` manages.
 
 - **Down** means `networkctl` calls the interface `failed`, or it has no IPv4
-  address. Two down readings in a row restart `systemd-networkd`. The
-  watchdog never reboots the machine and touches no Gateway, engine or
-  adapter.
+  address. Two down readings with no good reading between them restart
+  `systemd-networkd`. A reading that can't be made (unknown, below) neither
+  counts nor clears. A change of primary interface starts the count again
+  from the next down reading; it keeps the waits below and any incident
+  already open, with its page, which names the interface the incident
+  started on. The watchdog never reboots the machine and touches no
+  Gateway, engine or adapter.
 - **If that does not help** it tries again after 5, 10, 20 and 40 minutes,
   then once an hour. The waits start over only after an unbroken hour with the
   network up, so an interface that comes and goes is not restarted in a loop.
@@ -1356,12 +1360,23 @@ no route it is the only Ethernet interface that `systemd-networkd` manages.
   unit fails, which pages you once, with the line "no reading has worked for
   30 runs in a row, so the network is not being watched". It stays failed
   until a reading works.
+- **A restart command that fails or does not confirm in time** (`systemctl`
+  refused, or did not answer within a minute) is logged as "the restart
+  command failed or did not confirm in time ...; the restart may or may not
+  have happened": after a timeout, the restart systemd queued may still run.
+  It counts as an attempt, so it sets the waits and pages like any other,
+  but not as a confirmed restart: the page then reads "... was restarted 0
+  time(s) (1 of 1 restart command(s) failed or did not confirm in time) and
+  the network is back".
 - **The page** comes once the network is back: the unit fails with the line
   "... was restarted 1 time(s) and the network is back". It fails for three
   runs, so that a page lost while the network settles is sent again; each
   channel still gets one. The next good run ends the incident. If a restart
-  does not clear the failure but the network still works, you are paged then
-  ("still failed"). The unit goes on failing until the interface recovers, so
+  attempt does not clear the failure but the interface still has the
+  default route, you are paged then: "... is still failed after 1 restart
+  attempt(s) of systemd-networkd, 1 of them confirmed, though ... still has the
+  default route". A default route is what the watchdog sees, not proof that
+  traffic flows. The unit goes on failing until the interface recovers, so
   the recovery is part of the same incident and is not paged again: the
   incident ending is the news, and the journal has the "network is back" line.
 - **While the server is offline nothing can be sent from it.** The outside
@@ -2632,7 +2647,7 @@ window is open the failure is recorded and nothing is sent.
 | A unit failed because its program is missing from `/opt/trend-investing/bin/` (`provision.sh services` printed "no .../dist/...: ... is not installed") | Nothing of that program runs | Build it on the Mac (`deploy/build-engine.sh`, `deploy/build-data.sh`), copy `dist/` beside `deploy/`, run `sudo deploy/provision.sh services` again. Where `ti-release` manages the programs, install a release instead; only `ti-data` still comes from `dist/` |
 | `ti-engine@<instance>`, `ti-adapter-boost` or `ti-adapter@<instance>` was skipped, not failed (`systemctl status` says its start condition was not met) | It did not start: the engine has no binary, `.env` or `.config` for that account; the adapter's `ibapi`, code or configuration is not installed | Install what is missing (`provision.sh twsapi`, `provision.sh adapter`, `provision.sh services`) before starting it |
 | CPU steal stays high (you are paged: "ti-cpu-steal.service failed") | Steal was above 30% for 15 minutes, or the counters could not be read, or the saved readings were corrupt; `journalctl -u ti-cpu-steal` says which. When steal is high, everything on the server runs slowly, and the network service can give up | If the saved readings were corrupt, do nothing: the check recovers by itself. Otherwise look at the CPU credits (burst capacity) in the Lightsail console. Find what is busy with `top`, and stop it if it is not a trading unit. If the credits run out again, the server needs a bigger plan ("Moving the server to a bigger plan"). The page ends after 15 minutes at or below 30% |
-| The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help. If it says "no reading has worked", nothing had failed that it could see: it cannot read the network, and is not watching it | Check that the Gateways and adapters reconnected (the dashboard), and look for high CPU steal at the same time (the row above). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot"). If it is "no reading has worked", the same line names the command that did not answer, or why its answer was no use |
+| The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help; if the journal says "the restart command failed or did not confirm in time", `systemctl` refused or did not answer within a minute, so the restart may or may not have happened (`journalctl -u systemd-networkd` shows whether it did), and the page counts it as an attempt, not a confirmed restart. If it says "no reading has worked", nothing had failed that it could see: it cannot read the network, and is not watching it | Check that the Gateways and adapters reconnected (the dashboard), and look for high CPU steal at the same time (the row above). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot"). If it is "no reading has worked", the same line names the command that did not answer, or why its answer was no use |
 | The memory sample fails (you are paged: "ti-memory.service failed") | Nothing complete is appended: a fault before the write adds no row, and a half-written last row is refused by the report, which names it; `journalctl -u ti-memory.service` says why | Check `memory.env`, memory accounting and the record directory permissions, then `sudo systemctl start ti-memory.service`. Its timer retries every five minutes; one page covers the episode, the reporter pages if the hook could not, and a good run resolves it. Keep any measurement gaps visible |
 | The data job fails (you are paged: "ti-data.service failed") | The unit shows failed; `journalctl -u ti-data` says why (a 403 that is still there at 08:05 reads "Massive still refuses session ..."); no file is written for the session | Fix the cause and `sudo systemctl start ti-data` ([market data](market-data.md)); you are paged once, not reminded, and the incident ends when a run ends well, so wait for that run to finish ("A failed unit") |
 | The end-to-end test (step 5 of "Your own ntfy server") shows nothing on the phone | The phone is not on the tailnet (Tailscale off, or not set to stay on), the app is subscribed on another server, or the server cannot reach ntfy.sh to wake an iPhone (`journalctl -u ti-ntfy` names the upstream) | Turn Tailscale on and set it to stay on (step 3); check the subscription's server URL is exactly `TI_NTFY_SERVER`; check the server reaches the internet (`curl -sI https://ntfy.sh`) |

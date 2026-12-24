@@ -254,5 +254,29 @@ class FeedMonthTest(unittest.TestCase):
         server.close()
 
 
+class RehearsalExpectationTest(unittest.TestCase):
+    """The rehearsal requires exactly the decision the manual documents for the synthetic month.
+
+    docs/manual/momentum.md, "Starting the Traditional IRA's engine in dry-run", step 5, says the feed prints one
+    line: the January close withheld as histories-missing. deploy/rehearsal/inside.sh must compare the feed's whole
+    output with that line, so another reason, another session, or any extra target, plan, refusal or release fails
+    the rehearsal instead of passing a substring match.
+    """
+
+    def test_inside_requires_the_manuals_one_line_exactly(self):
+        manual = Path(HERE, "..", "..", "docs", "manual", "momentum.md").read_text()
+        start = manual.index("## Starting the Traditional IRA's engine in dry-run")
+        section = " ".join(manual[start:].split())
+        documented = section.split("Expect one line, `", 1)[1].split("`", 1)[0]
+        self.assertEqual(documented, "2025-01-31T21:00:00Z strategy.targets.decided withheld histories-missing")
+        inside = Path(HERE, "inside.sh").read_text()
+        code = [line for line in inside.splitlines() if not line.lstrip().startswith("#")]
+        exact = 'test "$decided" = "{}" ||'.format(documented)
+        self.assertTrue(any(exact in line and " fail " in line for line in code),
+                        "inside.sh does not require the feed's output to be exactly the manual's line")
+        loose = [line for line in code if "strategy.targets.decided withheld" in line and exact not in line]
+        self.assertEqual(loose, [], "inside.sh still accepts the withheld decision by a substring match")
+
+
 if __name__ == "__main__":
     unittest.main()
