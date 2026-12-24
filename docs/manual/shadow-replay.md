@@ -334,8 +334,10 @@ current rules` and fails the replay, even when this build can replay none
 of those logs: the account is read from the configuration each log opens
 with, before anything else in it is decoded. A session held by two logs is counted once: a resumed run's log
 begins with a copy of the log it resumed (ADR 0027 §6).
-A session counts only if the candidate recorded and accepted its close.
-A refused close never counts, even when neither side made a decision.
+A refused close adds no session to the count, even when neither side made
+a decision. If the candidate records and accepts another close on the same
+New York date, that date counts. The unmatched refusal still fails the log
+under the current rules.
 
 **Every candidate refusal needs evidence.** The line `the candidate refused
 N input(s)` counts each refused input once, even if the error message was
@@ -623,10 +625,12 @@ before any install.
   production accepted it or refused it.
 - **PASS with declared differences:** read each one. Each should be what the
   cited ADR or manual section says the change does, and nothing else.
-- **FAIL:** do not approve the install. Follow each instruction on the
-  [final line](#reading-the-result) and run the replay again. Review each
-  difference and declare only intentional changes in their PR. A declaration
-  cannot repair a defect or supply missing evidence.
+- **FAIL:** do not approve the install. If the candidate refused a close
+  under the current rules, [stop and take the report and the copied logs to the supervisor or owner](#what-can-go-wrong).
+  Otherwise follow each instruction on the [final line](#reading-the-result)
+  and run the replay again. Review each difference and declare only
+  intentional changes in their PR. A declaration cannot repair a defect
+  or supply missing evidence.
 
 ## What it never prints
 
@@ -782,9 +786,9 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `cannot read the candidate's composed strategy version` or `the candidate's composed rules version "…" is not dot-separated numbers` | Refuses the log before applying any input | Fix the candidate's version to use `<strategy-id>/<rules-version>+<build>` with dot-separated numbers for the rules (ADR 0016) and replay again |
 | `difference: …` and `FAIL` | Fails the replay; lists every difference | Do not approve the install; fix the build, or declare an intended change in its PR and run again |
 | `input not recorded` and `stopped:` | The candidate could not apply or finish recording an input production read, so the rest of that log is not compared. In a log under the current rules this fails the replay; in a log under older rules it is reported and does not decide the result, though that log's account still needs a session compared under the current rules ("Logs recorded under older rules" above) | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |
-| `the candidate refused the close of N session(s) production's log does not record as refused the same way, so this log fails` | In a log under the current rules, fails the replay, whatever is declared: the candidate never re-decided those sessions. In a log under older rules the line ends `reported for investigation, and the refused close itself does not decide the result` and does not decide the result | Find why the candidate refuses that close (often a defect or an input version it no longer reads, ADR 0015), fix it, and replay again |
+| `the candidate refused the close of N session(s) production's log does not record as refused the same way, so this log fails: …` | Under the current rules the log fails unless production recorded that it refused the same input for the same reason. Production records no close refusals today, so the log fails even if both builds agreed and every difference was declared. Under older rules the report says `reported for investigation, and the refused close itself does not decide the result` | On this FAIL, stop the upgrade. Re-running the same build on the same logs cannot clear it. Take the report and the copied logs to the supervisor or owner. Do not edit, delete or set aside any log by hand |
 | `the candidate refused N input(s) without sufficient evidence` | Lists each affected input. Under current rules the log fails even when all decision differences are declared. Under older rules the line says `reported for investigation` | Check each record and input ID. For a venue report, inspect the candidate's mark. For other inputs, investigate why the candidate refused them. Preserve the original logs |
-| `N log(s) lack sufficient evidence for a candidate refusal` and `FAIL` | Counts each affected current log once, including refused closes | Do not approve the install. If production made the same refusal, [investigate and take the result to the owner](#at-a-fresh-run-approval). Otherwise repair the defect or obtain complete, valid evidence and replay again |
+| `N log(s) lack sufficient evidence for a candidate refusal` and `FAIL` | Counts each affected current log once, including refused closes | Do not approve the install. For a refused close, follow the close row above. If production made the same refusal on another input, [investigate and take the result to the owner](#at-a-fresh-run-approval). Otherwise repair the defect or obtain complete, valid evidence and replay again |
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
 | `the candidate's engine failed processing input …` and `stopped:` | The candidate refused a broker snapshot or reconciliation, or counted an input and then failed. The rest of the log is not compared. Under current rules either stop fails the replay | Investigate a [refused observation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Treat a [failure after counting](engine.md#a-report-counted-before-the-engine-failed) as an engine defect. |
