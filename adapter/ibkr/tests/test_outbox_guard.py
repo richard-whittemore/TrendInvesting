@@ -316,6 +316,49 @@ class StartTests(unittest.TestCase):
                         stage(loop, [entry], encode=encode)
                     self.refused("daily", location, "cannot be judged", "excess_liquidity")
 
+    def test_a_saved_unset_marker_or_subnormal_figure_is_refused(self):
+        # values.is_unset_figure applies to saved readings too (ADR 0019): a
+        # record written before the rule may hold the marker with a finite ratio.
+        for value in (sys.float_info.max, -sys.float_info.max, 1.7e308, 1e-310):
+            for field in ("excess", "nl"):
+                entries = [reading(**{field: value})] + [snapshot(version=version, close=close, **{field: value})
+                                                         for version, close in SNAPSHOTS]
+                for entry in entries:
+                    with self.subTest(value=value, field=field, kind=entry["event_type"],
+                                      version=entry["schema_version"], close=entry["payload"].get("as_of_close")):
+                        loop = self.fresh()
+                        Path(loop.outbox.path).write_text(json.dumps([entry]))
+                        self.refused("cannot be judged", "unset")
+
+    def test_a_close_valuation_holding_the_unset_marker_is_refused(self):
+        # The close valuation is what the engine sizes from (ADR 0019); it is
+        # judged by the same rule even though the ratio uses the read amount.
+        for version in (2, 3):
+            for value in (sys.float_info.max, -sys.float_info.max, 1e-310):
+                with self.subTest(version=version, value=value):
+                    loop = self.fresh()
+                    entry = snapshot(version=version, close=True)
+                    entry["payload"]["net_liquidation"] = value
+                    loop.outbox.append(entry)
+                    self.refused("daily", "cannot be judged", "net_liquidation")
+
+    def test_figures_just_inside_the_unset_rule_still_start(self):
+        for value in (1.6999999999999997e308, -1.6999999999999997e308, sys.float_info.min, 9007199254740992):
+            for entry in (reading(excess=value), snapshot(excess=value), snapshot(version=3, close=True, excess=value)):
+                with self.subTest(value=value, kind=entry["event_type"]):
+                    loop = self.fresh()
+                    if entry["event_type"] == BROKER_SNAPSHOT_TYPE and entry["payload"].get("as_of_close"):
+                        entry["payload"]["net_liquidation"] = value
+                    loop.outbox.append(entry)
+                    loop.start()
+
+    def test_a_saved_integer_is_judged_as_stated(self):
+        # A JSON integer the engine's float cannot hold exactly changes on the
+        # way (values.is_unset_figure's cents rule), so it is never a balance.
+        loop = self.fresh()
+        Path(loop.outbox.path).write_text(json.dumps([snapshot(excess=9007199254740993)]))
+        self.refused("cannot be judged", "excess_liquidity")
+
     def test_only_integer_known_versions_are_judged(self):
         for entry in (reading(), snapshot()):
             for version in (True, 1.0, "1", 4, None, 2):

@@ -21,7 +21,8 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-# ADR 0025 binds paper mode to the DU prefix: a synthetic word, never a broker number.
+# ADR 0027 amendment of 2026-10-17, "Mode binding": a paper configuration names
+# an account beginning "DU". This one is a synthetic word, never a broker number.
 ACCOUNT = 'DUSYNTHETIC'
 
 
