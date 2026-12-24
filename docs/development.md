@@ -377,11 +377,11 @@ does not fail a run. The versions and checksums are unchanged by this.
   Comment lines are dropped first, since the shell never continues a
   comment onto the next line. A line whose words name `curl` or `wget`
   (alone, at the end of a path, with `${...}` or `$(...)` dropped from the
-  word, or as a glob whose last part holds a letter and matches the name)
+  word, or as a glob whose last part holds a letter, `?` or `[` and matches the name)
   and is not a recognised download line fails the check, so `c''url`,
   `cu\rl`, `"cu"rl`, `command curl`, `env curl`, `cu${Z}rl` and
   `/usr/bin/cur?` are all refused. A line holding `eval`, `sh -c` or
-  `bash -c` (the `c` in any flag before the first operand), a backquote outside single quotes, or `$'...'` quoting (a
+  `bash -c` (a `c` in any later short-flag word on the line, so `bash -o pipefail -c` too), a backquote outside single quotes, or `$'...'` quoting (a
   `$'` anywhere, even inside single quotes) fails
   it whatever it runs, and so does a line `shlex` cannot split (an unclosed
   quote). These spellings are examples: the guard reads text and is not

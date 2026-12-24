@@ -800,14 +800,14 @@ def shell_words(line):
 
 def names_download_tool(word):
     """Whether one shell word runs curl or wget: the bare name or a path ending in it, after a leading $ and any
-    ${...} or $(...) inside it are dropped, or a glob whose last part holds a letter and that the name would match."""
+    ${...} or $(...) inside it are dropped, or a glob whose last part holds a letter, ? or [ and that the name would match."""
     name = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)", "", word)
     name = re.sub(r"^\$", "", name).rsplit("/", 1)[-1]
     if name in ("curl", "wget"):
         return True
-    # A glob whose last part holds no letter (*, dir/*, a case arm) names files, not a command, so a glob counts
-    # only when that last part holds a letter.
-    glob = re.search(r"[*?\[]", name) and re.search(r"[a-z]", name)
+    # A glob whose last part is only * (*, dir/*, a case arm) names files, not a command, so a glob counts only
+    # when that last part holds a letter, a ? or a [ class.
+    glob = re.search(r"[*?\[]", name) and re.search(r"[a-z?\[]", name)
     return bool(glob) and any(fnmatch.fnmatchcase(tool, name) for tool in ("curl", "wget"))
 
 
@@ -819,13 +819,11 @@ def unresolved_shell(line, words):
     for index, word in enumerate(words):
         if word == "eval":
             return True
-        if word.rsplit("/", 1)[-1] in ("sh", "bash"):
-            # Any flag word before the first operand may carry c (sh -e -c, sh -eu -xc).
-            for flag in words[index + 1:]:
-                if not flag.startswith("-"):
-                    break
-                if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", flag):
-                    return True
+        # Any later word on the line that is a short-flag group holding c counts (sh -e -c, sh -o pipefail -c),
+        # failing closed rather than parsing which words are option arguments.
+        if word.rsplit("/", 1)[-1] in ("sh", "bash") and any(
+                re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", later) for later in words[index + 1:]):
+            return True
     return False
 
 
@@ -992,6 +990,12 @@ class DownloadRetryTest(unittest.TestCase):
         workflow = self.TOOLS + "      - run: |\n          # note \\\n          c''url https://example.org/file\n"
         self.assertTrue(self.downloads(workflow)[1])
 
+    def test_a_letter_free_glob_that_matches_a_download_tool_is_refused(self):
+        for line in ("/usr/bin/???? https://example.org/file", '"$d"/???? https://example.org/file'):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
     def test_ordinary_globs_are_not_taken_for_a_download_tool(self):
         # A folder glob names files, not a command, so it must not read as a disguised curl or wget.
         for line in ("cp build/* dest/", "sha256sum dist/*", 'rm -rf "$tmp"/*', "for f in dist/*; do true; done"):
@@ -1000,7 +1004,9 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertEqual(self.downloads(workflow)[1], [])
 
     def test_a_shell_c_flag_after_other_flags_is_refused(self):
-        for line in ("bash -e -c \"c''url https://example.org/file\"", "sh -eu -xc 'c\"\"url https://example.org/file'"):
+        for line in ("bash -e -c \"c''url https://example.org/file\"", "sh -eu -xc 'c\"\"url https://example.org/file'",
+                     "bash -o pipefail -c \"c''url https://example.org/file\"",
+                     "sh -O extglob -c 'c\"\"url https://example.org/file'"):
             with self.subTest(line=line):
                 workflow = self.TOOLS + f"      - run: |\n          {line}\n"
                 self.assertTrue(self.downloads(workflow)[1])
