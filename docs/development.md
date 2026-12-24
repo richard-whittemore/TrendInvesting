@@ -312,12 +312,22 @@ after `=` (so `"$RUNNER_TEMP";`, `"$RUNNER_TEMP/bin"/..` and
 `t="$RUNNER_TEMP"` all count); `_temp` and `RUNNER_WORKSPACE`; the
 `runner` context as `runner.temp`, `runner.*` or any `runner[...]` index;
 a `github` index that is not one quoted literal, or `github.*`; the words
-`printenv` and `eval`; and any `fromJSON`, `toJSON` or `format` call.
-These are examples, not every way to build the name. The check still reads only text: a
-step that reaches the environment file some other way (a relative glob after
-`cd "$RUNNER_TEMP"`, a walk up from another folder) is not seen by it, and
-is for review to refuse. These words are matched in prose and comments too:
-a sentence such as "GitHub. Environment", or a comment naming `eval`,
+`printenv` and `eval`; any `fromJSON`, `toJSON` or `format` call (`join(runner.*, ' ')`
+fails as `runner.*`); the `github` context used whole, before `)`, `]`, a comma, `||` or
+`&&` (`(github).env`); the runner's other file commands beside the environment file,
+`GITHUB_OUTPUT`, `GITHUB_PATH`, `GITHUB_STATE` and `GITHUB_STEP_SUMMARY`, except as the
+exact quoted word (`"$GITHUB_PATH"`) followed by a space or the line end and not straight
+after `=` (so `"$(dirname "$GITHUB_OUTPUT")"` and `"${GITHUB_OUTPUT%/*}"` count); and a
+glob path part holding anything besides `*`, `?`, `[`, `]` and `!` that would match
+`_temp`, `_runner_file_commands` or a `set_env_` file name
+(`/home/runner/work/_te*/_r*/set_e*`, `~/work/_tem*/*/set_e*`; a part of only `*` is
+not counted, since it names any file). These are examples, not every way to build the
+name. The check still reads only text: a step that reaches the environment file some
+other way (a relative glob after `cd "$RUNNER_TEMP"`, a walk up from another folder, a
+sibling path kept in a quoted variable and then cut with `${d%/*}`, or a file name
+computed rather than globbed) is not seen by it, and is for review to refuse; a robust
+text refusal of these would refuse ordinary path handling too. These words are matched in prose and comments too:
+a sentence such as "GitHub. Environment" or "on GitHub, a job", or a comment naming `eval`,
 `printenv` or a `format(` call, fails the check; reword it.
 
 Separate layout checks use the parser's boundaries to compare the required
@@ -380,15 +390,36 @@ does not fail a run. The versions and checksums are unchanged by this.
   word, or as a glob whose last part holds a letter, `?` or `[` and matches the name)
   and is not a recognised download line fails the check, so `c''url`,
   `cu\rl`, `"cu"rl`, `command curl`, `env curl`, `cu${Z}rl` and
-  `/usr/bin/cur?` are all refused. A line holding `eval`, `sh -c` or
+  `/usr/bin/cur?` are all refused. A glob of four `?` matches both names,
+  so even `echo ????` is refused. Each word is also read as bash's brace
+  expansion would make it (`{a,b}` and a one-character `{x..y}`, nested
+  braces innermost first; past 64 alternatives the word is refused), so
+  `{c''url,URL}` and `{cu,}rl` are refused, and cut at each `${...}`,
+  `$(...)` or `$NAME`, since IFS splitting can make a command of the text
+  before one (`c''url${IFS}URL`). A brace is read as expanding even when
+  quoted, which fails closed. A command named by an expansion is refused
+  too: a word holding `$` where the shell looks for a command, at the line
+  start or after `;`, `|`, `&`, `(` or `)`, after any `NAME=value` prefixes,
+  reserved words (`if`, `then`, `do`, `!` and the like) and the wrappers
+  `command`, `builtin`, `exec`, `env`, `nohup` and `nice` with their
+  options (`c=cu; ${c}rl URL`, `X=1 $c URL`, `env X=1 $c URL`). A wrapper's
+  option argument ends the scan (`nice -n 5 $c`, `timeout 10 $c`); that is
+  left to review, since telling option arguments apart needs each tool's
+  syntax. A line holding `eval`, `sh -c` or
   `bash -c` (a `c` in any later short-flag word on the line, so `bash -o pipefail -c` too), a backquote outside single quotes, or `$'...'` quoting (a
   `$'` anywhere, even inside single quotes) fails
   it whatever it runs, and so does a line `shlex` cannot split (an unclosed
-  quote). These spellings are examples: the guard reads text and is not
+  quote). The `-c` scan reads every later word on the line, past any
+  operator, so `bash a.sh && tar -czf a.tgz d` fails too; split such a line
+  in two. It is not limited to the shell's own words because an operator
+  inside `$(...)` (`bash $(echo x; echo -c) ...`) would end that scan early.
+  These spellings are examples: the guard reads text and is not
   exhaustive, and any other built-up spelling of a command name is for
   review to refuse. The checks fail closed, so an apostrophe in a comment
   after a command (`make lint # don't`) or in a heredoc line leaves an
-  unclosed quote and fails them too; reword it.
+  unclosed quote and fails them too; reword it. This stays as it is: telling
+  a comment or a heredoc body apart from shell text needs a shell parser,
+  and a text rule that guessed wrong would let a command through.
   Keep the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
@@ -471,7 +502,9 @@ does not fail a run. The versions and checksums are unchanged by this.
   `scripts/ci-jobs/requirements.txt` before installing a verified copy
   into a fresh private directory with `pip install --no-index`.
   A mismatched cache entry stops the run, and so does a cached file over
-  1 MiB, refused before it is read (the pinned wheel is about 120 KB). All
+  1 MiB, refused before it is read (the pinned wheel is about 120 KB), or
+  anything at that path but a regular file (a FIFO or a device), refused
+  without waiting on it. All
   these pip commands use
   `--require-hashes`. With `TI_WHEEL_DIR` set, neither installer asks an
   index ("Python lint"). The triage job fills that folder with
