@@ -204,6 +204,16 @@ func TestALineStatingAKeyTwiceIsRefused(t *testing.T) {
 			}
 			return strings.Replace(line, "{", `{"kind":"decision",`, 1)
 		},
+		"payload, another case": func(line string) string {
+			return strings.Replace(line, `"envelope":{`, `"envelope":{"PayLoad":{"quantity":99,"account_id":"I"},`, 1)
+		},
+		// U+212A KELVIN SIGN folds to k, as strings.EqualFold matches it.
+		"kind, folded": func(line string) string {
+			if strings.Contains(line, `"record":{`) {
+				return strings.Replace(line, `"record":{`, "\"record\":{\"\u212Aind\":\"decision\",", 1)
+			}
+			return strings.Replace(line, "{", "{\"\u212Aind\":\"decision\",", 1)
+		},
 	} {
 		for format, raw := range map[string][]byte{
 			"journal": build(t, wireInput(), fill),
@@ -360,6 +370,30 @@ func TestALargeObjectIsCheckedForRepeatsInLinearTime(t *testing.T) {
 	}
 }
 
+// TestARecordLineIsCheckedForRepeatsInLinearTime: a record line, or its
+// envelope, of 200,000 distinct keys is read as promptly as a header of them
+// (docs/manual/journal-query.md, "Refused reports").
+func TestARecordLineIsCheckedForRepeatsInLinearTime(t *testing.T) {
+	var keys strings.Builder
+	for i := range 200_000 {
+		fmt.Fprintf(&keys, `"k%d":0,`, i)
+	}
+	head, line, _ := strings.Cut(string(build(t, wireInput())), "\n")
+	for name, mutated := range map[string]string{
+		"line":     strings.Replace(line, "{", "{"+keys.String(), 1),
+		"envelope": strings.Replace(line, `"envelope":{`, `"envelope":{`+keys.String(), 1),
+	} {
+		start := time.Now()
+		_, err := journalquery.Load("journal", []byte(head+"\n"+mutated))
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("%s: checking 200,000 keys took %v, want well under 10s", name, took)
+		}
+		if err != nil {
+			t.Errorf("%s: %v, want the journal read", name, err)
+		}
+	}
+}
+
 // TestAHeaderStatingAKeyTwiceIsRefused: the header decides the rules a file
 // is read under, so one stating a key twice is refused whole, in both formats.
 func TestAHeaderStatingAKeyTwiceIsRefused(t *testing.T) {
@@ -403,5 +437,42 @@ func TestRepeatedKeysInAMarkedFileGiveOnlyTheirLine(t *testing.T) {
 	js := []journalquery.Journal{load(t, "journal", []byte(raw))}
 	if _, err := journalquery.Orders(js, journalquery.Filter{}); err == nil || err.Error() != "journal: line 2: ambiguous record (withheld)" {
 		t.Errorf("line: %v, want the ambiguous record withheld", err)
+	}
+}
+
+// TestARawBackslashBeforeAnAccountNumberIsMasked: text an error prints
+// unquoted may hold a backslash before an account number, which is not a
+// quote escape there, so the number is masked all the same
+// (docs/live-trading/lessons-2026-10.md L12).
+func TestARawBackslashBeforeAnAccountNumberIsMasked(t *testing.T) {
+	d := at(time.March, 2)
+	twice := json.RawMessage(`{"account_id":"I","quantity_scale":0,"quantity_scale":0}`)
+	book := rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, event.OperatorRunApprovedPayload{
+		AccountID: "I", ApprovedBy: "owner", ApprovedAt: d, Boost: event.BoostStateInForce{Latched: new(true)},
+		StartingBook: &event.StartingBook{Positions: []event.AccountPosition{{InstrumentID: `\U12345678`, Quantity: 0}}, TotalCash: 1, Currency: "USD"},
+	}}
+	for name, c := range map[string]struct {
+		recs   []rec
+		digits string
+	}{
+		"record type":           {[]rec{{journal.KindInput, `\U12345678`, 1, d, twice}}, "12345678"},
+		"record type, 9 digits": {[]rec{{journal.KindInput, `x\U123456789`, 1, d, twice}}, "123456789"},
+		"starting book":         {[]rec{book}, "12345678"},
+	} {
+		js := []journalquery.Journal{load(t, "j", build(t, c.recs...))}
+		refused := false
+		for view, query := range allViews {
+			_, err := query(js, journalquery.Filter{})
+			if err == nil {
+				continue
+			}
+			refused = true
+			if strings.Contains(err.Error(), c.digits) {
+				t.Errorf("%s/%s: %v names an account unmasked", name, view, err)
+			}
+		}
+		if !refused {
+			t.Errorf("%s: no view refused the journal", name)
+		}
 	}
 }

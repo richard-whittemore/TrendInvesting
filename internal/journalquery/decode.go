@@ -761,12 +761,16 @@ var quoteEscape = regexp.MustCompile(`\\(?:[abfnrtv\\"']|x[0-9a-f]{2}|u[0-9a-f]{
 // finds them, with a mask keeping its last two characters
 // (docs/live-trading/lessons-2026-10.md L12). A quoted id may begin with an
 // escape such as \t or \u200b, whose letters and digits would join the number
-// into one longer token, so each escape divides the text like punctuation and
-// no number escapes the mask whatever the recorded id holds.
+// into one longer token, so each escape divides the text like punctuation. Text
+// printed unquoted may hold a backslash that begins no escape, so the whole
+// text is masked first and the escapes divide only the result: dividing can
+// add masks, never remove one, and no number escapes the mask whatever the
+// recorded text holds.
 func maskAccounts(s string) string {
 	mask := func(t string) string {
 		return accountid.Replace(t, func(id string) string { return "<account …" + id[len(id)-2:] + ">" })
 	}
+	s = mask(s)
 	var b strings.Builder
 	at := 0
 	for _, loc := range quoteEscape.FindAllStringIndex(s, -1) {

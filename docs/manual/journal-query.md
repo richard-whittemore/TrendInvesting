@@ -554,9 +554,10 @@ masks any IBKR account number in it to its last two characters
 and `reconcile`, and an invalid payload's own validation text (an approval's,
 say). The number is masked even when the recorded id begins with a tab, a
 control character or an invisible one that the error prints as an escape
-(`"\t<account …67>"`). In a file with a refusal mark these errors
-give only the line and a fixed explanation, as every payload error there
-does: `line N: invalid record payload (withheld)` for a field stated twice,
+(`"\t<account …67>"`), and when text the error prints as recorded, a record's
+type or an instrument id, puts a backslash before it (`\<account …67>`). In
+a file with a refusal mark these errors give only the line and a fixed
+explanation, as every payload error there does: `line N: invalid record payload (withheld)` for a field stated twice,
 `line N: ambiguous record (withheld)` for a line or envelope stating a key
 twice, `line N: invalid quantity metadata (withheld)` for a repeated scale,
 and the error's own summary (`line N: unsupported quantity scale

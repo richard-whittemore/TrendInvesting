@@ -117,7 +117,7 @@ func headerAmbiguity(name string, data []byte) error {
 // repeatedKey is why line, one decoded record, is ambiguous, or "": a key
 // stated twice in the line or in its envelope.
 func repeatedKey(line []byte) string {
-	if err := event.RefuseDuplicateKeys(line, "journal line"); err != nil {
+	if err := refuseRepeatedTopLevelKeys(line, "journal line"); err != nil {
 		return err.Error()
 	}
 	// journal.Read decoded line as a record, so it is a valid object.
@@ -125,12 +125,37 @@ func repeatedKey(line []byte) string {
 	_ = json.Unmarshal(line, &fields)
 	for key, value := range fields {
 		if strings.EqualFold(key, "envelope") {
-			if err := event.RefuseDuplicateKeys(value, "envelope"); err != nil {
+			if err := refuseRepeatedTopLevelKeys(value, "envelope"); err != nil {
 				return err.Error()
 			}
 		}
 	}
 	return ""
+}
+
+// refuseRepeatedTopLevelKeys refuses raw when it states a top-level key twice
+// in any case, as encoding/json matches keys, with the durable log reader's
+// refusal and wording (ADR 0015, fail closed). Keys are looked up by their
+// folded spelling (foldKey), so the check is linear in the object's keys and
+// one long line cannot stall a view (docs/manual/journal-query.md, "Refused
+// reports"). raw is a record line or its envelope, which journal.Read has
+// decoded, so it is valid JSON; anything but an object holds no keys.
+func refuseRepeatedTopLevelKeys(raw []byte, what string) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	_, _ = decoder.Token()
+	seen := map[string]string{}
+	for decoder.More() {
+		token, _ := decoder.Token()
+		key, _ := token.(string)
+		folded := foldKey(key)
+		if earlier, ok := seen[folded]; ok {
+			return fmt.Errorf("%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", what, key, earlier)
+		}
+		seen[folded] = key
+		var value json.RawMessage
+		_ = decoder.Decode(&value)
+	}
+	return nil
 }
 
 // withheldError keeps the cause for errors.Is and errors.As without printing
