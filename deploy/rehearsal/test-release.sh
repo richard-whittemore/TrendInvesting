@@ -2503,7 +2503,8 @@ fi
 # leaves replaced programs without it (docs/manual/server.md, "Installing by
 # class"). The stand-in sync logs, for each path, "PATH REPORTER MARK CURRENT":
 # the installed reporter's build, whether the mark is there, and the current
-# build at that moment. It fails for a line matching FAKE_SYNC_FAIL.
+# build at that moment. It fails for a line matching FAKE_SYNC_FAIL, and, when
+# FAKE_SYNC_GONE names a file, only once that file is gone.
 mkdir -p "$work/shim3"
 cat >"$work/shim3/sync" <<'SHIM'
 #!/bin/bash
@@ -2517,7 +2518,7 @@ for a in "$@"; do
   line="${a#"$TI_PREFIX"/} ${now##* } $mark $(cat "$TI_PREFIX/releases/current" 2>/dev/null)"
   echo "$line" >>"$FAKE_SYNC_LOG"
   # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
-  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]]; then echo "sync: error syncing $a" >&2; s=1; fi
+  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]] && { test -z "${FAKE_SYNC_GONE:-}" || test ! -e "$FAKE_SYNC_GONE"; }; then echo "sync: error syncing $a" >&2; s=1; fi
 done
 exit "$s"
 SHIM
@@ -3083,6 +3084,25 @@ expect "$what: the mark" marked "$(marked)"
 expect "$what: the next run" 1 "$(run --rollback)"
 says "$what: the next run" "now recorded as the current build"
 test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "$what: the next run left a used copy"
+# The same kill, but the settled build's folder cannot be forced to disk once
+# the copies kept with it are gone: a power cut could bring them back while
+# current names that build, so it is not recorded and the mark stays; the run
+# after it settles it.
+what="a run after the rollback killed, whose settled folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what: killed" 137 "$(FAKE_RM_KILL=$TI_PREFIX/releases/v1.1.0/.starter-installed run --rollback 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced v1.3.0)"
+says "$what" "ALERT: the last run died as it recorded v1.1.0, and the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after the copies kept with it were removed"
+expect "$what: current" v1.3.0 "$(state current)"
+expect "$what: the mark" marked "$(marked)"
+test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "$what: a used copy was left"
+expect "$what: the next run" 1 "$(run --rollback)"
+says "$what: the next run" "now recorded as the current build"
+expect "$what: current after the next run" v1.1.0 "$(state current)"
 # A killed rollback of an --auto-only install names no weekend program, so the
 # next run checks only the programs it names: a weekend program that differs
 # from the copy kept with the build does not stop it.
@@ -3786,6 +3806,30 @@ for p in $weekend; do
 done
 expect "$what: the mark" marked "$(marked)"
 on "$what" v1.1.0 v1.0.0
+# The same, but the build's folder cannot be forced to disk once those copies
+# are gone: they could come back after a power cut, so the mark stays.
+what="a failed install whose put-back folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.1.0" synced v1.2.0)"
+says "$what" "WARNING: the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after its kept copies were removed"
+test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "$what: the copy of ti-gateway-start was kept"
+expect "$what: the mark" marked "$(marked)"
+on "$what" v1.1.0 v1.0.0
+# From the hand-installed build, a rollback whose restored bin cannot be flushed
+# names the tag it was rolling back to: installing it finishes the run, and a
+# second rollback would put the hand-installed build back.
+what="a rollback from the hand-installed build whose restored bin cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run --rollback >/dev/null
+expect "$what: on the hand-installed build" initial "$(state current)"
+expect "$what" 1 "$(FAKE_SYNC_FAIL="bin v1.0.0 marked initial" synced --rollback)"
+says "$what" "finish it: sudo ti-release v1.0.0, which finishes the rollback"
+if grep -qF "roll back again" "$work/out"; then fail "$what says to roll back again: $(cat "$work/out")"; fi
+expect "$what: finished" 0 "$(run v1.0.0)"
+expect "$what: current after it" v1.0.0 "$(state current)"
 
 for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
   # shellcheck disable=SC2086  # the arguments are split on purpose

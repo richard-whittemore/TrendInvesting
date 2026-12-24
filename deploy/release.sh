@@ -1911,6 +1911,9 @@ if test "$settled" != "$state_current"; then
   fi
   flush_finished "$settled" || die "the last run died as it recorded $settled, and its programs could not be forced to disk, so the copies kept with $settled were left, the records still name $state_current and $releases/installing is kept; nothing changed. Check the disk, then run ti-release again"
   drop_kept "$settled"
+  # The copies are gone from the disk before current names the build, as in
+  # put_back, or a power cut could bring them back for a later failed install.
+  flush "$releases/$settled" || die "ALERT: the last run died as it recorded $settled, and the folder $releases/$settled could not be forced to disk after the copies kept with it were removed, so the records still name $state_current and $releases/installing is kept. Check the disk, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
   write_state current "$settled" || die "could not record $settled as the current build; nothing installed"
   log "the last run died as it recorded $settled; it is now recorded as the current build"
 fi
@@ -2248,7 +2251,11 @@ fi
 if ! flush_finished "$prev"; then
   at_fresh_run=
   if test "$engine" = 1; then at_fresh_run=" at the approved fresh run"; fi
-  die "$prev is installed but could not be forced to disk, so the records still name $cur, the copies kept with $prev were left, and $releases/installing is kept: the rollback counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $finish$at_fresh_run, and roll back again"
+  # The hand-installed build has no tag to install again, so from it the run is
+  # finished by installing the build it was rolling back to.
+  redo="$finish$at_fresh_run, and roll back again"
+  if test "$cur" = initial; then redo="$prev$at_fresh_run, which finishes the rollback"; fi
+  die "$prev is installed but could not be forced to disk, so the records still name $cur, the copies kept with $prev were left, and $releases/installing is kept: the rollback counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $redo"
 fi
 # previous goes first, as current_build expects.
 write_state previous "$cur" || exit 1
