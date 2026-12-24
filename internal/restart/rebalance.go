@@ -99,8 +99,12 @@ func logStrategy(entries []journal.Entry, logName string) (string, error) {
 	return kind.StrategyID, nil
 }
 
+// acceptanceOutsideMomentum refuses a log whose configuration is not
+// Momentum's but which records an approval acceptance, a decision only a
+// Momentum run makes (ADR 0027, note of 2026-10-28). Its wording names no
+// rebalance, which a Boost log does not have.
 func acceptanceOutsideMomentum(logName, id string) error {
-	return cannotReadBack(logName, fmt.Errorf("%s records an approval acceptance but the configuration does not establish Momentum (ADR 0027)", id))
+	return fmt.Errorf("engine: %s cannot be read back: %s records an approval acceptance but the configuration does not establish Momentum (ADR 0027)", logName, id)
 }
 
 // readAcceptance checks the IRA's sole acceptance against the configured

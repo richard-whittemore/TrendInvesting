@@ -142,7 +142,12 @@ func TestAnAcceptanceRequiresAMomentumLog(t *testing.T) {
 	}
 	t.Run("Boost with its own approval", func(t *testing.T) {
 		approval := boostApprovalPayload(false, false)
-		checkApprovalRefusal(t, started(approvalEntry(t, approval), accepted), approval, accepted.Envelope.ID, "Momentum")
+		entries := started(approvalEntry(t, approval), accepted)
+		checkApprovalRefusal(t, entries, approval, accepted.Envelope.ID, "Momentum")
+		// A Boost log has no rebalance in progress, so its refusal names none.
+		if err := restart.CheckPendingCash(entries, approval, "run-1.log"); err == nil || strings.Contains(err.Error(), "rebalance in progress") {
+			t.Errorf("CheckPendingCash = %v, want a refusal naming no rebalance in progress", err)
+		}
 	})
 }
 
