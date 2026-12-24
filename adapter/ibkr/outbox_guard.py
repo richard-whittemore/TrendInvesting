@@ -46,10 +46,11 @@ def _amount(payload, field):
         raise CannotJudge(f"{field} overflows a float") from None
     if not math.isfinite(amount):
         raise CannotJudge(f"{field} is not finite")
-    # A saved figure gets the same unset-figure rule as a fresh read (ADR 0019,
-    # docs/manual/ibkr-adapter.md): a record written before that rule may hold
-    # IBKR's unset marker beside a finite ratio.
-    if is_unset_figure(Decimal(repr(amount))):
+    # A saved figure gets the unset-figure rule of a fresh read (ADR 0019,
+    # docs/manual/ibkr-adapter.md), judged as stated: a record written before
+    # that rule may hold IBKR's unset marker beside a finite ratio, or a
+    # non-zero figure below the float's normal range.
+    if is_unset_figure(Decimal(value) if type(value) is int else Decimal(repr(amount))):
         raise CannotJudge(f"{field} is IBKR's unset marker or cannot be sent exactly")
     return amount
 
@@ -97,6 +98,10 @@ def margin_pair(item, where):
             raise CannotJudge("as_of_close must be a boolean")
         if net_field == "read_net_liquidation" and payload.get(net_field) is None:
             raise CannotJudge("a close snapshot must state read_net_liquidation")
+        if net_field == "read_net_liquidation" and NET not in unreadable:
+            # The close valuation is what the engine sizes from (ADR 0019), so
+            # it is judged by the same rule though the ratio uses the read amount.
+            _amount(payload, "net_liquidation")
 
     excess = None if EXCESS in unreadable else _amount(payload, "excess_liquidity")
     nl = None if NET in unreadable else _amount(payload, net_field)
