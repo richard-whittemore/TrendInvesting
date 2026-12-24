@@ -16,8 +16,8 @@ import (
 //
 // ADR 0017 sizes it at about 2 GB resident: 2,000,000 records at ~1 kB a
 // record. Entries copies every payload, so while a journal is written from
-// it the payloads are held twice; at most the whole ~1 kB a record, which
-// puts the peak at up to about 4 GB for a run that reaches the bound, and
+// it the payloads are held twice; with ADR 0017's ~1 kB average record
+// that puts the peak at roughly 4 GB for a run that reaches the bound, and
 // about 2 GB for the ~1,000,000-record run the bound is sized at twice. The
 // bound stays a tripwire for that run, but on a machine with less free
 // memory than that peak a run at the bound can fail in the allocator
@@ -108,7 +108,9 @@ type Recorder struct {
 
 	outputSequence uint64
 
-	// log is nil for a Recorder that holds its records in memory only.
+	// log is nil for a Recorder that holds its records in memory only, and
+	// for a durable Recorder built without one (durable tells them apart;
+	// that one is failed from the start).
 	log *LogWriter
 	// durable is set by NewDurableRecorder, log or no log, so a durable
 	// Recorder's refusal is a *DurabilityError even when it has no log.
