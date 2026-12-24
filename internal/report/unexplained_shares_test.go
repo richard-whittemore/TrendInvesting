@@ -139,3 +139,89 @@ func TestTheReconciliationsOwnFractionalDetailReadsInShares(t *testing.T) {
 		t.Errorf("body =\n%s", body)
 	}
 }
+
+// fractionalDegraded records the fractional SPY difference's unexplained
+// result and the Degraded state it caused, the state's detail given (the
+// risk gate's form is "reconciliation", the reconciliation ID and the
+// journalled detail). The state names no cause, so the reconciliation alert
+// does not stand in for it.
+func (s *stream) fractionalDegraded(stateDetail func(event.ReconciliationResultPayload) string) {
+	s.t.Helper()
+	book := reconcile.Book{QuantityScale: event.FractionalQuantityScale, AnchorID: "snapshot:0", AsOf: day(0), Positions: map[string]int64{"SPY": 123456}, CashSet: true, Cash: 470000, Currency: "USD"}
+	result := reconcile.Classify(&book, nil, "r", event.ReconciliationPayload{
+		QuantityScale: event.FractionalQuantityScale, AccountID: "joint", ReconciliationID: "morning:r", Trigger: event.ReconciliationTriggerMorning, AsOf: day(1),
+		Unreadable: []string{}, Positions: []event.AccountPosition{{InstrumentID: "SPY", Quantity: 123455}}, TotalCash: 4712.3, Currency: "USD",
+	})
+	s.add(event.ReconciliationResultEventType, result.SchemaVersion(), "reconciliation-result:joint:r", day(1), result)
+	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "engine-state:joint:r", day(1), event.EngineStatePayload{
+		State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: stateDetail(result),
+		ScopeInstrumentIDs: []string{"SPY"}, ScopeCashComponents: []string{event.ReconciliationComponentCash},
+	})
+}
+
+// riskGateDetail is the Degraded state's detail as the risk gate writes it.
+func riskGateDetail(r event.ReconciliationResultPayload) string {
+	return "reconciliation " + r.ReconciliationID + " " + r.Detail
+}
+
+const spyInShares = "SPY: book 12.3456, expected 12.3456, broker 12.3455 (residual -0.0001)"
+
+// stateBodies is the private text of the Degraded state's own alert and of
+// the session-start state alert, for s.
+func stateBodies(t *testing.T, s *stream) (degraded, start string) {
+	t.Helper()
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range got {
+		if a.Kind == report.KindDegraded {
+			degraded = a.Body
+		}
+	}
+	if degraded == "" {
+		t.Fatalf("no Degraded alert: %v", kinds(got))
+	}
+	a, ok, err := report.StateAtStartAlert(s.out, nil)
+	if err != nil || !ok {
+		t.Fatalf("state at start: %+v, %v, %v", a, ok, err)
+	}
+	return degraded, a.Body
+}
+
+// TestADegradedStateFromAFractionalDifferenceReadsInShares: the Degraded
+// state's own alert and the session-start state alert state the difference
+// in shares, as the reconciliation alert does, so one difference reads the
+// same in every alert (docs/manual/reconciliation.md, "What you see").
+func TestADegradedStateFromAFractionalDifferenceReadsInShares(t *testing.T) {
+	s := newStream(t)
+	s.fractionalDegraded(riskGateDetail)
+	degraded, start := stateBodies(t, s)
+	for name, body := range map[string]string{"degraded": degraded, "state at start": start} {
+		if !strings.Contains(body, "reconciliation morning:r unexplained: ") || !strings.Contains(body, spyInShares) || strings.Contains(body, "123455") {
+			t.Errorf("%s body =\n%s\nwant it to contain\n%s", name, body, spyInShares)
+		}
+	}
+}
+
+// TestADegradedStateThatCannotBeMatchedReadsAsJournalled: a state detail that
+// is not exactly the risk gate's form of a result in the journal read is
+// shown as recorded, never converted by guesswork.
+func TestADegradedStateThatCannotBeMatchedReadsAsJournalled(t *testing.T) {
+	for name, detail := range map[string]func(event.ReconciliationResultPayload) string{
+		"another id":   func(r event.ReconciliationResultPayload) string { return "reconciliation morning:other " + r.Detail },
+		"edited":       func(r event.ReconciliationResultPayload) string { return riskGateDetail(r) + " (edited)" },
+		"no lead word": func(r event.ReconciliationResultPayload) string { return r.ReconciliationID + " " + r.Detail },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.fractionalDegraded(detail)
+			degraded, start := stateBodies(t, s)
+			for which, body := range map[string]string{"degraded": degraded, "state at start": start} {
+				if !strings.Contains(body, "123455") || strings.Contains(body, spyInShares) {
+					t.Errorf("%s body =\n%s\nwant the recorded detail unchanged", which, body)
+				}
+			}
+		})
+	}
+}

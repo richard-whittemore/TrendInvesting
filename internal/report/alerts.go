@@ -286,6 +286,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	var lastState, runReason string
 	var runStart time.Time
 	reconciled := map[string]bool{}
+	var details stateDetails
 	acknowledged := map[string]bool{}
 	caused, err := causedStates(envelopes)
 	if err != nil {
@@ -439,6 +440,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if err := read(e, reconciliationVersions, &p); err != nil {
 				return nil, err
 			}
+			details.add(p)
 			// A later result for a pending difference's own input decides it,
 			// so its alert for information is over: explained, it needs
 			// nothing, and unexplained, the Degraded alert below replaces it.
@@ -651,7 +653,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if e.CausationID != "" && reconciled[e.CausationID] {
 				continue
 			}
-			out = append(out, engineStateAlert(account, isBoost(strategy), e, p))
+			shown := p
+			shown.Detail = details.of(p.Detail)
+			out = append(out, engineStateAlert(account, isBoost(strategy), e, shown))
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
 			if err := read(e, decidedVersions, &p); err != nil {
@@ -941,6 +945,41 @@ func detailInShares(p event.ReconciliationResultPayload) string {
 			event.FormatQuantity(c.Observed, p.QuantityScale), residual)
 	}
 	return leadIn + strings.Join(parts, "; ")
+}
+
+// stateDetails converts the detail of a Degraded state a reconciliation
+// caused to shares. The risk gate writes that detail as "reconciliation", the
+// reconciliation ID and the result's journalled detail (ADR 0019); the
+// reporter states it with the result's figures in shares, as the
+// reconciliation alert does (detailInShares), so one difference reads the
+// same in every alert (docs/manual/reconciliation.md, "What you see").
+type stateDetails struct {
+	// shares maps a recorded detail to its form in shares. detailInShares
+	// converts only when every position's figures match the recorded text
+	// exactly at the one fractional scale, so one recorded detail always has
+	// one form in shares, whichever result it came from.
+	shares map[string]string
+}
+
+// add records p, a result the journal read holds.
+func (d *stateDetails) add(p event.ReconciliationResultPayload) {
+	shares := detailInShares(p)
+	if shares == p.Detail {
+		return
+	}
+	if d.shares == nil {
+		d.shares = map[string]string{}
+	}
+	d.shares["reconciliation "+p.ReconciliationID+" "+p.Detail] = "reconciliation " + p.ReconciliationID + " " + shares
+}
+
+// of is detail in shares when it is exactly the risk gate's form of one
+// result added, and detail unchanged otherwise: no figure is ever invented.
+func (d *stateDetails) of(detail string) string {
+	if converted, ok := d.shares[detail]; ok {
+		return converted
+	}
+	return detail
 }
 
 // pendingCashAlert states a pending cash read (ADR 0019, amended

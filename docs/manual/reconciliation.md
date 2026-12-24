@@ -257,14 +257,21 @@ can still verify. For each position it names the instrument and shows the
 book, expected and IBKR quantities in shares, including fractions. An
 **unexplained** difference on a Degraded account reads the same way in the
 alert: a fractional holding shows as, for example, `SPY: book 12.3456,
-expected 12.3456, broker 12.3455 (residual -0.0001)`, and whole-share
-holdings read exactly as before. The journal itself keeps that result's
+expected 12.3456, broker 12.3455 (residual -0.0001)`, and a whole holding
+on that account reads in shares too (`book 5`, not `book 50000`). Only an
+account kept in whole shares reads exactly as before. The Degraded state's
+own alert and the session-start state alert, whose detail names the
+reconciliation and repeats its result, show the same figures in shares when
+the result is in the journal they read. The journal itself keeps that result's
 detail in ten-thousandths of a share (`book 123456, expected 123456, broker
 123455 (residual -1)`), the form it has always recorded, so that replaying a
 recorded journal reproduces it byte for byte; the alert converts each
 position's figures to shares from the result's components. If the alert
 cannot match a position's figures to the journalled detail exactly once, it
-shows the journalled detail unchanged rather than guess. The
+shows the journalled detail unchanged rather than guess. Likewise, a state
+alert whose result is not in the journal it reads, or whose detail is not
+exactly "reconciliation", the reconciliation ID and that result's detail,
+shows the state's detail as recorded, in ten-thousandths. The
 signed residual is IBKR's quantity minus the quantity expected after
 journalled changes. A cash difference includes the parts of the expected
 balance and the limit of comparing one net total.

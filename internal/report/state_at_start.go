@@ -46,6 +46,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 	}
 	var state, stopped, unreadable, refused, unreadClearances, killed, pending, alarm []string // each the private line, then the public one
 	var kills killSwitchOrder
+	var details stateDetails
 	headline := "Normal"
 	rej := newBoostRejections(account, strategy)
 	var lastBoost event.Envelope
@@ -74,7 +75,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 			}
 			line := fmt.Sprintf("The engine is %s since %s (%s)%s.", stateName(p.State), e.EventTime.UTC().Format(time.RFC3339), p.Reason,
 				scopeOf(recordedState(p)))
-			state, headline = []string{line + " " + p.Detail + ".", line}, stateName(p.State)
+			state, headline = []string{line + " " + details.of(p.Detail) + ".", line}, stateName(p.State)
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
 			if err := read(e, decidedVersions, &p); err != nil {
@@ -136,6 +137,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 			if err := read(e, reconciliationVersions, &p); err != nil {
 				return Alert{}, false, err
 			}
+			details.add(p)
 			pending = nil
 			if p.Action == event.ReconciliationActionAlert {
 				line := fmt.Sprintf("A pending cash read: reconciliation %s found the cash different from the book on a day the Flex reader has not covered.", p.ReconciliationID)
