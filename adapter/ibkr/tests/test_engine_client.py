@@ -6,6 +6,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -41,6 +42,13 @@ def reply_line(req, payload=b'{"decisions":[]}', drop=(), **overrides):
 
 RELEASE = b'{"decisions":[{"type":"order.released","payload":{"client_order_id":"tw-x","quantity":1}}]}'
 BENIGN = b'{"decisions":[]}'
+# Every wait in the stand-in engine's thread, and the test's wait for that
+# thread to end, is bounded: a test never hangs on a peer that misbehaves.
+SERVER_WAIT = 5
+# How long a held reply is kept back: well past the client's own timeout in
+# the held-reply test, and past SERVER_WAIT, so a client that ignored its
+# timeout is still waiting when the test's bounds run out.
+HOLD = 30
 
 
 def head_bytes(req, payload):
@@ -96,13 +104,24 @@ class EngineClientTests(unittest.TestCase):
         self.received = []
 
     def serve(self, *answers):
-        """Serve one connection, answering each request with the next of answers (bytes, or a callable of it)."""
+        """Serve one connection, answering each request with the next of answers (bytes, or a callable of it).
+
+        An answer of None closes the connection without a reply. Every wait in
+        the server's thread is bounded by SERVER_WAIT, and the test ends only
+        once that thread has ended (checked at cleanup, itself bounded).
+        """
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(server.close)
         server.bind(self.path)
         server.listen(1)
+        server.settimeout(SERVER_WAIT)
 
         def run():
-            conn, _ = server.accept()
+            try:
+                conn, _ = server.accept()
+            finally:
+                server.close()
+            conn.settimeout(SERVER_WAIT)
             buf = b""
             try:
                 for answer in answers:
@@ -120,10 +139,20 @@ class EngineClientTests(unittest.TestCase):
                     conn.sendall(out)
             finally:
                 conn.close()
-                server.close()
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
-        self.addCleanup(thread.join, 2)
+
+        def ended():
+            thread.join(SERVER_WAIT)
+            self.assertFalse(thread.is_alive(), "the stand-in engine's thread did not end within {} s".format(
+                SERVER_WAIT))
+        self.addCleanup(ended)
+
+    def held(self, release):
+        """An answer that keeps the connection open with no reply until release is set (at most HOLD seconds)."""
+        def answer(req):
+            release.wait(HOLD)
+        return answer
 
     def test_a_reply_in_an_envelope_or_schema_version_this_adapter_does_not_read_is_refused(self):
         # cmd/engine writes envelope version 1 and engine.decisions schema
@@ -136,10 +165,10 @@ class EngineClientTests(unittest.TestCase):
                 self.tearDown_socket()
                 self.serve(lambda req, change=change: reply_line(req, **change))
                 client = EngineClient(self.path, timeout=2)
+                self.addCleanup(client.close)
                 with self.assertRaises(EngineUnavailable) as caught:
                     client.decide(INPUT)
                 self.assertIn("version", str(caught.exception))
-                client.close()
 
     def tearDown_socket(self):
         if os.path.exists(self.path):
@@ -148,10 +177,10 @@ class EngineClientTests(unittest.TestCase):
     def test_one_exchange_returns_the_decision_envelope(self):
         self.serve(lambda req: reply_line(req, b'{"decisions":[{"type":"x","payload":{}}]}'))
         client = EngineClient(self.path, timeout=2)
+        self.addCleanup(client.close)
         reply = client.decide(INPUT)
         self.assertEqual(reply["payload"], {"decisions": [{"type": "x", "payload": {}}]})
         self.assertEqual(self.received, [INPUT])
-        client.close()
 
     def test_no_engine_listening_is_unavailable(self):
         with self.assertRaises(EngineUnavailable):
@@ -162,15 +191,19 @@ class EngineClientTests(unittest.TestCase):
     def test_a_refusal_is_the_engines_answer_and_stops_the_adapter(self):
         self.serve(lambda req: json.dumps({"error": {"code": "invalid", "message": "no", "causation_id": req["id"]}})
                    .encode() + b"\n")
+        client = EngineClient(self.path, timeout=2)
+        self.addCleanup(client.close)
         with self.assertRaises(EngineRejected) as caught:
-            EngineClient(self.path, timeout=2).decide(INPUT)
+            client.decide(INPUT)
         self.assertEqual(caught.exception.code, "invalid")
         self.assertNotIsInstance(caught.exception, EngineUnavailable)
 
     def test_an_engine_shutting_down_is_unavailable(self):
         self.serve(lambda req: json.dumps({"error": {"code": "unavailable", "message": "stopping"}}).encode() + b"\n")
+        client = EngineClient(self.path, timeout=2)
+        self.addCleanup(client.close)
         with self.assertRaises(EngineUnavailable):
-            EngineClient(self.path, timeout=2).decide(INPUT)
+            client.decide(INPUT)
 
     def test_a_reply_that_does_not_answer_this_input_is_unavailable_and_the_connection_is_abandoned(self):
         cases = {
@@ -186,6 +219,7 @@ class EngineClientTests(unittest.TestCase):
                     os.unlink(self.path)
                 self.serve(lambda req, change=change: reply_line(req, **change))
                 client = EngineClient(self.path, timeout=2)
+                self.addCleanup(client.close)
                 with self.assertRaises(EngineUnavailable):
                     client.decide(INPUT)
                 with self.assertRaises(EngineUnavailable):
@@ -203,6 +237,7 @@ class EngineClientTests(unittest.TestCase):
                 self.received = []
                 self.serve(lambda req, name=name: forged_replies(req)[name], reply_line)
                 client = EngineClient(self.path, timeout=2)
+                self.addCleanup(client.close)
                 with self.assertRaises(EngineUnavailable):
                     client.decide(INPUT)
                 with self.assertRaises(EngineUnavailable) as caught:
@@ -221,6 +256,7 @@ class EngineClientTests(unittest.TestCase):
                 self.received = []
                 self.serve(lambda req, text=text: non_finite_replies(req)[text], reply_line)
                 client = EngineClient(self.path, timeout=2)
+                self.addCleanup(client.close)
                 with self.assertRaises(EngineUnavailable):
                     client.decide(INPUT)
                 with self.assertRaises(EngineUnavailable) as caught:
@@ -257,14 +293,57 @@ class EngineClientTests(unittest.TestCase):
         reply = client.decide(INPUT)
         self.assertEqual(reply["payload"], json.loads(payload))
 
-    def test_a_reply_that_is_not_json_or_never_comes_is_unavailable(self):
-        for answer in (b"not json\n", b"[]\n", b'{"envelope":null}\n', None):
+    def test_a_reply_that_is_not_json_is_unavailable(self):
+        for answer in (b"not json\n", b"[]\n", b'{"envelope":null}\n'):
             with self.subTest(answer=answer):
                 if os.path.exists(self.path):
                     os.unlink(self.path)
                 self.serve(answer)
+                client = EngineClient(self.path, timeout=2)
+                self.addCleanup(client.close)
                 with self.assertRaises(EngineUnavailable):
-                    EngineClient(self.path, timeout=2).decide(INPUT)
+                    client.decide(INPUT)
+
+    def test_an_engine_that_closes_the_connection_without_replying_is_unavailable(self):
+        # End of stream before the reply's newline: the engine is gone, and
+        # the connection is abandoned (fail closed, AGENTS.md).
+        self.serve(None, reply_line)
+        client = EngineClient(self.path, timeout=2)
+        self.addCleanup(client.close)
+        with self.assertRaises(EngineUnavailable) as caught:
+            client.decide(INPUT)
+        self.assertIn("closed the connection mid-exchange", str(caught.exception))
+        with self.assertRaises(EngineUnavailable) as caught:
+            client.decide(INPUT)
+        self.assertIn("abandoned", str(caught.exception))
+        self.assertEqual(self.received, [INPUT])
+
+    def test_a_reply_that_never_comes_on_an_open_connection_times_out_and_the_connection_is_abandoned(self):
+        # EngineClient bounds every socket wait by its timeout: an engine that
+        # accepts the input and holds the connection open with no reply makes
+        # the exchange fail at that timeout, not when the engine lets go, and
+        # the connection is never read again, since a late reply would answer
+        # nothing the adapter still waits on (ADR 0014: nothing pairs a reply
+        # with its request beyond order).
+        release = threading.Event()
+        self.serve(self.held(release), reply_line)
+        # Cleanups run last-added first: the hold is let go before the
+        # server's thread is joined.
+        self.addCleanup(release.set)
+        client = EngineClient(self.path, timeout=0.2)
+        self.addCleanup(client.close)
+        started = time.monotonic()
+        with self.assertRaises(EngineUnavailable) as caught:
+            client.decide(INPUT)
+        elapsed = time.monotonic() - started
+        self.assertFalse(release.is_set(), "the engine still held the connection open when the client gave up")
+        self.assertIn("timed out", str(caught.exception))
+        self.assertNotIn("closed the connection", str(caught.exception))
+        self.assertLess(elapsed, SERVER_WAIT, "the client gave up at its own timeout, not the engine's hold")
+        with self.assertRaises(EngineUnavailable) as caught:
+            client.decide(INPUT)
+        self.assertIn("abandoned", str(caught.exception))
+        self.assertEqual(self.received, [INPUT], "the abandoned connection is never asked again")
 
     def test_an_input_over_the_frame_limit_is_never_sent_and_leaves_the_connection_usable(self):
         # The limit counts the newline, as transport's writeFrame does.
@@ -303,6 +382,7 @@ class EngineClientTests(unittest.TestCase):
         payload = json.dumps({"decisions": [], "pad": "x" * engine_client.MAX_FRAME_BYTES}).encode()
         self.serve(lambda req: reply_line(req, payload), reply_line)
         client = EngineClient(self.path, timeout=2)
+        self.addCleanup(client.close)
         with self.assertRaises(EngineUnavailable) as caught:
             client.decide(INPUT)
         self.assertIn("exceeds the frame limit", str(caught.exception))

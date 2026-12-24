@@ -119,6 +119,27 @@ class RealEngineMonthTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.work, True)
 
+    def stop_cleanly(self, engine, out, journal):
+        """Stop the engine as systemctl stop does and require the clean stop docs/manual/engine.md describes.
+
+        SIGTERM reaches the run as a cancelled context (cmd/engine/main.go),
+        so the engine writes its journal of the whole run (ADR 0017), prints
+        "wrote <journal>: ..." and exits 0. Any other exit status, or no exit
+        within ENGINE_TIMEOUT, is an unexpected end and fails the test: this
+        month never crashes the engine on purpose.
+        """
+        engine.send_signal(signal.SIGTERM)
+        try:
+            status = engine.wait(timeout=ENGINE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            engine.kill()
+            engine.wait()
+            self.fail("the engine did not stop within {} s of SIGTERM (TI_TEST_ENGINE_TIMEOUT): {}".format(
+                ENGINE_TIMEOUT, out.read_text()))
+        self.assertEqual(status, 0, "the engine's SIGTERM stop was not clean: {}".format(out.read_text()))
+        self.assertIn("wrote {}: ".format(journal), out.read_text())
+        self.assertTrue(journal.is_file(), "the clean stop wrote no journal")
+
     def run_month(self, **fake_overrides):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(root, True))
@@ -175,8 +196,7 @@ class RealEngineMonthTests(unittest.TestCase):
             loop.step()
             if not loop.outbox.load() and "session-closed:2025-01-31" in log.read_text():
                 break
-        engine.send_signal(signal.SIGTERM)
-        engine.wait(timeout=ENGINE_TIMEOUT)
+        self.stop_cleanly(engine, out, root / "run-1.journal")
         groups = _committed_groups(str(log))[1]
         inputs = [g[0][2] for g in groups if g[0][1] == LOG_INPUT]
         decisions = [e for g in groups for _, kind, e in g if kind == LOG_DECISION]
@@ -209,7 +229,6 @@ class RealEngineMonthTests(unittest.TestCase):
         self.assertTrue(all(d["payload"]["synthetic"] and d["payload"]["status"] == "canceled" for d in synthetic))
 
     def test_a_pick_whose_contract_cannot_be_resolved_is_refused_for_its_missing_mark_never_sized(self):
-        first, _ = self.run_month()
         _, decisions = self.run_month()
         picks = [t["instrument_id"] for d in decisions if d["type"] == "strategy.targets.decided"
                  for t in d["payload"]["targets"] if t["instrument_id"] in CON_IDS and CON_IDS[t["instrument_id"]] > 900000]
