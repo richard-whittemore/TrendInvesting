@@ -165,6 +165,20 @@ const (
 	modeLive   = "live"
 )
 
+// serverConfig admits one adapter connection (ADR 0014) and lets the guard
+// stop serving after a refusal (ADR 0025, point 3).
+func (g *wireGuard) serverConfig(timeout time.Duration) transport.ServerConfig {
+	return transport.ServerConfig{
+		MaxFrameBytes:   transport.DefaultMaxFrameBytes,
+		DecisionTimeout: timeout,
+		// Decision 4: at most one connection may be open at a time (see
+		// decider.go's newDecider for why this belongs here).
+		MaxConnections: 1,
+		BeforeRefusal:  g.beforeRefusal,
+		AfterReply:     g.afterReply,
+	}
+}
+
 // run performs one invocation: read and validate the configuration, compose
 // the reducer and its journal, deliver the configuration as the run's
 // required first input, listen on the socket until ctx is cancelled, and
@@ -444,17 +458,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	serveCtx, stopServing := context.WithCancelCause(ctx)
 	defer stopServing(nil)
 	guard := &wireGuard{stop: stopServing, ledger: ledger, identity: servingIdentity(comp)}
-	server, err := transport.Listen(opts.socketPath, newDecider(guard, wireEngine, recorder, strategyVersion, configurationHash, inbox), transport.ServerConfig{
-		MaxFrameBytes:   transport.DefaultMaxFrameBytes,
-		DecisionTimeout: opts.decisionTimeout,
-		// Decision 4: at most one connection may be open at a time (see
-		// decider.go's newDecider for why this belongs here and not inside
-		// the Decider).
-		MaxConnections: 1,
-		// A refusal that stops the run is written first, then the run
-		// stops (wireGuard.afterReply).
-		AfterReply: guard.afterReply,
-	})
+	decide := newDecider(guard, wireEngine, recorder, strategyVersion, configurationHash, inbox)
+	server, err := transport.Listen(opts.socketPath, decide, guard.serverConfig(opts.decisionTimeout))
 	if err != nil {
 		return fmt.Errorf("engine: %w", err)
 	}

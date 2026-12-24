@@ -57,6 +57,10 @@ type ServerConfig struct {
 	// envelope", nothing more); admission is a fact about a CONNECTION, and
 	// only Server ever sees one of those.
 	MaxConnections int
+	// BeforeRefusal lets the engine arm its stop before a duplicate-key
+	// reply can block (ADR 0025, point 3). It receives the same fixed
+	// cause as AfterReply and must not wait for the server.
+	BeforeRefusal func(cause error)
 	// AfterReply, when set, is called on a connection's goroutine each
 	// time a reply to a request has been written to it, before the next
 	// request is read, and once more when the connection's goroutine ends
@@ -372,6 +376,9 @@ func (s *Server) handle(conn net.Conn) {
 			return
 		}
 		reply, cause := s.respond(frame)
+		if cause != nil && s.cfg.BeforeRefusal != nil {
+			s.cfg.BeforeRefusal(cause)
+		}
 		if writeFrame(conn, reply, maxFrame) != nil {
 			unwritten = cause
 			return
@@ -382,7 +389,7 @@ func (s *Server) handle(conn net.Conn) {
 	}
 }
 
-// respond returns the wire reply and any cause for stopping after the write
+// respond returns the wire reply and any cause for arming a stop before the write
 // (ADR 0025, point 3). Ordinary decoding errors leave the run active.
 func (s *Server) respond(frame []byte) (Response, error) {
 	var keys frameKeyScan

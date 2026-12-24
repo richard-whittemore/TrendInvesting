@@ -3,12 +3,116 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
+
+type refusalConn struct {
+	net.Conn
+	input *strings.Reader
+	write func([]byte) (int, error)
+}
+
+func (c refusalConn) Read(p []byte) (int, error)  { return c.input.Read(p) }
+func (c refusalConn) Write(p []byte) (int, error) { return c.write(p) }
+
+// A repeated key must reach the stop hooks on both sides of the write
+// (ADR 0025, point 3). An ordinary disconnect carries no cause (ADR 0014).
+func TestDuplicateKeyReplyHooks(t *testing.T) {
+	const duplicate = "{\"id\":1,\"id\":2}\n"
+	for _, tc := range []struct {
+		name, frame string
+		writeErr    error
+	}{
+		{"written", duplicate, nil},
+		{"write failed", duplicate, io.ErrClosedPipe},
+		{"disconnect", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var armed, wrote bool
+			var after []error
+			server := &Server{cfg: ServerConfig{
+				BeforeRefusal: func(cause error) {
+					if !errors.Is(cause, errDuplicateFrameKey) || wrote || armed {
+						t.Fatalf("before refusal: cause %v, wrote %t, armed %t", cause, wrote, armed)
+					}
+					armed = true
+				},
+				AfterReply: func(cause error) {
+					if !wrote && tc.frame != "" {
+						t.Fatal("stop before write")
+					}
+					after = append(after, cause)
+				},
+			}}
+			server.handle(refusalConn{input: strings.NewReader(tc.frame), write: func(p []byte) (int, error) {
+				if !armed {
+					t.Error("duplicate-key refusal write began before the stop was armed")
+				}
+				wrote = true
+				if tc.writeErr != nil {
+					return 0, tc.writeErr
+				}
+				return len(p), nil
+			}})
+			if tc.frame == "" {
+				if armed || wrote || len(after) != 1 || after[0] != nil {
+					t.Fatalf("disconnect: armed %t, wrote %t, hooks %v", armed, wrote, after)
+				}
+				return
+			}
+			if !wrote || len(after) == 0 || !errors.Is(after[0], errDuplicateFrameKey) {
+				t.Fatalf("wrote %t, hooks %v, want duplicate-key cause", wrote, after)
+			}
+		})
+	}
+}
+
+// With no reader on the pipe, only the stop armed before the reply can
+// release the blocked write (ADR 0025, point 3).
+func TestDuplicateKeyBlockedWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, peer := net.Pipe()
+		defer func() { _ = peer.Close() }()
+		ctx, stop := context.WithCancelCause(t.Context())
+		defer stop(nil)
+		context.AfterFunc(ctx, func() { _ = conn.Close() })
+		server := &Server{cfg: ServerConfig{
+			BeforeRefusal: func(cause error) {
+				time.AfterFunc(time.Second, func() { stop(cause) })
+			},
+			AfterReply: stop,
+		}}
+		done := make(chan struct{})
+		go func() {
+			server.handle(conn)
+			close(done)
+		}()
+		if _, err := io.WriteString(peer, "{\"id\":1,\"id\":2}\n"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if ctx.Err() != nil {
+			t.Fatal("serving stopped before the blocked reply had its grace")
+		}
+		select {
+		case <-done:
+			if !errors.Is(context.Cause(ctx), errDuplicateFrameKey) {
+				t.Fatalf("stop cause = %v", context.Cause(ctx))
+			}
+		case <-time.After(internalTestTimeout):
+			t.Fatal("blocked duplicate-key write prevented shutdown")
+		}
+	})
+}
 
 // shutdownRace is a lifetime context whose cancellation is already visible
 // through Err when the decision's result wakes decideWithTimeout, while its

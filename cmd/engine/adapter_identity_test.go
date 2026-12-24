@@ -594,12 +594,16 @@ func (s *rawEngine) rejectAndStop(t *testing.T, ended <-chan error, frame string
 	t.Helper()
 	before := engineEvidence(t, s.opts)
 	records := len(recoverFile(t, s.opts.logPath).Entries)
+	start := time.Now()
 	r := s.send(t, frame)
 	if r.Envelope != nil || r.Error == nil || r.Error.Code != transport.CodeInvalidFrame || r.Error.Message != "duplicate top-level JSON key" {
 		t.Fatalf("want duplicate refusal before decision, got decision=%t, error=%v", r.Envelope != nil, r.Error)
 	}
 	if err := awaitRunEnd(t, ended); err == nil || err.Error() != "duplicate top-level JSON key" {
 		t.Fatalf("want only the duplicate key reason in the service journal, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= defaultStopGrace/2 {
+		t.Fatalf("run took %v to stop, want immediate cancellation well before %v", elapsed, defaultStopGrace)
 	}
 	if !maps.Equal(before, engineEvidence(t, s.opts)) {
 		t.Fatal("ambiguous request changed log or operator notes")
