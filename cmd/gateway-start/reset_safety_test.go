@@ -491,3 +491,90 @@ func TestResetWaitSurvivesABackwardClockStep(t *testing.T) {
 		}
 	})
 }
+
+// A timer that fires before the persisted wall-clock deadline (a clock step
+// back or a suspend during the wait) cannot permit a launch: the deadline in
+// the window file decides (docs/manual/server.md, reset policy).
+func TestResetWaitRechecksTheDeadlineAfterTheTimerFires(t *testing.T) {
+	at := time.Date(2026, time.November, 1, 4, 8, 0, 0, time.UTC)
+	w := resetWait{at, at.Add(15 * time.Minute), []time.Time{at}}
+	setup := func(t *testing.T, start time.Time, short time.Duration) (config, *[]time.Duration) {
+		r := newRig(t)
+		if err := os.WriteFile(r.state, w.withAttempts(nil), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := r.cfg(`exit 0`)
+		var mu sync.Mutex
+		now := start
+		c.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+		var delays []time.Duration
+		c.After = func(d time.Duration) <-chan time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			delays = append(delays, d)
+			// The first timer ends `short` before the wall clock reaches the
+			// deadline; later timers keep time.
+			if len(delays) == 1 {
+				now = now.Add(d - short)
+			} else {
+				now = now.Add(d)
+			}
+			ch := make(chan time.Time, 1)
+			ch <- now
+			return ch
+		}
+		return c, &delays
+	}
+	t.Run("an early timer keeps waiting until the deadline", func(t *testing.T) {
+		c, delays := setup(t, at.Add(time.Minute), 5*time.Minute)
+		var messages bytes.Buffer
+		code := awaitReset(c, &journal{w: &messages, timeout: time.Second}, make(chan os.Signal))
+		if code != 0 || len(*delays) != 2 || (*delays)[0] != 14*time.Minute || (*delays)[1] != 5*time.Minute || c.Now().Before(w.until) {
+			t.Fatalf("code=%d delays=%v now=%s; want 0 after 14m then 5m, at or after %s: %s", code, *delays, c.Now(), w.until, messages.String())
+		}
+	})
+	t.Run("a clock stepped back past the refusal during the wait stops the start", func(t *testing.T) {
+		// The timer fires with the wall clock 20 minutes behind the deadline,
+		// so 6 minutes behind the recorded refusal: beyond the skew tolerance.
+		c, delays := setup(t, at.Add(time.Minute), 20*time.Minute)
+		var messages bytes.Buffer
+		code := awaitReset(c, &journal{w: &messages, timeout: time.Second}, make(chan os.Signal))
+		if code != exitStopped || len(*delays) != 1 || !strings.Contains(messages.String(), "past the recorded reset refusal") {
+			t.Fatalf("code=%d delays=%v: %s", code, *delays, messages.String())
+		}
+	})
+}
+
+// Reset history outlives its 24-hour expiry: accepted logins and restarts keep
+// the header, so the Gateway healer, which refuses any nonempty counter, still
+// stands down; the journal says the history is expired rather than an active
+// login failure (docs/manual/server.md, "The Gateway is logged out").
+func TestExpiredResetHistoryIsKeptAcrossRestartsAndSaidToBeExpired(t *testing.T) {
+	r := newRig(t)
+	c := r.cfg(`echo '` + refusal + `'`)
+	c.Accepted = regexp.MustCompile(defaultAccepted)
+	refusedAt := time.Date(2026, time.November, 1, 4, 8, 0, 0, time.UTC)
+	c.Now = func() time.Time { return refusedAt }
+	if code := runIBC(c, &journal{w: io.Discard, timeout: time.Second}, &journal{w: io.Discard, timeout: time.Second}, make(chan os.Signal)); code != resetRetry {
+		t.Fatalf("reset refusal: %d", code)
+	}
+	for _, tc := range []struct {
+		after time.Duration
+		want  string
+	}{
+		{30 * time.Minute, "consumed reset allowances 1 of 4 in 24h, 0 expired"},
+		{25 * time.Hour, "consumed reset allowances 0 of 4 in 24h, 1 expired"},
+		{50 * time.Hour, "consumed reset allowances 0 of 4 in 24h, 1 expired"},
+	} {
+		c := r.cfg(`echo 'IBC: Login has completed'`)
+		resetClock(r, &c, refusedAt.Add(tc.after).Format(time.RFC3339), func(d time.Duration) { t.Errorf("%s: waited %s on expired history", tc.after, d) })
+		code, output := r.run(c)
+		raw, _ := os.ReadFile(r.state)
+		if code != 0 || !strings.HasPrefix(string(raw), "reset ") || len(r.counter()) != 0 {
+			t.Fatalf("%s: code=%d file=%q; the header must stay and the attempts be cleared: %s", tc.after, code, raw, output)
+		}
+		if !strings.Contains(output, "gateway-start: reset history kept after the accepted login: "+tc.want) || strings.Contains(output, "gateway-start: reset wait:") {
+			t.Fatalf("%s: want %q, and no reset-wait line: %s", tc.after, tc.want, output)
+		}
+	}
+}

@@ -1655,7 +1655,15 @@ margin, once per incident, and
 no restart between order hand-over and its journal record. The healer never
 clears its Gateway's `login-failures` file. It conservatively refuses **any
 nonempty counter file**, including retained reset allowances and old attempt
-lines before the restart. `gateway-start` writes a provisional attempt before
+lines before the restart. Reset history never leaves the file by itself: an
+accepted login or a restart keeps it after every allowance has expired, and only
+a later reset refusal (which drops expired ones) or deleting the file by hand
+removes it. So one nightly reset refusal can keep the healer standing down
+(`login-problem`) for days after the Gateway is logged in again. The Gateway's
+journal tells this apart from an active login failure: after each accepted login
+it says "gateway-start: reset history kept after the accepted login: consumed
+reset allowances M of 4 in 24h, K expired; the Gateway healer stands down
+(login-problem) while … holds it". `gateway-start` writes a provisional attempt before
 launch, then durably clears the attempts before publishing “Login has completed”
 to the journal; it preserves reset allowances. After the restart, the healer
 waits for the completed login and settled counter within the ten-minute bound;
@@ -2051,7 +2059,13 @@ clock that has stepped back past a recorded refusal while IBC ran, all stop
 the unit with exit 77 and leave the file for you to inspect: correct the clock
 or delete the file, then start the unit.
 An accepted login clears counted attempts, but preserves rolling reset
-allowances. The unit is
+allowances, expired ones too (the Gateway healer paragraph above says what that keeps
+blocked). The deadline is wall-clock time from the file: when the timer ends
+before the clock reaches it (the clock stepped back or the server was
+suspended during the wait), the program journals "gateway-start: the reset
+timer ended … before the recorded deadline … ET; waiting the rest" and waits
+again; a clock that has by then stepped back more than two minutes past the
+recorded refusal stops the unit with exit 77, as above. The unit is
 `Type=simple`, with no explicit `TimeoutStartSec` or watchdog: its start is
 complete before the wait, so no readiness notification or timeout change is
 needed. This changes the retry bound's treatment of resets; the separate
