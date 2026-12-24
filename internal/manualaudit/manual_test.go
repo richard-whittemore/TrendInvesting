@@ -1314,38 +1314,76 @@ func alerts(account string) Alert {
 // or is followed by ". " or "; " and a qualification. A qualification names no
 // class and does not say "class", apart from the conditional one written here in
 // full. The alert cell names no class and has no word "class", so a row states
-// one class. A class name is looked for in a cell's letters alone, so markup and
-// punctuation cannot split it.
+// one class. Each cell is read twice, with HTML entities decoded: as written,
+// and with HTML tags, comments and Markdown link targets removed, invisible
+// format characters dropped from both. A class name
+// is looked for in each reading's letters alone, so markup and punctuation
+// cannot split it, and a row is refused if either reading names one.
 func alertRowHasClass(row string) bool {
 	c := cells(row)
-	if len(c) != 2 || namesPagingClass(c[0]) || pagingClassWord.MatchString(c[0]) {
+	if len(c) != 2 || namesPagingClass(c[0]) || saysClass(c[0]) {
 		return false
 	}
 	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
 		return true
 	}
 	m := pagingClassCell.FindStringSubmatch(c[1])
-	return len(m) == 2 && !namesPagingClass(m[1]) && !strings.Contains(lettersOnly(m[1]), "class")
+	if len(m) != 2 || namesPagingClass(m[1]) {
+		return false
+	}
+	for _, v := range readings(m[1]) {
+		if strings.Contains(lettersOnly(v), "class") {
+			return false
+		}
+	}
+	return true
 }
 
 var (
-	pagingClassCell = regexp.MustCompile(`^Class: (?:capital-safety|operational)(?:[.;] +(\S.*))?$`)
-	pagingClassWord = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])class(?:es|ed)?(?:[^\p{L}\p{N}]|$)`)
+	pagingClassCell  = regexp.MustCompile(`^Class: (?:capital-safety|operational)(?:[.;] +(\S.*))?$`)
+	pagingClassWord  = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])class(?:es|ed)?(?:[^\p{L}\p{N}]|$)`)
+	pagingClassLabel = regexp.MustCompile(`(?i)class\s*:`)
+	invisibleFormat  = regexp.MustCompile(`\p{Cf}`)
+	unrenderedMarkup = regexp.MustCompile(`(?s)<!--.*?-->|<[^>]*>|\]\([^)]*\)`)
 )
 
-// lettersOnly is text's letters in lower case, once HTML entities are decoded.
+// readings is text with HTML entities decoded and invisible format characters
+// (soft hyphens, zero-width spaces) dropped, as written and with HTML tags,
+// comments and Markdown link targets removed.
+func readings(text string) []string {
+	decoded := invisibleFormat.ReplaceAllString(html.UnescapeString(text), "")
+	return []string{decoded, unrenderedMarkup.ReplaceAllString(decoded, "")}
+}
+
+// saysClass reports an alert cell that uses the word "class" or a "class:"
+// label in either reading.
+func saysClass(text string) bool {
+	for _, v := range readings(text) {
+		if pagingClassWord.MatchString(v) || pagingClassLabel.MatchString(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// lettersOnly is text's letters in lower case.
 func lettersOnly(text string) string {
 	return strings.Map(func(r rune) rune {
 		if !unicode.IsLetter(r) {
 			return -1
 		}
 		return unicode.ToLower(r)
-	}, html.UnescapeString(text))
+	}, text)
 }
 
 func namesPagingClass(text string) bool {
-	letters := lettersOnly(text)
-	return strings.Contains(letters, "capitalsafety") || strings.Contains(letters, "operational")
+	for _, v := range readings(text) {
+		letters := lettersOnly(v)
+		if strings.Contains(letters, "capitalsafety") || strings.Contains(letters, "operational") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestAnAlertRowWithoutAClassFails(t *testing.T) {
@@ -1368,6 +1406,19 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"| `alert` | Class: operationally |",
 		"| `alert` | Class: capital-safety-ish |",
 		"| `alert` | Class: operationl |",
+		"| `alert` 1Class: x | Class: operational |",
+		"| `alert` subclass: x | Class: operational |",
+		"| `alert` &#67;lass x | Class: operational |",
+		"| `alert` cl&shy;ass x | Class: operational |",
+		"| `alert` | Class: operational. capital<b></b>-safety |",
+		"| `alert` | Class: operational. [capital](x)-safety |",
+		"| `alert` | Class: operational. cap<!-- x -->ital-safety |",
+		"| `alert` | Class: operational. Cl<b></b>ass: x |",
+		"| `alert` | Class: operational. oper<wbr>ational |",
+		"| `alert` | Class: capital-safety. <i>o</i>perational |",
+		"| `alert` | Class: operational. capital[-](x.md)safety |",
+		"| `alert` <b>o</b>perational | Class: operational |",
+		"| `alert` <b>C</b>lass: urgent | Class: operational |",
 		"| `alert` | Class: operational, sometimes |",
 		"| `alert` | Class: operational.sometimes |",
 		"| `alert` | Class: operational; |",
