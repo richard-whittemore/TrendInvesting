@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -348,7 +349,7 @@ func (e noAnswerError) Unwrap() []error { return []error{e.err, errNoAnswer} }
 // it made. The error joins every channel failure and every failed save.
 // policy routes the alert (alerts-and-dashboard.md, "Paging invariant"); a nil
 // policy sends it to every channel due at once, and the caller says why.
-func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy) error {
+func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, unsavedCorrections ...string) error {
 	// Account changes are routine notices, never pages, even when the
 	// paging delay is bypassed (manual, "The history across restarts").
 	if a.Kind == kindAccountChanged {
@@ -360,6 +361,18 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		}
 		senders = routine
 	}
+	// A routing or delivery save persists every corrected clock. Recheck
+	// only those channels before sending. Other senders can share a
+	// channel name and keep their original due decision (server.md,
+	// "After a clock step").
+	correctionsSaved := false
+	save := func() error {
+		err := record()
+		if err == nil {
+			correctionsSaved = true
+		}
+		return err
+	}
 	var policyErr error
 	if policy != nil {
 		key := channelKey("escalation", a.Key)
@@ -368,7 +381,7 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		receiptsBefore := len(seen)
 		senders, a, every, policyErr = policy.routeAndCancel(senders, a, seen, sent, now, every)
 		if !before.Equal(sent[key]) || !observed.Equal(sent[channelKey("observed", a.Key)]) || receiptsBefore != len(seen) {
-			policyErr = errors.Join(policyErr, record())
+			policyErr = errors.Join(policyErr, save())
 		}
 	}
 
@@ -379,7 +392,12 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 			continue
 		}
 		key := channelKey(s.name(), a.Key)
-		if echo || report.Due(a, seen[key], sent[key], now, every) {
+		// Keep the corrected timestamp in sent for any later save.
+		last := sent[key]
+		if !correctionsSaved && slices.Contains(unsavedCorrections, key) {
+			last = time.Time{}
+		}
+		if echo || report.Due(a, seen[key], last, now, every) {
 			pending = append(pending, s)
 		}
 	}
@@ -399,6 +417,9 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 	failures = append(failures, policyErr)
 	for _, s := range pending {
 		key := channelKey(s.name(), a.Key)
+		if correctionsSaved && slices.Contains(unsavedCorrections, key) && !report.Due(a, seen[key], sent[key], now, every) {
+			continue
+		}
 		repeat := 0
 		if seen[key] {
 			repeat = repeats[key] + 1
@@ -419,7 +440,7 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		if repeat > 0 {
 			repeats[key] = repeat
 		}
-		if err := record(); err != nil {
+		if err := save(); err != nil {
 			failures = append(failures, err)
 		}
 	}
