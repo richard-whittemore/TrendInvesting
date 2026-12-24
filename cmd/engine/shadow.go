@@ -183,8 +183,12 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 // shadowLog re-decides one durable log.
 func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	report := shadow.LogReport{Name: path}
+	var configuration []shadow.Difference
 	fail := func(format string, args ...any) shadow.LogReport {
 		report.Failure = fmt.Sprintf(format, args...)
+		for _, d := range configuration {
+			report.Failure += fmt.Sprintf("; configuration input (%s): %s", d.Kind, d.Detail)
+		}
 		return report
 	}
 	recovery, err := readShadowLog(path)
@@ -281,7 +285,6 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// The configuration input the candidate composes is compared like a
 	// decision: a build that reads the configuration differently starts a
 	// different run (ADR 0016).
-	var configuration []shadow.Difference
 	addConfiguration := func(kind, detail string) {
 		configuration = append(configuration, shadow.Difference{
 			Kind: kind, Session: shadow.SessionOf(first.EventTime), Record: 1, Input: first.ID, InputType: first.Type,
