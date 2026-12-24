@@ -335,3 +335,69 @@ func TestGatewayAdapterReadFaultFailsDuringMaintenance(t *testing.T) {
 		t.Errorf("maintenance must retain outage without delivery: %+v %+v %v", h, p.alerts, loadErr)
 	}
 }
+
+// An adapter start is not recovery evidence and not IBC logout evidence: after
+// an IBKR-unreachable page, a start with no restoration, reconciliation or
+// newer completed login leaves the incident open, and every later reminder,
+// from a reporter that reloads its state from disk, keeps the refusal of a
+// hand restart. Any unrestored loss, however young, keeps it; the logged-out
+// remedy needs IBC's own logout evidence (docs/manual/server.md, "The Gateway
+// is logged out"; ADR 0019, "Alerting").
+func TestGatewayAdapterStartKeepsUnreachableRefusal(t *testing.T) {
+	start := tuesday(12, 0)
+	for name, after := range map[string][]string{
+		"start":                 {stamp(start.Add(20*time.Minute), adapterStart)},
+		"start_conn":            {stamp(start.Add(20*time.Minute), adapterStart), stamp(start.Add(21*time.Minute), adapterConn)},
+		"start_conn_young_loss": {stamp(start.Add(20*time.Minute), adapterStart), stamp(start.Add(21*time.Minute), adapterConn), stamp(start.Add(22*time.Minute), linkLost)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted))
+			lines := []string{stamp(start.Add(-4*time.Hour), adapterStart), stamp(start.Add(-3*time.Hour), linkLost)}
+			g.adapter(lines...)
+			p := &policyRecorder{channel: "ntfy"}
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			gatewayNoticeStep(t, g, path, start, p, "ti-adapter-boost.service")
+			gatewayNoticeStep(t, g, path, start.Add(10*time.Minute), p, "ti-adapter-boost.service")
+			if len(p.alerts) != 1 || !strings.HasSuffix(p.alerts[0].Title, "IBKR's servers are unreachable") {
+				t.Fatalf("setup: want one IBKR-unreachable page, got %+v", p.alerts)
+			}
+			g.adapter(append(lines, after...)...)
+			for _, at := range []time.Time{start.Add(30 * time.Minute), start.Add(69 * time.Minute)} {
+				gatewayNoticeStep(t, g, path, at, p, "ti-adapter-boost.service")
+			}
+			gatewayNoticeStep(t, g, path, start.Add(70*time.Minute), p, "ti-adapter-boost.service")
+			h, err := loadHostGateway(path)
+			if err != nil || h.Since == nil || len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key {
+				t.Fatalf("an adapter start closed or reshaped the incident: %+v %+v %v", h, p.alerts, err)
+			}
+			a := p.alerts[1]
+			if a.Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
+				t.Errorf("the reminder after an adapter start lost the IBKR-unreachable wording: %s", a.Title)
+			}
+			for c, message := range map[string]string{"full message": a.Body, "Pushover page": pushoverMessage(a)} {
+				refuse := strings.Index(message, "Do not restart the Gateway or start the")
+				if refuse < 0 || !strings.Contains(message[refuse:], "tell the developer") {
+					t.Errorf("%s does not refuse a hand restart: %s", c, message)
+				}
+				if m := affirmativeRestart(message); m != "" {
+					t.Errorf("%s gives restart advice (%q): %s", c, m, message)
+				}
+				if restartProcedure.MatchString(message) {
+					t.Errorf("%s points to the logged-out procedure: %s", c, message)
+				}
+				for _, text := range []string{"check the paper login", "login-failures", "has been logged out", "systemctl"} {
+					if strings.Contains(message, text) {
+						t.Errorf("%s gives the logged-out remedy %q: %s", c, text, message)
+					}
+				}
+			}
+			// Restoration still ends the incident as before.
+			g.adapter(append(append(lines, after...), stamp(start.Add(71*time.Minute), linkUp))...)
+			gatewayNoticeStep(t, g, path, start.Add(75*time.Minute), p, "ti-adapter-boost.service")
+			if h, err := loadHostGateway(path); err != nil || h.Since != nil || len(h.Keys) != 0 {
+				t.Fatalf("restoration did not resolve the incident: %+v %v", h, err)
+			}
+		})
+	}
+}

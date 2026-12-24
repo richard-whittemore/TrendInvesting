@@ -1839,6 +1839,16 @@ routing, reminders and resolution; it creates no per-adapter incident or
 additional saved state. An IBC logout or refused login keeps the logged-out
 wording and remedy regardless of what the adapters report.
 
+An adapter start does not change that wording. A new `ibkr adapter starting`
+restarts the three-hour detection clock, but it is neither recovery evidence nor
+IBC logout evidence. So while an incident stays open, IBC's newest login event
+is a completed login, and an adapter still shows a loss with no restoration,
+reconciliation or newer completed login since, every reminder keeps the
+IBKR-unreachable title and its refusal of any hand restart. That holds however
+young the loss and across adapter starts, in the full message and in the
+Pushover page. The logged-out remedy, with its hand restart, comes back only
+when IBC's own journal shows a logout or refused login.
+
 For the IBKR-unreachable notice, IBKR's servers have been unreachable from a
 logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
 included). Inside a scheduled IBKR window the adapter waits and the Gateway
