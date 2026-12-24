@@ -106,9 +106,9 @@ It cannot tell you whether IBKR received it. Check even if no alert arrived.
    on the server, as `ti-trader`. `journal-query refusals <log>` lists a
    `sale-withheld` row with its reason (`stale-broker-snapshot` is a sale
    waiting for a fresh reading; step 2 has the other reasons) and a `refused`
-   row for a sale the gate refused. `journal-query orders <log>` shows whether
-   the sale was `released`, and `grep '"risk.margin.alarm"' <log>` shows the
-   alarm itself. If you cannot read the log either,
+   row for a sale the gate refused, and `grep '"risk.margin.alarm"' <log>`
+   shows the alarm itself. `journal-query orders <log>` cannot show whether
+   the sale went (below). If you cannot read the log either,
    [check IBKR first](#before-you-intervene).
 
    If the sale waited, nothing
