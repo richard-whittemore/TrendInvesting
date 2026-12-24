@@ -59,6 +59,13 @@ func pos(instrument string, qty int64) event.AccountPosition {
 // its path. The header's span is derived from the inputs, as Write requires.
 func writeJournal(t *testing.T, name string, evs ...ev) string {
 	t.Helper()
+	return writeJournalIn(t, t.TempDir(), name, evs...)
+}
+
+// writeJournalIn is writeJournal with the directory chosen by the caller, so a
+// test can fix the path every output row prints.
+func writeJournalIn(t *testing.T, dir, name string, evs ...ev) string {
+	t.Helper()
 	var entries []journal.Entry
 	var start, end time.Time
 	for i, e := range evs {
@@ -85,7 +92,10 @@ func writeJournal(t *testing.T, name string, evs ...ev) string {
 	if err := journal.Write(&buf, journal.NewHeader("sha256:synthetic", "synthetic/1", start, end), entries); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
