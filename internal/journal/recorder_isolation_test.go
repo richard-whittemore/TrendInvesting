@@ -3,6 +3,7 @@ package journal_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -30,8 +31,9 @@ func TestADurableRecorderWithoutALogReleasesNothing(t *testing.T) {
 	}
 	for _, in := range testInputs(2) {
 		decisions, err := recorder.Apply(context.Background(), in)
-		if err == nil || len(decisions) != 0 {
-			t.Fatalf("Apply(%s) = %d decisions, %v; want none and an error", in.ID, len(decisions), err)
+		var durability *journal.DurabilityError
+		if !errors.As(err, &durability) || len(decisions) != 0 {
+			t.Fatalf("Apply(%s) = %d decisions, %v; want none and a *DurabilityError, the refusal of a durable recorder that has stopped", in.ID, len(decisions), err)
 		}
 		if _, ok := recorder.Committed(in.ID); ok {
 			t.Fatalf("Committed(%s) reports a group no durable log holds", in.ID)
@@ -147,6 +149,40 @@ func TestARecorderKeepsItsOwnCopyOfEveryPayload(t *testing.T) {
 					t.Fatalf("the recorded evidence changed:\nbefore %s\nafter  %s", before, after)
 				}
 			})
+		}
+	}
+}
+
+// TestARecorderJournalsTheInputAsItArrived: the input a Recorder journals is
+// the input as Apply received it (ADR 0017), and its handler is applied to
+// exactly those bytes. Neither a caller reusing its buffer while the handler
+// runs nor a handler changing its own argument alters the recorded input.
+func TestARecorderJournalsTheInputAsItArrived(t *testing.T) {
+	t.Parallel()
+
+	for _, durable := range []bool{false, true} {
+		in := testInputs(1)[0]
+		want := append([]byte(nil), in.Payload...)
+		var sawWrong bool
+		inner := emittingHandler()
+		handler := replay.HandlerFunc(func(ctx context.Context, arg event.Envelope) ([]event.Envelope, error) {
+			overwrite(in.Payload)
+			sawWrong = !bytes.Equal(arg.Payload, want)
+			overwrite(arg.Payload)
+			return inner.Apply(ctx, arg)
+		})
+		recorder := journal.NewRecorder(handler)
+		if durable {
+			recorder = durableRecorder(t, handler, &disk{})
+		}
+		if _, err := recorder.Apply(context.Background(), in); err != nil {
+			t.Fatalf("durable %t: Apply() error = %v", durable, err)
+		}
+		if sawWrong {
+			t.Errorf("durable %t: the handler was applied to bytes other than the input as it arrived", durable)
+		}
+		if got := recorder.Entries()[0].Envelope.Payload; !bytes.Equal(got, want) {
+			t.Errorf("durable %t: recorded input payload %s, want %s", durable, got, want)
 		}
 	}
 }

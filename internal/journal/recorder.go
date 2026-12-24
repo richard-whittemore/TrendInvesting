@@ -13,6 +13,15 @@ import (
 // DefaultMaxRecords is how many records a Recorder holds before it refuses to
 // record more: roughly twice the largest daily-bar run this platform is built
 // for, and a size the machines it runs on hold comfortably (ADR 0017).
+//
+// ADR 0017 sizes it at about 2 GB resident: 2,000,000 records at ~1 kB a
+// record. Entries copies every payload, so while a journal is written from
+// it the payloads are held twice; at most the whole ~1 kB a record, which
+// puts the peak at up to about 4 GB for a run that reaches the bound, and
+// about 2 GB for the ~1,000,000-record run the bound is sized at twice. The
+// bound stays a tripwire for that run, but on a machine with less free
+// memory than that peak a run at the bound can fail in the allocator
+// before its journal is written.
 const DefaultMaxRecords = 2_000_000
 
 // MaxEmissionsPerInput is the most decisions a Recorder journals for one
@@ -101,6 +110,9 @@ type Recorder struct {
 
 	// log is nil for a Recorder that holds its records in memory only.
 	log *LogWriter
+	// durable is set by NewDurableRecorder, log or no log, so a durable
+	// Recorder's refusal is a *DurabilityError even when it has no log.
+	durable bool
 	// expected is the recorded group the next input must reproduce while
 	// Resume rebuilds a run from its durable log, and nil otherwise.
 	expected []Entry
@@ -217,9 +229,9 @@ func NewBoundedRecorder(handler replay.Handler, maxRecords int) *Recorder {
 // leave a durable Recorder releasing decisions held in memory only.
 func NewDurableRecorder(handler replay.Handler, log *LogWriter, maxRecords int) *Recorder {
 	if log == nil {
-		return &Recorder{handler: handler, maxRecords: maxRecords, failed: errNoDurableLog}
+		return &Recorder{handler: handler, maxRecords: maxRecords, durable: true, failed: errNoDurableLog}
 	}
-	return &Recorder{handler: handler, maxRecords: maxRecords, log: log}
+	return &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true}
 }
 
 // errNoDurableLog is why a durable Recorder built without a log refuses
@@ -264,7 +276,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		return nil, errors.New("journal: a recorder requires a handler to record")
 	}
 	if r.failed != nil {
-		if r.log == nil {
+		if !r.durable {
 			return nil, r.failed
 		}
 		return nil, &DurabilityError{Input: input.ID, Err: r.failed}
@@ -276,7 +288,11 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		return nil, r.failed
 	}
 
-	decisions, applyErr := r.handler.Apply(ctx, input)
+	// The journal keeps the input as it arrived, and the handler is applied
+	// to a copy of exactly those bytes, so neither a handler changing its
+	// argument nor a caller reusing its buffer alters what is recorded.
+	input = cloneEnvelope(input)
+	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
 	// check permits has a size this package states rather than one the
@@ -287,7 +303,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		return nil, r.failed
 	}
 
-	group := []Entry{{Kind: KindInput, Envelope: cloneEnvelope(input)}}
+	group := []Entry{{Kind: KindInput, Envelope: input}}
 	var stampErr error
 	for i, decision := range decisions {
 		stamped := replay.Stamp(input, decision, r.outputSequence+uint64(i)+1)
