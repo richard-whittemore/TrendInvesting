@@ -715,11 +715,12 @@ func TestPruningALiveIncidentsExpiredReceiptKeepsTheIncident(t *testing.T) {
 }
 
 func TestAClearedClockAlertWithPushoverDisabledLeavesNothingAfterExpiry(t *testing.T) {
+	host := withTestHost(t)
 	r := &relay{sent: map[string][]string{}}
 	check := newStandInCheck(t)
 	dir := t.TempDir()
 	clockFile := filepath.Join(dir, "host-clock.json")
-	seed := `{"keys":["` + receiptKey("rcpt1", t0, report.ClockDriftKey(hostName())) + `"]}`
+	seed := `{"keys":["` + receiptKey("rcpt1", t0, report.ClockDriftKey(host)) + `"]}`
 	if err := os.WriteFile(clockFile, []byte(seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
