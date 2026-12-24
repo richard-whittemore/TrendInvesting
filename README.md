@@ -12,7 +12,7 @@ Traditional IRA. It is not a claim that any strategy will be profitable.
 | Account | Rule | Where it stands |
 | --- | --- | --- |
 | Joint taxable account, on margin | [**Boost**](docs/manual/boost.md): SPY held at 98%, raised to 147% after a sharp drop in an uptrend, and held there until SPY closes back above its 5-day average | On IBKR paper trading since 2026-11-20, after a dry run on the server from late October. Its first paper order filled at the open on 2026-11-24. No live order goes out before the limited-live gate |
-| Traditional IRA | [**Momentum**](docs/manual/momentum.md): each month, 25 large US stocks that rose most over the past year, with a bond sleeve that grows with the owner's age; buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account. The owner still needs to switch to IRA Margin before live trading ([plan decision D5](docs/live-trading/plan.md)). The Roth IRA is on hold (owner decision of 2026-11-03). It has a configuration template but no running engine or adapter |
+| Traditional IRA | [**Momentum**](docs/manual/momentum.md): each month, 25 large US stocks that rose most over the past year, with a bond sleeve that grows with the owner's age; buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account. Before it goes live, the owner must still switch it to IRA Margin ([plan decision D5](docs/live-trading/plan.md)) and settle whether its buys may spend unsettled sale proceeds there, which IBKR must confirm for the account type. The Roth IRA is on hold (owner decision of 2026-11-03). It has a configuration template but no running engine or adapter |
 
 The Traditional IRA runs D7-F at a one-share increment. D7-L is retired
 and kept for replay (ADR 0026). Buy scaling with the cash buffer has its
@@ -22,9 +22,9 @@ The research that found them is kept. The edge search that produced Boost
 and Momentum stays live in `research/edge-search`. The earlier lines, a
 source-verified **Turtle** control adapted to stocks, a rules-based
 **Sublime** control and futures tests, found no edge and are kept as history
-in `research/history` (its README gives each one's result). Turtle, Sublime
-and the LEAN backtest path are retired (ADR 0029). The git tag
-`turtle-final` preserves the earlier code and evidence.
+in `research/history` (its README gives each one's result). Turtle and the
+LEAN backtest path built for it are retired (ADR 0029). The git tag
+`turtle-final` keeps all of Turtle's code and evidence.
 `docs/running-a-backtest.md` lists the fixes missing from that tag.
 The LEAN adapter, the backtest command, its run registry, its fill simulator
 and the Turtle reducer have left the live tree. So have its
@@ -250,11 +250,11 @@ to acknowledge it.
 A watchdog that restarts networking when the primary network interface fails
 and a page when CPU steal stays high also await installation. So does the
 reporter and dashboard update that keeps an order "released (send requested)"
-when the engine refused its retirement. If a mark cannot be checked on a
-day with a recorded retirement, the daily summary and dashboard warn
-"Retirements not read". An order retired that day may show as released or
-be missing. If a mark says the engine failed on an input, the reporter
-pages instead of sending a summary. When something goes wrong, start with
+when the engine refused its retirement. Once it is installed, if a mark
+cannot be checked on a day with a recorded retirement, the daily summary and
+dashboard will warn "Retirements not read". An order retired that day may
+then show as released or be missing. If a mark says the engine failed on an
+input, that update pages instead of sending a summary. When something goes wrong, start with
 `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (an annotated
@@ -263,7 +263,8 @@ file other than `*_test.go` directly in a Go package one of them uses,
 `go.mod`/`go.sum`, or the [release replay's logs, declarations or scripts](docs/manual/shadow-replay.md#in-the-release-and-nightly-on-main)
 gets the next patch tag automatically
 (`.github/workflows/release-tag.yml`, which then starts the release build on
-the tag). The change is read since the highest version tag in the merge's
+the tag). Changes only to docs, tests, Python outside the release replay or
+other scripts get no tag. The change is read since the highest version tag in the merge's
 history. With no version tag in its history a merge gets tagged
 whatever it changed, with the usual next patch tag, v0.1.0 if there is none.
 The next run picks up changes a dropped or failed run missed. A rerun
