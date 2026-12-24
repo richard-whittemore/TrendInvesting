@@ -421,8 +421,10 @@ Order of starting, each on the server, each an explicit step of yours:
    section of `docs/runbooks/durable-log.md` says, with
    `sudo -u ti-trader -e /var/lib/trend-investing/engines/boost/run.env`:
    `TI_RUN=<next>` (a log is never reused), a new `TI_AS_OF`, the first
-   session the paper run decides (it must differ from every earlier run's;
-   sessions before it only warm the indicators), and
+   session the paper run decides (it must differ from every earlier run's,
+   and it must be a session after the day of this sitting, because the
+   warm-up of step 8 runs today and must come the day before that session
+   or earlier; sessions before it only warm the indicators), and
    `TI_RESTART_ARGS=-approval /var/lib/trend-investing/engines/boost/approval-<next>.json`.
    The new `TI_RUN` is the paper run's identity: its log, its journal and
    its own stream folder are named after it.
