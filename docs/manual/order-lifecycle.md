@@ -271,7 +271,12 @@ planned, and once its orders are all finished the next decision decides
 afresh. A report from IBKR on a
 retired order afterwards proves the retirement wrong: the engine refuses it,
 which stops the adapter, and the reporter raises the "venue report … not
-read" alert for it, whether or not it matches the order as released. A
+read" alert for it, whether or not it matches the order as released. The
+routine "order … retired" message then no longer says no venue received the
+order: it says IBKR reported on it, so it may have reached the venue, and
+tells you to check IBKR for an order with its client order ID as orderRef
+before acting on it. That holds for any report from IBKR in the log naming
+the order, read or not. A
 dry-run never sends an order, so the engine refuses any retirement there.
 Engines before target-weight rules version 1.23.0 did not read a
 retirement at all, so a journal holding one does not replay under them.
