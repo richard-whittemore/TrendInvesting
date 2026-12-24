@@ -1394,7 +1394,11 @@ the alert resolves:
   that begins by naming the earlier one, left open, for you to close by
   hand. Only a close GitHub was asked to make and refused counts toward the
   3; a firing in which GitHub could not be reached, or had no time left, does
-  not.
+  not. A retry record in the state file that names any other alert (an
+  engine-state incident, say) or an alert this channel has no record of
+  delivering is refused: it closes nothing, the alerts are still sent, and
+  the firing fails with "the close-retry record ... is refused" until the
+  state file is moved aside as the troubleshooting table says.
 
 **Design note: a resolved issue leaves the `alert` label.** When the reporter
 resolves an issue it gives it the label `alert-resolved` and takes the `alert`

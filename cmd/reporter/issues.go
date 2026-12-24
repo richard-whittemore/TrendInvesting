@@ -390,6 +390,26 @@ func unclosedKey(key string, n int) string {
 // have tried and failed to close the issue of an alert the run forgot.
 func closeTriesKey(key string) string { return channelKey(issuesChannel, "close-tries:"+key) }
 
+// closeRetried reports whether key is of a family closeForgotten is given,
+// the only alerts whose close is retried: an account's history-unavailable
+// and restored-log-newer alerts and an instance's incomplete-read pages and
+// unreadable-record notice (report's KeyPrefix functions). It goes by family,
+// not by account, since a retry outlives the firing that forgot the alert.
+func closeRetried(key string) bool {
+	for _, family := range []string{
+		report.HistoryUnavailableKeyPrefix(""), report.RestoredLogNewerKeyPrefix(""),
+		report.IncompleteReadKeyPrefix(""), report.IncompleteReadUnreadableKeyPrefix(""),
+	} {
+		// Each prefix of an empty account or instance ends at the family's
+		// first colon: "history-unavailable:", "incomplete-read:".
+		name, _, _ := strings.Cut(family, ":")
+		if strings.HasPrefix(key, name+":") {
+			return true
+		}
+	}
+	return false
+}
+
 // open is an alert's first delivery: a new issue, unless the newest issue of
 // its key is this incident's, open, or closed by hand (no closing comment of
 // the reporter's on it), made by a send whose answer was lost. Two older
@@ -583,10 +603,22 @@ func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, s
 				due[key] = true
 			}
 		}
-		for k := range repeats {
-			if key, ok := strings.CutPrefix(k, closeTriesKey("")); ok {
-				due[key] = true
+		for _, k := range slices.Sorted(maps.Keys(repeats)) {
+			key, ok := strings.CutPrefix(k, closeTriesKey(""))
+			if !ok {
+				continue
 			}
+			// Only a forgotten family's close is ever retried, and only of
+			// an alert this tracker took: any other record (a damaged
+			// state naming an active incident) would close an
+			// unacknowledged incident's issue, so it is refused, kept and
+			// closes nothing, and the alerts are still delivered (ADR 0019,
+			// "Alerting").
+			if !closeRetried(key) || !seen[channelKey(s.name(), key)] {
+				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: it names no alert of a forgotten family that this channel delivered, so it closes nothing", s.name(), k))
+				continue
+			}
+			due[key] = true
 		}
 		for _, key := range slices.Sorted(maps.Keys(due)) {
 			drop := func() {
