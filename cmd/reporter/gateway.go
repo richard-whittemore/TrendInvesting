@@ -411,12 +411,24 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Only presentation changes for link evidence with a completed IBC login;
 	// the host's incident, routing and clocks stay the same (docs/manual/server.md,
 	// "The Gateway is logged out" and "Gateway healer"; ADR 0019, "Alerting").
+	// The title and its refusal of a hand restart stay while an adapter's loss
+	// is unrestored. The three-hour sentence is said only when a qualifying
+	// three-hour loss establishes the outage at this firing (ev.out); an
+	// incident held open without one says only what is known, that the link
+	// has not been restored, and that the Gateway keeps failing to start when
+	// the restart rule holds it.
 	if ev.ibkrUnreachable {
+		known := "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included)."
+		if !ev.out && restartOut {
+			known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
+		} else if !ev.out {
+			known = "An adapter reports a lost IBKR link that has not been restored."
+		}
 		a.Title = fmt.Sprintf("%s: IB Gateway is logged in but IBKR's servers are unreachable", host)
-		a.Body = fmt.Sprintf("IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included). The affected accounts' adapters are named in the check evidence below. Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+
+		a.Body = fmt.Sprintf("%s The affected accounts' adapters are named in the check evidence below. Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+
 			"Remedy: Do not restart the Gateway or start the affected adapters yourself. The healer may still be on its way to its own adapter start, and an adapter may be handing an order over. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only; inside a scheduled IBKR window, wait for the healer: the adapter waits and the Gateway healer restarts the Gateway when the window ends. The Gateway healer acts only when an adapter stops at the end of a scheduled window, and only on exit 3 with the restart remedy, so no row for this outage means it may not have run. "+
 			"Otherwise stop and tell the developer, and give them the healer's row for this outage. The check said: %s",
-			h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
+			known, h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
 	}
 	if ev.resetWait {
 		a = report.GatewayResetWaitAlert(host, now, said)
