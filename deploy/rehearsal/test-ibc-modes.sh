@@ -109,12 +109,17 @@ INSTALLER
   local s
   s=$(awk '/^step_gateway\(\)/,/^}/' "$here/../provision.sh" | sed -e "s#/opt/ibc#$g/ibc#g" -e "s#/var/lib/ti-gateway#$g/home#g")
   set +e
-  G_EFFECTS="$g/effects" bash -c '
+  G_EFFECTS="$g/effects" G_HOME="$g/home" bash -c '
     set -euo pipefail
     log() { :; }
     mac_mini() { return 1; }
     fix_ibc_modes() { :; }
-    fetch() { echo "fetch $*" >>"$G_EFFECTS"; }
+    fetch() { # G_SWAP_TO: the service user swaps Jts for a link to it meanwhile
+      echo "fetch $*" >>"$G_EFFECTS"
+      if test -n "${G_SWAP_TO:-}" && case $* in *ibgateway*) true;; *) false;; esac; then
+        rm -rf "$G_HOME/Jts" && ln -s "$G_SWAP_TO" "$G_HOME/Jts"
+      fi
+    }
     chown() { echo "root-chown $*" >>"$G_EFFECTS"; }
     touch() { echo "root-touch $*" >>"$G_EFFECTS"; command touch "$@"; }
     install() { echo "root-install $*" >>"$G_EFFECTS"; mkdir -p "${@: -1}"; }
@@ -137,6 +142,9 @@ expect "fresh install leaves a regular marker" yes "$(test -f "$(gdir fresh)/.in
 expect "root does not touch the marker" "" "$(grep '^root-touch.*installed-' "$work/g-fresh/effects" || true)"
 expect "root does not chown the marker" "" "$(grep '^root-chown.*installed-' "$work/g-fresh/effects" || true)"
 expect "the service user creates the marker" 1 "$(grep -c '^runuser -u ti-gateway -- .*installed-gwsha' "$work/g-fresh/effects" || true)"
+# Root creates no folder in the service user's tree: Jts is made by ti-gateway.
+expect "Jts is created by the service user" 1 "$(grep -c '^runuser -u ti-gateway -- install -d -m 0750 .*/home/Jts$' "$work/g-fresh/effects" || true)"
+expect "root creates no Jts for ti-gateway" "" "$(grep '^root-install -d -o' "$work/g-fresh/effects" || true)"
 
 # A rerun with the genuine marker present installs nothing.
 : >"$work/g-fresh/effects"
@@ -145,7 +153,8 @@ expect "rerun with the marker succeeds" 0 "$(cat "$work/status")"
 expect "rerun with the marker installs nothing" "" "$(grep -E '^(runuser|root-install|root-chown|root-touch|fetch .*ibgateway)' "$work/g-fresh/effects" || true)"
 
 # A marker that is a link to a file outside the tree is refused, whether the
-# file exists (main would skip the install) or not (main would create it).
+# file exists (a followed link would skip the install) or not (a followed
+# link would create it outside the tree).
 for kind in existing dangling; do
   mkdir -p "$outside" "$(gdir "link-$kind")"
   rm -f "$outside/$kind"
@@ -162,11 +171,14 @@ expect "the dangling link target is not created" no "$(test -e "$outside/danglin
 
 # A linked Gateway folder, or a linked Jts above it, is refused before root
 # creates, installs into or marks anything through it.
-for part in gwdir jts; do
+for part in gwdir ibgateway jts; do
   rm -rf "${outside:?}/$part"
   mkdir -p "$outside/$part" "$work/g-$part/home/Jts/ibgateway"
   if test "$part" = gwdir; then
     ln -s "$outside/$part" "$(gdir "$part")"
+  elif test "$part" = ibgateway; then
+    rmdir "$work/g-$part/home/Jts/ibgateway"
+    ln -s "$outside/$part" "$work/g-$part/home/Jts/ibgateway"
   else
     rmdir "$work/g-$part/home/Jts/ibgateway" "$work/g-$part/home/Jts"
     ln -s "$outside/$part" "$work/g-$part/home/Jts"
@@ -177,6 +189,16 @@ for part in gwdir jts; do
   expect "nothing is created, installed or chowned through a linked $part" "" "$(grep -E '^(runuser|root-install|root-chown|root-touch)' "$work/g-$part/effects" || true)"
   expect "the linked $part's target stays empty" "" "$(ls -A "$outside/$part")"
 done
+
+# Jts swapped for a link while the installer downloads is refused before
+# anything is created or installed through it.
+rm -rf "${outside:?}/swap"
+mkdir -p "$outside/swap" "$work/g-swap/home/Jts"
+G_SWAP_TO="$outside/swap" gstep swap
+expect "a Jts linked during the download is refused" 1 "$(cat "$work/status")"
+expect "the refusal names the link swapped in" 1 "$(grep -c 'symbolic link' "$work/out" || true)"
+expect "nothing is created or installed through the swapped Jts" "" "$(grep -E '^(runuser|root-install|root-chown|root-touch)' "$work/g-swap/effects" || true)"
+expect "the swapped link's target stays empty" "" "$(ls -A "$outside/swap")"
 
 # The rendered config makes the Gateway itself refuse API clients that are not
 # on the server: Tailscale's own firewall rules accept the tailnet before ufw

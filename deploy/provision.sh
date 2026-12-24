@@ -425,13 +425,19 @@ step_gateway() {
   # Jts, ibgateway, Gateway folder or marker stops the step before anything
   # is read, created or installed through it (docs/manual/server.md, "What
   # can go wrong, and what happens then").
+  # The check runs again after the download, which can take long enough for
+  # a link to be planted meanwhile; Jts itself is made by the service user, so
+  # root changes no owner or mode through a link.
   for part in "$jts" "$jts/ibgateway" "$gateway_dir" "$marker"; do
     test ! -L "$part" || die "refusing the Gateway tree: $part is a symbolic link; check what it points at, remove it by hand, and run provision.sh gateway again"
   done
   if ! test -f "$marker"; then
     local installer="$dl_cache/ibgateway-${GATEWAY_BUILD}.sh"
     fetch "$GATEWAY_URL" "$sha" "$installer"
-    install -d -o ti-gateway -g ti-gateway -m 0750 "$jts"
+    for part in "$jts" "$jts/ibgateway" "$gateway_dir" "$marker"; do
+      test ! -L "$part" || die "refusing the Gateway tree: $part is a symbolic link; check what it points at, remove it by hand, and run provision.sh gateway again"
+    done
+    (cd / && runuser -u ti-gateway -- install -d -m 0750 "$jts")
     # -q: unattended; -dir: where IBC expects <tws-path>/ibgateway/<major>.
     # Installed as the service user so nothing in the Gateway tree is root's.
     # HOME must be writable: the install4j installer writes there.
