@@ -23,8 +23,11 @@ const stallTimeout = 400 * time.Millisecond
 
 // stalledFiring checks one unanswered request per firing (alerts-and-dashboard.md,
 // "Where alerts go"). Only the request deadline advances the bubble's clock,
-// so unrelated work on a loaded runner cannot consume the send budget.
-func stalledFiring(t *testing.T, args []string, firing int, r *delayedRelay) error {
+// so unrelated work on a loaded runner cannot consume the send budget. The
+// relay stalls every request to the stalled host, so asking it again would
+// also cost a second timeout. It returns the title the stalled host was asked
+// for and the run's error.
+func stalledFiring(t *testing.T, args []string, firing int, r *delayedRelay) (string, error) {
 	t.Helper()
 	at := t0.Add(time.Hour + time.Duration(firing)*5*time.Minute)
 	var err error
@@ -37,10 +40,35 @@ func stalledFiring(t *testing.T, args []string, firing int, r *delayedRelay) err
 	if took != stallTimeout {
 		t.Errorf("firing %d with %s stalled took %s, want exactly one send timeout (%s)", firing, r.host, took, stallTimeout)
 	}
-	if got := len(r.to(r.host)); got != 1 {
-		t.Errorf("firing %d: %s was asked %d times, want exactly once", firing, r.host, got)
+	asked := phoneTitles(t, r.relay, r.host)
+	if len(asked) != 1 {
+		t.Errorf("firing %d: %s was asked %d times, want exactly once", firing, r.host, len(asked))
+		return "", err
 	}
-	return err
+	return asked[0], err
+}
+
+// stallingRelay stalls every request to host, before the headers or, with
+// stallBody, after the first byte of a successful answer.
+func stallingRelay(host string, stallBody bool) *delayedRelay {
+	return &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: host, stallAt: 1, stallRest: true, stallBody: stallBody}
+}
+
+// controlTitles is what a channel is sent at the first firing when nothing
+// stalls: every due alert.
+func controlTitles(t *testing.T, channels, host string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	r := &relay{sent: map[string][]string{}}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", channels}
+	if err := run(args, withPushover, func() time.Time { return t0.Add(time.Hour) }, io.Discard, &http.Client{Transport: r}); err != nil {
+		t.Fatal(err)
+	}
+	titles := phoneTitles(t, r, host)
+	if len(titles) < 2 {
+		t.Fatalf("control firing sent %s %d alerts, want the journal's two or more", host, len(titles))
+	}
+	return titles
 }
 
 // TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring: a channel that
@@ -59,14 +87,29 @@ func TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring(t *testing.T) {
 			dir := t.TempDir()
 			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"),
 				"-channel", "ntfy,pushover", "-send-timeout", stallTimeout.String()}
+			everything := controlTitles(t, "ntfy,pushover", tc.working)
+			var first string
 			for firing := range 2 {
-				r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: tc.stalled, stallAt: 1}
-				err := stalledFiring(t, args, firing, r)
+				r := stallingRelay(tc.stalled, false)
+				asked, err := stalledFiring(t, args, firing, r)
 				if err == nil || !strings.Contains(err.Error(), tc.channel) {
 					t.Errorf("firing %d: err = %v, want the stalled %s channel named", firing, err, tc.channel)
 				}
-				if firing == 0 && len(r.to(tc.working)) == 0 {
-					t.Errorf("the working channel took nothing while %s stalled", tc.channel)
+				// The unanswered alert stays due: the next firing asks for
+				// the same one, not the next alert in the journal.
+				if firing == 0 {
+					first = asked
+				} else if asked != first {
+					t.Errorf("firing 1 asked %s for %q, want the unanswered %q again", tc.channel, asked, first)
+				}
+				// The working channel is sent every alert at the first firing
+				// and, having taken them, nothing again at the second.
+				want := everything
+				if firing == 1 {
+					want = nil
+				}
+				if got := phoneTitles(t, r.relay, tc.working); !slices.Equal(got, want) {
+					t.Errorf("firing %d: the working channel was sent %q while %s stalled, want %q", firing, got, tc.channel, want)
 				}
 			}
 		})
@@ -76,13 +119,15 @@ func TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring(t *testing.T) {
 // delayedRelay delays one phone channel's answers while the other works.
 // A positive limit delays only the first few requests. At stallAt the
 // relay waits for the request deadline, either before the headers or,
-// with stallBody, after the first byte of a successful response.
+// with stallBody, after the first byte of a successful response; with
+// stallRest it does so for every later request to host as well.
 type delayedRelay struct {
 	*relay
 	host          string
 	delay         time.Duration
 	status, limit int
 	stallAt       int
+	stallRest     bool
 	stallBody     bool
 }
 
@@ -92,7 +137,7 @@ func (r *delayedRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	at := len(r.to(r.host))
-	if at == r.stallAt {
+	if at == r.stallAt || (r.stallRest && at > r.stallAt) {
 		_ = resp.Body.Close()
 		if r.stallBody {
 			resp.ContentLength = 100
@@ -413,11 +458,18 @@ func TestAnNtfyAnswerWhoseBodyStallsIsNoAnswer(t *testing.T) {
 	dir := t.TempDir()
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"),
 		"-channel", "ntfy", "-send-timeout", stallTimeout.String()}
+	var first string
 	for firing := range 2 {
-		r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: ntfyHost, stallAt: 1, stallBody: true}
-		err := stalledFiring(t, args, firing, r)
+		r := stallingRelay(ntfyHost, true)
+		asked, err := stalledFiring(t, args, firing, r)
 		if err == nil || !strings.Contains(err.Error(), "ntfy") || !strings.Contains(err.Error(), "the answer could not be read in full") {
 			t.Errorf("firing %d: err = %v, want an incomplete ntfy answer", firing, err)
+		}
+		// A stalled body is no answer: the same alert is asked for again.
+		if firing == 0 {
+			first = asked
+		} else if asked != first {
+			t.Errorf("firing 1 asked ntfy for %q, want the unanswered %q again", asked, first)
 		}
 	}
 }
