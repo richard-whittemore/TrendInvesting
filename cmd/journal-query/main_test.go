@@ -572,10 +572,10 @@ func TestReconcileWithTheRegistryAnchorChecksTheFinalRecordHash(t *testing.T) {
 
 // rawUnitDir is a temp directory whose name holds every raw unit count the
 // fractional-share tests forbid, so their checks can't depend on the random
-// name the test framework picks: each output row prints the journal's path,
-// which the checks remove before reading the cells.
+// name the test framework picks: each row of these reports names the
+// journal's path, which the checks remove before reading the cells.
 func rawUnitDir(t *testing.T) string {
-	return filepath.Join(t.TempDir(), "units-12500-12501-59999-72500")
+	return filepath.Join(t.TempDir(), "units-12500-12501-59999-60000-72500")
 }
 
 func TestFractionalFillsAndOrdersPrintShares(t *testing.T) {
@@ -623,7 +623,7 @@ func TestFractionalAggregationCommandsPrintShares(t *testing.T) {
 				t.Errorf("%s: %v", view, err)
 			}
 			cells := strings.ReplaceAll(out, path, "")
-			if !strings.Contains(cells, want) || strings.Contains(cells, "12501") || strings.Contains(cells, "59999") {
+			if !strings.Contains(cells, want) || strings.Contains(cells, "12501") || strings.Contains(cells, "59999") || strings.Contains(cells, "60000") {
 				t.Errorf("%s %s shares missing: %s", view, format, out)
 			}
 		}
