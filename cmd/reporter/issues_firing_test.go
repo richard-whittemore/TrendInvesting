@@ -77,7 +77,7 @@ func TestAForgottenAlertClosesItsIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	forget(prefix, seen, sent, repeats)
-	if err := closeForgotten(senders, []string{prefix}, seen, seen, sent, repeats); err != nil {
+	if err := closeForgotten(senders, []string{prefix}, seen, sent, repeats); err != nil {
 		t.Fatal(err)
 	}
 	if tr.issues[0].open {
@@ -107,7 +107,7 @@ func TestAForgottenAlertWhoseCloseFailsIsKept(t *testing.T) {
 	}
 	forget(prefix, seen, sent, repeats)
 	tr.failing = fmt.Errorf("GitHub answered 422")
-	if err := closeForgotten([]sender{s}, []string{prefix}, seen, seen, sent, repeats); err == nil {
+	if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
 		t.Fatal("a failed close is not an error")
 	}
 	if !seen[channelKey(issuesChannel, a.Key)] {
@@ -320,7 +320,7 @@ func TestAForgottenAlertWhoseCloseKeepsFailingOpensAFreshIssue(t *testing.T) {
 	}
 	forget(prefix, seen, sent, repeats)
 	tr.closeFailing = fmt.Errorf("GitHub answered 422")
-	if err := closeForgotten([]sender{s}, []string{prefix}, seen, seen, sent, repeats); err == nil {
+	if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
 		t.Fatal("a failed close is not an error")
 	}
 	// The fault is back: the run forgets nothing, yet the close is tried.
@@ -328,7 +328,7 @@ func TestAForgottenAlertWhoseCloseKeepsFailingOpensAFreshIssue(t *testing.T) {
 		if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Duration(n)*time.Hour), time.Minute, record, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := closeForgotten([]sender{s}, nil, seen, seen, sent, repeats); err == nil {
+		if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err == nil {
 			t.Fatalf("try %d: a failed close is not an error", n+1)
 		}
 	}
@@ -359,9 +359,9 @@ func TestAForgottenAlertsCloseIsRetriedWhileTheFaultIsBack(t *testing.T) {
 	}
 	forget(prefix, seen, sent, repeats)
 	tr.closeFailing = fmt.Errorf("GitHub answered 422")
-	_ = closeForgotten([]sender{s}, []string{prefix}, seen, seen, sent, repeats)
+	_ = closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats)
 	tr.closeFailing = nil
-	if err := closeForgotten([]sender{s}, nil, seen, seen, sent, repeats); err != nil {
+	if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err != nil {
 		t.Fatal(err)
 	}
 	if tr.issues[0].open || seen[channelKey(issuesChannel, a.Key)] || repeats[closeTriesKey(a.Key)] != 0 || len(repeats) > 1 {
@@ -553,12 +553,12 @@ func giveUp(t *testing.T, s *issuesSender, tr *fakeTracker, a report.Alert) (see
 	}
 	forget(prefix, seen, sent, repeats)
 	tr.closeFailing = fmt.Errorf("GitHub answered 422")
-	_ = closeForgotten([]sender{s}, []string{prefix}, seen, seen, sent, repeats)
+	_ = closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats)
 	for n := 1; n < maxCloseTries; n++ {
 		if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Duration(n)*time.Hour), time.Minute, record, nil); err != nil {
 			t.Fatal(err)
 		}
-		_ = closeForgotten([]sender{s}, nil, seen, seen, sent, repeats)
+		_ = closeForgotten([]sender{s}, nil, seen, sent, repeats)
 	}
 	tr.closeFailing = nil
 	return seen, sent, repeats
@@ -588,7 +588,7 @@ func TestAnAbandonedIssueNeverSuppressesALaterIncident(t *testing.T) {
 	}
 	// The replacement's incident clears and is resolved.
 	forget(report.HistoryUnavailableKeyPrefix("joint"), seen, sent, repeats)
-	if err := closeForgotten([]sender{s}, []string{report.HistoryUnavailableKeyPrefix("joint")}, seen, seen, sent, repeats); err != nil {
+	if err := closeForgotten([]sender{s}, []string{report.HistoryUnavailableKeyPrefix("joint")}, seen, sent, repeats); err != nil {
 		t.Fatal(err)
 	}
 	if tr.issues[1].open || tr.issues[1].labelled() {
@@ -650,7 +650,7 @@ func TestAnUntriedCloseIsNotCounted(t *testing.T) {
 				s := newIssues(tr)
 				s.records = repeats
 				fail(s, tr)
-				if err := closeForgotten([]sender{s}, []string{prefix}, seen, seen, sent, repeats); err == nil {
+				if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
 					t.Fatalf("firing %d: an untried close is not an error", n)
 				}
 			}
@@ -660,7 +660,7 @@ func TestAnUntriedCloseIsNotCounted(t *testing.T) {
 			tr.failing, tr.closeFailing = nil, nil
 			s = newIssues(tr)
 			s.records = repeats
-			if err := closeForgotten([]sender{s}, nil, seen, seen, sent, repeats); err != nil || tr.issues[0].open {
+			if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err != nil || tr.issues[0].open {
 				t.Fatalf("err=%v open=%v: the close must still be made", err, tr.issues[0].open)
 			}
 		})
@@ -696,7 +696,7 @@ func TestOnlyARefusedCloseRequestIsCounted(t *testing.T) {
 			for n := range maxCloseTries - 1 {
 				s := newIssues(tr)
 				s.records = repeats
-				if err := closeForgotten([]sender{s}, []string{prefix}, seen, seen, sent, repeats); err == nil {
+				if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
 					t.Fatalf("firing %d: a failed close is not an error", n)
 				}
 			}
@@ -729,7 +729,7 @@ func TestAnUnclosedRecordLeavesWithItsIssue(t *testing.T) {
 	for n := range maxCloseTries {
 		s := newIssues(tr)
 		s.records = repeats
-		if err := closeForgotten([]sender{s}, []string{prefix}, seen, seen, sent, repeats); err == nil {
+		if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
 			t.Fatalf("firing %d: a failed close is not an error", n)
 		}
 	}
@@ -778,7 +778,7 @@ func TestALabelRemovedAndRestoredStillLetsTheNextIncidentOpen(t *testing.T) {
 	for range maxCloseTries {
 		s := newIssues(tr)
 		s.records = repeats
-		_ = closeForgotten([]sender{s}, []string{prefix}, seen, seen, sent, repeats)
+		_ = closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats)
 	}
 	tr.closeFailing = nil
 	if repeats[unclosedKey(a.Key, 1)] != 1 {

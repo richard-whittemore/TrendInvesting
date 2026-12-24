@@ -400,9 +400,11 @@ func closeRetried(key string) bool {
 	return retriedFamily(key) != ""
 }
 
-// retriedFamily is the family name of key when it is one closeRetried
-// accepts, and "" otherwise, so a caller may print it: it is never text the
-// key brought.
+// retriedFamily is the family name of key when it is one of the four whose
+// close is retried (docs/manual/alerts-and-dashboard.md, "Alerts as GitHub
+// Issues"), and "" otherwise. The name returned is always one of the four
+// fixed names, never text the key brought, so a caller may print it
+// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 func retriedFamily(key string) string {
 	for _, family := range []string{
 		report.HistoryUnavailableKeyPrefix(""), report.RestoredLogNewerKeyPrefix(""),
@@ -610,10 +612,8 @@ func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]
 // not counted. After maxCloseTries the record is dropped all the same and
 // the issue's number is recorded as unclosed (unclosedKey), so the next
 // incident opens a fresh issue that names the one left open, and an
-// unfinished close never suppresses it. loaded is the delivery records as the
-// firing loaded them, before any delivery; a close-retry record is taken only
-// for an alert in both loaded and seen.
-func closeForgotten(senders []sender, prefixes []string, loaded, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) error {
+// unfinished close never suppresses it.
+func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) error {
 	var failures []error
 	for _, s := range senders {
 		r, ok := s.(*issuesSender)
@@ -632,23 +632,19 @@ func closeForgotten(senders []sender, prefixes []string, loaded, seen map[string
 			if !ok {
 				continue
 			}
-			// Only a forgotten family's close is ever retried, only of an
-			// alert this tracker took before the firing began, and only
-			// with a count its writer leaves: any other record (a damaged
-			// state naming another family's incident, an engine-state
-			// halt say) would close that unacknowledged incident's issue,
-			// so it is refused, kept and closes nothing, and the alerts
-			// are still delivered (ADR 0019, "Alerting"). The delivery
-			// record is judged as loaded, so this firing's own delivery of
-			// the key cannot vouch for the record. Known limit: a firing
-			// stopped after saving that delivery and before this check
-			// leaves a state that cannot be told from a legitimate retry,
-			// so the next firing closes that issue. A forgotten family's
-			// retry closes its issue even while its fault is back, as
-			// every retry does; the next firing opens a new issue.
-			delivered := channelKey(s.name(), key)
-			if count := repeats[k]; !closeRetried(key) || !loaded[delivered] || !seen[delivered] || count < 0 || count >= maxCloseTries {
-				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: it names no alert of a forgotten family that this channel delivered before this firing, or its count is not one the reporter writes, so it closes nothing", s.name(), refusedCloseRetry(key)))
+			// Only a forgotten family's close is ever retried: a record of
+			// any other family (a damaged state naming an engine-state
+			// halt, say) would close that unacknowledged incident's issue,
+			// so it is refused, kept and closes nothing, and the alerts are
+			// still delivered (ADR 0019, "Alerting";
+			// docs/manual/alerts-and-dashboard.md, "Alerts as GitHub
+			// Issues"). Known limit: a damaged record of one of the four
+			// retried families is acted on like a real retry. It closes that
+			// family's issue even if this channel never delivered it or its
+			// fault is back, and the next firing opens a new issue, so
+			// nothing goes silent.
+			if !closeRetried(key) {
+				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: it names no alert of a family whose close is retried, so it closes nothing", s.name(), refusedCloseRetry(key)))
 				continue
 			}
 			due[key] = true
