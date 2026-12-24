@@ -39,7 +39,7 @@ rehearsal use (it answers in the shapes IBKR's own `ibapi` delivers), the
 Flex reader's executions proof by its file written exactly as the reader
 writes it, and Massive by invented prices. Every account number and price is
 invented, and so is every contract number but SPY's, which is IBKR's own. The tests start one engine per scenario at a
-time and stop only that engine. Scenarios 5a, 5b and 9 also kill it (SIGKILL,
+time and stop only that engine. Scenarios 5a, 5b and 9 (twice) also kill it (SIGKILL,
 that one process) and start a second engine resumed from its log, as after a
 crash.
 
@@ -64,7 +64,7 @@ when, what happens, and what is checked. In plain words:
 | 6 | IB Gateway's socket closes just before an order is placed | The adapter stops and sends nothing, and stops again if started with nothing decided. A `relay.py resolve ... --resend` on the order's day lets it go out once; the same command the next day is refused, and nothing is sent | [paper trading](paper-trading.md), "IB Gateway closed the connection as an order went out" |
 | 7 | A fill at 10:00, then the next morning's close | The Flex reader's proof lists the 10:00 fill; the reading stands for the close with no cash drift and nothing unexplained; the engine's reconciliation is matched or explained by the fill, the account stays Normal, and the engine decides the day | [paper trading](paper-trading.md), "A paper day"; [reconciliation](reconciliation.md) |
 | 8 | The Traditional IRA's month-end rebalance, its Friday close delivered Monday | The momentum engine decides the month; every order is a whole number of shares (the one-share increment, ADR 0026, 2026-11-29) and reaches IBKR on Monday as a DAY limit order | [momentum](momentum.md), the D7-F section; [paper trading](paper-trading.md), "A paper day" |
-| 9 | The IRA starts holding a stock the month does not pick; its whole-share sell partly fills, the adapter dies before the fill's commission report arrives, the engine crashes and is resumed, IBKR delivers the same execution again with its commission, and the rest of the sell is cancelled | Exactly one fill and one fee reach the engine; nothing is bought until the cancellation ends the sell; the buys then go out in whole shares, their cash exactly the starting cash plus that one sale's proceeds less its one fee and the 1% cash buffer | [momentum](momentum.md), "Sells first" and "The buy budget"; [restart](restart.md) |
+| 9 | The IRA starts holding a stock the month does not pick; its whole-share sell partly fills, the adapter dies holding the execution before its commission report arrives, the engine crashes and is resumed, IBKR delivers the same execution again with its commission, the engine crashes again with the fill in its log and is resumed, and IBKR delivers the execution again at the next start, when the rest of the sell is cancelled | Exactly one fill and one fee reach the engine, and the resumed engine's log holds that one; no reply to any input releases a buy until the cancellation ends the sell; the buys then go out in whole shares, their cash exactly the starting cash plus that one sale's proceeds less its one fee and the 1% cash buffer | [momentum](momentum.md), "Sells first" and "The buy budget"; [restart](restart.md) |
 
 Scenario 4 is in two parts because the chain behaves differently from what
 was first expected. With the adapter simply down, Friday's close is never
@@ -92,9 +92,10 @@ over" on Tuesday instead of sent.
 - **Costs.** Scenario 7 has no interest, fee or commission adjustment, so
   the Flex reader's costs ledger plays no part (ADR 0019, amended
   2026-12-04; [reconciliation](reconciliation.md)).
-- **The IRA's data job.** Scenario 8's daily file is written as the data
-  job writes an IRA's compact stream, from a small invented universe;
-  Massive's universe and the ranker are not run.
+- **The IRA's data job.** Scenarios 8 and 9's daily files are written as
+  the data job writes an IRA's compact stream, from a small invented
+  universe (scenario 9 adds its held stock's bars itself); Massive's
+  universe and the ranker are not run.
 - **Operator instructions.** No scenario passes the engine an operator
   inbox. The engine checks an instruction's time against the real clock, so
   a kill-switch or clearance scenario on an invented date needs that check
@@ -144,7 +145,8 @@ themselves, once; `TI_REHEARSAL_ENGINE` names one already built).
    `morning(day, until)` for a 5:30 proof, a 6:05 file and the adapter, and
    the scenario's `at(day, hour, minute)` to move the one clock. Change
    IBKR only through the stand-in (`s.gateway`), the account through
-   `s.cash`, `s.held` and `s.book()`.
+   `s.cash`, `s.held` (and, for an IRA holding a stock, `s.settled`) and
+   `s.book()`.
 3. Never give any part its own date or time: every time comes from the
    scenario's clock (`adapter/ibkr/tests/scenario_harness.py`).
 4. Run it and watch it fail first where the code is wrong; then make it

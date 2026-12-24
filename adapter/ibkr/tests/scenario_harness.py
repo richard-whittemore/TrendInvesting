@@ -462,6 +462,12 @@ class Scenario:
     def released(self, input_id):
         return [d["payload"] for d in self.decisions(input_id) if d["type"] == RELEASED]
 
+    def releases(self):
+        """Every order release in the engine's log, each with the input whose reply released it, in log order."""
+        if not self.engine_log.exists():
+            return []
+        return [(i, d["payload"]) for i, ds in log_groups(self.engine_log) for d in ds if d["type"] == RELEASED]
+
     def outbox_empty(self):
         return not relay.Outbox(str(self.pending) + relay.OUTBOX_SUFFIX).load()
 
@@ -525,7 +531,6 @@ class IraScenario(Scenario):
         from test_ira_engine import month
         header = json.loads(self.engine_log.read_text().splitlines()[0])
         return month(self.run, header["configuration_hash"], header["strategy_version"])
-
 
 
 class HeldIraScenario(IraScenario):
