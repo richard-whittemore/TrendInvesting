@@ -132,18 +132,18 @@ func TestGatewayUnsavedMovedStartPagesOffSessionAtOnce(t *testing.T) {
 // its first sample forever (server.md, "The Gateway is logged out").
 func TestGatewayUnsavedRestartBaseline(t *testing.T) {
 	for _, tc := range []struct {
-		name, state        string
-		active, fail, page bool
+		name, state  string
+		active, fail bool
 	}{
-		{"first", "", false, true, true},
-		{"counter fell", `{"restarts":9,"baseline":8}`, false, true, true},
-		{"invalid", `{"restarts":1,"baseline":8}`, false, true, true},
-		{"missing baseline", `{"restarts":1}`, false, true, true},
-		{"active", "", true, true, false},
-		{"active reset", `{"restarts":9,"baseline":8}`, true, true, false},
-		{"valid below threshold", `{"restarts":1,"baseline":1}`, false, true, false},
-		{"saved", "", false, false, false},
-		{"saved reset", `{"restarts":9,"baseline":8}`, false, false, false},
+		{"first", "", false, true},
+		{"counter fell", `{"restarts":9,"baseline":8}`, false, true},
+		{"invalid", `{"restarts":1,"baseline":8}`, false, true},
+		{"missing baseline", `{"restarts":1}`, false, true},
+		{"active", "", true, true},
+		{"active reset", `{"restarts":9,"baseline":8}`, true, true},
+		{"valid below threshold", `{"restarts":1,"baseline":1}`, false, true},
+		{"saved", "", false, false},
+		{"saved reset", `{"restarts":9,"baseline":8}`, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, path, start := pagingGatewayFixture(t)
@@ -171,15 +171,11 @@ func TestGatewayUnsavedRestartBaseline(t *testing.T) {
 				if !errors.Is(err, fault) {
 					t.Fatalf("firing %d: got %v, want %v", i, err, fault)
 				}
-				want := 0
-				if tc.page {
-					want = i + 1
+				if tc.fail && !strings.Contains(err.Error(), "reporter: write state: disk full") {
+					t.Fatalf("firing %d did not identify the failed state save: %v", i, err)
 				}
-				if len(p.alerts) != want {
-					t.Fatalf("firing %d: got %d pages, want %d", i, len(p.alerts), want)
-				}
-				if tc.page && (!strings.HasPrefix(p.alerts[i].Title, "State not saved. Acknowledge by hand.") || !strings.Contains(p.alerts[i].Body, "restart baseline")) {
-					t.Fatalf("missing save warning or restart evidence: %+v", p.alerts[i])
+				if len(p.alerts) != 0 {
+					t.Fatalf("firing %d: restart count alone did not establish an outage: %+v", i, p.alerts)
 				}
 			}
 		})
@@ -328,60 +324,6 @@ func gatewaySaveStep(t *testing.T, g standInGateway, path string, at time.Time, 
 		"synthetic", sched, nil, "", nil, senders, nil, func() time.Time { return at }, policy)
 }
 
-// A failed baseline save alone cannot establish logout, even when it
-// opens an emergency (server.md, "The Gateway is logged out").
-func TestGatewayPrecautionaryPhoneInstruction(t *testing.T) {
-	g, path, at := pagingGatewayFixture(t)
-	g.unit(0, "reloading", "running")
-	phone, _, po, closeServer := emergency(t)
-	defer closeServer()
-	po.answer(200, pushoverOK)
-	n := &policyRecorder{channel: "ntfy"}
-	fault := errors.New("disk full")
-	failFirstGatewayWrites(t, 2, fault)
-	if err := gatewaySaveStep(t, g, path, at, &pagingPolicy{}, n, phone); !errors.Is(err, fault) {
-		t.Fatal(err)
-	}
-	if err := gatewaySaveStep(t, g, path, at.Add(time.Hour), &pagingPolicy{}, n, phone); err != nil {
-		t.Fatal(err)
-	}
-	got := po.received()
-	if len(got) != 2 || len(n.alerts) != 2 {
-		t.Fatalf("got %d phone pages and %d notices, want initial and reminder", len(got), len(n.alerts))
-	}
-	for i, form := range got {
-		msg := form.Get("message")
-		if form.Get("priority") != "2" || !strings.Contains(msg, report.GatewayKey("synthetic")) ||
-			!strings.Contains(form.Get("title"), "IB Gateway may be failing to start") ||
-			!strings.Contains(msg, "Check the Gateway unit and login before taking action.") {
-			t.Errorf("unsafe precautionary page: %s", msg)
-		}
-		for _, unsafe := range []string{"is logged out", "has been logged out", "keeps failing to start", "systemctl restart", "login-failures", "IBKR's website"} {
-			if strings.Contains(msg+n.alerts[i].Body, unsafe) {
-				t.Errorf("precaution contains %q", unsafe)
-			}
-		}
-	}
-}
-
-// A precaution must never replace the guarded remedy for a lost link
-// (server.md, "Gateway healer").
-func TestGatewayPrecautionKeepsUnreachableRemedy(t *testing.T) {
-	g, path, at := pagingGatewayFixture(t)
-	g.unit(0, "reloading", "running")
-	g.adapter(stamp(at.Add(-5*time.Minute), linkLost))
-	p := &policyRecorder{channel: "pushover"}
-	fault := errors.New("disk full")
-	failStateWrites(t, fault)
-	if err := gatewaySaveStep(t, g, path, at, &pagingPolicy{}, p); !errors.Is(err, fault) {
-		t.Fatal(err)
-	}
-	if len(p.alerts) != 1 || !strings.Contains(pushoverMessage(p.alerts[0]), "Do not restart the Gateway") ||
-		strings.Contains(p.alerts[0].Body, "keeps failing to start") {
-		t.Fatalf("unconfirmed start failure with a lost link: %+v", p.alerts)
-	}
-}
-
 // Fail file sync before rename, then let later saves in the same firing succeed.
 func failFirstGatewayWrites(t *testing.T, count int, fault error) {
 	t.Helper()
@@ -420,52 +362,8 @@ func TestGatewayLateSaveOfIneligibleDelivery(t *testing.T) {
 	step(tuesday(6, 25), nil, 2)
 }
 
-// A stop after the session cursor write must leave the two-quiet-sample
-// recovery replayable (server.md, "The Gateway is logged out").
-func TestGatewayRestartAfterQuietCursorSave(t *testing.T) {
-	g, path, at := pagingGatewayFixture(t)
-	g.ibc()
-	g.unit(0, "reloading", "running")
-	p := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "incidents"}}
-	step := func(minutes int) error {
-		return gatewaySaveStep(t, g, path, at.Add(time.Duration(minutes)*time.Minute), nil, p)
-	}
-	fault := errors.New("disk full")
-	failFirstGatewayWrites(t, 2, fault)
-	if err := step(0); !errors.Is(err, fault) || len(p.alerts) != 1 {
-		t.Fatalf("opening page count=%d err=%v", len(p.alerts), err)
-	}
-	g.unit(0, "active", "running")
-	if err := step(5); err != nil || len(p.resolutions) != 0 {
-		t.Fatalf("first quiet sample: resolutions=%v err=%v", p.resolutions, err)
-	}
-	saved := syncFile
-	func() {
-		const stop = "stop after cursor save"
-		defer func() {
-			syncFile = saved
-			if r := recover(); r != stop {
-				t.Fatalf("expected stop after cursor save, got %v", r)
-			}
-		}()
-		syncFile = func(f *os.File) error {
-			if f.Name() == filepath.Dir(path) {
-				panic(stop)
-			}
-			return saved(f)
-		}
-		_ = step(10)
-	}()
-	if err := step(65); err != nil {
-		t.Fatal(err)
-	}
-	if len(p.alerts) != 1 || len(p.resolutions) != 1 || p.resolutions[0] != report.GatewayKey("synthetic") {
-		t.Fatalf("after restart: pages=%d resolutions=%v, want one page and one resolution", len(p.alerts), p.resolutions)
-	}
-}
-
-// A failed baseline save can overlap a completed login, but cannot
-// displace an unresolved logout (server.md, "The Gateway is logged out").
+// A failed rebase cannot resolve a journal outage or suppress its due
+// reminder. A completed login still resolves it (server.md, "The Gateway is logged out").
 func TestGatewayBaselineSaveDuringJournalOutage(t *testing.T) {
 	for _, recovered := range []bool{true, false} {
 		name := "unresolved logout"
@@ -476,15 +374,12 @@ func TestGatewayBaselineSaveDuringJournalOutage(t *testing.T) {
 			g, path, _ := pagingGatewayFixture(t)
 			g.logout()
 			g.unit(9, "active", "running")
-			p := &policyRecorder{channel: "pushover"}
-			step := func(at time.Time, fault error) {
-				t.Helper()
-				if err := gatewaySaveStep(t, g, path, at, &pagingPolicy{}, p); !errors.Is(err, fault) {
-					t.Fatalf("%v: got %v, want %v", at, err, fault)
+			p := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "incidents"}}
+			for _, at := range []time.Time{tuesday(9, 0), tuesday(9, 10)} {
+				if err := gatewaySaveStep(t, g, path, at, nil, p); err != nil {
+					t.Fatal(err)
 				}
 			}
-			step(tuesday(9, 0), nil)
-			step(tuesday(9, 10), nil)
 			if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Title, "is logged out") {
 				t.Fatalf("opening logout page: %+v", p.alerts)
 			}
@@ -494,51 +389,63 @@ func TestGatewayBaselineSaveDuringJournalOutage(t *testing.T) {
 			}
 			g.unit(0, "reloading", "running")
 			fault := errors.New("disk full")
-			failFirstGatewayWrites(t, 2, fault)
-			step(tuesday(10, 5), fault)
-			h, err := loadHostGateway(path)
-			if err != nil || h.StartFailing != recovered {
-				t.Errorf("saved failing start=%v, want %v, err=%v", h.StartFailing, recovered, err)
+			failStateWrites(t, fault)
+			err := gatewaySaveStep(t, g, path, tuesday(10, 10), nil, p)
+			if !errors.Is(err, fault) || !strings.Contains(err.Error(), "reporter: write state: disk full") {
+				t.Fatalf("missing state save error: %v", err)
 			}
-			g.unit(0, "active", "running")
-			step(tuesday(10, 10), nil)
-			if len(p.alerts) != 2 {
-				t.Fatalf("want one hourly reminder, got %+v", p.alerts)
+			if recovered {
+				if len(p.alerts) != 1 || len(p.resolutions) != 1 || p.resolutions[0] != report.GatewayKey("synthetic") {
+					t.Fatalf("after login: pages=%d resolutions=%v", len(p.alerts), p.resolutions)
+				}
+				return
+			}
+			if len(p.alerts) != 2 || len(p.resolutions) != 0 {
+				t.Fatalf("expected a reminder and no resolution: pages=%d resolutions=%v", len(p.alerts), p.resolutions)
 			}
 			a := p.alerts[1]
-			if recovered {
-				if !strings.Contains(a.Title, "may be failing to start") || strings.Contains(pushoverMessage(a), "systemctl restart") {
-					t.Errorf("unsafe reminder after login: %s", pushoverMessage(a))
-				}
-			} else if !strings.Contains(a.Title, "is logged out") || strings.Contains(a.Body, "keeps failing to start") {
-				t.Errorf("lost logout evidence: %+v", a)
+			if !strings.HasPrefix(a.Title, "State not saved. Acknowledge by hand.") || !strings.Contains(a.Title, "is logged out") || strings.Contains(a.Body, "keeps failing to start") {
+				t.Errorf("lost save warning or logout evidence: %+v", a)
 			}
 		})
 	}
 }
 
-// A failed unit check is still evidence on a precautionary reminder
-// (server.md, "The Gateway is logged out").
-func TestGatewayPrecautionReminderKeepsSampleFailure(t *testing.T) {
+// A confirmed start failure stays open through a counter reset and a
+// failed unit check (server.md, "The Gateway is logged out").
+func TestGatewayRestartReminderAfterRebase(t *testing.T) {
 	g, path, at := pagingGatewayFixture(t)
-	g.unit(0, "reloading", "running")
+	g.ibc()
 	p := &policyRecorder{channel: "ntfy"}
-	fault := errors.New("disk full")
-	failFirstGatewayWrites(t, 2, fault)
-	if err := gatewaySaveStep(t, g, path, at, nil, p); !errors.Is(err, fault) {
+	step := func(minutes int) error {
+		return gatewaySaveStep(t, g, path, at.Add(time.Duration(minutes)*time.Minute), nil, p)
+	}
+	g.unit(0, "active", "running")
+	if err := step(0); err != nil {
 		t.Fatal(err)
 	}
+	g.unit(gatewayRestartsPage, "activating", "start")
+	if err := step(5); err != nil {
+		t.Fatal(err)
+	}
+	if err := step(15); err != nil || len(p.alerts) != 1 {
+		t.Fatalf("opening page count=%d err=%v", len(p.alerts), err)
+	}
+	g.unit(0, "activating", "start")
+	fault := errors.New("disk full")
+	failStateWrites(t, fault)
+	if err := step(75); !errors.Is(err, fault) {
+		t.Fatal(err)
+	}
+	if len(p.alerts) != 2 || !strings.Contains(p.alerts[1].Body, "keeps failing to start: it has not yet been quiet for two firings in a row") {
+		t.Errorf("rebase lost the failing-start evidence: %+v", p.alerts)
+	}
 	g.flag("systemctl-fail", true)
-	if err := gatewaySaveStep(t, g, path, at.Add(time.Hour), nil, p); err == nil {
-		t.Fatal("expected a failed systemd sample")
+	if err := step(80); !errors.Is(err, fault) {
+		t.Fatal(err)
 	}
-	if len(p.alerts) != 2 {
-		t.Fatalf("got %d pages, want a page and reminder", len(p.alerts))
-	}
-	body := p.alerts[1].Body
-	if !strings.Contains(body, "systemd could not be asked") || !strings.Contains(body, "two quiet checks") ||
-		strings.Contains(body, "keeps failing to start") {
-		t.Errorf("precautionary reminder lost evidence or asserted a failure: %s", body)
+	if len(p.alerts) != 3 || !strings.Contains(p.alerts[2].Body, "keeps failing to start; systemd could not be asked") {
+		t.Errorf("failed sample lost the failing-start evidence: %+v", p.alerts)
 	}
 }
 

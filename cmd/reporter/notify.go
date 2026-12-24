@@ -1011,7 +1011,7 @@ func cutRunes(text string, limit int) string {
 
 // pushoverMessage is Pushover's short page for an alert
 // (docs/manual/alerts-and-dashboard.md, "Pushover details"), in order: the
-// title (the account and its state), what to do now (report.WhatToDoAbout, the
+// title (the account and its state), what to do now (report.WhatToDo, the
 // alert's manual row's instruction), where the full text is
 // (pushoverFullTextLine), and the alert key with its account. The body is
 // not sent: cut at Pushover's 1024 characters, a long page lost the
@@ -1042,7 +1042,7 @@ func (p *pushoverSender) send(a report.Alert, repeat int) error {
 	// What to do and the priority come from the alert as raised; only the
 	// text the phone shows is masked (docs/manual/alerts-and-dashboard.md,
 	// "Account numbers on the phone").
-	do := phoneCopy(report.Alert{Body: report.WhatToDoAbout(a), AccountID: a.AccountID}, p.account).Body
+	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a), AccountID: a.AccountID}, p.account).Title
 	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
 	a = phoneCopy(a, p.account)
 	form := url.Values{

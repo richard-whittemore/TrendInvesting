@@ -136,7 +136,6 @@ var reporterTitles = []string{
 	"%s: the daily summary has no channel: name your own ntfy server",
 	"%s: %s session used by another login",
 	"%s: IB Gateway is logged in but IBKR's servers are unreachable",
-	"%s: IB Gateway may be failing to start",
 }
 
 // TestTheReportersOwnTitlesWhatToDoIsInTheirOwnRow: each of the reporter's
@@ -145,9 +144,6 @@ var reporterTitles = []string{
 func TestTheReportersOwnTitlesWhatToDoIsInTheirOwnRow(t *testing.T) {
 	root := repoRoot(t)
 	read, _ := titlesIn(parseDir(t, filepath.Join(root, "cmd", "reporter")))
-	if !slices.Contains(read, "%s: IB Gateway may be failing to start") {
-		t.Error("the reporter's Gateway precaution title must be readable by the audit")
-	}
 	for _, title := range read {
 		if title != "%s: daily summary %s" && !slices.Contains(reporterTitles, title) {
 			t.Errorf("cmd/reporter sets the title %q, which reporterTitles does not list", title)

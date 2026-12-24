@@ -172,10 +172,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a quiet period ends early and the
   reporter cannot save the revised escalation time, it skips only the delay.
-  For “IB Gateway may be failing to start”, check the unit and login before
-  acting. This advice also applies to reminders while the restart count
-  is below the threshold and logout remains unconfirmed. A page can repeat
-  at every eligible check until its delivery is saved. Saving corrected
+  If the reporter cannot save the restart baseline, the check fails.
+  [Check the Gateway unit by hand](docs/manual/server.md#the-gateway-is-logged-out)
+  until saves work again. A page can repeat at every eligible check
+  until its delivery is saved. Saving corrected
   delivery times restores the reminder interval immediately, even for
   channels still waiting to send in that check.
   Acknowledge each [save warning](docs/manual/alerts-and-dashboard.md#paging-invariant)
