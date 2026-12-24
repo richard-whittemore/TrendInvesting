@@ -671,20 +671,48 @@ printf '\000buildinfo.Version=new-build-2\000' >>"$work/dist/ti-engine"
 refuse_engine_stamp 'engine with a longer stamp and bare BUILD text' new-build-2
 cp "$work/stamped-engine" "$work/dist/ti-engine"
 printf '\000buildinfo.Version=another-build\000' >>"$work/dist/ti-engine"
-refuse_engine_stamp 'engine with two distinct stamps' 'none or more than one'
+refuse_engine_stamp 'engine with two distinct stamps' 'more than one distinct stamp'
+# A partial result cannot prove a single build (server.md, "Installing a build").
+mkdir "$work/sort-error"
+cat >"$work/sort-error/sort" <<'STUB'
+#!/bin/bash
+if test "$1" != -u; then exec "$REAL_SORT" "$@"; fi
+head -n 1
+exit 2
+STUB
+chmod +x "$work/sort-error/sort"
+REAL_SORT=$(command -v sort) PATH="$work/sort-error:$PATH" refuse_engine_stamp 'sort failed after the matching stamp' 'check failed'
+mkdir "$work/grep-error"
+cat >"$work/grep-error/grep" <<'STUB'
+#!/bin/bash
+case $1 in -v*) exit 2 ;; esac
+exec "$REAL_GREP" "$@"
+STUB
+chmod +x "$work/grep-error/grep"
+cp "$work/stamped-engine" "$work/dist/ti-engine"
+REAL_GREP=$(command -v grep) PATH="$work/grep-error:$PATH" refuse_engine_stamp 'stamp validation grep failed' 'check failed'
 cp "$work/unstamped-engine" "$work/dist/ti-engine"
 refuse_engine_stamp 'engine with only bare BUILD text' none
+printf '\000otherbuildinfo.Version=new-build\000' >>"$work/dist/ti-engine"
+refuse_engine_stamp 'engine with a prefixed symbol' malformed
+for engine in unstamped-engine stamped-engine; do
+  cp "$work/$engine" "$work/dist/ti-engine"
+  printf '\000buildinfo.Version=new-build' >>"$work/dist/ti-engine"
+  refuse_engine_stamp "$engine with an unterminated stamp at EOF" malformed
+done
 # A stamp ends at a delimiter the linker leaves (NUL, white space or a
 # quote): one running on into other text is not BUILD.
 for tail in '+other' '/other' ':x'; do
   cp "$work/unstamped-engine" "$work/dist/ti-engine"
   printf '\000buildinfo.Version=new-build%s\000' "$tail" >>"$work/dist/ti-engine"
-  refuse_engine_stamp "engine stamped new-build$tail" 'none or more than one'
+  refuse_engine_stamp "engine stamped new-build$tail" malformed
 done
 cp "$work/unstamped-engine" "$work/dist/ti-engine"
 printf '\000buildinfo.Version=new-build\000buildinfo.Version=new-build+x\000' >>"$work/dist/ti-engine"
-refuse_engine_stamp 'engine with BUILD and a stamp running past it' 'none or more than one'
+refuse_engine_stamp 'engine with BUILD and a stamp running past it' malformed
 mv "$work/stamped-engine" "$work/dist/ti-engine"
+# The linker records the same value twice (server.md, "Installing a build").
+printf 'github.com/richard-whittemore/TrendInvesting/internal/buildinfo.Version=new-build"' >>"$work/dist/ti-engine"
 printf 'old engine\n' >"$bin/ti-engine"
 printf 'old-build\n' >"$bin/BUILD"
 # A hard link models the old inode held open by a running engine.

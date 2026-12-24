@@ -143,11 +143,17 @@ non-empty ASCII line, contain only letters, digits, dots, underscores or
 hyphens, and be at most 64 characters, with an optional final newline.
 The services step checks this and any installed `bin/BUILD`. Before installing
 any files, it requires the staged engine to carry exactly one distinct
-`buildinfo.Version` stamp whose value equals `BUILD`. A stamp must end where
-the linker ends it (a NUL byte, white space or a quote); one that runs on
-into other text, such as `new-build+other`, is refused rather than read as
-`new-build`, and `ti-release` reads stamps the same way. The refusal names
-the stamp it found, or says there was none or more than one.
+`buildinfo.Version` stamp whose value equals `BUILD`. The linker can record
+the same value twice. The symbol must start a line or follow a byte other
+than an ASCII letter, digit or underscore, as in `/internal/buildinfo.Version=`.
+Every value must end at a NUL, space, tab, carriage return, newline, single
+or double quote, or backtick. End of file does not count. Even beside a
+valid stamp, `otherbuildinfo.Version=new-build`, `new-build+other` as a
+value, or a missing delimiter makes the build malformed.
+`ti-release` reads stamps the same way. On refusal, services names the
+mismatched value or reports `none`, `more than one distinct stamp` or
+`malformed`. If it cannot complete the check, it reports `check failed`.
+
 A selected program missing from a data-only install (no
 `BUILD`, no `checksums.txt`) leaves an installed copy in place; one a build's
 `checksums.txt` lists but that is missing stops the install (above). With no copy installed,
@@ -314,15 +320,51 @@ The server has no Go and does not update itself. To put a fix on it, merge it: a
 | `WARNING: <tag>'s, but the engine is <build>` | an older `ti-release` or a hand copy put another build's `operator` beside the engine | do not approve a fresh run with it. Run `sudo ti-release <the current tag>` again: it puts the right one back if a kept build is shown to have it. Otherwise put the engine's own `operator` there by hand (below) |
 | `no operator is installed` | there is none | it comes with `--engine` |
 
-**To compare `operator` with the engine,** ask each program which build it is. Both carry the stamp they were built with:
+**To compare `operator` with the engine,** run this from the root of an
+up-to-date checkout on the server. It loads the installer's stamp check
+without running any provisioning step.
 
 ```sh
-for p in ti-engine operator; do
-  echo "$p: $(LC_ALL=C grep -aoE 'buildinfo\.Version=[A-Za-z0-9._-]+' /opt/trend-investing/bin/$p | sort -u)"
-done
+bash -e -o pipefail <<'CHECK'
+. deploy/provision.sh
+bin=/opt/trend-investing/bin
+engine=$(build_stamp "$bin/ti-engine") || { echo "ti-engine: ${engine:-check failed}" >&2; exit 1; }
+echo "ti-engine: $engine"
+operator=$(build_stamp "$bin/operator") || { echo "operator: ${operator:-check failed}" >&2; exit 1; }
+echo "operator: $operator"
+test "$engine" = "$operator" || exit 1
+echo "Stamps match"
+CHECK
 ```
 
-If each line names one build and it is the same one, they are from the same build. `ti-release --status` is stricter: when a kept build has the same engine, it compares `operator` with that build's copy byte for byte, and it reads the stamps only when no kept build has it, and then `bin/BUILD` must name that build too. So if `--status` still says UNPROVED when the stamps match, the installed `operator` may be damaged or altered: run `sudo ti-release <the current tag>`, which puts the right copy back if a kept build has it, and look at `--status` again. Approve only when the stamps match, `--status` shows no `UNPROVED` or `WARNING`, and the installed `operator`'s SHA-256 is the one the engine's release lists (`--status` does not say whether it compared the bytes or only the stamps): download `checksums.txt` from the GitHub release the engine's line names and compare its `operator` line with `sha256sum /opt/trend-investing/bin/operator`. An engine that is not from a release has no `checksums.txt`: put an `operator` built from its commit there by hand, as below. The stamps alone cannot show altered bytes. A `WARNING` is handled as its own row in the table says. If `--status` still shows `UNPROVED`, or the SHA-256 differs, put a verified `operator` there by hand, as below: once that is done and the stamps match, you can approve even if `--status` still says UNPROVED (`bin/BUILD` may be the part that is wrong). If they differ, or a line names no build or more than one, do not approve a fresh run with this `operator`. At an approved upgrade, `sudo ti-release --engine <tag>` replaces both. To keep the engine, download `operator` and `checksums.txt` from the GitHub release the engine's line names, and check that `sha256sum operator` is the sum `checksums.txt` gives. That catches only a damaged download, so download `attestation.sigstore.json` from the same release too and check the build attestation, as `ti-release` does:
+**Do not approve a fresh run unless the command succeeds and prints
+`Stamps match`.** Both programs must pass the check in “Installing a build”
+and name the same build. A truncated stamp fails even if its remaining text
+matches the other program.
+
+Matching stamps alone cannot show altered bytes. When a kept build has
+the same engine, `ti-release --status` compares `operator` with that build's
+copy byte for byte. Otherwise it checks both stamps against `bin/BUILD`.
+Follow the table above for any warning. If the stamps match but the status
+says `UNPROVED`, run `sudo ti-release <the current tag>` to restore the right
+copy if a kept build has it, then check the status and stamps again.
+
+Before approval, check for a clear status (no `WARNING` or `UNPROVED`).
+For a released engine, also download `checksums.txt` from the GitHub release
+the engine's line names and compare its `operator` line with
+`sha256sum /opt/trend-investing/bin/operator`. If the sum differs, the
+status still says `UNPROVED`, or the engine has no release, put a verified
+`operator` there by hand as described below. After that replacement, repeat
+the stamp check. Only if it succeeds can you approve despite a remaining
+`UNPROVED` (`bin/BUILD` may be wrong). An unfinished engine install still
+requires the recovery in the table above.
+
+At an approved upgrade, `sudo ti-release --engine <tag>` replaces both.
+To keep the engine, download `operator` and `checksums.txt` from the GitHub
+release the engine's line names, and check that `sha256sum operator` is
+the sum `checksums.txt` gives. That catches only a damaged download, so
+download `attestation.sigstore.json` from the same release too and check
+the build attestation as `ti-release` does.
 
 ```sh
 build=v1.2.3   # the release the engine's line names
