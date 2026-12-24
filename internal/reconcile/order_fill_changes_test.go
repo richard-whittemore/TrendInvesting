@@ -86,12 +86,14 @@ func oneDollarBuy(client, id string, quantity int64, commission float64, minute 
 }
 
 // randomFills is n synthetic partial fills drawn from r: up to three
-// orders interleaved, one of them with no client order ID, both sides,
-// whole and fractional quantity scales, fills reported out of the order they
-// were made, several in one second, zero commissions, sub-cent commissions,
-// rebates (negative commissions), and commissions and prices large enough
-// that an order's running commission or a fill's value no longer fits a
-// book's cents.
+// orders interleaved, both sides, whole and fractional quantity scales, fills
+// reported out of the order they were made, several in one second, zero and
+// sub-cent commissions, and commissions and prices large enough that an
+// order's running commission or a fill's value no longer fits a book's cents.
+// It also draws inputs event.TargetWeightFillPayload.Validate refuses before
+// any fill is booked (an empty client order ID, a negative commission, a
+// sub-second FilledAt): deliberately wider than the journal admits, so the
+// two bookings are compared on more than the valid domain.
 func randomFills(r *rand.Rand, n int) []event.TargetWeightFillPayload {
 	commissions := []float64{0, 0, 0.004, 0.0049, 0.005, 0.35, 1.2345, -0.004, -0.005, -0.35, 3e16, 4.6e16, -4.6e16}
 	clients := []string{"tw-0", "tw-1", ""}
