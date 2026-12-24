@@ -573,8 +573,8 @@ record the closure again. If `retraction_<date>.json` exists,
 With the name free it writes the current time. It neither checks published
 files nor prevents a job publishing while the recording is missing.
 
-**If someone already moved or replaced it**, stop the data timers for
-both accounts and let running jobs finish. Allow no starts by hand or
+**If someone already moved or replaced it**, stop every data timer
+(`ti-data.timer` and each `ti-data@*.timer`) and let running jobs finish. Allow no starts by hand or
 warm-ups for the old runs. Then stop for a person, who stops delivery
 before any further change or restart.
 
