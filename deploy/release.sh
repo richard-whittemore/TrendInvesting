@@ -1740,14 +1740,21 @@ restore_kept() {
 # programs equal them: drop them, so the next upgrade keeps whatever is
 # installed then (provision.sh services may install a newer one meanwhile)
 # instead of restoring these. That holds for a program this run left alone too:
-# what is installed is what the next run must be able to put back.
+# what is installed is what the next run must be able to put back. A copy that
+# cannot be removed keeps its checksum, so it can still be checked, and the
+# call fails once every copy has been tried.
 drop_kept() {
-  local p k
+  local p k left=0
   for p in $programs; do
     k=$releases/$1/$(kept_name "$p")
-    if test -f "$k"; then rm -f "$k" || log "WARNING: could not remove the kept copy $k; remove it by hand before the next upgrade"; fi
+    if test -f "$k" && ! rm -f "$k"; then
+      log "WARNING: could not remove the kept copy $k, so it and its checksum were left; remove both by hand before the next upgrade"
+      left=1
+      continue
+    fi
     rm -f "$k.sha256" || true
   done
+  test "$left" = 0
 }
 
 # restored_kept NAME: every program the unfinished run's mark names that NAME
@@ -1800,14 +1807,15 @@ put_back() {
       if operator_source >/dev/null; then
         match_operator || engine_restored=0
       else
-        log "ALERT: no operator was kept with the engine put back, so the installed operator may not match it; do not approve a fresh run with it (docs/manual/server.md, Installing a release)"
+        put_back_unfinished="the operator may not match the engine put back"
+        log "ALERT: no operator was kept with the engine put back, so the installed operator may not match it; do not approve a fresh run with it until sudo ti-release --engine <tag> completes (docs/manual/server.md, Installing a release)"
       fi
     fi
     if test "$engine_restored" = 1; then
       if flush_engine; then
         rm -f "$releases/.engine-before/pending" || engine_restored=0
       else
-        put_back_unfinished="the engine could not be forced to disk"
+        put_back_unfinished+="${put_back_unfinished:+, }the engine could not be forced to disk"
         log "WARNING: the engine put back could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished; check the disk, then run $remedy at the approved fresh run"
       fi
     fi
@@ -1841,17 +1849,20 @@ put_back() {
     put_back_unfinished+="${put_back_unfinished:+, }the programs could not be forced to disk"
     log "WARNING: the programs put back could not be forced to disk, so the copies kept with $1 were left and $releases/installing is kept, and the next --rollback will be refused; check the disk, then run $remedy"
   else
-    drop_kept "$1"
+    drop_kept "$1" || put_back_unfinished+="${put_back_unfinished:+, }a copy kept with $1 could not be removed"
     if flush "$releases/$1"; then
-      rm -f "$releases/installing" || log "WARNING: could not remove $releases/installing, so the next --rollback will be refused"
+      if ! rm -f "$releases/installing"; then
+        put_back_unfinished+="${put_back_unfinished:+, }$releases/installing could not be removed"
+        log "WARNING: could not remove $releases/installing, so the next --rollback will be refused; run $remedy"
+      fi
     else
       put_back_unfinished+="${put_back_unfinished:+, }the build folder could not be forced to disk"
       log "WARNING: the folder $releases/$1 could not be forced to disk after its kept copies were removed, so $releases/installing is kept and the next --rollback will be refused; check the disk, then run $remedy"
     fi
   fi
   if ! restart_dashboard_verified; then
-    put_back_unfinished+="${put_back_unfinished:+, }the dashboard is not active"
-    log "WARNING: the dashboard is still not active on $1: check journalctl -u ti-dashboard"
+    put_back_unfinished+="${put_back_unfinished:+, }the dashboard could not be confirmed active"
+    log "WARNING: the dashboard could not be confirmed active on $1 (it failed, or systemctl could not restart or ask about it), and nothing pages for it: check journalctl -u ti-dashboard"
   fi
 }
 
@@ -1985,7 +1996,7 @@ if test "$settled" != "$state_current"; then
     die "ALERT: the last run died as it recorded $settled, and the installed ${lost%% *} is not the copy kept with $settled ($releases/$settled/$(kept_name "${lost%% *}")): ${lost#* } (it may have been lost, removed or replaced since). The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Stop and ask the owner to decide which ${lost%% *} should be installed (docs/manual/server.md, After an install or rollback that died)"
   fi
   flush_finished "$settled" || die "the last run died as it recorded $settled, and its programs could not be forced to disk, so the copies kept with $settled were left, the records still name $state_current and $releases/installing is kept; nothing changed. Check the disk, then run ti-release again"
-  drop_kept "$settled"
+  drop_kept "$settled" || true
   # The copies are gone from the disk before current names the build, as in
   # put_back, or a power cut could bring them back for a later failed install.
   flush "$releases/$settled" || die "ALERT: the last run died as it recorded $settled, and the folder $releases/$settled could not be forced to disk after the copies kept with it were removed, so the records still name $state_current and $releases/installing is kept. Check the disk, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
@@ -2333,7 +2344,7 @@ fi
 write_state previous "$cur" || exit 1
 # Before $prev is the current build: keep_uncarried never replaces a copy kept
 # with that one, so a later failed install would put these old ones back.
-drop_kept "$prev"
+drop_kept "$prev" || true
 # The copies are gone from the disk before current names the build, as in
 # put_back and the settle step, or a power cut could bring them back.
 flush "$releases/$prev" || die "ALERT: the folder $releases/$prev could not be forced to disk after the copies kept with it were removed, so the records still name $cur and $releases/installing is kept: the rollback counts as unfinished. Check the disk, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
