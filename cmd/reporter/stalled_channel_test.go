@@ -90,17 +90,28 @@ func TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring(t *testing.T) {
 }
 
 // delayedRelay delays one phone channel's answers while the other works.
-// A positive limit delays only the first few requests.
+// A positive limit delays only the first few requests. At stallAt the
+// relay waits for the request's deadline without answering.
 type delayedRelay struct {
 	*relay
 	host          string
 	delay         time.Duration
 	status, limit int
+	stallAt       int
 }
 
 func (r *delayedRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := r.relay.RoundTrip(req)
-	if req.URL.Host == r.host && (r.limit == 0 || len(r.to(r.host)) <= r.limit) {
+	if req.URL.Host != r.host {
+		return resp, err
+	}
+	at := len(r.to(r.host))
+	if at == r.stallAt {
+		_ = resp.Body.Close()
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	if r.limit == 0 || at <= r.limit {
 		time.Sleep(r.delay)
 		resp.StatusCode = r.status
 		resp.Status = fmt.Sprintf("%d %s", r.status, http.StatusText(r.status))
@@ -200,6 +211,46 @@ func TestTwoSlowAnswersSetAsideOnlyThatChannelForOneFiring(t *testing.T) {
 				t.Errorf("next firing sent %v, want %v, and repeated %d healthy deliveries", got, want, len(next.to(tc.healthy)))
 			}
 		})
+	}
+}
+
+// After a slow success, one unanswered request still stops the channel
+// immediately. Only the success stays delivered on that channel
+// (alerts-and-dashboard.md, "Where alerts go"; ADR 0019, "Alerting").
+func TestSlowSuccessThenNoAnswerSetsAsideOnlyThatChannelForOneFiring(t *testing.T) {
+	at := t0.Add(25 * time.Hour)
+	control := &relay{sent: map[string][]string{}}
+	if err := phoneFiring(t, t.TempDir(), at, control); err != nil {
+		t.Fatal(err)
+	}
+	want := phoneTitles(t, control, ntfyHost)
+	healthy := phoneTitles(t, control, poHost)
+	if len(want) < 3 || count(healthy, phoneUnit+" failed") != 1 {
+		t.Fatalf("need later alerts and a failed-unit page, got %v and %v", want, healthy)
+	}
+
+	dir := t.TempDir()
+	r := &delayedRelay{
+		relay: &relay{sent: map[string][]string{}}, host: ntfyHost,
+		delay: 2 * phoneTimeout / 3, status: http.StatusOK, limit: 1, stallAt: 2,
+	}
+	err := phoneFiring(t, dir, at, r)
+	if err == nil || !strings.Contains(err.Error(), "not tried: ntfy failed earlier in this firing") {
+		t.Errorf("err = %v, want later requests skipped for no answer", err)
+	}
+	if got := phoneTitles(t, r.relay, ntfyHost); !slices.Equal(got, want[:2]) {
+		t.Errorf("ntfy attempted %v, want only %v", got, want[:2])
+	}
+	if got := phoneTitles(t, r.relay, poHost); !slices.Equal(got, healthy) {
+		t.Errorf("Pushover got %v, want %v", got, healthy)
+	}
+
+	next := &relay{sent: map[string][]string{}}
+	if err := phoneFiring(t, dir, at.Add(5*time.Minute), next); err != nil {
+		t.Fatal(err)
+	}
+	if got := phoneTitles(t, next, ntfyHost); !slices.Equal(got, want[1:]) || len(next.to(poHost)) != 0 {
+		t.Errorf("next firing sent %v, want %v, and repeated %d Pushover deliveries", got, want[1:], len(next.to(poHost)))
 	}
 }
 

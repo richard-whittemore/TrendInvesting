@@ -833,6 +833,18 @@ The delivery rules:
   stays slow, that can take several runs; an alert whose cause has ended in
   the meantime is not sent.
 
+  **Known limits.** The reporter sets a phone channel aside for one firing
+  and tries alerts in the same order each firing. If the same first alerts
+  keep failing slowly, later alerts on that channel, such as a Halted alert
+  or a failed-unit page, can wait several firings. With both phone channels
+  set aside, an overdue-order warning that clears before the next firing
+  may never reach your phone. GitHub and the dashboard still carry it.
+  Error responses that arrive just under half the timeout don't count
+  toward the two slow answers. Many such errors can still use up most of
+  the service's four minutes in one firing. A planned capital-safety
+  follow-up will send urgent and new incidents first after a set-aside
+  and address the time spent waiting for those errors.
+
   GitHub stops for the run on a failed listing, a deadline, a rate limit,
   a server error or a request that gets no answer. A 4xx answer to one
   delivery other than a rate limit fails only that delivery. All GitHub
