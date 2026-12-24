@@ -161,7 +161,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   compared to the cent. The joint account's is not yet: its engine can compare
   it, but its adapter still sends an account snapshot without cash. A
   cash-only difference can wait for Flex without changing the account's
-  state ([`pending-cash-read`](docs/manual/reconciliation.md)). A bounded
+  state ([`pending-cash-read`](docs/manual/reconciliation.md)). While it
+  waits, less cash than the book refuses every buy, and more cash is left
+  out of buy sizing. A bounded
   difference that remains unexplained makes the account Degraded. It stops
   buying until the owner reviews and clears it. A difference that cannot
   be checked or bounded halts it.
@@ -303,8 +305,11 @@ programs it selects, even helpers, it requires a valid
 `BUILD` and the `checksums.txt` manifest `deploy/build-engine.sh` writes
 beside it. `BUILD` and each selected program must match that manifest.
 A missing selected program listed there stops the whole install, the
-data step included. Rebuild an old `dist/` without a manifest before
-installing Go programs from it. A data-only install needs neither file.
+data step included. A `dist/` built before the manifest existed stops every
+services run that would install a Go program from it, the data step
+included: rebuild it, or, to install only `ti-data` or the unit files, take
+its older Go programs and `BUILD` out first. A data-only install from a
+folder with no Go program needs neither file.
 Before using the new services step, reinstall `ti-release` from the same
 checkout with `sudo deploy/release.sh --install`
 ([Installing a build](docs/manual/server.md#installing-a-build)).
