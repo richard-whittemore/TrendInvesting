@@ -3,6 +3,7 @@ package manualaudit
 import (
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/token"
 	"go/types"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -505,6 +507,11 @@ func alertKinds(t *testing.T, root string) map[string]map[report.Kind]bool {
 		t.Error(p)
 	}
 	reporter := parseDir(t, filepath.Join(root, "cmd", "reporter"))
+	for _, src := range []source{events, reporter} {
+		if _, errs := typeCheck(src); len(errs) != 0 {
+			t.Errorf("%s does not type-check, so the address check cannot read its types: %v", src.fset.Position(src.files[0].Pos()), errs)
+		}
+	}
 	for _, p := range append(rewrittenSourceProblems(events), rewrittenSourceProblems(reporter)...) {
 		t.Error(p)
 	}
@@ -524,7 +531,10 @@ func alertKinds(t *testing.T, root string) map[string]map[report.Kind]bool {
 // The one pointer to an alert literal it reads is &Alert{...} returned as it
 // stands by a declared function. Every other address of an alert literal, or of
 // a name alertNames finds, is refused; a name that only takes a call's alert
-// may be returned by address. So are a type declared from Alert, and the type
+// may be returned by address. Any other address of a value whose type holds an
+// alert (holdsAlertType) is refused too, whatever call or field it came from:
+// a name alone does not show that a call returns an alert, or that a struct
+// field set in another function holds one. So are a type declared from Alert, and the type
 // *Alert anywhere but as the whole type of a parameter, result, receiver,
 // struct field or variable, since a literal of such a type takes an address
 // without writing &.
@@ -547,6 +557,7 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 		return constString(e, consts, 0)
 	}
 	formats := titleFormats(src)
+	typed, _ := typeCheck(src)
 	var packageVars []ast.Node
 	for _, f := range src.files {
 		for _, decl := range f.Decls {
@@ -667,6 +678,9 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 					}
 					if holdsAlert(n.X) && !returned[n] {
 						cannot(n, "a pointer to an alert literal")
+					}
+					if tv, typed := typed.Types[n.X]; typed && holdsAlertType(tv.Type, map[types.Type]bool{}) && !returned[n] {
+						cannot(n, "the address of a value holding an alert")
 					}
 					if id := rootName(n.X); id != nil {
 						addressed = append(addressed, id)
@@ -798,6 +812,86 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 		}
 	}
 	return problems
+}
+
+// reportPath is internal/report's import path, whose Alert holdsAlertType finds.
+const reportPath = "github.com/richard-whittemore/TrendInvesting/internal/report"
+
+var (
+	// typeChecks keeps each source's type information, keyed by its first
+	// file, and sourceImporter the packages it imported; the source importer is
+	// not safe for concurrent use, so typeCheckMu guards both.
+	typeCheckMu    sync.Mutex
+	typeChecks     = map[*ast.File]typeCheckResult{}
+	sourceImporter = sync.OnceValue(func() types.Importer { return importer.ForCompiler(token.NewFileSet(), "source", nil) })
+)
+
+type typeCheckResult struct {
+	info *types.Info
+	errs []error
+}
+
+// typeCheck is src's type information, read with go/types and importing every
+// package from source, so the address check knows an alert by its type and not
+// by its name. A source whose package is named report is checked as
+// internal/report itself. errs are the checker's complaints: the audit's own
+// snippets call helpers they never declare, so only alertKinds holds the
+// program's packages to none, and an expression left untyped is judged by the
+// syntax checks alone.
+func typeCheck(src source) (*types.Info, []error) {
+	typeCheckMu.Lock()
+	defer typeCheckMu.Unlock()
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
+	if len(src.files) == 0 {
+		return info, nil
+	}
+	if r, ok := typeChecks[src.files[0]]; ok {
+		return r.info, r.errs
+	}
+	var errs []error
+	conf := types.Config{Importer: sourceImporter(), Error: func(err error) { errs = append(errs, err) }}
+	path := "manualaudit.invalid/" + src.files[0].Name.Name
+	if src.files[0].Name.Name == "report" {
+		path = reportPath
+	}
+	_, _ = conf.Check(path, src.fset, src.files, info) // every error is in errs
+	typeChecks[src.files[0]] = typeCheckResult{info, errs}
+	return info, errs
+}
+
+// holdsAlertType reports a type that is internal/report's Alert or holds one:
+// through a pointer, slice, array, map key or value, channel, or struct field,
+// at any depth.
+func holdsAlertType(t types.Type, seen map[types.Type]bool) bool {
+	t = types.Unalias(t)
+	if t == nil || seen[t] {
+		return false
+	}
+	seen[t] = true
+	if n, ok := t.(*types.Named); ok {
+		if o := n.Obj(); o.Name() == "Alert" && o.Pkg() != nil && o.Pkg().Path() == reportPath {
+			return true
+		}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Pointer:
+		return holdsAlertType(u.Elem(), seen)
+	case *types.Slice:
+		return holdsAlertType(u.Elem(), seen)
+	case *types.Array:
+		return holdsAlertType(u.Elem(), seen)
+	case *types.Map:
+		return holdsAlertType(u.Key(), seen) || holdsAlertType(u.Elem(), seen)
+	case *types.Chan:
+		return holdsAlertType(u.Elem(), seen)
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if holdsAlertType(u.Field(i).Type(), seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // alertLiteral reports a literal of type Alert, or one with a Kind or Title.
@@ -1237,6 +1331,49 @@ func f() {
 	return report.Alert{Kind: k, Title: "t"}
 }`,
 		"unreadable title": `func f() report.Alert { return report.Alert{Kind: report.KindRefusal, Title: g()} }`,
+		"address of a method's first result": `type sales struct{}
+
+func (sales) refused(e int) (report.Alert, bool) { return report.Alert{}, false }
+
+func f(s sales) {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	a, ok := s.refused(1)
+	_ = ok
+	mutate(&a)
+}`,
+		"address of a method's alert": `type snapshots struct{}
+
+func (u *snapshots) alert(e int) report.Alert { return report.Alert{} }
+
+func f(u *snapshots) {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	a := u.alert(1)
+	mutate(&a)
+}`,
+		"address in a slice a function builds": `func f() {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	all := report.Fresh(nil, nil)
+	mutate(&all[0])
+}`,
+		"address of a struct's alert field": `type box struct{ a report.Alert }
+
+func f() {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	var b box
+	mutate(&b.a)
+}`,
+		"address of a struct holding an alert": `type box struct{ a []report.Alert }
+
+func f() {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	b := box{}
+	mutate(&b)
+}`,
+		"address of a field another method sets": `type server struct{ pending report.Alert }
+
+func (s *server) set() { s.pending = report.Alert{Kind: report.KindRefusal, Title: "t"} }
+
+func (s *server) lend() { mutate(&s.pending) }`,
 	} {
 		out := map[string]map[report.Kind]bool{}
 		events := parseDir(t, filepath.Join(repoRoot(t), "internal", "report"))
