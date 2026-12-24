@@ -186,11 +186,14 @@ func rewrittenTitleProblems(src source, consts constants) (problems []string) {
 
 // rewrittenSourceProblems holds the other sources to the only forms the audit
 // reads, and refuses every other. stateRetitler and present are only called,
-// each on a plain variable. The variable given to stateRetitler is bound by
-// nothing but the first result of StateAtStartAlert or stateRetitler, and is
-// not written into, address-taken or a method receiver. present returns its
+// each on a plain variable. The variable given to stateRetitler is a local
+// whose name nothing declares at package level, bound once from the first
+// result of StateAtStartAlert at the top level of the calling function, before
+// the call. It is otherwise bound only by stateRetitler, and is not written
+// into, address-taken or a method receiver. present returns its
 // one parameter, and only sets that parameter's fields other than Kind.
 func rewrittenSourceProblems(src source) (problems []string) {
+	declared := packageNames(src)
 	for _, f := range src.files {
 		for _, decl := range f.Decls {
 			fd, _ := decl.(*ast.FuncDecl)
@@ -239,7 +242,7 @@ func rewrittenSourceProblems(src source) (problems []string) {
 				return true
 			})
 			for variable, call := range retitled {
-				started := false
+				starts := 0
 				ast.Inspect(decl, func(n ast.Node) bool {
 					for _, target := range writtenBy(n) {
 						if id := rootName(target); id == nil || id.Name != variable {
@@ -250,7 +253,7 @@ func rewrittenSourceProblems(src source) (problems []string) {
 								if c, ok := a.Rhs[0].(*ast.CallExpr); ok {
 									switch types.ExprString(c.Fun) {
 									case "report.StateAtStartAlert":
-										started = true
+										starts++
 										continue
 									case "report." + stateRetitler:
 										continue
@@ -262,7 +265,7 @@ func rewrittenSourceProblems(src source) (problems []string) {
 					}
 					return true
 				})
-				if !started {
+				if starts != 1 || declared[variable] || fd == nil || !startsAtTop(fd, variable, call.Pos()) {
 					refuse(call, stateRetitler+" is given an alert not from StateAtStartAlert")
 				}
 			}
@@ -272,6 +275,47 @@ func rewrittenSourceProblems(src source) (problems []string) {
 		}
 	}
 	return problems
+}
+
+// packageNames are the names src declares at package level.
+func packageNames(src source) map[string]bool {
+	names := map[string]bool{}
+	for _, f := range src.files {
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					names[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch spec := spec.(type) {
+					case *ast.ValueSpec:
+						for _, name := range spec.Names {
+							names[name.Name] = true
+						}
+					case *ast.TypeSpec:
+						names[spec.Name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	return names
+}
+
+// startsAtTop reports whether a statement in fd's outermost block, before
+// call, declares variable as the first result of StateAtStartAlert.
+func startsAtTop(fd *ast.FuncDecl, variable string, call token.Pos) bool {
+	return fd.Body != nil && slices.ContainsFunc(fd.Body.List, func(stmt ast.Stmt) bool {
+		a, ok := stmt.(*ast.AssignStmt)
+		if !ok || a.Tok != token.DEFINE || a.End() > call || len(a.Rhs) != 1 {
+			return false
+		}
+		id, ok := a.Lhs[0].(*ast.Ident)
+		c, called := a.Rhs[0].(*ast.CallExpr)
+		return ok && called && id.Name == variable && types.ExprString(c.Fun) == "report.StateAtStartAlert"
+	})
 }
 
 // presentShape refuses any form of present that might return an alert other
@@ -492,7 +536,7 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 			// is a value the audit cannot read.
 			locals := map[string][]ast.Expr{}
 			bind := func(name ast.Expr, value ast.Expr) {
-				if id, ok := name.(*ast.Ident); ok {
+				if id, ok := ast.Unparen(name).(*ast.Ident); ok {
 					locals[id.Name] = append(locals[id.Name], value)
 				}
 			}
@@ -504,6 +548,15 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 			// stand, the one form of an alert's address the audit reads.
 			returned := map[ast.Expr]bool{}
 			ast.Inspect(decl, func(n ast.Node) bool {
+				// A parenthesised target is refused whatever it writes.
+				switch n.(type) {
+				case *ast.AssignStmt, *ast.RangeStmt:
+					for _, target := range writtenBy(n) {
+						if _, ok := target.(*ast.ParenExpr); ok {
+							cannot(n, "a parenthesised write target")
+						}
+					}
+				}
 				switch n := n.(type) {
 				case *ast.ReturnStmt:
 					for _, result := range n.Results {
@@ -558,6 +611,16 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 						}
 					}
 				case *ast.RangeStmt:
+					for _, target := range writtenBy(n) {
+						switch t := target.(type) {
+						case *ast.StarExpr:
+							cannot(n, "a write through a pointer")
+						case *ast.SelectorExpr:
+							if t.Sel.Name == "Kind" || t.Sel.Name == "Title" {
+								cannot(n, "an alert Kind or Title set by a range")
+							}
+						}
+					}
 					bind(n.Key, nil)
 					bind(n.Value, nil)
 				case *ast.UnaryExpr:
@@ -959,6 +1022,33 @@ import "github.com/richard-whittemore/TrendInvesting/internal/report"
 	_ = "t"
 	a.Title = "%s: state at reporter start: %s"
 }`,
+		"parenthesised Kind write": `func f(p *report.Alert) {
+	a := report.Alert{Kind: report.KindRefusal, Title: "t"}
+	(a.Kind) = report.KindGatewayLoggedOut
+}`,
+		"parenthesised Title write": `func f(p *report.Alert) {
+	a := report.Alert{Kind: report.KindRefusal, Title: "t"}
+	(a.Title) = "u"
+}`,
+		"parenthesised pointer write": `func f(p *report.Alert) {
+	a := report.Alert{Kind: report.KindRefusal, Title: "t"}
+	(*p) = other()
+}`,
+		"range into Kind": `func f(p *report.Alert) {
+	a := report.Alert{Kind: report.KindRefusal, Title: "t"}
+	for _, a.Kind = range kinds {
+	}
+}`,
+		"range into Title": `func f(p *report.Alert) {
+	a := report.Alert{Kind: report.KindRefusal, Title: "t"}
+	for _, a.Title = range titles {
+	}
+}`,
+		"parenthesised name write": `func f() report.Alert {
+	k := report.KindRefusal
+	(k) = other()
+	return report.Alert{Kind: k, Title: "t"}
+}`,
 		"unreadable title": `func f() report.Alert { return report.Alert{Kind: report.KindRefusal, Title: g()} }`,
 	} {
 		out := map[string]map[report.Kind]bool{}
@@ -1028,6 +1118,9 @@ func TestAHiddenClassIndexRowFails(t *testing.T) {
 		"| a | <details> |\n\n## Alert class index\n\n" + row + "\n",
 		"See `<details>`.\n\n## Alert class index\n\n" + row + "\n",
 		"## Alert class index\n\n" + row + "\n\n## Alert class index\n",
+		"Text\r```\n## Alert class index\n\n" + row + "\n",
+		"Text\r~~~~\n\n## Alert class index\n\n" + row + "\n",
+		"## Alert class index\n\n" + row + "\nText\r```\n",
 	} {
 		if got := classIndexProblems(manual, kinds); len(got) == 0 {
 			t.Errorf("passed: %q", manual)
@@ -1071,27 +1164,32 @@ func TestARewrittenSourceTheCodeDoesNotBearOutFails(t *testing.T) {
 		t.Errorf("the understood forms: %q", problems)
 	}
 	for name, c := range map[string]struct{ body, function string }{
-		"another source":      {caller("a := somethingElse()" + give), "caller"},
-		"kind field write":    {caller(got + "a.Kind = report.KindRefusal" + give), "caller"},
-		"title field write":   {caller(got + "a.Title = \"t\"" + give), "caller"},
-		"parenthesised write": {caller(got + "(a).Kind = report.KindRefusal" + give), "caller"},
-		"reassigned":          {caller(got + "a = other()" + give), "caller"},
-		"second of a tuple":   {caller(got + "_, a = other()" + give), "caller"},
-		"var declaration":     {caller("var a = other()\nif x {\na, _, _ = report.StateAtStartAlert(e, al)\n}" + give), "caller"},
-		"parameter":           {"func caller(a report.Alert) {\nif x {\na, _, _ = report.StateAtStartAlert(e, al)\n}" + give + "\n}", "caller"},
-		"range":               {caller(got + "for _, a = range all {\n}" + give), "caller"},
-		"address taken":       {caller(got + "fill(&(a))" + give), "caller"},
-		"method call":         {caller(got + "a.retitle()" + give), "caller"},
-		"not a variable":      {caller(got + "_, _ = report.WithFailedUnits(other(), false, nil)"), "caller"},
-		"function value":      {caller("w := report.WithFailedUnits\nw(other(), false, nil)"), "caller"},
-		"parenthesised call":  {caller("(report.WithFailedUnits)(other(), false, nil)"), "caller"},
-		"present of a call":   {caller("_ = target.present(other())"), "caller"},
-		"present as a value":  {caller("w := target.present\n_ = w"), "caller"},
-		"present returns":     {present("return other()"), "present"},
-		"present reassigns":   {present("a = other()\nreturn a"), "present"},
-		"present redeclares":  {present("{\na := other()\nreturn a\n}"), "present"},
-		"present sets Kind":   {present("a.Kind = report.KindRefusal\nreturn a"), "present"},
-		"present lends":       {present("fill(&a)\nreturn a"), "present"},
+		"package variable":         {"var a = report.Alert{}\n" + caller("if x {\na, _, _ := report.StateAtStartAlert(e, al)\n_ = a\n}"+give), "caller"},
+		"package variable rebound": {"var a report.Alert\nfunc swap() { a = other() }\n" + caller("a, _, _ = report.StateAtStartAlert(e, al)\nswap()"+give), "caller"},
+		"inner block binding":      {caller("if x {\n" + got + "_ = a\n}" + give), "caller"},
+		"bound after the call":     {caller(give + "\n" + got), "caller"},
+		"bound twice":              {caller(got + "if x {\n" + got + "_ = a\n}" + give), "caller"},
+		"another source":           {caller("a := somethingElse()" + give), "caller"},
+		"kind field write":         {caller(got + "a.Kind = report.KindRefusal" + give), "caller"},
+		"title field write":        {caller(got + "a.Title = \"t\"" + give), "caller"},
+		"parenthesised write":      {caller(got + "(a).Kind = report.KindRefusal" + give), "caller"},
+		"reassigned":               {caller(got + "a = other()" + give), "caller"},
+		"second of a tuple":        {caller(got + "_, a = other()" + give), "caller"},
+		"var declaration":          {caller("var a = other()\nif x {\na, _, _ = report.StateAtStartAlert(e, al)\n}" + give), "caller"},
+		"parameter":                {"func caller(a report.Alert) {\nif x {\na, _, _ = report.StateAtStartAlert(e, al)\n}" + give + "\n}", "caller"},
+		"range":                    {caller(got + "for _, a = range all {\n}" + give), "caller"},
+		"address taken":            {caller(got + "fill(&(a))" + give), "caller"},
+		"method call":              {caller(got + "a.retitle()" + give), "caller"},
+		"not a variable":           {caller(got + "_, _ = report.WithFailedUnits(other(), false, nil)"), "caller"},
+		"function value":           {caller("w := report.WithFailedUnits\nw(other(), false, nil)"), "caller"},
+		"parenthesised call":       {caller("(report.WithFailedUnits)(other(), false, nil)"), "caller"},
+		"present of a call":        {caller("_ = target.present(other())"), "caller"},
+		"present as a value":       {caller("w := target.present\n_ = w"), "caller"},
+		"present returns":          {present("return other()"), "present"},
+		"present reassigns":        {present("a = other()\nreturn a"), "present"},
+		"present redeclares":       {present("{\na := other()\nreturn a\n}"), "present"},
+		"present sets Kind":        {present("a.Kind = report.KindRefusal\nreturn a"), "present"},
+		"present lends":            {present("fill(&a)\nreturn a"), "present"},
 		"present other name": {
 			"func (g gatewayTarget) present(b report.Alert) report.Alert {\na := other()\nreturn a\n}", "present"},
 		"present bare return": {

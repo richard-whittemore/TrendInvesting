@@ -889,6 +889,10 @@ func TestEveryAlertTitleIsExplainedInExactlyOneRow(t *testing.T) {
 // of its rows that alertRowHasClass refuses.
 func classIndexOf(manual string) (classIndex chapter, problems []string) {
 	classIndex = chapter{name: "alert class index"}
+	// A lone carriage return ends a line in Markdown but not in the split below.
+	if strings.Contains(manual, "\r") {
+		return classIndex, []string{"carriage return in docs/manual/alerts-and-dashboard.md"}
+	}
 	lines := strings.Split(manual, "\n")
 	var headings []int
 	for i, line := range lines {
