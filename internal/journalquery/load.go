@@ -137,9 +137,13 @@ func repeatedKey(line []byte) string {
 // in any case, as encoding/json matches keys, with the durable log reader's
 // refusal and wording (ADR 0015, fail closed). Keys are looked up by their
 // folded spelling (foldKey), so the check is linear in the object's keys and
-// one long line cannot stall a view (docs/manual/journal-query.md, "Refused
-// reports"). raw is a record line or its envelope, which journal.Read has
-// decoded, so it is valid JSON; anything but an object holds no keys.
+// one long line of an end-of-run journal cannot stall a view
+// (docs/manual/journal-query.md, "Refused reports"). A durable log's record
+// lines are checked by internal/journal instead, whose key comparison is
+// quadratic but bounded there: strict decoding refuses an unknown field before
+// it, and it stops at the first repeated key. raw is a record line or its
+// envelope, which journal.Read has decoded, so it is valid JSON; anything but
+// an object holds no keys.
 func refuseRepeatedTopLevelKeys(raw []byte, what string) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	_, _ = decoder.Token()
