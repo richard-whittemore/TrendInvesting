@@ -364,12 +364,11 @@ func TestANestedKeyStatedTwiceIsRefused(t *testing.T) {
 // counted too; a collection before each timing keeps the last timing's garbage
 // from being charged to the next, and the repeats below ride out background
 // work that remains. Nothing else in the process may be working during a
-// timing, so a test that uses growthOf never runs in parallel. The two sizes
-// are timed in turn, five times each, and the fastest of each kept, so a burst
-// of extra work slows both or neither. A measurement over linearGrowthLimit is
-// taken again, up to three times, and the lowest kept: bursts come and go, a
-// quadratic read's growth does not. It also returns how many measurements it
-// took.
+// timing, so a test that uses growthOf never runs in parallel. Each measurement
+// alternates the two sizes five times. The minimum for each size dampens
+// isolated spikes. To handle a burst that covers a whole measurement, growthOf
+// retries when the ratio exceeds linearGrowthLimit, up to three measurements
+// in all. It returns the lowest ratio and the number of measurements taken.
 func growthOf(t *testing.T, n int, input func(keys int) []byte, load func(raw []byte)) (growth float64, attempts int) {
 	t.Helper()
 	smallRaw, largeRaw := input(n), input(8*n)
@@ -425,15 +424,26 @@ func distinctKeys(n int) string {
 }
 
 // TestALargeObjectIsCheckedForRepeatsInLinearTime: the repeated-key check
-// reads a first line of many distinct keys in time linear in their number, so
-// a damaged file is refused or read promptly rather than stalling a view
-// (docs/manual/journal-query.md, "Refused reports").
+// takes time proportional to the header size (docs/manual/journal-query.md,
+// "Refused reports"). The journal reader ignores extra fields, so each load
+// must succeed after checking all the distinct keys for repeats.
 func TestALargeObjectIsCheckedForRepeatsInLinearTime(t *testing.T) {
+	head, rest, _ := strings.Cut(string(build(t, wireInput())), "\n")
+	var firstErr error
 	growth, _ := growthOf(t, 6_250, func(n int) []byte {
-		return []byte("{" + strings.TrimSuffix(distinctKeys(n), ",") + "}\n")
+		mutated := strings.Replace(head, "{", "{"+distinctKeys(n), 1)
+		if mutated == head {
+			t.Fatalf("inserting %d keys left the header unchanged", n)
+		}
+		return []byte(mutated + "\n" + rest)
 	}, func(raw []byte) {
-		_, _ = journalquery.Load("journal", raw)
+		if _, err := journalquery.Load("journal", raw); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	})
+	if firstErr != nil {
+		t.Fatalf("%v, want the journal read", firstErr)
+	}
 	if growth > linearGrowthLimit {
 		t.Errorf("eight times the keys used %.1f times the processor time, want under %d (linear)", growth, linearGrowthLimit)
 	}
@@ -448,17 +458,23 @@ func TestARecordLineIsCheckedForRepeatsInLinearTime(t *testing.T) {
 		"line":     func(keys string) string { return strings.Replace(line, "{", "{"+keys, 1) },
 		"envelope": func(keys string) string { return strings.Replace(line, `"envelope":{`, `"envelope":{`+keys, 1) },
 	} {
-		var err error
+		var firstErr error
 		growth, _ := growthOf(t, 6_250, func(n int) []byte {
-			return []byte(head + "\n" + mutate(distinctKeys(n)))
+			mutated := mutate(distinctKeys(n))
+			if mutated == line {
+				t.Fatalf("%s: inserting %d keys left the record unchanged", name, n)
+			}
+			return []byte(head + "\n" + mutated)
 		}, func(raw []byte) {
-			_, err = journalquery.Load("journal", raw)
+			if _, err := journalquery.Load("journal", raw); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		})
+		if firstErr != nil {
+			t.Fatalf("%s: %v, want the journal read", name, firstErr)
+		}
 		if growth > linearGrowthLimit {
 			t.Errorf("%s: eight times the keys used %.1f times the processor time, want under %d (linear)", name, growth, linearGrowthLimit)
-		}
-		if err != nil {
-			t.Errorf("%s: %v, want the journal read", name, err)
 		}
 	}
 }
