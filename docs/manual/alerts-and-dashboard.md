@@ -253,6 +253,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: the run's settings file is missing` | Class: capital-safety |
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety |
 | `<account>: the reporter cannot deliver to <channel>` | Class: capital-safety |
+| `<account>: the reporter's -channel names <channel> more than once` | Class: capital-safety |
 | `<account>: account changed` | Class: operational. routine; never paged |
 | `<account>: daily summary <date>` | Class: capital-safety. Routine, sent only to your own ntfy server, with no paging delay. The program's rule has no entry for its kind, so it takes the default |
 | `<account>: the daily summary has no channel: name your own ntfy server` | Class: capital-safety. Routine, said once, with no paging delay |
@@ -804,6 +805,16 @@ written as escapes, so the reporter's saved state still reads back. Only when
 no channel that reaches you is left does the run stop before sending
 anything.
 
+A channel named twice (`-channel pushover,pushover`) is used once. It is a
+mistake in the unit, not a channel that cannot deliver: an urgent alert "the
+reporter's -channel names pushover more than once" asks you to remove the
+extra entry, and the run ends with an error naming it until you do. So, like
+any reporter run that fails, it also pages `<host>: ti-reporter@<account>.service
+failed` and then its still-failing reminders, and while it stays failed a
+second reporter failure joins that episode instead of paging on its own: take
+the extra entry out promptly. No channel is set aside, nothing is kept waiting
+for it, and the daily summary does not list it.
+
 `stdout` is only an echo for whoever is watching the terminal. It reaches no
 one else, so it never counts as a delivery: `-channel stdout` alone is refused,
 and a run that has only echoed an alert will send it again next time.
@@ -816,39 +827,34 @@ The delivery rules:
   A channel that already took the alert is not sent it again.
 - Each phone send gets its full `-send-timeout` (default 30 seconds). The reporter
   stops asking ntfy or Pushover for the rest of the run after **one request
-  with no answer** (a timeout or transport failure) or **two slow answers**
-  on that channel. An answer is slow if it takes more than half the timeout
-  (over 15 seconds by default). Both successes and HTTP errors such as a
-  proxy's 502 or 504 count. Faster answers neither count nor reset the
-  count, so a healthy channel gets every alert however many are due.
-  The reporter saves a successful delivery even on the second slow
-  answer. An HTTP error leaves that alert due.
+  with no answer** (a timeout or transport failure) or **two slow or
+  unsuccessful answers** on that channel, in any combination. An answer is
+  slow if it takes more than half the timeout (over 15 seconds by default).
+  A failure, such as a proxy's 502 or an invalid Pushover acknowledgement,
+  counts even if it comes back immediately. A slow failure counts once.
+  Fast successes neither count nor reset the count. The reporter saves a
+  successful delivery even on the second counted answer. A failed send
+  leaves that alert due. Pushover sends and cancellations share one count.
+  A cancellation succeeds if Pushover says the receipt is already gone.
 
   Later sends, including unit pages and reminders, and Pushover cancels
   fail immediately on that channel. The log says "not tried: ntfy failed
-  earlier in this firing (...)" or "not tried: ntfy answered slowly twice
-  earlier in this firing (...)" (or "pushover"). The other channels keep
-  working. At the next run the count starts over and each channel is
+  earlier in this firing (...)" or "not tried: ntfy answered slowly or
+  unsuccessfully twice earlier in this firing" (or "pushover"). The other
+  channels keep working. At the next run the count starts over and each channel is
   retried for the alerts still due that it has yet to take. While a channel
-  stays slow, that can take several runs; an alert whose cause has ended in
-  the meantime is not sent.
+  stays slow, that can take several runs. An alert whose cause has ended in
+  the meantime may no longer be due.
 
   **Known limits.** The reporter sets a phone channel aside for one firing
-  and tries alerts in the same order each firing. If the same first alerts
-  keep failing slowly, later alerts on that channel, such as a Halted alert
-  or a failed-unit page, can wait several firings. With both phone channels
+  and tries alerts in the same order each firing. If the same first
+  alerts keep failing, later alerts on that channel, such as a Halted alert
+  or a failed-unit page, can wait indefinitely. With both phone channels
   set aside, an overdue-order warning that clears before the next firing
   may never reach your phone. The dashboard lists the order only while it
   is still waiting, so it is gone after it clears. A lasting record exists
   only if the GitHub channel is set up, has not stopped for that run, and
   created its issue.
-  Error responses that arrive just under half the timeout don't count
-  toward the two slow answers. Nothing bounds their total time, so many of
-  them can use up all of the service's four minutes in one firing, and
-  systemd then stops the run before the unit, clock and Gateway checks.
-  A planned capital-safety
-  follow-up will send urgent and new incidents first after a set-aside
-  and address the time spent waiting for those errors.
 
   GitHub stops for the run on a failed listing, a deadline, a rate limit,
   a server error or a request that gets no answer. A 4xx answer to one
@@ -857,13 +863,14 @@ The delivery rules:
   Issues", below).
 
   At the default timeout, a stalled request costs at most 30 seconds, and
-  two slow answers at most about 60 seconds per phone channel. With GitHub's
-  30 seconds, the requests that stop a channel use at most about
+  two slow or unsuccessful answers cost at most about 60 seconds per phone
+  channel. With GitHub's 30 seconds, the requests that stop a channel
+  use at most about
   60 + 60 + 30 = 150 seconds of the reporter's 4-minute `TimeoutStartSec`
-  ("When the reporter runs"). That is not a bound on the whole run: answers
-  that take half the timeout or less are not counted and have no combined
-  limit, and the unit, clock and Gateway checks have their own limits. A run
-  that goes past 4 minutes is stopped by systemd; every delivery is saved as
+  ("When the reporter runs"). The whole run can take longer. Successful
+  answers that take half the timeout or less have no combined limit, and
+  the unit, clock and Gateway checks have their own limits. A run
+  that goes past 4 minutes is stopped by systemd. Every delivery is saved as
   it is taken, so the next run carries on, and the outside heartbeat pages
   if no run finishes for 20 minutes.
 - For reconciliation figures and the reasons a comparison failed, read the
@@ -896,7 +903,8 @@ The delivery rules:
 - ntfy takes a message of at most 4096 bytes. A longer one (an alert naming
   many instruments, or a long summary) is sent as numbered parts, each titled
   with the alert's title and "(1/3)", "(2/3)" and so on; read them in order.
-  The parts together are the whole message. The time limit
+  Each part counts as one answer. If a successful part triggers the stop,
+  the reporter finishes that message before skipping later alerts. The time limit
   (`-send-timeout`) covers all the parts of one message together, not each
   part, so a message that cannot be sent within it fails the ntfy channel
   only and the other channels are sent the alert without waiting. If one part
@@ -1879,7 +1887,7 @@ closed is an error); `-benchmark` (default SPY); `-heartbeat-sessions`
 instance name used to build the account's units, such as `trad-ira`; required
 for momentum journals);
 `-send-timeout` (default 30 seconds per send, with one unanswered request or
-two slow answers stopping a phone channel for the run, as described in
+two slow or unsuccessful answers stopping a phone channel for the run, as described in
 "Where alerts go"); `-repeat-interval` (default 30
 minutes; how often an unacknowledged Degraded, Halted or reconciliation alert
 that needs action is sent again; must be positive); `-ack-within` (default 10 minutes: how long
@@ -2791,6 +2799,7 @@ a page can repeat at every eligible check (see [Paging invariant](#paging-invari
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% refused, sell by hand (<instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: the reporter cannot deliver to <channel>` | Class: capital-safety. urgent | this chapter, "What can go wrong" |
+| `<account>: the reporter's -channel names <channel> more than once` | Class: capital-safety. urgent | this chapter, "What can go wrong" |
 | `<account>: no recorded mark for <instrument>` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: reconciliation <classification> (<id>)` | Class: capital-safety. urgent, repeated until acknowledged | [reconciliation](reconciliation.md) |
 | `<account>: rebalance withheld (<reason>)` | Class: capital-safety. urgent, repeated until acknowledged | this chapter, "What pages for an IRA" |
@@ -3052,7 +3061,8 @@ the other cards are unaffected.
 | `<host>: <unit> still failing`, urgent when escalated: "still failing since <time>", plus ", N failed runs" only when two or more runs are known | Class: operational (capital-safety for trading units near a session). The unit paged as `<host>: <unit> failed` is still failed and was never seen well between: a unit that failed once and stays failed (nothing restarts it) gets this reminder no more than once per hour (or per escalation period if longer) with no count, and one that has failed again, run after run, gets it with the count of its failed runs. This is a reminder of the same failure, not a new page. It carries no journal line. It stops when the unit is seen well (a firing finds the engine or the adapter not failed, or the reporter finishes a clean firing), which resolves the incident | Act on the first page's manual row; for the reporter, the row of its error (`journalctl -u ti-reporter@boost`), such as starting the engine once or fixing a channel |
 | A trading unit failed and no page about it came | The hook could not reach a channel (`systemctl status ti-unit-failed@<unit>` shows it failed), or the unit failed before the hook was installed. Outside session-near hours Pushover is held back on purpose, and ntfy and the alerts repository have it. Otherwise the next reporter firing pages it (within 5 minutes), and, while a session is near, the state-at-start page names every failed trading unit | Wait for the next firing; if nothing comes, `systemctl --failed` on the server shows the unit, and the reporter's own error (`journalctl -u ti-reporter@boost`) says why it could not page |
 | `<account>: the reporter cannot deliver to <channel>`, urgent, on the channels that still work | Class: capital-safety. One channel's secret is empty or malformed, or its name in `-channel` is unknown, so that channel is set aside; every alert still goes to the others, the daily summary ends with "Channels not delivering:" naming it, and the run ends with an error naming it (the rows below). Once per channel and problem; nothing reaches the channel set aside until it is fixed | Fix that channel's line in `secrets.env` (alerts and dashboard, "Where alerts go", names each channel's), or the unit's `-channel`; the next firing delivers to it everything it missed |
-| "reporter: the ntfy channel needs TI_NTFY_TOPIC ..." or "reporter: the pushover channel needs TI_PUSHOVER_APP_TOKEN ..." or "... needs TI_PUSHOVER_USER_KEY ..." | That channel is set aside and the other still delivers (the row above). With no channel left that reaches you, the whole run is refused before anything is sent | Fill the line in with `sudo ti-secrets edit secrets.env`; the next firing uses it |
+| `<account>: the reporter's -channel names <channel> more than once`, urgent | Class: capital-safety. A name is given twice in `-channel`. Only its first entry is used, so delivery is as it would be without the extra one: no channel is set aside, the daily summary does not list it, and the run ends with an error naming it. Once per name | Remove the extra entry from the unit's `-channel`; the first entry is the one used. If that first entry cannot deliver, it has its own alert, the row above |
+| "reporter: the ntfy channel needs TI_NTFY_TOPIC ..." or "reporter: the pushover channel needs TI_PUSHOVER_APP_TOKEN ..." or "... needs TI_PUSHOVER_USER_KEY ..." | That channel is set aside and the other still delivers (the row "the reporter cannot deliver to <channel>" above). With no channel left that reaches you, the whole run is refused before anything is sent | Fill the line in with `sudo ti-secrets edit secrets.env`; the next firing uses it |
 | "reporter: TI_NTFY_SERVER must be an absolute URL such as https://ntfy.example.org" or "reporter: TI_PUSHOVER_URL must be an https URL such as https://api.pushover.net/1/messages.json (http is allowed only for a loopback host)" | That channel is set aside and the other still delivers; with none left, the run is refused before anything is sent | Correct the line, or leave `TI_PUSHOVER_URL` empty for the service's own endpoint; an empty `TI_NTFY_SERVER` is the public ntfy.sh relay, which takes incident alerts but not the daily summary |
 | "reporter: the secrets file cannot be read; check -secrets-file names the credential file", or "reporter: the secrets file's line N is not KEY=VALUE" | Reported in the run's error, which never shows a secret's text; N is the line of `secrets.env`, whose number the reporter's view of it keeps ([server](server.md), "Where the secrets live"). Every line that reads is still used, so only a channel whose secret that leaves unset is set aside; with no channel left, nothing is sent | Correct that line of `secrets.env` (`KEY=VALUE`, no spaces round `=`) with `sudo ti-secrets edit secrets.env` |
 | "reporter: the github-issues channel needs TI_GITHUB_ISSUES_TOKEN ..." or "... needs TI_GITHUB_ISSUES_REPO as owner/name ...", or "reporter: TI_GITHUB_API_URL must be https://api.github.com, or an https address whose host TI_GITHUB_API_ALLOW_HOST names ..." | That channel is set aside and the others still deliver (the rows above); no issue is opened | Fill in the name it gives with `sudo ti-secrets edit secrets.env` ("Alerts as GitHub Issues", the token steps) |

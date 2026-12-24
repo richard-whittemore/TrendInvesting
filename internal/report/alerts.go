@@ -92,9 +92,11 @@ const (
 	// 0019, amended 2026-10-15, "No order when it cannot be checked";
 	// docs/manual/states-and-kill-switch.md, "Selling by hand safely").
 	KindSaleByHand Kind = "sale-by-hand"
-	// KindChannelRefused is the reporter's own failure to use one delivery
-	// channel, an empty or malformed secret: that channel is set aside and
-	// the others still deliver.
+	// KindChannelRefused is a fault in the reporter's own channel
+	// configuration. For an empty or malformed secret, or an unknown name,
+	// that channel is set aside and the others still deliver; for a name
+	// given twice in -channel, only its first entry is used and nothing is
+	// set aside (alerts and dashboard, "Where alerts go").
 	KindChannelRefused Kind = "channel-refused"
 	// KindHistoryUnavailable is a chain of runs that cannot be followed back
 	// to the first run: only the equity comparison's history is lost.
@@ -1606,6 +1608,18 @@ func ChannelRefusedAlert(account, channel string, err error, at time.Time) Alert
 		Key: "channel-refused:" + account + ":" + channel + ":" + err.Error(), Kind: KindChannelRefused, Severity: Urgent, AccountID: account, At: at,
 		Title: fmt.Sprintf("%s: the reporter cannot deliver to %s", account, channel),
 		Body:  fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels, but none reaches %s until it is fixed. Check the secrets file (`sudo ti-secrets edit secrets.env`; on disk it is encrypted, /etc/trend-investing/secrets.env.gpg) and journalctl -u ti-reporter@<instance>.", channel, err, channel),
+	}
+}
+
+// ChannelRepeatedAlert reports that -channel names a channel again. Only the
+// first entry is used, so nothing about delivery changes; the extra entry is
+// the owner's to take out (alerts and dashboard, "Where alerts go"). The key
+// is the account and the name, so it is one incident at every firing.
+func ChannelRepeatedAlert(account, channel string, err error, at time.Time) Alert {
+	return Alert{
+		Key: "channel-repeated:" + account + ":" + channel, Kind: KindChannelRefused, Severity: Urgent, AccountID: account, At: at,
+		Title: fmt.Sprintf("%s: the reporter's -channel names %s more than once", account, channel),
+		Body:  fmt.Sprintf("%s. Remove the extra %s entry from -channel in the reporter's unit; the first entry is the one used.", err, channel),
 	}
 }
 

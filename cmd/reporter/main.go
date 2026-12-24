@@ -104,7 +104,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	summary := flags.Bool("summary", false, "also deliver the daily summary")
 	sessions := flags.Int("heartbeat-sessions", 2, "NYSE sessions that may close with nothing written to the journal before a heartbeat alert fires (at least 2); weekends and holidays close none")
 	accountName := flags.String("account", "", "deployment instance (%i, e.g. trad-ira), required for IRA alert unit commands; also the alert label when the journal cannot name its account (default label: the journal file's name)")
-	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed; a phone channel stops for the firing after one unanswered request or two answers taking more than half this long each, and GitHub's requests in one firing may take at most this long together")
+	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed. A phone channel stops for the firing after one unanswered request or two slow or unsuccessful answers. Slow means more than half this long. GitHub's requests in one firing may take at most this long together")
 	repeat := flags.Duration("repeat-interval", defaultRepeatInterval, "how often a Degraded, Halted or reconciliation alert that needs action is sent again until the journal records its acknowledgement (the owner's setting, ADR 0019); one for information is sent once")
 	secretsFile := flags.String("secrets-file", "", "KEY=VALUE file of channel secrets, read for any not set in the environment (under systemd: %d/secrets, the credential file)")
 	ackWithin := flags.Duration("ack-within", defaultAckWithin, "longest an order to be sent may go without the venue acknowledging it, from its commit, before an alert fires")
@@ -200,13 +200,14 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 		runEnvEmpty = empty
 	}
-	senders, setAside, err := buildSenders(*channels, getenv, &bounded, out)
+	senders, faults, err := buildSenders(*channels, getenv, &bounded, out)
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
-	for _, f := range setAside {
+	for _, f := range faults {
 		failures = append(failures, f.err)
 	}
+	setAside := unavailable(faults)
 	withRedaction(senders, secretValues(getenv, *secretsFile))
 	// systemd is asked once for the trading units, at the start of the firing,
 	// before anything is delivered (the data job is asked again, under the
@@ -366,8 +367,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	alerts = append(alerts, heartbeat...)
-	for _, f := range setAside {
-		alerts = append(alerts, report.ChannelRefusedAlert(label, f.channel, f.err, now()))
+	for _, f := range faults {
+		alerts = append(alerts, f.alert(label, now()))
 	}
 	// The adapter's episode record is read whatever became of the journal: a
 	// refused journal must not also silence the adapter's wait (ADR 0019,

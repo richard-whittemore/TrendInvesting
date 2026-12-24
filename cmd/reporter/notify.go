@@ -105,11 +105,30 @@ func withSecretsFile(getenv func(string) string, path string) (func(string) stri
 	return lookup, errors.Join(faults...)
 }
 
-// channelFault is a delivery channel set aside because its configuration is
-// empty or malformed: the channel's name and why, never a secret's value.
+// channelFault is a fault in a channel's configuration: the channel's name
+// and why, never a secret's value. The channel is set aside, unless repeated
+// marks a name given again in -channel, whose first entry stands.
 type channelFault struct {
-	channel string
-	err     error
+	channel  string
+	err      error
+	repeated bool
+}
+
+// alert is the fault as the owner is told of it (alerts and dashboard,
+// "Where alerts go").
+func (f channelFault) alert(account string, at time.Time) report.Alert {
+	if f.repeated {
+		return report.ChannelRepeatedAlert(account, f.channel, f.err, at)
+	}
+	return report.ChannelRefusedAlert(account, f.channel, f.err, at)
+}
+
+// unavailable are the faults of channels set aside: the ones a run keeps
+// records for, waits on and lists as not delivering. A repeated name is none
+// of those, since its first entry is judged on its own (alerts and dashboard,
+// "Where alerts go").
+func unavailable(faults []channelFault) []channelFault {
+	return slices.DeleteFunc(slices.Clone(faults), func(f channelFault) bool { return f.repeated })
 }
 
 // channelKind is one delivery channel: its sender's type, as an empty value
@@ -151,15 +170,30 @@ func channelNames() []string {
 // buildSenders builds every channel named, each validated on its own: a
 // channel whose secret or setting is empty or malformed, or whose name is
 // unknown, is set aside as a fault and the others are still built, so one
-// bad secret never silences every channel (ADR 0019, "Alerting"). The error
+// bad secret never silences every channel (ADR 0019, "Alerting"). A name
+// given more than once is built from its first entry only, so one endpoint
+// has one sender and one set of set-aside counters (alerts and dashboard,
+// "Where alerts go"). Each later entry is a fault marked repeated, which sets
+// no channel aside: every caller passes only unavailable(faults) to what
+// treats a channel as set aside, since a working channel counted as set aside
+// would have a recovered alert's record held for it, silencing that alert's
+// next incident (awaitingResolve). Empty entries name no channel, so each is
+// an unknown name of its own. The error
 // is set only when no channel that reaches a person was built: it joins every
 // fault, since nothing can then deliver.
 func buildSenders(channels string, getenv func(string) string, client *http.Client, out io.Writer) ([]sender, []channelFault, error) {
 	var senders []sender
 	var faults []channelFault
 	reaches := false
+	named := map[string]bool{}
 	for _, c := range strings.Split(channels, ",") {
 		name := strings.TrimSpace(c)
+		if name != "" && named[name] {
+			err := fmt.Errorf("reporter: channel %q named more than once in -channel; only its first entry is used", name)
+			faults = append(faults, channelFault{channel: faultName(name), err: err, repeated: true})
+			continue
+		}
+		named[name] = true
 		if name == "stdout" {
 			senders = append(senders, stdoutSender{out: out})
 			continue
@@ -175,14 +209,7 @@ func buildSenders(channels string, getenv func(string) string, client *http.Clie
 			p.warn = out
 		}
 		if err != nil {
-			// The state file is JSON, which cannot hold a name that is not
-			// UTF-8: such a name is kept quoted, so its fault keys read back
-			// the same at the next firing and the working channels still
-			// deliver (ADR 0019, "Alerting").
-			if !utf8.ValidString(name) {
-				name = strconv.Quote(name)
-			}
-			faults = append(faults, channelFault{channel: name, err: err})
+			faults = append(faults, channelFault{channel: faultName(name), err: err})
 			continue
 		}
 		senders = append(senders, s)
@@ -197,6 +224,17 @@ func buildSenders(channels string, getenv func(string) string, client *http.Clie
 		return nil, faults, errors.Join(errs...)
 	}
 	return senders, faults, nil
+}
+
+// faultName is a channel's name as a fault carries it. The state file is
+// JSON, which cannot hold a name that is not UTF-8: such a name is kept
+// quoted, so its fault keys read back the same at the next firing and the
+// working channels still deliver (ADR 0019, "Alerting").
+func faultName(name string) string {
+	if !utf8.ValidString(name) {
+		return strconv.Quote(name)
+	}
+	return name
 }
 
 // ntfyFrom builds the ntfy channel from its secrets: the topic, which is the
@@ -262,27 +300,26 @@ func secureEndpoint(endpoint string) bool {
 func channelKey(channel, alertKey string) string { return channel + "|" + alertKey }
 
 // channelDown tracks one phone channel for one firing. No answer stops
-// the channel immediately. Two answers taking more than half -send-timeout
-// each also stop it, whatever their HTTP status. Faster answers neither
-// count nor reset the count, so a healthy channel gets every alert. Later
+// the channel immediately. Two slow or unsuccessful answers also stop it.
+// Slow means more than half -send-timeout. A slow failure counts once.
+// Fast successes neither count nor reset the count. Later
 // sends and cancels fail at once as not tried. Each untaken alert stays due
 // through its own delivery record (channelKey) for the next firing
 // (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Where alerts go").
 //
-// At the server's 30-second timeout, the requests that stop a channel cost
-// at most about 60 seconds per phone channel, and with GitHub's separate
-// 30-second limit (issuesSender) 150 seconds of the unit's 4-minute
-// TimeoutStartSec (deploy/systemd/ti-reporter@.service). That bounds only
-// those requests: faster answers have no combined limit, and the unit, clock
-// and Gateway checks have their own bounds, so a run can still be stopped by
-// systemd; each delivery is saved as it is taken (alerts-and-dashboard.md,
-// "Where alerts go").
+// At the server's 30-second timeout, the two counted answers cost at most
+// about 60 seconds per phone channel. Both phones plus GitHub's separate
+// 30-second limit (issuesSender) can use about 150 seconds of the unit's
+// 4-minute TimeoutStartSec (deploy/systemd/ti-reporter@.service). Fast
+// successes have no combined limit, and the unit, clock and Gateway checks
+// have their own bounds. Systemd can still stop a run, so each delivery is
+// saved as it is taken (alerts-and-dashboard.md, "Where alerts go").
 //
 // A nil channelDown never marks the channel down.
 type channelDown struct {
 	channel string
 	mu      sync.Mutex
-	slow    bool
+	counted int
 	err     error
 }
 
@@ -313,11 +350,11 @@ func (d *channelDown) note(err error, elapsed, timeout time.Duration) {
 	}
 	if errors.Is(err, errNoAnswer) {
 		d.err = fmt.Errorf("not tried: %s failed earlier in this firing (%w)", d.channel, err)
-	} else if timeout > 0 && elapsed > timeout/2 {
-		if d.slow {
-			d.err = fmt.Errorf("not tried: %s answered slowly twice earlier in this firing (each took more than %s)", d.channel, timeout/2)
+	} else if err != nil || (timeout > 0 && elapsed > timeout/2) {
+		d.counted++
+		if d.counted == 2 {
+			d.err = fmt.Errorf("not tried: %s answered slowly or unsuccessfully twice earlier in this firing", d.channel)
 		}
-		d.slow = true
 	}
 }
 
@@ -1113,17 +1150,8 @@ func (p *pushoverSender) cancel(receipt string) error {
 	}
 	endpoint.Path = "/1/receipts/" + receipt + "/cancel.json"
 	endpoint.RawQuery = ""
-	code, body, err := p.post(endpoint.String(), url.Values{"token": {p.token}})
-	if err != nil {
-		return err
-	}
-	if code == http.StatusBadRequest && receiptUnknown(body) {
-		return nil
-	}
-	if code/100 != 2 {
-		return httpStatus(code)
-	}
-	return checkAck(body)
+	_, err = p.post(endpoint.String(), url.Values{"token": {p.token}}, true)
+	return err
 }
 
 // receiptUnknown reports whether a 400 answer says Pushover does not know the
@@ -1154,14 +1182,8 @@ func (s httpStatus) Error() string { return fmt.Sprintf("server answered HTTP %d
 // call posts form to endpoint and reads the answer back, returning the
 // receipt it carries (empty unless the message was an emergency).
 func (p *pushoverSender) call(endpoint string, form url.Values) (string, error) {
-	code, body, err := p.post(endpoint, form)
+	body, err := p.post(endpoint, form, false)
 	if err != nil {
-		return "", err
-	}
-	if code/100 != 2 {
-		return "", httpStatus(code)
-	}
-	if err := checkAck(body); err != nil {
 		return "", err
 	}
 	var ack struct {
@@ -1190,16 +1212,18 @@ func checkAck(answer []byte) error {
 	return nil
 }
 
-// post posts form to endpoint and returns the status code and the whole
-// answer, within the size limit. Sends and cancels share the same
-// channelDown. A redirect is never followed.
-func (p *pushoverSender) post(endpoint string, form url.Values) (code int, answer []byte, err error) {
+// post posts form to endpoint and returns the whole answer to a 2xx
+// status, within the size limit. A redirect is never followed. The status and acknowledgement are
+// checked before the answer is counted, so a failed send or cancel counts
+// toward the channel's stop (channelDown; alerts-and-dashboard.md, "Where
+// alerts go"). Only a cancel succeeds when the receipt is already gone.
+func (p *pushoverSender) post(endpoint string, form url.Values, cancel bool) (answer []byte, err error) {
 	if err := p.down.check(); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return 0, nil, errors.New("build request")
+		return nil, errors.New("build request")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// A redirect is never followed: it could carry the form, and the token in
@@ -1210,20 +1234,26 @@ func (p *pushoverSender) post(endpoint string, form url.Values) (code int, answe
 	defer func() { p.down.note(err, time.Since(start), client.Timeout) }()
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, noAnswer(transportFault(err))
+		return nil, noAnswer(transportFault(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusBadRequest {
-		return resp.StatusCode, nil, nil
+		return nil, httpStatus(resp.StatusCode)
 	}
 	answer, err = io.ReadAll(io.LimitReader(resp.Body, pushoverAnswerLimit+1))
 	if err != nil {
-		return 0, nil, noAnswer(errors.New("the answer could not be read in full"))
+		return nil, noAnswer(errors.New("the answer could not be read in full"))
 	}
 	if len(answer) > pushoverAnswerLimit {
-		return 0, nil, errors.New("the answer was longer than any Pushover answer")
+		return nil, errors.New("the answer was longer than any Pushover answer")
 	}
-	return resp.StatusCode, answer, nil
+	if resp.StatusCode == http.StatusBadRequest {
+		if cancel && receiptUnknown(answer) {
+			return nil, nil
+		}
+		return nil, httpStatus(resp.StatusCode)
+	}
+	return answer, checkAck(answer)
 }
 
 // receiptShape is what a Pushover receipt looks like: letters and digits.
