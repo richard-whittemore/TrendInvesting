@@ -395,8 +395,10 @@ engine prints `listening on <socket>` and waits for the adapter; stop it then.
      held with other content ([operator](operator.md), the inbox markers).
      Deliver none of them again until each one's ID has been searched for in
      the logs left and its intent is settled. A fresh run starts with the
-     kill switch released, and `operator approve` reads only the latest log
-     left in the folder: if the switch should stay engaged, record it again
+     kill switch released, and `operator approve` reads only the log given
+     with `-log`, which must be the latest run left in the folder (the
+     engine refuses an approval made against another log at start): if
+     the switch should stay engaged, record it again
      with [the account's command](states-and-kill-switch.md#the-kill-switch)
      before you start the engine ([operator](operator.md), the fresh-run
      approval). If the intended switch state cannot be established, keep the
