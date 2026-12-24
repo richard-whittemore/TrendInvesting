@@ -507,10 +507,8 @@ func alertKinds(t *testing.T, root string) map[string]map[report.Kind]bool {
 		t.Error(p)
 	}
 	reporter := parseDir(t, filepath.Join(root, "cmd", "reporter"))
-	for _, src := range []source{events, reporter} {
-		if _, errs := typeCheck(src); len(errs) != 0 {
-			t.Errorf("%s does not type-check, so the address check cannot read its types: %v", src.fset.Position(src.files[0].Pos()), errs)
-		}
+	for _, p := range typeErrorProblems(events, reporter) {
+		t.Error(p)
 	}
 	for _, p := range append(rewrittenSourceProblems(events), rewrittenSourceProblems(reporter)...) {
 		t.Error(p)
@@ -530,14 +528,16 @@ func alertKinds(t *testing.T, root string) map[string]map[report.Kind]bool {
 //
 // The one pointer to an alert literal it reads is &Alert{...} returned as it
 // stands by a declared function. Every other address of an alert literal, or of
-// a name alertNames finds, is refused; a name that only takes a call's alert
-// may be returned by address. Any other address of a value whose type holds an
-// alert (holdsAlertType) is refused too, whatever call or field it came from:
-// a name alone does not show that a call returns an alert, or that a struct
-// field set in another function holds one. So are a type declared from Alert, and the type
-// *Alert anywhere but as the whole type of a parameter, result, receiver,
-// struct field or variable, since a literal of such a type takes an address
-// without writing &.
+// a name alertNames finds, is refused; a plain local name that only takes a
+// call's alert may be returned by address. Every other address of a value whose
+// type holds an alert (holdsAlertType) is refused too, returned or not: a
+// field, an element, a parameter or a type parameter, whatever call it came
+// from. So is a pointer method selected on such a value, which takes its
+// address without writing &. A name alone does not show that a call returns an
+// alert, or that a struct field set in another function holds one. So are a
+// type declared from Alert, and the type *Alert anywhere but as the whole type
+// of a parameter, result, receiver, struct field or variable, since a literal
+// of such a type takes an address without writing &.
 func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts constants) (problems []string) {
 	consts := src.consts()
 	var resolve func(e ast.Expr, consts constants, depth int) (string, bool)
@@ -679,7 +679,13 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 					if holdsAlert(n.X) && !returned[n] {
 						cannot(n, "a pointer to an alert literal")
 					}
-					if tv, typed := typed.Types[n.X]; typed && holdsAlertType(tv.Type, map[types.Type]bool{}) && !returned[n] {
+					// Returned as it stands, the address of an alert literal or
+					// of a plain local that only takes a call's alert is a fresh
+					// alert's; any other returned address lends a held one.
+					_, literal := n.X.(*ast.CompositeLit)
+					local, plain := n.X.(*ast.Ident)
+					freshReturn := returned[n] && (literal || plain && held[local.Name] && !written[local.Name])
+					if tv, typed := typed.Types[n.X]; typed && holdsAlertType(tv.Type, map[types.Type]bool{}) && !freshReturn {
 						cannot(n, "the address of a value holding an alert")
 					}
 					if id := rootName(n.X); id != nil {
@@ -687,6 +693,10 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 						if written[id.Name] || held[id.Name] && !returned[n] {
 							cannot(id, "the address of an alert")
 						}
+					}
+				case *ast.SelectorExpr:
+					if implicitAlertAddress(typed, n) {
+						cannot(n, "a pointer method on a value holding an alert, which takes its address")
 					}
 				case *ast.CompositeLit:
 					if positionalAlert(n) {
@@ -834,14 +844,17 @@ type typeCheckResult struct {
 // typeCheck is src's type information, read with go/types and importing every
 // package from source, so the address check knows an alert by its type and not
 // by its name. A source whose package is named report is checked as
-// internal/report itself. errs are the checker's complaints: the audit's own
-// snippets call helpers they never declare, so only alertKinds holds the
-// program's packages to none, and an expression left untyped is judged by the
-// syntax checks alone.
+// internal/report itself. errs are the checker's complaints.
+//
+// Invariant: alertKinds fails the audit when internal/report or cmd/reporter
+// reports any type error (typeErrorProblems), so no program expression goes
+// untyped. Only the audit's own snippets, which call helpers they never
+// declare, may leave an expression untyped; it is then judged by the syntax
+// checks alone.
 func typeCheck(src source) (*types.Info, []error) {
 	typeCheckMu.Lock()
 	defer typeCheckMu.Unlock()
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	if len(src.files) == 0 {
 		return info, nil
 	}
@@ -859,15 +872,55 @@ func typeCheck(src source) (*types.Info, []error) {
 	return info, errs
 }
 
+// typeErrorProblems is one problem for each program package in srcs that
+// reports a type error, since the address check cannot read its types.
+func typeErrorProblems(srcs ...source) (problems []string) {
+	for _, src := range srcs {
+		if _, errs := typeCheck(src); len(errs) != 0 {
+			problems = append(problems, fmt.Sprintf("%s does not type-check, so the address check cannot read its types: %v", src.fset.Position(src.files[0].Pos()), errs))
+		}
+	}
+	return problems
+}
+
+// implicitAlertAddress reports a pointer-receiver method selected on a value,
+// not a pointer, whose type holds an alert: Go takes that value's address
+// without an &.
+func implicitAlertAddress(info *types.Info, sel *ast.SelectorExpr) bool {
+	s, ok := info.Selections[sel]
+	if !ok || s.Kind() != types.MethodVal || s.Indirect() {
+		return false
+	}
+	fn, ok := s.Obj().(*types.Func)
+	if !ok {
+		return false
+	}
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return false
+	}
+	if _, pointer := recv.Type().(*types.Pointer); !pointer {
+		return false
+	}
+	if _, pointer := s.Recv().Underlying().(*types.Pointer); pointer {
+		return false
+	}
+	return holdsAlertType(s.Recv(), map[types.Type]bool{})
+}
+
 // holdsAlertType reports a type that is internal/report's Alert or holds one:
 // through a pointer, slice, array, map key or value, channel, or struct field,
-// at any depth.
+// at any depth. A type parameter counts as holding one, since any type,
+// an alert among them, may stand for it.
 func holdsAlertType(t types.Type, seen map[types.Type]bool) bool {
 	t = types.Unalias(t)
 	if t == nil || seen[t] {
 		return false
 	}
 	seen[t] = true
+	if _, ok := t.(*types.TypeParam); ok {
+		return true
+	}
 	if n, ok := t.(*types.Named); ok {
 		if o := n.Obj(); o.Name() == "Alert" && o.Pkg() != nil && o.Pkg().Path() == reportPath {
 			return true
@@ -1369,6 +1422,45 @@ func f() {
 	b := box{}
 	mutate(&b)
 }`,
+		"returned address of a field": `type server struct{ pending report.Alert }
+
+func (s *server) set() { s.pending = report.Alert{Kind: report.KindRefusal, Title: "t"} }
+
+func (s *server) lend() *report.Alert { return &s.pending }`,
+		"returned address of a struct's alert field": `type box struct{ a report.Alert }
+
+func f(b box) *report.Alert {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	return &b.a
+}`,
+		"returned address of a type parameter": `func addr[T any](v T) *T { return &v }
+
+func f() {
+	a := addr(report.Alert{Kind: report.KindRefusal, Title: "t"})
+	mutate(a)
+}`,
+		"address of a type parameter": `func g[T any](v T) { mutate(&v) }
+
+func f() { g(report.Alert{Kind: report.KindRefusal, Title: "t"}) }`,
+		"pointer method on a struct holding an alert": `type box struct{ a report.Alert }
+
+func (b *box) lend() {}
+
+func f() {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	var b box
+	b.lend()
+}`,
+		"pointer method value on a struct holding an alert": `type box struct{ a report.Alert }
+
+func (b *box) set() {}
+
+func f() {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	var b box
+	g := b.set
+	g()
+}`,
 		"address of a field another method sets": `type server struct{ pending report.Alert }
 
 func (s *server) set() { s.pending = report.Alert{Kind: report.KindRefusal, Title: "t"} }
@@ -1605,5 +1697,16 @@ func TestAFenceBeforeTheClassIndexGetsNoPlaceholderHint(t *testing.T) {
 		if !strings.Contains(p, "holds a code fence: ```") || strings.Contains(p, "angle brackets") {
 			t.Errorf("problem %q; want the fence named without the placeholder hint", p)
 		}
+	}
+}
+
+func TestAProgramPackageThatDoesNotTypeCheckFails(t *testing.T) {
+	broken := parseSource(t, "package report\n\nvar n int = \"not a number\"\n")
+	if got := typeErrorProblems(broken); len(got) == 0 {
+		t.Error("a package with a type error passed")
+	}
+	clean := parseSource(t, "package report\n\nvar n = 1\n")
+	if got := typeErrorProblems(clean); len(got) != 0 {
+		t.Errorf("a package that type-checks: %q", got)
 	}
 }
