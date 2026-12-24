@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -93,15 +94,13 @@ func TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring(t *testing.T) {
 
 // delayedRelay delays one phone channel's answers while the other works.
 // A positive limit delays only the first few requests. At stallAt the
-// relay waits for the request's deadline without answering. slow counts
-// the delayed answers the firing waited for.
+// relay waits for the request's deadline without answering.
 type delayedRelay struct {
 	*relay
 	host          string
 	delay         time.Duration
 	status, limit int
 	stallAt       int
-	slow          atomic.Int32
 }
 
 func (r *delayedRelay) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -116,7 +115,6 @@ func (r *delayedRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, req.Context().Err()
 	}
 	if r.limit == 0 || at <= r.limit {
-		r.slow.Add(1)
 		time.Sleep(r.delay)
 		resp.StatusCode = r.status
 		resp.Status = fmt.Sprintf("%d %s", r.status, http.StatusText(r.status))
@@ -146,7 +144,7 @@ func loadedPhoneFiring(t *testing.T, dir string, at time.Time, transport http.Ro
 	systemctl := systemd.systemctl()
 	if loaded > 0 {
 		systemctl = filepath.Join(t.TempDir(), "slow-systemctl")
-		script := fmt.Sprintf("#!/bin/sh\nsleep %.3f\nexec %q \"$@\"\n", loaded.Seconds(), systemd.systemctl())
+		script := fmt.Sprintf("#!/bin/sh\nsleep %.3f || exit 1\nexec %q \"$@\"\n", loaded.Seconds(), systemd.systemctl())
 		if err := os.WriteFile(systemctl, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -210,12 +208,19 @@ func TestTwoSlowOrUnsuccessfulAnswersSetAsideOnlyThatChannelForOneFiring(t *test
 			}
 			dir := t.TempDir()
 			r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: tc.affected, delay: tc.delay, status: tc.status}
-			err := loadedPhoneFiring(t, dir, at, r, tc.loaded)
-			// The firing waits for this channel's slow answers only twice.
-			// Counted, not timed: the unit check's time varies with the
-			// machine's load.
-			if got := r.slow.Load(); got != 2 {
-				t.Errorf("the firing waited for %d slow or unsuccessful %s answers, want 2", got, tc.channel)
+			// The firing runs in a synctest bubble, so its clock moves only
+			// for the reporter's own sleeps and timers and the relay's
+			// delays, never for the unit check's process starts: the
+			// bound is the same on a loaded machine.
+			var err error
+			var took time.Duration
+			synctest.Test(t, func(t *testing.T) {
+				begun := time.Now()
+				err = loadedPhoneFiring(t, dir, at, r, tc.loaded)
+				took = time.Since(begun)
+			})
+			if took > 2*tc.delay+tc.delay/2 {
+				t.Errorf("firing took %s of its own time, want only the two slow answers (%s each)", took, tc.delay)
 			}
 			if err == nil || !strings.Contains(err.Error(), "not tried: "+tc.channel+" answered slowly or unsuccessfully twice") {
 				t.Errorf("err = %v, want the reason later requests were not tried", err)
