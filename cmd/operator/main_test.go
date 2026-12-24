@@ -399,7 +399,7 @@ func TestApprovalPreviousCloseCash(t *testing.T) {
 				if err == nil {
 					t.Error("approval succeeded with no total cash for the latest snapshot's reading")
 				} else {
-					for _, want := range []string{"run-1.log", "adapter would refuse", "previous close", "fresh run would hold no book", "halt on its first reading", "IBKR", "-positions SYM=shares,...", "empty when none", "-cash <TotalCashValue>", "-currency USD", "docs/manual/reconciliation.md"} {
+					for _, want := range []string{"run-1.log", "adapter would refuse", "previous close", "at its first basis selection", "IBKR", "-positions SYM=shares,...", "empty when none", "-cash <TotalCashValue>", "-currency USD", "docs/manual/reconciliation.md"} {
 						if !strings.Contains(err.Error(), want) {
 							t.Errorf("refusal %q does not contain %q", err, want)
 						}

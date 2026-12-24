@@ -111,6 +111,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log or one with a refusal mark it cannot validate.
   [Keep both stopped for investigation](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+- **The adapter needs readable cash for both post-close comparisons.**
+  At [book selection](docs/manual/ibkr-adapter.md#the-book-basis) the
+  adapter stops before staging the batch if either book has missing, null
+  or unreadable cash, or the snapshot lacks its paired reconciliation.
+  A stated zero counts. An older approval cannot replace a defective book.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

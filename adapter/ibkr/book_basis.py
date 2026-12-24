@@ -33,6 +33,10 @@ Two bases are read in one walk, newest first:
   chain's cash as verified (loop.AdapterLoop._since_previous_close). A chain with
   neither takes the daily basis, so the figure is the day's drift.
 
+Each basis needs readable total cash. A missing pair or unreadable amount
+on the newest applicable input stops selection before an older book can
+take its place (docs/manual/ibkr-adapter.md, "The book basis").
+
 A starting book is stated in the account's currency, the one the adapter
 reads IBKR's balances in (snapshot.BASE_CURRENCY); one stated in another is
 never compared (its Basis is refused), so the reading fails the comparison
@@ -42,9 +46,9 @@ The runs before the one now running never change: each is the log its
 successor's Run approval names by its final record hash (ADR 0027). So the
 bases their walk finds are kept, once per run, in the adapter's own file
 beside its pending file (cache_path), under the approval's previous_log and
-previous_log_final_hash, and read from there on every later reading of the
-run; only the run's own log is walked each time. A kept file that does not
-read, or names another approval, is walked again and replaced; a file reads
+previous_log_final_hash. The current log is always walked first. A kept file
+that does not read, or names another approval, is rebuilt from the earlier
+logs when both historical bases are sought (previous_close); a file reads
 only when every field is as the adapter writes it (each fill as the engine
 reads one, a finite cash), and one that does not is logged, naming it.
 
@@ -91,7 +95,7 @@ EXPLAINED = ("matched", "explained")
 TOTAL_CASH_COMPONENT = "total-cash"
 CENT = Decimal("0.01")
 # The kept bases' file format (see the module).
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 # The account.snapshot versions that state no cash (internal/event
 # AccountPositionsSnapshotVersions).
 CASHLESS_SNAPSHOTS = (3, 5)
@@ -100,8 +104,8 @@ log = logging.getLogger("ibkr")
 
 Basis = namedtuple("Basis", "positions cash fills source own refused as_of booked cashless",
                    defaults=("", None, (), False))
-"""A book a reading is compared with: positions (symbol to shares), cash (a Decimal, or None when it was not
-recorded), the fill payloads committed after it and stamped at or after its as-of time (fills_since), what
+"""A book a reading is compared with: positions (symbol to shares), cash (a Decimal, including zero),
+the fill payloads committed after it and stamped at or after its as-of time (fills_since), what
 it is (for a person), whether it is the run now running's own account snapshot (own: the engine then holds
 it as its book), refused: why it cannot be compared with at all ("" when it can), such as a starting book
 stated in another currency, as_of: the time it stands for (an aware datetime), its observation
@@ -196,17 +200,34 @@ def fills_since(fills, after, before=None):
     return kept
 
 
-def _book(payload, name):
+def _cash(reading, slot, name, ident):
+    """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis")."""
+    if reading is None:
+        reason = "unpaired"
+    elif "total_cash" not in reading:
+        reason = "missing"
+    elif reading["total_cash"] is None:
+        reason = "null"
+    elif TOTAL_CASH_COMPONENT in reading.get("unreadable", ()):
+        reason = "listed unreadable"
+    else:
+        return Decimal(str(reading["total_cash"]))
+    raise ResolveRefused(
+        f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
+        "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md).")
+
+
+def _book(payload, name, ident=RUN_APPROVED, slot="daily"):
     """(positions, cash, refused) of a Run approval's starting book, in the log called name."""
     book = payload["starting_book"]
+    cash = _cash(book, slot, name, ident)
     refused = ""
     if book.get("currency") != BASE_CURRENCY:
         refused = ("the starting book the owner stated in the Run approval of {} is in {!r}, not the account's "
                    "currency {}, in which the adapter reads IBKR's cash, so it is never compared: approve again with "
                    "IBKR's {} TotalCashValue (operator approve -currency {}; docs/runbooks/first-paper-order.md)"
                    .format(name, book.get("currency"), BASE_CURRENCY, BASE_CURRENCY, BASE_CURRENCY))
-    return ({p["instrument_id"]: p["quantity"] for p in book["positions"]}, Decimal(str(book["total_cash"])),
-            refused)
+    return {p["instrument_id"]: p["quantity"] for p in book["positions"]}, cash, refused
 
 
 def _explained_cash(groups):
@@ -268,7 +289,7 @@ def _fill_of(name, group):
     return envelope["payload"]
 
 
-def _walk(stream):
+def _walk(stream, daily=None, unexplained=None):
     """(daily, unexplained, later, complete) of the module's walk over stream (_groups), newest first.
 
     Each basis found carries the fills committed after it within stream;
@@ -276,10 +297,10 @@ def _walk(stream):
     orders whose release it passed (every fill of theirs is in later). A
     basis not found is None; the walk stops once both are, leaving the rest
     of stream unread. daily is cashless when the walk passed a snapshot that
-    states no cash before it found unexplained (Basis).
+    states no cash before it found unexplained (Basis). A basis already
+    supplied by the newer run must never be selected again in older logs.
     """
-    daily = unexplained = None
-    cashless = False
+    cashless = daily is not None and daily.cashless
     later = []  # the fill payloads committed after the point the walk has reached
     complete = set()
     for name, mine, group, by_id, explained in stream:
@@ -296,9 +317,9 @@ def _walk(stream):
         elif kind_of == ACCOUNT_SNAPSHOT_TYPE and daily is None:
             paired = (envelope["id"][:-len(ACCOUNT_SNAPSHOT_TYPE)] + RECONCILIATION_TYPE
                       if envelope["id"].endswith(":" + ACCOUNT_SNAPSHOT_TYPE) else None)
-            reading = by_id.get(paired, {}).get("payload") if paired else None
-            cash = (Decimal(str(reading["total_cash"])) if reading is not None
-                    and TOTAL_CASH_COMPONENT not in reading["unreadable"] else None)
+            mate = by_id.get(paired)
+            reading = mate["payload"] if mate and mate["type"] == RECONCILIATION_TYPE else None
+            cash = _cash(reading, "daily", name, paired if reading is not None else envelope["id"])
             as_of = _time(payload["as_of"])
             daily = Basis({p["instrument_id"]: shares(p["quantity"], payload.get("quantity_scale", 0))
                            for p in payload["positions"]}, cash,
@@ -306,12 +327,13 @@ def _walk(stream):
                           "the previous close's account snapshot (as of {}) in {}".format(payload["as_of"], name),
                           mine, "", as_of)
         elif kind_of == RECONCILIATION_TYPE and unexplained is None and envelope["id"] in explained:
+            cash = _cash(payload, "cumulative", name, envelope["id"])
             as_of = _time(payload["as_of"])
-            unexplained = Basis({}, Decimal(str(payload["total_cash"])), fills_since(later, as_of),
+            unexplained = Basis({}, cash, fills_since(later, as_of),
                                 "the reconciliation {} in {}, whose cash the engine explained".format(
                                     envelope["id"], name), mine, "", as_of)
         elif kind_of == RUN_APPROVED and isinstance(payload.get("starting_book"), dict):
-            positions, cash, refused = _book(payload, name)
+            positions, cash, refused = _book(payload, name, envelope["id"], "daily" if daily is None else "cumulative")
             # The owner checks IBKR, then approves: the approval's time
             # is the book's cutoff.
             as_of = _time(payload["approved_at"])
@@ -364,7 +386,7 @@ def _to_json(basis):
     if basis is None:
         return None
     return {"positions": {s: str(q) for s, q in basis.positions.items()},
-            "cash": None if basis.cash is None else str(basis.cash),
+            "cash": str(basis.cash),
             "fills": basis.fills, "source": basis.source, "refused": basis.refused,
             "as_of": basis.as_of.isoformat(), "cashless": basis.cashless}
 
@@ -394,12 +416,11 @@ def _from_json(raw):
     if not isinstance(raw["source"], str) or not isinstance(raw["refused"], str):
         raise ValueError("source or refused")
     cash = raw["cash"]
-    if cash is not None:
-        if not isinstance(cash, str):
-            raise ValueError("cash")
-        cash = Decimal(cash)
-        if not cash.is_finite():  # Decimal reads "NaN" and "Infinity"; a book's cash is neither
-            raise ValueError("cash")
+    if not isinstance(cash, str):
+        raise ValueError("cash")
+    cash = Decimal(cash)
+    if not cash.is_finite():  # Decimal reads "NaN" and "Infinity"; a book's cash is neither
+        raise ValueError("cash")
     if not isinstance(raw["as_of"], str):
         raise ValueError("as_of")
     as_of = datetime.fromisoformat(raw["as_of"])
@@ -471,22 +492,27 @@ def previous_close(engine_log_path, cache_path=None, orders=()):
     current = _groups([(path, groups, approval)], own=True)
     daily, unexplained, later, complete = _walk(current)
     if daily is None or unexplained is None:
-        # This run's log was walked whole; the runs before it are walked
-        # for their bases and their orders' fills once, then kept.
+        # A kept pair belongs only to the earlier runs (ADR 0027).
         key = _key(path, approval) if cache_path else None
         before = _kept(cache_path, key) if key else None
         rest = _groups(runs, own=False)
         if before is None:
-            found = _walk(rest)
+            found = _walk(rest, daily, unexplained)
             # One walk on for every order wanted, this run's too: rest is
             # consumed, so a second walk would start where this one stops
             # and miss an order's fills it passed.
             _complete(rest, found[2], found[3], _orders(found[2]) | _orders(later) | set(orders))
             before = found
-            if key:
+            # Only a walk for both historical bases can populate the cache.
+            # A skipped slot is neither absent nor this run's to keep (ADR 0027).
+            if key and daily is None and unexplained is None:
                 _keep(cache_path, key, before)
         if daily is None:
             daily = _after(before[0], later)
+            if daily is not None and unexplained is not None:
+                # This run verified cash after every snapshot in the
+                # cached history (ADR 0019, "Explained means", condition 1).
+                daily = daily._replace(cashless=False)
         elif unexplained is None and before[0] is not None and before[0].cashless:
             # Nothing in this run verified the cash, nor did the runs before
             # it since a snapshot that states none.
@@ -496,7 +522,7 @@ def previous_close(engine_log_path, cache_path=None, orders=()):
     else:
         rest = itertools.chain(current, _groups(runs, own=False))
     _complete(rest, later, complete, _orders(later) | set(orders))
-    if daily is not None and unexplained is None and daily.cash is not None:
+    if daily is not None and unexplained is None:
         unexplained = daily._replace(positions={})
     booked = later[::-1]
     return (None if daily is None else daily._replace(booked=booked),

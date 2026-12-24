@@ -2617,10 +2617,6 @@ class AdapterLoop:
                            "action)".format(_holding_text(reading.positions, differ), daily.source, len(fills),
                                             _holding_text(expected, differ)))
             failed = True
-        if daily.cash is None:
-            reasons.append("the total cash of {} is not recorded (no reconciliation of the same reading, or its cash "
-                           "unread), so the cash since cannot be checked".format(daily.source))
-            return Decimal(0), Decimal(0), not daily.own
         cash = reading.balances[TOTAL_CASH].amount
         # A deposit or withdrawal, or a cost, the Flex reader journalled is
         # subtracted before the bound is applied, the bound itself unchanged
