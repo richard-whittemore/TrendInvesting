@@ -213,7 +213,7 @@ func ntfyFrom(getenv func(string) string, client *http.Client) (sender, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ntfySender{server: strings.TrimRight(server, "/"), topic: topic, client: client, public: public}, nil
+	return ntfySender{server: strings.TrimRight(server, "/"), topic: topic, client: client, public: public, budget: newFiringBudget("ntfy", client.Timeout)}, nil
 }
 
 // pushoverFrom builds the Pushover channel from its secrets: the application's
@@ -236,7 +236,7 @@ func pushoverFrom(getenv func(string) string, client *http.Client) (sender, erro
 	if !secureEndpoint(endpoint) {
 		return nil, errors.New("reporter: TI_PUSHOVER_URL must be an https URL such as https://api.pushover.net/1/messages.json (http is allowed only for a loopback host)")
 	}
-	return &pushoverSender{url: endpoint, token: token, user: user, client: client}, nil
+	return &pushoverSender{url: endpoint, token: token, user: user, client: client, budget: newFiringBudget("pushover", client.Timeout)}, nil
 }
 
 // secureEndpoint reports whether the address a secret is posted to is https,
@@ -259,6 +259,62 @@ func secureEndpoint(endpoint string) bool {
 
 // channelKey is the state-file key recording that one channel took one alert.
 func channelKey(channel, alertKey string) string { return channel + "|" + alertKey }
+
+// firingBudget is one phone channel's time for one firing: every request the
+// channel makes in the firing together, sends and cancels, may take at most
+// one send timeout (-send-timeout), counted only while the channel is being
+// asked. Once it is spent the channel is not asked again in the firing: its
+// later sends fail at once as not tried, and every alert it has not taken
+// stays due through its own delivery record (channelKey) and is sent again
+// at the next firing. So a channel that stalls costs a firing one send
+// timeout, not one per alert, and the other channels and the unit checks
+// are never held back past it (ADR 0019, "Alerting": one channel's fault
+// must not silence another; alerts-and-dashboard.md, "Where alerts go").
+//
+// With the server's 30-second -send-timeout, ntfy, Pushover and GitHub
+// (issuesSender, bounded the same way) together spend at most 90 seconds of
+// a firing on requests, leaving 150 seconds of the unit's 4-minute
+// TimeoutStartSec (deploy/systemd/ti-reporter@.service) for the journal read,
+// the unit, clock and Gateway checks, each bounded on its own.
+//
+// A nil budget is none: each request is bounded only by the client's timeout.
+type firingBudget struct {
+	channel string
+	mu      sync.Mutex
+	left    time.Duration
+}
+
+// newFiringBudget is the channel's budget for this firing, of timeout; nil
+// when timeout is not positive (no client timeout, so no bound to share).
+func newFiringBudget(channel string, timeout time.Duration) *firingBudget {
+	if timeout <= 0 {
+		return nil
+	}
+	return &firingBudget{channel: channel, left: timeout}
+}
+
+// begin starts one request, or several sent as one (an ntfy message in
+// parts): ctx is bounded by the time still unspent, and end charges the time
+// it took to the firing. A spent budget refuses the request.
+func (b *firingBudget) begin(parent context.Context) (ctx context.Context, end func(), err error) {
+	if b == nil {
+		return parent, func() {}, nil
+	}
+	b.mu.Lock()
+	left := b.left
+	b.mu.Unlock()
+	if left <= 0 {
+		return nil, nil, fmt.Errorf("not tried: this firing's time for %s (the send timeout) has run out", b.channel)
+	}
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(parent, left)
+	return ctx, func() {
+		cancel()
+		b.mu.Lock()
+		b.left -= time.Since(began)
+		b.mu.Unlock()
+	}, nil
+}
 
 // deliver sends an alert to every delivery channel it is due on
 // (report.Due: not yet taken, or a repeating, unacknowledged alert last taken
@@ -706,6 +762,8 @@ type ntfySender struct {
 	account       string
 	client        *http.Client
 	public        bool
+	// budget is the channel's time for the firing (firingBudget).
+	budget *firingBudget
 }
 
 func (ntfySender) name() string { return "ntfy" }
@@ -730,7 +788,8 @@ const ntfyMessageLimit = 4096
 // longest one send to one channel may take) is one deadline for every part
 // together, so a message that cannot be posted within it fails this channel
 // alone and the other channels are reached without waiting (ADR 0019,
-// "Alerting": one channel's fault must not silence another).
+// "Alerting": one channel's fault must not silence another). The send is
+// also bounded by the channel's time for the firing (firingBudget).
 func (n ntfySender) send(a report.Alert, _ int) error {
 	a = phoneCopy(a, n.account)
 	body := a.Body
@@ -743,6 +802,11 @@ func (n ntfySender) send(a report.Alert, _ int) error {
 		ctx, cancel = context.WithTimeout(ctx, n.client.Timeout)
 		defer cancel()
 	}
+	ctx, end, err := n.budget.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	parts := splitMessage(report.WithPhoneAcknowledgement(body), ntfyMessageLimit)
 	for i, part := range parts {
 		title := a.Title
@@ -879,6 +943,8 @@ type pushoverSender struct {
 	client           *http.Client
 	// warn receives the reporter's fixed warnings; nil discards them.
 	warn io.Writer
+	// budget is the channel's time for the firing (firingBudget).
+	budget *firingBudget
 
 	mu      sync.Mutex
 	receipt string
@@ -1075,9 +1141,15 @@ func checkAck(answer []byte) error {
 }
 
 // post posts form to endpoint and returns the status code and the whole
-// answer, within the size limit. A redirect is never followed.
+// answer, within the size limit and the channel's time for the firing
+// (firingBudget). A redirect is never followed.
 func (p *pushoverSender) post(endpoint string, form url.Values) (code int, answer []byte, err error) {
-	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	ctx, end, err := p.budget.begin(context.Background())
+	if err != nil {
+		return 0, nil, err
+	}
+	defer end()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return 0, nil, errors.New("build request")
 	}

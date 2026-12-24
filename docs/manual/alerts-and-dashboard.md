@@ -800,8 +800,21 @@ The delivery rules:
 - A channel that failed is retried on the next run, and only that channel.
   A channel that already took the alert is not sent it again.
 - Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
-  that does not answer in time has failed and is retried next run, so one
-  stalled channel cannot hold up the other alerts.
+  that does not answer in time has failed and is retried next run. ntfy and
+  Pushover also each have one `-send-timeout` for the whole firing: all of
+  that channel's requests in one run together (every alert, the unit checks'
+  pages and reminders, a Pushover cancel) may take at most that long, counted
+  only while the channel is being asked. Once it is spent, the channel is not
+  asked again in that run: its remaining alerts fail at once ("not tried:
+  this firing's time for ntfy (the send timeout) has run out", or pushover),
+  stay due on that channel alone, and are sent at the next run. So a channel
+  that stalls, however many alerts are waiting and however many runs it stays
+  stalled, costs each run at most 30 seconds, and the other channel is sent
+  every alert in the same run. GitHub has the same bound ("Alerts as GitHub
+  Issues", below). The three together spend at most 90 seconds of a run on
+  requests, well inside the 4 minutes after which the run is stopped
+  ("When the reporter runs"), so the unit, clock and Gateway checks after
+  the alerts always run too.
 - For reconciliation figures and the reasons a comparison failed, read the
   full alert on your own ntfy server or the dashboard. The public ntfy.sh
   relay gets a short form without figures. It names the instruments and cash
@@ -1814,7 +1827,8 @@ closed is an error); `-benchmark` (default SPY); `-heartbeat-sessions`
 (default 2 NYSE sessions with nothing written); `-account` (the systemd unit
 instance name used to build the account's units, such as `trad-ira`; required
 for momentum journals);
-`-send-timeout` (default 30 seconds per send); `-repeat-interval` (default 30
+`-send-timeout` (default 30 seconds per send, and per channel for a whole
+run: "Where alerts go"); `-repeat-interval` (default 30
 minutes; how often an unacknowledged Degraded, Halted or reconciliation alert
 that needs action is sent again; must be positive); `-ack-within` (default 10 minutes: how long
 an order to be sent may go unacknowledged by IBKR, from its commit, before an
