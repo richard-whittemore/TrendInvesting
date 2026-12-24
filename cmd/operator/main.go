@@ -478,6 +478,15 @@ func approve(args []string, out io.Writer) error {
 	if restart.CutShort(recovery) {
 		return fmt.Errorf("operator: %s holds nothing past its configuration: its start was cut short, so resume it with the engine's -resume, and the approval it was started with if it had one (docs/runbooks/durable-log.md)", name)
 	}
+	// Only this account's own run is approved: a log naming another
+	// account, or whose identity is unreadable or contradicts its header,
+	// is refused first, before its end state or any settlements file is
+	// read, so none of that run's own refusals or remedies answers in its
+	// place, and nothing is written (docs/manual/restart.md, "A previous run
+	// of another account"; fail closed, AGENTS.md).
+	if _, err := restart.PreviousRun(recovery, *account, name); err != nil {
+		return fmt.Errorf("operator: %w", err)
+	}
 	var settlements []event.NeverSentSettlement
 	if *neverSent != "" {
 		raw, err := os.ReadFile(*neverSent)
