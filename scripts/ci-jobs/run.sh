@@ -53,8 +53,16 @@ import hashlib
 from pathlib import Path
 import sys
 
+# The pinned wheel is about 120 KB. A cached file over 1 MiB is not that wheel, so it is refused before it is
+# read, and no more than that is ever read even if the file grows after the size check.
+limit = 1024 * 1024
 wheel = Path(sys.argv[1])
-data = wheel.read_bytes()
+if wheel.stat().st_size > limit:
+    sys.exit(f"run.sh: {wheel} is larger than {limit} bytes")
+with open(wheel, "rb") as file:
+    data = file.read(limit + 1)
+if len(data) > limit:
+    sys.exit(f"run.sh: {wheel} is larger than {limit} bytes")
 if hashlib.sha256(data).hexdigest() != sys.argv[2]:
     sys.exit(f"run.sh: SHA-256 mismatch for {wheel}")
 Path(sys.argv[3], wheel.name).write_bytes(data)
