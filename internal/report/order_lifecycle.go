@@ -79,6 +79,12 @@ type Order struct {
 	// (ADR 0026, points 2 and 5). It leaves State, and so the reporter's
 	// pages, as they are.
 	cleared bool
+	// venueReported is set when a venue's report in the log, a lifecycle
+	// report or a fill, read or not, names the order. On a retired order it
+	// proves the retirement's "never sent" wrong, so the retirement notice
+	// must not say no venue received it (fail closed, AGENTS.md; the day's
+	// summary reads the same evidence, Summary's markRetired).
+	venueReported bool
 }
 
 // OrderLifecycles returns every released order in the log, in the order
@@ -168,8 +174,10 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	byID := map[string]*Order{}
 	reports := event.NewOrderReports()
 	fills := newBoostFills()
-	var group string           // the input whose group the current record belongs to
-	var boost *boostRejections // the Boost engine's count, to judge a clearance as it does
+	var group string              // the input whose group the current record belongs to
+	reported := map[string]bool{} // client order IDs a venue's report names
+	unnamedReport := false        // a venue's report that names no order readably
+	var boost *boostRejections    // the Boost engine's count, to judge a clearance as it does
 	if isBoost(strategyID) {
 		var envelopes []event.Envelope
 		for _, entry := range entries {
@@ -239,6 +247,16 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				}
 				continue
 			}
+			if e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType {
+				if id := reportNames(e); id != "" {
+					reported[id] = true
+				} else {
+					// It may be about any order, so none retired here can be
+					// said to have reached no venue (fail closed, AGENTS.md;
+					// docs/manual/order-lifecycle.md).
+					unnamedReport = true
+				}
+			}
 			u, readReport := acknowledge(e, marked, strategyID, byID, reports, fills, boost)
 			if accepted != nil && (e.Type == event.FillEventType || e.Type == event.OrderLifecycleEventType) {
 				accepted[i] = readReport
@@ -282,9 +300,62 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	}
 	out := make([]Order, len(orders))
 	for i, o := range orders {
+		o.venueReported = unnamedReport || reported[o.ClientOrderID]
 		out[i] = *o
 	}
 	return out, unread, nil
+}
+
+// reportNames returns the client order ID a venue's report names, read
+// loosely, as the day's summary reads it, so a report at a version not read,
+// or that does not validate, still counts as the venue's word on its order;
+// "" when its payload does not read as JSON or names no client order ID as
+// a non-empty string, a report that may then be about any order. A payload
+// whose top level states client_order_id twice, or in another case, is read
+// as naming none: encoding/json matches a key without regard to case and
+// keeps the last of a repeated key, so another copy could name an order the
+// decoded one does not (fail closed, ADR 0015).
+func reportNames(e event.Envelope) string {
+	if !clientOrderIDStatedOnce(e.Payload) {
+		return ""
+	}
+	var named struct {
+		ClientOrderID string `json:"client_order_id"`
+	}
+	if json.Unmarshal(e.Payload, &named) != nil {
+		return ""
+	}
+	return named.ClientOrderID
+}
+
+// clientOrderIDStatedOnce reports whether raw is a JSON object whose top
+// level states client_order_id exactly once, spelt exactly, and no key that
+// matches it in another case. Only the top-level object's keys are read;
+// each value is skipped whole.
+func clientOrderIDStatedOnce(raw []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	stated := 0
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		key, _ := token.(string)
+		if strings.EqualFold(key, "client_order_id") {
+			if key != "client_order_id" {
+				return false
+			}
+			stated++
+		}
+		var skipped json.RawMessage
+		if decoder.Decode(&skipped) != nil {
+			return false
+		}
+	}
+	return stated == 1
 }
 
 // endSynthetic reads a dry-run engine's synthetic report on an order it
@@ -675,8 +746,14 @@ func (o Order) handAdvice() string {
 // reports a key as sent), a routine notice says it cleared. A retired order
 // raises no unacknowledged page: the retirement notice itself is routine and
 // never a page, and says it was retired and why (ADR 0026, amendment of
-// 2026-10-22); a Momentum sell retired with shares unsold is paged
-// separately by SellEndedAlerts (ADR 0026, amendment of 2026-12-05). A
+// 2026-10-22). When a venue's report in the log names the retired order, the
+// notice does not say no venue received it: it says IBKR reported on it and
+// to check IBKR, under a key of its own so it is told even after the plain
+// notice was delivered; a venue's report that names no order readably counts
+// for every retired order in the log. The report pages in its own right (UnreadReportAlerts;
+// fail closed, AGENTS.md; docs/manual/order-lifecycle.md). A Momentum sell
+// retired with shares unsold is paged separately by SellEndedAlerts (ADR
+// 0026, amendment of 2026-12-05). A
 // release with Send false is never sent and never alerts (ADR 0026, point 3,
 // "Mode"; ADR 0019, "Alerting").
 func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, delivered func(key string) bool) []Alert {
@@ -689,11 +766,22 @@ func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, d
 		switch {
 		case o.State == LifecycleRetired:
 			// Told once, whether or not it was paged as unacknowledged first.
+			body := fmt.Sprintf("Order %s was never sent and was retired by %s at %s: %s. No venue received it, so none will acknowledge it; any earlier unacknowledged-order alert for it is answered. The engine re-plans at its next decision.",
+				order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.RetirementDetail)
+			if o.venueReported {
+				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (%s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. The venue's report is paged separately.",
+					order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.RetirementDetail, o.ClientOrderID)
+			}
+			retiredKey := "order-retired:" + o.ClientOrderID + "@" + o.AccountID
+			if o.venueReported {
+				// Its own key, so it is told even once the plain notice was
+				// delivered: the reporter never resends a delivered key.
+				retiredKey = "order-retired-reported:" + o.ClientOrderID + "@" + o.AccountID
+			}
 			out = append(out, Alert{
-				Key: "order-retired:" + o.ClientOrderID + "@" + o.AccountID, Kind: KindRetired, Severity: Routine, AccountID: o.AccountID, At: o.RetiredAt,
+				Key: retiredKey, Kind: KindRetired, Severity: Routine, AccountID: o.AccountID, At: o.RetiredAt,
 				Title: fmt.Sprintf("%s: order %s retired (%s)", o.AccountID, o.ClientOrderID, o.Retirement),
-				Body: fmt.Sprintf("Order %s was never sent and was retired by %s at %s: %s. No venue received it, so none will acknowledge it; any earlier unacknowledged-order alert for it is answered. The engine re-plans at its next decision.",
-					order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.RetirementDetail),
+				Body:  body,
 			})
 		case o.State == LifecycleAcknowledged && delivered(key):
 			out = append(out, Alert{
