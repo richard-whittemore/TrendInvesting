@@ -1846,11 +1846,18 @@ is a completed login, and an adapter still shows a loss with no restoration,
 reconciliation or newer completed login since, every reminder keeps the
 IBKR-unreachable title and its refusal of any hand restart. That holds however
 young the loss and across adapter starts, in the full message and in the
-Pushover page. The logged-out remedy, with its hand restart, comes back only
-when IBC's own journal shows a logout or refused login.
+Pushover page. When a Gateway that keeps failing to start holds the incident
+open without a qualifying three-hour loss, the same title and refusal stay,
+but the message says only what is known: the Gateway keeps failing to start,
+and an adapter reports a lost IBKR link that has not been restored. It does
+not claim three hours of unreachability. The logged-out wording, with its hand
+restart, comes back when IBC's newest login event is no longer a completed
+login (a logout, a refused login, stopped retries, or a Gateway start whose
+login has not completed, the healer's own restart included), when IBC's
+journal holds no login event, or when no adapter still shows such a loss.
 
-For the IBKR-unreachable notice, IBKR's servers have been unreachable from a
-logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
+For the IBKR-unreachable notice that qualifying loss lines establish, IBKR's
+servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
 included). Inside a scheduled IBKR window the adapter waits and the Gateway
 healer restarts the Gateway when the window ends.
 The notice names the affected accounts by the adapters with unresolved loss

@@ -401,3 +401,73 @@ func TestGatewayAdapterStartKeepsUnreachableRefusal(t *testing.T) {
 		})
 	}
 }
+
+// A failing start the restart rule alone holds open, with an adapter's
+// unrestored loss, keeps the IBKR-unreachable title and its refusal of a hand
+// restart, but its body says only what is known: the Gateway keeps failing to
+// start and the lost link has not been restored, never three hours of
+// unreachability (docs/manual/server.md, "The Gateway is logged out").
+func TestGatewayRestartRuleOutageWithUnrestoredLossKeepsRefusal(t *testing.T) {
+	start := tuesday(12, 0)
+	g := newStandInGateway(t)
+	g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted))
+	g.adapter(stamp(start.Add(-4*time.Hour), adapterStart), stamp(start.Add(-20*time.Minute), linkLost))
+	sched, err := gatewayScheduleFrom(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &policyRecorder{channel: "ntfy"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	restarts := 0
+	for _, at := range []time.Time{start, start.Add(5 * time.Minute), start.Add(10 * time.Minute), start.Add(20 * time.Minute)} {
+		if err := gatewayStep(path, gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"}), func() (gatewayUnitSample, error) {
+			restarts += 4
+			return gatewayUnitSample{restarts: restarts}, nil
+		}, "synthetic", sched, nil, "", nil, []sender{p}, nil, func() time.Time { return at }, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(p.alerts) != 1 {
+		t.Fatalf("want one restart-rule page, got %+v", p.alerts)
+	}
+	a := p.alerts[0]
+	if a.Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
+		t.Fatalf("restart-rule outage with an unrestored loss lost the refusal title: %s", a.Title)
+	}
+	for _, want := range []string{
+		"The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored.",
+		"Do not restart the Gateway or start the affected adapters yourself.",
+	} {
+		if !strings.Contains(a.Body, want) {
+			t.Fatalf("body lacks %q: %s", want, a.Body)
+		}
+	}
+	for _, never := range []string{"over three hours", "unreachable from a logged-in Gateway", "sudo systemctl restart"} {
+		if strings.Contains(a.Body, never) {
+			t.Fatalf("body says %q: %s", never, a.Body)
+		}
+	}
+}
+
+// unrestoredLoss reads through starts; only a restoration or reconciliation
+// not dated ahead of the clock ends a loss (docs/manual/server.md, "The
+// Gateway is logged out").
+func TestUnrestoredLoss(t *testing.T) {
+	now := tuesday(12, 0)
+	loss, later := stamp(now.Add(-3*time.Hour), linkLost), stamp(now.Add(-time.Hour), linkLost)
+	for name, c := range map[string]struct {
+		lines []string
+		want  string
+	}{
+		"start":            {[]string{loss, stamp(now.Add(-2*time.Hour), adapterStart)}, loss},
+		"reconciled":       {[]string{loss, stamp(now.Add(-2*time.Hour), linkReconciled)}, ""},
+		"reconciled_loss":  {[]string{loss, stamp(now.Add(-2*time.Hour), linkReconciled), later}, later},
+		"restored":         {[]string{loss, stamp(now.Add(-2*time.Hour), linkUp)}, ""},
+		"restored_ahead":   {[]string{loss, stamp(now.Add(gatewayLineAllowance+time.Minute), linkUp)}, loss},
+		"reconciled_ahead": {[]string{loss, stamp(now.Add(gatewayLineAllowance+time.Minute), linkReconciled)}, loss},
+	} {
+		if got := unrestoredLoss(c.lines, now); got != c.want {
+			t.Errorf("%s: unrestoredLoss = %q, want %q", name, got, c.want)
+		}
+	}
+}
