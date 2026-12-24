@@ -1297,6 +1297,13 @@ ln -s "$work/no-such-installing" "$TI_PREFIX/releases/installing"
 expect "--status with no TAG and a dangling installing link" 0 "$(run --status)"
 if grep -q "probably" "$work/out"; then fail "--status guesses a tag through a dangling installing link: $(cat "$work/out")"; fi
 rm -f "$TI_PREFIX/releases/installing"
+# A link to a readable file that names the missing tag is still not the run's
+# own record, so no tag is guessed through it.
+printf 'v0.9.0 %s 1\nti-reporter\n' "$was_current" >"$work/linked-installing"
+ln -s "$work/linked-installing" "$TI_PREFIX/releases/installing"
+expect "--status with no TAG and an installing link naming the missing tag" 0 "$(run --status)"
+if grep -q "probably" "$work/out"; then fail "--status guesses a tag through an installing link: $(cat "$work/out")"; fi
+rm -f "$TI_PREFIX/releases/installing" "$work/linked-installing"
 # The unfinished install's record names the tag it was installing: a missing
 # folder of another tag is not the one in .replaced, so no tag is guessed; the
 # install's own tag missing is still named.
