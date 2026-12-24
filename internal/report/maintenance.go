@@ -1,15 +1,11 @@
 package report
 
-// The maintenance window (internal/maintenance) holds back the pages that an
-// install makes for nothing, and only these: the alerts of a unit that
-// failed (the data job's included) and of a Gateway logged out. They are
-// recorded and not delivered, then judged again at the firing after the
-// window closes, so nothing held is forgotten (ADR 0019, "Alerting": a fault
-// that persists is not left silent). Every other alert is delivered as it
-// always is, a reconciliation of any kind included: no install causes one,
-// and a cash decrease is a money signal.
+// The maintenance window (internal/maintenance) holds only operational unit
+// failures and Gateway logouts. A failure still present when a session becomes
+// near is classified afresh, even before the window closes (ADR 0019,
+// "Alerting"; docs/manual/alerts-and-dashboard.md, "Maintenance windows").
 
-// NeverHeld are the capital-safety alerts: a window never holds one, and no
+// NeverHeld lists unconditional exclusions: a window never holds one, and no
 // edit to the held list may add one. An order refused (the kill switch is a
 // refusal), a Halted or Degraded account, a reconciliation that did not
 // match, a decision withheld, an order the venue did not acknowledge, a sale
@@ -25,12 +21,13 @@ var NeverHeld = []Kind{
 	KindSnapshotUnreadable, KindSnapshotRecordUnread,
 }
 
-// heldDuringMaintenance are the kinds a window holds.
+// heldDuringMaintenance lists the only kinds eligible for a hold.
 var heldDuringMaintenance = []Kind{KindUnitFailed, KindGatewayLoggedOut}
 
-// HeldDuringMaintenance reports whether a window holds alert a: only the two
-// kinds above, and never one that NeverHeld names.
-func HeldDuringMaintenance(a Alert) bool {
+// HeldDuringMaintenance excludes capital-safety alerts and every NeverHeld
+// kind (alerts-and-dashboard.md, "Maintenance windows"). For a unit failure,
+// the key must identify the unit so Class can apply the session rule.
+func HeldDuringMaintenance(a Alert, near bool) bool {
 	for _, never := range NeverHeld {
 		if a.Kind == never {
 			return false
@@ -38,8 +35,24 @@ func HeldDuringMaintenance(a Alert) bool {
 	}
 	for _, held := range heldDuringMaintenance {
 		if a.Kind == held {
-			return true
+			return a.Class(near) == Operational
 		}
 	}
 	return false
+}
+
+// HoldsHeartbeat reports whether this firing observes an open capital-safety
+// incident (alerts-and-dashboard.md, "Maintenance windows"). Standing alerts
+// persist until recovery, repeating ones until acknowledgement. A failed unit,
+// lost heartbeat, overdue order or incomplete read is reported only while
+// observed. A one-time event in the journal is not itself an open incident.
+func (a Alert) HoldsHeartbeat(near bool) bool {
+	if a.History || a.Ended || a.Class(near) != CapitalSafety {
+		return false
+	}
+	switch a.Kind {
+	case KindUnitFailed, KindHeartbeat, KindUnacknowledged, KindIncompleteRead, KindIncompleteReadDelivery:
+		return true
+	}
+	return a.Standing || a.Repeat && !a.Acknowledged
 }

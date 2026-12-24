@@ -31,7 +31,7 @@ Every alert has a **class** independent of its delivery severity.
 in every scheduled-window, session-near and resolution cell. These include
 Degraded/Halted, reconciliation mismatch, order anomalies (unacknowledged,
 refused or sale withheld), the kill switch, a withheld momentum decision or
-missing mark, and a failed trading unit while a session is near. The outside
+missing mark, and a failed engine, adapter or Gateway service while a session is near. The outside
 Healthchecks heartbeat is capital-safety and remains outside the reporter.
 
 **Operational** incidents include failed units outside that trading exception,
@@ -235,7 +235,7 @@ below or in the linked chapter remains the remedy. Severity (urgent or routine)
 is separate from class. Capital-safety keeps its existing delivery severity.
 Unknown new alert kinds conservatively use capital-safety until classified.
 The manual audit requires one classified row here for every alert title.
-The outside Healthchecks heartbeat is capital-safety and is unchanged.
+The outside Healthchecks heartbeat is capital-safety.
 
 | Alert text | Paging class |
 | --- | --- |
@@ -541,20 +541,17 @@ cannot check the heartbeat" alert, once per distinct problem, so a timer run
 never fails silently. The minimum is 2 because a session's close is counted
 before the engine writes that session's records, so 1 would page every
 trading day. A reporter running on the engine's
-own machine cannot catch that machine dying, so every firing that finishes
-without a fault also pings an outside service (Healthchecks), which pages you
-through Pushover when the pings stop: that page comes from Healthchecks, not
-from the reporter, names your check and no account, and means no clean firing
-for 20 minutes: the server, the timer or the reporter's firings, or, most
-likely, an engine or adapter left failed for 20 minutes, which first paged you
-`<host>: <unit> failed`; act on that page, and this one clears at the first
-clean firing after the unit runs again ([server](server.md), "The outside
-heartbeat"). A trading unit
-that fails (the engine, the adapter, the reporter, the Gateway) is told at once
-on your own ntfy server and in the alerts repository, and, with the
-default setting, on Pushover at once only while a session is near; otherwise Pushover has it when the next session
-is near, if the unit is still failed ("Paging invariant", above; "The reporter
-itself", below, the row `<host>: <unit> failed`).
+own machine cannot catch that machine dying, so a healthy firing pings
+an outside service (Healthchecks). [Maintenance windows](#maintenance-windows)
+explains when the reporter withholds a ping. After 20 minutes without a ping,
+Healthchecks pages you through Pushover. The page names your check and no
+account. Check for an open incident first, then check the server, the timer
+and the reporter. The first healthy firing clears the outside alert
+([server](server.md), "The outside heartbeat").
+Unless held, a unit failure goes immediately to your own ntfy server and the
+alerts repository. With the default setting, Pushover gets it when a session
+is near, if the unit is still failed ("Paging invariant", above, and "The
+reporter itself", below, the row `<host>: <unit> failed`).
 
 If the log cannot be read, the alert is named by the account the log names,
 or by `-account`, or by the log file's name.
@@ -688,9 +685,8 @@ bound, and that a run is stopped before the next firing.
 
 Installing a new program on the server replaces files the reporter runs from
 at 5-minute marks, and a unit can fail for a moment because of it. A
-**maintenance window** is a bounded quiet period for exactly that: nothing
-pages for the install's own noise, and anything still broken when the window
-ends is told at the first firing after it, by the normal rules. You normally never open one: `sudo ti-release <tag>`
+**maintenance window** briefly quiets operational failures during an install.
+You normally never open one. `sudo ti-release <tag>`
 opens one for its own run and closes it ([server](server.md), "Installing a
 release"). To open one by hand, `sudo ti-maintenance start 10m` (15 minutes
 if you give no length; 30 at most), `sudo ti-maintenance end` to close it,
@@ -698,36 +694,44 @@ if you give no length; 30 at most), `sudo ti-maintenance end` to close it,
 says which); `start --replace` replaces it. A window ends by itself at its expiry even
 if nobody closes it; no window can last more than 30 minutes.
 
-**What you see while a window is open.** The dashboard's header says
-"Maintenance until ..." with the end time in UTC. The reporter still runs
-every 5 minutes and still pings the outside heartbeat, so the outside check
-does not page you for the install, and the daily summary is sent as always.
-Two things are *recorded and not paged*: a failed unit (the failure the unit
-hook reports at the moment it fails, and the failure the reporter finds at its
-firing, the data job's included, and the hourly reminder of a failure already
-paged) and the Gateway logged out. Each is written in the reporter's state
-files with the window's end noted (`held:<end of window>` in
+**Capital-safety takes precedence over maintenance.** Capital-safety alerts
+page immediately. While a session is [near](#paging-invariant), that includes
+a failed engine, adapter or Gateway service. The unit's failure hook pages
+immediately, the periodic check delivers any missed page, and a new channel's
+state-at-start page names the failed unit. If a session becomes near during
+the window, the first check that still finds the unit failed releases the hold.
+
+**The outside heartbeat.** With or without a window, the reporter sends no
+ping while it observes any open capital-safety incident. That includes a
+standing alert, a repeating alert awaiting acknowledgement, a lost journal
+heartbeat, an overdue order awaiting the venue, an incomplete reading that
+has raised an alert, or a clock fault that has reached its two-check threshold.
+A past one-time event in the log does not keep the heartbeat silent. A failed
+firing or an unheld failure in `-units` still stops the ping. An otherwise
+healthy firing with only held operational failures still pings.
+
+**What the window holds.** The dashboard's header says "Maintenance until ..."
+with the end time in UTC. The reporter still runs every 5 minutes and sends
+the daily summary as usual. It records and holds only operational unit
+failures (including the data job, missed hook pages and reminders) and
+Gateway logouts. A logged-out Gateway is distinct from a failed Gateway
+service. The reporter records each hold with the window's end (`held:<end of window>` in
 `unit-failures.json`, `held_in_maintenance_until` in `host-gateway.json` or `host-gateway-<instance>.json`), so
 you can see what a window held. The window is judged at each decision, not
 once per firing: one that closes while a firing is under way holds nothing
 from then on. A marker file that is there but is not a window in the one layout `ti-maintenance` writes is reported once in the reporter's output (once for each different content) and counts as no window; it is never a page and is never removed.
 
-**What never waits for a window.** Every capital-safety alert pages as it
-always does, inside a window too: an order refused (the kill switch is a
-refusal), a Halted or Degraded account, a reconciliation that did not match
-(no install causes one, and a cash decrease is a money signal), a decision withheld, an order the venue has not
-acknowledged, a sale that failed or must be made by hand, a margin alarm, a
-broker snapshot that could not be read, or one of whose values could not, a momentum sell that ended without filling in full or was held back. The
-list is in one place, `NeverHeld` in `internal/report/maintenance.go`
-(`TestNoCapitalSafetyAlertIsHeldByAMaintenanceWindow`); every alert not named
-above (a lost heartbeat, an unreadable journal, a refused channel) is
-delivered as always, since a window changes no other alert.
+All other alerts follow their usual delivery rules. An install cannot cause
+a reconciliation alert, and a cash decrease is a money signal. The reporter checks
+the alert's class and the unconditional exclusions in `NeverHeld`
+(`internal/report/maintenance.go`, `TestNoCapitalSafetyAlertIsHeldByAMaintenanceWindow`).
 
 **What happens when it closes.** Nothing held is forgotten. At the first
 reporter firing after the window ends, whether you ended it, `ti-release`
-did, or it expired, every held alert is judged afresh by the normal paths. A
-unit still failed pages once, as a new failure would (and is reminded hourly
-after that). A Gateway still logged out pages as soon as its outage is 10
+did, or it expired, every remaining hold is judged afresh by the normal paths. A
+unit still failed pages under the normal rules and, if it supports reminders,
+is reminded hourly after that or at the longer configured interval. A Gateway
+still logged out pages as soon as its outage is 10
 minutes old: the window never moved the outage's start, so an old outage pages
 at once and a short one is given the rest of its 10 minutes. If the reporter
 still cannot save the start when the window closes, the page is due at once
@@ -740,9 +744,8 @@ because you forgot it, therefore cannot hide a broken install for more than its
 length plus 5 minutes.
 
 A window's close sends no message of its own. At the first firing after it,
-each condition it held enters the paging policy (still failed: the
-operational notice, with the configured owner escalation) or, if it recovered, marked handled and said in one
-line in the reporter's output, "held during maintenance and recovered:
+the reporter marks a recovered failure as handled and writes one
+line in its output, "held during maintenance and recovered:
 ti-adapter-boost.service (<window end>)" (the same for "IB Gateway"). A Gateway
 that logged in again inside the window is handled at the close, like a unit,
 never before; an outage a window held that is still under 10 minutes old at the
@@ -2964,7 +2967,7 @@ clearance refused or not read. Beside them and
 the withheld pick above, five things page you for an IRA, and one does not:
 
 - A **unit failed.** Each of the five units above hands its failure to the same
-  hook as Boost's, so `<host>: <unit> failed` is sent within a minute (to
+  hook as Boost's, so unless [held](#maintenance-windows), `<host>: <unit> failed` is sent within a minute (to
   Pushover only when a session is near, with the default setting, as for
   Boost's).
   Every reporter instance lists every account's engine and adapter, both
@@ -3097,9 +3100,9 @@ the other cards are unaffected.
 | `<account>: the run's settings file is missing`, urgent, and the unit failed | Class: capital-safety. `run.env` is missing or empty, but the account has run: the reporter's marker `<account>.ran` is in `/var/lib/trend-investing/reports`, or a `.log` file is in the engine's folder, or that folder cannot be listed. It does not know which log to read, so nothing in the log is sent and no summary; it does not check the heartbeat (the alert says why it is unchecked), sends no ping, and the firing fails | Write `run.env` back as `docs/runbooks/durable-log.md`, "Restarting an engine", says; the next firing follows the log. Never delete the marker to silence this: it records that a run happened |
 | The unit failed: the journal says the log named by `run.env` cannot be read or is missing | `run.env` exists, so a run was started and its log is expected: the reporter sends an alert for the unreadable journal on the channels it can and the firing fails, with no heartbeat ping. The unit's failure is paged once by the hook (`<host>: ti-reporter@boost.service failed`, below), not at every firing, with a reminder at most once an hour while every firing fails | Find the log `TI_RUN` names in `run.env` and restore it or correct `run.env` (`docs/runbooks/durable-log.md`); the next firing follows it |
 | `<account>: state at reporter start: <state>`, urgent, then each open alert with its title beginning "state at reporter start:" | Class: capital-safety. This channel began with the reporter after the log's earlier events: the state file is new or was lost (moved aside, say), or you just named the channel in `-channel`. It is sent no routine history, only what is in force: the page names the engine state and scope, an engaged kill switch, a pending cash read, the margin-cushion alarm, every open alert and, while a session is near, any failed trading unit (named with its manual row; at other hours its own alert tells you), and those open alerts repeat until acknowledged, except one for information, which is sent once. Once per channel | Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with `operator acknowledge` and its full key, read on the server ([operator](operator.md), "Acknowledging an alert"). Check the account on the dashboard or with `journal-query` |
-| `<host>: <unit> failed`, urgent, once per failure: the unit is `ti-engine@boost.service`, `ti-adapter-boost.service`, `ti-reporter@boost.service`, `ti-gateway.service` (the Gateway: it holds back the outside heartbeat while it stays down, and [server](server.md) "What can go wrong" has its row) or `ti-gateway-guard.service` (the Gateway port guard: its hook pages once, a reporter firing retries a missed page and resolves the incident when the guard is `active (exited)`; no reminders or heartbeat hold, [server](server.md), "A failed unit") or `ti-data.service` (the data job, which has no reminders and never holds back the heartbeat; its page ends when a later run ends well, [server](server.md), "A failed unit"). The text names the unit, the failed run's own last journal line as the reason (or, for a run that wrote nothing, systemd's line about that run) and the manual row to read | Class: operational (capital-safety for trading units near a session). A unit failed. For the engine, the adapter and the reporter, systemd does not restart it, though the reporter's timer runs it again within 5 minutes; systemd restarts the Gateway after most stops, but not after exit 64, 65, 77 or 78, nor after three failed starts within 10 minutes. For the data job, its timer runs it again at the next firing. For every unit, the Gateways included, the `ti-unit-failed@<unit>.service` unit started by the unit's `OnFailure=` sent this incident to your own ntfy server and the alerts repository within a minute; Pushover follows the paging invariant above; it carries no balance, account number or secret. The page is keyed by the run that began the failure (systemd's invocation ID). Every run that fails before the unit is seen well again (a unit restarted that fails again, a reporter failing at each firing) is the same failure: no second page and no resolve-and-trigger of its incident, only (engine, adapter, reporter and Gateway; never the data job) `<host>: <unit> still failing`, no more than once per hour, or per escalation period if longer for as long as the unit stays failed, saying since when and, once two or more runs are known to have failed, how many. The reporter's every firing asks systemd for the engine's, the adapter's and the Gateway's state and run at its start too (the data job's only to page it once if the hook could not, and to end its incident when it is inactive): it pages a failure the hook missed, and forgets the page of a unit no longer failed (closing its GitHub issue and cancelling its Pushover emergency first); a failure after that pages again. A reporter's own failure is resolved by its next clean firing. While an engine, an adapter or a Gateway is failed the reporter sends no outside heartbeat ping ([server](server.md), "A failed unit"). For a monitored trading unit (the engine, the adapter, the Gateway), an answer from systemd that is not evidence (an empty `ActiveState=`, or a state systemd does not define) counts as a failed check, not as the unit seen well: that firing fails naming the unit and what systemd said, sends no unit-failure backup page, reminder or resolution (the data job's included), so every open incident is kept untouched, and sends no heartbeat ping (the state-at-start page is separate and can still name a failed unit whose answer was usable), exactly as when systemctl cannot be run for a trading unit; the first firing with a usable answer decides as usual. A monitored trading unit that is starting, stopping or reloading (`activating`, `deactivating`, `reloading`) is not failed: it counts as seen well and its incident is resolved. For a unit the reporter only resolves (the data jobs, the Flex readers and the other jobs that page once, and the Gateway port guard), an unusable answer is logged and retried at the next firing, and never fails the firing or holds back the heartbeat; its incident is kept. Of such a unit's usable answers only `failed`, `inactive` or `active` decides anything: a starting, stopping or reloading one leaves its incident exactly as it is | Read the unit's row in its chapter (the engine's or the adapter's; for the data job, [server](server.md), "The data job fails"), `journalctl -u <unit>` for the whole reason, then start the engine or the adapter as that row says. Nothing restarts them for you, with one exception: the Gateway healer starts an adapter again after restarting its Gateway, when IBKR's link had not come back by the end of a scheduled window ([server](server.md#the-gateway-is-logged-out), "Gateway healer"); the data job's timer runs it again |
+| `<host>: <unit> failed`, urgent, once per failure: the unit is `ti-engine@boost.service`, `ti-adapter-boost.service`, `ti-reporter@boost.service`, `ti-gateway.service` (the Gateway, whose unheld failure stops the outside heartbeat, and [server](server.md) "What can go wrong" has its row) or `ti-gateway-guard.service` (the Gateway port guard: its hook pages once, a reporter firing retries a missed page and resolves the incident when the guard is `active (exited)`; no reminders or heartbeat hold, [server](server.md), "A failed unit") or `ti-data.service` (the data job, which has no reminders and never holds back the heartbeat; its page ends when a later run ends well, [server](server.md), "A failed unit"). The text names the unit, the failed run's own last journal line as the reason (or, for a run that wrote nothing, systemd's line about that run) and the manual row to read | Class: operational (capital-safety for trading units near a session). A unit failed. For the engine, the adapter and the reporter, systemd does not restart it, though the reporter's timer runs it again within 5 minutes; systemd restarts the Gateway after most stops, but not after exit 64, 65, 77 or 78, nor after three failed starts within 10 minutes. For the data job, its timer runs it again at the next firing. Unless [held](#maintenance-windows), the `ti-unit-failed@<unit>.service` unit started by the unit's `OnFailure=` sent this incident to your own ntfy server and the alerts repository within a minute; Pushover follows the paging invariant above; it carries no balance, account number or secret. The page is keyed by the run that began the failure (systemd's invocation ID). Every run that fails before the unit is seen well again (a unit restarted that fails again, a reporter failing at each firing) is the same failure: no second page and no resolve-and-trigger of its incident, only (engine, adapter, reporter and Gateway; never the data job) `<host>: <unit> still failing`, no more than once per hour, or per escalation period if longer for as long as the unit stays failed, saying since when and, once two or more runs are known to have failed, how many. The reporter's every firing asks systemd for the engine's, the adapter's and the Gateway's state and run at its start too (the data job's only to page it once if the hook could not, and to end its incident when it is inactive): it pages a failure the hook missed, and forgets the page of a unit no longer failed (closing its GitHub issue and cancelling its Pushover emergency first); a failure after that pages again. A reporter's own failure is resolved by its next clean firing. While an engine, an adapter or a Gateway has an unheld failure the reporter sends no outside heartbeat ping ([server](server.md), "A failed unit"). For a monitored trading unit (the engine, the adapter, the Gateway), an answer from systemd that is not evidence (an empty `ActiveState=`, or a state systemd does not define) counts as a failed check, not as the unit seen well: that firing fails naming the unit and what systemd said, sends no unit-failure backup page, reminder or resolution (the data job's included), so every open incident is kept untouched, and sends no heartbeat ping (the state-at-start page is separate and can still name a failed unit whose answer was usable), exactly as when systemctl cannot be run for a trading unit; the first firing with a usable answer decides as usual. A monitored trading unit that is starting, stopping or reloading (`activating`, `deactivating`, `reloading`) is not failed: it counts as seen well and its incident is resolved. For a unit the reporter only resolves (the data jobs, the Flex readers and the other jobs that page once, and the Gateway port guard), an unusable answer is logged and retried at the next firing, and never fails the firing or holds back the heartbeat; its incident is kept. Of such a unit's usable answers only `failed`, `inactive` or `active` decides anything: a starting, stopping or reloading one leaves its incident exactly as it is | Read the unit's row in its chapter (the engine's or the adapter's; for the data job, [server](server.md), "The data job fails"), `journalctl -u <unit>` for the whole reason, then start the engine or the adapter as that row says. Nothing restarts them for you, with one exception: the Gateway healer starts an adapter again after restarting its Gateway, when IBKR's link had not come back by the end of a scheduled window ([server](server.md#the-gateway-is-logged-out), "Gateway healer"); the data job's timer runs it again |
 | `<host>: <unit> still failing`, urgent when escalated: "still failing since <time>", plus ", N failed runs" only when two or more runs are known | Class: operational (capital-safety for trading units near a session). The unit paged as `<host>: <unit> failed` is still failed and was never seen well between: a unit that failed once and stays failed (nothing restarts it) gets this reminder no more than once per hour (or per escalation period if longer) with no count, and one that has failed again, run after run, gets it with the count of its failed runs. This is a reminder of the same failure, not a new page. It carries no journal line. It stops when the unit is seen well (a firing finds the engine or the adapter not failed, or the reporter finishes a clean firing), which resolves the incident | Act on the first page's manual row; for the reporter, the row of its error (`journalctl -u ti-reporter@boost`), such as starting the engine once or fixing a channel |
-| A trading unit failed and no page about it came | The hook could not reach a channel (`systemctl status ti-unit-failed@<unit>` shows it failed), or the unit failed before the hook was installed. Outside session-near hours Pushover is held back on purpose, and ntfy and the alerts repository have it. Otherwise the next reporter firing pages it (within 5 minutes), and, while a session is near, the state-at-start page names every failed trading unit | Wait for the next firing; if nothing comes, `systemctl --failed` on the server shows the unit, and the reporter's own error (`journalctl -u ti-reporter@boost`) says why it could not page |
+| A trading unit failed and no page about it came | Check for a [maintenance hold](#maintenance-windows). Otherwise the hook could not reach a channel (`systemctl status ti-unit-failed@<unit>` shows it failed), or the unit failed before the hook was installed. Outside session-near hours Pushover is held back on purpose, and ntfy and the alerts repository have it. Otherwise the next reporter firing pages it (within 5 minutes), and, while a session is near, the state-at-start page names every failed trading unit | Wait for the next firing; if nothing comes, `systemctl --failed` on the server shows the unit, and the reporter's own error (`journalctl -u ti-reporter@boost`) says why it could not page |
 | `<account>: the reporter cannot deliver to <channel>`, urgent, on the channels that still work | Class: capital-safety. One channel's secret is empty or malformed, or its name in `-channel` is unknown, so that channel is set aside; every alert still goes to the others, the daily summary ends with "Channels not delivering:" naming it, and the run ends with an error naming it (the rows below). Once per channel and problem; nothing reaches the channel set aside until it is fixed | Fix that channel's line in `secrets.env` (alerts and dashboard, "Where alerts go", names each channel's), or the unit's `-channel`; the next firing delivers to it everything it missed |
 | `<account>: the reporter's -channel names <channel> more than once`, urgent | Class: capital-safety. A name is given twice in `-channel`. Only its first entry is used, so delivery is as it would be without the extra one: no channel is set aside, the daily summary does not list it, and the run ends with an error naming it. Once per name | Remove the extra entry from the unit's `-channel`; the first entry is the one used. If that first entry cannot deliver, it has its own alert, the row above |
 | "reporter: the ntfy channel needs TI_NTFY_TOPIC ..." or "reporter: the pushover channel needs TI_PUSHOVER_APP_TOKEN ..." or "... needs TI_PUSHOVER_USER_KEY ..." | That channel is set aside and the other still delivers (the row "the reporter cannot deliver to <channel>" above). With no channel left that reaches you, the whole run is refused before anything is sent | Fill the line in with `sudo ti-secrets edit secrets.env`; the next firing uses it |

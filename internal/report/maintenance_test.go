@@ -10,12 +10,12 @@ import (
 // is held (ADR 0019, "Alerting").
 func TestNoCapitalSafetyAlertIsHeldByAMaintenanceWindow(t *testing.T) {
 	for _, k := range report.NeverHeld {
-		if report.HeldDuringMaintenance(report.Alert{Kind: k}) {
+		if report.HeldDuringMaintenance(report.Alert{Kind: k}, false) {
 			t.Errorf("%s is capital safety and is held by a window", k)
 		}
 	}
 	for _, k := range []report.Kind{report.KindRefusal, report.KindHalted, report.KindDegraded, report.KindWithheld, report.KindUnacknowledged, report.KindSaleFailed, report.KindSaleByHand, report.KindMarginAlarm, report.KindReconciliation} {
-		if report.HeldDuringMaintenance(report.Alert{Kind: k}) {
+		if report.HeldDuringMaintenance(report.Alert{Kind: k}, false) {
 			t.Errorf("%s is held by a window", k)
 		}
 	}
@@ -23,12 +23,12 @@ func TestNoCapitalSafetyAlertIsHeldByAMaintenanceWindow(t *testing.T) {
 
 func TestTheAlertsAWindowHoldsAreExactlyTheInstallsOwnNoise(t *testing.T) {
 	for _, k := range []report.Kind{report.KindUnitFailed, report.KindGatewayLoggedOut} {
-		if !report.HeldDuringMaintenance(report.Alert{Kind: k}) {
+		if !report.HeldDuringMaintenance(report.Alert{Kind: k}, false) {
 			t.Errorf("%s is not held by a window", k)
 		}
 	}
 	for _, k := range []report.Kind{report.KindHeartbeat, report.KindJournalRefused, report.KindRunEnvMissing, report.KindMissingData, report.KindChannelRefused, report.KindHistoryUnavailable, "daily-summary"} {
-		if report.HeldDuringMaintenance(report.Alert{Kind: k}) {
+		if report.HeldDuringMaintenance(report.Alert{Kind: k}, false) {
 			t.Errorf("%s is held by a window: a window changes no other alert", k)
 		}
 	}
@@ -47,7 +47,7 @@ func TestNoReconciliationIsHeldByAMaintenanceWindow(t *testing.T) {
 			t.Fatalf("%s: %+v, %v", name, got, err)
 		}
 		for _, a := range got {
-			if report.HeldDuringMaintenance(a) {
+			if report.HeldDuringMaintenance(a, true) {
 				t.Errorf("%s: %q is held by a window", name, a.Title)
 			}
 		}
@@ -64,4 +64,40 @@ func TestASellEndedPageIsNamedNeverHeld(t *testing.T) {
 		}
 	}
 	t.Errorf("%s is capital safety and is not in NeverHeld", report.KindSellEnded)
+}
+
+func TestMaintenanceFollowsUnitClass(t *testing.T) {
+	for _, unit := range []string{"ti-engine@boost.service", "ti-adapter@trad-ira.service", "ti-gateway.service", "ti-gateway@trad-ira.service", "ti-data.service", "ti-reporter@boost.service"} {
+		a := report.Alert{Kind: report.KindUnitFailed, Key: report.UnitFailedKey(unit, "run")}
+		for _, near := range []bool{false, true} {
+			capital := a.Class(near) == report.CapitalSafety
+			if report.HeldDuringMaintenance(a, near) == capital || a.HoldsHeartbeat(near) != capital {
+				t.Errorf("%s near=%t: only an operational failure may be held and allow a ping", unit, near)
+			}
+		}
+	}
+}
+
+func TestOnlyOpenCapitalSafetyAlertsHoldTheHeartbeat(t *testing.T) {
+	for _, a := range []report.Alert{
+		{Kind: report.KindHalted, Repeat: true},
+		{Kind: report.KindSnapshotUnreadable, Standing: true},
+		{Kind: report.KindHeartbeat}, {Kind: report.KindUnacknowledged},
+		{Kind: report.KindIncompleteRead}, {Kind: report.KindIncompleteReadDelivery},
+	} {
+		if !a.HoldsHeartbeat(false) {
+			t.Errorf("open %s allowed a ping", a.Kind)
+		}
+	}
+	for _, a := range []report.Alert{
+		{Kind: report.KindHalted, Repeat: true, Acknowledged: true},
+		{Kind: report.KindSnapshotUnreadable, History: true},
+		{Kind: report.KindReconciliation, Standing: true, Ended: true},
+		{Kind: report.KindGatewayLoggedOut, Repeat: true},
+		{Kind: report.KindRefusal}, {Kind: report.KindAcknowledged},
+	} {
+		if a.HoldsHeartbeat(true) {
+			t.Errorf("%+v withheld a ping", a)
+		}
+	}
 }

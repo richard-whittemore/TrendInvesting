@@ -143,7 +143,7 @@ func TestWithARunEnvPresentAndTheLogReadableTheFiringAlertsAndPingsAsBefore(t *t
 	dir := t.TempDir()
 	runEnv := filepath.Join(dir, "run.env")
 	writeFileT(t, runEnv, "TI_RUN=r1\n")
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-account", "boost", "-run-env", runEnv}
+	args := []string{"-journal", writeRefusalJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-account", "boost", "-run-env", runEnv}
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath})
 	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, server.Client()); err != nil {
 		t.Fatal(err)

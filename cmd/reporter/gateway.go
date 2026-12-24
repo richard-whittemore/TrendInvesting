@@ -375,7 +375,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		// handled at the window's close, not before. The bookkeeping of that
 		// never stands between an outage and its page: a fault in it is
 		// reported with the firing's errors and nothing else waits on it.
-		if skipped || holdFor(report.KindGatewayLoggedOut, window).IsZero() {
+		if skipped || gatewayHold(now, window).IsZero() {
 			holdNote := note
 			if skipped {
 				holdNote = nil
@@ -424,7 +424,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// count from it: an outage already that old pages at the first firing after
 	// the window closes, and a shorter one waits out the rest (restart windows
 	// still count).
-	if hold := holdFor(report.KindGatewayLoggedOut, window); !hold.IsZero() {
+	if hold := gatewayHold(now, window); !hold.IsZero() {
 		// The shared hold is written first, then this file's: a stop between
 		// leaves the shared hold, which the close always looks for.
 		retErr = errors.Join(retErr, holdGateway(unitState, scope, hold, now))

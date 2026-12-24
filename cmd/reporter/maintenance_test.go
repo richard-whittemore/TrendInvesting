@@ -16,11 +16,8 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// The maintenance-window seam: while a window is open the reporter still
-// fires and still pings the outside heartbeat, records a failed unit, a
-// logged-out Gateway without paging them, and pages whatever is still wrong at the first firing after the
-// window closes; a capital-safety alert is never held (internal/maintenance;
-// internal/report, maintenance.go; ADR 0019, "Alerting").
+// Maintenance holds operational unit failures and Gateway logouts while
+// capital-safety alerts still page (alerts-and-dashboard.md, "Maintenance windows").
 
 const markerName = "maintenance.json"
 
@@ -57,6 +54,89 @@ func recordText(t *testing.T, dir, name string) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+func TestMaintenanceHookPagesNearSession(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	dir := t.TempDir()
+	at := tuesday(15, 30)
+	openWindow(t, dir, at, at.Add(10*time.Minute))
+	get := func(k string) string {
+		if k == "TI_ESCALATE_AFTER" {
+			return "session"
+		}
+		if v := monitored(unit, firstRun)(k); v != "" {
+			return v
+		}
+		return withPushover(k)
+	}
+	if err := notifyAt(t, r, dir, newStandInSystemd(t), get, at, unit, "-channel", "ntfy,pushover"); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{ntfyHost, poHost} {
+		if n := count(phoneTitles(t, r, host), unit+" failed"); n != 1 {
+			t.Errorf("%s took %d hook pages, want 1", host, n)
+		}
+	}
+	if strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+		t.Error("the hook held a capital-safety failure")
+	}
+}
+
+func TestMaintenanceUnitCheckNearSession(t *testing.T) {
+	withBaseline(t)
+	const adapter, reporter = "ti-adapter-boost.service", "ti-reporter@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	systemd.fail(adapter, reporter)
+	dir := t.TempDir()
+	at := tuesday(15, 30)
+	openWindow(t, dir, at, at.Add(15*time.Minute))
+	for i := range 2 {
+		pings, err := unitsStateFiring(t, r, dir, systemd, at.Add(time.Duration(i)*5*time.Minute), adapter+","+reporter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pings != 0 {
+			t.Errorf("firing %d sent %d pings with the adapter failed", i, pings)
+		}
+	}
+	for _, host := range []string{ntfyHost, pdHost} {
+		if n := pagesFor(r, host, adapter); n != 1 {
+			t.Errorf("%s took %d backup pages, want 1", host, n)
+		}
+		var standing string
+		for _, m := range r.to(host) {
+			if strings.Contains(m, "state at reporter start") {
+				standing = m
+			}
+		}
+		if !strings.Contains(standing, adapter) || count(r.to(host), reporter) != 0 {
+			t.Errorf("%s should name only the failed adapter at startup and hold the reporter: %q", host, standing)
+		}
+	}
+}
+
+func TestMaintenanceHoldEndsWhenSessionBecomesNear(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	systemd.fail(unit)
+	dir := t.TempDir()
+	openWindow(t, dir, tuesday(5, 25), tuesday(5, 45))
+	for i, want := range []int{1, 0} {
+		pings, err := unitsStateFiring(t, r, dir, systemd, tuesday(5, 25+5*i), unit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pings != want || pagesFor(r, ntfyHost, unit) != i {
+			t.Errorf("firing %d: got %d pings and %d pages, want %d and %d", i, pings, pagesFor(r, ntfyHost, unit), want, i)
+		}
+	}
+	if strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+		t.Error("the hold survived the start of session-near hours")
+	}
 }
 
 func TestTheHookRecordsAFailureInsteadOfPagingWhileAWindowIsOpen(t *testing.T) {
@@ -215,7 +295,7 @@ func TestAWindowedFiringStillPingsTheHeartbeatThoughAHeldUnitIsFailed(t *testing
 	fire := func() {
 		t.Helper()
 		environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath}
-		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 		if err := run(args, env(environment), func() time.Time { return at }, &bytes.Buffer{}, server.Client()); err != nil {
 			t.Fatal(err)
 		}
@@ -257,7 +337,7 @@ func TestAWindowThatClosesDuringAFiringHoldsNothingFromThenOn(t *testing.T) {
 		return start.Add(20 * time.Minute) // and it has closed by the time anything is delivered
 	}
 	environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://" + ntfyHost, "TI_HEARTBEAT_URL": "https://hc.test/ping/x"}
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	if err := run(args, env(environment), clock, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
@@ -301,10 +381,14 @@ func TestAnOldGatewayOutageHeldByAWindowPagesAtTheFiringAfterItCloses(t *testing
 	g.logout()
 	dir := t.TempDir()
 	openWindow(t, dir, tuesday(14, 0), tuesday(14, 25))
+	path := writeRun(t, t.TempDir(), haltedEntries(t)[:3])
 	for _, at := range []time.Time{tuesday(14, 0), tuesday(14, 10), tuesday(14, 15), tuesday(14, 20)} {
-		if err := gatewayRun(t, r, dir, g.path(), "boost", at); err != nil {
+		if err := gatewayRunEnv(t, r, dir, g.path(), "boost", at, map[string]string{"TI_HEARTBEAT_URL": "https://hc.test/ping/x"}, "-journal", path); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if n := len(r.to("hc.test")); n != 4 {
+		t.Errorf("got %d pings with only a held Gateway logout, want 4", n)
 	}
 	if n := gatewayPages(r); n != 0 {
 		t.Fatalf("%d gateway pages inside the window", n)
@@ -558,20 +642,20 @@ func TestAWindowThatEndsDuringTheGatewayCheckHoldsNothing(t *testing.T) {
 	}
 }
 
-// heldDuring is the one decision: only the install's own noise is held, and
+// holdFor is the one decision: only the install's own noise is held, and
 // no capital-safety kind ever is.
 func TestOnlyAFailedUnitAndALoggedOutGatewayAreHeldAndNoNeverHeldKindIs(t *testing.T) {
 	open := func() time.Time { return t0 }
 	for _, k := range report.NeverHeld {
-		if heldDuring(report.Alert{Kind: k}, open) {
+		if !holdFor(report.Alert{Kind: k}, true, open).IsZero() {
 			t.Errorf("%s is held by a window", k)
 		}
 	}
 	for _, k := range []report.Kind{report.KindUnitFailed, report.KindGatewayLoggedOut} {
-		if !heldDuring(report.Alert{Kind: k}, open) {
+		if holdFor(report.Alert{Kind: k}, false, open).IsZero() {
 			t.Errorf("%s is not held by an open window", k)
 		}
-		if heldDuring(report.Alert{Kind: k}, func() time.Time { return time.Time{} }) {
+		if !holdFor(report.Alert{Kind: k}, false, func() time.Time { return time.Time{} }).IsZero() {
 			t.Errorf("%s is held by a window that is closed", k)
 		}
 	}
@@ -898,10 +982,10 @@ func TestTwoWindowsEachHandleTheirGatewayAndUnitHoldsOnce(t *testing.T) {
 		fire(from.Add(time.Minute))
 		g.login(until)
 	}
-	window(tuesday(14, 0), tuesday(14, 10), a)
-	fire(tuesday(14, 12))
-	window(tuesday(14, 30), tuesday(14, 40), b)
-	fire(tuesday(14, 45))
+	window(tuesday(17, 0), tuesday(17, 10), a)
+	fire(tuesday(17, 12))
+	window(tuesday(17, 30), tuesday(17, 40), b)
+	fire(tuesday(17, 45))
 	out := said.String()
 	for _, want := range []string{"held during maintenance and recovered: " + a, "held during maintenance and recovered: " + b} {
 		if n := strings.Count(out, want); n != 1 {

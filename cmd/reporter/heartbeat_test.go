@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// The outside heartbeat seam: at the end of every successful firing the
+// The outside heartbeat seam: at the end of a healthy firing the
 // reporter pings a Healthchecks-style endpoint off this server, whose own
 // missed-ping alert pages the owner when the server, the timer or the
 // reporter stops (ADR 0019, "Alerting": a heartbeat checked from outside the
@@ -65,14 +65,101 @@ func (e *standInEndpoint) count(kind string) int {
 
 const heartbeatPath = "/ping/9f1c2a3b-secret-uuid"
 
+// writeRefusalJournal raises a one-shot alert without an open Halted incident
+// (alerts-and-dashboard.md, "Maintenance windows").
+func writeRefusalJournal(t *testing.T, dir string) string {
+	t.Helper()
+	return writeRun(t, dir, haltedEntries(t)[:4])
+}
+
 func heartbeatRun(t *testing.T, server *httptest.Server, dir string, extra map[string]string, out io.Writer) error {
 	t.Helper()
 	environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath}
 	for k, v := range extra {
 		environment[k] = v
 	}
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy"}
+	args := []string{"-journal", writeRefusalJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy"}
 	return run(args, env(environment), func() time.Time { return t0.Add(time.Hour) }, out, server.Client())
+}
+
+func TestOpenHaltWithholdsHeartbeatWithAndWithoutMaintenance(t *testing.T) {
+	r := &relay{sent: map[string][]string{}}
+	dir := t.TempDir()
+	systemd := newStandInSystemd(t)
+	path := writeJournal(t, t.TempDir())
+	at := t0.Add(time.Hour)
+	for _, window := range []bool{false, true} {
+		if window {
+			at = at.Add(5 * time.Minute)
+			openWindow(t, dir, at, at.Add(10*time.Minute))
+		}
+		pings, err := unitsStateFiring(t, r, dir, systemd, at, "", "-journal", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pings != 0 {
+			t.Errorf("maintenance=%t: sent %d pings with an open halt", window, pings)
+		}
+	}
+}
+
+func TestHeartbeatWaitsForCurrentCapitalSafetyIncidentsToClear(t *testing.T) {
+	dir := t.TempDir()
+	at := t0.Add(time.Hour)
+	openWindow(t, dir, at, at.Add(15*time.Minute))
+	order := filepath.Join(dir, "paper.log")
+	writeEntriesLog(t, order, paperEntries(t, false))
+	episode := filepath.Join(dir, "pending.json.incomplete-read")
+	writeEpisode(t, episode, t0, "")
+	stale := writeRun(t, t.TempDir(), haltedEntries(t)[:3])
+	if err := os.Chtimes(stale, t0.AddDate(0, 0, -7), t0.AddDate(0, 0, -7)); err != nil {
+		t.Fatal(err)
+	}
+	for name, flags := range map[string][]string{
+		"standing reconciliation": {"-journal", writeRun(t, t.TempDir(), pendingCashEntries(t))},
+		"lost journal heartbeat":  {"-journal", stale},
+		"incomplete reading":      {"-incomplete-read", episode},
+		"overdue order":           {"-journal", order, "-ack-within", "10m"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			state := t.TempDir()
+			systemd := newStandInSystemd(t)
+			for i := range 2 {
+				pings, err := unitsStateFiring(t, r, state, systemd, at.Add(time.Duration(i)*5*time.Minute), "", flags...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pings != 0 {
+					t.Errorf("firing %d sent %d pings while the incident was open", i, pings)
+				}
+			}
+			if pings, err := unitsStateFiring(t, r, state, systemd, at.Add(10*time.Minute), ""); err != nil || pings != 1 {
+				t.Errorf("after recovery got %d pings, %v", pings, err)
+			}
+		})
+	}
+}
+
+func TestHeartbeatStopsOnlyWhileClockIncidentIsOpen(t *testing.T) {
+	r := &relay{sent: map[string][]string{}}
+	dir := t.TempDir()
+	systemd := newStandInSystemd(t)
+	check := newStandInCheck(t)
+	check.fail(clockFailure)
+	openWindow(t, dir, tuesday(15, 30), tuesday(15, 55))
+	for i, want := range []int{1, 0, 0, 1} {
+		if i == 3 {
+			check.pass()
+		}
+		pings, err := unitsStateFiring(t, r, dir, systemd, tuesday(15, 30+5*i), "", "-clock-check", check.path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pings != want {
+			t.Errorf("clock check %d sent %d pings, want %d", i, pings, want)
+		}
+	}
 }
 
 func TestAHealthyFiringPingsTheOutsideEndpointOnceAfterTheAlertsAreSent(t *testing.T) {
@@ -92,7 +179,7 @@ func TestAFiringWithNoURLConfiguredPingsNothingAndFailsNothing(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	dir := t.TempDir()
 	var out bytes.Buffer
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy"}
+	args := []string{"-journal", writeRefusalJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy"}
 	if err := run(args, env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.test"}), func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +269,7 @@ func TestAHungEndpointIsStoppedAtTheSendTimeoutAndNeverFailsTheRun(t *testing.T)
 	}))
 	t.Cleanup(func() { close(release); server.Close() })
 	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-send-timeout", "200ms"}
+	args := []string{"-journal", writeRefusalJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-send-timeout", "200ms"}
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath})
 	start := time.Now()
 	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, server.Client()); err != nil {
@@ -226,7 +313,7 @@ func TestHeartbeatOffOverridesSharedSecrets(t *testing.T) {
 		writeFileT(t, secrets, "TI_NTFY_TOPIC=t\nTI_NTFY_SERVER=https://ntfy.test\nTI_HEARTBEAT_URL=https://heartbeat.test/ping/secret\n")
 		path := filepath.Join(dir, "waiting.log")
 		if !waiting {
-			path = writeJournal(t, dir)
+			path = writeRefusalJournal(t, dir)
 		}
 		args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-secrets-file", secrets}
 		if waiting {
@@ -263,7 +350,7 @@ func TestAFiringThatFindsATradingUnitFailedSendsNoPing(t *testing.T) {
 	systemd.fail("ti-engine@boost.service")
 	dir := t.TempDir()
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath})
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy",
+	args := []string{"-journal", writeRefusalJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy",
 		"-units", "ti-engine@boost.service,ti-adapter-boost.service", "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, server.Client()); err != nil {
 		t.Fatal(err)

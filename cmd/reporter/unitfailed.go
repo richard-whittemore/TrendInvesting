@@ -158,7 +158,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 	systemctl := flags.String("systemctl", "systemctl", "the systemctl that names the failed run when systemd did not (MONITOR_INVOCATION_ID)")
 	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed")
 	repeat := flags.Duration("repeat-interval", defaultRepeatInterval, "unused by a page that does not repeat; kept so the hook and the reporter share one delivery code")
-	maintenanceFile := flags.String("maintenance", "", "the host's maintenance window marker (default: /run/ti-maintenance/maintenance.json): while a window is open the failure is recorded and not paged, and the first reporter firing after it closes pages the unit if it is still failed")
+	maintenanceFile := flags.String("maintenance", "", "the host's maintenance window marker (default: /run/ti-maintenance/maintenance.json): hold only operational failures until the window closes or the failure becomes capital-safety")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -169,10 +169,9 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		return errors.New("reporter: -send-timeout must be positive")
 	}
 	unit := flags.Arg(0)
-	// Inside a maintenance window the failure is recorded and not paged: the
-	// reporter's first firing after the window closes pages it if the unit is
-	// still failed, and forgets it if the unit recovered (maintenance.go).
-	if until := holdFor(report.KindUnitFailed, func() time.Time { return windowEnd(maintenancePath(*maintenanceFile), now()) }); !until.IsZero() {
+	observed := now()
+	window := func() time.Time { return windowEnd(maintenancePath(*maintenanceFile), observed) }
+	if until := holdFor(unitFailure(unit), sessionNear(observed), window); !until.IsZero() {
 		at := now()
 		run := failedInvocation(getenv, *systemctl, unit, at)
 		return withUnitState(*statePath, at, func(u *unitState) error {
@@ -779,8 +778,8 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 	err := withUnitState(path, at, func(u *unitState) error {
 		// Held records are a window's. Whether one holds a failed unit is asked
 		// of window at that unit's decision, under this lock, never once for
-		// the step. A failed unit inside a window is recorded and not paged; with
-		// none open it pages (failedRun). A unit that recovered has its older held
+		// the step. Only operational failures wait (alerts-and-dashboard.md,
+		// "Maintenance windows"). A unit that recovered has its older held
 		// runs marked handled, so a stale redelivery of one never pages it, and,
 		// once the window has closed, the hold is forgotten and note is given one
 		// line saying it was held and recovered. A record newer than the sample,
@@ -822,13 +821,12 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				if sample.invocation == "" {
 					sample.invocation = unnamedRun
 				}
-				if hold := holdFor(report.KindUnitFailed, window); !hold.IsZero() {
+				if hold := holdFor(unitFailure(unit), sessionNear(at), window); !hold.IsZero() {
 					holdAlert(u.sent, hold, at, report.UnitFailedKey(unit, sample.invocation))
 					changed = true
 					continue
 				}
-				// Still failed once the window is closed: the hold is forgotten and
-				// the ordinary page follows, gated by nothing else.
+				// The window closed or the failure became capital-safety.
 				if len(takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})) > 0 {
 					changed = true
 				}
@@ -853,7 +851,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				handleRuns(u, unit, h.alertKey, strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit)), at)
 				changed = true
 			}
-			if holdFor(report.KindUnitFailed, window).IsZero() {
+			if window == nil || window().IsZero() {
 				for _, h := range takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), cutoff) {
 					if note != nil {
 						note(recoveredLine(unit, h.until))
