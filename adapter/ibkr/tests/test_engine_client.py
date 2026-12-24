@@ -82,9 +82,9 @@ def forged_replies(req):
 
 
 def non_finite_replies(req):
-    """Replies hashed over their exact bytes whose payload holds a number JSON cannot carry (Go never writes one)."""
+    """Replies hashed over their exact bytes whose payload holds NaN, an infinity, or a number a float cannot hold."""
     return {text: reply_line(req, b'{"decisions":[{"type":"order.released","payload":{"quantity":' + text + b"}}]}")
-            for text in (b"NaN", b"Infinity", b"-Infinity", b"1e999", b"-1e999")}
+            for text in (b"NaN", b"Infinity", b"-Infinity", b"1e999", b"-1e999", b"1" * 310, b"-" + b"1" * 310)}
 
 
 class EngineClientTests(unittest.TestCase):
@@ -211,12 +211,12 @@ class EngineClientTests(unittest.TestCase):
                 self.assertEqual(self.received, [INPUT], "the abandoned connection is never asked again")
 
     def test_a_reply_holding_nan_an_infinity_or_a_number_too_large_for_a_float_is_refused(self):
-        # Go's encoding/json never writes NaN or an infinity, and Python reads
-        # 1e999 as one; such a reply is not one cmd/engine writes, and a
+        # Go's encoding/json never writes NaN or an infinity, Python reads
+        # 1e999 as one, and a 310-digit integer has no float; such a reply is not one cmd/engine writes, and a
         # non-finite quantity or price compares false with everything (fail
         # closed, AGENTS.md).
         for text in non_finite_replies(INPUT):
-            with self.subTest(text):
+            with self.subTest(text[:12], digits=len(text)):
                 self.tearDown_socket()
                 self.received = []
                 self.serve(lambda req, text=text: non_finite_replies(req)[text], reply_line)

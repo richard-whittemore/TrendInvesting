@@ -17,8 +17,8 @@ of the very payload the reply is read for: the reply states no name twice
 in any object (json.loads keeps the last of two, so a hash over the first
 would vouch for a payload never read), and the payload is found by its
 place in the reply, the envelope member's payload member, never by a search
-of the line. A reply holding NaN, an infinity or a number too large for a
-float is refused too: Go's encoding/json never writes one.
+of the line. A reply holding NaN, an infinity or a number, integer or not, too
+large for a float is refused too: Go's encoding/json never writes one.
 
 Any failure to get a usable reply to an input sent raises
 relay.EngineUnavailable: the relay keeps the input on disk and asks for it
@@ -72,6 +72,11 @@ class InputNotEncodable(Exception):
     """
 
 
+def _shown(text):
+    """text as a refusal names it: at most its first 40 characters, and its length when longer."""
+    return text if len(text) <= 40 else "{}... ({} characters)".format(text[:40], len(text))
+
+
 def _refuse_constant(name):
     """parse_constant: NaN, Infinity and -Infinity are not JSON, and Go's encoding/json never writes them."""
     raise ValueError("the engine's reply holds {}, which JSON cannot carry".format(name))
@@ -81,14 +86,25 @@ def _finite_float(text):
     """parse_float: a number read as a float only when finite; 1e999 would read as an infinity (fail closed)."""
     value = float(text)
     if not math.isfinite(value):
-        raise ValueError("the engine's reply holds {}, too large for a float".format(text))
+        raise ValueError("the engine's reply holds {}, too large for a float".format(_shown(text)))
+    return value
+
+
+def _float_sized_int(text):
+    """parse_int: an integer read only when a float can hold its magnitude, the bound _finite_float sets (fail closed)."""
+    value = int(text)
+    try:
+        float(value)
+    except OverflowError:
+        raise ValueError("the engine's reply holds {}, too large for a float".format(_shown(text))) from None
     return value
 
 
 def _read_reply(text):
-    """The JSON value of text, read as the engine writes it: no name stated twice (_stated_once), no NaN or infinity."""
+    """The JSON value of text, read as the engine writes it: no name stated twice (_stated_once), no NaN or
+    infinity, and no number, integer or not, too large for a float."""
     return json.loads(text, object_pairs_hook=_stated_once, parse_constant=_refuse_constant,
-                      parse_float=_finite_float)
+                      parse_float=_finite_float, parse_int=_float_sized_int)
 
 
 def _skip_whitespace(text, at):
