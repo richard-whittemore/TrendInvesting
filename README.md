@@ -60,8 +60,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   with both jobs idle and no retraction in progress,
   [`ti-data --data DATA --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
   can restore a past session's grouped bars. It reads every
-  `retraction_*.json` by the session recorded inside. It refuses a retracted
-  day, a day any run has published or passed, a missing `DATA/streams` or a
+  `retraction_*.json` by the session recorded inside, and a
+  `retraction_DATE.json` present under the day's own name refuses too. It
+  refuses a retracted day, a day any run has published or passed, a missing `DATA/streams` or a
   later grouped or universe recording. It leaves universe recordings and
   published streams untouched.
 - Boost and Momentum each have a package under `internal/targetweight/`

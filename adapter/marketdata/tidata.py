@@ -1215,9 +1215,9 @@ MANIFEST_REMEDY = ("restore manifest.json from the backup, unchanged, or, withou
                    "(docs/manual/market-data.md, \"A job for the IRAs\")")
 
 
-def _read_manifest(directory):
+def _read_manifest(directory, remedy=MANIFEST_REMEDY):
     """The run's manifest, every field checked; None when there is none; Refused, naming the field and the
-    remedy, for one that cannot be read (a hand edit, a later version, a disk fault). The manifest is the
+    caller's remedy, for one that cannot be read (a hand edit, a later version, a disk fault). The manifest is the
     job's record of the inputs it published to the run (ADR 0027: an input the engine may have read is never
     rewritten), written whole or not at all (ADR 0018), so a manifest that does not read is never guessed at
     (AGENTS.md rule 5)."""
@@ -1256,7 +1256,7 @@ def _read_manifest(directory):
         return None
     except (OSError, ValueError, TypeError) as e:
         raise Refused("the run's manifest {} cannot be read: {}; this stops the job for a person: {}".format(
-            path, e, MANIFEST_REMEDY)) from None
+            path, e, remedy)) from None
     return manifest
 
 
@@ -1350,7 +1350,7 @@ def _manifest_span(directory, instance, entry, remedy):
     that contradicts its own name could understate what the run published (AGENTS.md rule 5)."""
     first, last = dt.date.fromisoformat(entry["first"]), dt.date.fromisoformat(entry["last"])
     named = re.fullmatch(re.escape(instance) + r"-(\d{4}-\d{2}-\d{2})\.jsonl", entry["name"])
-    if not named or dt.date.fromisoformat(named.group(1)) != last or first > last:
+    if not named or entry["name"] != "{}-{}.jsonl".format(instance, last.isoformat()) or first > last:
         raise Refused("the run's manifest lists {} for {}..{}, which is not that file's name or a span of "
                       "sessions; this stops the job for a person: {}".format(
                           os.path.join(directory, entry["name"]), first, last, remedy))
@@ -1739,7 +1739,7 @@ def _last_published(streams):
                     raise Refused("{} is not a stream file of this job's naming, so what its run published cannot "
                                   "be read (docs/manual/market-data.md, \"Re-fetching one grouped file\")"
                                   .format(path)) from None
-            manifest = _read_manifest(run_path)
+            manifest = _read_manifest(run_path, REFETCH_MANIFEST_REMEDY)
             for e in manifest["files"] if manifest else ():
                 _, last = _manifest_span(run_path, engine, e, REFETCH_MANIFEST_REMEDY)
                 out.append((last, os.path.join(run_path, MANIFEST)))

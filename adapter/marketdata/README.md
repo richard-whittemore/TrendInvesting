@@ -16,7 +16,8 @@ A missing `DIR/streams`, an unreadable stream folder or manifest, or a
 manifest entry that contradicts its file name stops the re-fetch for a person.
 So does a grouped or universe recording in `DIR` whose name gives a later
 session or no valid date. The command reads every `retraction_*.json` by the
-session recorded inside and refuses a retracted day. It checks before the
+session recorded inside and refuses a retracted day; a `retraction_DATE.json`
+present under the day's own name refuses as well, whatever session it records. It checks before the
 request and again just before installation. Both `--streams` and
 `--refetch-kind universe` are refused with `--refetch`.
 

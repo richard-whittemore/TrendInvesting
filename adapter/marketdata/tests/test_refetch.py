@@ -224,12 +224,22 @@ class RefetchTest(unittest.TestCase):
         ira, day = self.manifest_only()
         manifest = ira.stream_dir() / "manifest.json"
         contents = json.loads(manifest.read_text())
-        contents["files"][0]["name"] = "trad-ira-2026-11-23.jsonl"
-        manifest.write_text(json.dumps(contents))
+        for name in ("trad-ira-2026-11-23.jsonl", "trad-ira-2026-11-31.jsonl"):
+            with self.subTest(name=name):
+                contents["files"][0]["name"] = name
+                manifest.write_text(json.dumps(contents))
 
-        err = self.refused("not that file's name or a span", day)
+                err = self.refused("not that file's name or a span", day)
+                self.assertNotIn("--rebuild-manifest", err)
+                self.assertIn("for a person", err)
+                self.assertIn("bring it to the owner", err)
+
+    def test_unreadable_manifest_stops_for_a_person_without_suggesting_a_rebuild(self):
+        ira, day = self.manifest_only()
+        (ira.stream_dir() / "manifest.json").write_text("{not json")
+
+        err = self.refused("cannot be read", day)
         self.assertNotIn("--rebuild-manifest", err)
-        self.assertIn("for a person", err)
         self.assertIn("bring it to the owner", err)
 
     def test_missing_streams_folder_is_refused_for_a_person(self):
