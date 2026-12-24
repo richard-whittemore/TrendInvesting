@@ -255,6 +255,13 @@ type Summary struct {
 	// snapshots, the day's fills) that are at a schema version this build
 	// does not read or that fail validation. None of them moves a figure.
 	RejectedInputs int
+	// RetirementsNotRead is why the day's retirements could not be read,
+	// when OrderLifecycles refuses the log (a mark it cannot read, anywhere
+	// before the day's end): no order is then called retired, and an order
+	// retired that day may show as released, or not be listed when it was
+	// released on an earlier day (fail closed, AGENTS.md; manual, "Reading
+	// the figures").
+	RetirementsNotRead string `json:",omitempty"`
 }
 
 // Summarize builds the account's summary for the UTC date from the journal's
@@ -408,6 +415,25 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			}
 			if p.InstrumentID == benchmark {
 				closes[dateOf(p.PeriodEnd)] = bar
+			}
+		case event.OperatorRunApprovedEventType:
+			// A fresh run resumes in the state its approval carries in force,
+			// and records no engine-state record for it (ADR 0019, amended
+			// 2026-09-24). The engine applies only the approval that is the
+			// log's second record, straight after its configuration (ADR
+			// 0027, amended 2026-10-17); any other approval it refused, so
+			// that one leaves the shown state as it is. An approval that
+			// does not read may carry Halted, so the journal is refused.
+			p, err := readApproval(e)
+			if err != nil {
+				return Summary{}, err
+			}
+			if i != 1 {
+				continue
+			}
+			s.EngineState = StateNormal
+			if in := p.IncidentInForce; in != nil {
+				s.EngineState = in.State
 			}
 		case event.EngineStateEventType:
 			var p event.EngineStatePayload
@@ -719,7 +745,8 @@ func (s *Summary) order(index map[string]int, id, instrument, side string, quant
 // ID) retired, with its recorded reason. The log keeps a retirement the
 // engine refused, and such an order may be working at the venue, so only the
 // one the engine reads counts (OrderLifecycles): any other leaves the line as
-// it was, and so does a log OrderLifecycles refuses. A venue's report naming
+// it was, and so does a log OrderLifecycles refuses, whose reason is then
+// RetirementsNotRead. A venue's report naming
 // a retired order, read or not, proves the retirement wrong, so that line
 // stays released and its reason says both. envelopes before end are read, so
 // a later event changes nothing.
@@ -733,12 +760,18 @@ func (s *Summary) markRetired(index map[string]int, retirements map[string]bool,
 		if !e.EventTime.Before(end) {
 			continue
 		}
-		// Of the types OrderLifecycles reads by kind, only a release is taken
-		// as a decision. A dry-run's synthetic report is taken as an input
+		// Of the types OrderLifecycles reads by kind, a release and a mark
+		// (refusal or processing failure) are taken as decisions, as a run
+		// only records them (journal.Refusals reads a mark only as one): a
+		// mark taken as an input would let the retirement it refuses stand
+		// (fail closed, AGENTS.md). Any other decision taken as an input can
+		// only put a mark beside the wrong input, which journal.Refusals
+		// returns as damaged and OrderLifecycles refuses, so nothing is
+		// marked retired. A dry-run's synthetic report is taken as an input
 		// nothing reads: a dry-run order is never retired.
 		kind := journal.KindInput
 		switch e.Type {
-		case event.OrderReleasedEventType:
+		case event.OrderReleasedEventType, event.InputRefusedEventType:
 			kind = journal.KindDecision
 		case event.OrderLifecycleEventType, event.FillEventType:
 			var named struct {
@@ -752,6 +785,7 @@ func (s *Summary) markRetired(index map[string]int, retirements map[string]bool,
 	}
 	lifecycles, _, err := OrderLifecycles(entries, s.StrategyID)
 	if err != nil {
+		s.RetirementsNotRead = err.Error()
 		return
 	}
 	for _, o := range lifecycles {

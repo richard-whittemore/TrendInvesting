@@ -109,7 +109,7 @@ The ticket numbers age the moment those tickets close, and the same fact (which 
 
 `make adapter-test`, `make check` and CI run ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style). Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
 
-Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
+Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file. With `TI_WHEEL_DIR` (an absolute path) set, the installers of ruff and ruamel.yaml take their wheel from that folder only (`pip --no-index --find-links`), with the same hash check, and fail naming the wheel if it is not there; the triage job's gate, which has no network, sets it (`docs/manual/alerts-and-dashboard.md`, "What the session and the gate can and cannot do").
 
 ## Shell lint
 
@@ -249,29 +249,103 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 ### What CI runs
 
-CI runs all of `make check` on amd64, in three jobs at once so that the merge
-waits for the longest one, not for their sum:
+CI runs the three parts of `make check` in parallel on amd64.
 
 | Job | Runs |
 |---|---|
 | `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
-| `deploy-amd64` | `make deploy-test`: the shell and Python tests of `deploy/` |
+| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
 | `go-arm64` | the race-enabled Go tests and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
-The three amd64 jobs use the same wrapper and `TMPDIR` rule as a local
+The deploy summary requires a successful matrix result and checks the jobs
+listed by GitHub for this run attempt. Each shard must appear exactly once
+and have succeeded. To retry a failed deploy check, re-run all jobs. A
+partial retry that omits a shard cannot pass the summary.
+
+The inventory reads the Makefile without running Make. It rejects a root
+`GNUmakefile` or `makefile` that would take precedence. Keep the deploy targets
+phony, with literal names on `.PHONY` lines, one rule per target and each
+test command on its own recipe line. `deploy-shards-check` must run only the
+inventory suite. The check rejects conditional directives, includes, definitions
+that could hide recipes, and rules with multiple targets. It also rejects
+`.IGNORE` and a leading `-` on a shard command, either of which can hide a failure.
+
+The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
 then `deploy-test`. The main-branch ruleset requires only the job `go`, which
 needs all six and fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
-job that `go` needs, when a check in the test's own list is gone from
-`check-run`, when a step that runs one has a condition or may fail
-unnoticed, when `adapter-test` no longer runs both adapter suites, when `go`
-differs in any line but a comment from the job the test expects, or when a job
-is missing from its `needs`. So a new check is added to `check-main` and to
+job that `go` needs directly or through the deploy summary, when a check in
+the test's own list is gone from `check-run`, when a step that runs one has
+a condition or may fail unnoticed, when a deploy shard's job has any key or its
+test step any line the test does not expect, when `adapter-test` no longer runs both
+adapter suites, when `go` differs in any line but a comment from the job the
+test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
+
+The gating check compares the parsed job IDs with `go.needs`. The only
+exceptions are `go` itself and `deploy-amd64-shard`, which gates the deploy
+summary. An underscore in an ID or a comment after its colon makes no
+difference. The check reads conditions, settings and commands from each
+job and its own `steps` sequence. A multiline name cannot supply a job,
+and a dash inside an environment value cannot separate a command from
+its `if`. Use lowercase letters and hyphens for workflow, job and step
+keys, starting with a letter. This spelling rule does not apply to job IDs.
+The entire parsed `go` job and deploy summary must match their
+expected definitions, including the shell commands. Make reads its flags
+and extra makefiles from environment variables (`MAKEFLAGS`,
+`GNUMAKEFLAGS`, `MFLAGS`, `MAKEFILES` and others), so any name starting
+`MAKE` followed by a capital or underscore, `MFLAGS`, or `GITHUB_ENV`
+(through which a step sets variables for later steps; also spelled as the
+expression `github.env` or `github['env']`, in any case), anywhere in
+`ci.yml`, in the raw text or in a value as decoded, an action input or a
+comment, counts as no check run. So do the ways a step can build that
+name at run time: bash's `${!name}` indirect expansion; the runner's
+file-command folder and file names (`_runner_file_commands`, `set_env_`);
+`RUNNER_TEMP`, which holds them, except as the exact quoted words
+`"$RUNNER_TEMP"`, `"$RUNNER_TEMP/bin"` and `"$RUNNER_TEMP/deploy-jobs.json"`
+that `ci.yml` uses, followed by a space or the line end and not straight
+after `=` (so `"$RUNNER_TEMP";`, `"$RUNNER_TEMP/bin"/..` and
+`t="$RUNNER_TEMP"` all count); `_temp` and `RUNNER_WORKSPACE`; the
+`runner` context as `runner.temp`, `runner.*` or any `runner[...]` index;
+a `github` index that is not one quoted literal, or `github.*`; the words
+`printenv` and `eval`; any `fromJSON`, `toJSON` or `format` call (`join(runner.*, ' ')`
+fails as `runner.*`); the `github` context used whole, before `)`, `]`, a comma, `||` or
+`&&` (`(github).env`); the runner's other file commands beside the environment file,
+`GITHUB_OUTPUT`, `GITHUB_PATH`, `GITHUB_STATE` and `GITHUB_STEP_SUMMARY`, except as the
+exact quoted word (`"$GITHUB_PATH"`) followed by a space or the line end and not straight
+after `=` (so `"$(dirname "$GITHUB_OUTPUT")"` and `"${GITHUB_OUTPUT%/*}"` count); and a
+glob path part holding anything besides `*`, `?`, `[`, `]` and `!` that could match
+`_temp`, `_runner_file_commands` or a file in it (`set_env_`, `set_output_`,
+`add_path_`, `save_state_` or `step_summary_` and a UUID)
+(`/home/runner/work/_te*/_r*/set_e*`, `~/work/*/*/se?_env_?[!1]*`; a part of only `*` is
+not counted, since it names any file). The check over-approximates and fails closed:
+every bracket class is read as `?`, a folder name must match the whole part, and a
+file counts when a leading piece of the part matches its prefix and the rest holds
+only `?`, `*`, hex digits and hyphens, so any UUID could follow (`*.sh` is not counted,
+since no UUID holds `.`, `s` or `h`). Before the parts are read, quotes and
+backslashes are removed and every expansion, command substitution or `$` reads as `*`
+(`${...}`, `$(...)`, `$NAME`, a backquoted span, `$1`, `$@`); braces and ANSI-C quotes
+also read as `*` (a whole `$'...'` span, every `{...}` span, nested ones included, and
+any `{`, `}` or `,` left over: `se{t,}_env_*`, `se$'\x74'_env_*`), since
+the shell joins quoted pieces and an expansion can hold anything (`se"t"_env_*`,
+`se\t_env_*`, `se${Z}t_env_*` and ``se`true`t_env_*`` all count). These are examples, not every way to build the
+name. The check still reads only text: a step that reaches the environment file some
+other way (a relative glob after `cd "$RUNNER_TEMP"`, a walk up from another folder, a
+sibling path kept in a quoted variable and then cut with `${d%/*}`, or a file name
+computed rather than globbed) is not seen by it, and is for review to refuse; a robust
+text refusal of these would refuse ordinary path handling too. These words are matched in prose and comments too:
+a sentence such as "GitHub. Environment" or "on GitHub, a job", or a comment naming `eval`,
+`printenv` or a `format(` call, fails the check; reword it.
+
+Separate layout checks use the parser's boundaries to compare the required
+job, deploy summary and deploy test step line by line, ignoring blank lines
+and whole-line comments. Keep six spaces before each step dash in
+`go-amd64`. Write `if:` with no whitespace before the colon. The download
+checks below also refuse whitespace before a key's colon.
 
 The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
 `COVERAGE_MIN` variable in the environment, the one in `ci.yml` included, does
@@ -280,6 +354,191 @@ not change it. Make's own overrides do, up or down, for that run only:
 `scripts/check-coverage.sh` has no default of its own and refuses a floor that
 is not a plain number. The same test checks this, and that a run below the
 floor fails.
+
+### Retried downloads
+
+A failed fetch of a pinned linter or tool is tried again, so one network fault
+does not fail a run. The versions and checksums are unchanged by this.
+
+- The shellcheck and actionlint releases: `curl --retry 3 --retry-delay 5
+  --retry-all-errors --connect-timeout 30 --max-time 300`. Use the default
+  shell and start each download block with `set -euo pipefail`; a `shell:`
+  key anywhere in a workflow is refused. The guard scans the full text of
+  every `.yml` and `.yaml` file in `.github/workflows/` for shell overrides,
+  regardless of layout, indentation or comment position. It refuses
+  YAML directives (including a switch to YAML 1.1), `defaults`, a `\u`,
+  `\x` or `\U` escape, an anchor, alias or tag at the start
+  of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
+  certain quoted keys, a carriage return or Unicode line break
+  (U+0085, U+2028, U+2029), or any whitespace other than space, tab and
+  newline (such as a no-break space, U+00A0). The guard reads workflow files with line endings
+  untranslated and scans comments and quoted values too.
+
+  The quoted-key pattern looks for `'key':` or `"key":` at the start of a
+  line (after indentation and an optional list dash followed by whitespace)
+  or after `{` or `,`. Spaces and tabs may precede the quote and the colon.
+  Only double quotes allow a backslash followed by a newline. The pattern
+  stops at the next matching quote, even if doubled or escaped. It misses
+  `'it''s': ready` and `# "BASH_ENV": example` (the quote follows `#`).
+
+  After these text checks, the guard loads one YAML 1.2 document with
+  [ruamel.yaml](dependency-policy.md#ruamelyaml) in pure Python safe mode.
+  Invalid YAML, duplicate mapping keys and a second document fail the check.
+  The parser also catches quoted keys missed by the text check. Use plain
+  keys without `#`, merge keys (`<<`) or whitespace before the colon.
+
+  The guard reads each step's parsed `run` value and compares the download
+  count with the raw text. It checks for both spaces and tabs after
+  `curl` or `wget`, including a tab decoded from `\t` in a quoted value.
+  Either word anywhere in a command outside the recognised download form
+  fails the check, even a quoted executable or a second command following
+  a valid fetch. A multiline step name cannot supply a download.
+  The guard also splits every line of every `run` value into shell words
+  with Python's `shlex`, which removes one layer of quotes and backslashes.
+  Comment lines are dropped first, since the shell never continues a
+  comment onto the next line. A line whose words name `curl` or `wget`
+  (alone, at the end of a path, with `${...}` or `$(...)` dropped from the
+  word, or as a glob whose last part holds a letter, `?` or `[` and matches the name)
+  and is not a recognised download line fails the check, so `c''url`,
+  `cu\rl`, `"cu"rl`, `command curl`, `env curl`, `cu${Z}rl` and
+  `/usr/bin/cur?` are all refused. A glob of four `?` matches both names,
+  so even `echo ????` is refused. Each word is also read as bash's brace
+  expansion would make it (`{a,b}` and a one-character `{x..y}`, nested
+  braces innermost first; past 64 alternatives, or for a stepped range
+  `{x..y..n}`, the word is refused), so
+  `{c''url,URL}` and `{cu,}rl` are refused, read whole with a leading `$`
+  or the braces of `${NAME}` dropped (`timeout 10 $curl`), and cut at each `${...}`,
+  `$(...)` or `$NAME`, since IFS splitting can make a command of the text
+  before one (`c''url${IFS}URL`). A brace is read as expanding even when
+  quoted, which fails closed. A command named by an expansion is refused
+  too: a word holding `$` where the shell looks for a command, at the line
+  start or after `;`, `|`, `&`, `(` or `)`, after any `NAME=value` prefixes,
+  reserved words (`if`, `then`, `do`, `!` and the like) and the wrappers
+  `command`, `builtin`, `exec`, `env`, `nohup` and `nice` with their
+  options (`c=cu; ${c}rl URL`, `X=1 $c URL`, `env X=1 $c URL`). A wrapper's
+  option argument ends the scan (`nice -n 5 $c`, `timeout 10 $c`); that is
+  left to review, since telling option arguments apart needs each tool's
+  syntax. A line holding `eval`, `sh -c` or
+  `bash -c` (a `c` in any later short-flag word on the line, so `bash -o pipefail -c` too), a backquote outside single quotes, or `$'...'` quoting (a
+  `$'` anywhere, even inside single quotes) fails
+  it whatever it runs, and so does a line `shlex` cannot split (an unclosed
+  quote). The `-c` scan reads every later word on the line, past any
+  operator, so `bash a.sh && tar -czf a.tgz d` fails too; split such a line
+  in two. It is not limited to the shell's own words because an operator
+  inside `$(...)` (`bash $(echo x; echo -c) ...`) would end that scan early.
+  These spellings are examples: the guard reads text and is not
+  exhaustive, and any other built-up spelling of a command name is for
+  review to refuse. The checks fail closed, so an apostrophe in a comment
+  after a command (`make lint # don't`) or in a heredoc line leaves an
+  unclosed quote and fails them too; reword it. This stays as it is: telling
+  a comment or a heredoc body apart from shell text needs a shell parser,
+  and a text rule that guessed wrong would let a command through.
+  Keep the literal block layout
+  used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
+  six spaces, with no trailing comment. Indent the commands beneath it.
+  The checksum check must immediately follow the fetch.
+  The URL ends the curl command so the shell cannot exit successfully between
+  the fetch and the check.
+- The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
+  `go-amd64` job and the weekly mutation workflow first run
+  `./scripts/go-mod-download.sh` in an unconditional step with only `run`
+  and an optional `name`. Run all Go commands, make targets (including
+  `deps`) and other repository scripts after the fetch.
+
+  The Go prefetch check applies the whole-file refusals above. It also
+  refuses the word `BASH_ENV` or `ENV` followed by optional whitespace and a colon
+  anywhere in either workflow, even in comments or values. This covers
+  block and inline `env` mappings at workflow, job and step level.
+
+  The guard selects `jobs.go-amd64` in `ci.yml` and `jobs.mutation` in
+  `mutation.yml` from the parsed document. Only the selected job's own
+  `steps` sequence supplies commands. The parser determines where a job,
+  step or scalar ends. The prefetch check therefore accepts `jobs:` in
+  any position, with a trailing comment or different indentation.
+  A single document may have start and end markers. A
+  `needs: [build, lint]` list, a quoted name, a multiline plain name
+  containing quotes and a `>-` header on the line after `- name:` all work.
+  A block scalar can also be a list item. Expressions are scalar text,
+  so the guard needs no special rules for braces or quotes inside them.
+  The separate gating check still requires its layout above.
+
+  Use lowercase letters and hyphens for workflow and checked job keys,
+  starting with a letter. The guard refuses `container` on the checked job
+  because a container can change `PATH` before the fetch. At workflow level
+  and on the checked job, `env` allows only `COVERAGE_MIN`, `GOTOOLCHAIN`,
+  `SHELLCHECK_VERSION` and `SHELLCHECK_SHA256`. For these settings and
+  the action inputs below, use a nonempty block or flow mapping. Values
+  must be one-line literals made of ASCII letters, digits, dots, underscores
+  or hyphens. They may be quoted. The parser separates YAML comments,
+  including trailing ones, from values. Expressions cannot supply a
+  setting, action input or mapping.
+
+  From the first step through the expected `make check-main` or
+  `make mutation` step **inclusive**, use block mappings with exactly
+  one direct `run` or `uses` key. A flow-style step still fails, even
+  between the fetch and that make step. The guard stops checking step
+  layout once it finds that command. Job settings anywhere in the
+  mapping, including after the steps, still apply.
+
+  Before the fetch, the guard accepts only these steps.
+
+  - A setup action with a literal `uses: owner/repo@<40 hex digits>`
+    on one line, optionally followed by a comment. The only other step
+    keys allowed are `name`, `id`, `if` and `with`. A step-level `env` fails.
+    The only allowed actions and their optional `with` keys are
+    `actions/checkout` (`persist-credentials`), `actions/setup-go`
+    (`go-version-file`, `cache`) and `actions/setup-python` (`python-version`).
+    `python-version` must be a one-line literal. A `>-` block or an
+    expression fails. The guard preserves the spelling of scalars for
+    these checks, including `true` as a shell command. GitHub can read
+    an unquoted `3.10` as 3.1. Quote it or include the patch number,
+    such as `3.10.16`.
+  - A `run` step with optional `name`, `id` and `if` and no other keys.
+    Use simple `true`, `echo` or `printf` commands. The guard refuses a first
+    `printf` argument starting with `-v` after shell quote removal, a line
+    that leaves a quote open or ends in an unescaped trailing backslash,
+    and a comment inside the command block.
+  - The pinned shellcheck install, with the same step keys and all eight
+    commands in one `run: |` block in the order in `ci.yml`. Missing,
+    reordered, extra or split commands fail. In particular, the line
+    adding `$RUNNER_TEMP/bin` to `GITHUB_PATH` cannot run on its own.
+
+  The script tries `go mod download` up to three times, waiting 5 s and then 10 s.
+  It stops immediately on `checksum mismatch`, `checksum error`,
+  `SECURITY ERROR`, `missing go.sum entry` or `malformed go.sum`. Go also says
+  `verifying` when a checksum database lookup times out or returns a 502.
+  Those failures get another try. For public modules Go checks `go.sum`
+  first and consults the signed checksum database if the sum is missing.
+- Ruff and mutmut use `pip install --retries 5` for failed connections.
+  The workflow runner uses `pip download --retries 5` to cache the
+  ruamel.yaml wheel. Every run checks the wheel's SHA-256 against
+  `scripts/ci-jobs/requirements.txt` before installing a verified copy
+  into a fresh private directory with `pip install --no-index`.
+  A mismatched cache entry stops the run, and so does a cached file over
+  1 MiB, refused before it is read (the pinned wheel is about 120 KB), or
+  anything at that path but a regular file (a FIFO or a device), refused
+  without waiting on it. All
+  these pip commands use
+  `--require-hashes`. With `TI_WHEEL_DIR` set, neither installer asks an
+  index ("Python lint"). The triage job fills that folder with
+  `pip download --retries 5 --require-hashes` in up to two attempts: first
+  from the wheels already in the folder (`--no-index --find-links`), then,
+  if that fails, from the index, each under its own five-minute limit.
+
+Each Go try, Ruff install and ruamel.yaml download or install, including pip's retries, runs under
+`timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
+The Go script reports which try timed out (124) or was killed (137) on stderr.
+The mutmut install in `scripts/mutation/run.py` has the same 300 s deadline,
+pip's retries included: past it, pip is killed and the run stops with a
+message naming the deadline. The environment's stamp is written only after a
+finished install, so the next run rebuilds it.
+
+`make ci-jobs-test` checks the workflow steps, Go retries and pip flags.
+`scripts/ruff/test-ruff.sh` checks the Ruff install deadline with a temporary
+empty cache. It also checks that when pip or `timeout` fails, a failed cleanup of the
+install's temporary directory keeps that nonzero status (124 in the test):
+`ruff.sh` tries to report the cleanup failure on stderr, and exits with the
+original status even if that message can't be written (a closed pipe).
 
 ### Parallel Python suites
 
@@ -329,7 +588,17 @@ A coverage percentage cannot detect a branch that has become unreachable: dead c
 
 Each entry identifies one block by file, enclosing function, statement text and occurrence: its 1-based ordinal among all blocks with identical text in that function, including covered blocks, in source order. An omitted occurrence defaults to 1. The key survives edits outside the function and edits inside it that do not add, remove or reorder identical statements. `TestIdenticalGuardsCannotExchangeCoverage` ensures exchanging which identical guard is covered fails the audit even when the total uncovered count is unchanged; `TestEditsAboveExcludedGuardPreserveExclusion` ensures unrelated edits above a guard preserve its exclusion. The dump lists each occurrence separately and omits the default occurrence; it does not supply reasons for you. Legacy counts of zero (the default) or one remain accepted, but grouped counts are rejected.
 
-The audit fails in both directions: an unlisted statement that becomes uncovered, and a listed one that becomes covered or no longer exists. It generates its own coverage profile, so `go test ./...` enforces it. Prefer this default whenever inputs have changed.
+The audit reads statement text as Go tokens. It drops comments, leading and trailing whitespace, one leading `{` and one trailing `}`. Between tokens, a run of whitespace or comments becomes one space. Adjacent tokens stay together, and literals keep their exact source text, including spaces and line breaks. The audit rejects execution counts outside the `uint32` range in all modes and counts above one in `mode: set`.
+
+The audit indexes every non-test Go source selected for coverage under `internal/`, even if the profile never names the file. It rejects a `//line` directive that changes the reported basename of a function declaration or outermost function literal. Go uses that basename with physical counter coordinates, so matching counters from two files can merge under one name. The audit also rejects profile records for `_test.go` files, which Go skips during instrumentation.
+
+The audit runs `go list` with its own build settings. It rejects selected sources with a `//go:build` or `// +build` constraint and any file listed in `CgoFiles`. In each audited package it also rejects every non-test file in `IgnoredGoFiles`, including files excluded by platform suffixes, unset tags such as `race`, or disabled cgo. These files could contribute counters under different build settings. The omitted-directory check follows Go's `./internal/...` wildcard, skipping `testdata`, directories whose names start with `.` or `_`, nested modules with their own `go.mod`, and packages beneath a `vendor` directory (a package directly in `vendor` is still checked). In the remaining tree, the audit fails if `go list` omits a directory containing a non-test `.go` file. The ignored-source regression tests run with `GOENV=off`, `GOWORK=off`, empty `GOFLAGS` and cgo disabled so local settings cannot change which fixture files Go selects.
+
+Before assigning occurrences, the audit requires exactly one record for every counter Go derives from each audited file's tokens and syntax tree. Both ends must match the same range, even when a shorter span would contain only complete tokens. The statement count must match Go's count for that range. Go counts statements from the block's own list whose start falls within the range. A missing or repeated counter can shift a later block into another block's exclusion, so the audit reports the file and span and stops.
+
+Go can stop before a header's opening `{` or at the start of the line after the last line of code, even inside a trailing comment. A gap within a statement keeps that statement together. A range with no code can have a zero-width counter, including before a leading nested block. Empty switches and selects have no body counter. The audit rejects an empty `else` when a comment immediately follows the keyword without whitespace because Go starts scanning inside the comment. The audit keeps raw strings whole and reports the file and span for malformed coordinates or a range mismatch.
+
+The audit fails in both directions: an unlisted statement that becomes uncovered, and a listed one that becomes covered or no longer exists. It generates its own coverage profile, so `go test ./...` enforces it. Before starting the nested test run, the parent test registers repository files and directory listings with Go's test cache. This includes `go.mod`, `go.sum`, inputs outside `internal/` such as adapter fixtures, deployment files and manuals, and every inherited environment variable. Optional variables the audited tests read (listed in the audit) are registered even while unset; another variable that goes from unset to set is not seen, so run with `-count=1` after setting one. A symbolic link is registered as the link itself, so a broken link in a local environment does not stop the audit; a directory that can't be listed, or a file whose metadata can't be read, does. The nested run uses `-count=1`, so a package's cached result can't replay counters from an input Go can't see, such as a script a test runs through a shell. Files outside the checkout are not registered: run with `-count=1` after changing one. Prefer this default whenever inputs have changed.
 
 `COVERAGE_AUDIT_PROFILE` accepts an existing profile only under a caller-maintained freshness contract: use it immediately after a successful, complete test run against the same checkout, test options, toolchain, environment and external inputs. The audit rejects profiles older than any repository Go source (including tests), `go.mod`, `go.sum`, or file under `testdata/`. This catches a new test even when the production source spans did not move.
 
@@ -393,7 +662,9 @@ session):
 - A command started in a group of its own (`Setpgid`) is ended with
   `procgroup.Kill(pid)` (`internal/procgroup`), which refuses any pid of 1 or
   below, so its target is never -1 (every process) or 0 (the caller's own
-  group). `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
+  group). It also refuses any pid above the largest 32-bit `pid_t`: kill(2)
+  narrows a wider Go `int`, so pid 2^32 + 1 (target -(2^32 + 1)) would reach
+  the kernel as -1, and pid 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
   `WaitGone` uses the same pid guard and only probes with signal 0; its
   polling is bounded and never sends a terminating signal. It treats EPERM
   from the probe as the group being gone: every service runs as one
@@ -539,8 +810,9 @@ Greptile reviews only when asked (owner decision, 2026-12-16: its free plan allo
 
 - An independent Claude review of every PR head: Fable for a `priority/p1` pull request that touches orders, sales, cash or the risk gate, Opus for every other (owner decision, 2026-12-16, until the usage limit resets on 2026-12-22; before it, Fable reviewed every head). The reviewer reads whole files, not only the diff, and works from the brief in `.greptile/rules.md` (the file keeps its old path because `tools/review.py prepare` reads it there; the brief is the project's review guidance, not a Greptile setting; `tools/review.py` and `tools/gate.py` are the orchestrating session's own tools, kept outside this repository). A fix head gets a review of its delta against the head that was reviewed.
 - Every finding is addressed or answered, and no review thread is left unresolved.
-- The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`) on every pull request Greptile wasn't asked to review, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not reviewed that head itself. Where Greptile was asked, the gate runs without the waiver, so its review is required; if it answers that its monthly credits are used up, the gate runs with the waiver until they reset. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
-- The gate does not count unresolved threads from a Claude review: it looks only for Greptile's and CodeRabbit's. Whoever merges must confirm separately that the pull request has no unresolved review thread.
+- The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`) on every pull request Greptile wasn't asked to review, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not run on that head: any `Greptile Review` check run there, whatever its outcome (a failed or unfinished one included), rules the waiver out. Separately, and with or without the waiver, an earlier commit of the pull request whose newest `Greptile Review` check succeeded counts as Greptile's review of the head, when posted Claude reviews chain from that commit to the head with no gap (a full review reaches back to the merge base, a delta review to the commit it names, and a review that states no base to the previous head `tools/review.py` posted a review of, or the merge base for the first; any other review that states no base covers only its own commit, so a hand-posted review without a base can break the chain). That ancestor cover stands even over a failed or unfinished Greptile run on the head itself, and the gate then neither waits for nor reads that run, so whoever merges reads the head's Greptile result, if any, first. Where Greptile was asked, the gate runs without the waiver, so its review is required; if it answers that its monthly credits are used up, the gate runs with the waiver until they reset, and the waiver still holds only on a head where Greptile left no check run. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
+- Every unresolved review thread among the pull request's latest 60 blocks the gate, whoever opened it (a Claude, Astra, Greptile or CodeRabbit thread alike), and the main ruleset requires every review thread resolved. Whoever merges still confirms that the pull request has no unresolved review thread.
+- A Dependabot pull request is never merged as opened. CodeQL runs as GitHub's default setup, which scans pull requests ["excluding pull requests from forks"](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-default-setup). The docs don't name Dependabot there, but GitHub [treats Dependabot's workflow runs like a fork's](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions), and on this repository a Dependabot head gets a neutral `CodeQL` result and no `Analyze (go)` run. `main` requires `Analyze (go)`, so that head can't satisfy it. Instead, carry every pending bump on one normal pull request cut from `main`: pinned and checksummed ([dependency policy](dependency-policy.md)), passing `make check`, with a Claude review of the diff and the changelogs. Once that pull request has merged, close each Dependabot pull request with a link to it: a Dependabot pull request closed earlier is not offered again for that version, so a stalled combined pull request would lose the bump. If Dependabot pull requests should merge directly, the owner can switch CodeQL to [advanced setup](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-advanced-setup): a checked-in workflow that runs on `pull_request` and keeps the required check names. That changes a repository setting, so it is the owner's decision.
 - Push once per review round: batch all fixes for a round into one push, so each head costs one review.
 - Draft pull requests are reviewed and gated like any other. Stacked work stays draft until its base merges.
 - A change to the review brief or the review tooling is safety-relevant: its review is as thorough as a capital-safety path's, by the model the first point names.

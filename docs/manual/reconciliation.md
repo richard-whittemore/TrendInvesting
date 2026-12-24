@@ -195,8 +195,11 @@ The rules are strict on purpose:
   beside the difference (`deposits and withdrawals` only when there was one). But two activities the journal has not recorded that cancel
   each other out (a $12.30 fee and a $12.30 credit, say) leave the total
   unchanged, so they are **not detected**, and a recorded dividend does not
-  prove that nothing else moved. Every result that compares cash says this in
-  its detail. Matching each cash activity to one of IBKR's own activity rows
+  prove that nothing else moved. A comparison's detail states this limit
+  whenever it compares cash, an unverifiable one whenever it reports a cash
+  difference. A later settlement of pending cash names its remaining
+  difference without repeating it.
+  Matching each cash activity to one of IBKR's own activity rows
   is not built yet.
 
 ## What Degraded means here
@@ -248,7 +251,31 @@ Degraded account's scope includes what was already frozen. The alert repeats
 `operator acknowledge` ([operator](operator.md)).
 
 Read the full alert on your own ntfy server or the dashboard for the figures
-and the reasons a comparison failed. Pushover carries a short page. The public ntfy relay
+and the reasons a comparison failed. For an **unverifiable** result, the
+private alert lists those reasons first, then the differences the engine
+can still verify. For each position it names the instrument and shows the
+book, expected and IBKR quantities in shares, including fractions. (An
+unexplained difference on a Degraded account still shows a fractional
+holding in ten-thousandths of a share, the form its journal records, so that
+replaying a recorded journal reproduces it exactly; showing shares there is
+not built yet.) The
+signed residual is IBKR's quantity minus the quantity expected after
+journalled changes. A cash difference includes the parts of the expected
+balance and the limit of comparing one net total.
+
+If the observation predates the book, or no book has been recorded yet (for
+example, the first snapshot was refused because IBKR sent no settled cash),
+there is nothing to compare against and the alert shows no residuals. If a
+fault prevents the engine from applying a journalled change, it leaves out
+the residual for that instrument (for a symbol change, the new symbol's
+too) and the cash difference. For example, if
+the engine cannot convert a TLT fill's value to cents, it can still show a
+SPY difference. A fault in the book's cash or an unknown cutoff for cash
+postings rules out only the cash comparison. The journal keeps the
+component figures for audit. An omitted residual does not mean the figures
+matched. The whole account stays **Halted**.
+
+Pushover carries a short page. The public ntfy relay
 names what is in doubt without figures. If the comparison could not be
 verified, the relay says so and points you to the private channel for the
 reasons, which can include amounts. The private GitHub alerts repository
@@ -299,6 +326,30 @@ order with an unknown status), is named as **unreadable** and carries no
 value; it is never sent as zero. Times are whole seconds. If IBKR could not
 answer the time after the read, the read is not bounded by IBKR's clock and
 every component is unreadable.
+
+The engine reads these records the same way when a field is missing. A
+total cash, net liquidation or excess liquidity that a record leaves out, or
+sends as `null`, counts as **unreadable**, exactly as if the adapter had
+listed it. It never counts as zero, and the rest of the record is still used
+(ADR 0019, "An unavailable balance is not zero"). A reconciliation
+without its cash halts a cash-bearing book as unverifiable. When Boost's
+book states no cash, only positions are compared and a match sends no page.
+A broker snapshot the reporter cannot decode for any reason has its own
+[urgent alert](alerts-and-dashboard.md). A readable snapshot
+without net liquidation withholds the sale back to 98% as
+`broker-values-unreadable` rather than raising a false urgent alarm. The
+engine refuses two records outright:
+
+- a broker snapshot that leaves net liquidation out but states IBKR's figure
+  at the read (`read_net_liquidation`), as it refuses one that lists net
+  liquidation unreadable beside that figure;
+- any record of either kind that states a top-level field twice, including
+  in another letter case. The engine would otherwise use whichever copy came
+  last.
+
+The journal keeps the record's bytes as they arrived. No writer in this
+project sends a missing balance or a repeated field, so these rules guard
+against a faulty producer. They are not part of normal running.
 
 Two conservative choices, both of which can only make a sale smaller:
 
@@ -1407,7 +1458,11 @@ of its own, leave the file as it is and tell the developer.
   the journal has working and IBKR's open orders, it names the stock of each
   order that is unknown, missing (cancelled, expired or lost with nothing
   recorded) or changed, and marks **CONTAINMENT REQUIRED** where the working
-  sells exceed the shares held. A cancel, an expiry, a fill or your own
+  sells exceed the shares held. For each stock, every sell row IBKR lists with
+  shares still to fill counts toward that total, even one listed twice (the safe side; the duplicate also makes the reading
+  unverifiable). When the holdings could not be read, the reading is
+  unverifiable and only working sells too large to state at all are marked
+  CONTAINMENT REQUIRED, saying the holding was not read. A cancel, an expiry, a fill or your own
   clearance of a rebalance explains the change when the journal recorded it
   before the reading; that is judged by when IBKR's list was truly read, not
   by the close the reading stands for. A report that arrives in the same

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -410,6 +411,63 @@ func TestTheCommittedShadowLogsPassOnThisBuild(t *testing.T) {
 	}
 }
 
+// TestTheVerdictCheckAcceptsThisBuildsReport: the strict verdict check the
+// release and the nightly run apply (scripts/shadow-replay/verdict.py) takes
+// this build's own report of the committed logs as a PASS, so a change to the
+// report's wording that the check does not follow fails here, before merge,
+// not in the next release (docs/manual/shadow-replay.md, "In the release and
+// nightly on main").
+func TestTheVerdictCheckAcceptsThisBuildsReport(t *testing.T) {
+	args := []string{"-repo", filepath.Join("..", "..")}
+	if _, err := os.Stat(shadowLogsExpected); err == nil {
+		args = append(args, "-expected", shadowLogsExpected)
+	}
+	report, err := shadowReplayOf(t, append(args, shadowLogsDir)...)
+	if err != nil {
+		t.Fatalf("shadow-replay of the committed logs = %v\n%s", err, report)
+	}
+	verdictCheckAccepts(t, report)
+}
+
+// TestTheVerdictCheckAcceptsAShortenedValueInAPass: the engine shortens a
+// long value with U+2026, so a passing report that quotes one, here in an
+// older-rules reported difference, is taken as a PASS by the strict verdict
+// check (docs/manual/shadow-replay.md, "In the release and nightly on main").
+func TestTheVerdictCheckAcceptsAShortenedValueInAPass(t *testing.T) {
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	older := rewriteLog(t, "older.log", recovery, underRules(t, recovery.Header, "1.20.0"), nil,
+		changeRecordedOutcome(t, event.TargetsDecidedEventType, strings.Repeat("x", 200)))
+	report, err := shadowReplayOf(t, current, older)
+	if err != nil {
+		t.Fatalf("an older-rules log failed the replay: %v\n%s", err, report)
+	}
+	for _, want := range []string{"reported difference: account joint", "xxx\u2026", "PASS: every decision of"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("the report does not state %q:\n%s", want, report)
+		}
+	}
+	verdictCheckAccepts(t, report)
+}
+
+// verdictCheckAccepts fails t unless the strict verdict check of the release
+// and the nightly run (scripts/shadow-replay/verdict.py) takes report as a
+// PASS. The script is read here, not by the child, so Go's test cache counts
+// it as an input: a change to verdict.py alone re-runs the tests that call
+// this.
+func verdictCheckAccepts(t *testing.T, report string) {
+	t.Helper()
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "shadow-replay", "verdict.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := exec.Command("python3", "-c", string(script))
+	check.Stdin = strings.NewReader(report)
+	if out, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("verdict.py refused a passing report: %v %s\n%s", err, out, report)
+	}
+}
+
 // TestTheCommittedLogsReachBoostsRules: the gated Boost logs hold decisions
 // with the trend ready, the boost latched and the exit, so a change to the
 // boost sizing, the latch or the exit below the short mean decides a
@@ -682,17 +740,20 @@ func TestTheCommittedDeclarationsAreNarrow(t *testing.T) {
 }
 
 // narrowCommittedDeclarations refuses, naming it, the first declaration
-// that does not name both a session and one exact record ID (no "*"
-// prefix): the committed logs take only those (docs/manual/shadow-replay.md,
+// that is not exact (Declaration.Exact: one session and one exact record
+// ID, no "*" prefix): the committed logs take only those (docs/manual/shadow-replay.md,
 // "In the release and nightly on main").
 func narrowCommittedDeclarations(declarations []shadow.Declaration) error {
 	for i, d := range declarations {
+		if d.Exact() {
+			continue
+		}
 		switch {
 		case d.Session == "":
 			return fmt.Errorf("declaration %d names no session; a declaration for the committed logs names the session it covers", i+1)
 		case d.RecordID == "":
 			return fmt.Errorf("declaration %d names no record_id; a declaration for the committed logs names the record it covers", i+1)
-		case strings.HasSuffix(d.RecordID, "*"):
+		default:
 			return fmt.Errorf("declaration %d covers the record ID prefix %q; a declaration for the committed logs names one record", i+1, d.RecordID)
 		}
 	}

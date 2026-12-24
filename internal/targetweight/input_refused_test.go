@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,46 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
+
+// Once the gate has changed its books, even a failure stamping its result
+// must be recorded as counted (ADR 0027, note of 2026-12-17).
+func TestCountedObservationFailureIsNeverARefusal(t *testing.T) {
+	check := func(t *testing.T, h *targetweight.Handler, in event.Envelope, reason string) {
+		t.Helper()
+		out, err := h.Apply(t.Context(), in)
+		var failed *event.ProcessingFailedError
+		if !errors.As(err, &failed) || failed.Refused || !strings.Contains(err.Error(), reason) {
+			t.Errorf("got %v, want a counted failure for %q", err, reason)
+		}
+		if len(out) != 1 || out[0].Type != event.InputRefusedEventType || out[0].SchemaVersion != event.InputProcessingFailedVersion {
+			t.Fatal("want only the version 2 processing failure")
+		}
+		var mark event.InputProcessingFailedPayload
+		decode(t, out[0], &mark)
+		if mark.InputID != in.ID || mark.InputType != in.Type || mark.Outcome != event.OutcomeProcessingFailed || !strings.Contains(mark.Reason, reason) {
+			t.Errorf("wrong failure mark %+v", mark)
+		}
+	}
+	t.Run("broker snapshot", func(t *testing.T) {
+		h, s := bookedBoost(t)
+		// Both balances are finite but the alarm's ratio overflows.
+		p := borrowing(sessionEnd(1))
+		p.NetLiquidation, p.ExcessLiquidity = 0.5, -math.MaxFloat64
+		check(t, h, s.broker(t, "broker", p), "ratio must be finite")
+	})
+	t.Run("reconciliation", func(t *testing.T) {
+		h, s, at := bookedIRA(t)
+		mustApply(t, h, flexStatusInput(t, s, event.FlexStateRead, "20250102", at.Add(30*time.Minute)))
+		p := observation(iraAccount, 10, 1500)
+		p.AsOf = newYorkDay("2025-01-03").Add(15 * time.Hour)
+		mustApply(t, h, reconciliationInput(t, s, "first", p))
+		// A collision between the first reading's reconciliation ID and
+		// the second input ID makes its result name itself as a repeat.
+		first := p.ReconciliationID
+		p.AsOf, p.ReconciliationID = p.AsOf.Add(time.Hour), "reconnect:1"
+		check(t, h, reconciliationInput(t, s, first, p), "a repeat names an earlier reading")
+	})
+}
 
 // refusedReports are one of each venue report whose refusal is recorded,
 // each naming an order no run released, for account.
@@ -110,7 +152,7 @@ func TestAVenueReportRefusedBeforeItIsReadIsRecorded(t *testing.T) {
 }
 
 // TestOnlyAVenueReportsRefusalIsRecorded: a refused approval records
-// nothing (ADR 0027), nor does any other refused input.
+// nothing (ADR 0027), nor does a refused bar or an unknown input.
 func TestOnlyAVenueReportsRefusalIsRecorded(t *testing.T) {
 	h, s := configured(t)
 	at := sessionEnd(0)
@@ -226,4 +268,52 @@ func normalized(t *testing.T, entries []journal.Entry) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+// A malformed observation can hide a listing or a reason to halt (ADR 0019).
+// It was never counted, so its stop must not claim a counted report.
+func TestARefusedObservationStopsWithItsRefusal(t *testing.T) {
+	obs := observation("joint", 0, 1000)
+	obs.Unreadable = []string{event.ReconciliationComponentPositions}
+	h, s := bookedBoost(t)
+	out := mustApply(t, h, reconciliationInput(t, s, "reading", obs))
+	var state event.EngineStatePayload
+	if len(out) != 2 || out[1].Type != event.EngineStateEventType {
+		t.Fatalf("without the duplicate, want the result and Halt, got %+v", out)
+	}
+	decode(t, out[1], &state)
+	if state.State != event.EngineStateHalted {
+		t.Fatalf("unreadable positions left the account %s", state.State)
+	}
+
+	for _, tc := range []struct {
+		name, field, replacement, reason string
+		broker                           bool
+	}{
+		{"identical liquidity", `"excess_liquidity":`, `"excess_liquidity":2500,"excess_liquidity":`, `key "excess_liquidity" is stated more than once`, true},
+		{"hidden listing", `"open_orders":[]`, `"open_orders":[{"client_order_id":"sent","instrument_id":"SPY"}],"open_orders":[]`, `key "open_orders" is stated more than once`, true},
+		{"unreadable positions", `"total_cash":`, `"total_cash":0,"total_cash":`, `key "total_cash" is stated more than once`, false},
+		{"invalid snapshot", `"account_id":"joint"`, `"account_id":""`, "account id is required", true},
+		{"invalid reconciliation", `"account_id":"joint"`, `"account_id":""`, "account id is required", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := bookedBoost(t)
+			var in event.Envelope
+			if tc.broker {
+				in = s.broker(t, "reading", borrowing(obs.AsOf))
+			} else {
+				in = reconciliationInput(t, s, "reading", obs)
+			}
+			in.Payload = bytes.Replace(in.Payload, []byte(tc.field), []byte(tc.replacement), 1)
+			in.PayloadHash = event.HashPayload(in.Payload)
+			out, err := h.Apply(t.Context(), in)
+			var failed *event.ProcessingFailedError
+			if !errors.As(err, &failed) || failed.InputID != in.ID || failed.InputType != in.Type || !strings.Contains(failed.Err.Error(), tc.reason) || strings.Contains(err.Error(), "engine counted") {
+				t.Errorf("got %v, want a processing failure for %s", err, tc.reason)
+			}
+			if got := refusalOf(t, out); got.InputID != in.ID || got.InputType != in.Type || got.Reason != err.Error() || got.Validate() != nil {
+				t.Errorf("refusal %+v, want the uncounted input and its reason", got)
+			}
+		})
+	}
 }

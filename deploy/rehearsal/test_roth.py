@@ -295,7 +295,7 @@ class RothDeploymentTests(unittest.TestCase):
             cfg = load_config(args)
             self.assertEqual((cfg.client_id, cfg.account_id, cfg.account_snapshot_version,
                               cfg.resolve_contracts, cfg.paper_sending_enabled),
-                             (13, "synthetic-roth", 4, True, False))
+                             (13, "synthetic-roth", 6, True, False))
             for other in (11, 12):
                 values["client_id"] = other
                 config.write_text(json.dumps(values))

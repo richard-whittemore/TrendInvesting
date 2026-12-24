@@ -89,12 +89,20 @@ func (d Declaration) validate() error {
 	}
 	// The kind is required, so a declaration of changed records never
 	// covers records the candidate stops making, or the reverse.
-	switch d.Kind {
-	case KindChanged, KindMissing, KindNew, KindReordered, KindConfiguration:
-	default:
+	if !declarable(d.Kind) {
 		errs = append(errs, fmt.Errorf("kind %q must be one a declaration can cover: %q, %q, %q, %q or %q", d.Kind, KindChanged, KindMissing, KindNew, KindReordered, KindConfiguration))
 	}
 	return errors.Join(errs...)
+}
+
+// declarable limits both file and in-memory declarations to the kinds in
+// docs/manual/shadow-replay.md, "Declaring an expected difference".
+func declarable(kind string) bool {
+	switch kind {
+	case KindChanged, KindMissing, KindNew, KindReordered, KindConfiguration:
+		return true
+	}
+	return false
 }
 
 // File is the ADR or manual chapter the declaration cites.
@@ -169,10 +177,10 @@ func slug(text string) string {
 }
 
 // Matches reports whether the declaration covers a difference found in a
-// run of strategy. An input the candidate could not record is never
-// covered.
+// run of strategy. An unrecorded input or wrong strategy identity is
+// never covered (docs/manual/shadow-replay.md, "Reading the result").
 func (d Declaration) Matches(strategy string, diff Difference) bool {
-	if diff.Kind == KindNotRecorded || strategy != d.Strategy || diff.Type != d.RecordType {
+	if !declarable(diff.Kind) || strategy != d.Strategy || diff.Type != d.RecordType {
 		return false
 	}
 	if d.Kind != diff.Kind {
@@ -187,12 +195,24 @@ func (d Declaration) Matches(strategy string, diff Difference) bool {
 	return d.RecordID == "" || d.RecordID == diff.ID
 }
 
-// Declare marks each difference of run that a declaration covers with the
-// first declaration covering it, and marks in used the index of each
-// declaration that covered one.
+// Exact reports whether the declaration names one session and one exact
+// record ID (no trailing "*"). Such a declaration covers exactly one
+// difference across the whole replay, in whichever log it is first seen
+// (docs/manual/shadow-replay.md, "Declaring an expected difference").
+func (d Declaration) Exact() bool {
+	return d.Session != "" && d.RecordID != "" && !strings.HasSuffix(d.RecordID, "*")
+}
+
+// Declare marks each difference with the first available matching declaration
+// and records its index in used. An exact declaration covers one difference
+// across the replay (docs/manual/shadow-replay.md, "Declaring an expected
+// difference"). Share the same declarations and used map across all runs.
 func Declare(strategy string, run *Run, declarations []Declaration, used map[int]bool) {
 	for i := range run.Differences {
 		for j := range declarations {
+			if used[j] && declarations[j].Exact() {
+				continue
+			}
 			if declarations[j].Matches(strategy, run.Differences[i]) {
 				run.Differences[i].Declared = &declarations[j]
 				used[j] = true

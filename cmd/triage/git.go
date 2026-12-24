@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,8 +35,9 @@ const waitDelay = 5 * time.Second
 
 // execRunner runs programs for real, each in its own process group, killed
 // whole when its context ends; output past maxOutput is dropped from the
-// front. What a command printed never goes into an error: it may hold what
-// the journal slice held.
+// front. It puts nothing a command printed into an error, as that may hold
+// what the journal slice held; only pip's output is added to one, by its
+// caller (pipCause).
 type execRunner struct {
 	// stop, when set, ends the processes of the command that another macOS
 	// user owns, which this user cannot signal (gateBox).
@@ -141,6 +143,8 @@ type gitWorkspace struct {
 	fetchVulnDB func(ctx context.Context, dir string) error
 	// prepared is each worktree Prepare made: its .git file and its branch.
 	prepared map[string]preparedTree
+	// log is the poll's log; nil says nothing.
+	log io.Writer
 }
 
 // preparedTree is one worktree as Prepare made it.
@@ -199,7 +203,8 @@ func (w *gitWorkspace) GateAvailable(ctx context.Context) error {
 
 // Prepare fetches main and makes a fresh worktree of it on branch, replacing
 // any worktree or branch an earlier run left, and fills the module cache for
-// main's requirements (the session and the gate are offline).
+// main's requirements and the gate's Python wheels (the session and the gate
+// are offline).
 func (w *gitWorkspace) Prepare(ctx context.Context, branch string) (string, error) {
 	if err := w.git(ctx, w.repoDir, "fetch", "--quiet", "origin", "main"); err != nil {
 		return "", errors.New("git fetch of main failed")
@@ -229,6 +234,9 @@ func (w *gitWorkspace) Prepare(ctx context.Context, branch string) (string, erro
 	// tidy -diff reads what make check's own tidy -diff will, and changes
 	// nothing; its answer about main is not the job's to judge.
 	_, _ = w.run.Run(ctx, dir, w.goEnv(), "go", "mod", "tidy", "-diff")
+	if err := w.fetchWheels(ctx, dir); err != nil {
+		return "", fmt.Errorf("the pinned Python wheels could not be fetched: %w", err)
+	}
 	return dir, nil
 }
 
@@ -421,8 +429,14 @@ func (w *gitWorkspace) Added(ctx context.Context, dir string) (string, error) {
 		}
 		b.WriteString(path + "\n")
 	}
+	// Every line the diff marks with "+" is read, the "+++" file headers
+	// included: an added line whose own text begins "++" looks exactly like a
+	// header. A header holds the path the list above already read, in git's
+	// "b/" or quoted form, or "/dev/null" for a removed file, so reading it
+	// can only refuse more (docs/manual/alerts-and-dashboard.md, the triage
+	// job's step 4).
 	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+		if strings.HasPrefix(line, "+") {
 			b.WriteString(line + "\n")
 		}
 	}

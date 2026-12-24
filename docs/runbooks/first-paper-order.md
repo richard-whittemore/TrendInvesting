@@ -33,11 +33,12 @@ Do the owner steps in part A that are **[NOW]** first: they take the longest
 
 ## Safety rules that apply to every step
 
-- **The program never handles your IBKR login.** The username and password go
-  only into IB Gateway's login screen (on the Mac mini) or into the
-  root-only file `/etc/trend-investing/ibkr-login-joint.env` on the server (ADR
-  0025 point 6). Never paste them into an issue, a pull request, a chat with
-  an agent, a shell command line or a screenshot.
+- **The engine and adapter never handle your IBKR login** (ADR 0025, point 6).
+  On the Mac mini, enter it in IB Gateway's login screen. On the server,
+  run `sudo ti-secrets edit ibkr-login-joint.env` and enter the paper
+  credentials only in the editor (A3, ADR 0028). Never paste them into an
+  issue, a pull request, a chat with an agent, a shell command line or a
+  screenshot.
 - **This repository is public.** Your paper account number (it begins `DU`;
   this document calls it "your paper account (DU…)") is written only on the
   machine that runs the test, never in a file under version control, a
@@ -71,7 +72,7 @@ alternative for a first look. The trade-offs:
 | Counts as the ADR 0025 point 5 coverage test | Yes, if it ran on the pinned Gateway (10.50.1f) and the pinned API (10.51.01) | No: it proves the order path, not that IBKR's execution history covers the nightly restart on the pinned versions. That test must be repeated on the server |
 | Cost and effort | Needs the instance (a purchase only you make) and the setup in the Lightsail runbook, including Tailscale | Nothing to buy; no firewall or Tailscale to set up |
 | Weekly phone approval (2FA) | The Gateway logs out each Sunday and sends a prompt to your phone | Same prompt, and the Mac must not sleep: a sleeping Mac drops the link mid-session |
-| Credentials | Root-only file on the server, handed to the Gateway only, rendered into a memory-only directory (`deploy/libexec/render-ibc-config.sh`) | Typed into Gateway's login screen each time; keep it off the iCloud-synced Desktop |
+| Credentials | Encrypted on disk. Only the Gateway gets the login, in memory (`deploy/libexec/render-ibc-config.sh`) | Typed into Gateway's login screen each time; keep it off the iCloud-synced Desktop |
 | Where the account number goes | `/etc/trend-investing/`, root-owned | A local file outside the repository checkout and outside any synced folder |
 
 **Recommendation:** use the server if it exists by the time the second half
@@ -111,10 +112,28 @@ Your IBKR paper account has its own username and password, separate from your
 live ones (IBKR sends them when the paper account is opened; they are shown
 in Account Management).
 
+For this test use Boost's joint paper login and account file. The
+Traditional IRA has its own. On the server, `ti-secrets` edits a temporary
+copy in memory and saves it encrypted on disk with the suffix `.gpg`
+(`deploy/secrets.sh`, ADR 0028).
+
+| Setting | File name for `ti-secrets` | Units that use it | Edit on the server |
+| --- | --- | --- | --- |
+| Boost's joint paper login and API settings | `ibkr-login-joint.env` | `ti-gateway` | `sudo ti-secrets edit ibkr-login-joint.env` |
+| Boost account number (`IBKR_ACCOUNT_BOOST`) | `accounts/boost.env` | `ti-adapter-boost` and `ti-flex@boost` | `sudo ti-secrets edit accounts/boost.env` |
+| Massive key (A6) and Boost Flex token and query IDs (B4) | `secrets.env` | `ti-data` and `ti-data@trad-ira` get the key. `ti-flex@boost` reads the Flex settings. | `sudo ti-secrets edit secrets.env` |
+| Traditional IRA paper login and API settings | `ibkr-login-trad-ira.env` | `ti-gateway@trad-ira` | `sudo ti-secrets edit ibkr-login-trad-ira.env` |
+| Traditional IRA account number (`IBKR_ACCOUNT_TRAD_IRA`) and its own Flex token and query IDs | `accounts/trad-ira.env` | `ti-adapter@trad-ira` reads the number. `ti-flex@trad-ira` reads both the number and the Flex settings. | `sudo ti-secrets edit accounts/trad-ira.env` |
+
+Each adapter and Flex reader gets its own `accounts/<instance>.env`.
+Leave any `IBKR_ACCOUNT_*` lines in `secrets.env` empty
+(`deploy/systemd/ti-adapter-boost.service`, `deploy/systemd/ti-adapter@.service`,
+`deploy/systemd/ti-flex@.service`, `adapter/ibkr/flex.py`).
+
 - **Server.** `sudo ti-gateway-login joint` selects Boost's joint paper login.
-  `sudo ti-secrets edit ibkr-login-joint.env`, fill in
-  `TWS_USERID` and `TWS_PASSWORD` with the **paper** username and password,
-  leave `TWS_TRADING_MODE=paper`. Save. Start the Gateway:
+  Run `sudo ti-secrets edit ibkr-login-joint.env`. Fill in
+  `TWS_USERID` and `TWS_PASSWORD` with the **paper** username and password.
+  Leave `TWS_TRADING_MODE=paper`. Save. Start the Gateway:
   `sudo systemctl start ti-gateway`, and approve the IBKR Mobile prompt on
   your phone within three minutes. `journalctl -u ti-gateway -n 50` should
   show a login and no credential. If it will not log in, see
@@ -139,29 +158,49 @@ know they are right):
 | Socket port | **4002** | IB Gateway's paper-trading port (4001 is the live one; the adapter's paper configuration must use 4002) |
 | Enable ActiveX and Socket Clients | on | Without it the adapter's connection is refused |
 | Read-Only API | **on (leave it on) for now** | A read-only API refuses every order, which is what you want until the moment of the first order. On the server this is `TWS_READONLY_API=yes` in `ibkr-login-joint.env`, the shipped value. You turn it off in B4, immediately before the first order, and leave it off while paper runs (owner decision of 2026-11-24; C) |
-| Trusted IPs | `127.0.0.1` only | The adapter runs on the same machine as the Gateway. Do not add another address, and do not open the port in any firewall: the server's firewall already allows inbound traffic on the Tailscale interface only |
+| Trusted IPs | `127.0.0.1` only on the Mac; on the server IBC renders an empty list, checked below | The adapter runs on the same machine as the Gateway. Do not add another address, and do not open the port in any firewall (on the server, see "Listening and reachability" below) |
 | Allow connections from localhost only | on for the Mac | On the server the Gateway listens on every interface; check the nftables guard below and IBC's reject setting |
 | Master API client ID | **11** (Boost's client ID) | IBKR shows an API client the executions of other clients, of TWS and of IBKR's own app only when its client ID is the Master API client ID. The adapter asks for every client's executions to check that nothing executed since the close (`docs/manual/paper-trading.md`, "A paper day"); with this set, its list has them all. On the server, set it once in Gateway's own settings as for the others (IBC does not set it); the adapter's check of the holdings and cash since the previous close does not depend on it |
 
-Check that the Gateway is listening on 4002. On the server run
-`ss -ltnp | grep 4002`; a `0.0.0.0` or `*` listen is expected (after the
-Gateway has logged in; it does not listen before). Run
-`sudo nft list table inet ti_gateway_guard` and check the input hook at
-priority -10 and `tcp dport 4001-4004 iifname != "lo" drop`. Follow the owner
-checks in [the server's own guard on the Gateway's ports](../manual/server.md#the-servers-own-guard-on-the-gateways-ports),
-including confirming the adapters still connect. From the Mac,
-`nc -vz -G 5 trend-investing-1 4002` must time out while the Gateway is
-listening. This Mac probe is also blocked by the Tailscale policy; the nft
-listing shows the server's own guard. On the Mac run `lsof -nP -iTCP:4002 -sTCP:LISTEN`; you should see
+**Listening and reachability.** A listening address says where the Gateway
+accepts connections, not who can reach it. On the server the Gateway listens
+on every interface. The server's own guard, the nftables table
+`inet ti_gateway_guard`, is what keeps other machines out: it drops TCP
+traffic to ports 4001–4004 unless it arrives on loopback (`lo`). Those ports
+are 4001 (live), 4002 (the joint paper login), 4003 (the Traditional IRA's)
+and 4004 (reserved for the Roth's). The IBC `reject` setting refuses clients
+from other addresses. ufw also denies the four ports, but only as a second
+layer: Tailscale's own rules can accept tailnet traffic before ufw sees it.
+
+Check that the Gateway is listening and filtered (steps 1 and 2, on the
+server) and unreachable from another machine (step 3, from the Mac):
+
+1. **Listener.** `ss -ltnp | grep 4002`. A `0.0.0.0` or `*` address is
+   expected. Do not try to change it. The Gateway does not listen before it
+   has logged in.
+2. **Firewall.** `sudo nft list table inet ti_gateway_guard` shows the input
+   hook at priority -10 and `tcp dport 4001-4004 iifname != "lo" drop`.
+   `systemctl status ti-gateway-guard --no-pager` shows `active (exited)`.
+3. **Remote access.** From the Mac, `nc -vz -G 5 trend-investing-1 4002` must
+   time out while the Gateway is listening. The Tailscale rules that close
+   these ports come later, in B4 step 2; once they are in, this probe is also
+   blocked by the Tailscale policy, so the `nft` listing is what shows the
+   server's own guard.
+
+Also follow the owner checks in
+[the server's own guard on the Gateway's ports](../manual/server.md#the-servers-own-guard-on-the-gateways-ports),
+including confirming that the adapters still connect.
+
+**Mac mini.** On the Mac run `lsof -nP -iTCP:4002 -sTCP:LISTEN`; you should see
 the Gateway's Java process listening on `127.0.0.1:4002` or `localhost:4002`.
 If nothing is listening, the Gateway is not logged in yet or its API is off:
 check the login (A3), then Gateway's API settings above (Enable ActiveX and
 Socket Clients, port 4002), and run the check again. On the Mac, if the address is
 `0.0.0.0` or `*` (every interface), "Allow connections from localhost only"
 is off: turn it on and check again before going on.
-Then check, as the owner: the Gateway log shows `Login has completed`, and `sudo grep -E '^(AcceptIncomingConnectionAction|TrustedTwsApiClientIPs)=' /run/ti-gateway/config.ini` (run on the server, not the Mac: it is the Linux IBC runtime file) prints `AcceptIncomingConnectionAction=reject` and `TrustedTwsApiClientIPs=` (an empty list). The guards are: the IBC files' modes; those two settings; the server's `inet ti_gateway_guard` nftables table, which drops non-loopback TCP connections to ports 4001–4004 independently of Tailscale and IBC; the Gateway's read-only API, which holds in dry-run only; and ufw's denies, a second layer that Tailscale's own input rules may bypass. Before turning read-only off, also add the Tailscale access rules that close ports 4001 and 4002 to tailnet devices, a separate owner step.
+Then check, as the owner: the Gateway log shows `Login has completed`, and `sudo grep -E '^(AcceptIncomingConnectionAction|TrustedTwsApiClientIPs)=' /run/ti-gateway/config.ini` (run on the server, not the Mac: it is the Linux IBC runtime file) prints `AcceptIncomingConnectionAction=reject` and `TrustedTwsApiClientIPs=` (an empty list). The guards are: the IBC files' modes; those two settings; the server's `inet ti_gateway_guard` nftables table, which drops non-loopback TCP connections to ports 4001–4004 independently of Tailscale and IBC; the Gateway's read-only API, which holds in dry-run only; and ufw's denies, a second layer that Tailscale's own input rules may bypass. Before turning read-only off, also add the Tailscale access rules that close ports 4001–4004 to tailnet devices, a separate owner step.
 The
-firewall's deny of 4001 and 4002 is only a second layer, since Tailscale's own
+firewall's deny of those ports is only a second layer, since Tailscale's own
 rules accept tailnet traffic first; IBC's `BindAddress` is the command
 server's address and is not used.
 Also confirm the paper account was given trading permissions for US stocks
@@ -177,7 +216,7 @@ files never contain it, because the repository is public.
 
 | Where | What | Why |
 | --- | --- | --- |
-| `/etc/trend-investing/accounts/boost.env`, the line `IBKR_ACCOUNT_BOOST=` (use `sudo ti-secrets edit accounts/boost.env`; stored encrypted) | your paper account (DU…), with no quotes and no spaces | The shipped file holds the name only. It is the only file the Boost adapter is given: no other account's number and no alert URL. Do not put the account in `/etc/trend-investing/secrets.env`: no program reads an `IBKR_ACCOUNT_*` line from that file (the IRA lines there are names kept for later engines), so a number there is used by nothing |
+| Run `sudo ti-secrets edit accounts/boost.env` and fill in `IBKR_ACCOUNT_BOOST=` | your paper account number, with no quotes and no spaces | The Boost adapter and Flex reader both read this number (A3). The engine reads its own configuration below. |
 | The Boost engine's paper configuration, `/etc/trend-investing/engines/boost.config`: a copy of the shipped dry-run file with `"mode": "paper"`, `"account_id"` set to your paper account (DU…); the shipped `"warm_up_start": "2025-01-02"` stays | the mode and the account | The engine refuses to start if the mode in this file is not the mode you start it with, or if a paper configuration names an account not beginning `DU`. The file is hashed into the run (ADR 0016), so a change is a new run. `warm_up_start` must lie within Massive's two-year window, or the data job's warm-up cannot fetch the history, unless that history is already recorded: the shipped dry-run file already says 2025-01-02, inside it. 2025-01-02 is the recommended value (your choice: any session inside the window with at least 200 sessions before the first paper day); it stays inside the window until 2 January 2027, and should still work after that while the recordings are kept and no closure you recorded yourself is over two years old. Keeping the shipped value changes the paper configuration's hash only through the mode and account; choosing another date also changes it (`docs/manual/market-data.md`, "The one-time warm-up") |
 | `/etc/trend-investing/engines/boost.env`: set `TI_MODE=paper` | the engine's start mode | It must equal the mode in the configuration |
 | The adapter's configuration, `/etc/trend-investing/adapters/boost.json`: `"mode": "paper"`, `"paper_sending_enabled": true`, `host` 127.0.0.1, `port` 4002, the engine's `client_id` (Boost is 11), the timing values and `con_ids` with SPY's IBKR contract number. No `account_id`: the account comes from `accounts/boost.env` only, and naming it in both places is refused | the adapter's side of the binding | See B2 |
@@ -266,12 +305,21 @@ unset ACC
 The suite includes `adapter/ibkr/tests/test_paper.py`, which sends one SPY
 order to the fake gateway and journals its answers. The second command prints
 `True` only for an ID beginning `DU`. Do not paste the number into the
-command line or into a file in the checkout. The rehearsal's value is that a
-typo in the number is found here, not in front of IBKR.
+command line or into a file in the checkout. This check, and the
+rehearsal's below, look only at the number's shape (it begins `DU`), so a
+typo that keeps that shape passes both (the rehearsal's fake gateway is
+told to manage whatever account you type). Only the real Gateway's
+`managedAccounts` list proves that your login manages the account: the
+link is never reconciled for an account the login does not manage, so on
+the dry-run days a wrong number already keeps the adapter from reconciling
+(you see either that the account could not be read or D5's message), and
+the sender checks the list again before every order (check 3 above).
 
 Then run the rehearsal of the paper days, which builds the real engine and
-runs it in paper mode, deciding Boost (it asks for the account at a hidden
-prompt too):
+runs it in paper mode, deciding Boost, against the fake gateway (it asks
+for the account at a hidden prompt too; if you press Return without typing
+one, it runs with its synthetic account `DU0000001` instead and does not
+say so, so type the number):
 
 ```sh
 deploy/rehearse-paper.sh --account
@@ -289,7 +337,7 @@ holding no order explains found at the next start.
 Order of starting, each on the server, each an explicit step of yours:
 
 1. The Gateway is running and logged in (A3).
-2. **Close the Gateway's ports to your other tailnet devices.** Read-only holds only in dry-run. Once paper sending is on, the IBC `reject` setting is the only guard inside the Gateway, so add the Tailscale access rules that close ports 4001 and 4002 to tailnet devices now, before the next step turns the Read-Only API off. The steps, the policy to paste and the checks are in `docs/manual/server.md`, "Closing the Gateway's ports to your other devices"; do not go on to step 3 until its checks pass.
+2. **Close the Gateway's ports to your other tailnet devices.** Read-only holds only in dry-run. Once paper sending is on, the IBC `reject` setting is the only guard inside the Gateway, so add the Tailscale access rules that close ports 4001–4004 to tailnet devices now, before the next step turns the Read-Only API off. The steps, the policy to paste and the checks are in `docs/manual/server.md`, "Closing the Gateway's ports to your other devices"; do not go on to step 3 until its checks pass.
 3. **Turn the Read-Only API off, now, and not before.** On the server:
    `sudo ti-secrets edit ibkr-login-joint.env`, set
    `TWS_READONLY_API=no`, then `sudo systemctl restart ti-gateway` and
@@ -467,12 +515,27 @@ Check in this order, and compare the three: they must agree.
 2. **The journal, with `journal-query`** (`docs/manual/journal-query.md`), on
    the engine's durable log:
 
+   On the server, which has no Go, run the installed program as the engine's
+   user. `<TI_RUN>` is the run's name from `run.env` (B4):
+
    ```sh
-   go run ./cmd/journal-query orders  <durable log>   # planned, released, IBKR's lifecycle changes
-   go run ./cmd/journal-query fills   <durable log>   # each fill, its order and execution IDs, and the engine's answer; count only `accepted` rows
-   go run ./cmd/journal-query refusals <durable log>  # nothing expected
-   go run ./cmd/journal-query positions <durable log> # holding rebuilt from the fills
-   go run ./cmd/journal-query reconcile <durable log> # fills against the account snapshots; it fails on an empty log or a torn (uncommitted) tail
+   # planned, released, IBKR's lifecycle changes
+   sudo -u ti-trader journal-query orders /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   # each fill, its order and execution IDs, and the engine's answer; count only `accepted` rows
+   sudo -u ti-trader journal-query fills /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   # nothing expected
+   sudo -u ti-trader journal-query refusals /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   # holding rebuilt from the fills
+   sudo -u ti-trader journal-query positions /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   # fills against the account snapshots; it fails on an empty log or a torn (uncommitted) tail
+   sudo -u ti-trader journal-query reconcile /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   ```
+
+   From a developer checkout only (for example on the Mac mini), from the
+   repository root:
+
+   ```sh
+   go run ./cmd/journal-query <report> <durable log>
    ```
 
    A paper run is not registered, so it has no registry anchor and there is no
@@ -705,24 +768,23 @@ If unsure, stop for a person.
   starting again. If the message says the original "was never recorded as a
   fill", acknowledging cannot help: reconcile by hand first.
 
-### D4. A trade arrived for an order already closed
+### D4. IBKR reported a trade or a changed status on a closed order
 
 - **What you will see:** the adapter stops (at every start that day, for a
   trade) after IBKR reports a trade or status on an order the program had
   already recorded as cancelled or refused.
 - **What it means:** IBKR's report contradicts the program's record, and the
   engine will not record a contradiction.
-- **What to do:** with the adapter stopped, check the order and its trades
-  in IBKR, then run (replace EXEC_ID, the trade's execution ID from the stop
-  message):
-
-  ```sh
-  python3 adapter/ibkr/relay.py acknowledge-late-fill PENDING_FILE --journal ENGINE_LOG EXEC_ID --after CLIENT_ORDER_ID --reason "what IBKR shows"
-  ```
-
-  The trade is never recorded as a fill. The account then differs from the
-  program's book by that trade's shares; settle it by reconciling
-  (`docs/runbooks/reconciliation.md`).
+- **What to do:** keep the adapter stopped. Match the stop message to the
+  [adapter manual's two procedures](../manual/ibkr-adapter.md#every-stop-and-the-command-that-settles-it)
+  (`adapter/ibkr/reports.py`, `adapter/ibkr/relay.py`).
+  - **Trade ("after the order was recorded as").** Check the trade in IBKR.
+    Use `acknowledge-late-fill` only with that trade's execution ID from the
+    stop message. Never substitute an order ID for `EXEC_ID`. The engine
+    records no fill for the trade, so [reconcile the account](reconciliation.md).
+  - **Status only ("after reporting it").** Leave delivery stopped. Check
+    IBKR's order and execution history and [reconcile the account](reconciliation.md).
+    There is no execution ID. Do not run `acknowledge-late-fill`.
 
 ### D5. The login does not manage the account
 
@@ -762,8 +824,9 @@ If unsure, stop for a person.
   account this usually means a paper-account setting, such as trading
   permission for stocks (A4).
 - **What to do:** read the reason with
-  `go run ./cmd/journal-query orders ENGINE_LOG`, fix the setting at IBKR,
-  and ask before trying again.
+  `sudo -u ti-trader journal-query orders ENGINE_LOG` on the server (from a
+  developer checkout, `go run ./cmd/journal-query orders ENGINE_LOG`), fix
+  the setting at IBKR, and ask before trying again.
 
 ### D9. A commission report never arrived
 

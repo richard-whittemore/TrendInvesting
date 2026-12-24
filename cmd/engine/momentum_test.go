@@ -25,7 +25,10 @@ import (
 // 5-close trend, a top 2 of a universe of 5), so one synthetic month
 // decides. It names the placeholder account "trad-ira", as the shipped IRA
 // configuration does; it is a test configuration, never the backtested one.
-const momentumConfigPath = "testdata/momentum-dry-run.json"
+const momentumConfigPath = "testdata/momentum-d7f-dry-run.json"
+
+// The original fixture matches the recorded D7-L months used for replay.
+const momentumMinimumLotConfigPath = "testdata/momentum-dry-run.json"
 
 // momentumMonthPath is the synthetic month the engine replays: the
 // adapter's inputs, without the run's identity and sequence, which the feed
@@ -294,6 +297,24 @@ func momentumOptions(t *testing.T, dir string) options {
 	}
 }
 
+// D7-L is retired for new runs but recorded configurations must still
+// compose for replay (ADR 0026, "Note (2026-12-23): D7-L is retired").
+func TestMinimumLotIsRefusedAtStartButReplays(t *testing.T) {
+	const path = momentumMinimumLotConfigPath
+	asOf := time.Date(2025, time.January, 2, 21, 0, 0, 0, time.UTC)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := composeRecordedTargetWeight(path, raw, "test-build", asOf); err != nil {
+		t.Fatalf("compose recorded D7-L configuration: %v", err)
+	}
+	want := `D7-L (execution.share_quantity "minimum-lot") is retired. Only D7-F ("fractional") is accepted`
+	if _, err := compose(path, "test-build", asOf); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("compose(%s) = %v, want %s", path, err, want)
+	}
+}
+
 // TestAMomentumConfigurationIsComposed: the engine composes a momentum
 // configuration as the target-weight handler for an IRA (ADR 0026, points
 // 1 to 3 and 6), with its own hash, account and mode, never as a Turtle
@@ -503,7 +524,8 @@ func TestEachIRAReadsItsOwnBirthAndHorizon(t *testing.T) {
 			if cfg.AccountID != tc.account || cfg.Glide.Birth != "YYYY-MM" {
 				t.Fatal("shipped account or birth placeholder differs")
 			}
-			cfg.Momentum = boostConfiguration(t, momentumConfigPath).Momentum
+			fixture := boostConfiguration(t, momentumConfigPath)
+			cfg.Momentum = fixture.Momentum
 			cfg.Glide.Birth = tc.birth
 			cfg.Glide.RetirementAgeYears += tc.shift
 			for i := range cfg.Glide.Anchors {
@@ -560,6 +582,41 @@ func TestEachIRAReadsItsOwnBirthAndHorizon(t *testing.T) {
 			}
 			if count != 1 {
 				t.Fatalf("got %d decisions, want one", count)
+			}
+		})
+	}
+}
+
+// TestEachShippedEngineTemplatePassesTheStartCheck: every engine
+// configuration shipped under deploy/etc/engines/ composes at start once its
+// birth placeholder is filled with a synthetic month, so no shipped template
+// names the retired D7-L (ADR 0026, "Note (2026-12-23): D7-L is retired").
+func TestEachShippedEngineTemplatePassesTheStartCheck(t *testing.T) {
+	const dir = "../../deploy/etc/engines"
+	paths, err := filepath.Glob(filepath.Join(dir, "*.config*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		t.Fatalf("no engine configuration found under %s", dir)
+	}
+	asOf, err := time.Parse(time.RFC3339, momentumAsOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range paths {
+		t.Run(filepath.Base(src), func(t *testing.T) {
+			raw, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = bytes.ReplaceAll(raw, []byte(`"birth": "YYYY-MM"`), []byte(`"birth": "1972-02"`))
+			path := filepath.Join(t.TempDir(), filepath.Base(src))
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := compose(path, "test-build", asOf); err != nil {
+				t.Fatalf("the shipped %s does not pass the start check: %v", src, err)
 			}
 		})
 	}

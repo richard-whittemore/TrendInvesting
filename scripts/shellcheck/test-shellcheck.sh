@@ -122,11 +122,29 @@ check_line=$(printf '%s\n' "$steps" | grep -n 'make check-main' | head -n 1 | cu
 # groups are on the jobs and never on the whole workflow or on `go`: `go` always
 # runs, so a cancelled run would last until `go` got a runner, and the new
 # head's jobs would wait for it (docs/development.md, "Local checks").
-needed=$(sed -n 's/^    needs: \[\(.*\)\]$/\1/p' "$ci" | tr -d ' ' | tr ',' '\n')
-[ -n "$needed" ] || fail "cannot read the jobs go needs from ci.yml"
+needed_jobs() {
+  awk '
+    /^    needs: [a-z0-9-]+$/ { print $2; next }
+    /^    needs:$/ { in_needs = 1; next }
+    /^[[:space:]]*(#|$)/ { next }
+    in_needs && /^      - [a-z0-9-]+$/ { print $2; next }
+    { in_needs = 0 }
+  ' "$1"
+}
+
+# A blank line or comment must not hide a job whose concurrency group is missing.
+printf '    needs:\n      - first\n\n      - second\n      # last job\n      - rule-surface-append-only\n' > "$work/needs"
+[ "$(needed_jobs "$work/needs")" = "first
+second
+rule-surface-append-only" ] || fail "a blank line or comment cut short the needs list"
+
+needed=$(needed_jobs "$ci")
+[ -n "$needed" ] || fail "cannot read the gating jobs from ci.yml"
 for name in $needed; do
   job=$(awk -v want="  $name:" '/^  [a-z0-9-]+:$/ { in_job = ($0 == want) } in_job' "$ci")
-  printf '%s\n' "$job" | grep -qxF "      group: ci-$name-\${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}" \
+  group=ci-$name
+  if [ "$name" = deploy-amd64-shard ]; then group="$group-\${{ matrix.shard }}"; fi
+  printf '%s\n' "$job" | grep -qxF "      group: $group-\${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}" \
     || fail "ci.yml's $name has no group per pull request, or shares one with a reopened run or a run on main"
   printf '%s\n' "$job" | grep -qxF "      cancel-in-progress: \${{ github.event.action == 'synchronize' }}" \
     || fail "ci.yml's $name is not cancelled by a push that replaces its head, or may be cancelled by another event"
@@ -140,6 +158,6 @@ done
   group: ci-\${{ github.event_name == 'push' && github.ref || github.run_id }}
   cancel-in-progress: false" ] || fail "ci.yml's runs on main do not share one group that never cancels a started run, or a pull request's run does"
 [ "$(grep -vE '^ *#' "$ci" | grep -cE 'concurrency["'\'']?:')" -eq "$(($(printf '%s\n' "$needed" | wc -l) + 1))" ] \
-  || fail "ci.yml sets concurrency somewhere other than the whole workflow and the jobs go needs"
+  || fail "ci.yml sets concurrency somewhere other than the whole workflow and the gating jobs"
 
 echo "test-shellcheck: ok"

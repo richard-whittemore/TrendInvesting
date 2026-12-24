@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -158,16 +159,16 @@ type wireGuard struct {
 // bound or its emission ceiling), or records were delivered first and so
 // moved it, or a record could not be delivered, g is poisoned and the run
 // stops with the cause (stopWith), whether or not any record was delivered.
+// A recording failure stops the run even if a valid prefix committed or
+// the decision was cancelled (ADR 0027, "What counts as a clean stop").
 // When records were delivered first, the error states the last sequence
-// recorded, the last record's (transport.SequencedError). Resumed, the log
-// ends there, and the adapter's next input continues from it.
+// committed (transport.SequencedError).
 //
 // An envelope the identity check refuses (adapterIdentity; ADR 0025, point 3)
 // also stops the run, with nothing recorded and no sequence spent. So does an
-// input the handler counted and then failed on (event.ProcessingFailedError;
-// ADR 0027, note of 2026-12-17): its books are then not what its decisions
-// say, so nothing more is applied. That input is recorded, and the adapter is
-// answered with its failure first.
+// event.ProcessingFailedError, whether the handler counted a report and
+// then failed or refused a broker snapshot or reconciliation. The input is
+// recorded and the adapter gets its failure first (docs/manual/engine.md).
 func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -187,20 +188,36 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 		return committed, sentWith(recorder, committed, input.Sequence), true, nil
 	}
 	before, _ := engine.Next()
-	at, err := g.applyLocked(ctx, engine, input, inbox)
-	poisoned := g.poisoned != nil && !g.refusedByRecorder(engine, recorder, input.ID, before, at)
-	// Stopped whether or not the decision was abandoned meanwhile; one already
-	// stopping (an operator record's failure) keeps its cause.
-	if failed := new(event.ProcessingFailedError); errors.As(err, &failed) && g.failure() == nil {
-		_ = g.stopWith(fmt.Errorf("engine: the run stops for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", err))
-	}
-	if poisoned {
+	at, err := g.applyLocked(ctx, engine, recorder, input, inbox)
+	if g.failure() != nil {
+		// A failed inbox or Flex delivery already stopped the run.
 		return journal.Committed{}, false, false, err
 	}
-	if committed, ok = recorder.Committed(input.ID); ok {
-		recorder.NoteSent(input.ID, input.Sequence)
-		committed.Sent = input.Sequence
-		return committed, true, true, err
+	committed, ok = recorder.Committed(input.ID)
+	// A backstop: a delivery taking the ID stops before the apply
+	// (applyLocked), but only the input applied at this sequence can
+	// supply its reply (ADR 0027 §4).
+	mismatch := ok && !sameInput(committed.Input, input, committed.Input.Sequence == at)
+	if ok && !mismatch && recorder.Failed() {
+		err = fmt.Errorf("engine: %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", input.ID, at, err)
+		if at != input.Sequence {
+			err = &transport.SequencedError{Sequence: at, Err: err}
+		}
+		return journal.Committed{}, false, false, g.stopWith(err)
+	}
+	if !recorder.Failed() && !mismatch {
+		abandoned := g.poisoned != nil
+		if failed := new(event.ProcessingFailedError); errors.As(err, &failed) {
+			_ = g.stopWith(fmt.Errorf("engine: the run stops for a person to investigate (docs/manual/engine.md): %w", err))
+		}
+		if abandoned {
+			return journal.Committed{}, false, false, err
+		}
+		if ok {
+			recorder.NoteSent(input.ID, input.Sequence)
+			committed.Sent = input.Sequence
+			return committed, true, true, err
+		}
 	}
 	if err == nil {
 		err = fmt.Errorf("engine: input %s was applied but not committed, so it has no reply", input.ID)
@@ -208,30 +225,20 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	// Spent means this exchange moved the cursor. A sequence the engine
 	// refused as non-contiguous (a duplicated or stale one) leaves it where
 	// it was and spends nothing, so that refusal alone never stops the run.
-	if next, _ := engine.Next(); next > before || at != input.Sequence {
-		err = g.stopWith(fmt.Errorf("%w (%s was given sequence %d and not recorded; the run stops, so its log ends at sequence %d)", err, input.ID, at, at-1))
-		if at != input.Sequence {
-			err = deliveredThrough(err, at, input.ID)
+	if next, _ := engine.Next(); recorder.Failed() || mismatch || next > before || at != input.Sequence {
+		if failed := unconfirmed(err); failed != nil {
+			err = g.stopWith(failed)
+			if at != input.Sequence {
+				err = &transport.SequencedError{Sequence: at - 1, Err: err}
+			}
+		} else {
+			err = g.stopWith(fmt.Errorf("%w (%s was given sequence %d and not recorded; the run stops, so its log ends at sequence %d)", err, input.ID, at, at-1))
+			if at != input.Sequence {
+				err = deliveredThrough(err, at, input.ID)
+			}
 		}
 	}
 	return journal.Committed{}, false, false, err
-}
-
-// refusedByRecorder reports, for a call that left g poisoned with no cause
-// to stop the run, whether the recorder refused the input inputID of its
-// own, after the engine had begun applying it at sequence at: the sequence
-// was spent and nothing recorded. The call's context was cancelled meanwhile,
-// by the decision's deadline or by the run being stopped, and that must not
-// hide the refusal, which stops the run with an error as it does without it
-// (ADR 0027, amended 2026-12-15, "What counts as a clean stop"). An input the
-// engine had not begun applying spends nothing, so it is not one.
-func (g *wireGuard) refusedByRecorder(engine *replay.Engine, recorder *journal.Recorder, inputID string, before, at uint64) bool {
-	if g.failure() != nil {
-		return false
-	}
-	_, recorded := recorder.Committed(inputID)
-	next, _ := engine.Next()
-	return !recorded && next > before && next > at
 }
 
 // defaultStopGrace is how long a recorded cause waits for the reply
@@ -277,6 +284,53 @@ func deliveredThrough(cause error, at uint64, inputID string) error {
 	}
 }
 
+// recordingFailed is cause for an exchange in which a record could not be
+// made durable (journal.DurabilityError). Such a record may have been
+// written completely before its flush failed, so recovery may or may not
+// find it (ADR 0027 §§4-5): its text says only that recording failed, that
+// the run stops and to recover the log to see where it ends, and names no
+// sequence and promises no delivery (docs/manual/engine.md, "What can go
+// wrong, and what the program does then"). The chain it wraps is kept for
+// errors.As.
+type recordingFailed struct {
+	err error
+}
+
+func (e *recordingFailed) Error() string {
+	return "engine: recording failed, so the run stops; recover the log to see where it ends: " + withoutWrappers(e.err)
+}
+
+func (e *recordingFailed) Unwrap() error { return e.err }
+
+// withoutWrappers is err's text without the wrappers around its
+// journal.DurabilityError, which name the sequence the record was given or
+// what delivery follows; every cause beside it keeps its full text.
+func withoutWrappers(err error) string {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var parts []string
+		for _, part := range joined.Unwrap() {
+			parts = append(parts, withoutWrappers(part))
+		}
+		return strings.Join(parts, "; ")
+	}
+	// err wraps its first DurabilityError, rather than being it, when the
+	// error it wraps holds that same one.
+	var first, below *journal.DurabilityError
+	if inner := errors.Unwrap(err); errors.As(err, &first) && errors.As(inner, &below) && below == first {
+		return withoutWrappers(inner)
+	}
+	return err.Error()
+}
+
+// unconfirmed is recordingFailed for cause when cause holds a
+// journal.DurabilityError, and nil otherwise.
+func unconfirmed(cause error) error {
+	if !errors.As(cause, new(*journal.DurabilityError)) {
+		return nil
+	}
+	return &recordingFailed{err: cause}
+}
+
 // sentWith reports whether sequence is one the input committed as committed
 // can have been sent with: the sequence it was recorded at, or the one the
 // recorder noted it was sent with. A group recovered from the log has no
@@ -307,32 +361,59 @@ func sentWith(recorder *journal.Recorder, committed journal.Committed, sequence 
 // moment ctx is found to have been cancelled once engine.Apply returns, and
 // when a record could not be delivered. It returns the sequence input was
 // applied at.
-func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, input event.Envelope, inbox *operatorInbox) (uint64, error) {
+//
+// A record delivered first that took input's ID stops the run before input
+// is applied, so nothing more is recorded under that ID: the log holds one
+// group per input ID (ADR 0027, amendment "re-delivery on request"). Resume does not check this, and
+// shadow replay stops at a second group under an ID, so nothing may write
+// one; the inbox and the Flex ledger refuse a record whose ID is already
+// held the same way. The error states the last sequence committed.
+func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (uint64, error) {
 	g.wg.Add(1)
 	defer g.wg.Done()
 
 	sent := input.Sequence
+	// The engine's cursor is read before any delivery: engine.Apply moves
+	// it past a record whose handler ran even when recording that record
+	// failed, so a cursor read after a failed delivery overstates the log.
+	before, hasBefore := engine.Next()
+	stopDelivery := func(sequence uint64, failed error) (uint64, error) {
+		// Even a failed delivery may have committed an input. Report
+		// the last committed sequence and keep both causes (ADR 0027).
+		// When nothing was confirmed the refusal carries no sequence. A
+		// record that could not be made durable may or may not be in the
+		// log, so its text says only that recording failed (unconfirmed).
+		cause := errors.Join(failed, ctx.Err())
+		recording := unconfirmed(cause)
+		switch {
+		case recording != nil && sequence != sent:
+			cause = &transport.SequencedError{Sequence: sequence - 1, Err: recording}
+		case recording != nil:
+			cause = recording
+		case sequence != sent:
+			cause = deliveredThrough(cause, sequence, input.ID)
+		case !hasBefore:
+		default:
+			cause = fmt.Errorf("%w (nothing was recorded in this exchange, so the log ends at sequence %d)", cause, before-1)
+		}
+		return sequence, g.stopWith(cause)
+	}
 	if inbox != nil {
 		sequence, failed := inbox.deliver(ctx, engine, input)
 		if failed != nil {
-			if sequence != sent {
-				// Records before the failed one were journalled: the reply
-				// states the last sequence recorded, theirs.
-				return sequence, deliveredThrough(g.stopWith(failed), sequence, input.ID)
-			}
-			return sequence, g.stopWith(failed)
+			return stopDelivery(sequence, failed)
 		}
 		input.Sequence = sequence
 	}
 	if g.ledger != nil {
 		sequence, failed := g.ledger.deliver(ctx, engine, input)
 		if failed != nil {
-			if sequence != sent {
-				return sequence, deliveredThrough(g.stopWith(failed), sequence, input.ID)
-			}
-			return sequence, g.stopWith(failed)
+			return stopDelivery(sequence, failed)
 		}
 		input.Sequence = sequence
+	}
+	if taken, ok := recorder.Committed(input.ID); ok {
+		return stopDelivery(input.Sequence, fmt.Errorf("engine: a record delivered before %s took its ID at sequence %d, so it is not applied and the run stops", input.ID, taken.Input.Sequence))
 	}
 	_, err := engine.Apply(ctx, input)
 	if ctxErr := ctx.Err(); ctxErr != nil {

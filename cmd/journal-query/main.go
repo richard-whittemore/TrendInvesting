@@ -5,8 +5,8 @@
 //	              [-format text|csv|json] [-final-hash H] <journal>...
 //
 // Reports: orders, fills, refusals, totals, positions, reconcile, operator.
-// It is composition only (AGENTS.md rule 7): it reads the named files, hands
-// their bytes to internal/journalquery and prints the table that comes back.
+// It is composition only (AGENTS.md rule 7): it opens the named files for
+// reading by internal/journalquery and prints the table that comes back.
 package main
 
 import (
@@ -79,13 +79,17 @@ func run(args []string, out io.Writer) error {
 	}
 	var journals []journalquery.Journal
 	for _, path := range flags.Args() {
-		data, err := os.ReadFile(path) // #nosec G703 -- a command reads the journal its operator named, and only reads it.
+		file, err := os.Open(path) // #nosec G703 -- a command reads the journal its operator named, and only reads it.
 		if err != nil {
 			return err
 		}
-		j, err := journalquery.Load(path, data)
+		j, err := journalquery.LoadFrom(path, file)
+		closeErr := file.Close()
 		if err != nil {
 			return err
+		}
+		if closeErr != nil {
+			return closeErr
 		}
 		if anchored {
 			if err := j.CheckFinalHash(*finalHash); err != nil {
@@ -95,11 +99,9 @@ func run(args []string, out io.Writer) error {
 		journals = append(journals, j)
 	}
 	table, buildErr := build(journals, filter)
-	// A reconciliation that finds disagreements or fills no snapshot has covered returns its full table with
-	// the error: print the rows, then fail, so nothing is hidden.
-	var disagreement *journalquery.DisagreementError
-	var trailing *journalquery.TrailingFillsError
-	if buildErr != nil && !errors.As(buildErr, &disagreement) && !errors.As(buildErr, &trailing) {
+	// A reconciliation that finds disagreements, refused fills or fills no snapshot has covered returns its
+	// full table with the error: print the rows, then fail, so nothing is hidden.
+	if buildErr != nil && !journalquery.KeepsTable(buildErr) {
 		return buildErr
 	}
 	if err := table.Write(out, *format); err != nil {

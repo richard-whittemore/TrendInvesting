@@ -46,12 +46,15 @@ jobs:
         id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: 3.12
+
+      - name: Download Go modules and pinned tools
+        run: ./scripts/go-mod-download.sh
 
       - name: Run the mutation testers
         env:
           MUTATION_PYTHON: ${{ steps.python.outputs.python-path }}
-          MUTATION_WORKERS: "4"
+          MUTATION_WORKERS: 4
         run: make mutation
 
       - name: Add the report to the job summary

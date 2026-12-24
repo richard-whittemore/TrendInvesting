@@ -110,18 +110,25 @@ routing, reminders and resolution are unchanged. Inside a scheduled window or
 off-session with the default policy, it reaches the orchestrator's channels
 (the alerts repository and ntfy). The link-only notice reports IBKR's servers
 unreachable from a logged-in Gateway for over three hours (elapsed time,
-scheduled IBKR windows included). It names the affected accounts by their adapters' unresolved loss
+scheduled IBKR windows included) only when a qualifying three-hour loss
+establishes the outage at that firing; an incident held open without one says
+instead that an adapter reports a lost IBKR link that has not been restored
+and, when the Gateway keeps failing to start, says that too. The Pushover page
+carries the title and its what-to-do text, not this body. The full message names the affected accounts by their adapters' unresolved loss
 evidence; other accounts' trading status is not established. The Gateway healer
 acts only when an adapter stops at the end of a scheduled window.
-Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check
-IBKR's system status, then restart the Gateway (`sudo systemctl restart ti-gateway`),
-approve a phone prompt if one comes, and start the affected adapters per
-[Gateway login](../runbooks/gateway-login.md). But if the healer's journal
-(`journalctl -u 'ti-gateway-heal@*'`) shows it stood down for `login-problem`,
-`order-busy`, `guard-unreadable` (it could not tell whether an order is being
-handed over) or `owner-stopped`, do not restart the Gateway by hand: follow
-the server manual. See the server manual's
-[The Gateway is logged out](server.md#the-gateway-is-logged-out), its "Gateway healer" part, for the healer's gates and restart limit.
+Do not restart the Gateway or start the adapters yourself. The healer may
+still be on its way to its own adapter start, and an adapter may be handing an
+order over; no check you can run by hand rules either out. Read the healer journal
+of the Gateway that sent the notice, for diagnosis only: for Boost
+`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`, for the IRA
+`journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. Then,
+inside a scheduled IBKR window, wait for the Gateway healer; otherwise stop and
+tell the developer, and give them the healer's row for this outage. A
+`login-problem`, `order-busy`, `guard-unreadable` (it could not tell whether an
+order is being handed over) or `owner-stopped` row says why the healer stood
+down. Use that row for diagnosis only. It never authorizes a hand restart.
+
 Each Gateway has one owning reporter. Boost watches `ti-gateway.service` and
 only `ti-adapter-boost.service`; its titles, incident key and
 `host-gateway.json` record stay the same. The Traditional IRA's reporter
@@ -131,14 +138,46 @@ and its record is `host-gateway-trad-ira.json`. Logout, unreachable-IBKR and
 reset-wait notices share that Gateway's incident; recovery of one Gateway
 cannot resolve the other's page or maintenance hold.
 
+If the reporter cannot save the Gateway state before a page is due, it
+still sends the page under the usual routing rules. If no outage start
+was saved yet, the ten minutes cannot be counted, so the page goes out at
+once rather than after them (a restart window still holds it). A saved
+start ahead of the clock after a clock step counts as not saved. With an
+escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
+such an outage waits for the session-near period while saves fail; ntfy
+still pages at every firing. Don't rely on the failing-start rule (the
+restart count) while saves fail: its baseline can't move, so it may not
+count a Gateway that keeps failing to start until a save works, and when
+it does page, the page may continue after the loop ends. A page sent
+while saves fail is not recorded, so it repeats at every firing, and
+each Pushover page must be acknowledged by hand. A delivery saved before
+the saves began failing keeps its usual reminder interval; after a clock
+step, its reminder waits until the clock passes the stored delivery time
+plus that interval.
+The full notice and the Pushover page both warn that the save failed:
+the title starts "State not saved. Acknowledge by hand.", and the full
+notice says what may repeat or be missed. The firing reports the
+write error and the incident stays open. On the next working firing, a
+reminder may repeat or the incident's clocks may restart. Only deliveries
+missing from the saved record can repeat early. A page whose delivery was
+never saved may get no all-clear if the Gateway logs in again first, so
+the warning asks you to acknowledge that page by hand. The warning is
+reported only when the last save before the page failed. Once the Gateway
+is back, its all-clear is still sent when the save fails, and may repeat
+at each firing until a save works. Only when that firing also clears an
+expired Pushover receipt does the all-clear wait for a firing whose save
+works.
+
 The instance reads its restart times directly from
-`/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without
+`/etc/trend-investing/gateway-INSTANCE.env` (`-gateway-instance-env`; INSTANCE
+is the Gateway's instance name), without
 replacing Boost's environment settings. A missing file quietly skips that
 instance's check (Roth today); an unreadable or invalid file fails the firing.
 All the detection grace, paging policy and hourly reminder rules above apply
-separately. The IRA's remedy names `sudo systemctl restart ti-gateway@trad-ira`
-and `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`, the healer
-started by that adapter's failure hook. A failed `ti-gateway@trad-ira.service`
+separately. The IRA's logged-out alert, and only that alert, names `sudo systemctl restart ti-gateway@trad-ira`
+as its remedy. The IRA's IBKR-unreachable notice gives no restart: it names
+`journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`, the healer
+started by that adapter's failure hook, and refuses a hand restart as Boost's does. A failed `ti-gateway@trad-ira.service`
 also uses the normal failed-unit page, shared by its hook and all reporter
 instances so they do not page it twice. Near a session it has the same
 capital-safety classification as a failed joint Gateway.
@@ -202,6 +241,8 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety |
 | `<account>: the reporter cannot deliver to <channel>` | Class: capital-safety |
 | `<account>: account changed` | Class: operational. routine; never paged |
+| `<account>: daily summary <date>` | Class: capital-safety. Routine, sent only to your own ntfy server, with no paging delay. The program's rule has no entry for its kind, so it takes the default |
+| `<account>: the daily summary has no channel: name your own ntfy server` | Class: capital-safety. Routine, said once, with no paging delay |
 | `<account>: the history of earlier runs is unavailable` | Class: operational |
 | `<account>: a restored log looks newer than the current run` | Class: operational |
 | `<account>: rebalance withheld (<reason>)` | Class: capital-safety |
@@ -209,7 +250,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<host>: the server's clock failed its check` | Class: capital-safety |
 | `<host>: IB Gateway session used by another login` (with the instance name for a separate Gateway) | Class: capital-safety. Urgent one-shot, once per new dialog, sent to every channel at once, at any hour, and resolved immediately after delivery. It cannot wait for session-near because it resolves at once. Another login used the Gateway's username. IBC documents keeping or recovering the session against another TWS or Gateway session; the same is expected for the IBKR app and website, but is not yet confirmed by a real event. Stop using that username elsewhere. If the Gateway's logged-out page follows, the setting did not hold, and that page's remedy applies. See [server](server.md#when-another-login-takes-the-gateways-session) |
 | `<host>: IB Gateway is logged out` | Class: operational |
-| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident. Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then `sudo systemctl restart ti-gateway` (server.md, “Gateway healer”) |
+| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident. Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. A stand-down row (`order-busy`, `guard-unreadable`, `login-problem`, `owner-stopped`) is diagnosis only. |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)` | Class: capital-safety |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held` | Class: capital-safety |
 | `<instance>: sell of <instrument> ended <how>, <n> shares unsold at its end; a later rebalance has since been decided` | Class: capital-safety |
@@ -229,6 +270,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: sale back to 98% released, not sent (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% filled <detail> of <detail> (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% failed (<detail>, <detail>)` | Class: capital-safety |
+| `<account>: sale back to 98% complete after IBKR reported <detail> (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% refused, sell by hand (<detail>)` | Class: capital-safety |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety |
 | `<account>: state at reporter start: <state>` | Class: capital-safety |
@@ -267,7 +309,12 @@ account.
   urgent "the reporter cannot read the journal" alert naming the problem,
   still checks the heartbeat (unless the file is missing altogether or the calendar cannot answer, and then the alert says "The heartbeat is NOT checked" and why), sends nothing else from the file, and exits
   with the error. The dashboard says "journal does not verify" when the file's fingerprints fail, and
-  "journal unavailable" for any other record it cannot read.
+  "journal unavailable" for any other record it cannot read. If opening or
+  reading the journal fails, the reporter leaves the host directory out of
+  both the alert and its incident key. If the file cannot be opened, both
+  include the file name so a missing log from a later run gets its own alert.
+  After an upgrade from a version that included the directory in the key,
+  an opening failure still in progress can alert once more.
 - An input that fails (a bar, an account snapshot, a fill) is skipped and
   counted. The log keeps inputs the engine itself refused, so stopping for one
   would silence every later alert. An account snapshot is also skipped when
@@ -318,8 +365,8 @@ account.
 | A full IBKR snapshot in the log lists open orders, net liquidation or, for the joint account, Excess Liquidity as unreadable ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). This is a second check: the adapter is built never to send such a snapshot. Positions that could not be read page as an unverifiable reconciliation instead. An IRA has no margin alarm, so Excess Liquidity alone never pages for it | urgent | value, from the first snapshot that misses it until one that reads it; values first missed by the same snapshot share a page. When all a page names have been read the dashboard stops listing it, with no further message, and a later failure is a new page. So is a snapshot recorded late, with an earlier time, that misses a value whose page has ended: one failure can then page twice. A snapshot the reporter cannot read at all has its own page (next row). One limit: a snapshot the engine refused but the log keeps can end a page early if it is later and read everything |
 | A broker snapshot record in the log cannot be read at all: it lists as unreadable a value the reporter does not know, is at a version it does not read, or holds figures or text that fail its checks ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). It pages whichever account the record names, for the joint account and an IRA alike. A damaged log is another matter: the whole journal is refused, with its own page | urgent | run of such records, from the first until a later snapshot for the account reads. Then the dashboard stops listing it, with no further message, and the next such record is a new page. A snapshot that reads but names another account, or is no later than the last one read, leaves the page standing; a record after it that cannot be read still pages again. The same limit as the row above: a snapshot the engine refused can end the page if it is later |
 | A sale back to 98% was released to be sent, sized from the IBKR snapshot it names; in dry-run, released and not sent | routine | sale (its client order ID) |
-| A sale back to 98% filled, in part or in full: the alert says how many shares are filled and how many are left. Only a fill the engine read counts: one it refused sends no such message and pages as a venue report not read instead ([order lifecycle](order-lifecycle.md)) | routine | fill (its fill ID; a resent fill is not counted again) |
-| IBKR canceled or refused a sale back to 98% that the log shows as incomplete, and the engine accepted that report. The program will not try again. The count can miss refused or later fills. Follow [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely) from the start. In step 5 check IBKR's executions and work out the quantity again | urgent | sale |
+| A sale back to 98% filled, in part or in full: the alert says how many shares are filled and, only while the order may still fill and nothing later in the log ends it or disputes the count, how many are left; otherwise it says to check IBKR, and no further alert may follow. Only a fill the engine read counts: one it refused sends no such message and pages as a venue report not read instead ([order lifecycle](order-lifecycle.md)) | routine | fill (its fill ID; a resent fill is not counted again) |
+| IBKR canceled or refused a sale back to 98%, and the engine accepted that report. It pages even when the log already counts the sale in full: a full count changes the page's title to "complete", never whether it is sent. The program will not try again. The page counts every accepted fill in the log, late fills included. If they complete the sale, check IBKR's executions and do not place another order. If shares remain, follow [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely) from the start. In step 5 check IBKR's executions and work out the quantity again | urgent | sale |
 | The engine went Degraded or Halted | urgent, repeated until acknowledged | change of state, reason and scope; the same state coming back after another is a new alert |
 | A reconciliation did not match: an unexplained difference (Degraded) or evidence that could not be compared (Halted); see [reconciliation](reconciliation.md) | urgent, repeated until acknowledged | reconciliation; the state change it caused is part of the same alert, not a second one |
 | A pending cash read: only an IRA's cash differs, on a day the Flex reader has not covered; see [reconciliation](reconciliation.md), "A deposit or withdrawal you make" | urgent. More cash than the book, with the account Normal, the kill switch off and no earlier read of less cash undecided, is **for information**: sent once, then listed in the daily summary until it clears. Any other is repeated until acknowledged | pending difference; its turning Degraded is the alert above, a new one |
@@ -364,10 +411,76 @@ IBKR never reported on alerts as an order not acknowledged. The sale alerts
 read the records the engine already writes: the planned sale, its release, the
 fills and IBKR's reports on it. If the engine could not read a report or
 marked it as refused, you get the venue report warning even when the
-details match the released order. A refused cancellation raises no sale
-failure alert. A refused fill adds nothing to the share count, so a later
+details match the released order. A cancellation the engine refused raises
+no sale failure alert where the reporter reads the journal's verdicts; the
+envelope-only reading, which trusts no mark (below), pages it with no
+remaining quantity. A refused fill adds nothing to the share count, so a later
 cancellation the engine accepts still triggers the failure alert if the
 sale is incomplete.
+
+The page keeps the time of IBKR's report and counts each accepted fill
+once through the end of the journal the reporter read. When the count
+is certain, the page says how many shares the engine counted. If a fill
+has no verdict or the quantities cannot be reconciled, the page gives
+only the quantity the reader could verify and warns that the engine may
+have counted more. A fill recorded after delivery can make the count
+stale. A channel that already received the page does not get a revised copy.
+
+If a fill cannot be read or names no order this log released, check the
+executions at IBKR for **every sale back to 98% already released in
+that log**. A damaged ID may hide a sale's ID, even if it matches a
+planned buy that was never released or an order carried over from the
+previous run. An approval alone never proves that this run released an
+order. Each affected cancellation or failure page warns that the quantities
+cannot be reconciled and gives no remaining quantity. The same warning
+applies to an individual sale if a fill uses different quantity units,
+exceeds the shares left or reuses a counted fill ID for a different
+execution. An identical resend counts only once. If the log shows the
+sale complete despite a warning about
+a fill that would exceed the shares left, verify the executions at IBKR and
+do not place another order. A count the log itself disputes (a fill ID
+reused for a different execution, or a fill with no engine verdict) is
+never read as complete: the page keeps the failed title and the hand-sale
+steps, and a cancellation after such a count still raises it. A resend under
+a counted fill ID that states another account is such a reused fill ID.
+
+A fill the engine refused that names a released sale, or a fill naming
+another account, is evidence those shares may have sold even though the log
+counts none of them: the page warns that the quantities cannot be reconciled
+and gives no remaining quantity. A fill ID belongs to the account, not to one
+order. If the engine counted a fill or its verdict is unknown, a later
+report of that fill ID under another order puts both sales in doubt and
+adds no shares to the count. This applies even if the first fill was
+marked as refused in a log read without the journal's verdicts.
+
+If the approval carried over the incident's own sale back to 98%, check
+IBKR's executions of that sale before any hand sale. A late fill of that
+order in the new log sends no "sale back to 98% filled" message of its own
+and the earlier run's failed-sale page could not count it.
+
+A terminal report that the engine refused or could not read leaves the
+sale it may be about in doubt. So does a report that contradicts the
+terms of the release, even after an earlier report ended that sale.
+The same ID check applies to terminal reports as to fills. If this log
+never released the order, every sale already released is in doubt.
+
+Each "sale back to 98% filled" message gives the remaining quantity only
+while the order may still fill and the count is reconciled. Once IBKR
+ends the order or the count is in doubt, the message says to check IBKR.
+A message for an earlier fill includes any later fills in the log when
+it gives the remaining quantity.
+
+Without the journal's verdicts, the envelope-only reader treats a marked
+fill as undecided, so it never calls that sale complete. The mark must
+be readable, match the input's ID and type, and follow it in the same
+group. Only known decisions may come between the input and the mark.
+Every new input starts a group, including a broker snapshot or session close.
+A mark the reader cannot place leaves every input in doubt. The reader
+never takes a mark as proof the engine counted nothing. A cancellation under
+any mark, a refusal included, still raises the sale failure, with no
+remaining quantity, and instead of "will not try the sale again" it says the
+sale may still be working or be made again under a new order reference, so
+check IBKR's open orders first.
 
 A refused report still matters at IBKR. The sale may have ended with
 shares unsold, and the program never retries a failed sale. Check the
@@ -377,9 +490,24 @@ from the start. Recalculate in step 5 after confirming no order is working.
 
 If the engine [counted a report before it failed](engine.md#a-report-counted-before-the-engine-failed),
 the dashboard counts that verified fill or cancellation in the sale alerts.
-The order history still needs investigation. A damaged mark proves nothing
-about its report or later reports, so the dashboard shows no fill or failure
-from those records.
+The order history still needs investigation. A damaged mark leaves its
+input and all later reports in doubt. A mark the reader cannot place in its
+own input's group makes the orders unreadable, with no verdict kept: one
+that names an input in another group or one no record carries, one whose
+ID or type it cannot read (even one written with differently cased field
+names), one that repeats a field name, one stating a field its version
+does not declare (such as a refusal that also states an outcome), one
+whose record names no input or another input as its cause, and a refusal
+record filed as an input. The reporter then refuses the log. `operator approve` either stops
+earlier because the restart state cannot be read back (see
+[restart](restart.md); a stated book does not clear that), or asks you to
+check IBKR and state the book first (see [operator](operator.md)). The
+dashboard shows the urgent
+"orders in the journal cannot be read" warning naming each unresolved
+sale, so no sale outcome is left out without a warning. After a damaged
+mark, a disputed late fill cannot turn a verified cancellation into a
+completed sale. The dashboard keeps the cancellation, warns that the
+quantities cannot be reconciled and gives no remaining quantity.
 
 A trade the momentum engine skipped (one share costs more than its target,
 or it waits for a working sell: [momentum minimum lot](momentum-minimum-lot.md))
@@ -655,7 +783,9 @@ malformed (an empty topic or token, a server or endpoint that is not a
 URL), or whose name is unknown, is set aside: the other channels still get
 every alert, an urgent alert "the reporter cannot deliver to" that channel
 goes to them, the daily summary ends with "Channels not delivering:" and the
-channel's name and why, and the run ends with an error naming it. Only when
+channel's name and why, and the run ends with an error naming it. An unknown
+name that is not valid text (UTF-8) is shown quoted, with its odd bytes
+written as escapes, so the reporter's saved state still reads back. Only when
 no channel that reaches you is left does the run stop before sending
 anything.
 
@@ -779,10 +909,33 @@ The delivery rules:
   its day, not an event, so a new state file sends the latest closed day's
   summary once.
 - The reporter remembers what each channel has taken in its own state file
-  (`-state`), flushed to disk before the run ends, so a power cut cannot leave
-  it empty. If it is unreadable the reporter stops rather than starting over,
-  because a new file forgets which alerts are open. Beside it the reporter
-  writes only records of its own: the ones every account's reporter shares
+  (`-state`, `<instance>.reporter.json`). It flushes the file to disk before
+  the run ends so a power cut cannot leave it empty. Even before the first
+  delivery the file has a list of keys, which can be empty (`{"keys":[]}`).
+  Older files can omit send times (`sent`), repeat counts (`repeats`) and
+  channel start times (`baselines`).
+- **An unreadable state file stops the run.** The reporter refuses incomplete
+  JSON, a missing `keys` list, any `null` value, a field of the wrong type,
+  or an unknown or repeated field. Each key in `keys`, `sent` and `repeats`
+  must have a channel or bookkeeping name before the first `|` and a
+  nonempty identifier after it. Each channel send time needs a matching
+  delivery in `keys`.
+  Bookkeeping times such as observations and escalation deadlines can
+  stand alone. A Pushover emergency receipt (`receipt:...`) or its pending
+  cancellation (`cancel:...`) is kept in `keys` only, never with a send
+  time or a repeat count. Repeat counts must be zero or positive and leave room for one
+  more repeat. A channel start time later than the clock is not refused
+  and is kept as it is. A future escalation deadline is valid.
+
+  The reporter leaves the refused file untouched and exits with an error
+  that names the file. JSON decoding errors give a byte offset and omit
+  the file's contents. The reporter checks the account's file before
+  setting a new baseline or sending anything. It checks the shared
+  `unit-failures.json` (below) against the same delivery rules after
+  delivering the log's alerts, so a refusal there stops the unit and
+  Gateway checks. Starting over could hide earlier alerts that only go out
+  once.
+- Beside the state file the reporter keeps the shared records
   (`host-clock.json` for the clock, `unit-failures.json` for failed units),
   `host-gateway.json` or `host-gateway-<instance>.json` for the Gateway, and
   the marker `<account>.ran`, which says the account has run. An empty
@@ -810,9 +963,15 @@ page has four parts, each separated by a blank line:
    reason), the page carries the cell's first sentence when it opens with one
    (for a sale to make by hand: stop the adapter, then the engine) and the
    clause of the alert's own level or reason; an unknown one points to this
-   chapter's index of alerts. A Gateway named with its instance, `IB Gateway
+   chapter's index of alerts. The IBKR-unreachable page opens with the
+   refusal to restart the Gateway or start the adapters by hand. It then
+   tells you to read that Gateway's healer journal for diagnosis, wait for
+   the healer inside a scheduled window and otherwise stop and tell the
+   developer. The explanation of stand-down rows stays in the manual.
+   A Gateway named with its instance, `IB Gateway
    (trad-ira)`, gets the joint Gateway's sentence with that instance's unit
-   (`ti-gateway@trad-ira`) and login-failures file. An open alert sent again
+   (`ti-gateway@trad-ira`), login-failures file and healer journal
+   (`ti-gateway-heal@ti-adapter@trad-ira.service.service`). An open alert sent again
    at the reporter's start, its title beginning `state at reporter start:`,
    gets its own alert's sentence;
 3. where the full text is: `Full text: the reporter's other channels and the
@@ -910,9 +1069,10 @@ acknowledge it in the app.
 Until it is installed, ntfy and Pushover may still show account numbers.
 
 The updated reporter checks each copy it sends to Pushover, your own ntfy
-server or the public relay (ADR 0028). In the title, body, public body and
-account field it replaces each word shaped like an IBKR account number
-with `[redacted]`. A word here is a run of letters A–Z, a–z and digits.
+server or the public relay. In the title, body, public body and account
+field it replaces each word shaped like an IBKR account number with
+`[redacted]`, using the shared rule in `internal/accountid`. A word here is
+a run of letters A–Z, a–z and digits.
 In a quoted broker message or order ID, the reporter treats a Go escape
 such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
 `bad\nDU0000002` as `bad\n[redacted]`. This check works even without a
@@ -928,10 +1088,25 @@ the alert's account field if that has the shape of an IBKR number, and the
 configured account number if it learned it from the journal on this run.
 Host and instance names such as `node1` stay readable unless they match one
 of these checks. When an escape cannot be parsed (a JSON surrogate pair or
-`\e`), the reporter still masks an account number that follows it.
+`\e`) and the letters and digits after its backslash end in an account
+number, the reporter masks that whole run: `\U123456X12345Y12345` goes as
+`\[redacted]`. Beside a redaction the reporter checks the remaining letters,
+digits and backslashes together. If any part between backslashes ends in an
+account number, it masks the whole run, even the text before the escape.
+For example, `xU1234567U12345` goes as `x[redacted][redacted]`,
+`U12345DU1234567x` as `[redacted][redacted]x` and `bad\nU12345DU1234567`
+as `[redacted][redacted]`.
 
 If the reporter finds an account number in a key, it replaces the whole
 key with `[redacted]` wherever it appears.
+Each place the key appears ends a word, so an account number written right
+before or after it is still masked. Where the key and an account number
+overlap, the two are replaced by a single `[redacted]`. If two copies of the
+key overlap, the same redaction also covers the letters and digits touching
+either end, since they may be part of an account number. Letters and digits
+caught right between two places the key appears are masked when they hold a
+digit, since they may be the rest of an account number. The account field
+Pushover shows has the key replaced too.
 This includes a reconciliation key and a lost-heartbeat key when the journal
 names the paper account. For a repeating alert with a hidden key, ntfy tells
 you where to find the full key on the server. A failed unit's key names the
@@ -1013,7 +1188,11 @@ the public body whenever the alert has one. Under "Last journal records
 the output of three `journal-query` reports over
 the journal (`reconcile`, which is the reconciliation detail, `refusals` and
 `orders`), each cut to its last ten rows. A line or a table cell longer than 4,096
-bytes is cut there and ends " [cut]". A journal over 64 MiB is not read for
+bytes is cut there and ends " [cut]". These tables, like the
+dashboard's journal-slice tables, show a tab, line break or other control
+character in a cell as a backslash escape, as `journal-query`'s text table
+does ([journal-query](journal-query.md), "Running it"); in an issue, the
+redaction may then mask the digits of an escape such as `\x1b`. A journal over 64 MiB is not read for
 the issue: the issue carries no journal part, only the line "evidence
 withheld: journal over the limit", and so does every later issue while the
 journal stays over it (the journal itself is on the server). A hidden line at the end ties the
@@ -1315,7 +1494,20 @@ triage job"). Each run is one poll:
    should the record be lost.
 4. For each new issue, it checks the gate (below) can run, fetches the
    journal slice, makes a fresh worktree of `main` in its own clone, fills
-   the Go module cache for `main`'s requirements (if any of this fails, no
+   the Go module cache for `main`'s requirements, and downloads the pinned
+   Python wheels `make check` installs (ruff and ruamel.yaml, named by
+   `main`'s `requirements.txt` files), hash-checked, into
+   `<gate folder>/wheels`. It first takes them from the wheels already in
+   that folder (`pip download --no-index --find-links`, the same hash check),
+   and asks the index only if that fails for any reason, so a PyPI or network
+   fault does not stop a session while the folder satisfies the pins. When
+   the folder does not serve and the index does, the poll's log says so in a
+   line starting `triage: the gate folder's wheels did not serve`, with the
+   end of what pip printed. A new pin or an empty folder does this normally;
+   a hash mismatch (`DO NOT MATCH THE HASHES`) means a wheel in the folder
+   was changed or damaged, so find out why. If both attempts fail, the log
+   gives pip's cause for each. Each
+   attempt is bounded at five minutes (if any of this fails, no
    session is started, nothing is counted or posted, the log says why, and
    the next poll tries again), and starts one headless Claude Code session
    there, with a fixed prompt built into the program
@@ -1453,8 +1645,8 @@ The gate (the code the session wrote, when the job tests a fix):
   `TI_TEST_SOCKET_DIR`), so no host service's socket under `/tmp` is in
   reach; every write outside its run folder and the shared temporary
   folders; and every read under `/Users` but its run folder, the module
-  cache, the vulnerability database, the golden folder and the Go
-  toolchain. The ports in use are read again just before each command.
+  cache, the vulnerability database, the wheels, the golden folder and the
+  Go toolchain. The ports in use are read again just before each command.
   What remains: a program that starts listening on loopback while a
   command runs (up to `-check-timeout`, 45 minutes) is not denied to that
   command; IB Gateway's ports are always denied, so what is left is
@@ -1467,8 +1659,13 @@ The gate (the code the session wrote, when the job tests a fix):
   user's; the job starts `sudo` from `/` and the gate user enters the copy
   (`env -C`), since the copy is the gate user's alone; never in the job's clone or worktree, with an environment the job builds whole: an empty home, the
   module cache read-only and offline (`GOFLAGS=-mod=readonly`,
-  `GOPROXY=off`), Go's vulnerability database from a file, and no token of
-  any kind. Afterwards every process the gate user still runs is ended
+  `GOPROXY=off`), Go's vulnerability database from a file, the wheels
+  read-only (`TI_WHEEL_DIR`, so `make check` installs ruff and ruamel.yaml
+  with no index, their hashes still checked; a missing wheel fails the check
+  and the log names it), and no token of any kind. The wheels are fetched
+  with the gate's own `python3` (the first on its PATH; none fails the
+  preparation), so a platform wheel fits it. Afterwards every process the
+  gate user still runs is ended
   (`pkill -KILL -U` with the gate user's own UID, the only target the job
   ever gives it, after `sudo -l` confirms the rule allows exactly that),
   the job checks with `ps` that none is left (a process still listed is
@@ -1528,7 +1725,8 @@ passes:
    even one long before the end the job keeps. **Green.** In the gate, at the fix's commit, it
    runs `-check-cmd` (default `make check`), which must **pass**.
 4. It checks the commits' messages, every path they add, rename or remove,
-   and every added line with the reporter's identifier rules, and pushes
+   and every added line (one whose own text begins with plus signs
+   included) with the reporter's identifier rules, and pushes
    nothing that holds an account id, a token, a secret or a host name, or
    any binary file, which no line check can read.
 5. It pushes the branch `triage/alert-<issue>` to the code repository
@@ -1833,8 +2031,10 @@ only the current log is read whole, and only while the tie lasts. An earlier run
 for its fingerprint and its share of the equity history, and read again only
 when its size or modification time changes; the current log is read afresh on
 every request, as a stream, so the page's memory follows the records it shows
-and not a second copy of the file. A read that fails part-way shows "journal
-unavailable", never "journal does not verify". The triage job's extract of the
+and not a second copy of the file. A read that fails or stalls part-way shows
+"journal unavailable". If reading the first records fails while the page
+looks for the current run, the next request retries even if the file's size
+and modification time are unchanged. The triage job's extract of the
 log (`/api/journal-slice`) still reads the log whole.
 
 If a link cannot be followed (an earlier log is missing, was changed, is
@@ -1955,7 +2155,9 @@ around the page, to the two data pages, or switch the colours. From the top:
   it every time. The page runs no scripts and loads nothing from anywhere
   else.
 - **The left column** lists each account with its engine state (normal,
-  degraded or halted, written out as well as coloured) and links to
+  degraded or halted, written out as well as coloured; after a fresh run, the
+  state its approval carried in force until a later engine-state record
+  changes it) and links to
   `/api/summary.json` and `/healthz`. On a narrow screen it moves above the
   rest.
 - **The row of figures** gives each account's net liquidation (what the
@@ -2357,8 +2559,25 @@ account or does not follow the last accepted snapshot replaces none of them.
   matches the order as released.
   A retirement the engine
   refused, such as one of an order IBKR had already reported on, changes
-  nothing: the order still says "released (send requested)". One the program
+  nothing: on the release's day the order still says "released (send
+  requested)", and a refused retirement on a later day adds no line for it to
+  that day's summary. Only a later retirement the engine applies lists the
+  order as "retired without being sent", on its own day. One the program
   cannot read is counted in "Inputs not read".
+  A mark saying the engine failed on an input is different: the reporter
+  then sends no daily summary for that log, and pages you urgently that the
+  journal cannot be read. The dashboard still shows the day's orders, but
+  calls none of them retired from then on. On a day the log records a
+  retirement, its Orders card also says "Retirements not read", with the
+  reason, and that an order retired that day may show as released or not be
+  listed (one released on an earlier day gets no line): check IBKR for those
+  orders. A failure on a fill or a cancellation alone, on a day with no
+  retirement, gives the reporter's page and the dashboard's general warning
+  that the orders in the journal cannot be read, without that line; the
+  dashboard still shows any sale alert that applies.
+  In a log the reporter does read, the summary prints "Retirements not read"
+  under its orders when it cannot check a mark and the day has a retirement
+  it can read.
 - "Open for information", near the end, names each alert for information that
   is still open when the summary is sent, and since when ("Action needed or
   for information", above). It is left out when there is none.
@@ -2497,6 +2716,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<account>: sale back to 98% released for sending (<instrument>)` and `... released, not sent (<mode>)` | routine | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% filled <filled> of <wanted> (<instrument>)` | routine | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% failed (<status>, <instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
+| `<account>: sale back to 98% complete after IBKR reported <status> (<instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% refused, sell by hand (<instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
@@ -2519,7 +2739,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<host>: the server's clock failed its check` (the server's name, not an account's) | Class: capital-safety. urgent | this chapter, below, and [server](server.md), "The clock" |
 | `<host>: IB Gateway session used by another login` (with the instance name for a separate Gateway) | Class: capital-safety. Urgent one-shot, once per new dialog, sent to every channel at once, at any hour, and resolved immediately after delivery. It cannot wait for session-near because it resolves at once. Another login used the Gateway's username. IBC documents keeping or recovering the session against another TWS or Gateway session; the same is expected for the IBKR app and website, but is not yet confirmed by a real event. Stop using that username elsewhere. If the Gateway's logged-out page follows, the setting did not hold, and that page's remedy applies. | [server](server.md#when-another-login-takes-the-gateways-session) |
 | `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible | [server](server.md), "The Gateway is logged out" |
-| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible. Names the accounts whose adapters show unresolved loss | Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then `sudo systemctl restart ti-gateway`, approve any phone prompt and start the affected adapters (server.md, “Gateway healer”) |
+| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible. Names the accounts whose adapters show unresolved loss | Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. A stand-down row (`order-busy`, `guard-unreadable`, `login-problem`, `owner-stopped`) is diagnosis only. |
 | `<host>: IB Gateway reset wait` | Class: operational. urgent; same Gateway incident | [server](server.md), "What can go wrong, and what happens then" |
 | `<host>: <unit> failed` (the server's name and the failed unit's, such as `ti-adapter-boost.service`) | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent | this chapter, below, and [server](server.md), "A failed unit"; the engine's and adapter's chapters have a row for their own unit |
 | `<host>: <unit> still failing` | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent, at most hourly | this chapter, "The reporter itself" |
@@ -2542,7 +2762,7 @@ and whether the alert is urgent:
 | `missing-bars`, `stale-account-snapshot` | urgent (missing data) | [engine](engine.md) |
 | `missing-universe`, `histories-missing` | urgent (missing data) | [momentum universe](momentum-universe.md) |
 | `labels-missing` | urgent | [momentum universe](momentum-universe.md) |
-| `all-unaffordable` | urgent | [momentum minimum lot](momentum-minimum-lot.md) |
+| `all-unaffordable` (retired D7-L only: seen in a recorded log, never from a run this build starts) | urgent | [momentum minimum lot](momentum-minimum-lot.md) |
 | `no-eligible-names`, `insufficient-trend-history` | routine | [momentum](momentum.md) |
 | `rebalance-in-progress` | routine | [momentum](momentum.md) |
 
@@ -2632,7 +2852,15 @@ the withheld pick above, five things page you for an IRA, and one does not:
   Gateways, the data jobs and the Flex readers, so a failure the hook could not deliver is paged
   by the next firing of whichever account's reporter runs. The data job and the
   Flex reader are run again by their timers, so their page is sent once and
-  ends when a run ends well.
+  ends when a run ends well. For the engine, the adapter or the Gateway, an
+  empty or unrecognised unit state from systemd counts as a failed check: that
+  firing sends no unit-failure backup page, reminder or resolution, keeps every
+  incident, fails and withholds the heartbeat; the next firing with usable
+  answers decides. The state-at-start page is separate and can still name a
+  failed unit whose answer was usable. For the data job or the Flex
+  reader, such an answer is logged and retried at the next firing, keeps its
+  incident and holds back nothing ("The reporter itself", below, the row
+  `<host>: <unit> failed`).
 - A **month-end rebalance was withheld**, for any reason. The IRA decides once
   a month, so a withheld decision skips a whole month, not a day, and it is
   paged as urgent and repeated until you acknowledge it (the same repeat rule
@@ -2750,7 +2978,7 @@ the other cards are unaffected.
 | `<account>: the run's settings file is missing`, urgent, and the unit failed | Class: capital-safety. `run.env` is missing or empty, but the account has run: the reporter's marker `<account>.ran` is in `/var/lib/trend-investing/reports`, or a `.log` file is in the engine's folder, or that folder cannot be listed. It does not know which log to read, so nothing in the log is sent and no summary; it does not check the heartbeat (the alert says why it is unchecked), sends no ping, and the firing fails | Write `run.env` back as `docs/runbooks/durable-log.md`, "Restarting an engine", says; the next firing follows the log. Never delete the marker to silence this: it records that a run happened |
 | The unit failed: the journal says the log named by `run.env` cannot be read or is missing | `run.env` exists, so a run was started and its log is expected: the reporter sends an alert for the unreadable journal on the channels it can and the firing fails, with no heartbeat ping. The unit's failure is paged once by the hook (`<host>: ti-reporter@boost.service failed`, below), not at every firing, with a reminder at most once an hour while every firing fails | Find the log `TI_RUN` names in `run.env` and restore it or correct `run.env` (`docs/runbooks/durable-log.md`); the next firing follows it |
 | `<account>: state at reporter start: <state>`, urgent, then each open alert with its title beginning "state at reporter start:" | Class: capital-safety. This channel began with the reporter after the log's earlier events: the state file is new or was lost (moved aside, say), or you just named the channel in `-channel`. It is sent no routine history, only what is in force: the page names the engine state and scope, an engaged kill switch, a pending cash read, the margin-cushion alarm, every open alert and, while a session is near, any failed trading unit (named with its manual row; at other hours its own alert tells you), and those open alerts repeat until acknowledged, except one for information, which is sent once. Once per channel | Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with `operator acknowledge` and its full key, read on the server ([operator](operator.md), "Acknowledging an alert"). Check the account on the dashboard or with `journal-query` |
-| `<host>: <unit> failed`, urgent, once per failure: the unit is `ti-engine@boost.service`, `ti-adapter-boost.service`, `ti-reporter@boost.service`, `ti-gateway.service` (the Gateway: it holds back the outside heartbeat while it stays down, and [server](server.md) "What can go wrong" has its row) or `ti-gateway-guard.service` (the Gateway port guard: its hook pages once, a reporter firing retries a missed page and resolves the incident when the guard is `active (exited)`; no reminders or heartbeat hold, [server](server.md), "A failed unit") or `ti-data.service` (the data job, which has no reminders and never holds back the heartbeat; its page ends when a later run ends well, [server](server.md), "A failed unit"). The text names the unit, the failed run's own last journal line as the reason (or, for a run that wrote nothing, systemd's line about that run) and the manual row to read | Class: operational (capital-safety for trading units near a session). A unit failed. For the engine, the adapter and the reporter, systemd does not restart it, though the reporter's timer runs it again within 5 minutes; systemd restarts the Gateway after most stops, but not after exit 64, 65, 77 or 78, nor after three failed starts within 10 minutes. For the data job, its timer runs it again at the next firing. For every unit, the Gateways included, the `ti-unit-failed@<unit>.service` unit started by the unit's `OnFailure=` sent this incident to your own ntfy server and the alerts repository within a minute; Pushover follows the paging invariant above; it carries no balance, account number or secret. The page is keyed by the run that began the failure (systemd's invocation ID). Every run that fails before the unit is seen well again (a unit restarted that fails again, a reporter failing at each firing) is the same failure: no second page and no resolve-and-trigger of its incident, only (engine, adapter, reporter and Gateway; never the data job) `<host>: <unit> still failing`, no more than once per hour, or per escalation period if longer for as long as the unit stays failed, saying since when and, once two or more runs are known to have failed, how many. The reporter's every firing asks systemd for the engine's, the adapter's and the Gateway's state and run at its start too (the data job's only to page it once if the hook could not, and to end its incident when it is inactive): it pages a failure the hook missed, and forgets the page of a unit no longer failed (closing its GitHub issue and cancelling its Pushover emergency first); a failure after that pages again. A reporter's own failure is resolved by its next clean firing. While an engine, an adapter or a Gateway is failed the reporter sends no outside heartbeat ping ([server](server.md), "A failed unit") | Read the unit's row in its chapter (the engine's or the adapter's; for the data job, [server](server.md), "The data job fails"), `journalctl -u <unit>` for the whole reason, then start the engine or the adapter as that row says. Nothing restarts them for you, with one exception: the Gateway healer starts an adapter again after restarting its Gateway, when IBKR's link had not come back by the end of a scheduled window ([server](server.md#the-gateway-is-logged-out), "Gateway healer"); the data job's timer runs it again |
+| `<host>: <unit> failed`, urgent, once per failure: the unit is `ti-engine@boost.service`, `ti-adapter-boost.service`, `ti-reporter@boost.service`, `ti-gateway.service` (the Gateway: it holds back the outside heartbeat while it stays down, and [server](server.md) "What can go wrong" has its row) or `ti-gateway-guard.service` (the Gateway port guard: its hook pages once, a reporter firing retries a missed page and resolves the incident when the guard is `active (exited)`; no reminders or heartbeat hold, [server](server.md), "A failed unit") or `ti-data.service` (the data job, which has no reminders and never holds back the heartbeat; its page ends when a later run ends well, [server](server.md), "A failed unit"). The text names the unit, the failed run's own last journal line as the reason (or, for a run that wrote nothing, systemd's line about that run) and the manual row to read | Class: operational (capital-safety for trading units near a session). A unit failed. For the engine, the adapter and the reporter, systemd does not restart it, though the reporter's timer runs it again within 5 minutes; systemd restarts the Gateway after most stops, but not after exit 64, 65, 77 or 78, nor after three failed starts within 10 minutes. For the data job, its timer runs it again at the next firing. For every unit, the Gateways included, the `ti-unit-failed@<unit>.service` unit started by the unit's `OnFailure=` sent this incident to your own ntfy server and the alerts repository within a minute; Pushover follows the paging invariant above; it carries no balance, account number or secret. The page is keyed by the run that began the failure (systemd's invocation ID). Every run that fails before the unit is seen well again (a unit restarted that fails again, a reporter failing at each firing) is the same failure: no second page and no resolve-and-trigger of its incident, only (engine, adapter, reporter and Gateway; never the data job) `<host>: <unit> still failing`, no more than once per hour, or per escalation period if longer for as long as the unit stays failed, saying since when and, once two or more runs are known to have failed, how many. The reporter's every firing asks systemd for the engine's, the adapter's and the Gateway's state and run at its start too (the data job's only to page it once if the hook could not, and to end its incident when it is inactive): it pages a failure the hook missed, and forgets the page of a unit no longer failed (closing its GitHub issue and cancelling its Pushover emergency first); a failure after that pages again. A reporter's own failure is resolved by its next clean firing. While an engine, an adapter or a Gateway is failed the reporter sends no outside heartbeat ping ([server](server.md), "A failed unit"). For a monitored trading unit (the engine, the adapter, the Gateway), an answer from systemd that is not evidence (an empty `ActiveState=`, or a state systemd does not define) counts as a failed check, not as the unit seen well: that firing fails naming the unit and what systemd said, sends no unit-failure backup page, reminder or resolution (the data job's included), so every open incident is kept untouched, and sends no heartbeat ping (the state-at-start page is separate and can still name a failed unit whose answer was usable), exactly as when systemctl cannot be run for a trading unit; the first firing with a usable answer decides as usual. A monitored trading unit that is starting, stopping or reloading (`activating`, `deactivating`, `reloading`) is not failed: it counts as seen well and its incident is resolved. For a unit the reporter only resolves (the data jobs, the Flex readers and the other jobs that page once, and the Gateway port guard), an unusable answer is logged and retried at the next firing, and never fails the firing or holds back the heartbeat; its incident is kept. Of such a unit's usable answers only `failed`, `inactive` or `active` decides anything: a starting, stopping or reloading one leaves its incident exactly as it is | Read the unit's row in its chapter (the engine's or the adapter's; for the data job, [server](server.md), "The data job fails"), `journalctl -u <unit>` for the whole reason, then start the engine or the adapter as that row says. Nothing restarts them for you, with one exception: the Gateway healer starts an adapter again after restarting its Gateway, when IBKR's link had not come back by the end of a scheduled window ([server](server.md#the-gateway-is-logged-out), "Gateway healer"); the data job's timer runs it again |
 | `<host>: <unit> still failing`, urgent when escalated: "still failing since <time>", plus ", N failed runs" only when two or more runs are known | Class: operational (capital-safety for trading units near a session). The unit paged as `<host>: <unit> failed` is still failed and was never seen well between: a unit that failed once and stays failed (nothing restarts it) gets this reminder no more than once per hour (or per escalation period if longer) with no count, and one that has failed again, run after run, gets it with the count of its failed runs. This is a reminder of the same failure, not a new page. It carries no journal line. It stops when the unit is seen well (a firing finds the engine or the adapter not failed, or the reporter finishes a clean firing), which resolves the incident | Act on the first page's manual row; for the reporter, the row of its error (`journalctl -u ti-reporter@boost`), such as starting the engine once or fixing a channel |
 | A trading unit failed and no page about it came | The hook could not reach a channel (`systemctl status ti-unit-failed@<unit>` shows it failed), or the unit failed before the hook was installed. Outside session-near hours Pushover is held back on purpose, and ntfy and the alerts repository have it. Otherwise the next reporter firing pages it (within 5 minutes), and, while a session is near, the state-at-start page names every failed trading unit | Wait for the next firing; if nothing comes, `systemctl --failed` on the server shows the unit, and the reporter's own error (`journalctl -u ti-reporter@boost`) says why it could not page |
 | `<account>: the reporter cannot deliver to <channel>`, urgent, on the channels that still work | Class: capital-safety. One channel's secret is empty or malformed, or its name in `-channel` is unknown, so that channel is set aside; every alert still goes to the others, the daily summary ends with "Channels not delivering:" naming it, and the run ends with an error naming it (the rows below). Once per channel and problem; nothing reaches the channel set aside until it is fixed | Fix that channel's line in `secrets.env` (alerts and dashboard, "Where alerts go", names each channel's), or the unit's `-channel`; the next firing delivers to it everything it missed |
@@ -2768,7 +2996,7 @@ the other cards are unaffected.
 | "github-issues: GitHub did not name the token's user", or "github-issues: GitHub named a comment without its author, so whether this delivery was made cannot be told and nothing is written" | The reporter cannot tell its own comments from others', so a delivery that must check them (a repeat, a reminder, a close, or a first delivery whose earlier issue is closed) writes nothing; the token's user is asked once a firing, so every such delivery that firing fails at once. A first delivery with no earlier issue still opens its issue | Usually clears at the next firing; if it persists, check `TI_GITHUB_API_URL` points at GitHub's API |
 | "ntfy: server answered 403 Forbidden" (or another status), "pushover: server answered 400 Bad Request", "pushover: the answer did not acknowledge the message", or "post failed" | That channel failed, so the alert is not delivered, even if the other channel took it. Only the failed channel is retried, at every firing, until it takes the alert | A wrong topic, server, token or user key: correct `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN` or `TI_PUSHOVER_USER_KEY` in `secrets.env`. A network fault clears by itself |
 | Pushover took the message, but your phone shows nothing | Both channels accepted the alert, so the reporter counts it delivered. What your phone does with it is up to the Pushover and ntfy apps | Check the Pushover app's notification settings (and iOS's, including Critical Alerts, [server](server.md), "The pager"), and that the ntfy app is subscribed to exactly the topic (and server) in `secrets.env` |
-| "reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open: ..." | The run stops before anything is sent, every firing | Move the file aside: `sudo -u ti-trader mv /var/lib/trend-investing/reports/boost.reporter.json /var/lib/trend-investing/reports/boost.reporter.json.bad`. The next firing starts a new state file, which sends none of the log's routine history but pages, once per channel, the state at reporter start and every open alert (see "The delivery rules"); the open alerts then repeat until acknowledged |
+| "reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open (<file>): ..." | The run stops, every firing: before anything is sent when `<file>` is the account's state file, after the log's alerts when it is `unit-failures.json` | Move the file the error names aside (the same way for `unit-failures.json`), for example: `sudo -u ti-trader mv /var/lib/trend-investing/reports/boost.reporter.json /var/lib/trend-investing/reports/boost.reporter.json.bad`. The next firing starts a new state file, which sends none of the log's routine history but pages, once per channel, the state at reporter start and every open alert (see "The delivery rules"); the open alerts then repeat until acknowledged |
 | "reporter: write state: ..." | Alerts may have gone, but were not recorded, so the next firing sends them again | Free disk space, or fix the folder's owner (`ti-trader`) |
 | "<account>: the daily summary has no channel: name your own ntfy server" on your channels, and "reporter: Incident alerts are unaffected, but the daily summary is not sent ..." in the unit's output | Every alert still goes. The summary does not: no ntfy server of your own takes it (ntfy is not in `-channel`, or `TI_NTFY_SERVER` is empty or the public ntfy.sh relay, or the ntfy channel was set aside). Said once. The run does not fail for this, but a channel set aside fails the run naming it, as in the rows above. Pushover never takes the summary | Set up your own ntfy server ([server](server.md), "Your own ntfy server"), put its URL in `TI_NTFY_SERVER` and keep `ntfy` in the unit's `-channel`. Until then read the summary on the dashboard |
 | The daily summary stops arriving on your phone while incident pages still do | The ntfy channel failed for the summary (your server stopped, the phone left the tailnet, or Tailscale is down on the server) and the run ended with an error naming `ntfy:`. The summary is tried again at every firing | `systemctl status ti-ntfy` on the server; the phone must be signed in to Tailscale. Incident pages are not affected: they go to Pushover as well |

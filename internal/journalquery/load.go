@@ -15,9 +15,12 @@ package journalquery
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -27,12 +30,17 @@ import (
 // contributes), its header, and its records in sequence order. A durable log
 // (ADR 0027) has no journal header, so Header stays zero and LogHeader holds
 // the run identity its header names; for an end-of-run journal LogHeader is
-// zero.
+// zero. Use Load or LoadFrom and keep the verified records in order so
+// their file positions remain valid (docs/manual/journal-query.md, "Refused reports").
 type Journal struct {
 	Name      string
 	Header    journal.Header
 	LogHeader journal.LogHeader
 	Records   []journal.Record
+	// markedLines holds physical line numbers for files with a refusal mark
+	// or a misplaced fill. Load and LoadFrom set it before selecting or
+	// validating report payloads (docs/manual/journal-query.md, "Refused reports").
+	markedLines []int
 	// Recovery is a durable log's recovery, nil for an end-of-run journal,
 	// so a reader that needs the log's final record hash does not recover
 	// the log a second time.
@@ -43,10 +51,134 @@ type Journal struct {
 	Verification *journal.Verification
 }
 
+// needsLines identifies files requiring line-only diagnostics before any
+// payload is interpreted (docs/manual/journal-query.md, "Refused reports").
+func (j Journal) needsLines() bool {
+	for i := range j.Records {
+		r := &j.Records[i]
+		if r.Envelope.Type == event.InputRefusedEventType || misplacedFill(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// journalLines skips the header and the blank lines journal.Read ignores
+// (ADR 0017). Sequence numbers alone cannot locate a record in the file.
+func journalLines(data []byte) []int {
+	var lines []int
+	n := 0
+	for line := range bytes.Lines(data) {
+		n++
+		if n > 1 && len(bytes.TrimSpace(line)) != 0 {
+			lines = append(lines, n)
+		}
+	}
+	return lines
+}
+
+// markAmbiguousLines sets each record's Envelope.Ambiguity, as the durable
+// log's reader does, when its line or its envelope states a key twice in any
+// case: journal.Read keeps the last copy, and the chain verifies the decoded
+// values, so an earlier copy could say otherwise (ADR 0015, fail closed).
+// records are data's lines after the header, blank lines skipped, as
+// journal.Read reads them and journalLines counts them; when the two
+// disagree no record can be matched to its line, so the file is refused.
+func markAmbiguousLines(data []byte, records []journal.Record) error {
+	var lines [][]byte
+	n := 0
+	for line := range bytes.Lines(data) {
+		n++
+		if n > 1 && len(bytes.TrimSpace(line)) != 0 {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != len(records) {
+		return fmt.Errorf("the journal's %d lines do not match its %d records", len(lines), len(records))
+	}
+	for i := range records {
+		records[i].Envelope.Ambiguity = repeatedKey(lines[i])
+	}
+	return nil
+}
+
+// headerAmbiguity refuses a file whose first line, its header, states a key
+// twice at any depth: the header names the rules the file is read under, and
+// the decoder keeps the last copy (ADR 0015, fail closed). It quotes nothing
+// recorded. A first line that is not JSON is left to the format's reader.
+func headerAmbiguity(name string, data []byte) error {
+	first, _, _ := bytes.Cut(data, []byte("\n"))
+	if !json.Valid(first) || refuseRepeatedKeys(first, "header") == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: refused, the header states a key twice", name)
+}
+
+// repeatedKey is why line, one decoded record, is ambiguous, or "": a key
+// stated twice in the line or in its envelope.
+func repeatedKey(line []byte) string {
+	if err := refuseRepeatedTopLevelKeys(line, "journal line"); err != nil {
+		return err.Error()
+	}
+	// journal.Read decoded line as a record, so it is a valid object.
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(line, &fields)
+	for key, value := range fields {
+		if strings.EqualFold(key, "envelope") {
+			if err := refuseRepeatedTopLevelKeys(value, "envelope"); err != nil {
+				return err.Error()
+			}
+		}
+	}
+	return ""
+}
+
+// refuseRepeatedTopLevelKeys refuses raw when it states a top-level key twice
+// in any case, as encoding/json matches keys, with the durable log reader's
+// refusal and wording (ADR 0015, fail closed). Keys are looked up by their
+// folded spelling (foldKey), so the check is linear in the object's keys and
+// one long line of an end-of-run journal cannot stall a view
+// (docs/manual/journal-query.md, "Refused reports"). A durable log's record
+// lines are checked by internal/journal instead, whose key comparison is
+// quadratic but bounded there: strict decoding refuses an unknown field before
+// it, and it stops at the first repeated key. raw is a record line or its
+// envelope, which journal.Read has decoded, so it is valid JSON; anything but
+// an object holds no keys.
+func refuseRepeatedTopLevelKeys(raw []byte, what string) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	_, _ = decoder.Token()
+	seen := map[string]string{}
+	for decoder.More() {
+		token, _ := decoder.Token()
+		key, _ := token.(string)
+		folded := foldKey(key)
+		if earlier, ok := seen[folded]; ok {
+			return fmt.Errorf("%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", what, key, earlier)
+		}
+		seen[folded] = key
+		var value json.RawMessage
+		_ = decoder.Decode(&value)
+	}
+	return nil
+}
+
+// withheldError keeps the cause for errors.Is and errors.As without printing
+// unverified file contents (docs/manual/journal-query.md, "Refused reports").
+type withheldError struct {
+	message string
+	err     error
+}
+
+func (w withheldError) Error() string { return w.message }
+func (w withheldError) Unwrap() error { return w.err }
+
 // Load verifies data as a journal and returns it. The chain is checked before
 // anything else is trusted, so a tampered or truncated-in-the-middle file is
 // refused with the record at which it breaks.
 func Load(name string, data []byte) (Journal, error) {
+	if err := headerAmbiguity(name, data); err != nil {
+		return Journal{}, err
+	}
 	if isDurableLog(data) {
 		return loadDurableLog(name, data)
 	}
@@ -55,14 +187,32 @@ func Load(name string, data []byte) (Journal, error) {
 		var verification journal.Verification
 		verification, err = journal.VerifyRecords(header, records)
 		if err == nil {
-			return Journal{Name: name, Header: header, Records: records, Verification: &verification}, nil
+			// A mismatch is refused below as a journal that does not verify.
+			err = markAmbiguousLines(data, records)
+		}
+		if err == nil {
+			j := Journal{Name: name, Header: header, Records: records, Verification: &verification}
+			if j.needsLines() {
+				j.markedLines = journalLines(data)
+			}
+			return j, nil
 		}
 	}
 	var broken *journal.ChainBrokenError
 	if errors.As(err, &broken) {
-		return Journal{}, fmt.Errorf("%s: refused, the hash chain does not verify: %w", name, err)
+		location := chainBreakLocation(broken.Sequence, records, journalLines(data))
+		return Journal{}, withheldError{fmt.Sprintf("%s: refused, the hash chain does not verify: broken at %s", name, location), err}
 	}
-	return Journal{}, fmt.Errorf("%s: refused, the journal does not verify: %w", name, err)
+	return Journal{}, withheldError{name + ": refused, the journal does not verify", err}
+}
+
+// chainBreakLocation adds a physical line only when it can match the
+// reported sequence to that record in the damaged journal (ADR 0017).
+func chainBreakLocation(sequence uint64, records []journal.Record, lines []int) string {
+	if sequence == 0 || sequence > uint64(len(lines)) || sequence > uint64(len(records)) || records[sequence-1].Sequence != sequence {
+		return fmt.Sprintf("record %d", sequence)
+	}
+	return fmt.Sprintf("record %d (line %d)", sequence, lines[sequence-1])
 }
 
 // headerPeek is how much of a file LoadFrom looks at to tell a durable log
@@ -78,19 +228,58 @@ const headerPeek = 64 << 10
 // and the refusal of a file that does not verify, is exactly Load's of the
 // same bytes.
 func LoadFrom(name string, r io.Reader) (Journal, error) {
-	br := bufio.NewReaderSize(r, headerPeek)
+	// Only a bare io.EOF is the end of the file, as the io.Reader contract
+	// states: faultReader keeps any other read error, one that wraps io.EOF
+	// beside a fault included, and the file is refused
+	// (docs/manual/journal-query.md, "What can go wrong, and what the tool does").
+	reader := &faultReader{r: r}
+	br := bufio.NewReaderSize(reader, headerPeek)
+	// A fault that fills the peek can be deferred by Peek. A fault that
+	// wraps io.EOF passes the first check too. faultReader keeps both.
 	head, err := br.Peek(headerPeek)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return Journal{}, fmt.Errorf("%s: read: %w", name, err)
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, err))
+	}
+	if reader.fault != nil {
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, reader.fault))
 	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
-		return loadDurableLogFrom(name, br)
+		if err := headerAmbiguity(name, head); err != nil {
+			return Journal{}, err
+		}
+		loaded, err := loadDurableLogFrom(name, br)
+		// bufio can deliver a complete invalid line before exposing the
+		// read fault that came with it (io.Reader); the read fault is reported
+		// (docs/manual/journal-query.md, "What can go wrong, and what the tool
+		// does").
+		if reader.fault != nil {
+			fault := &journal.LogReadError{Err: reader.fault}
+			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, readCause(name, fault))
+		}
+		return loaded, err
 	}
 	data, err := io.ReadAll(br)
 	if err != nil {
-		return Journal{}, fmt.Errorf("%s: read: %w", name, err)
+		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, err))
 	}
 	return Load(name, data)
+}
+
+// readCause shortens a read error whose whole message is a read path error
+// naming the file being read, so the refusal names the path once; an error that
+// adds context of its own (a wrapper with text, a join of several), states
+// another operation or names another path is kept whole. The original error stays
+// reachable through errors.Is and errors.As (docs/manual/journal-query.md,
+// "What can go wrong, and what the tool does").
+func readCause(name string, err error) error {
+	var pathErr *fs.PathError
+	// The messages match only when err adds no text of its own to the path
+	// error, and the operation is the read the refusal already names, so
+	// nothing but the repeated operation and path is dropped.
+	if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != name || pathErr.Err == nil || err.Error() != pathErr.Error() {
+		return err
+	}
+	return withheldError{pathErr.Err.Error(), err}
 }
 
 // distinct refuses journals that hold one run's history twice, which a
@@ -183,6 +372,9 @@ func (j Journal) CheckFinalHash(want string) error {
 		return fmt.Errorf("%s: the registry anchors the end-of-run journal's final record hash; this file is a durable log", j.Name)
 	}
 	if got := j.FinalRecordHash(); got != want {
+		if j.markedLines != nil {
+			return fmt.Errorf("%s: final record hash mismatch at line %d, so this is not the registered run's complete end-of-run journal", j.Name, j.markedLines[len(j.markedLines)-1])
+		}
 		return fmt.Errorf("%s: the end-of-run journal's final record hash is %q but the registry recorded %q, so this is not the registered run's complete end-of-run journal", j.Name, got, want)
 	}
 	return nil
@@ -208,14 +400,14 @@ func (j Journal) Incomplete() string {
 
 // inputAfterStop names the first input recorded after the adapter stopped the
 // run, other than the one run-completed record the reducer allows (ADR 0012),
-// or returns "". An end-of-run journal's verification states it; a durable
-// log has no verification, so its records are read the same way.
+// or returns "". For marked files locate the input by line instead of
+// quoting the type (docs/manual/journal-query.md, "Refused reports").
 func (j Journal) inputAfterStop() string {
-	if j.Verification != nil {
+	if j.Verification != nil && j.markedLines == nil {
 		return j.Verification.InputAfterStop
 	}
 	stopped, completed := false, false
-	for _, r := range j.Records {
+	for i, r := range j.Records {
 		if r.Kind != journal.KindInput {
 			continue
 		}
@@ -223,6 +415,9 @@ func (j Journal) inputAfterStop() string {
 		case stopped && r.Envelope.Type == event.RunCompletedEventType && !completed:
 			completed = true
 		case stopped:
+			if j.markedLines != nil {
+				return fmt.Sprintf("line %d", j.markedLines[i])
+			}
 			return r.Envelope.Type
 		case r.Envelope.Type == event.AdapterRunStoppedEventType:
 			stopped = true

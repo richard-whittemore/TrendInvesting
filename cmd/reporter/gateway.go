@@ -270,6 +270,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	gkey := report.GatewayKey(target.scope(host))
 	escalationKey := channelKey("escalation", gkey)
 	var startAhead, ahead time.Duration
+	// A start ahead of the clock is moved to the clock below, a start that
+	// was never saved, so it does not count as saved.
+	savedStart := h.Since != nil && !h.Since.After(now)
 	if h.Since != nil && h.Since.After(now) {
 		startAhead = h.Since.Sub(now)
 		if sent[escalationKey].After(now) {
@@ -307,6 +310,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	scope := target.scope(host)
 	key := report.GatewayKey(scope)
 	observed, escalation := sent[channelKey("observed", key)], sent[channelKey("escalation", key)]
+	var pruneErr error
 	if pruneReceipts(seen, sent, repeats, now) {
 		// Expiring an earlier receipt cannot erase an open incident's clocks
 		// (ADR 0019; alerts-and-dashboard.md, "Paging invariant").
@@ -318,9 +322,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 				sent[channelKey("escalation", key)] = escalation
 			}
 		}
-		if err := record(); err != nil {
-			return err
-		}
+		pruneErr = record()
 	}
 	// Unless owner intent skips the instance, an open outage is closed only
 	// by a completed login or a restored link
@@ -348,6 +350,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		}
 	}
 	if !out {
+		if pruneErr != nil {
+			return errors.Join(retErr, pruneErr)
+		}
 		// A Gateway that logged in again while a window held its outage is
 		// handled at the window's close, not before. The bookkeeping of that
 		// never stands between an outage and its page: a fault in it is
@@ -382,9 +387,12 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if sent[channelKey("escalation", key)].IsZero() {
 		sent[channelKey("escalation", key)] = *h.Since
 	}
-	if err := record(); err != nil {
-		return errors.Join(retErr, err)
-	}
+	// A failed save fails the firing but cannot withhold a due page
+	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+	// The warning reports only this save: it writes the whole state, so it
+	// supersedes a failed prune save.
+	saveErr := record()
+	retErr = errors.Join(retErr, pruneErr, saveErr)
 	// A maintenance window records the outage and pages nothing, reminders
 	// included. It does not move the outage's start, so the ten minutes still
 	// count from it: an outage already that old pages at the first firing after
@@ -403,23 +411,50 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Only presentation changes for link evidence with a completed IBC login;
 	// the host's incident, routing and clocks stay the same (docs/manual/server.md,
 	// "The Gateway is logged out" and "Gateway healer"; ADR 0019, "Alerting").
+	// The title and its refusal of a hand restart stay while an adapter's loss
+	// is unrestored. The three-hour sentence is said only when a qualifying
+	// three-hour loss establishes the outage at this firing (ev.out); an
+	// incident held open without one says only what is known, that the link
+	// has not been restored, and that the Gateway keeps failing to start when
+	// the restart rule holds it.
 	if ev.ibkrUnreachable {
+		known := "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included)."
+		if !ev.out && restartOut {
+			known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
+		} else if !ev.out {
+			known = "An adapter reports a lost IBKR link that has not been restored."
+		}
 		a.Title = fmt.Sprintf("%s: IB Gateway is logged in but IBKR's servers are unreachable", host)
-		a.Body = fmt.Sprintf("IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included). Inside a scheduled IBKR window the adapter waits and the Gateway healer restarts the Gateway when the window ends; outside a window, check IBKR's system status, then restart the Gateway. The affected accounts' adapters are named in the check evidence below. Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+
-			"Remedy (docs/manual/server.md, \"Gateway healer\"): inside a scheduled IBKR window, wait; outside one, check IBKR's system status, then restart the Gateway (`sudo systemctl restart ti-gateway`), approve a phone prompt if one comes, and start the affected adapters (docs/runbooks/gateway-login.md). If the healer's journal (journalctl -u ti-gateway-heal@*) shows it stood down for login-problem, order-busy, guard-unreadable or owner-stopped, do not restart by hand; follow server.md, \"Gateway healer\". The Gateway healer acts only when an adapter stops at the end of a scheduled window. The check said: %s",
-			h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
+		a.Body = fmt.Sprintf("%s The affected accounts' adapters are named in the check evidence below. Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+
+			"Remedy: Do not restart the Gateway or start the affected adapters yourself. The healer may still be on its way to its own adapter start, and an adapter may be handing an order over. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only; inside a scheduled IBKR window, wait for the healer: the adapter waits and the Gateway healer restarts the Gateway when the window ends. The Gateway healer acts only when an adapter stops at the end of a scheduled window, and only on exit 3 with the restart remedy, so no row for this outage means it may not have run. "+
+			"Otherwise stop and tell the developer, and give them the healer's row for this outage. The check said: %s",
+			known, h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
 	}
 	if ev.resetWait {
 		a = report.GatewayResetWaitAlert(host, now, said)
 	}
 	a = target.present(a)
+	if saveErr != nil {
+		// Pushover omits the body and selects its instructions from the
+		// title after the host's colon (the Gateway title patterns that
+		// report.WhatToDoAbout matches), so the warning must contain no colon.
+		// The title's warning stays short, so the issue tracker's title limit
+		// (maxIssueTitle) still keeps the incident's own words; the body says
+		// the rest.
+		a.Title = "State not saved. Acknowledge by hand. " + a.Title
+		a.Body += " Gateway state could not be saved. A reminder may repeat or clocks may restart, and no all-clear may follow the login, so acknowledge this page by hand."
+	}
 	// After a reset wait the grace counts from its night's end, the announced
 	// retry (docs/manual/server.md, "The retry is bounded").
 	grace := sched.graceFrom(*h.Since, now)
 	if ev.resetEnd.After(grace) {
 		grace = ev.resetEnd
 	}
-	if !ev.resetWait && (sched.inWindow(now) || now.Sub(grace) < gatewayPagesAfter) {
+	// An outage start that was never saved restarts at every firing, so its
+	// ten minutes can never pass: it pages at once instead, fail closed
+	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+	uncounted := saveErr != nil && !savedStart
+	if !ev.resetWait && (sched.inWindow(now) || (!uncounted && now.Sub(grace) < gatewayPagesAfter)) {
 		if policy != nil {
 			_, _, _, policyErr := policy.routeAndCancel(senders, a, seen, sent, now, gatewayRemindEvery)
 			retErr = errors.Join(retErr, policyErr)

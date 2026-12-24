@@ -13,14 +13,15 @@
 #   deploy/build-engine.sh            writes dist/ti-engine, dist/ti-gateway-start, dist/ti-reporter,
 #                                     dist/ti-dashboard, dist/operator,
 #                                     dist/journal-query, dist/ti-gateway-heal,
-#                                     dist/universe-rank and dist/BUILD
+#                                     dist/universe-rank, their checksum
+#                                     manifest dist/checksums.txt and dist/BUILD
 #                                     for linux/amd64, and prints the platform
 #                                     and the stamp
 #   deploy/build-engine.sh --arch arm64
-#                                     the same eight and BUILD for linux/arm64, from the
+#                                     the same eight, checksums.txt and BUILD for linux/arm64, from the
 #                                     same commit with the same stamp
 #   deploy/build-engine.sh ... --out DIR
-#                                     writes the eight and BUILD into DIR instead of
+#                                     writes the eight, checksums.txt and BUILD into DIR instead of
 #                                     dist/, which is left as it was
 #
 # The architecture changes nothing but GOARCH: the default build is the one
@@ -36,7 +37,8 @@
 # Install on the server (docs/manual/server.md, Installing a build).
 # On a services-managed server, copy dist/ beside deploy/ and run
 # `sudo deploy/provision.sh services`. It validates the architecture of all
-# eight programs and requires the engine's embedded stamp to match BUILD.
+# eight programs, requires each to match checksums.txt and the engine's
+# embedded stamp to match BUILD.
 # On a ti-release-managed server (releases/current exists), install builds
 # with ti-release, which installs all eight (its --programs list). Services
 # still installs units, settings and ti-data. A running engine picks up the new binary
@@ -68,7 +70,7 @@ fi
 out=${out:-$repo/dist}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
-rm -f "$out/BUILD"
+rm -f "$out/BUILD" "$out/checksums.txt"
 cd "$repo"
 GOOS=linux GOARCH=$goarch CGO_ENABLED=0 make --no-print-directory engine BUILD_STAMP="$stamp"
 mv bin/ti-engine "$out/ti-engine"
@@ -77,8 +79,16 @@ for tool in reporter:ti-reporter dashboard:ti-dashboard operator:operator journa
     -ldflags "-X github.com/richard-whittemore/TrendInvesting/internal/buildinfo.Version=$stamp" \
     -o "$out/${tool#*:}" "./cmd/${tool%%:*}"
 done
-# The build identity the services step requires beside ti-engine
+# The checksum manifest of the eight and of the BUILD about to be published,
+# then the build identity the services step requires beside ti-engine,
+# published last: services installs a program only when it and BUILD are the
+# ones this manifest lists, so a private copy cannot mix two builds
 # (docs/manual/server.md, "Installing a build").
 printf '%s\n' "$stamp" >"$out/.BUILD.new"
+{
+  (cd "$out" && sha256sum ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start ti-gateway-heal universe-rank)
+  printf '%s  BUILD\n' "$(sha256sum <"$out/.BUILD.new" | cut -d' ' -f1)"
+} >"$out/.checksums.txt.new"
+mv -f "$out/.checksums.txt.new" "$out/checksums.txt"
 mv -f "$out/.BUILD.new" "$out/BUILD"
 printf 'build-engine: %s/ti-engine, ti-reporter, ti-dashboard, operator, journal-query, ti-gateway-start, ti-gateway-heal and universe-rank for linux/%s stamped %s\n' "$out" "$goarch" "$stamp"

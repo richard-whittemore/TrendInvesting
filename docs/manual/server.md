@@ -10,6 +10,33 @@ provisioner and units: [mac-mini](mac-mini.md) says what differs there.*
 
 ## Installing a build
 
+**Deploy order** — From the updated checkout, run
+`sudo deploy/release.sh --install` to reinstall `ti-release` before running
+the new `sudo deploy/provision.sh services` or `all`. An older `ti-release`
+can report a live provisioner's lock as stale.
+
+`provision.sh services` and `ti-release` share the lock at
+`/opt/trend-investing/releases/.lock`. If either is installing programs,
+a second install refuses immediately and tells you to check the lock with
+`sudo ti-release --status`. Each installer leaves the lock in place if
+its `pid` file no longer identifies that installer. If the PID is unknown
+or either installer may still be running, leave the lock alone and follow
+[Upgrading](../runbooks/lightsail-deployment.md#upgrading-tag-release-ti-release).
+
+The supervisor runs installs one at a time under this shared lock. Leave
+the staged build alone until the install finishes. Services reads helpers
+one at a time, but it installs a program only when its private copy is the
+file the build's own `checksums.txt` lists (below), so a program another
+build replaced part way through the read stops the install, and nothing is
+installed. Taking over a stale lock is a manual runbook step.
+A paused installer could still publish files if it resumes after a takeover.
+
+Services stops before installing files if a release or rollback is unfinished,
+the release pointers are unreadable or inconsistent, or the saved build
+fails verification. Check `sudo ti-release --status` and resolve the release
+first. A first install requires an empty releases directory apart from the
+lock. Never remove `current` to force a services install.
+
 On a ti-release-managed server, where
 `/opt/trend-investing/releases/current` exists, use `ti-release` to install
 builds. `bin/BUILD` records the installed engine build; `releases/current`
@@ -22,7 +49,14 @@ installed release does not carry (a release saved by the six-program
 from the staged build as before. A program counts as carried only when the
 release's `checksums.txt` lists it and its file is in the release's folder:
 the six-program `ti-release` kept a newer release's whole `checksums.txt` but
-only its own six programs. It never installs a program of the engine class
+only its own six programs. Services asks `ti-release --programs DIR` to
+verify the saved directory against its checksums and generation marker
+before deciding which programs it lacks. A saved `.tags` must be a regular
+file and cannot be a symlink. If the folder holds `.tags` or either
+shadow-replay file, `.programs` must say `eight`. The hand-installed snapshot
+(`initial`) may lack programs, but it must never contain `.tags`,
+`shadow-replay.txt` or `shadow-replay.sha256`. Any one of them stops verification.
+Services never installs a program of the engine class
 (`ti-release --programs` prints each program's class), whatever its name, and
 refuses a class it does not know. It still provisions
 units, libexec scripts, settings and configuration stubs. The data step is
@@ -32,11 +66,73 @@ For a server installed through services, copy the built programs to the
 server, then run
 `sudo env TI_DIST=/path/to/build deploy/provision.sh services` from the checkout.
 The services step installs all eight programs from `deploy/build-engine.sh`,
-including `ti-engine`. It also installs `ti-data` from that same directory.
+including `ti-engine`. `operator` goes in only beside the engine build it
+came with, the rule `ti-release` follows: its build stamp must be the staged
+engine's own stamp and the staged `BUILD`. For a build whose `checksums.txt`
+lists no `ti-engine` (the Mac mini's container rehearsal trims one to be so),
+it must be the installed engine's stamp and `bin/BUILD` instead. A newer `operator` could write a fresh-run approval the
+installed engine cannot read. Otherwise the installed `operator` is left as it
+is and the log says so, naming both builds; the other programs still go in.
+On a server with no release, services installs only a whole build: every
+build `deploy/build-engine.sh` makes lists all eight programs in its
+`checksums.txt`, so a build directory with `ti-engine` or a helper taken out
+is a copy cut short and is refused. Copy the whole `dist/`.
+
+Finish copying the build before running services. Under the lock, services
+copies `BUILD` and `checksums.txt` first, calculates the selected files'
+SHA-256 checksums in memory and verifies the private copies against them. It
+also compares the copies with the source files, checking `BUILD` and
+`checksums.txt` last. Then the private copies must be the one build the
+copied `checksums.txt` describes: the manifest `deploy/build-engine.sh`
+writes of the eight programs it built and of the `BUILD` beside them, just
+before `BUILD`. The private `BUILD` and every selected Go program in the
+build directory must match its one line there, and every selected program
+the manifest lists must be in the build directory. Comparing the build
+directory with the private copy cannot see a helper replaced with another
+build's before the first checksum pass reached it, or a copy of the build
+cut short; the manifest can. A build directory with no `checksums.txt`, one
+that does not list `BUILD` or a staged selected program exactly once, a
+`BUILD` or program that does not match it, or a selected program it lists
+that is missing from the build directory (even when no selected program
+arrived at all), stops the install with nothing installed: copy the whole build directory again, or rebuild it. A difference
+or failed read stops the install too. All later checks and installs use the
+private copy.
+
+**A build made before the manifest is refused.** `deploy/build-engine.sh`
+wrote no `checksums.txt` before this check was added, and copying such a
+build again changes nothing. Whenever services would install a Go program
+from the build directory (on a server with no release, or whose installed
+release does not carry every program, "Installing a release"), a build
+directory holding any such older Go program stops every services run with
+`no checksums.txt`, nothing installed: the unit files, settings, the
+Gateway files and `ti-data` are not installed either, so the data step
+("The data step" in the runbook) and a helpers-only install stop too.
+Before the next services run, rebuild `dist/` with the current
+`deploy/build-engine.sh` (from a clean checkout whose `deploy/build-engine.sh` writes `checksums.txt`)
+and copy the whole folder again, or, to install only `ti-data` or the unit
+files, take the older Go programs and `BUILD` out of the build directory first.
+
+Services installs `operator` only after `ti-engine` and checks the installed
+engine and `BUILD` again before publishing `operator`. It stages each helper,
+`operator` and `ti-data` beside its destination at the reserved name
+`.<program>.services`, compares every byte with the private copy, syncs the
+file, renames it into place and syncs the directory. An interrupted copy
+leaves the old executable intact. The next attempt to install that program
+reuses the reserved path. If a step fails, programs already renamed stay in
+place. Check the log before retrying.
+
+By default `ti-data` comes from the same build directory.
 `TI_DATA_BUILD` can select a different data-job file. With `TI_DIST` unset,
 the build directory defaults to `dist/` beside `deploy/`.
 
-When the build directory contains `ti-engine`, it must also contain `BUILD`.
+When services copies programs from the build directory (on a server with no
+release, or whose installed release does not carry every program, "Installing
+a release"), and it selects any staged Go program, or the build
+directory holds `BUILD` or `checksums.txt`, the build directory must contain a
+valid `BUILD` and the build's `checksums.txt`, and every selected program that
+manifest lists. On a server whose release carries every program, services
+reads neither file. A data-only install copies `ti-data` alone (or names it with
+`TI_DATA_BUILD`): no `BUILD`, no `checksums.txt` and no Go program.
 `deploy/build-engine.sh` writes the build stamp of a clean, committed tree
 there. A dirty tree is refused, by `scripts/build-stamp.sh --require-clean`,
 which `deploy/build-data.sh` uses too. `TI_ALLOW_DIRTY=1` is for local experiments
@@ -47,9 +143,11 @@ non-empty ASCII line, contain only letters, digits, dots, underscores or
 hyphens, and be at most 64 characters, with an optional final newline.
 The services step checks this and any installed `bin/BUILD`, and requires
 the staged engine to contain the BUILD stamp as a literal string before
-installing files. A missing staged program leaves an installed copy in place.
-With no copy installed, the engine and the Gateway healer are skipped and any
-other unit that needs its program fails.
+installing files. A selected program missing from a data-only install (no
+`BUILD`, no `checksums.txt`) leaves an installed copy in place; one a build's
+`checksums.txt` lists but that is missing stops the install (above). With no copy installed,
+the engine and the Gateway healer are skipped and any other unit that needs
+its program fails.
 
 If the staged engine has exactly the same bytes as the installed engine,
 the services step leaves the engine in place, updates `bin/BUILD` through a
@@ -99,8 +197,9 @@ On a server set up earlier, apply all of this from the checkout, in this order:
    guard and the units. On a server with no release installed, first copy a
    fresh build including `BUILD` into `dist/` (or name another build directory
    with `sudo env TI_DIST=/path/to/build deploy/provision.sh services`): it
-   installs those programs too, `ti-engine` included, and a running engine
-   picks up the new binary at its next fresh run. Where `ti-release` manages
+   installs those programs too, `ti-engine` included (`operator` only beside
+   the engine build it came with; otherwise the log says it was left), and a
+   running engine picks up the new binary at its next fresh run. Where `ti-release` manages
    the programs, it leaves them alone ("Installing a build", above).
 3. `sudo deploy/provision.sh gateway` (repairs `/opt/ibc` modes).
 4. `sudo deploy/provision.sh twsapi` (rebuilds the adapter environment with
@@ -165,7 +264,7 @@ Times below are New York time unless marked UTC (the memory timer uses UTC).
 
 | Unit | What it does | When it runs | Today |
 | --- | --- | --- | --- |
-| `ti-gateway.service` | The joint login's IB Gateway under IBC, logged in to IBKR; Boost uses it | Enabled, but at boot systemd refuses to start it until the secrets are unlocked; `sudo ti-unlock` then starts it. Restarts itself 30 seconds after IBC exits (for example when the weekly phone approval times out), except when the login file is empty or malformed, or after 3 login attempts of any kind within 24 hours ("The Gateway is logged out"). IBC restarts the Gateway nightly at 11:45 PM and logs in again from cold every Sunday at 09:00 (`/etc/trend-investing/gateway.env`). systemd allows three starts in ten minutes; a fourth leaves it failed | Boost is on IBKR paper trading through it |
+| `ti-gateway.service` | The joint login's IB Gateway under IBC, logged in to IBKR; Boost uses it | Enabled, but at boot systemd refuses to start it until the secrets are unlocked; `sudo ti-unlock` then starts it. systemd retries after 30 seconds if IBC exits (for example when the weekly phone approval times out) or staging in `ExecStartPre` refuses a missing, empty or wrong-mode login file, a missing `=` or an unknown key. It stops on exit 64, 65, 77 or 78 from `ExecStart`, including renderer errors (64, 65 or 78), and with exit 77 after 3 login attempts of any kind within 24 hours ("The Gateway is logged out"). IBC restarts the Gateway nightly at 11:45 PM and logs in again from cold every Sunday at 09:00 (`/etc/trend-investing/gateway.env`). systemd allows three starts in ten minutes; a fourth leaves it failed | Boost is on IBKR paper trading through it |
 | `ti-gateway@trad-ira.service` | The Traditional IRA's own IB Gateway, on port 4003 ("The Traditional IRA's Gateway", below) | You start it, after every boot too: `ti-unlock` does not. Once running it restarts as the joint one does, nightly at 11:55 PM and from cold on Sunday at 09:20 | Installed by `provision.sh services`, which does not enable it: `systemctl is-enabled ti-gateway@trad-ira` says whether yours is. The Traditional IRA is on IBKR paper trading through it |
 | `ti-gateway-guard.service` | Loads the rule that lets only the server itself reach ports 4001–4004 ("The server's own guard on the Gateway's ports", below) | At boot (enabled); both Gateways need it | Installed and started by `provision.sh services` |
 | `ti-gateway-heal@.service` | Root-owned, bounded Gateway link recovery | Adapter OnFailure hook; once per incident, no more than once in two hours; waits for the same unattended login as nightly and Sunday restarts, then starts only its own adapter; if IBKR ever requires phone approval, login times out and the existing page stands | Install with the owner's yes; see Gateway healer below |
@@ -192,7 +291,7 @@ reboots by itself, because a reboot logs the Gateway out.
 
 The server has no Go and does not update itself. To put a fix on it, merge it: a merge that changes a release program is tagged for you ("Tagging a release" below), or you can still tag a merged commit on your Mac (`git tag -a v1.2.3 -m "v1.2.3"` and push the tag); either way GitHub builds the server's eight Go programs and publishes them as a tagged GitHub release with their checksums and a build attestation. Then, on the server over Tailscale, run `sudo ti-release v1.2.3`. It downloads that release, checks it, keeps the build now installed as the previous one, installs every program except the engine and `operator` while leaving the engine binary and its build identity untouched (`operator` stays with the engine, below), restarts the dashboard and prints what changed. If the dashboard does not come back, it puts the previous build back and tells you.
 
-**Tagging a release.** After every merge to main, `.github/workflows/release-tag.yml` decides whether the merge needs a release, with `scripts/release-tag/next_tag.py`. It does when the merge changed `go.mod`, `go.sum` or any file in a Go package one of the programs `ti-release --programs` lists is built from (the program's own package under `cmd/` or any package of this repository it imports), other than a `_test.go` file, or any file such a package compiles in with `//go:embed`, in a subdirectory too (a `//go:embed templates` takes every file under `templates/`; a file is matched against the embed patterns by its path, so deleting one counts as well). A merge that changes what the release's shadow replay reads also gets a tag: a file under `cmd/engine/testdata/shadow-replay/` (the committed synthetic logs and their declarations, `expected.json`), `scripts/shadow-replay/engine-program.sh`, `scripts/shadow-replay/replay-committed-logs.sh` or `scripts/shadow-replay/write-release-result.sh`, so a merge that only declares a difference clears a failed replay with a release of its own ([shadow replay](shadow-replay.md), "In the release and nightly on main"). A merge that changes only docs, other tests, Python or other scripts gets no tag. The change is read from the commit of the highest version tag in the merge's history to the merge, not just from the previous main, so a merge whose own run was cancelled (a waiting run is dropped when a newer merge arrives), failed or never started is still released by the next run, whatever that merge changed; when no version tag is in the merge's own history there is no change to read, and the merge is tagged whatever it changed, so a dropped first release is not lost to a later docs merge. The new tag is the next patch after the highest `vMAJOR.MINOR.PATCH` tag (`v0.1.5` after `v0.1.4`; `v0.1.0` if there is none); tags in any other form (`v1.2`, `v1.2.3-rc1`, `v01.2.3`) are ignored when finding the highest. The tag is annotated and made by the workflow's own token. The release-tag ruleset lets anyone with write access to the repository, this workflow included, create a new `v*` tag, and lets no one but the owner move or delete one (`docs/runbooks/lightsail-deployment.md`, "Upgrading: tag, release, `ti-release`", step 0); `ti-release` refuses a tag whose commit is not on main. The workflow does not trust a tag it did not check: if any `vMAJOR.MINOR.PATCH` tag is a lightweight tag or is on a commit that is not on main (one made by mistake with a write-access token), the run fails, naming the tag and saying the owner must delete it, rather than using it (a `v9.0.0` on a branch commit would make every later tag `v9.0.x`) or skipping it (a lightweight tag on a merge would make that merge look already tagged, the release workflow would refuse it, and the merge would go unreleased behind a green run). Every later run fails the same way until the tag is gone, so nothing is tagged meanwhile. Such a tag never has a release. What you do: delete it, which only you can (`git push origin :refs/tags/<tag>`), then re-run the newest failed "Release tag" run; it covers every merge since the last version tag. Tags in other forms are ignored here too. A tag pushed by that token starts no other workflow, so the same workflow then starts the release workflow on the tag (`gh workflow run release.yml --ref` the tag). It is started, not called as a reusable workflow, because `ti-release` requires the build attestation's source ref to be the tag, and a called workflow records the calling run's ref (main) instead; a started release run refuses any ref that is not a `v*` tag. Before it builds anything, the release run checks its tag with `scripts/release-tag/check-release-tag.sh`. It reads the tag from GitHub again, because the workflow's checkout step replaces its local copy of the tag with the bare commit (which made every annotated tag look lightweight, so every release run failed before this check read the tag again). It then refuses a tag it cannot read, a lightweight tag, a tag that no longer names the commit the run started on (it was moved meanwhile), and a tag whose commit is not on main. A release run uses the workflow and scripts of its own tag, so a fix to either helps only tags made after it is merged: re-running an older tag fails as before. Changes to `deploy/build-engine.sh`, `deploy/release.sh` (which holds the program list) or the `Makefile` alone do not tag, although they shape the release; tag by hand if one needs releasing, and only a commit newer than the newest version tag (a descendant of the highest `vMAJOR.MINOR.PATCH` tag's commit, not that commit itself): a hand tag on an older commit would give older code the highest version, and the next docs-only merge would be released again (`docs/runbooks/lightsail-deployment.md`, "The tag"). Tags are only ever created, never moved or deleted. Re-running the workflow is safe. A commit that a version tag already carries gets no new tag, whether the tag is on the commit itself or on a later merge (so a late run for an older merge never gives it a version above a newer release's), and a tag that already exists is refused by git and by the tag ruleset rather than replaced. Re-running is also how a tag with no release is recovered: if a run pushed the tag but did not start the release (the push's connection dropped, or starting the release failed), re-run that run ("Re-run all jobs"). It finds the commit already tagged, checks that the tag has no GitHub release and no release run queued, running or succeeded, and only then starts the release on the tag; if the tag has a release, or one is on its way, it starts nothing, so a tag is never released twice. A release run that failed does not count, so re-running starts a fresh one. Every merge that needs no tag makes the same check on the highest version tag in its history, so a release that failed is started again by the next merge's run without you doing anything. A failed release opens an issue ("When a release fails" below). Each job stops after a few minutes (10 for the tag, 5 for starting the release) rather than holding the one-run-at-a-time queue. A merge that is tagged only publishes the release; nothing installs it, so you still run `sudo ti-release <tag>` on the server.
+**Tagging a release.** After every merge to main, `.github/workflows/release-tag.yml` decides whether the merge needs a release, with `scripts/release-tag/next_tag.py`. It does when the merge changed `go.mod`, `go.sum` or any file in a Go package one of the programs `ti-release --programs` lists is built from (the program's own package under `cmd/` or any package of this repository it imports), other than a `_test.go` file, or any file such a package compiles in with `//go:embed`, in a subdirectory too (a `//go:embed templates` takes every file under `templates/`; a file is matched against the embed patterns by its path, so deleting one counts as well). A merge that changes what the release's shadow replay reads also gets a tag: a file under `cmd/engine/testdata/shadow-replay/` (the committed synthetic logs and their declarations, `expected.json`), `scripts/shadow-replay/engine-program.sh`, `scripts/shadow-replay/replay-committed-logs.sh`, `scripts/shadow-replay/verdict.py` or `scripts/shadow-replay/write-release-result.sh`, so a merge that only declares a difference clears a failed replay with a release of its own ([shadow replay](shadow-replay.md), "In the release and nightly on main"). A merge that changes only docs, other tests, Python outside the release replay, or other scripts gets no tag. The change is read from the commit of the highest version tag in the merge's history to the merge, not just from the previous main, so a merge whose own run was cancelled (a waiting run is dropped when a newer merge arrives), failed or never started is still released by the next run, whatever that merge changed; when no version tag is in the merge's own history there is no change to read, and the merge is tagged whatever it changed, so a dropped first release is not lost to a later docs merge. The new tag is the next patch after the highest `vMAJOR.MINOR.PATCH` tag (`v0.1.5` after `v0.1.4`; `v0.1.0` if there is none); tags in any other form (`v1.2`, `v1.2.3-rc1`, `v01.2.3`) are ignored when finding the highest. The tag is annotated and made by the workflow's own token. The release-tag ruleset lets anyone with write access to the repository, this workflow included, create a new `v*` tag, and lets no one but the owner move or delete one (`docs/runbooks/lightsail-deployment.md`, "Upgrading: tag, release, `ti-release`", step 0); `ti-release` refuses a tag whose commit is not on main. The workflow does not trust a tag it did not check: if any `vMAJOR.MINOR.PATCH` tag is a lightweight tag or is on a commit that is not on main (one made by mistake with a write-access token), the run fails, naming the tag and saying the owner must delete it, rather than using it (a `v9.0.0` on a branch commit would make every later tag `v9.0.x`) or skipping it (a lightweight tag on a merge would make that merge look already tagged, the release workflow would refuse it, and the merge would go unreleased behind a green run). Every later run fails the same way until the tag is gone, so nothing is tagged meanwhile. Such a tag never has a release. What you do: delete it, which only you can (`git push origin :refs/tags/<tag>`), then re-run the newest failed "Release tag" run; it covers every merge since the last version tag. Tags in other forms are ignored here too. A tag pushed by that token starts no other workflow, so the same workflow then starts the release workflow on the tag (`gh workflow run release.yml --ref` the tag). It is started, not called as a reusable workflow, because `ti-release` requires the build attestation's source ref to be the tag, and a called workflow records the calling run's ref (main) instead; a started release run refuses any ref that is not a `v*` tag. Before it builds anything, the release run checks its tag with `scripts/release-tag/check-release-tag.sh`. It reads the tag from GitHub again, because the workflow's checkout step replaces its local copy of the tag with the bare commit (which made every annotated tag look lightweight, so every release run failed before this check read the tag again). It then refuses a tag it cannot read, a lightweight tag, a tag that no longer names the commit the run started on (it was moved meanwhile), and a tag whose commit is not on main. A release run uses the workflow and scripts of its own tag, so a fix to either helps only tags made after it is merged: re-running an older tag fails as before. Changes to `deploy/build-engine.sh`, `deploy/release.sh` (which holds the program list) or the `Makefile` alone do not tag, although they shape the release; tag by hand if one needs releasing, and only a commit newer than the newest version tag (a descendant of the highest `vMAJOR.MINOR.PATCH` tag's commit, not that commit itself): a hand tag on an older commit would give older code the highest version, and the next docs-only merge would be released again (`docs/runbooks/lightsail-deployment.md`, "The tag"). Tags are only ever created, never moved or deleted. Re-running the workflow is safe. A commit that a version tag already carries gets no new tag, whether the tag is on the commit itself or on a later merge (so a late run for an older merge never gives it a version above a newer release's), and a tag that already exists is refused by git and by the tag ruleset rather than replaced. Re-running is also how a tag with no release is recovered: if a run pushed the tag but did not start the release (the push's connection dropped, or starting the release failed), re-run that run ("Re-run all jobs"). It finds the commit already tagged, checks that the tag has no GitHub release and no release run queued, running or succeeded, and only then starts the release on the tag; if the tag has a release, or one is on its way, it starts nothing, so a tag is never released twice. A release run that failed does not count, so re-running starts a fresh one. Every merge that needs no tag makes the same check on the highest version tag in its history, so a release that failed is started again by the next merge's run without you doing anything. A failed release opens an issue ("When a release fails" below). Each job stops after a few minutes (10 for the tag, 5 for starting the release) rather than holding the one-run-at-a-time queue. A merge that is tagged only publishes the release; nothing installs it, so you still run `sudo ti-release <tag>` on the server.
 
 **When a release fails.** If the "Release" run on a tag ends in anything but success (a failed step, the run's 30-minute limit, or a cancelled run), it opens an issue in this public repository titled "Release run failed", naming the tag, the result and the run; while that issue is open, every later failure adds a comment to it instead of opening another. GitHub notifies you of it as it does of any issue here; it does not page, and it is not in the private alerts repository, which the workflow has no credential for (the weekly mutation run's issue takes the same route). In the repository's Actions tab the "Release" run on the tag is red (or grey if it was cancelled, and perhaps if it hit its time limit), while the "Release tag" run that started it is green (it only starts the build and does not wait for it), and `sudo ti-release <tag>` on the server says the tag has no release; nothing is installed. What you do: open the "Release" run and read which step failed. If it was a passing fault (a download or GitHub error), choose "Re-run all jobs" on it, or just wait for the next merge. If the build itself is broken, re-running fails the same way (and each docs merge starts one more red run): merge a fix, which gets the next tag and its own release ("Tagging a release" above names the files whose change alone you tag by hand). If the failed step is "Shadow-replay the engine it built", the replay hung, its result could not be written, or the program list does not have `ti-engine` exactly once with the class `engine` (the step's log says which; a wrong list needs a merged fix, not a re-run, and then a tag made by hand if nothing else in the merge tags it: see "Tagging a release"): a replay that says FAIL does not fail the run, it blocks only the engine (below). Close the issue once a later release is published; nothing closes it for you. Releases run one at a time for each tag, and a newer run never cancels one in progress; runs on two tags can overlap, since they share no tag and no release. No issue is opened when GitHub never starts the run or its alert job, when a waiting run is cancelled (a newer run on the same tag takes its place), or for a tag made before this alert was merged; a failed "Release tag" run opens none either, and shows only as a red run in the Actions tab.
 
@@ -202,8 +301,8 @@ The server has no Go and does not update itself. To put a fix on it, merge it: a
 
 | `operator:` says | What it means | What to do |
 | --- | --- | --- |
-| `<build>, in step with the engine` | `operator` matches the engine, and the current build is theirs, or is the hand-installed one (`initial`), or no release is installed over them | nothing |
-| `held back on the engine's build (<build>), not <tag>'s` | `operator` matches the engine: a kept build proves it, or, when no kept build has the engine, the build stamps inside both programs and `BUILD` are all the same | nothing: it is not damage |
+| `<build>, in step with the engine` | `operator` matches the engine, and the current build is theirs, or is the hand-installed one (`initial`), or no release is installed over them. With `initial`, or no release over them, this can rest on the build stamps alone, as in the next row | before you approve a fresh run, check the installed `operator`'s SHA-256 (below): this line does not say whether the bytes were compared |
+| `held back on the engine's build (<build>), not <tag>'s` | `operator` is from the engine's build: a kept build proves it byte for byte, or, when no kept build has the engine, the build stamps inside both programs and `BUILD` are all the same. In that second case only the stamps are compared, not the bytes, so an `operator` of the right build with altered bytes would read the same | being held back is expected, not a fault, but before you approve a fresh run, check the installed `operator`'s SHA-256 (below): this line does not say which of the two cases it is |
 | `installed by hand beside the engine (<build>), UNPROVED: ...`, or the same after `held back, not <tag>'s:` | both were there before the first release. `ti-release` copied them as they were, and their build stamps do not show one build | compare the two (below) before you approve a fresh run |
 | `WARNING: UNPROVED: no kept build holds this operator with the engine (<build>)` | `ti-release` cannot tell whether they match. No kept build proves it, and the build stamps are missing, unreadable or different. It can mean that `BUILD` is not valid, that someone copied `operator` by hand, or that a failed `--engine` install left a newer `operator` | compare the two (below) before you approve a fresh run |
 | `WARNING: an --engine install did not finish (or is running now), ...` | an `--engine` install was cut short after it had replaced something, so `engine:` may be wrong too | do not approve a fresh run. See "If a release fails part way" below |
@@ -218,7 +317,7 @@ for p in ti-engine operator; do
 done
 ```
 
-If each line names one build and it is the same one, they are from the same build. `ti-release --status` is stricter: when a kept build has the same engine, it compares `operator` with that build's copy byte for byte, and it reads the stamps only when no kept build has it, and then `bin/BUILD` must name that build too. So if `--status` still says UNPROVED when the stamps match, the installed `operator` may be damaged or altered: run `sudo ti-release <the current tag>`, which puts the right copy back if a kept build has it, and look at `--status` again. Approve only when the stamps match and `--status` shows no `UNPROVED` or `WARNING`. If it still does, put a verified `operator` there by hand, as below: once that is done and the stamps match, you can approve even if `--status` still says UNPROVED (`bin/BUILD` may be the part that is wrong). If they differ, or a line names no build or more than one, do not approve a fresh run with this `operator`. At an approved upgrade, `sudo ti-release --engine <tag>` replaces both. To keep the engine, download `operator` and `checksums.txt` from the GitHub release the engine's line names, and check that `sha256sum operator` is the sum `checksums.txt` gives. That catches only a damaged download, so download `attestation.sigstore.json` from the same release too and check the build attestation, as `ti-release` does:
+If each line names one build and it is the same one, they are from the same build. `ti-release --status` is stricter: when a kept build has the same engine, it compares `operator` with that build's copy byte for byte, and it reads the stamps only when no kept build has it, and then `bin/BUILD` must name that build too. So if `--status` still says UNPROVED when the stamps match, the installed `operator` may be damaged or altered: run `sudo ti-release <the current tag>`, which puts the right copy back if a kept build has it, and look at `--status` again. Approve only when the stamps match, `--status` shows no `UNPROVED` or `WARNING`, and the installed `operator`'s SHA-256 is the one the engine's release lists (`--status` does not say whether it compared the bytes or only the stamps): download `checksums.txt` from the GitHub release the engine's line names and compare its `operator` line with `sha256sum /opt/trend-investing/bin/operator`. An engine that is not from a release has no `checksums.txt`: put an `operator` built from its commit there by hand, as below. The stamps alone cannot show altered bytes. A `WARNING` is handled as its own row in the table says. If `--status` still shows `UNPROVED`, or the SHA-256 differs, put a verified `operator` there by hand, as below: once that is done and the stamps match, you can approve even if `--status` still says UNPROVED (`bin/BUILD` may be the part that is wrong). If they differ, or a line names no build or more than one, do not approve a fresh run with this `operator`. At an approved upgrade, `sudo ti-release --engine <tag>` replaces both. To keep the engine, download `operator` and `checksums.txt` from the GitHub release the engine's line names, and check that `sha256sum operator` is the sum `checksums.txt` gives. That catches only a damaged download, so download `attestation.sigstore.json` from the same release too and check the build attestation, as `ti-release` does:
 
 ```sh
 build=v1.2.3   # the release the engine's line names
@@ -241,15 +340,15 @@ The `ti-release` before this change moved `operator` with every release. Install
 
 **Installing by class.** `sudo ti-release --auto-only vX.Y.Z` is an ordinary install that moves only the `auto` programs. The `weekend` programs stay on the build they are on, the engine and `operator` are treated as in any run without `--engine`, and the output names each program it left. Run `sudo ti-release vX.Y.Z` with the same tag later to move the rest. It cannot be combined with `--engine` or `--rollback`.
 
-So programs can be on different releases. `ti-release --installed` prints each program and its release tag, and `--status` shows the same list under `tag of each program:`. The installed file decides: a tag is printed only when the program's SHA-256 is the one recorded for that tag, or the one in a kept release's checksums. Otherwise it says `unknown`: a hand-built program, one replaced by hand, or one an install had replaced when it was cut short. `unknown` is never a guess, and the automatic-install decision refuses everything while an `auto` or `weekend` program is `unknown`; an ordinary `sudo ti-release <tag>` puts that right, with a newer tag or the current one. The current tag is skipped as `already installed; nothing to do` only while every `auto` and `weekend` program it would install is, by its SHA-256, the one that build recorded, so it also replaces a program you put in by hand, and one that build has no record of (a build saved by an older `ti-release` may lack some). If the current build's folder or its `checksums.txt` is gone, a run with anything to install refuses, changing nothing. The hand-built engine and `operator` say `unknown` until the first `--engine` install, which stops nothing.
+So programs can be on different releases. `ti-release --installed` prints each program and its release tag, and `--status` shows the same list under `tag of each program:`. The installed file decides: a tag is printed only when the program's SHA-256 is the one recorded for that tag, or the one in a kept release's checksums. Otherwise it says `unknown`: a hand-built program, one replaced by hand, or one an install had replaced when it was cut short. `unknown` is never a guess, and the automatic-install decision refuses everything while an `auto` or `weekend` program is `unknown`; an ordinary `sudo ti-release <tag>` puts that right, with a newer tag or the current one. Before reporting `already installed; nothing to do` for the current tag, `ti-release` verifies the saved build, including its checksums and generation marker. Each line in `.tags` that names the saved build's own tag must match the SHA-256 for that program in `checksums.txt`. If a digest disagrees, or if `.tags` is present and `.programs` is missing or says `six`, `ti-release` refuses even when the installed files match. An `--engine` retry leaves `.engine-before/pending` in place in either case. It skips the install only while every `auto` and `weekend` program it would install is, by its SHA-256, the one that build recorded, so it also replaces a program you put in by hand, and one that build has no record of (a build saved by an older `ti-release` may lack some). If the current build's folder or its `checksums.txt` is gone, a run with anything to install refuses, changing nothing. The hand-built engine and `operator` say `unknown` until the first `--engine` install, which stops nothing.
 
-The record is a file, `.tags`, in each kept build's folder: one `program tag sha256` line for every program as it was when that install finished. A server from before this file needs no step: its programs are recognised from the kept release's checksums, and the file is written at the next install. A damaged file refuses the next install or rollback, changing nothing (`the tag list ... is damaged`).
+The record is a file, `.tags`, in each kept build's folder: one `program tag sha256` line for every program as it was when that install finished. A server from before this file needs no step: its programs are recognised from the kept release's checksums, and the file is written at the next install. If the saved file is damaged, `ti-release` refuses the next install or rollback without changing anything (`the tag list ... is damaged`). Before saving a new build, `ti-release` also checks the new `.tags` against the incoming tag and its `checksums.txt`. If a held-back program claims that tag with an older digest, the error names `.staging/.tags`. The installer puts back the programs it moved and exits with status 1 without saving the new build. Before retrying, compare the held-back program's installed SHA-256 with the checksum published for the tag that the current build's `.tags` names.
 
-To clear a damaged `.tags`, see which build's folder the message names. If it is the previous build's, only `--rollback` is refused, until you install a newer tag. If it is the current build's, run `ti-release --installed` and note what it says, move the file out of the folder (`sudo mv /opt/trend-investing/releases/<tag>/.tags /root/`), and run `sudo ti-release <newer tag>` without `--auto-only`. If that build was installed whole, nothing is lost. If it was installed with `--auto-only`, the build now reads as carrying its own `weekend` programs, which were never installed: should the new install fail, or should you roll back from it, the `weekend` programs go to that build's release instead of the older one they were on. Do that one at a weekend.
+For a link, unreadable metadata or an interrupted install, stop and follow “Release state” below. For `the tag list ... is damaged` in an otherwise complete install, check which build the message names. If it is the previous build's, only `--rollback` is refused, until you install a newer tag. If it is the current build's, run `ti-release --installed` and note what it says, move the file out of the folder (`sudo mv /opt/trend-investing/releases/<tag>/.tags /root/`), and run `sudo ti-release <newer tag>` without `--auto-only`. If that build was installed whole, nothing is lost. If it was installed with `--auto-only`, the build now reads as carrying its own `weekend` programs, which were never installed: should the new install fail, or should you roll back from it, the `weekend` programs go to that build's release instead of the older one they were on. Do that one at a weekend.
 
 `--rollback` undoes the last install: it puts back the programs that install moved, which it reads from `releases/moved` (a list that is damaged or cut short is refused, changing nothing: install a newer tag), and touches no other, even one you replaced by hand before or since. So after an `--auto-only` install it puts back the `auto` programs only. After an ordinary install over an `--auto-only` one, it puts the `weekend` programs back on the older release they were on, from a copy kept with the previous build; if that copy is missing it refuses, changing nothing. A failed install puts back only what it moved.
 
-**After an install or rollback that died** (a power cut, a kill), `releases/installing` stays, and `--status` says `programs install: UNFINISHED`. The same holds for one that ends saying the programs `could not be forced to disk`: check the disk first, then go on as here (that run has already cleared its lock). Programs may then be from two builds, so `--rollback` refuses, and `--auto-only` refuses too if the dead run could have moved a `weekend` program. Clear the lock as the runbook says, then run the command that `--status` or the message gives, `sudo ti-release <tag>`, or `sudo ti-release --auto-only <tag>` when the run left the `weekend` programs alone (without the flag it would move them too): a newer tag, the same one again, or the current one to go back to it whole (the hand-installed build has no tag, so from it use a release's). After that `--rollback` works again. A run that died between recording the previous build and the current one needs no extra step: its programs were already in and checked, so `--status` names that build as `current:`, and the next `ti-release` run records it before it does anything else and says so. The install still counts as unfinished until you finish it. If `--status` ever shows the same tag as `current:` and `previous:`, the records can't say which build is installed: install that tag again. It is installed, not skipped as already there, and it leaves no previous build, so `--rollback` refuses until the next install. The same goes for an install that starts from such records: it removes the `previous:` name first, so if it fails, `--status` shows none. If it was an `--engine` run whose engine was put back but `could not be forced to disk`, `--status` says `engine install: UNFINISHED` and the engine snapshot is kept: check the disk, then run `sudo ti-release --engine <tag>` at the approved fresh run. After an `--engine --rollback` whose last flush fails, the printed `--engine` command also moves the `weekend` programs, because `--engine` and `--auto-only` cannot be combined.
+**After an install or rollback that died** (a power cut, a kill), `releases/installing` stays, and `--status` says `programs install: UNFINISHED`. The same holds for one that ends saying the programs `could not be forced to disk`: check the disk first, then go on as here (that run has already cleared its lock). If `.replaced` exists, stop and follow “Release state” below before trying to finish. Programs may then be from two builds, so `--rollback` refuses, and `--auto-only` refuses too if the dead run could have moved a `weekend` program. Clear the lock as the runbook says, then run the command that `--status` or the message gives, `sudo ti-release <tag>`, or `sudo ti-release --auto-only <tag>` when the run left the `weekend` programs alone (without the flag it would move them too): a newer tag, the same one again, or the current one to go back to it whole (the hand-installed build has no tag, so from it use a release's). After that `--rollback` works again. A run that died between recording the previous build and the current one needs no extra step: its programs were already in and checked, so `--status` names that build as `current:`, and the next `ti-release` run records it before it does anything else and says so. The install still counts as unfinished until you finish it. If `--status` ever shows the same tag as `current:` and `previous:`, the records can't say which build is installed: install that tag again. It is installed, not skipped as already there, and it leaves no previous build, so `--rollback` refuses until the next install. The same goes for an install that starts from such records: it removes the `previous:` name first, so if it fails, `--status` shows none. If it was an `--engine` run whose engine was put back but `could not be forced to disk`, `--status` says `engine install: UNFINISHED` and the engine snapshot is kept: check the disk, then run `sudo ti-release --engine <tag>` at the approved fresh run. After an `--engine --rollback` whose last flush fails, the printed `--engine` command also moves the `weekend` programs, because `--engine` and `--auto-only` cannot be combined.
 
 **Deploy order:** a `ti-release` from before this change does not know about `.tags` and would treat an `--auto-only` build as a whole one. Install the new one with `sudo deploy/release.sh --install`, and do not go back to the older script after an `--auto-only` install.
 
@@ -292,15 +391,57 @@ There is no kill switch for automatic installs, because there is nothing to stop
 
 `deploy/auto_install.py` was written before this decision. It works out which programs these groups and times allow, but it installs nothing, nothing runs it, and it is not on the server. `--confirm` (above) was written for the same plan, and nothing uses it.
 
-**Upgrading from the six-program `ti-release`.** A build saved before `ti-gateway-heal` and `universe-rank` joined the release carries neither, and is marked as a six-program build. `ti-release` still accepts it as the build being replaced, as a rollback target and as the build put back after a failed upgrade, and checks every program it lists against its checksums (a mismatch or a name it does not know refuses it). A new release must carry every program. Before the first upgrade, `provision.sh services` keeps installing those two from the staged build, because the installed release does not carry them; the upgrade installs them from the release and keeps the copies that were installed with the six-program build, so a failed upgrade puts them back, and after a successful one a `--rollback` to the six-program build puts them back too. A rollback away from a six-program build keeps the copies installed then in the same way, so if that rollback fails they are put back with the build. Once copies have been put back, they are removed, so the next upgrade keeps whatever is installed then (a newer one that `provision.sh services` installed meanwhile), never the older copy. The copies are kept only after the last refusal, just before the install, so a run refused earlier (no maintenance window, an engine unit mid-restart) keeps nothing. Each kept copy's SHA-256 is recorded beside it (`.<program>-installed.sha256`, `.starter-installed.sha256` for the starter) and checked before the copy is installed: a copy that does not match, or has no recorded checksum, refuses the upgrade or rollback before anything is installed (`a copy kept with the ... build failed its check`). The `ti-release` before this one kept the starter with a five-program build without a checksum and left that `.starter-installed` in the current build's folder after any upgrade that failed and was put back, or was refused: such a copy that is byte-identical to the installed `ti-gateway-start` is dropped and kept again from the installed one, with its checksum; one that differs from it still refuses. A copy kept by a run that is then refused is removed with its checksum, so a refused run leaves neither behind, and a copy that fails at the moment it would be installed is not installed (`ALERT: the previous <program> was NOT put back`). Remove such a copy and its `.sha256` by hand only once the program installed now is known good, or install the program it stood for with `provision.sh services`. The six-program `ti-release`, installing a release that carries eight programs, saved that release's whole `checksums.txt` but only its own six programs: in a build marked as six-program, a listed `ti-gateway-heal` or `universe-rank` whose file is not in the folder is treated as not carried, so that build too can be upgraded from, rolled back to and put back. Rolling back to a six-program build that holds no kept copy of `ti-gateway-heal` or `universe-rank` (the upgrade away from it was made by a `ti-release` that did not keep them after a success) leaves that program as installed; to put the earlier one back, run `provision.sh services` with that build staged, which installs the programs the current build does not carry. The Python adapters and the data jobs are not in a release: they still install with `provision.sh`.
+**Upgrading from the six-program `ti-release`.** A build saved before `ti-gateway-heal` and `universe-rank` joined the release carries neither, and is marked as a six-program build. `ti-release` still accepts it as the build being replaced, as a rollback target and as the build put back after a failed upgrade, and checks every program it lists against its checksums (a mismatch or a name it does not know refuses it). A new release must carry every program. Before the first upgrade, `provision.sh services` keeps installing those two from the staged build, because the installed release does not carry them; the upgrade installs them from the release and keeps the copies that were installed with the six-program build, so a failed upgrade puts them back, and after a successful one a `--rollback` to the six-program build puts them back too. A rollback away from a six-program build keeps the copies installed then in the same way, so if that rollback fails they are put back with the build. Once copies have been put back, they are removed, so the next upgrade keeps whatever is installed then (a newer one that `provision.sh services` installed meanwhile), never the older copy. The copies are kept only after the last refusal, just before the install, so a run refused earlier (no maintenance window, an engine unit mid-restart) keeps nothing. Each kept copy's SHA-256 is recorded beside it (`.<program>-installed.sha256`, `.starter-installed.sha256` for the starter) and checked before the copy is installed: a copy that does not match, or has no recorded checksum, refuses the upgrade or rollback before anything is installed (`a copy kept with the ... build failed its check`). The `ti-release` before this one kept the starter with a five-program build without a checksum and left that `.starter-installed` in the current build's folder after any upgrade that failed and was put back, or was refused: such a copy that is byte-identical to the installed `ti-gateway-start` is dropped and kept again from the installed one, with its checksum; one that differs from it still refuses. A copy kept by a run that is then refused is removed with its checksum, so a refused run leaves neither behind, and a copy that fails at the moment it would be installed is not installed (`ALERT: the previous <program> was NOT put back`). Remove such a copy and its `.sha256` by hand only once the program installed now is known good, or install the program it stood for with `provision.sh services`. The six-program `ti-release`, installing a release that carries eight programs, saved that release's whole `checksums.txt` but only its own six programs: in a build marked as six-program, a listed `ti-gateway-heal` or `universe-rank` whose file is not in the folder is treated as not carried, so that build too can be upgraded from, rolled back to and put back. Rolling back to a six-program build that holds no kept copy of `ti-gateway-heal` or `universe-rank` (the upgrade away from it was made by a `ti-release` that did not keep them after a success) leaves that program as installed; to put the earlier one back, run `provision.sh services` with that build staged, which installs the programs the current build does not carry. This works only for a build made by a `deploy/build-engine.sh` that writes `checksums.txt` ("Installing a build"): services refuses an older build, and building an older commit runs that commit's own build script, which writes none. For such a build, the earlier program cannot be put back this way; install a newer build of it instead, from a current commit. The Python adapters and the data jobs are not in a release: they still install with `provision.sh`.
 
 Two things it never does. It never stops or starts an engine. And nothing is ever deployed because something was merged: a merge can make a tag and publish a release by itself, but only the command you run installs it.
 
+**Release state.** Before an install or rollback, `ti-release` checks `current` and `previous` in `/opt/trend-investing/releases/`. Each file that exists must be a readable, regular file with one line naming a release tag or `initial` (the build installed by hand). Each named build folder that exists must be a real directory. The move lists `moved` and `moved.next` and the `installing` mark, if present, must be regular files that can be read to the end, and `.engine-before/pending`, if present, must be a regular file. `.engine-before` and the engine snapshot `.engine-before/initial`, if present, must be real directories, never symbolic links, because an unfinished `--engine` install puts the engine back from that snapshot. No entry directly in `releases/` may be a symbolic link, whatever its name, even one made only of newlines (the refusal shows such a name escaped, for example `\n`). A first install saves the programs in `bin/` as `initial` only when `current`, `previous`, `installing` and `moved` are all absent and there is no `initial/` or release-tag folder.
+
+For malformed or inconsistent state, the run stops with the programs, records and saved builds unchanged. `sudo ti-release --status` names the problem and still exits zero. `ti-release --installed` writes the reason to standard error and still prints one line per program on standard output, with every tag `unknown`.
+
+| What you see | What to check |
+| --- | --- |
+| `releases is not a directory` or `releases is a symbolic link` | Leave the lock and the link target alone. Even a working link is refused before locking or reading records. Have the owner verify and restore the real release directory. |
+| `cannot check saved builds` | Check the disk and permissions. The run could not list the folder or inspect an entry, so it cannot establish that this is a first install. |
+| `malformed` followed by `current` or `previous` | Check the disk, file permissions and contents. A link, directory, empty file, extra line or invalid name stops the run. |
+| `malformed` followed by a build folder | Check the disk and permissions. Leave the entry and any link target alone for the owner. Even a working link could redirect reads or writes outside the release directory. |
+| `current is missing but previous exists` | Check which build is installed and which one was kept for rollback. |
+| `current and previous are missing but a saved build exists` | Check the saved folders against `bin/`. Even a lone `initial/` could be the only copy of an earlier build. An interrupted first snapshot looks the same, so retrying cannot replace it. |
+| `current and previous are missing but installing exists` | Keep the marker. A managed install may have replaced only some programs. Check the move list and installed bytes and recover the records from trusted copies. |
+| `current and previous are missing but moved exists` | Stop and preserve the move list. A completed install leaves this rollback record. If it survives with no records, the owner must investigate before any first snapshot. |
+| `malformed` followed by `moved` | Check the disk, permissions and file type. Whatever the records say, the move list must be a regular file: a link, even to a well-formed list, a directory or an error inspecting it stops every install and rollback, because a list reached through a link may name other programs than the last move. Preserve the entry and any link target for the owner. |
+| `malformed` followed by `moved.next` | The same as for `moved`: the next move list, which an unfinished run leaves and the next run turns into `moved`, must be a regular file that can be read. A link, even to a well-formed list, or a list that cannot be read stops every install and rollback. Preserve the entry and any link target for the owner. |
+| `names no auto or weekend program` | The move list names only the engine pair. No writer makes such a list, so it is damaged: a rollback, with or without `--engine`, would swap `current` and `previous` while every application program stayed on the current build. Nothing changed. Roll forward with `sudo ti-release <newer tag>`. |
+| `malformed` followed by `.engine-before` or `.engine-before/initial` | Nothing changed. The engine snapshot, which an unfinished `--engine` install puts back as the engine from before, is a symbolic link, is not a directory, or could not be inspected. Through a link it could install a foreign engine. Leave the entry and any link target alone for the owner, who restores the real snapshot folder before you retry. |
+| `malformed` followed by any other entry in `releases/` | That entry is a symbolic link, or `.engine-before/pending` could not be inspected. A stray link beside the builds would be followed when old builds are pruned or a build folder is written, so every install, rollback and report refuses while one is there. Leave the link and its target alone for the owner, who removes the stray link before you retry. |
+| `malformed releases/<tag>` with `nothing changed` (the tag's folder is a link), `releases/<tag> is a link or not a directory` (it is a file or other non-directory), or `releases/<tag>/TAG is a link or not a regular file` | Nothing was installed or written. A linked tag folder is refused with the other release-state checks, before any download. Replacing a saved build renames its folder and writes a `TAG` note into it, so a link there could send that write outside the release directory or onto a record. Leave the entry and any link target alone for the owner, who restores the real folder (or removes the stray entry) before you retry. |
+| `WARNING: the tag list ... is damaged` from `--status` or `--installed` | The report still runs, but the tags read from that build's `.tags` may be wrong, so do not rely on them. `--installed` then prints every tag `unknown`, so nothing reading it takes a tag as proved. Treat it as `the tag list ... is damaged` under "Installing by class" above: the next install or rollback that needs the file refuses until it is dealt with. |
+| `malformed` followed by `.replaced` | Stop. Check the disk and permissions. Only a real directory can hold the original build here. Preserve the entry and any link target for the owner. |
+| `malformed` followed by `.tags` or `cannot verify` naming `.tags` | Check permissions and file type. Links, pipes and errors inspecting, opening or reading the file stop the run. Preserve any kept copies and restore the original regular file from a trusted copy. A missing list on an older build is allowed. |
+| `malformed` followed by `installing` | If present, the marker must be a regular file that can be read to the end. Any link, even a dangling one, or a read error stops the run. When both records name the same build, check that the complete move list names that build and that the other build's folder is a real directory with valid checksums and, if present, a valid `.tags` file. |
+
+Keep all records and saved builds while investigating. Compare the installed programs with the saved builds and their `checksums.txt` and `.tags` files where available. Restore an affected record from a trusted copy only after confirming what it should contain. Never delete records to force a first install.
+
+**Interrupted first snapshot.** Check the disk and run `sudo ti-release --status` before retrying. Confirm that no release is running.
+
+- If `current` already names `initial`, keep `releases/initial/` in place. The rename succeeded. Verify the snapshot against `bin/` before retrying.
+- If both records are absent and `releases/initial/` remains, the next install will refuse. Confirm that this was the first install over programs installed by hand, with no earlier managed release and neither `installing` nor `moved` present. Verify every entry in `initial/checksums.txt` against the files in `initial/`. Compare every program byte for byte with `bin/`, including `BUILD` if present, and check that no program is missing from the snapshot or its checksums. Only in this case, once everything matches, may you remove `releases/initial/` by hand and retry. Alternatively, keep the verified snapshot and restore `releases/current` from a trusted copy naming `initial`.
+
+If anything differs or the history is uncertain, keep the folder and ask the owner to investigate before proceeding.
+
+Each record, including the first `current`, is written to a fresh file and flushed to disk, then renamed into place. The release directory is flushed before the next step. If you see `could not record`, check the disk and run `sudo ti-release --status` before retrying. The rename may already have happened. On a reinstall, `.replaced` protects the original until both records and the replacement files have been flushed. An interruption can leave it without a `TAG` note.
+
+**If both `.replaced` and `releases/<tag>` exist, stop and keep both.** Moving `.replaced` onto an occupied folder nests the original inside the replacement. A later cleanup could delete both. Ask the owner to check the disk, confirm no run is active and resolve any stale lock as the runbook directs.
+
+1. Read the actual `current`, `previous` and `installing` files. **If `current` names `initial`, stop and keep both copies in place for the owner.** The hand-installed build has no release tag to reinstall. The script writes `previous` first. If the records now agree, `--status` can already show the destination as current. If either record changed, the tag is uncertain or a flush failed after publication, leave both copies in place for investigation.
+2. If a whole reinstall of the previous tag without `--engine` failed **before either record changed**, verify the original rollback build in `.replaced` against the deployment history, checksums, `.tags` and kept weekend copies with their digests. The new folder can carry different weekend programs even with the same tag.
+3. Proceed only if `current` still names the same release tag and the owner confirms the original is the rollback target. Then move the **new** folder to an unused name such as `releases/.aside-new-<tag>`. Confirm `releases/<tag>` is vacant, then restore `.replaced` to that name. Keep the parked folder. Finish the interrupted whole install with `sudo ti-release <current-tag>` using the unchanged current tag. Verify the installed programs and that the unfinished marker has cleared before any rollback.
+
 `sudo ti-release --rollback` puts the previous build of the other programs back and leaves the engine and `operator` untouched. It refuses, changing nothing, a previous build that holds no `ti-gateway-start` (one saved or installed by hand before that program joined the release), or whose reporter does not know the CPU steal and network watchdog units once the installed reporter unit names them: roll forward to a newer tag instead. A rollback of the adapter past the build that sends market data in parts needs its delivery record rewritten first ([market data](market-data.md), "Installing this build, and rolling it back"). To roll the engine back too, use `sudo ti-release --engine --rollback` only at an approved fresh run, with all engine instances stopped. It refuses while an engine unit is starting or stopping, or, with --engine, running or failed; it also refuses while reloading. Wait for a transition to finish; for a failed engine follow “Resume after a crash” in `docs/runbooks/durable-log.md`. Only once the owner has decided it is a fresh run, `systemctl reset-failed ti-engine@<instance>`. `--engine --rollback` installs the engine and `operator` from the previous **programs** release (it refuses a hand-installed build that lacks either), which may differ from the engine that was running. Compare `engine:` with `previous:` in `ti-release --status` first. It refuses, changing nothing, unless that release's kept shadow-replay result is a verified `PASS` (above; it needs `gh` and GitHub to check it); the hand-installed build needs none. For a build with no kept result, the runbook says how to go back by hand. The step-by-step is in `docs/runbooks/lightsail-deployment.md`, "Upgrading: tag, release, `ti-release`".
 
-`ti-release` checks, before it installs anything, that each program matches the release's checksums, that each is a Linux program for this server, and that GitHub's build attestation says it was built by this repository's release workflow from exactly the commit the tag names, so an older release cannot be passed off under a newer tag. That check needs `gh`, which the first install puts on the server; without `gh`, `ti-release` refuses and installs nothing. It also refuses while any engine unit is starting or stopping (it asks again just before it swaps the programs), and treats a dashboard that comes up and then stops within a few seconds as not come back. If any step of the install fails, it puts the build that was current back and records nothing.
+`ti-release` checks, before it installs anything, that each program matches the release's checksums, that each is a Linux program for this server, and that GitHub's build attestation says it was built by this repository's release workflow from exactly the commit the tag names, so an older release cannot be passed off under a newer tag. That check needs `gh`, which the first install puts on the server; without `gh`, `ti-release` refuses and installs nothing. It also refuses while any engine unit is starting or stopping (it asks again just before it swaps the programs), and treats a dashboard that comes up and then stops within a few seconds as not come back. If installing the programs or restarting the dashboard fails, it tries to put the current build back. For a failure recording or flushing an installed build, follow “Release state” above.
 
-**If a release fails part way.** `ti-release` normally puts the previous build back by itself and says so. In the rare case it cannot, it leaves a copy of a build in the releases folder under a name starting with a dot. Only `.replaced` stops `ti-release`: it holds a build that could not be kept after a release, and while it is there `ti-release` prints an ALERT naming the build's tag and installs nothing. `.rescue-<tag>` holds a build that could not be moved back into its own folder; its ALERT names it, it is the only copy so nothing deletes it, and it never blocks a run. `.engine-before/` deliberately keeps the engine, its `operator` and BUILD from before the last `--engine` install; it is often the only previous engine on disk, is used for failed-install recovery, and never blocks a run. Its `pending` file marks an unfinished engine install: a retry keeps that original snapshot and says so. The marker is removed only when the engine install or engine recovery completes; the snapshot itself stays. While it is there, `ti-release --status` says `engine install: UNFINISHED`, and the `operator:` line warns if the engine, `operator` or BUILD was already replaced (BUILD is replaced last, so `engine:` can still name the old build). To finish: if the run died, clear its `.lock` (and `.replaced`, if it is there) as the runbook's "Upgrading" section says; then, with every engine instance stopped for the approved fresh run, run `sudo ti-release --engine <tag>` again, with the same tag or another one whose shadow replay passed. Running `ti-release` without `--engine` does not finish it. Recovery restores the engine, `operator` and BUILD first, even when the saved folder for the other programs is unavailable, and reports the engine and programs outcomes separately. To see which build is installed and whether anything is kept, run `ti-release --status`: it prints the current and previous tags for the other programs, the tag each program is on ("Installing by class", above), the engine build separately (`engine:`), the saved engine (`engine before last --engine:`), an unfinished engine install (`engine install:`), whether `operator` is shown to match the engine (`operator:`), and any kept copy, and changes nothing. To clear a copy, follow the ALERT's tag and the runbook's "Upgrading" section, which shows how to move it back by hand or aside. Once `.replaced` is clear, `ti-release` runs again, and `sudo ti-release --rollback` is available to put the previous build back.
+**If a release fails part way.** `ti-release` normally puts the previous build back by itself and says so. In the rare case it cannot, it leaves a copy of a build in the releases folder under a name starting with a dot. When replacing a saved build of the same tag, `ti-release` keeps the old copy in `.replaced` until it has forced the replacement and the `current` and `previous` pointers to disk. Only `.replaced` stops `ti-release`: it holds a build that could not be kept after a release, and while it is there `ti-release` prints an ALERT naming the build's tag and installs nothing. `.rescue-<tag>` holds a build that could not be moved back into its own folder; its ALERT names it, it is the only copy so nothing deletes it, and it never blocks a run. `.engine-before/` deliberately keeps the engine, its `operator` and BUILD from before the last `--engine` install; it is often the only previous engine on disk, is used for failed-install recovery, and never blocks a run. Its `pending` file marks an unfinished engine install: a retry keeps that original snapshot and says so. The marker is removed only when the engine install or engine recovery completes; the snapshot itself stays. While it is there, `ti-release --status` says `engine install: UNFINISHED`, and the `operator:` line warns if the engine, `operator` or BUILD was already replaced (BUILD is replaced last, so `engine:` can still name the old build). If the run died, follow the runbook’s lock checks and resolve any `.replaced` alert under “Release state” above. With every engine instance stopped for the approved fresh run, run `sudo ti-release --engine <tag>` again, with the same tag or another one whose shadow replay passed. Running `ti-release` without `--engine` does not finish it. Recovery restores the engine, `operator` and BUILD first, even when the saved folder for the other programs is unavailable, and reports the engine and programs outcomes separately. To see which build is installed and whether anything is kept, run `ti-release --status`: it prints the current and previous tags for the other programs, the tag each program is on ("Installing by class", above), the engine build separately (`engine:`), the saved engine (`engine before last --engine:`), an unfinished engine install (`engine install:`), whether `operator` is shown to match the engine (`operator:`), and any kept copy, and changes nothing. If the tag folder is occupied, follow “Release state” above. Otherwise use the ALERT and the runbook’s “Upgrading” section to restore the verified copy to its vacant name. Finish any interrupted install before rollback.
 
 ## Where the configuration lives
 
@@ -376,6 +517,14 @@ makes `/run/trend-investing/secrets` inaccessible, and systemd removes the
 runtime directory at stop. While locked, its `secrets.env` assertion refuses
 startup. Staging refuses a missing, empty or linked selected login or an
 invalid selector with exit 64.
+
+Both staging and rendering refuse a login line with a missing `=` or an
+unknown key (exit 64). Staging runs first and names the file and selector
+along with the line number and reason, for example
+`ibkr-login-joint.env selected by /etc/trend-investing/gateway-login (joint): line 3: not a KEY=value assignment`.
+Neither script quotes the line.
+Count empty lines and lines starting with `#` when finding the error in
+the editor. Both scripts skip those lines.
 
 No owner command is needed for the existing joint file: provisioning renames
 `ibkr-login.env.gpg` and any unlocked copy to `ibkr-login-joint.env.gpg` and
@@ -1192,9 +1341,13 @@ interface is the one that carries the default route. After a boot with
 no route it is the only Ethernet interface that `systemd-networkd` manages.
 
 - **Down** means `networkctl` calls the interface `failed`, or it has no IPv4
-  address. Two down readings in a row restart `systemd-networkd`. The
-  watchdog never reboots the machine and touches no Gateway, engine or
-  adapter.
+  address. Two down readings with no good reading between them restart
+  `systemd-networkd`. A reading that can't be made (unknown, below) neither
+  counts nor clears. A change of primary interface starts the count again
+  from the next down reading; it keeps the waits below and any incident
+  already open, with its page, which names the interface the incident
+  started on. The watchdog never reboots the machine and touches no
+  Gateway, engine or adapter.
 - **If that does not help** it tries again after 5, 10, 20 and 40 minutes,
   then once an hour. The waits start over only after an unbroken hour with the
   network up, so an interface that comes and goes is not restarted in a loop.
@@ -1207,12 +1360,23 @@ no route it is the only Ethernet interface that `systemd-networkd` manages.
   unit fails, which pages you once, with the line "no reading has worked for
   30 runs in a row, so the network is not being watched". It stays failed
   until a reading works.
+- **A restart command that fails or does not confirm in time** (`systemctl`
+  refused, or did not answer within a minute) is logged as "the restart
+  command failed or did not confirm in time ...; the restart may or may not
+  have happened": after a timeout, the restart systemd queued may still run.
+  It counts as an attempt, so it sets the waits and pages like any other,
+  but not as a confirmed restart: the page then reads "... was restarted 0
+  time(s) (1 of 1 restart command(s) failed or did not confirm in time) and
+  the network is back".
 - **The page** comes once the network is back: the unit fails with the line
   "... was restarted 1 time(s) and the network is back". It fails for three
   runs, so that a page lost while the network settles is sent again; each
   channel still gets one. The next good run ends the incident. If a restart
-  does not clear the failure but the network still works, you are paged then
-  ("still failed"). The unit goes on failing until the interface recovers, so
+  attempt does not clear the failure but the interface still has the
+  default route, you are paged then: "... is still failed after 1 restart
+  attempt(s) of systemd-networkd, 1 of them confirmed, though ... still has the
+  default route". A default route is what the watchdog sees, not proof that
+  traffic flows. The unit goes on failing until the interface recovers, so
   the recovery is part of the same incident and is not paged again: the
   incident ending is the news, and the journal has the "network is back" line.
 - **While the server is offline nothing can be sent from it.** The outside
@@ -1507,7 +1671,13 @@ logout or account evidence (ADR 0019).
 **Gateway healer.** When an adapter exits 3 and its own invocation journal
 contains the exact “a Gateway restart is the remedy” diagnostic, the root
 oneshot `ti-gateway-heal@.service` applies these gates. Every decision and step
-has the stable journal prefix `gateway-heal:` and a `row=` label. The
+has the stable journal prefix `gateway-heal:` and a `row=` label. In the
+`step=` label, `restart-intended` and `adapter-start-intended` mean only that
+the healer means to act: a final check can still refuse, shown as
+`restart-vetoed` or `adapter-start-vetoed`. Only `restarted` (the new Gateway
+invocation is confirmed) and `adapter-started` (systemd reported the start
+done) say it happened. An intended step with neither after it was not
+confirmed; read the lines that follow. The
 program comes with each release (`sudo ti-release <tag>`, "What a release
 carries" above); `deploy/provision.sh services` installs its unit and hooks,
 and installs the program itself only where no release is installed yet or the
@@ -1529,26 +1699,39 @@ reads or writes the other's reservation or restarts the other Gateway. One
 lock, `/var/lib/ti-gateway-heal/lock`, is shared by every healer, so only one
 recovery runs on the server at a time.
 
+Before a restart and again before starting the adapter, the healer checks the
+current Gateway invocation's journal. Only a line that is exactly
+`IBC: Login has completed` counts as a completed login. IBC's own complete
+date and time stamp in front of it (`2026-11-20 13:05:45:805 `), and
+whitespace around it, are allowed; any other text before or after it,
+including a partial stamp or one that is not a real date and time, is
+not. A quoted or negated mention (for example a
+diagnostic that ends with the line) and a second-factor prompt do not
+count. A later logout, login refusal, new IBC launch or failed launch
+invalidates the earlier completion.
+
 | Case | Healer action / journal row |
 |---|---|
-| Exit 3 with the remedy, outside windows, logged in, no recent restart | `eligible`: reserve the restart, restart the adapter's own Gateway once, wait at most ten minutes for “Login has completed” in the new invocation, then start only its own adapter by unit name; this is the same unattended login as the scheduled restarts |
+| Exit 3 with the remedy, outside windows, logged in, no recent restart | `eligible`: reserve the restart, restart the adapter's own Gateway once, wait at most ten minutes for a completed login in the new invocation, then start only its own adapter by unit name. This is the same unattended login as the scheduled restarts |
 | A Gateway invocation newer than this adapter’s loss has completed login | `already-restarted`: re-check the gates and start only its own adapter, without another restart |
 | Restart needed, but one occurred in the last two hours | `rate-limit`: nothing; the existing operational page stands |
 | Inside the adapter schedule, 23:40–01:00 ET, or the Sunday cold restart with a 10-minute margin either side | `window`: wait for the union to end, then re-check once; a changed schedule can still refuse recovery |
 | Login counter nonempty before restart, or refused-login/retries-stopped/reset-wait evidence | `login-problem`: nothing; leave login recovery to the existing handling |
 | Gateway shows LOGGED_OUT, is inactive, or lacks current login evidence | `logged-out`: nothing |
 | Owner resets the adapter's failed state, or its invocation changes | `owner-stopped`: nothing; recovery requires the same invocation still in `failed` state at every re-check |
-| Another healer, for either Gateway, holds the shared lock | `another-healer`: wait for the lock within the same ten-minute recovery deadline |
+| Another healer, for either Gateway, holds the shared lock | `another-healer`: wait for the lock within the same ten-minute recovery deadline. Logged once when the wait starts (`step=wait`) and once when it ends: `step=acquired waited=<time>`, or `login-timeout`, `step=waiting-for-healer waited=<time>`, the wait in whole seconds |
 | Evidence cannot be read or validated, including the restart ledger | `evidence-error`: stop without another action; fix the named evidence fault |
 | Exact remedy absent, or incident-loss evidence missing or unusable | `no-remedy`: nothing; the invocation cannot establish this recovery incident |
 | Any other adapter exit | `other-exit`: nothing |
 | Restarted but no login within ten minutes | `login-timeout`: stop; the existing failed-unit hook and reporter still page |
 | Same failed invocation, or a failure predating the last restart, without a newer logged-in Gateway invocation | `same-incident`: nothing, even after two hours |
-| A restart is needed, but a relay is active or a hand-over is unresolved | `order-busy`: nothing; read and settle the adapter's evidence through the existing procedure |
+| A restart is needed, but a relay is active or a hand-over is unresolved | `order-busy`: nothing; read and settle the adapter's evidence through the existing procedure. The row ends with the account whose relay is running or whose hand-over is unresolved, and why |
 | The busy-order check itself cannot be made (a missing adapter folder, a permission or file fault) | `guard-unreadable`: nothing; the journal line names the fault, which is a server problem to fix, not an order. Recover as "After `guard-unreadable`", below, says |
 
-**After `guard-unreadable`.** The healer does not try again, so the Gateway and
-the adapter wait for you. The hand-over record of an adapter is
+**After `guard-unreadable`.** If an IBKR-unreachable notice is open for this
+Gateway, stop and tell the developer. Do not perform the steps below.
+The healer does not try again, so the Gateway and the adapter wait for you.
+The hand-over record of an adapter is
 `/var/lib/trend-investing/adapters/<account>/pending.json.handover`. If the
 folder or its `pending.json.handover` file was lost, or you cannot tell, stop
 here: leave the adapter stopped, do not restart the Gateway, check IBKR's order
@@ -1578,7 +1761,15 @@ margin, once per incident, and
 no restart between order hand-over and its journal record. The healer never
 clears its Gateway's `login-failures` file. It conservatively refuses **any
 nonempty counter file**, including retained reset allowances and old attempt
-lines before the restart. `gateway-start` writes a provisional attempt before
+lines before the restart. Reset history never leaves the file by itself: an
+accepted login or a restart keeps it after every allowance has expired, and only
+a later reset refusal (which drops expired ones) or deleting the file by hand
+removes it. So one nightly reset refusal can keep the healer standing down
+(`login-problem`) for days after the Gateway is logged in again. The Gateway's
+journal tells this apart from an active login failure: after each accepted login
+it says "gateway-start: reset history kept after the accepted login: consumed
+reset allowances M of 4 in 24h, K expired; the Gateway healer stands down
+(login-problem) while … holds it". `gateway-start` writes a provisional attempt before
 launch, then durably clears the attempts before publishing “Login has completed”
 to the journal; it preserves reset allowances. After the restart, the healer
 waits for the completed login and settled counter within the ten-minute bound;
@@ -1754,20 +1945,56 @@ routing, reminders and resolution; it creates no per-adapter incident or
 additional saved state. An IBC logout or refused login keeps the logged-out
 wording and remedy regardless of what the adapters report.
 
-For the IBKR-unreachable notice, IBKR's servers have been unreachable from a
-logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
+An adapter start does not change that wording. A new `ibkr adapter starting`
+restarts the three-hour detection clock, but it is neither recovery evidence nor
+IBC logout evidence. So while an incident stays open, IBC's newest login event
+is a completed login, and an adapter still shows a loss with no restoration,
+reconciliation or newer completed login since, every reminder keeps the
+IBKR-unreachable title and its refusal of any hand restart. That holds however
+young the loss and across adapter starts. The Pushover page carries the title
+and the refusal's what-to-do text, not the message body; the full message
+(ntfy and the alerts issue) carries the body. The body's three-hour sentence
+appears only when a qualifying three-hour loss establishes the outage at that
+firing. An incident held open without one keeps the same title and refusal,
+but its body says only what is known: an adapter reports a lost IBKR link
+that has not been restored, and, when the restart rule holds it, that the
+Gateway keeps failing to start. The logged-out wording, with its hand
+restart, comes back when IBC's newest login event is no longer a completed
+login (a logout, a refused login, stopped retries, or a Gateway start whose
+login has not completed, the healer's own restart included), when IBC's
+journal holds no login event, or when no adapter still shows such a loss.
+
+For the IBKR-unreachable notice that qualifying loss lines establish, IBKR's
+servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
 included). Inside a scheduled IBKR window the adapter waits and the Gateway
-healer restarts the Gateway when the window ends; outside a window, check
-IBKR's system status, then restart the Gateway.
+healer restarts the Gateway when the window ends.
 The notice names the affected accounts by the adapters with unresolved loss
 evidence; it does not establish other accounts' trading status. The **Gateway
 healer** acts only when an adapter stops at the end of a scheduled window,
-subject to its safety gates and restart limit. Here, check IBKR's system status,
-then restart the Gateway (`sudo systemctl restart ti-gateway`), approve a phone
-prompt if one comes, and start the affected adapters as described in
-[Gateway login](../runbooks/gateway-login.md). Check `journalctl -u ti-gateway`
-and the adapters' journals for recovery. This link-only notice calls for a
-restart; waiting alone need not recover the Gateway.
+subject to its safety gates and restart limit, and only after an exit 3 with
+the restart remedy: a scheduled expiry whose close timed out exits 1, and the
+healer records `other-exit` without checking hand-overs, so it may not have
+run for this outage at all. Here, first read this Gateway's own healer
+journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`; for an instance,
+`ti-gateway-heal@ti-adapter@<account>.service.service`), not every healer's:
+healers share one lock and their rows do not name their adapter. Its newest
+row for this outage is for diagnosis only. A `login-problem`, `order-busy`,
+`guard-unreadable` or `owner-stopped` row says why the healer stood down; for
+this notice it never authorizes a hand restart.
+Inside a scheduled IBKR window, wait for the healer. Otherwise stop and tell
+the developer, and give them the healer's newest row for this outage.
+
+**Do not restart the Gateway by hand for this notice**, inside a window or out of one,
+and do not start or restart the affected adapters either: stop and tell the developer. No check the owner can
+run by hand yet closes the cases that make a hand restart unsafe here: a healer
+start queued behind an inactive unit, an adapter start earlier in the outage
+than the healer's newest row, and a hand-over record that may be lost. Any of
+them can let an adapter hand an order over across the restart.
+
+Check for recovery in both journals for the affected account only.
+
+- Boost: `journalctl -u ti-gateway.service` and `journalctl -u ti-adapter-boost.service`
+- Traditional IRA: `journalctl -u ti-gateway@trad-ira.service` and `journalctl -u ti-adapter@trad-ira.service`
 
 Only matching login, reset-wait and start-state evidence participates in Gateway
 state: `Unrecognized Username or Password`, `LoginState is LOGGED_OUT`,
@@ -1794,6 +2021,32 @@ five minutes before to 45 minutes after the nightly restart (23:40–00:30 by
 default), and five minutes before to 30 minutes after the Sunday cold restart
 (08:55–09:30). The IBKR schedule is a separate paging rule. The incident record
 is `host-gateway.json` in `/var/lib/trend-investing/reports/`.
+
+**If the Gateway state could not be saved.** The reporter still sends any
+page due at that check. An outage whose start could not be saved pages at
+once, without the ten-minute wait (a restart window still holds it); so
+does a saved start ahead of the clock after a clock step. With an
+escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
+such an outage waits for the session-near period while saves fail; ntfy
+still pages at every check. Don't rely on the failing-start rule (the
+restart count) while saves fail: its baseline can't move, so it may not
+count a Gateway that keeps failing to start until a save works, and when
+it does page, the page may continue after the loop ends.
+A page sent while saves fail is not recorded, so it repeats at every check
+(each Pushover page needs acknowledging by hand). A delivery saved before
+the saves began failing keeps its usual reminder interval; after a clock
+step, its reminder waits until the clock passes the stored delivery time
+plus that interval. Both the full notice and the Pushover
+page warn you about the failed save; their title starts "State not saved.
+Acknowledge by hand." The check reports the write error and leaves the
+outage open. At the next successful check, a reminder may repeat or
+the outage clocks may restart if the reporter lost those updates. Deliveries
+it saved keep their usual reminder interval. If the page's delivery was
+never saved and the Gateway logs in again first, no all-clear may follow:
+acknowledge that page by hand, as its warning says. After a login, the
+all-clear is still sent when the save fails, and may repeat at each check
+until a save works (it waits for a working save only when that check also
+clears an expired Pushover receipt).
 
 **After a clock step.** If the server's clock is set back (a bad clock at
 boot, then a time correction), the journals can hold lines dated later than
@@ -1931,7 +2184,14 @@ clock that has stepped back past a recorded refusal while IBC ran, all stop
 the unit with exit 77 and leave the file for you to inspect: correct the clock
 or delete the file, then start the unit.
 An accepted login clears counted attempts, but preserves rolling reset
-allowances. The unit is
+allowances, expired ones too (the Gateway healer paragraph above says what that keeps
+blocked). The deadline is wall-clock time from the file: when the timer ends
+before the clock reaches it (the wall clock stepped back during the wait; the
+timer itself runs on the monotonic clock), the program journals "gateway-start: the reset
+timer ended … before the recorded deadline … ET; waiting the rest" (the
+shortfall rounded up to whole seconds) and waits
+again; a clock that has by then stepped back more than two minutes past the
+recorded refusal stops the unit with exit 77, as above. The unit is
 `Type=simple`, with no explicit `TimeoutStartSec` or watchdog: its start is
 complete before the wait, so no readiness notification or timeout change is
 needed. This changes the retry bound's treatment of resets; the separate
@@ -2015,7 +2275,8 @@ samples both Gateways as it does the engines and the adapters, so a unit
 that is failed and stays down pages at its next firing as a failed unit ("A
 failed unit").
 
-**What you do when paged:**
+**What you do when paged for a logout.** If an IBKR-unreachable notice is
+open for this Gateway, stop and tell the developer. Do not follow these steps.
 
 1. Check `sudo ti-gateway-login`, then try that login on IBKR's website. If it is refused, the
    password changed or the login is locked: fix it there (IBKR phones, not
@@ -2345,7 +2606,16 @@ window is open the failure is recorded and nothing is sent.
   systemd refused the start, which systemd does not hand to the hook) is paged
   at that firing (unless its failure was already paged), and the
   state-at-start page, while a session is near, names every failed trading unit, so a reporter
-  restarted after the failure still tells you. The page of a unit that was not
+  restarted after the failure still tells you. For the engine, the adapter or
+  the Gateway, an answer that is not evidence (an empty `ActiveState=`, or a
+  state systemd does not define) fails the check instead, as a systemctl
+  that cannot be run does: there is no unit-failure backup page, reminder or
+  resolution at that firing, the data job's included, so every open page is
+  kept untouched, the firing fails and no outside heartbeat ping is sent. The
+  state-at-start page is separate: it can still name a failed unit whose
+  answer was usable. For a unit that is only resolved (the data job, the Flex reader,
+  the port guard), such an answer is logged and retried at the next firing,
+  keeps its page, and holds back nothing. The page of a unit that was not
   failed at the firing's start is resolved; a page sent, or a failed run of
   the same failure recorded, after the firing started is left for the next
   firing, so a unit that fails again while a firing runs keeps its failure record
@@ -2368,16 +2638,16 @@ window is open the failure is recorded and nothing is sent.
 | The passphrase is lost | The encrypted files can never be read; there is no recovery | Fill every secret in again: remove the `.gpg` files (`sudo rm /etc/trend-investing/*.gpg /etc/trend-investing/accounts/*.gpg`), run `sudo deploy/provision.sh services`, which asks for a new passphrase, then select the joint login again with `sudo ti-gateway-login joint`, and enter each secret with `sudo ti-secrets edit` |
 | `provision.sh services` stops with "verification failed, nothing replaced and no plain text removed", or with "both exist and differ" | The plain-text file is kept and no encrypted copy replaces anything | For the first, run it again; if it keeps failing, see `journalctl` and the disk space. For the second, keep the right one as the message says, then run it again |
 | The Sunday phone prompt is missed | IBC exits, the unit starts it again after 30 seconds, and a new prompt arrives each time; nothing reaches IBKR meanwhile | Approve the next prompt (`docs/runbooks/gateway-login.md`) |
-| `ti-gateway` failed and stays down (the page `<host>: ti-gateway.service failed`); `journalctl -u ti-gateway` names the login file, or says "login retries stopped" | Exit 78: the login file has no username or password. Exit 64: it holds an unknown key or value (for example a trading mode other than `paper` or `live`). Exit 65: IBC's own settings template lacks a key the program sets. A login file that is missing, empty or for the wrong trading mode stops the start earlier, also with 64; systemd tries that three times in ten minutes, then gives up. Exit 77: the program stopped the retries (3 login attempts within 24 hours without an accepted login, or a counter it could not trust, or IBC output it could not watch), so IBKR cannot lock the login. IBKR's nightly session reset around 00:10 ET (longer on Friday nights) can also refuse a password that just worked. From 23:40 to 01:00 ET the unit waits it out internally: the journal says "gateway-start: reset wait: login refused at HH:MM ET inside IBKR's nightly reset hour; waiting Nm until HH:MM ET (consumed reset allowances M of 4 in 24h)". There are at most 4 uncounted reset refusals in any rolling 24 hours, then the three counted refusals (at most seven in any rolling 24 hours without an accepted login). Restarting resumes the remaining wait; journal failures cannot skip it. At the fifth reset refusal or 01:00 ET, whichever comes first, counted retries resume; if the bound is then reached, exit 77 stops the unit and the next reporter firing pages the failed unit (the separate logged-out page can arrive earlier, as explained above). The unit does not restart on exit 64, 65, 77 or 78 from its start program, because none fixes itself. Its `OnFailure=` hook pages it at once, as for any failed unit, and the reporter holds back the outside heartbeat while it stays down | For the login file: check `sudo ti-gateway-login`, then fill in or correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), then `sudo systemctl reset-failed ti-gateway` and `sudo systemctl start ti-gateway` (`docs/runbooks/gateway-login.md`). For exit 65, the installed IBC does not match the program: run `sudo deploy/provision.sh gateway` and tell the developer if it stays. After a nightly reset, recover by hand after 01:00 ET: `sudo systemctl start ti-gateway.service`, wait for "Login has completed" in the journal, then `sudo systemctl start ti-adapter-boost.service`. If the journal says "login retries stopped", check the selected login and clear the counter as below before starting. For "login retries stopped": check the selected login on IBKR's website, delete `/var/lib/ti-gateway/login-failures`, then `sudo systemctl start ti-gateway` ("The Gateway is logged out", above) |
+| `ti-gateway` failed and stays down (the page `<host>: ti-gateway.service failed`); `journalctl -u ti-gateway` names the login file, reports a line number or says "login retries stopped" | Staging in `ExecStartPre` exits 64 before rendering if the login file is missing, empty or for the wrong trading mode, or if a line lacks `=` or has an unknown key. systemd retries after 30 seconds, up to three starts in ten minutes. The renderer in `ExecStart` exits 78 for a missing username or password, 64 for an invalid value such as a bad `TWS_READONLY_API` setting, or 65 if IBC's template lacks a required key. Exit 77: the program stopped the retries (3 login attempts within 24 hours without an accepted login, or a counter it could not trust, or IBC output it could not watch), so IBKR cannot lock the login. IBKR's nightly session reset around 00:10 ET (longer on Friday nights) can also refuse a password that just worked. From 23:40 to 01:00 ET the unit waits it out internally: the journal says "gateway-start: reset wait: login refused at HH:MM ET inside IBKR's nightly reset hour; waiting Nm until HH:MM ET (consumed reset allowances M of 4 in 24h)". There are at most 4 uncounted reset refusals in any rolling 24 hours, then the three counted refusals (at most seven in any rolling 24 hours without an accepted login). Restarting resumes the remaining wait; journal failures cannot skip it. At the fifth reset refusal or 01:00 ET, whichever comes first, counted retries resume; if the bound is then reached, exit 77 stops the unit and the next reporter firing pages the failed unit (the separate logged-out page can arrive earlier, as explained above). The unit does not restart on exit 64, 65, 77 or 78 from its start program, because none fixes itself. Its `OnFailure=` hook pages it at once, as for any failed unit, and the reporter holds back the outside heartbeat while it stays down | For the login file: check `sudo ti-gateway-login`, then fill in or correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), then `sudo systemctl reset-failed ti-gateway` and `sudo systemctl start ti-gateway` (`docs/runbooks/gateway-login.md`). For exit 65, the installed IBC does not match the program: run `sudo deploy/provision.sh gateway` and tell the developer if it stays. After a nightly reset, recover by hand after 01:00 ET: `sudo systemctl start ti-gateway.service`, wait for "Login has completed" in the journal, then `sudo systemctl start ti-adapter-boost.service`. If the journal says "login retries stopped", check the selected login and clear the counter as below before starting. For "login retries stopped": check the selected login on IBKR's website, delete `/var/lib/ti-gateway/login-failures`, then `sudo systemctl start ti-gateway` ("The Gateway is logged out", above) |
 | `<host>: IB Gateway is logged out` (or `journalctl -u ti-gateway` says "Unrecognized Username or Password" or "login retries stopped") | IBKR refused the login, typically after the nightly restart, and IBC left the dialog open. During the nightly reset window (23:40 to 01:00 ET), there are at most 4 uncounted reset refusals in any rolling 24 hours, of up to 15 minutes each, capped at 01:00 ET; restarts resume a persisted wait. After those, or outside the window, the start program stops IBC and systemd starts it again, at most 3 login attempts of any kind within 24 hours (two retries; IBKR locks at 10); then the unit stops with exit 77 and stays down. Class: operational. After the ten-minute detection grace outside restart windows, paging follows the escalation and shared schedule rules above. A current, uninterrupted reset-wait line from this night before 01:00 ET produces a quiet notice instead. Adapter 1100/2110 without restoration for at least three continuous hours uses this same incident, with the IBKR-unreachable title below when IBC shows a completed login and no later logout | Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete `/var/lib/ti-gateway/login-failures`; then run `sudo systemctl restart ti-gateway` (server, "The Gateway is logged out") |
-| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational. IBC's newest login event is a completed login; adapter 1100/2110 evidence meets the same three-hour rule. The host Gateway incident key, detection grace, routing, reminders and resolution are unchanged | Inside a scheduled IBKR window, wait: the Gateway healer restarts the Gateway when the window ends if the adapter exits with the restart remedy, subject to its gates and restart limit. Outside a window, check IBKR's system status, then restart the Gateway (`sudo systemctl restart ti-gateway`). Check `journalctl -u ti-gateway`, the adapter journal and `journalctl -u 'ti-gateway-heal@*'`; follow the `gateway-heal:` row in “Gateway healer” above if recovery is refused or fails; approve a phone prompt if one comes |
+| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational. IBC's newest login event is a completed login; adapter 1100/2110 evidence meets the same three-hour rule. The host Gateway incident key, detection grace, routing, reminders and resolution are unchanged | Do not restart the Gateway or start the adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row). The Traditional IRA's healer journal is `journalctl -u ti-gateway-heal@ti-adapter@trad-ira.service.service`. Inside a scheduled IBKR window the Gateway healer restarts the Gateway when the window ends if the adapter exits with the restart remedy, subject to its gates and restart limit. A stand-down row (`login-problem`, `order-busy`, `guard-unreadable`, `owner-stopped`) is diagnosis only. Check both journals for the affected account for recovery. Boost: `journalctl -u ti-gateway.service` and `journalctl -u ti-adapter-boost.service`. Traditional IRA: `journalctl -u ti-gateway@trad-ira.service` and `journalctl -u ti-adapter@trad-ira.service`. |
 | `<host>: IB Gateway reset wait` | Class: operational. Among matching start/reset-state evidence, the newest state records a refused-login reset wait on this night between 23:40 and the first 01:00 ET, strictly newer than the newest completed-login timestamp. An interrupted wait does not count; unrelated gateway-start diagnostics do not change the state. ntfy and the alerts repository receive one scheduled IBKR interruption notice; Pushover receives none during the wait | Let the bounded reset wait finish. At 01:00 ET ordinary logout detection and paging resume |
 | The IBKR password is wrong | Outside the nightly reset window (23:40 to 01:00 ET), the refused login is retried at most twice (3 attempts in all; any start counts, so after a good login fewer), then the unit stops, so IBKR cannot lock the login; you are paged | Check `sudo ti-gateway-login` and correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), delete `/var/lib/ti-gateway/login-failures`, start it again (`docs/runbooks/gateway-login.md`) |
 | The journal of `ti-data` or `ti-reporter@boost` says "waiting for the account's first run" (the unit is not failed) | No engine run has been started, so there is nothing to record or report. The data job writes nothing; the reporter sends no alert and, if nothing else is wrong, pings the heartbeat. Nothing is paged ("The reporter before the first run", above) | Start the Boost engine once (`docs/runbooks/durable-log.md`, "Restarting an engine") |
 | A unit failed because its program is missing from `/opt/trend-investing/bin/` (`provision.sh services` printed "no .../dist/...: ... is not installed") | Nothing of that program runs | Build it on the Mac (`deploy/build-engine.sh`, `deploy/build-data.sh`), copy `dist/` beside `deploy/`, run `sudo deploy/provision.sh services` again. Where `ti-release` manages the programs, install a release instead; only `ti-data` still comes from `dist/` |
 | `ti-engine@<instance>`, `ti-adapter-boost` or `ti-adapter@<instance>` was skipped, not failed (`systemctl status` says its start condition was not met) | It did not start: the engine has no binary, `.env` or `.config` for that account; the adapter's `ibapi`, code or configuration is not installed | Install what is missing (`provision.sh twsapi`, `provision.sh adapter`, `provision.sh services`) before starting it |
 | CPU steal stays high (you are paged: "ti-cpu-steal.service failed") | Steal was above 30% for 15 minutes, or the counters could not be read, or the saved readings were corrupt; `journalctl -u ti-cpu-steal` says which. When steal is high, everything on the server runs slowly, and the network service can give up | If the saved readings were corrupt, do nothing: the check recovers by itself. Otherwise look at the CPU credits (burst capacity) in the Lightsail console. Find what is busy with `top`, and stop it if it is not a trading unit. If the credits run out again, the server needs a bigger plan ("Moving the server to a bigger plan"). The page ends after 15 minutes at or below 30% |
-| The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help. If it says "no reading has worked", nothing had failed that it could see: it cannot read the network, and is not watching it | Check that the Gateways and adapters reconnected (the dashboard), and look for high CPU steal at the same time (the row above). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot"). If it is "no reading has worked", the same line names the command that did not answer, or why its answer was no use |
+| The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help; if the journal says "the restart command failed or did not confirm in time", `systemctl` refused or did not answer within a minute, so the restart may or may not have happened (`journalctl -u systemd-networkd` shows whether it did), and the page counts it as an attempt, not a confirmed restart. If it says "no reading has worked", nothing had failed that it could see: it cannot read the network, and is not watching it | Check that the Gateways and adapters reconnected (the dashboard), and look for high CPU steal at the same time (the row above). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot"). If it is "no reading has worked", the same line names the command that did not answer, or why its answer was no use |
 | The memory sample fails (you are paged: "ti-memory.service failed") | Nothing complete is appended: a fault before the write adds no row, and a half-written last row is refused by the report, which names it; `journalctl -u ti-memory.service` says why | Check `memory.env`, memory accounting and the record directory permissions, then `sudo systemctl start ti-memory.service`. Its timer retries every five minutes; one page covers the episode, the reporter pages if the hook could not, and a good run resolves it. Keep any measurement gaps visible |
 | The data job fails (you are paged: "ti-data.service failed") | The unit shows failed; `journalctl -u ti-data` says why (a 403 that is still there at 08:05 reads "Massive still refuses session ..."); no file is written for the session | Fix the cause and `sudo systemctl start ti-data` ([market data](market-data.md)); you are paged once, not reminded, and the incident ends when a run ends well, so wait for that run to finish ("A failed unit") |
 | The end-to-end test (step 5 of "Your own ntfy server") shows nothing on the phone | The phone is not on the tailnet (Tailscale off, or not set to stay on), the app is subscribed on another server, or the server cannot reach ntfy.sh to wake an iPhone (`journalctl -u ti-ntfy` names the upstream) | Turn Tailscale on and set it to stay on (step 3); check the subscription's server URL is exactly `TI_NTFY_SERVER`; check the server reaches the internet (`curl -sI https://ntfy.sh`) |

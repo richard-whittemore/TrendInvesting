@@ -208,7 +208,7 @@ func TestAnIncidentCarriedByTheApprovalTakesTheSameAdvice(t *testing.T) {
 		"another instrument": {"QQQ", false, false},
 	} {
 		s := newStream(t)
-		s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", day(0), event.OperatorRunApprovedPayload{
+		s.addBoostApproval("approval", event.OperatorRunApprovedPayload{
 			AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("a", 64), ApprovedBy: "owner", ApprovedAt: day(0),
 			Boost: event.BoostStateInForce{Latched: new(false)},
 			IncidentInForce: &event.IncidentInForce{IncidentID: "state:earlier", State: event.EngineStateDegraded,
@@ -297,7 +297,7 @@ func (s *stream) retiredUnsent(client, account string) {
 
 // carrying is the approval the run started from, with in in force.
 func (s *stream) carrying(in *event.IncidentInForce) {
-	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", day(0), event.OperatorRunApprovedPayload{
+	s.addBoostApproval("approval", event.OperatorRunApprovedPayload{
 		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("a", 64), ApprovedBy: "owner", ApprovedAt: day(0),
 		Boost: event.BoostStateInForce{Latched: new(false)}, IncidentInForce: in})
 }
@@ -423,7 +423,7 @@ func TestASpentSalesPageAllowsForTheAdaptersSettlement(t *testing.T) {
 	if err := proposeSaleAttempted(t, s); err == nil {
 		t.Fatal("the tool accepts the flag on a spent attempt")
 	}
-	settled := event.NeverSentSettlement{Log: "run.log", Run: "run", InputID: "configuration", Evidence: event.NeverSentUnmarked,
+	settled := event.NeverSentSettlement{Log: "run.log", Run: "configuration@2024-01-02T20:00:00Z", InputID: "configuration", Evidence: event.NeverSentUnmarked,
 		Retirement: event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
 			Reason: event.OrderRetiredByOwnerReason, Detail: "the run ended first", RetiredBy: "owner", RetiredAt: day(2)}}
 	if err := proposeSaleAttempted(t, s, settled); err != nil {

@@ -12,6 +12,17 @@
 # that record their calls; no network, no root, no systemd. The fake programs
 # are ELF headers for this machine followed by text, never executed.
 set -euo pipefail
+
+# With no argument run every section. Each shard starts this script afresh,
+# so a section must set up its own server (docs/development.md, "What CI runs").
+if test "$#" -gt 1; then echo "usage: $0 [section]" >&2; exit 2; fi
+wanted=${1-all}
+matched=false
+section() {
+  if test "$wanted" != all && test "$wanted" != "$1"; then return 1; fi
+  matched=true
+}
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 script=$repo/deploy/release.sh
@@ -19,6 +30,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 unset TI_RELEASE_URL TI_RELEASE_API TI_PREFIX TI_LINK_DIR TI_SYSTEMCTL TI_GH TI_RELEASE_MAX_BYTES TI_RELEASE_SETTLE TI_REHEARSAL
 
+export TI_UNIT_DIR=$work/no-units TI_PROC=$work/proc
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 expect() { # description expected actual
@@ -154,9 +166,7 @@ STUB
 # The stand-in curl and mv: each records its arguments and runs the real one;
 # mv fails the first FAKE_MV_FAIL_N (default 1) times it would rename onto the
 # path in FAKE_MV_FAIL; every rename onto a path starting with FAKE_MV_FAIL2
-# fails. One that would rename onto the path in FAKE_MV_KILL kills the
-# ti-release that called it instead (only that one process, checked by name),
-# as a power cut would; with FAKE_MV_KILL_SECOND set, the second such rename does.
+# fails.
 real_curl=$(command -v curl)
 real_mv=$(command -v mv)
 mkdir -p "$work/path"
@@ -168,14 +178,6 @@ STUB
 cat >"$work/path/mv" <<STUB
 #!/bin/bash
 last=\${*: -1}
-if test -n "\${FAKE_MV_KILL:-}" && test "\$last" = "\$FAKE_MV_KILL"; then
-  if test -n "\${FAKE_MV_KILL_SECOND:-}" && test ! -e "\$FAKE_CTL_LOG.renamed"; then
-    : >"\$FAKE_CTL_LOG.renamed"
-    exec "$real_mv" "\$@"
-  fi
-  case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -9 "\$PPID" ;; esac
-  exit 1
-fi
 if test -n "\${FAKE_MV_FAIL2:-}" && [[ "\$last" == "\$FAKE_MV_FAIL2"* ]]; then
   echo "mv: No space left on device" >&2
   exit 1
@@ -187,16 +189,11 @@ if test -n "\${FAKE_MV_FAIL:-}" && test "\$last" = "\$FAKE_MV_FAIL" && test "\$(
 fi
 exec "$real_mv" "\$@"
 STUB
-# The stand-in rm fails for a path matching FAKE_RM_FAIL, and kills the
-# ti-release that called it, as the stand-in mv does, for the path FAKE_RM_KILL.
+# The stand-in rm fails for a path matching FAKE_RM_FAIL.
 real_rm=$(command -v rm)
 cat >"$work/path/rm" <<STUB
 #!/bin/bash
 for a in "\$@"; do
-  if test -n "\${FAKE_RM_KILL:-}" && test "\$a" = "\$FAKE_RM_KILL"; then
-    case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -9 "\$PPID" ;; esac
-    exit 1
-  fi
   if test -n "\${FAKE_RM_FAIL:-}" && [[ "\$a" == \$FAKE_RM_FAIL ]]; then
     echo "rm: cannot remove: Operation not permitted" >&2
     exit 1
@@ -217,7 +214,7 @@ fresh_server() {
   for p in $programs; do fake_program "$TI_PREFIX/bin/$p" "echo $p hand"; chmod 0755 "$TI_PREFIX/bin/$p"; done
   printf 'hand-build\n' >"$TI_PREFIX/bin/BUILD"
   : >"$work/ctl.log"
-  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy" "$work/ctl.log.renamed"
+  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy"
   : >"$work/gh.log"
   : >"$work/gh.log.verified"
   : >"$work/curl.log"
@@ -273,8 +270,49 @@ STUB
 chmod +x "$work/stub/ti-maintenance" "$work/stub/sleep"
 export TI_MAINTENANCE=$work/stub/ti-maintenance TI_RELEASE_SLEEP=$work/stub/sleep TI_RELEASE_NOW=120
 
+# Simulate interruptions inside the release shell without signalling another
+# process (docs/development.md, "Ending processes"). A power cut skips cleanup.
+# An exit just after the rename runs the real trap before the TAG note is written
+# (docs/manual/server.md, "Release state").
+interrupted_release() {
+  /bin/bash -c '
+    mv() {
+      local last=${*: -1}
+      if test "$last" = "${FAKE_EXIT_AFTER_MV:-}"; then
+        command mv "$@" || return 1
+        exit 99
+      fi
+      if test "$last" = "${FAKE_MV_KILL:-}"; then
+        # FAKE_MV_SIGNAL=TERM stands in for an orderly stop: instead of the
+        # rename the release gets TERM, so its own exit trap runs.
+        if test -z "${FAKE_MV_KILL_SECOND:-}" && test "${FAKE_MV_SIGNAL:-}" = TERM; then
+          kill -TERM "$$"
+          return 1
+        fi
+        if test -z "${FAKE_MV_KILL_SECOND:-}"; then trap - EXIT; exit 137; fi
+        unset FAKE_MV_KILL_SECOND
+      fi
+      command mv "$@"
+    }
+    rm() {
+      local arg
+      for arg in "$@"; do
+        if test "$arg" = "${FAKE_RM_KILL:-}"; then trap - EXIT; exit 137; fi
+      done
+      command rm "$@"
+    }
+    source "$0"
+  ' "$script" "$@"
+}
+
 # run ARGS...: the script's status; its output is in $work/out.
-run() { local s=0; rm -f "$work/ctl.log.lists"; "$script" "$@" >"$work/out" 2>&1 || s=$?; echo "$s"; }
+run() {
+  local s=0 release=$script
+  rm -f "$work/ctl.log.lists"
+  if test -n "${FAKE_EXIT_AFTER_MV:-}${FAKE_MV_KILL:-}${FAKE_RM_KILL:-}"; then release=interrupted_release; fi
+  "$release" "$@" >"$work/out" 2>&1 || s=$?
+  echo "$s"
+}
 installed() { tail -1 "$TI_PREFIX/bin/$1"; }
 state() { cat "$TI_PREFIX/releases/$1" 2>/dev/null || echo none; }
 nonzero() { test "$1" -ne 0 && echo nonzero || echo "$1"; }
@@ -285,6 +323,35 @@ all_are() { # description build: every program in bin is that build's
   expect "$1: BUILD" "$identity" "$(cat "$TI_PREFIX/bin/BUILD")"
   for p in $programs; do expect "$1: $p" "echo $p $2" "$(installed "$p")"; done
 }
+
+says() { grep -Fq -- "$2" "$work/out" || fail "$1 does not say '$2': $(cat "$work/out")"; }
+
+# A build saved by the six-program ti-release (marker "six", no
+# ti-gateway-heal or universe-rank: those were installed by provision.sh
+# services) is a valid build to upgrade from, roll back to and put back; every
+# program it lists is still checked (docs/manual/server.md, "Installing a
+# release").
+make_six() { # TAG: the saved build as the six-program ti-release kept it
+  local d=$TI_PREFIX/releases/$1
+  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
+  grep -v -e ti-gateway-heal -e universe-rank "$d/checksums.txt" >"$work/six" && mv "$work/six" "$d/checksums.txt"
+  printf 'six\n' >"$d/.programs"
+  rm -f "$d/.tags" "$d/shadow-replay.txt" "$d/shadow-replay.sha256"
+}
+
+# The six-program ti-release, installing a release built from the eight-name
+# list, keeps that release's whole checksums.txt but only its own six
+# programs: a listed ti-gateway-heal or universe-rank whose file is absent is
+# not carried, so the build is still valid to upgrade from, roll back to and
+# put back (docs/manual/server.md, "Installing a release").
+make_six_full_sums() { # TAG: the saved build with all eight checksum lines
+  local d=$TI_PREFIX/releases/$1
+  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
+  printf 'six\n' >"$d/.programs"
+  rm -f "$d/.tags" "$d/shadow-replay.txt" "$d/shadow-replay.sha256"
+}
+
+if section engine; then
 
 # Engine installation is an explicit fresh-run step (ADR 0027 §6;
 # docs/manual/server.md, Installing a release).
@@ -426,7 +493,6 @@ pair() {
   expect "$1: the engine" "echo ti-engine $2" "$(installed ti-engine)"
   expect "$1: operator" "echo operator $3" "$(installed operator)"
 }
-says() { grep -Fq -- "$2" "$work/out" || fail "$1 does not say '$2': $(cat "$work/out")"; }
 fresh_server
 expect "a plain release over another engine build" 0 "$(run v1.0.0)"
 pair "a plain release over another engine build" hand hand
@@ -734,6 +800,60 @@ grep -q "gh" "$work/out" || fail "the refusal without gh does not name gh: $(cat
 expect "bin untouched without gh" "echo ti-engine hand" "$(installed ti-engine)"
 not_current "no release recorded without gh" v1.0.0
 
+fi
+
+if section verification; then
+
+# Losing the shared lock must leave the new owner's pid in place, both
+# before and after the .replaced check (server.md, Installing a build).
+mkdir "$work/takeover"
+cat >"$work/takeover/cat" <<'STUB'
+#!/bin/bash
+lock=$TI_PREFIX/releases/.lock
+if test "${1:-}" = "$TI_PREFIX/releases/$TAKEOVER_AT" && test -f "$lock/pid"; then
+  echo 999999 >"$lock/pid"
+fi
+exec /bin/cat "$@"
+STUB
+cat >"$work/takeover/rm" <<'STUB'
+#!/bin/bash
+if test "$TAKEOVER_AT" = cleanup && test "${*: -1}" = "$TI_PREFIX/releases/.staging"; then
+  echo 999999 >"$TI_PREFIX/releases/.lock/pid"
+  cp -R "$TI_PREFIX/bin" "$TI_PREFIX/releases/.replaced"
+fi
+exec /bin/rm "$@"
+STUB
+# The release records are read through python3, so take over there too.
+cat >"$work/takeover/python3" <<STUB
+#!/bin/bash
+lock=\$TI_PREFIX/releases/.lock
+for arg in "\$@"; do
+  if test "\$arg" = "\$TI_PREFIX/releases/\$TAKEOVER_AT" && test -f "\$lock/pid"; then
+    echo 999999 >"\$lock/pid"
+  fi
+done
+exec "$(command -v python3)" "\$@"
+STUB
+chmod +x "$work/takeover/cat" "$work/takeover/rm" "$work/takeover/python3"
+for takeover in .replaced/TAG current cleanup; do
+  fresh_server
+  if test "$takeover" = .replaced/TAG; then mkdir -p "$TI_PREFIX/releases/.replaced"; fi
+  expect "rollback without a previous release" nonzero "$(nonzero "$(PATH=$work/takeover:$PATH TAKEOVER_AT=$takeover run --rollback)")"
+  grep -qx 999999 "$TI_PREFIX/releases/.lock/pid" || fail "release cleanup removed another installer's lock at $takeover"
+  if test "$takeover" = cleanup; then
+    diff -qr "$TI_PREFIX/bin" "$TI_PREFIX/releases/.replaced" || fail "release cleanup lost the new owner's saved build"
+  fi
+done
+
+# TERM while completing the same tag must leave the only saved build intact
+# (server.md, If a release fails part way).
+fresh_server
+expect "save an auto-only release" 0 "$(run --auto-only v1.0.0)"
+cp "$TI_PREFIX/releases/v1.0.0/.tags" "$work/auto-tags"
+expect "TERM between saved build renames" 143 "$(FAKE_MV_KILL=$TI_PREFIX/releases/v1.0.0 FAKE_MV_SIGNAL=TERM run v1.0.0 2>/dev/null)"
+cmp -s "$work/auto-tags" "$TI_PREFIX/releases/.replaced/.tags" || fail "TERM lost the saved auto-only build"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM skipped release cleanup"
+
 # The shadow-replay result blocks the engine and nothing else
 # (docs/manual/shadow-replay.md, "In the release and nightly on main"): --engine
 # installs only when the release's result is there, matches its checksum, is
@@ -1033,6 +1153,7 @@ expect "bin untouched by the refused release" "echo ti-engine v1.1.0" "$(install
 # The tag of the kept build is recorded beside it, and the refusal names it.
 expect "the kept build's tag is recorded beside it" v1.0.0 "$(cat "$TI_PREFIX/releases/.replaced/TAG" 2>/dev/null || echo none)"
 grep -q "(tag v1.0.0)" "$work/out" || fail "the refusal does not name the kept build's tag: $(cat "$work/out")"
+says "the kept build's folder is missing" "Stop and ask the owner to check it"
 
 # --status is read-only: it prints the tags and what is kept, takes no lock
 # and works while an engine unit is mid-restart.
@@ -1051,7 +1172,6 @@ mkdir "$TI_PREFIX/releases/.lock"
 echo 999999 >"$TI_PREFIX/releases/.lock/pid"
 # A stand-in /proc: a plain user cannot signal a root release, so liveness is
 # the pid's entry here and what its command line is.
-export TI_PROC=$work/proc
 rm -rf "$TI_PROC"; mkdir -p "$TI_PROC"
 expect "--status with a lock held" 0 "$(run --status)"
 grep -q "lock: held at $TI_PREFIX/releases/.lock" "$work/out" || fail "--status does not report the lock: $(cat "$work/out")"
@@ -1138,7 +1258,6 @@ done
 expect "--status with an unreadable command line" 0 "$(run --status)"
 grep -q "its command line cannot be read" "$work/out" || fail "--status does not say the command line cannot be read: $(cat "$work/out")"
 grep -q "belongs to the running release" "$work/out" || fail "--status calls a lock with an unreadable command line stale: $(cat "$work/out")"
-unset TI_PROC
 rm -rf "$TI_PREFIX/releases/.lock"
 expect "--status with no lock" 0 "$(run --status)"
 grep -q "lock: none" "$work/out" || fail "--status does not say the lock is clear: $(cat "$work/out")"
@@ -1175,6 +1294,10 @@ grep -q "another ti-release is running" "$work/out" || fail "the lock message is
 if grep -q "ALERT" "$work/out"; then fail "a false ALERT during a legitimate swap: $(cat "$work/out")"; fi
 test -d "$TI_PREFIX/releases/.replaced" && test -d "$TI_PREFIX/releases/.lock" || fail "the refused run disturbed the lock or .replaced"
 rm -rf "$TI_PREFIX/releases/.lock" "$TI_PREFIX/releases/.replaced"
+
+fi
+
+if section rollback; then
 
 # Initial snapshots restore only valid one-line BUILD identities
 # (docs/manual/server.md, Installing a build).
@@ -1312,13 +1435,34 @@ all_are "bin untouched over a damaged current build" v1.1.0
 if grep -q '^restart' "$work/ctl.log"; then fail "rollback restarted the dashboard over a damaged current build"; fi
 grep -q "v1.1.0" "$work/out" || fail "the refusal does not name the current build: $(cat "$work/out")"
 
+# A tagged build cannot claim the older releases' missing-program exceptions
+# (server.md, Installing a release).
+fresh_server
+expect "install a tagged build" 0 "$(run v1.0.0)"
+saved=$TI_PREFIX/releases/v1.0.0
+initial=$TI_PREFIX/releases/initial
+expect "inventory accepts the hand-installed build" 0 "$(run --programs "$initial")"
+rm "$saved/universe-rank"
+mv "$saved/.tags" "$saved/shadow-replay.txt" "$saved/shadow-replay.sha256" "$work/"
+for record in .tags shadow-replay.txt shadow-replay.sha256; do
+  mv "$work/$record" "$saved/"
+  rm "$saved/.programs"
+  expect "inventory refuses $record without a marker" nonzero "$(nonzero "$(run --programs "$saved")")"
+  echo six >"$saved/.programs"
+  expect "inventory refuses $record with a six marker" nonzero "$(nonzero "$(run --programs "$saved")")"
+  mv "$saved/$record" "$initial/"
+  expect "inventory refuses $record in initial" nonzero "$(nonzero "$(run --programs "$initial")")"
+  rm "$initial/$record"
+done
+
 # A build saved before ti-gateway-start joined the release (five programs, no
 # marker) is still valid for an upgrade, but it is not rolled back to: its
 # ti-reporter does not know the flags the installed reporter unit passes. A
 # build saved with the sixth program carries a marker, so one that loses the
 # starter's checksum line is damaged, not old.
 make_five() { # TAG: the saved build as an older ti-release kept it
-  rm -f "$TI_PREFIX/releases/$1/ti-gateway-start" "$TI_PREFIX/releases/$1/.programs" "$TI_PREFIX/releases/$1/.tags"
+  local d=$TI_PREFIX/releases/$1
+  rm -f "$d/ti-gateway-start" "$d/.programs" "$d/.tags" "$d/shadow-replay.txt" "$d/shadow-replay.sha256"
   grep -v ti-gateway-start "$TI_PREFIX/releases/$1/checksums.txt" >"$work/five" && mv "$work/five" "$TI_PREFIX/releases/$1/checksums.txt"
 }
 fresh_server
@@ -1441,18 +1585,6 @@ grep -v ti-gateway-start "$work/rel/v1.3.0/checksums.txt" >"$work/five" && mv "$
 expect "a freshly fetched release without the sixth program is refused" nonzero "$(nonzero "$(run --engine v1.3.0)")"
 make_release v1.3.0
 
-# A build saved by the six-program ti-release (marker "six", no
-# ti-gateway-heal or universe-rank: those were installed by provision.sh
-# services) is a valid build to upgrade from, roll back to and put back; every
-# program it lists is still checked (docs/manual/server.md, "Installing a
-# release").
-make_six() { # TAG: the saved build as the six-program ti-release kept it
-  local d=$TI_PREFIX/releases/$1
-  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
-  grep -v -e ti-gateway-heal -e universe-rank "$d/checksums.txt" >"$work/six" && mv "$work/six" "$d/checksums.txt"
-  printf 'six\n' >"$d/.programs"
-  rm -f "$d/.tags"
-}
 # A rollback to it puts back the ti-gateway-heal and universe-rank that were
 # installed before the upgrade, and drops the kept copies once put back.
 fresh_server
@@ -1479,9 +1611,18 @@ make_six v1.0.0
 expect "rollback to a six-program build before the failed rollback succeeds" 0 "$(run --rollback)"
 fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal provisioned"
 fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank provisioned"
-fake_program "$TI_PREFIX/releases/v1.1.0/ti-dashboard" "echo BAD"
-(cd "$TI_PREFIX/releases/v1.1.0" && : >checksums.txt && for p in $programs; do printf '%s  %s\n' "$(sha "$p")" "$p" >>checksums.txt; done)
+saved=$TI_PREFIX/releases/v1.1.0
+fake_program "$saved/ti-dashboard" "echo BAD"
+digest=$(sha "$saved/ti-dashboard")
+awk -v digest="$digest" '$2 == "ti-dashboard" { $1 = digest } { print }' "$saved/checksums.txt" >"$work/sums"
+mv "$work/sums" "$saved/checksums.txt"
+awk -v digest="$digest" '$1 == "ti-dashboard" { $3 = digest } { print }' "$saved/.tags" >"$work/tags"
+mv "$work/tags" "$saved/.tags"
+: >"$work/ctl.log"
 expect "a rollback from a six-program build whose dashboard fails is refused" nonzero "$(nonzero "$(run --rollback)")"
+expect "the rollback checks both the failing and restored dashboards" 2 \
+  "$(awk '/^restart ti-dashboard$/ { starts++ } /^is-active --quiet ti-dashboard$/ { checked[starts] = 1 } END { print length(checked) }' "$work/ctl.log")"
+says "the failed rollback" "the programs from the kept build v1.0.0 were put back"
 expect "the failed rollback puts the installed ti-gateway-heal back" "echo ti-gateway-heal provisioned" "$(installed ti-gateway-heal)"
 expect "the failed rollback puts the installed universe-rank back" "echo universe-rank provisioned" "$(installed universe-rank)"
 expect "the failed rollback puts the six-program reporter back" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
@@ -1591,17 +1732,6 @@ expect "the previous ti-gateway-heal is put back after the failed upgrade" "echo
 expect "the previous universe-rank is put back after the failed upgrade" "echo universe-rank previous" "$(installed universe-rank)"
 expect "the six-program reporter is put back after the failed upgrade" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
 
-# The six-program ti-release, installing a release built from the eight-name
-# list, keeps that release's whole checksums.txt but only its own six
-# programs: a listed ti-gateway-heal or universe-rank whose file is absent is
-# not carried, so the build is still valid to upgrade from, roll back to and
-# put back (docs/manual/server.md, "Installing a release").
-make_six_full_sums() { # TAG: the saved build with all eight checksum lines
-  local d=$TI_PREFIX/releases/$1
-  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
-  printf 'six\n' >"$d/.programs"
-  rm -f "$d/.tags"
-}
 fresh_server
 run --engine v1.0.0 >/dev/null
 make_six_full_sums v1.0.0
@@ -1828,6 +1958,10 @@ if command -v actionlint >/dev/null 2>&1; then
   (cd "$repo" && actionlint .github/workflows/release-tag.yml) || fail "actionlint rejects the tag workflow"
 fi
 
+fi
+
+if section maintenance; then
+
 # The maintenance window (docs/manual/server.md, "Installing a release"): a
 # release opens a window sized to its own worst case, waits for the 1-to-3
 # minutes after a 5-minute mark so no reporter firing lands on a program being
@@ -1957,14 +2091,12 @@ export TI_UNIT_DIR=$work/units
 for known in none ti-cpu-steal ti-network-watchdog both; do
   rm -f "$work/units/ti-reporter@.service"
   fresh_server
-  expect "a first release" 0 "$(run --engine v1.0.0)"
-  expect "a second release" 0 "$(run --engine v1.1.0)"
-  kept=$TI_PREFIX/releases/v1.0.0
   text=$known
   if test "$known" = both; then text="ti-cpu-steal|ti-network-watchdog"; fi
-  fake_program "$kept/ti-reporter" "echo ti-reporter v1.0.0 $text"
-  { grep -v ' ti-reporter$' "$kept/checksums.txt"; printf '%s  ti-reporter\n' "$(sha "$kept/ti-reporter")"; } >"$work/sums"
-  mv "$work/sums" "$kept/checksums.txt"
+  fake_program "$work/rel/v1.0.0/ti-reporter" "echo ti-reporter v1.0.0 $text"
+  reseal v1.0.0
+  expect "a first release" 0 "$(run --engine v1.0.0)"
+  expect "a second release" 0 "$(run --engine v1.1.0)"
   printf '[Service]\nExecStart=/x/ti-reporter -resolve-units ti-memory.service,%s\n' "$watch_units" >"$work/units/ti-reporter@.service"
   if test "$known" = both; then
     expect "a rollback to a reporter that knows the watch units" 0 "$(run --rollback)"
@@ -1973,11 +2105,13 @@ for known in none ti-cpu-steal ti-network-watchdog both; do
   expect "a rollback to a reporter that knows $known of the watch units" 1 "$(run --rollback)"
   grep -q 'its ti-reporter does not know' "$work/out" || fail "the watch-unit refusal does not say why: $(cat "$work/out")"
   expect "the refused rollback changed nothing" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
-  # With no current build recorded, the refusal names no tag to go back to.
+  # Without current, previous alone stops rollback before anything changes
+  # (docs/manual/server.md, "Release state").
   rm "$TI_PREFIX/releases/current"
   expect "a rollback with no current build" 1 "$(run --rollback)"
-  grep -q "current build's folder is missing" "$work/out" || fail "the refusal with no current build does not say so: $(cat "$work/out")"
+  says "a rollback with no current build" "current is missing but previous exists"
 done
+make_release v1.0.0
 # Installing a tag by name has the same check, made before anything changes: an
 # older tag is refused, also as a server's first release, and a newer one that
 # knows the names installs.
@@ -2010,7 +2144,9 @@ fresh_server
 expect "a first release" 0 "$(run --engine v1.0.0)"
 expect "a second release" 0 "$(run --engine v1.1.0)"
 expect "a rollback with the older reporter unit" 0 "$(run --rollback)"
-unset TI_UNIT_DIR
+export TI_UNIT_DIR=$work/no-units
+
+fi
 
 # Installing by class and the tag each program is on (docs/manual/server.md,
 # "Installing by class").
@@ -2046,6 +2182,25 @@ asks() {
 }
 wednesday=2026-12-16T16:00:00Z saturday=2026-12-19T16:00:00Z
 auto_names=$(xargs <<<"$auto") weekend_names=$(xargs <<<"$weekend")
+
+old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
+
+if section classes; then
+
+# A held-back program cannot claim the incoming tag with its older digest
+# (server.md, Installing by class).
+fresh_server
+expect "install the weekend programs" 0 "$(run v1.0.0)"
+expect "hold back the weekend programs" 0 "$(run --auto-only v1.1.0)"
+saved=$TI_PREFIX/releases/v1.1.0
+awk '$1 == "ti-gateway-heal" { $2 = "v1.3.0" } { print }' "$saved/.tags" >"$work/relabelled"
+mv "$work/relabelled" "$saved/.tags"
+expect "held-back program claims the incoming tag" 1 "$(run --auto-only v1.3.0)"
+says "held-back program claims the incoming tag" "the tag list $TI_PREFIX/releases/.staging/.tags is damaged"
+test ! -e "$TI_PREFIX/releases/v1.3.0" || fail "published a build with contradictory tags"
+expect "current after refusing contradictory tags" v1.1.0 "$(state current)"
+expect "previous after refusing contradictory tags" v1.0.0 "$(state previous)"
+on "after refusing contradictory tags" v1.1.0 v1.0.0
 
 # A weekday install moves the auto class and leaves the rest; the weekend
 # programs stay due until Saturday's install of the same tag.
@@ -2123,7 +2278,6 @@ done
 # A server from before the tags: the release's own programs are known by their
 # checksums, and the hand-built engine and operator are unknown. A program that
 # is not the recorded build's is unknown too, so the decision refuses.
-old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
 fresh_server
 run v1.0.0 >/dev/null
 run v1.1.0 >/dev/null
@@ -2341,6 +2495,467 @@ for at in current moved; do
     test ! -e "$TI_PREFIX/releases/v1.1.0/$kept" || fail "a rollback writes $at with the used copy $kept still there"
   done
 done
+
+fi
+
+# The mark is on disk before the first program is replaced, and everything a
+# finished run leaves is on disk before the mark goes, so a power cut never
+# leaves replaced programs without it (docs/manual/server.md, "Installing by
+# class"). The stand-in sync logs, for each path, "PATH REPORTER MARK CURRENT":
+# the installed reporter's build, whether the mark is there, and the current
+# build at that moment. It fails for a line matching FAKE_SYNC_FAIL.
+mkdir -p "$work/shim3"
+cat >"$work/shim3/sync" <<'SHIM'
+#!/bin/bash
+if test "${1:-}" = --help; then echo 'Usage: sync [OPTION] [FILE]...'; exit 0; fi
+test $# -gt 0 || { echo "sync with no path" >>"$FAKE_SYNC_LOG"; exit 0; }
+s=0
+for a in "$@"; do
+  test -e "$a" || { echo "sync: no $a" >&2; s=1; }
+  now=$(tail -1 "$TI_PREFIX/bin/ti-reporter"); mark=unmarked
+  if test -e "$TI_PREFIX/releases/installing"; then mark=marked; fi
+  line="${a#"$TI_PREFIX"/} ${now##* } $mark $(cat "$TI_PREFIX/releases/current" 2>/dev/null)"
+  echo "$line" >>"$FAKE_SYNC_LOG"
+  # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
+  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]]; then echo "sync: error syncing $a" >&2; s=1; fi
+done
+exit "$s"
+SHIM
+chmod +x "$work/shim3/sync"
+export FAKE_SYNC_LOG=$work/sync.log
+synced() { : >"$FAKE_SYNC_LOG"; PATH="$work/shim3:$PATH" run "$@"; }
+flushed() { grep -qxF -- "$2" "$FAKE_SYNC_LOG" || fail "$1: never flushed as '$2'"; }
+marked() { test -e "$TI_PREFIX/releases/installing" && echo marked || echo unmarked; }
+
+if section state; then
+
+# A failed first snapshot leaves evidence that blocks a blind retry
+# (docs/manual/server.md, "Release state").
+fresh_server
+release_dir=$TI_PREFIX/releases
+expect "first snapshot flush" 1 "$(FAKE_SYNC_FAIL='releases/initial *' synced v1.0.0)"
+says "first snapshot flush" "$release_dir/initial was left"
+says "first snapshot flush" "sudo ti-release --status before retrying"
+test -d "$release_dir/initial" || fail "first snapshot was lost"
+expect "retry after failed snapshot" 1 "$(run v1.0.0)"
+says "retry after failed snapshot" "current and previous are missing but a saved build exists"
+all_are "failed first snapshot" hand
+
+fresh_server
+expect "snapshot directory flush after rename" 1 "$(FAKE_SYNC_FAIL='releases hand unmarked initial' synced v1.0.0)"
+expect "snapshot already published" initial "$(state current)"
+says "snapshot directory flush after rename" "current may already name initial"
+says "snapshot directory flush after rename" "sudo ti-release --status before retrying"
+if grep -q 'retries are refused' "$work/out"; then fail "snapshot promises refusal after rename"; fi
+all_are "snapshot directory flush after rename" hand
+
+# Reinstalling the previous tag as a whole release must preserve its original
+# split across classes if recording the move fails (docs/manual/server.md,
+# "Installing by class" and "Release state").
+fresh_server
+expect "prepare weekend programs" 0 "$(run v1.0.0)"
+expect "prepare split build" 0 "$(run --auto-only v1.1.0)"
+expect "keep split build for rollback" 0 "$(run v1.3.0)"
+cp -R "$release_dir/v1.1.0" "$work/split"
+cp -R "$TI_PREFIX" "$work/before-reinstall"
+expect "previous.new flush on reinstall" 1 "$(FAKE_SYNC_FAIL='releases/previous.new *' synced v1.1.0)"
+says "previous.new flush on reinstall" "could not record"
+says "previous.new flush on reinstall" "$release_dir/.replaced"
+expect "current after failed flush" v1.3.0 "$(state current)"
+expect "previous after failed flush" v1.1.0 "$(state previous)"
+expect "unfinished after failed flush" marked "$(marked)"
+expect "rollback tag kept" v1.1.0 "$(cat "$release_dir/.replaced/TAG")"
+for f in .tags .starter-installed .ti-gateway-heal-installed .starter-installed.sha256 .ti-gateway-heal-installed.sha256; do
+  cmp -s "$work/split/$f" "$release_dir/.replaced/$f" || fail "previous.new flush lost $f"
+done
+expect "kept rollback build blocks retry" 1 "$(run v1.3.0)"
+says "kept rollback build blocks retry" "$release_dir/.replaced"
+says "kept rollback build blocks retry" "Do not move .replaced onto"
+says "kept rollback build blocks retry" "Keep both"
+test -f "$release_dir/v1.1.0/.tags" || fail "retry lost the new build"
+
+# Only after confirming previous still names the split build, park the
+# replacement out of the way and restore the original to the vacant name.
+mv "$release_dir/v1.1.0" "$release_dir/.aside-new-v1.1.0"
+mv "$release_dir/.replaced" "$release_dir/v1.1.0"
+expect "finish current after restoring split previous" 0 "$(run v1.3.0)"
+expect "rollback to restored split previous" 0 "$(run --rollback)"
+on "restored split previous" v1.1.0 v1.0.0
+test -f "$release_dir/.aside-new-v1.1.0/.tags" || fail "parked replacement was lost"
+
+for at in rename final-flush; do
+  fresh_server
+  cp -R "$work/before-reinstall/." "$TI_PREFIX"
+  if test "$at" = rename; then
+    expect "exit after replacement rename" 99 "$(FAKE_EXIT_AFTER_MV=$release_dir/.replaced run v1.1.0)"
+    expect "exit before recording" v1.3.0 "$(state current)"
+    expect "exit preserves previous" v1.1.0 "$(state previous)"
+    test ! -e "$release_dir/.replaced/TAG" || fail "exit came after writing TAG"
+    test ! -e "$release_dir/.lock" || fail "exit did not run the exit trap"
+  else
+    expect "replacement final flush" 1 "$(FAKE_SYNC_FAIL='releases/v1.1.0/ti-reporter v1.1.0 marked v1.1.0' synced v1.1.0)"
+    says "replacement final flush" "$release_dir/.replaced"
+    expect "replacement recorded before final flush" v1.1.0 "$(state current)"
+    test -f "$release_dir/v1.1.0/.tags" || fail "final flush lost replacement"
+  fi
+  expect "$at unfinished" marked "$(marked)"
+  for f in .tags .starter-installed .ti-gateway-heal-installed; do
+    cmp -s "$work/split/$f" "$release_dir/.replaced/$f" || fail "$at lost original $f"
+  done
+done
+
+# A temporary name left as a link must never redirect a state write: like
+# any link directly in releases it is refused (docs/manual/server.md,
+# "Release state").
+fresh_server
+expect "install before linked temporary records" 0 "$(run v1.0.0)"
+for name in current previous; do
+  echo preserve >"$work/$name.target"
+  ln -s "$work/$name.target" "$release_dir/$name.new"
+done
+expect "install over linked temporary records" 1 "$(run v1.1.0)"
+says "install over linked temporary records" "malformed $release_dir/current.new"
+says "install over linked temporary records" "nothing changed"
+for name in current previous; do
+  expect "$name target" preserve "$(cat "$work/$name.target")"
+  test -f "$release_dir/$name" && test ! -L "$release_dir/$name" || fail "published a link as $name"
+done
+
+# A bad record must never turn an upgrade into a first install or cost a
+# rollback build (docs/manual/server.md, "Release state"). Compare names,
+# modes, inodes and contents so even replacing a record with the same text shows up.
+server_files() {
+  (cd "$TI_PREFIX" && { find . -exec ls -ldi {} + | awk '{print $1, $2, $NF}'; find . -type f -exec cksum {} +; } | sort)
+}
+fresh_server
+expect "prepare release state" 0 "$(run v1.0.0)"
+rm -r "$release_dir/v1.0.0"
+server_files >"$work/before"
+expect "rollback without the current folder" 1 "$(run --rollback)"
+says "rollback without the current folder" "the current build's folder is missing"
+server_files >"$work/after"
+cmp -s "$work/before" "$work/after" || fail "rollback without the current folder changed the server"
+
+fresh_server
+expect "prepare saved releases" 0 "$(run v1.0.0)"
+cp -R "$work/rel/v1.1.0" "$release_dir/v1.1.0"
+mkdir "$release_dir/.staging"
+echo unfinished >"$release_dir/.staging/note"
+cp -R "$TI_PREFIX" "$work/saved-server"
+# Inject I/O errors even when the test runs as root
+# (docs/manual/server.md, "Release state").
+export REAL_PYTHON
+REAL_PYTHON=$(command -v python3)
+cat >"$work/path/python3" <<'STUB'
+#!/bin/bash
+if test -n "${FAIL_RECORD:-}" && test "${4:-}" = "$FAIL_RECORD"; then
+  code=$(printf '%s\n' "$3" | sed "s/$FAIL_AT(/fail_io(/g")
+  exec "$REAL_PYTHON" "$1" "$2" "def fail_io(*args, **kwargs): raise OSError('disk error')
+$code" "${@:4}"
+fi
+exec "$REAL_PYTHON" "$@"
+STUB
+chmod +x "$work/path/python3"
+# Fail a read instead of blocking the rehearsal on a FIFO.
+real_awk=$(command -v awk)
+cat >"$work/path/awk" <<STUB
+#!/bin/bash
+if [[ \${*: -1} == */.tags ]] && test -p "\${*: -1}"; then
+  echo "read FIFO" >>"$work/fifo-read"
+  exit 1
+fi
+exec "$real_awk" "\$@"
+STUB
+chmod +x "$work/path/awk"
+for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat linked-moved linked-moved-rollback linked-moved-next linked-moved-next-rollback moved-read moved-next-read installing-read linked-entry newline-entry engine-pending-stat engine-snapshot-link engine-snapshot-file engine-before-link open-current-tags read-current-tags tags-open tags-read \
+    installing-link neither linked-build damaged-build dangling-auto dangling-rollback linked-mark mark-stat \
+    listing build-stat releases-file releases-dangling releases-linked orphan-marker \
+    replaced-stat replaced-file replaced-link replaced-dangling tags-stat tags-link tags-dangling tags-fifo current-fifo \
+    from to truncated header-nul directory garbage two-lines extra-newline empty symlink dangling dots overlong nul previous rollback missing saved initial \
+    open-current read-current open-previous read-previous read-alone; do
+  fresh_server
+  cp -R "$work/saved-server/." "$TI_PREFIX"
+  what="release state: $bad"
+  args=(v1.3.0)
+  reason="malformed $release_dir/current"
+  export FAIL_RECORD='' FAIL_AT=''
+  case $bad in
+    linked-current | linked-previous | stat-current | stat-previous)
+      name=${bad#*-}
+      folder=$release_dir/$(state "$name")
+      if [[ $bad == linked-* ]]; then
+        mv "$folder" "$TI_PREFIX/outside"
+        ln -s "$TI_PREFIX/outside" "$folder"
+      else
+        FAIL_RECORD=$folder FAIL_AT=os.lstat
+      fi
+      if test "$name" = previous; then args=(--rollback); fi
+      reason="malformed $folder" ;;
+    from | to | truncated | header-nul | installing-link | neither | linked-build | damaged-build | tags-*)
+      cp "$release_dir/current" "$release_dir/previous"
+      echo preserve >"$TI_PREFIX/.starter-installed"
+      case $bad in
+        from) header='.. v1.0.0 1' ;;
+        to) header='v1.0.0 .. 1' ;;
+        truncated) header='v1.0.0 1' ;;
+        header-nul) header='v1.0.0 v1.1.0\000 1' ;;
+        neither) header='v1.1.0 v1.3.0 1' ;;
+        *) header='v1.0.0 v1.1.0 1' ;;
+      esac
+      printf '%b\nti-reporter\n' "$header" >"$release_dir/installing"
+      case $bad in
+        installing-link)
+          mv "$release_dir/installing" "$TI_PREFIX/list"
+          ln -s "$TI_PREFIX/list" "$release_dir/installing" ;;
+        tags-*)
+          cp -R "$work/split/." "$release_dir/v1.1.0"
+          metadata=$release_dir/v1.1.0/.tags
+          case $bad in
+            tags-open) FAIL_RECORD=$metadata FAIL_AT=os.open ;;
+            tags-read) FAIL_RECORD=$metadata FAIL_AT=f.read ;;
+            tags-stat) FAIL_RECORD=$metadata FAIL_AT=os.lstat ;;
+            tags-link) mv "$metadata" "$TI_PREFIX/list"; ln -s "$TI_PREFIX/list" "$metadata" ;;
+            tags-dangling) rm "$metadata"; ln -s missing "$metadata" ;;
+            tags-fifo) rm "$metadata"; mkfifo "$metadata" ;;
+          esac ;;
+        linked-build | damaged-build)
+          echo preserve >"$release_dir/v1.1.0/.starter-installed"
+          echo preserve >"$release_dir/v1.1.0/.starter-installed.sha256"
+          if test "$bad" = linked-build; then
+            mv "$release_dir/v1.1.0" "$TI_PREFIX/outside"
+            ln -s "$TI_PREFIX/outside" "$release_dir/v1.1.0"
+          else
+            echo damaged >"$release_dir/v1.1.0/ti-reporter"
+          fi ;;
+      esac
+      reason="malformed $release_dir/installing"
+      if test "$bad" = linked-build; then reason="malformed $release_dir/v1.1.0"; fi ;;
+    current-fifo)
+      reason="malformed $release_dir/v1.0.0/.tags"
+      rm "$release_dir/v1.0.0/.tags"
+      mkfifo "$release_dir/v1.0.0/.tags"
+      args=(v1.0.0) ;;
+    replaced-*)
+      reason="malformed $release_dir/.replaced"
+      case $bad in
+        replaced-stat) cp -R "$work/split" "$release_dir/.replaced"; FAIL_RECORD=$release_dir/.replaced FAIL_AT=os.lstat ;;
+        replaced-file) echo preserve >"$release_dir/.replaced" ;;
+        replaced-link) ln -s v1.0.0 "$release_dir/.replaced" ;;
+        replaced-dangling) ln -s missing "$release_dir/.replaced" ;;
+      esac ;;
+    orphan-marker | orphan-moved | moved-stat)
+      rm "$release_dir/current" "$release_dir/previous"
+      rm -r "$release_dir/initial" "$release_dir"/v*
+      case $bad in
+        orphan-marker)
+          printf 'v1.0.0 v1.1.0 1\nti-reporter\n' >"$release_dir/installing"
+          cp "$work/rel/v1.1.0/ti-reporter" "$TI_PREFIX/bin/ti-reporter"
+          reason="current and previous are missing but installing exists" ;;
+        orphan-moved) reason="current and previous are missing but moved exists" ;;
+        moved-stat)
+          FAIL_RECORD=$release_dir/moved FAIL_AT=os.lstat
+          reason="malformed $FAIL_RECORD" ;;
+      esac ;;
+    linked-moved | linked-moved-rollback)
+      # A well-formed list reached through a link is still refused: it may
+      # name other programs than the move between these two builds.
+      mv "$release_dir/moved" "$TI_PREFIX/list"
+      ln -s "$TI_PREFIX/list" "$release_dir/moved"
+      if test "$bad" = linked-moved-rollback; then args=(--rollback); fi
+      reason="malformed $release_dir/moved" ;;
+    linked-moved-next | linked-moved-next-rollback)
+      # Recovery would read the next list through the link and rename it
+      # into moved, in any mode (docs/manual/server.md, "Release state").
+      cp "$release_dir/moved" "$TI_PREFIX/list"
+      ln -s "$TI_PREFIX/list" "$release_dir/moved.next"
+      if test "$bad" = linked-moved-next-rollback; then args=(--rollback); fi
+      reason="malformed $release_dir/moved.next" ;;
+    moved-read | moved-next-read)
+      # A list that cannot be read must not read as absent.
+      FAIL_RECORD=$release_dir/moved FAIL_AT=f.read
+      if test "$bad" = moved-next-read; then
+        cp "$release_dir/moved" "$release_dir/moved.next"
+        FAIL_RECORD=$release_dir/moved.next
+      fi
+      reason="malformed $FAIL_RECORD" ;;
+    dangling-auto | dangling-rollback | linked-mark | mark-stat)
+      case $bad in
+        dangling-auto) args=(--auto-only v1.3.0) ;;
+        dangling-rollback) args=(--rollback) ;;
+        linked-mark) ln -s moved "$release_dir/installing" ;;
+        mark-stat) FAIL_RECORD=$release_dir/installing FAIL_AT=os.lstat ;;
+      esac
+      if [[ $bad == dangling-* ]]; then ln -s missing "$release_dir/installing"; fi
+      reason="malformed $release_dir/installing" ;;
+    listing | build-stat)
+      rm "$release_dir/current" "$release_dir/previous" "$release_dir/moved"
+      rm -r "$release_dir/initial"
+      FAIL_RECORD=$release_dir
+      if test "$bad" = listing; then FAIL_AT=os.scandir; else FAIL_AT=entry.stat; fi
+      reason="cannot check saved builds in $release_dir" ;;
+    releases-file | releases-dangling | releases-linked)
+      mv "$release_dir" "$TI_PREFIX/saved"
+      reason="$release_dir is a symbolic link"
+      case $bad in
+        releases-file) echo preserve >"$release_dir"; reason="$release_dir is not a directory" ;;
+        releases-dangling) ln -s missing "$release_dir" ;;
+        releases-linked)
+          mkdir "$TI_PREFIX/saved/unrelated"
+          echo preserve >"$TI_PREFIX/saved/unrelated/note"
+          ln -s saved "$release_dir" ;;
+      esac ;;
+    directory) rm "$release_dir/current"; mkdir "$release_dir/current" ;;
+    garbage) chmod 0700 "$release_dir"; echo nonsense >"$release_dir/current" ;;
+    two-lines) printf 'v1.0.0\nv1.1.0\n' >"$release_dir/current" ;;
+    extra-newline) printf 'v1.0.0\n\n' >"$release_dir/current" ;;
+    empty) : >"$release_dir/current" ;;
+    symlink) mv "$release_dir/current" "$release_dir/tag"; ln -s tag "$release_dir/current" ;;
+    dangling) rm "$release_dir/current"; ln -s missing "$release_dir/current" ;;
+    dots) echo v1..0 >"$release_dir/current" ;;
+    overlong) printf 'v%064d\n' 1 >"$release_dir/current" ;;
+    nul) printf 'v1.0.0\000\n' >"$release_dir/current" ;;
+    previous | rollback)
+      reason="malformed $release_dir/previous"
+      printf 'initial\n\n' >"$release_dir/previous"
+      if test "$bad" = rollback; then args=(--rollback); fi ;;
+    missing) rm "$release_dir/current"; reason="current is missing but previous exists" ;;
+    saved | initial)
+      rm "$release_dir/current" "$release_dir/previous" "$release_dir/moved"
+      if test "$bad" = saved; then rm -r "$release_dir/initial"; else rm -r "$release_dir"/v*; fi
+      reason="current and previous are missing but a saved build exists" ;;
+    open-* | read-*)
+      name=${bad#*-}
+      if test "$name" = alone; then name=current; rm "$release_dir/previous"; fi
+      if test "$name" = current-tags; then name=v1.0.0/.tags; fi
+      FAIL_RECORD=$release_dir/$name
+      if [[ $bad == open-* ]]; then FAIL_AT=os.open; else FAIL_AT=f.read; fi
+      reason="malformed $FAIL_RECORD" ;;
+    installing-read)
+      # A mark that cannot be read to the end must not read as no list
+      # (docs/manual/server.md, "Release state").
+      printf 'v1.0.0 v1.1.0 1\nti-reporter\n' >"$release_dir/installing"
+      FAIL_RECORD=$release_dir/installing FAIL_AT=f.read
+      reason="malformed $FAIL_RECORD" ;;
+    linked-entry)
+      # A stray link beside the builds would be followed by the prune's
+      # rm -rf, so any link directly in releases is refused.
+      mkdir "$TI_PREFIX/elsewhere"
+      echo preserve >"$TI_PREFIX/elsewhere/note"
+      ln -s "$TI_PREFIX/elsewhere" "$release_dir/v0.9.0"
+      reason="malformed $release_dir/v0.9.0" ;;
+    newline-entry)
+      # A link whose name is only a newline is refused like any other.
+      mkdir "$TI_PREFIX/elsewhere"
+      echo preserve >"$TI_PREFIX/elsewhere/note"
+      ln -s "$TI_PREFIX/elsewhere" "$release_dir/"$'\n'
+      reason="malformed $release_dir/\\n" ;;
+    engine-snapshot-link | engine-snapshot-file | engine-before-link)
+      # The engine snapshot put back after an unfinished install is never
+      # reached through a link, nor taken from a file in its place.
+      mkdir -p "$TI_PREFIX/foreign/initial"
+      cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$TI_PREFIX/foreign/initial/"
+      printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$TI_PREFIX/foreign/initial/checksums.txt"
+      : >"$TI_PREFIX/foreign/pending"
+      reason="malformed $release_dir/.engine-before/initial"
+      case $bad in
+        engine-snapshot-link)
+          mkdir "$release_dir/.engine-before"
+          : >"$release_dir/.engine-before/pending"
+          ln -s "$TI_PREFIX/foreign/initial" "$release_dir/.engine-before/initial" ;;
+        engine-snapshot-file)
+          mkdir "$release_dir/.engine-before"
+          : >"$release_dir/.engine-before/pending"
+          echo preserve >"$release_dir/.engine-before/initial" ;;
+        engine-before-link)
+          ln -s "$TI_PREFIX/foreign" "$release_dir/.engine-before"
+          reason="malformed $release_dir/.engine-before" ;;
+      esac ;;
+    engine-pending-stat)
+      # The engine snapshot's pending mark is never taken as absent.
+      mkdir -p "$release_dir/.engine-before"
+      FAIL_RECORD=$release_dir/.engine-before/pending FAIL_AT=os.lstat
+      reason="malformed $FAIL_RECORD" ;;
+  esac
+  server_files >"$work/before"
+  expect "$what: refusal" nonzero "$(nonzero "$(run "${args[@]}")")"
+  says "$what" "$reason"
+  if grep -q 'another ti-release is running' "$work/out"; then fail "$what: reported a stale lock"; fi
+  says "$what" "nothing changed"
+  says "$what" "Check"
+  expect "$what: --status" 0 "$(run --status)"
+  says "$what: --status" "$reason"
+  if [[ $bad == *-previous ]] && grep -q 'operator: held back, not .*installed by hand' "$work/out"; then
+    fail "$what: --status used the rejected initial folder"
+  fi
+  "$script" --installed >"$work/out" 2>"$work/err" || fail "$what: --installed failed"
+  grep -Fq "$reason" "$work/err" || fail "$what: --installed did not explain '$reason' on stderr"
+  expect "$what: program tags" "$(for p in $programs; do echo "$p unknown"; done)" "$(cat "$work/out")"
+  server_files >"$work/after"
+  cmp -s "$work/before" "$work/after" || fail "$what: installed programs, kept builds or records changed"
+  if test -e "$work/fifo-read"; then fail "$what: attempted to read a FIFO"; rm "$work/fifo-read"; fi
+  test ! -s "$work/curl.log" || fail "$what: started a download"
+  if grep -Eq '^(restart|MAINT)' "$work/ctl.log"; then fail "$what: restarted a unit or used maintenance"; fi
+done
+unset FAIL_RECORD FAIL_AT
+rm "$work/path/python3" "$work/path/awk"
+
+# A plain rollback whose move list names no program it puts back (only the
+# engine pair, say) is refused, not reported as a rollback that changed
+# nothing (docs/manual/server.md, "Release state").
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+printf 'v1.0.0 v1.1.0 1\nti-engine\n' >"$release_dir/moved"
+server_files >"$work/before"
+expect "rollback of an engine-only list" 1 "$(run --rollback)"
+says "rollback of an engine-only list" "names no auto or weekend program"
+says "rollback of an engine-only list" "nothing changed"
+server_files >"$work/after"
+cmp -s "$work/before" "$work/after" || fail "rollback of an engine-only list changed the server"
+# With --engine too: the records would swap while every application program
+# stayed on the current build.
+expect "engine rollback of an engine-only list" 1 "$(run --engine --rollback)"
+says "engine rollback of an engine-only list" "names no auto or weekend program"
+says "engine rollback of an engine-only list" "nothing changed"
+server_files >"$work/after"
+cmp -s "$work/before" "$work/after" || fail "engine rollback of an engine-only list changed the server"
+
+# A destination tag that is a link, or not a directory, or a build folder
+# whose TAG note is a link, is refused before any write: the note written
+# when the folder is replaced would follow the link (docs/manual/server.md,
+# "Release state").
+for dest in linked-tag file-tag linked-note; do
+  fresh_server
+  rm -rf "$TI_PREFIX/outside"
+  mkdir "$TI_PREFIX/outside"
+  case $dest in
+    linked-tag) run v1.0.0 >/dev/null; ln -s "$TI_PREFIX/outside" "$release_dir/v1.1.0"; args=(v1.1.0) entry=$release_dir/v1.1.0 ;;
+    file-tag) run v1.0.0 >/dev/null; echo preserve >"$release_dir/v1.1.0"; args=(v1.1.0) entry=$release_dir/v1.1.0 ;;
+    linked-note) run --auto-only v1.0.0 >/dev/null; ln -s ../previous "$release_dir/v1.0.0/TAG"; args=(v1.0.0) entry=$release_dir/v1.0.0/TAG ;;
+  esac
+  server_files >"$work/before"
+  expect "destination $dest" 1 "$(run "${args[@]}")"
+  says "destination $dest" "$entry"
+  # A link directly in releases is refused with the other bad state.
+  if test "$dest" = linked-tag; then says "destination $dest" "nothing changed"; else says "destination $dest" "nothing installed"; fi
+  server_files >"$work/after"
+  cmp -s "$work/before" "$work/after" || fail "destination $dest changed the server"
+  test -z "$(ls -A "$TI_PREFIX/outside")" || fail "destination $dest wrote outside the release store"
+done
+
+# The read-only modes warn when the current build's .tags fails its check
+# (docs/manual/server.md, "Installing by class").
+fresh_server
+run v1.0.0 >/dev/null
+echo "ti-reporter v1.0.0" >>"$release_dir/v1.0.0/.tags"
+expect "--status with damaged tags" 0 "$(run --status)"
+says "--status with damaged tags" "WARNING: the tag list $release_dir/v1.0.0/.tags is damaged"
+"$script" --installed >"$work/out" 2>"$work/err" || fail "--installed with damaged tags failed"
+grep -Fq "WARNING: the tag list $release_dir/v1.0.0/.tags is damaged" "$work/err" || fail "--installed did not warn of damaged tags: $(cat "$work/err")"
+# --installed, which deploy/auto_install.py reads, then says nothing it
+# cannot prove: every tag is unknown, as for any other bad state.
+expect "--installed with damaged tags" "$(for p in $programs; do echo "$p unknown"; done)" "$(cat "$work/out")"
+
 # A run killed at any of its state writes never leaves current naming a build
 # that is not the one installed once the next run has looked: --status says
 # which build is in, and either build installs whole and rolls back to the other
@@ -2544,34 +3159,51 @@ run v1.1.0 >/dev/null
 expect "rollback once the current tag is back" 0 "$(run --rollback)"
 on "rollback once the current tag is back" v1.0.0 v1.0.0
 
-# The mark is on disk before the first program is replaced, and everything a
-# finished run leaves is on disk before the mark goes, so a power cut never
-# leaves replaced programs without it (docs/manual/server.md, "Installing by
-# class"). The stand-in sync logs, for each path, "PATH REPORTER MARK CURRENT":
-# the installed reporter's build, whether the mark is there, and the current
-# build at that moment. It fails for a line matching FAKE_SYNC_FAIL.
-mkdir -p "$work/shim3"
-cat >"$work/shim3/sync" <<'SHIM'
-#!/bin/bash
-if test "${1:-}" = --help; then echo 'Usage: sync [OPTION] [FILE]...'; exit 0; fi
-test $# -gt 0 || { echo "sync with no path" >>"$FAKE_SYNC_LOG"; exit 0; }
-s=0
-for a in "$@"; do
-  test -e "$a" || { echo "sync: no $a" >&2; s=1; }
-  now=$(tail -1 "$TI_PREFIX/bin/ti-reporter"); mark=unmarked
-  if test -e "$TI_PREFIX/releases/installing"; then mark=marked; fi
-  line="${a#"$TI_PREFIX"/} ${now##* } $mark $(cat "$TI_PREFIX/releases/current" 2>/dev/null)"
-  echo "$line" >>"$FAKE_SYNC_LOG"
-  # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
-  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]]; then echo "sync: error syncing $a" >&2; s=1; fi
+fi
+
+if section durability; then
+
+# Each record reaches disk before its rename and the directory before the
+# next step, including recovery (docs/manual/server.md, "Release state").
+for at in previous.new previous current.new current recovery; do
+  fresh_server
+  expect "prepare $at flush" 0 "$(run v1.0.0)"
+  arg=v1.1.0 cur=v1.0.0 prev=v1.0.0
+  case $at in
+    previous.new) path=releases/previous.new; prev=initial ;;
+    previous) path=releases ;;
+    current.new) path=releases/current.new ;;
+    current) path=releases; cur=v1.1.0 ;;
+    recovery)
+      expect "stop before recording current" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/current run v1.1.0 2>/dev/null)"
+      rm -r "$TI_PREFIX/releases/.lock"
+      arg=--rollback path=releases/current.new ;;
+  esac
+  expect "$at flush refused" 1 "$(FAKE_SYNC_FAIL="$path v1.1.0 marked $cur" synced "$arg")"
+  says "$at flush" "could not record"
+  expect "$at flush: current" "$cur" "$(state current)"
+  expect "$at flush: previous" "$prev" "$(state previous)"
+  expect "$at flush: unfinished" marked "$(marked)"
 done
-exit "$s"
-SHIM
-chmod +x "$work/shim3/sync"
-export FAKE_SYNC_LOG=$work/sync.log
-synced() { : >"$FAKE_SYNC_LOG"; PATH="$work/shim3:$PATH" run "$@"; }
-flushed() { grep -qxF -- "$2" "$FAKE_SYNC_LOG" || fail "$1: never flushed as '$2'"; }
-marked() { test -e "$TI_PREFIX/releases/installing" && echo marked || echo unmarked; }
+
+# A failed final flush while completing the same tag leaves the saved
+# auto-only build intact, and a retry refuses until the owner has checked
+# both copies (server.md, Release state).
+fresh_server
+expect "save an auto-only build" 0 "$(run --auto-only v1.0.0)"
+cp "$TI_PREFIX/releases/v1.0.0/.tags" "$work/auto-tags"
+expect "same tag not flushed" 1 "$(FAKE_SYNC_FAIL="releases/current v1.0.0 marked v1.0.0" synced v1.0.0)"
+says "same tag not flushed" "could not be forced to disk"
+says "same tag not flushed" "Keep $TI_PREFIX/releases/.replaced and $TI_PREFIX/releases/v1.0.0 for the owner to check"
+expect "the mark after the same tag not flushed" marked "$(marked)"
+cmp -s "$work/auto-tags" "$TI_PREFIX/releases/.replaced/.tags" || fail "failed final flush lost the saved auto-only build"
+expect "retry with both copies of the tag" 1 "$(run v1.0.0)"
+says "retry with both copies of the tag" "Stop and ask the owner"
+says "retry with both copies of the tag" "Do not move .replaced onto an existing"
+rm "$TI_PREFIX/releases/.replaced/TAG"
+expect "retry with both copies but no TAG" 1 "$(run v1.0.0)"
+says "retry without TAG" "Stop and ask the owner"
+
 for what in install rollback put-back; do
   fresh_server
   run v1.0.0 >/dev/null
@@ -2656,9 +3288,20 @@ says "an --auto-only put-back not flushed" "run sudo ti-release --auto-only <a g
 # the same two builds; its rollback still leaves the weekend programs alone.
 # own_weekend [BUILD]: the weekend programs put in by hand, with BUILD's bytes when given.
 own_weekend() { local p; for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p ${1:-own}"; done; }
+# These failures occur after both records name the intended builds. Stand
+# in for the owner verifying the replacement and parking the original
+# before continuing (docs/manual/server.md, "Release state").
+parked=0
+park_original() {
+  parked=$((parked + 1))
+  says "$1" "$TI_PREFIX/releases/.replaced"
+  expect "$1: replacement is current" v1.1.0 "$(state current)"
+  expect "$1: original tag" v1.1.0 "$(state .replaced/TAG)"
+  mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-original-$parked"
+}
 still_auto() { # DESCRIPTION: --auto-only v1.1.0, not flushed, names itself
   expect "$1" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.1.0)"
-  says "$1" "finish it: sudo ti-release --auto-only v1.1.0"
+  park_original "$1"
   run --status >/dev/null
   says "status after $1" "until sudo ti-release --auto-only <tag> completes"
 }
@@ -2756,6 +3399,7 @@ for end in killed unflushed; do
       rm -r "$TI_PREFIX/releases/.lock"; mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0"
     else
       expect "a whole install not flushed at its end ($next)" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+      park_original "a whole install not flushed at its end ($next)"
     fi
     expect "$next put back after an install $end at its end" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard run "$next")"
     says "$next put back after an install $end at its end" "the previous build (v1.1.0) was put back"
@@ -2838,6 +3482,7 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 run --rollback >/dev/null
 expect "a whole install not flushed before its list is kept" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+park_original "a whole install not flushed before its list is kept"
 expect "its list not flushed" 1 "$(FAKE_SYNC_FAIL="releases v1.1.0 marked v1.1.0" synced v1.3.0)"
 says "its list not flushed" "could not keep the list of what the last install replaced; nothing installed"
 on "its list not flushed" v1.1.0 v1.1.0
@@ -2850,6 +3495,7 @@ fresh_server
 run v1.0.0 >/dev/null
 expect "a whole install not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
 says "a whole install not flushed" "finish it: sudo ti-release v1.1.0"
+if grep -Fq ".replaced" "$work/out"; then fail "a new tag suggests moving a nonexistent .replaced"; fi
 run --status >/dev/null
 says "status after a whole install not flushed" "until sudo ti-release <tag> completes"
 : >"$TI_PREFIX/releases/installing"
@@ -2895,6 +3541,54 @@ expect "the same --engine tag" 0 "$(synced --engine v1.0.0)"
 says "the same --engine tag" "nothing to do"
 expect "the engine's mark after the same tag" "done" "$(pending)"
 
+# A saved tag cannot claim the older weekend programs as its own, even
+# when their hashes match bin (server.md, Installing by class).
+fresh_server
+expect "install the target engine" 0 "$(run --engine v1.1.0)"
+expect "install older weekend programs" 0 "$(run v1.0.0)"
+expect "upgrade only the auto programs" 0 "$(run --auto-only v1.1.0)"
+expect "leave the target engine pending" 1 "$(FAKE_SYNC_FAIL="bin/ti-engine v1.2.0 *" synced --engine v1.2.0)"
+expect "the engine's mark before relabelling" pending "$(pending)"
+on "before relabelling" v1.1.0 v1.0.0 v1.1.0
+saved=$TI_PREFIX/releases/v1.1.0
+awk '/^ti-gateway-/ { $2 = "v1.1.0" } { print }' "$saved/.tags" >"$work/relabelled"
+mv "$work/relabelled" "$saved/.tags"
+for flag in '' --engine; do
+  description="same tag ${flag:-without flags} with relabelled weekend programs"
+  expect "$description" 1 "$(run ${flag:+"$flag"} v1.1.0)"
+  says "$description" "the tag list $saved/.tags is damaged"
+  says "$description" "kept copy of the current build"
+  expect "$description: engine's mark" pending "$(pending)"
+  on "$description" v1.1.0 v1.0.0 v1.1.0
+done
+
+# Matching installed bytes and .tags cannot excuse an inconsistent saved
+# generation or finish an engine install (server.md, Installing by class).
+for marker in missing six; do
+  fresh_server
+  expect "finish the install before a $marker marker" 0 "$(run v1.0.0)"
+  saved=$TI_PREFIX/releases/v1.0.0
+  if test "$marker" = missing; then rm "$saved/.programs"; else echo six >"$saved/.programs"; fi
+  for flag in '' --auto-only; do
+    description="same tag ${flag:-without flags} with a $marker marker"
+    expect "$description" 1 "$(run ${flag:+"$flag"} v1.0.0)"
+    says "$description" "kept copy of the current build"
+    if grep -Fq "nothing to do" "$work/out"; then fail "$description reports nothing to do"; fi
+  done
+done
+
+for marker in missing six; do
+  fresh_server
+  expect "install the engine before a $marker marker" 0 "$(run --engine v1.0.0)"
+  expect "leave the engine pending" 1 "$(FAKE_SYNC_FAIL="bin/ti-engine v1.2.0 *" synced --engine v1.2.0)"
+  expect "the engine's mark before retry" pending "$(pending)"
+  saved=$TI_PREFIX/releases/v1.0.0
+  if test "$marker" = missing; then rm "$saved/.programs"; else echo six >"$saved/.programs"; fi
+  expect "same --engine tag with a $marker marker" 1 "$(run --engine v1.0.0)"
+  says "same --engine tag with a $marker marker" "kept copy of the current build"
+  expect "the engine's mark after a $marker marker" pending "$(pending)"
+done
+
 # The copies a put-back needs are on disk before anything is replaced: the
 # hand-installed build and the engine snapshot may have no other copy.
 fresh_server
@@ -2910,9 +3604,9 @@ for at in releases/initial/ti-engine releases/initial releases/current.new; do
   says "a first install, $at not flushed" "nothing installed"
   on "a first install, $at not flushed" hand hand
   expect "current after $at not flushed" none "$(state current)"
-  expect "the retry after $at not flushed" 0 "$(synced v1.0.0)"
-  expect "the rollback after $at not flushed" 0 "$(run --rollback)"
-  on "the rollback after $at not flushed" hand hand
+  expect "the retry after $at not flushed" 1 "$(synced v1.0.0)"
+  says "the retry after $at not flushed" "current and previous are missing but a saved build exists"
+  on "the retry after $at not flushed" hand hand
 done
 for at in /initial/ti-engine /initial ''; do
   fresh_server
@@ -2962,6 +3656,10 @@ for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback"
   expect "ti-release $args" 1 "$(run $args)"
   says "ti-release $args" "usage:"
 done
+
+fi
+
+if section confirm; then
 
 # --confirm asks a program once more just before anything is replaced
 # (docs/manual/server.md, "Asking again before the swap").
@@ -3175,7 +3873,7 @@ says "a long yes read at once" "says the install may go on"
 on "a long yes read at once" v1.1.0 v1.1.0
 
 # Only 11 is a hold. No answer, or one that says neither, ends as a failure.
-for body in 'kill -TERM $$' 'exec /nonexistent/interpreter' 'exit 1' 'exit 10'; do
+for body in 'exit 143' 'exec /nonexistent/interpreter' 'exit 1' 'exit 10'; do
   confirm_server
   asker "$body"
   expect "no answer ($body)" 1 "$(TI_RELEASE_CONFIRM_WAIT=2 run --confirm "$confirm" v1.1.0)"
@@ -3242,5 +3940,8 @@ for args in "--confirm" "--confirm $confirm" "v1.1.0 --confirm" "--confirm $conf
   says "ti-release $args" "usage:"
 done
 
+fi
+
+if ! "$matched"; then echo "test-release: unknown section $wanted" >&2; exit 2; fi
 if test "$failures" -ne 0; then echo "$failures failure(s)" >&2; exit 1; fi
 echo "test-release: ok"

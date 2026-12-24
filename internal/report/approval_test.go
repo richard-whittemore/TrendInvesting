@@ -11,6 +11,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // approvalAt is p as an engine recorded it at schema version: versions 1 and 2
@@ -31,12 +32,21 @@ func approvalAt(t *testing.T, version uint32, p event.OperatorRunApprovedPayload
 	return keys
 }
 
+func (s *stream) addBoostApproval(id string, payload any) {
+	s.t.Helper()
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, id, day(0), payload)
+	for i := range s.out {
+		s.out[i].StrategyVersion = "boost/" + targetweight.RulesVersion + "+test"
+	}
+}
+
 // TestEveryReaderRefusesAnApprovalTheEngineRefuses: an approval states every
 // key and no other, so a state the owner did not state is never a default
 // (ADR 0026, point 5; ADR 0015). The engine reads it by
 // event.DecodeRecordedOperatorRunApproved, and so must every other reader of
-// the log: the reporter's pages and its state at start, the dashboard, the
-// restart checks and journal-query. Each reads the same approval unaltered.
+// the log: the reporter's pages and its state at start, the summary and the
+// dashboard, the restart checks and journal-query. Each reads the same
+// approval unaltered.
 func TestEveryReaderRefusesAnApprovalTheEngineRefuses(t *testing.T) {
 	raw, err := json.Marshal(approvalOf("run-0.log", "sha256:"+strings.Repeat("0", 64)))
 	if err != nil {
@@ -64,7 +74,7 @@ func TestEveryReaderRefusesAnApprovalTheEngineRefuses(t *testing.T) {
 		{"an unknown key", unknown, "not_a_key"},
 	} {
 		s := newStream(t)
-		s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:x", day(0), c.payload)
+		s.addBoostApproval("operator-run-approved:x", c.payload)
 		entries, records := make([]journal.Entry, len(s.out)), make([]journal.Record, len(s.out))
 		for i, e := range s.out {
 			entries[i] = journal.Entry{Kind: journal.KindInput, Envelope: e}
@@ -82,6 +92,7 @@ func TestEveryReaderRefusesAnApprovalTheEngineRefuses(t *testing.T) {
 				return err
 			},
 			"the dashboard's alerts": func() error { _, err := report.AlertsForDashboard(s.out, ""); return err },
+			"the summary":            func() error { _, err := report.Summarize(s.out, "2024-01-02", "SPY"); return err },
 			"the restart's end state": func() error {
 				_, err := restart.ReadEndState(entries, "joint", "run-1.log")
 				return err

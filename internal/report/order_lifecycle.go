@@ -1,14 +1,20 @@
 package report
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
@@ -134,22 +140,26 @@ type Order struct {
 // by the risk gate's fill rule (risklimit.CheckFill, which
 // risklimit.Gate.ObserveFill applies), not by event.OrderReports: the rule
 // accepts a fill its order's release describes whatever the lifecycle
-// reports before it said, a late fill after a cancellation included, so such
-// a fill acknowledges the order (ADR 0022). A fill that cannot be read is
-// unread whatever order it names, as above. A fill the rule refuses, or the
-// engine refuses before its rule reads it (neverSent), acknowledges
+// reports before it said. Even a late fill after a cancellation acknowledges
+// the order (docs/manual/order-lifecycle.md, "What it does"). A fill that
+// cannot be read is unread whatever order it names, as above. A fill the
+// rule refuses, or the engine refuses before its rule reads it (neverSent), acknowledges
 // nothing and is returned as unread when it names a released order, whatever
 // that order's state, as in a momentum run; the order itself still alerts as
 // unacknowledged when it is due. One refused execution is returned once
-// however often the log holds it (docs/manual/order-lifecycle.md).
+// however often the log holds it (docs/manual/order-lifecycle.md). A
+// damaged refusal mark, or one the log cannot place in its own input's
+// group (placementProblem), refuses the whole reading (ADR 0027; fail
+// closed, AGENTS.md; docs/manual/alerts-and-dashboard.md).
 func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []UnreadReport, error) {
 	return orderLifecycles(entries, strategyID, nil)
 }
 
-// orderLifecycles also records the venue reports the engine read, by entry
-// position, when accepted is supplied for sale alerts (ADR 0019, "Alerting").
-// A repeated refusal may raise no new page, so only an explicit acceptance
-// counts. A processing failure permits that input alone to pass the usual
+// orderLifecycles also records verdicts on venue reports by entry position
+// when accepted is supplied for sale alerts (ADR 0019, "Alerting"). Record
+// even a repeated refusal that raises no new page. A missing verdict means
+// unknown, and a mark the placement check cannot place leaves the orders
+// unreadable with no verdict. A processing failure permits that input alone to pass the usual
 // checks for paging (journal.Refusals, ADR 0027, note of 2026-12-17).
 // The orders still fail to read and later reports remain undecided.
 func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[int]bool) ([]Order, []UnreadReport, error) {
@@ -170,6 +180,15 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		boost.dryRun = dryRun(envelopes)
 	}
 	refusals := journal.Refusals(entries)
+	// Refusals stops the reading at the group holding a damaged mark. A
+	// mark the placement check cannot read or place, or a refusal record
+	// filed as an input, leaves no verdict to trust, even where Refusals
+	// accepts it, so the orders do not read and the reader warns rather
+	// than leave a sale's outcome out (ADR 0027, note of 2026-12-17; fail
+	// closed, AGENTS.md).
+	if err := placementProblem(entries); err != nil {
+		return nil, nil, fmt.Errorf("report: %w", err)
+	}
 	for i, entry := range entries {
 		e := entry.Envelope
 		var marked error // why the engine refused e, as the log marks it
@@ -221,8 +240,8 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				continue
 			}
 			u, readReport := acknowledge(e, marked, strategyID, byID, reports, fills, boost)
-			if readReport && accepted != nil {
-				accepted[i] = true
+			if accepted != nil && (e.Type == event.FillEventType || e.Type == event.OrderLifecycleEventType) {
+				accepted[i] = readReport
 			}
 			if u != nil {
 				// Refused, it still names its order, whose retirement the
@@ -331,7 +350,7 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 			out = append(out, Alert{
 				Key: "venue-report-unread:" + u.InputID + "@" + account, Kind: KindVenueReportUnread, Severity: Urgent, AccountID: account, At: u.At,
 				Title: clearanceTitle(account, u),
-				Body: fmt.Sprintf("The log holds your clearance %s (orders %s), recorded at %s, which the engine did not apply (%s): %s. It clears nothing, so each order it names still counts as awaiting the venue's word. Check which Boost orders were never sent before clearing them again; the reporter's other alerts are unaffected.",
+				Body: fmt.Sprintf("The log holds your clearance %s (orders %s), recorded at %s, which the engine did not apply (%s): %s. It clears nothing, so each order it names still counts as awaiting the venue's word. Check which Boost orders were never sent before clearing them again. Other alerts may not reflect what this clearance would have changed.",
 					u.InputID, orderList(u.OrderIDs), u.At.UTC().Format(time.RFC3339), verdict, u.Reason),
 			})
 			continue
@@ -339,7 +358,7 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 		out = append(out, Alert{
 			Key: "venue-report-unread:" + u.InputID + "@" + account, Kind: KindVenueReportUnread, Severity: Urgent, AccountID: account, At: u.At,
 			Title: fmt.Sprintf("%s: venue report %s not read", account, u.InputID),
-			Body: fmt.Sprintf("The log holds the venue's report %s (%s, client order ID %q), recorded at %s, which the engine did not read: %s. It acknowledges nothing. Check IBKR for the order it names before acting on it; the reporter's other alerts are unaffected.",
+			Body: fmt.Sprintf("The log holds the venue's report %s (%s, client order ID %q), recorded at %s, which the engine did not read: %s. It acknowledges nothing. Check IBKR for the order it names before acting on it. Other alerts may not reflect what this report would have changed.",
 				u.InputID, u.Type, u.ClientOrderID, u.At.UTC().Format(time.RFC3339), u.Reason),
 		})
 	}
@@ -699,4 +718,99 @@ func stateAdvice(state OrderState) string {
 		return "The log shows no input after it, so the adapter may never have received it: it asks the engine for that input's committed reply again, and the order is served unchanged."
 	}
 	return "The adapter has received it, so it was sent, lost, or is still waiting at the adapter."
+}
+
+// placementProblem reports the first refusal mark the log cannot place in
+// its own input's group (ADR 0027): a refusal record filed as an input,
+// one whose top-level fields repeat a name ignoring case (the readers
+// could each take a different one), one of any version whose envelope
+// names no cause or another input than its group's (the engine stamps
+// every mark with its input's ID, replay.Stamp), one
+// journalquery.UndeclaredMark does not read strictly (a field its version
+// does not declare, such as a version 1 mark stating an outcome, or a
+// payload that does not read), or one restart.MisplacedRefusalMarks cannot
+// read or place, whether or not an input carries the ID it names. nil
+// means every mark is placed.
+func placementProblem(entries []journal.Entry) error {
+	var input string // the ID of the input whose group the entry is in
+	for _, entry := range entries {
+		e := entry.Envelope
+		if entry.Kind == journal.KindInput && e.Type != event.InputRefusedEventType {
+			input = e.ID
+			continue
+		}
+		if e.Type != event.InputRefusedEventType {
+			continue
+		}
+		if entry.Kind == journal.KindInput {
+			return fmt.Errorf("%s %s is recorded as an input", e.Type, e.ID)
+		}
+		if key, repeated := repeatedKey(e.Payload); repeated {
+			return fmt.Errorf("%s %s repeats its field %q, ignoring case", e.Type, e.ID, key)
+		}
+		// The cause is checked whatever the mark's version: UndeclaredMark
+		// leaves a version it does not read to the payload readers, which
+		// never see the envelope's cause.
+		if input == "" {
+			if e.CausationID != "" {
+				return fmt.Errorf("%s %s names a cause but follows no input", e.Type, e.ID)
+			}
+		} else if e.CausationID != input {
+			return fmt.Errorf("%s %s does not name the input %s of its group as its cause", e.Type, e.ID, input)
+		}
+		if why := journalquery.UndeclaredMark(e, input); why != "" {
+			return fmt.Errorf("%s %s after input %q %s", e.Type, e.ID, input, why)
+		}
+	}
+	misplaced, unreadableID := restart.MisplacedRefusalMarks(entries)
+	if unreadableID != nil {
+		return unreadableID
+	}
+	for _, id := range slices.Sorted(maps.Keys(misplaced)) {
+		return misplaced[id]
+	}
+	return nil
+}
+
+// repeatedKey reports a top-level field name payload repeats, matched as
+// encoding/json matches a field to a struct (Unicode simple case folding),
+// and false if none does or payload is no JSON object: an object that does
+// not decode is left to the mark readers, which refuse it.
+func repeatedKey(payload json.RawMessage) (string, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(payload, &fields) != nil {
+		return "", false
+	}
+	// payload decoded as an object or null, so its tokens read without
+	// error; null holds no name.
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	_, _ = dec.Token() // the object's opening brace
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, _ := dec.Token()
+		name := tok.(string)
+		key := foldKey(name)
+		if seen[key] {
+			return name, true
+		}
+		seen[key] = true
+		var skip json.RawMessage
+		_ = dec.Decode(&skip)
+	}
+	return "", false
+}
+
+// foldKey maps each rune of name to the smallest rune of its simple case
+// folding orbit, so two names encoding/json matches to one field map to
+// one key.
+func foldKey(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
 }

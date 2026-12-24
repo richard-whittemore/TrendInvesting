@@ -29,7 +29,14 @@ It proves, in order, and stops at the first that fails, exiting 1:
    release of one order;
 3. that order goes out once, only after the release, as released: a
    whole-share SPY DAY limit order for the account, tagged with its client
-   order ID; IBKR's acceptance reaches the engine as a lifecycle input;
+   order ID; IBKR's acceptance reaches the engine as a lifecycle input. As
+   the fake gateway takes any order, the engine's log already holds its
+   release, committed in the log as another process reads it (ADR 0027
+   section 4; the flush itself is not checked here), and the adapter's
+   record already marks it as being handed over (docs/manual/redelivery.md,
+   "What it does"); every later check of what was sent expects that one
+   order: the release's client order ID, quantity and limit, a buy, under
+   the fake gateway's first order ID;
 4. a dropped link is reconnected and reconciled again, and a restart of
    the adapter on the same files reconciles and sends nothing again; the
    engine matches both reconciliations;
@@ -42,7 +49,10 @@ It proves, in order, and stops at the first that fails, exiting 1:
    run's identity carries over, ADR 0027): the data job writes the next
    day's stream into the run's own folder, the adapter, started on the new
    log, reconciles and delivers it, once, as of its close, and the resumed
-   engine decides it; nothing earlier is sent again;
+   engine decides it; no further order reaches the fake gateway, then or at
+   the adapter's next start on the resumed run (both are on an evening
+   clock, when a release is retired, not sent, and the one order has filled,
+   so this does not show what a resume does with an order still in flight);
 7. a holding that changed with no order to explain it (a trade by hand) is
    found at the next start's reconciliation, and the engine leaves Normal
    (ADR 0019: Degraded on the instrument) and journals why.
@@ -87,8 +97,8 @@ from config import is_paper_account  # noqa: E402
 from fake_tws import FakeTWS, contract as fake_contract  # noqa: E402
 import flex  # noqa: E402
 from ibapi_pin import _archive_pin, read_pin  # noqa: E402
-from marketdata import nyse_calendar, tidata  # noqa: E402
-from relay import OUTBOX_SUFFIX, RELEASED, Outbox  # noqa: E402
+from marketdata import engine_log, nyse_calendar, tidata  # noqa: E402
+from relay import HANDING_OVER, OUTBOX_SUFFIX, RELEASED, Outbox, PendingInput  # noqa: E402
 from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE  # noqa: E402
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, MARK_TYPE, RECONCILIATION_TYPE  # noqa: E402
 
@@ -258,16 +268,59 @@ class Engine:
 
 
 def log_groups(path):
-    """The engine's durable log at path as its committed groups: [(input envelope, [decision envelopes])]."""
-    groups, group = [], []
-    for line in Path(path).read_text(encoding="utf-8").splitlines()[1:]:
-        entry = json.loads(line)
-        if "record" in entry:
-            group.append(entry["record"]["envelope"])
-        else:
-            groups.append((group[0], group[1:]))
-            group = []
-    return groups
+    """The engine's durable log at path as its committed groups: [(input envelope, [decision envelopes])].
+
+    Read by the adapter's own strict reader (engine_log.read): a group counts
+    only with a commit line naming its last record (ADR 0027).
+    """
+    return [(group[0][2], [envelope for _, _, envelope in group[1:]]) for group in engine_log.read(path).groups]
+
+
+def unbacked(log_path, pending, order):
+    """Why order, as IB Gateway takes it, has no record behind it; "" when it has both.
+
+    Its release, sent and as ordered, is committed in the engine's log at
+    log_path as another process reads it (ADR 0027 section 4); and the
+    adapter's record beside pending marks it as being handed over
+    (docs/manual/redelivery.md, "What it does"). Neither read shows the bytes
+    were flushed to disk.
+    """
+    releases = [d["payload"] for _, ds in log_groups(log_path) for d in ds if d["type"] == RELEASED]
+    if not any(r["send"] is True and (r["client_order_id"], r["side"].upper(), str(r["quantity"]), r["limit_price"],
+                                      r["account_id"]) == (order.orderRef, order.action, str(order.totalQuantity),
+                                                           order.lmtPrice, order.account) for r in releases):
+        return "no committed release in {} matches it".format(Path(log_path).name)
+    mark = PendingInput(str(pending)).handovers().get(order.orderRef)
+    if mark != HANDING_OVER:
+        return "the adapter's write-ahead record marks it {!r}, not {!r}".format(mark, HANDING_OVER)
+    return ""
+
+
+class PlacementGuard:
+    """IB Gateway's on_place: takes each order with accept, noting any with no record behind it (unbacked).
+
+    log_path is the engine's log the adapter is running on; set it before each
+    run, and call judge after it.
+    """
+
+    def __init__(self, pending, accept):
+        self.pending, self.accept = pending, accept
+        self.log_path, self.early, self.judged = None, [], 0
+
+    def on_place(self, order_id, contract_, order_):
+        try:
+            why = unbacked(self.log_path, self.pending, order_)
+        except Exception as err:  # the adapter must not take this for a hand-over's own failure
+            why = "its record could not be read: {!r}".format(err)
+        self.judged += 1
+        if why:
+            self.early.append("order {} ({}): {}".format(order_id, order_.orderRef, why))
+        self.accept(order_id, contract_, order_)
+
+    def judge(self):
+        """RehearsalFailed, naming each, if any order taken so far had no record behind it."""
+        if self.early:
+            raise RehearsalFailed("an order reached IB Gateway before its record: " + "; ".join(self.early))
 
 
 class Phase:
@@ -290,8 +343,13 @@ class Phase:
         return False
 
 
+# The New York date the rehearsal's days are counted back from; None is
+# today. A test pins it to put an early close (nyse_calendar) in the window.
+TODAY = None
+
+
 def rehearse(work, account):
-    today = datetime.now(NEW_YORK).date()
+    today = TODAY or datetime.now(NEW_YORK).date()
     session = today
     while not nyse_calendar.is_trading_day(session):
         session -= dt.timedelta(days=1)
@@ -338,7 +396,8 @@ def rehearse(work, account):
                        (account, "ExcessLiquidity", NET_LIQUIDATION, "USD")]
     gateway.positions = [(account, fake_contract(), Decimal(HELD), 395.0)]
     gateway.marks = {SPY_CON_ID: IBKR_LAST}
-    gateway.on_place = gateway.accept
+    guard = PlacementGuard(pending, gateway.accept)
+    gateway.on_place = guard.on_place
     calendar = {"day": eve}
 
     def evening(day):
@@ -374,12 +433,16 @@ def rehearse(work, account):
     log = (work / "adapter.log").open("w")
 
     def run(phase, engine_log):
+        guard.log_path = engine_log
         status = adapter_main(argv(engine_log), api_factory=lambda cfg: gateway, should_stop=phase, err=log,
                               poll=0.01,
                               ibapi_version=lambda: tuple(int(p) for p in version.split(".")), protobuf_version=lambda: protobuf,
                               today=lambda: calendar["day"],
                               now=lambda: datetime.fromtimestamp(gateway.server_time, timezone.utc))
         log.flush()
+        # Judged here, after every run of the adapter, so that no path through
+        # the rehearsal can pass over it.
+        guard.judge()
         if status != 0:
             raise RehearsalFailed("the adapter stopped (exit {}): {}".format(
                 status, (work / "adapter.log").read_text().strip().splitlines()[-1:]))
@@ -397,7 +460,8 @@ def rehearse(work, account):
         return [i for i in inputs(path) if i["type"] == event_type]
 
     def placed():
-        return len(gateway.placed)
+        """Every order the gateway has taken: (order ID, client order ID, side, quantity, limit)."""
+        return [(i, o.orderRef, o.action, str(o.totalQuantity), o.lmtPrice) for i, _, o in gateway.placed]
 
     try:
         # -- 1. the warm-up, the evening before the first paper day ----------
@@ -438,7 +502,7 @@ def rehearse(work, account):
             check([i["type"] for i in sent] == warm_types
                   and not [i for i in sent if i["type"] in (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE)]
                   and result and result[0]["classification"] == "unverifiable" and result[0]["action"] == "halt"
-                  and state and state[0]["state"] == "halted",
+                  and state and state[0]["state"] == "halted" and placed() == [],
                   "a first reading that is not the owner's starting book was never taken as the book: only its "
                   "reconciliation went, no snapshot of it was committed, and the engine, holding no book, halted")
             return
@@ -517,10 +581,13 @@ def rehearse(work, account):
               and released["side"] == "buy" and released["account_id"] == account and released["mode"] == "paper",
               "the engine decided the day and its durable log shows one buy released to be sent")
         _, contract, order = gateway.placed[0] if gateway.placed else (None, None, None)
-        check(written["placed_before"] == 0 and placed() == 1
-              and (order.orderRef, str(order.totalQuantity), order.lmtPrice) == (
-                  released["client_order_id"], str(released["quantity"]), released["limit_price"]),
-              "the order went out once, only after the day's close released it, as released")
+        # The one order this rehearsal ever places: the fake gateway's first
+        # order ID, and the release as released.
+        sent_once = [(7, released.get("client_order_id"), "BUY", str(released.get("quantity")),
+                      released.get("limit_price"))]
+        check(written["placed_before"] == [] and placed() == sent_once and guard.judged == 1,
+              "the order went out once, only after the day's close released it, as released, the release committed in "
+              "the engine's log and the hand-over marked when the gateway took it")
         check((contract.conId, contract.secType, contract.currency, contract.exchange) == (SPY_CON_ID, "STK", "USD",
                                                                                            "SMART")
               and (order.orderType, order.tif, order.transmit) == ("LMT", "DAY", True)
@@ -545,7 +612,7 @@ def rehearse(work, account):
         # reconnect and the restart.
         results = [d["payload"]["action"] for i in of(run_log, RECONCILIATION_TYPE)
                    for d in decisions(run_log, i["id"]) if d["type"] == RESULT]
-        check(len(gateway.called("connect")) == connects + 1 and placed() == 1 and added == [RECONCILIATION_TYPE]
+        check(len(gateway.called("connect")) == connects + 1 and placed() == sent_once and added == [RECONCILIATION_TYPE]
               and results == ["continue"] * 5 and len({i["id"] for i in after}) == len(after),
               "the reconnect and a restart reconciled the account again, the engine matched every reconciliation "
               "(each batch's too), and nothing was sent twice")
@@ -574,16 +641,21 @@ def rehearse(work, account):
                      time="{} 10:00:00 US/Eastern".format(eve.strftime("%Y%m%d")))
         gateway.executions = []
         calendar["day"] = second
-        gateway.server_time = int(datetime.combine(second, dt.time(16, 30, 4), NEW_YORK).timestamp())
+        # The late fills arrive half an hour after the second session's own
+        # close: 4 p.m. New York, 1 p.m. on an early close (ADR 0026, amended
+        # 2026-12-05; nyse_calendar). So IBKR's clock never runs back past the
+        # evening reading taken after it.
+        late_at = nyse_calendar.session_close(second).astimezone(NEW_YORK) + dt.timedelta(minutes=30)
+        gateway.server_time = int((late_at + dt.timedelta(seconds=4)).timestamp())
 
         def late_fills():
             first = (quantity - BEFORE_APPROVAL) // 2
             gateway.fill(7, shares=str(first), price=fill_price, exec_id="0001f4e8.rehearsal.01.01",
                          cum_qty=str(BEFORE_APPROVAL + first), commission="1.00",
-                         time="{} 16:30:01 US/Eastern".format(stamp_day))
+                         time="{} {}:01 US/Eastern".format(stamp_day, late_at.strftime("%H:%M")))
             gateway.fill(7, shares=str(quantity - BEFORE_APPROVAL - first), price=fill_price,
                          exec_id="0001f4e8.rehearsal.02.01", cum_qty=str(quantity), commission="0.35",
-                         time="{} 16:30:04 US/Eastern".format(stamp_day))
+                         time="{} {}:04 US/Eastern".format(stamp_day, late_at.strftime("%H:%M")))
             gateway.positions = [(account, fake_contract(), Decimal(HELD + quantity - BEFORE_APPROVAL), 395.0)]
             evening(second)
             written["second"] = data_job(work, config, run_log, settled(second))
@@ -607,7 +679,8 @@ def rehearse(work, account):
               and max(ids.index(f["id"]) for f in fills) < ids.index(second_close)
               and withheld and withheld[0]["outcome"] == "withheld"
               and withheld[0]["withheld_reason"] == "stale-account-snapshot"
-              and not [d for d in decisions(run_log, second_close) if d["type"] == RELEASED] and placed() == 1,
+              and not [d for d in decisions(run_log, second_close) if d["type"] == RELEASED]
+              and placed() == sent_once,
               "with an execution since the close, the reading was stamped at its read time with the reason, and "
               "the engine withheld the session as stale-account-snapshot, ordering nothing")
 
@@ -638,7 +711,8 @@ def rehearse(work, account):
               and new[2]["payload"]["as_of"] == stamp(nyse_calendar.session_close(third))
               and (resumed_broker.get("cash_drift"), resumed_broker.get("unexplained_cash")) == (0, float(cost))
               and resumed_decided and resumed_decided[0]["outcome"] == "decided"
-              and len({i["id"] for i in inputs(resumed_log)}) == len(inputs(resumed_log)),
+              and len({i["id"] for i in inputs(resumed_log)}) == len(inputs(resumed_log))
+              and placed() == sent_once,
               "after a crash resume under a new run name, the next day's stream went from the run's own folder "
               "to the resumed run, once, as of its close, with the order's fills since the approval counted as "
               "cash unexplained, and the resumed engine decided it; nothing earlier was sent again")
@@ -646,12 +720,22 @@ def rehearse(work, account):
         # -- 7. a holding no order explains --------------------------------
         gateway.positions = [(account, fake_contract(), Decimal(HELD + quantity - BEFORE_APPROVAL + 5), 395.0)]
         reconciled = len(of(resumed_log, RECONCILIATION_TYPE))
-        run(Phase([(lambda: len(of(resumed_log, RECONCILIATION_TYPE)) > reconciled, None,
-                    "the start's reconciliation")]), resumed_log)
+        # Twenty steps past the reconciliation, so that an order sent after
+        # it would be seen.
+        next_start, seen = Phase([]), []
+
+        def run_on():
+            if not seen and len(of(resumed_log, RECONCILIATION_TYPE)) > reconciled:
+                seen.append(next_start.steps)
+            return bool(seen) and next_start.steps > seen[0] + 20
+
+        next_start.actions = [(run_on, None, "the start's reconciliation, and the adapter to run on past it")]
+        run(next_start, resumed_log)
         last = of(resumed_log, RECONCILIATION_TYPE)[-1]
         outcome = decisions(resumed_log, last["id"])
         result = [d["payload"] for d in outcome if d["type"] == RESULT]
         state = [d["payload"] for d in outcome if d["type"] == STATE]
+        check(placed() == sent_once, "no further order reached the fake gateway at the resumed run's next start")
         check(result and result[0]["classification"] == "unexplained" and result[0]["action"] == "degrade"
               and state and state[0]["state"] == "degraded" and "SPY" in state[0]["scope_instrument_ids"],
               "a holding no journalled order explains was found at the next start's reconciliation, and the "

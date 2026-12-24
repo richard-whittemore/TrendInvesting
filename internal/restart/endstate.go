@@ -289,7 +289,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	input := "" // the input whose decisions the entry is among
 	r := newRetirements(accountID)
 	refusals := journal.Refusals(entries)
-	misplaced, unreadableID := misplacedRefusalMarks(entries)
+	misplaced, unreadableID := MisplacedRefusalMarks(entries)
 	for i, entry := range entries {
 		env := entry.Envelope
 		refusal, marked := refusals[i]
@@ -377,10 +377,17 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	if unreadableID != nil && (len(sales) != 0 || len(settlements) != 0) {
 		return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, unreadableID)
 	}
+	run, named := runIdentity(entries)
 	for _, s := range settlements {
 		id := s.Retirement.ClientOrderID
 		if err := s.Validate(); err != nil {
 			return saleAttempt{}, fmt.Errorf("restart: the adapter's settlement for %s is refused: %w", logName, err)
+		}
+		switch {
+		case !named:
+			return saleAttempt{}, fmt.Errorf("restart: the adapter's settlement of order %s as never sent names run %s, but %s begins with no committed input, so it names no run: the settlement is not of its release", id, s.Run, logName)
+		case s.Run != run:
+			return saleAttempt{}, fmt.Errorf("restart: the adapter's settlement of order %s as never sent names run %s, but %s is the log of run %s: the settlement is not of that run's release", id, s.Run, logName, run)
 		}
 		if markedRetirements[id] {
 			return saleAttempt{}, fmt.Errorf("restart: the adapter's settlement of order %s as never sent is refused: %s marks its retirement as refused", id, logName)
@@ -399,7 +406,32 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	return a, nil
 }
 
-// misplacedRefusalMarks maps each input ID named by a misplaced mark to
+// runIdentity is the identity of the run whose log entries holds, as the
+// adapter names it in a never-sent settlement (adapter/ibkr/relay.py
+// run_identity, by adapter/marketdata/engine_log.py identity): the ID of the
+// log's first input that is a run approval, which every fresh run records
+// and a crash resume copies (ADR 0027, section 6), else its first committed
+// input's ID and recorded time, as the log writes it (RFC 3339 with
+// nanoseconds). A log that does not begin with an input names no run, and
+// no settlement is read as its (fail closed, AGENTS.md). The identity is
+// not unique to a run: a fresh run's approval ID derives from the log it
+// follows, so two fresh runs approved after one log share it, in the
+// adapter's rendering as in this one (docs/manual/engine.md, "A settlement also names
+// the run").
+func runIdentity(entries []journal.Entry) (string, bool) {
+	for _, entry := range entries {
+		if entry.Kind == journal.KindInput && entry.Envelope.Type == event.OperatorRunApprovedEventType {
+			return entry.Envelope.ID, true
+		}
+	}
+	if len(entries) == 0 || entries[0].Kind != journal.KindInput {
+		return "", false
+	}
+	first := entries[0].Envelope
+	return first.ID + "@" + first.RecordedAt.Format(time.RFC3339Nano), true
+}
+
+// MisplacedRefusalMarks maps each input ID named by a misplaced mark to
 // the error that refuses the reading (ADR 0027, note of 2026-12-17,
 // "a refused venue report is marked in the log"). A mark is misplaced
 // before any input or in another input's group, where the ID or type it
@@ -407,7 +439,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 // type counts as a mismatch. A later misplaced mark for the same ID
 // replaces the earlier one. The second result names the last mark whose
 // input ID cannot be read, if any.
-func misplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
+func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 	misplaced := map[string]error{}
 	var unreadableID error
 	var input event.Envelope

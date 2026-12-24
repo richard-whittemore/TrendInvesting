@@ -634,9 +634,9 @@ func union(a, b []string) []string {
 }
 
 // Check decides every order of one decision time's plan, or of one phase of
-// it, in plan order, against book. An order that fails its own payload
-// validation, or belongs to another account, is a defect in the caller and
-// returns an error with no outcome and no state change; an untagged order is
+// it, in plan order, against book. A negative working sell in the book or
+// an order that fails payload validation or belongs to another account is
+// a caller error with no outcome and no state change. An untagged order is
 // a refusal, not an error, and halts.
 //
 // The checks, in order (ADR 0026, points 3 and 4):
@@ -695,6 +695,11 @@ func union(a, b []string) []string {
 func (g *Gate) Check(book Book, plan []Order) ([]Outcome, error) {
 	if err := g.checkQuantityScale(book.QuantityScale); err != nil {
 		return nil, err
+	}
+	for _, id := range slices.Sorted(maps.Keys(book.WorkingSells)) {
+		if book.WorkingSells[id] < 0 {
+			return nil, fmt.Errorf("risklimit: working sells of %s must not be negative", id)
+		}
 	}
 	for i, o := range plan {
 		if err := g.checkQuantityScale(o.Planned.QuantityScale); err != nil {
@@ -846,7 +851,7 @@ func (g *Gate) check(o Order, planSize, counted int, book *Book) Outcome {
 		// withdrawal, so no buy is sized on cash that may not be there;
 		// every refusal is journalled, and the first on the difference pages.
 		if pc := g.withheldOnCash(); pc != nil {
-			out := Outcome{Refused: g.refusal(o, f, event.RefusedPendingCashDecrease, fmt.Sprintf("reconciliation %s found a cash decrease of %s %s pending a reading of IBKR's statement: every buy is withheld until the Flex reader's records explain it or it is decided; sells and exits go", pc.inputID, event.FormatCents(-pc.cash.Residual), pc.result.Currency))}
+			out := Outcome{Refused: g.refusal(o, f, event.RefusedPendingCashDecrease, fmt.Sprintf("reconciliation %s found a cash decrease of %s %s pending a reading of IBKR's statement: every buy is withheld until the Flex reader's records explain it or it is decided; sells and exits go", pc.inputID, formatDecrease(pc.cash.Residual), pc.result.Currency))}
 			out.Refused.Alert, pc.alerted = !pc.alerted, true
 			return out
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -154,9 +155,15 @@ func firstRunApproval(opts options, comp composition, dir string) (*event.Operat
 		return nil, err
 	}
 	if !approval.FirstRun() {
-		return nil, fmt.Errorf("engine: the approval in %s names an earlier run, %q, but %s holds no earlier run's durable log (*%s): this is a first run, approved with the starting book and no previous log (`operator approve -first-run`)", opts.approvalPath, approval.PreviousLog, dir, durableLogSuffix)
+		// An IRA's first run names its strategy: the command writes
+		// Boost's shape otherwise (ADR 0026, point 5).
+		command := "operator approve -first-run"
+		if comp.strategyID == event.TargetWeightStrategyMomentum {
+			command += " -strategy momentum"
+		}
+		return nil, fmt.Errorf("engine: the approval in %s names an earlier run, %q, but %s holds no earlier run's durable log (*%s): this is a first run, approved with the starting book and no previous log (`%s`)", opts.approvalPath, approval.PreviousLog, dir, durableLogSuffix, command)
 	}
-	if err := checkApprovalFor(opts, comp, approval); err != nil {
+	if err := checkApprovalFor(opts.approvalPath, comp, approval, true); err != nil {
 		return nil, err
 	}
 	return &approval, nil
@@ -227,6 +234,13 @@ func resumeApproval(opts options, comp composition) (*event.OperatorRunApprovedP
 	if err != nil {
 		return nil, err
 	}
+	// These starts can return advice before checkResumable runs. Never
+	// recommend another start on an invalid mark (docs/manual/restart.md).
+	if recovery.Stopped || restart.CutShort(recovery) {
+		if err := refusalStop(recovery.Entries); err != nil {
+			return nil, fmt.Errorf("engine: -resume refuses this log: %w", err)
+		}
+	}
 	// Before the checks of the approval and, in run, of the build, the
 	// configuration and -as-of, which advise resuming with other settings.
 	if recovery.Stopped {
@@ -265,7 +279,7 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	if err != nil {
 		return nil, err
 	}
-	if err := checkApprovalFor(opts, comp, approval); err != nil {
+	if err := checkApprovalFor(opts.approvalPath, comp, approval, false); err != nil {
 		return nil, err
 	}
 	if approval.FirstRun() {
@@ -284,6 +298,11 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	if !restart.PreviousLogApproved(recovery, approval) {
 		return nil, fmt.Errorf("engine: the approval in %s names %s with final record hash %s, but that log's final record hash is %s; the approval must be of the log as it stands",
 			opts.approvalPath, latest, approval.PreviousLogFinalHash, recovery.FinalRecordHash)
+	}
+	// Check even a single record before treating it as a configuration
+	// from a cut-short start (docs/manual/restart.md).
+	if err := refusalStop(recovery.Entries); err != nil {
+		return nil, fmt.Errorf("engine: -approval refuses %s: %w", latest, err)
 	}
 	entries, stateLog := recovery.Entries, latest
 	if restart.CutShort(recovery) {
@@ -322,22 +341,102 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	return &approval, nil
 }
 
-// checkApprovalFor refuses an approval for another account than the
-// configuration's, or one stating another strategy's state in force: a
-// momentum run is approved with its rebalance in progress or none, and a
+// checkApprovalFor checks an approval file and tells the owner how to
+// replace a Boost approval supplied for an IRA. firstStart says the folder
+// holds no earlier run: only then is the remedy a first run's approval with
+// the strategy named, since there is no log to read it from (ADR 0026,
+// point 5).
+func checkApprovalFor(source string, comp composition, approval event.OperatorRunApprovedPayload, firstStart bool) error {
+	err := approvalMismatch(comp, approval)
+	if errors.Is(err, errBoostForMomentum) && firstStart {
+		return fmt.Errorf("engine: the approval in %s %w; this is a first run, which follows no log, so write it with `operator approve -first-run -strategy momentum` (ADR 0026, point 5)", source, err)
+	}
+	if errors.Is(err, errBoostForMomentum) {
+		return fmt.Errorf("engine: the approval in %s %w; write it with `operator approve`, which reads the strategy from the previous log (ADR 0026, point 5)", source, err)
+	}
+	if err != nil {
+		return fmt.Errorf("engine: the approval in %s %w", source, err)
+	}
+	return nil
+}
+
+var errBoostForMomentum = errors.New("is Boost-shaped: it states Boost's latch and no momentum state, so it says nothing of a rebalance in progress, and this configuration is a momentum run's")
+
+// approvalMismatch checks the account and the strategy's state in force.
+// A momentum run is approved with its rebalance in progress or none, and a
 // Boost run with its latch (ADR 0026, point 5), so a Boost-shaped approval
 // never starts an IRA as if no rebalance were in progress.
-func checkApprovalFor(opts options, comp composition, approval event.OperatorRunApprovedPayload) error {
+func approvalMismatch(comp composition, approval event.OperatorRunApprovedPayload) error {
 	if approval.AccountID != comp.accountID {
-		return fmt.Errorf("engine: the approval in %s is for account %q; this configuration decides %q", opts.approvalPath, approval.AccountID, comp.accountID)
+		return fmt.Errorf("is for account %q; this configuration decides %q", approval.AccountID, comp.accountID)
 	}
 	switch got := approval.StrategyID(); {
 	case comp.strategyID == event.TargetWeightStrategyMomentum && got != comp.strategyID:
-		return fmt.Errorf("engine: the approval in %s is Boost-shaped: it states Boost's latch and no momentum state, so it says nothing of a rebalance in progress, and this configuration is a momentum run's; write it with `operator approve`, which reads the strategy from the previous log (ADR 0026, point 5)", opts.approvalPath)
+		return errBoostForMomentum
 	case comp.strategyID == event.TargetWeightStrategyBoost && got != comp.strategyID:
-		return fmt.Errorf("engine: the approval in %s states an IRA's momentum state and no latch, but this configuration is a Boost run's, approved with its latch (ADR 0026, point 5)", opts.approvalPath)
+		return errors.New("states an IRA's momentum state and no latch, but this configuration is a Boost run's, approved with its latch (ADR 0026, point 5)")
 	}
 	return nil
+}
+
+// checkRecordedApproval checks the crashed log before creating a log or
+// opening the socket and returns its approval, or nil if it records none.
+// A run reaching an account needs an approval before it decides (ADR 0027,
+// amended 2026-10-18). The approval comes once, straight after configuration,
+// at a readable schema version, for this configuration, strategy and account
+// (ADR 0027, amended 2026-10-17; ADR 0026, point 5).
+//
+// Replay can reproduce a refusal exactly. The handler checks neither
+// source nor strategy version, so it would wrongly accept an otherwise valid
+// approval with either field wrong. Resume preflight refuses it after
+// checkResumable matches the header to this build. The caller must still
+// arm the handler so it decides nothing if replay cannot restore an incident
+// or sale attempt (docs/manual/restart.md, "Resuming after a crash").
+func checkRecordedApproval(opts options, comp composition, recovery journal.Recovery) (*event.OperatorRunApprovedPayload, error) {
+	var recorded *event.OperatorRunApprovedPayload
+	for i, entry := range recovery.Entries {
+		in := entry.Envelope
+		if entry.Kind != journal.KindInput || in.Type != event.OperatorRunApprovedEventType {
+			continue
+		}
+		if recorded != nil {
+			// An IRA's log may hold an accepted approval and the rebalance
+			// it carried in, which an older log omits, so it is never set
+			// aside on this refusal (ADR 0027, note of 2026-10-28).
+			remedy := "set the log aside as docs/manual/restart.md, \"Investigating a Boost approval\", says"
+			if comp.strategyID == event.TargetWeightStrategyMomentum {
+				remedy = "keep the engine stopped and the log unchanged, and investigate it as docs/manual/restart.md, \"Resuming after a crash\", says for an IRA"
+			}
+			return nil, fmt.Errorf("engine: -resume refuses %s, which holds a second run approval, %s, after the one it records; a run holds at most one, and this resume does not guess which took effect: %s (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID, remedy)
+		}
+		if i != 1 {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is not its second record, straight after its configuration, so this run would refuse it and start with nothing approved (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID)
+		}
+		if in.Source != sourceEngine {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s names source %q, not the engine's, %q: only the engine records an approval, so this resume would restore state in force from an approval the engine did not record (docs/manual/restart.md, \"Resuming after a crash\")", opts.resumePath, in.ID, in.Source, sourceEngine)
+		}
+		if in.ConfigurationHash != comp.configurationHash {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s belongs to another configuration, %s, not this run's %s, so this run would refuse it and start with nothing approved (ADR 0027, amended 2026-10-17)", opts.resumePath, in.ID, in.ConfigurationHash, comp.configurationHash)
+		}
+		if in.StrategyVersion != comp.strategyVersion {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s was recorded at strategy version %q, which differs from %q in the log's own header and this build. The log is inconsistent. For Boost, set it aside as described in docs/manual/restart.md, \"Investigating a Boost approval\". For an IRA, follow \"Resuming after a crash\"", opts.resumePath, in.ID, in.StrategyVersion, comp.strategyVersion)
+		}
+		if versions := event.OperatorRunApprovedVersions(); !slices.Contains(versions, in.SchemaVersion) {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is at schema version %d, not one of the versions %v this build reads (ADR 0015)", opts.resumePath, in.ID, in.SchemaVersion, versions)
+		}
+		approval, err := event.DecodeRecordedOperatorRunApproved(in.Payload, in.SchemaVersion)
+		if err != nil {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s is invalid: %w", opts.resumePath, in.ID, err)
+		}
+		if err := approvalMismatch(comp, approval); err != nil {
+			return nil, fmt.Errorf("engine: -resume refuses %s, whose approval %s %w. Keep the log unchanged and investigate it as described in docs/manual/restart.md, \"Resuming after a crash\"", opts.resumePath, in.ID, err)
+		}
+		recorded = &approval
+	}
+	if recorded == nil && reachesAccount(opts.mode) && !restart.CutShort(recovery) {
+		return nil, fmt.Errorf("engine: -resume refuses %s, which holds inputs past its configuration but records no approval, and a -mode %s run decides only once its approval is recorded, so this resume would decide with nothing approved (ADR 0027, amended 2026-10-18)", opts.resumePath, opts.mode)
+	}
+	return recorded, nil
 }
 
 // stateBefore returns the entries and name of the latest run older than
@@ -366,6 +465,9 @@ func stateBefore(opts options, named string) ([]journal.Entry, string, error) {
 		recovery, err := recoverLogFile(prefix + logs[i])
 		if err != nil {
 			return nil, "", err
+		}
+		if err := refusalStop(recovery.Entries); err != nil {
+			return nil, "", fmt.Errorf("engine: -approval refuses %s: %w", logs[i], err)
 		}
 		if !restart.CutShort(recovery) {
 			return recovery.Entries, logs[i], nil

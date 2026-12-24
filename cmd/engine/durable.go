@@ -65,10 +65,11 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 	defer func() { _ = file.Close() }()
 	reader := &faultRecordingReader{r: file}
 	recovery, err := journal.RecoverLog(reader)
+	var readErr *journal.LogReadError
 	switch {
 	case err == nil:
 		return recovery, nil
-	case reader.fault != nil:
+	case reader.fault != nil || errors.As(err, &readErr):
 		return journal.Recovery{}, fmt.Errorf("engine: resume from %s: %w", path, err)
 	}
 	return journal.Recovery{}, &unrecoverableLogError{path: path, err: err}
@@ -93,9 +94,12 @@ func (e *unrecoverableLogError) Error() string {
 
 func (e *unrecoverableLogError) Unwrap() error { return e.err }
 
-// faultRecordingReader records the first error, other than the end of the
-// file, its reader returns, so a fault in reading a log is told from damage
-// to what it holds.
+// faultRecordingReader records the first error, other than a bare io.EOF,
+// its reader returns, so a fault in reading a log is told from damage to what
+// it holds. Only a bare io.EOF is the end of the file, as the io.Reader
+// contract states: a fault joined beside io.EOF is a read fault, and a log
+// that may be the latest run is never set aside while the disk may yet be
+// fixed (docs/runbooks/durable-log.md, "A log that cannot be read").
 type faultRecordingReader struct {
 	r     io.Reader
 	fault error
@@ -103,7 +107,7 @@ type faultRecordingReader struct {
 
 func (f *faultRecordingReader) Read(p []byte) (int, error) {
 	n, err := f.r.Read(p)
-	if err != nil && !errors.Is(err, io.EOF) && f.fault == nil {
+	if err != nil && err != io.EOF && f.fault == nil {
 		f.fault = err
 	}
 	return n, err
@@ -115,10 +119,14 @@ var errDifferentConfigurationInput = errors.New("engine: the durable log opens w
 // recorded by another configuration or build, or one opening with a
 // different configuration input from the one this invocation composed (a
 // different -config or -as-of). It runs before this process creates its own
-// log, so a refused restart leaves nothing new behind. It refuses too a log
-// whose engine counted a venue report and then failed: resumed, it would go on
-// from the books that failure left unfinished (ADR 0027, note of 2026-12-17).
+// log, so a refused restart leaves nothing new behind. A counted input
+// followed by failure, multiple marks on one input, or a refused broker
+// snapshot or reconciliation (even with a damaged mark) also blocks resume
+// (resumeRefusal, docs/manual/restart.md).
 func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, configEnvelope event.Envelope) error {
+	if err := resumeRefusal(recovery.Entries); err != nil {
+		return err
+	}
 	if recovery.Header != logHeader {
 		// A changed start is the operator's to correct whatever else differs,
 		// so it outranks the build-upgrade procedure.
@@ -140,14 +148,22 @@ func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, conf
 	if !bytes.Equal(event.CanonicalEnvelopeBytes(recovery.Entries[0].Envelope), event.CanonicalEnvelopeBytes(configEnvelope)) {
 		return errDifferentConfigurationInput
 	}
-	return resumeRefusal(journal.Refusals(recovery.Entries))
+	return nil
 }
 
-// resumeRefusal is why -resume refuses a log by its marks, nil when they
-// allow it: the earliest input whose engine counted it and then failed, or
-// that carries more than one mark, so the answer is the same on every read
-// (docs/manual/engine.md, "A report counted before the engine failed").
-func resumeRefusal(refusals map[int]journal.Refusal) error {
+// resumeRefusal checks for invalid marks and refused observations before
+// taking the earliest blocking report in recording order. A processing
+// failure leaves unfinished books and multiple marks leave the count
+// unknown (docs/manual/engine.md,
+// "A report counted before the engine failed" and "A report marked more
+// than once"). A refused observation can hide an order or a reason to halt,
+// even if its mark is unreadable (docs/manual/restart.md, "When the engine
+// refuses a broker snapshot or reconciliation").
+func resumeRefusal(entries []journal.Entry) error {
+	if err := refusalStop(entries); err != nil {
+		return fmt.Errorf("engine: -resume refuses this log: %w", err)
+	}
+	refusals := journal.Refusals(entries)
 	for _, i := range slices.Sorted(maps.Keys(refusals)) {
 		refusal := refusals[i]
 		if errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
@@ -156,6 +172,33 @@ func resumeRefusal(refusals map[int]journal.Refusal) error {
 		if errors.Is(refusal.Damaged, journal.ErrMoreThanOneMark) {
 			return fmt.Errorf("engine: -resume refuses this log, which marks one report more than once, so whether its engine counted the report is unknown (docs/manual/engine.md, \"A report marked more than once\"): %w", refusal.Damaged)
 		}
+	}
+	return nil
+}
+
+// refusalStop blocks both starts on a refused observation, any mark
+// that cannot be verified in its own group, or any record whose line
+// repeats a key (docs/manual/restart.md).
+func refusalStop(entries []journal.Entry) error {
+	var input event.Envelope
+	for _, entry := range entries {
+		e := entry.Envelope
+		if entry.Kind == journal.KindInput {
+			input = e
+		}
+		if e.Ambiguity != "" {
+			return fmt.Errorf("the run stopped for a person at %s %s: inspect ambiguous record %s, whose line in the log repeats a key (%s). Do not start on this log. Do not quarantine the log. See docs/manual/restart.md", input.Type, input.ID, e.ID, e.Ambiguity)
+		}
+		if e.Type != event.InputRefusedEventType {
+			continue
+		}
+		reason, err := event.RefusalMarkReason(input, e)
+		if entry.Kind != journal.KindDecision || err != nil {
+			reason = "inspect invalid mark " + e.ID
+		} else if !event.RefusalStopsRun(input.Type) {
+			continue
+		}
+		return fmt.Errorf("the run stopped for a person at %s %s: %s. Do not start on this log. Do not quarantine the log. See docs/manual/restart.md", input.Type, input.ID, reason)
 	}
 	return nil
 }

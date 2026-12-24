@@ -22,7 +22,7 @@ func TestFractionalEngineMonth(t *testing.T) {
 	// synthetic planner and execution fixtures.
 	zero := 0.0
 	cfg.Execution.CashBufferFraction = &zero
-	cfg.Execution.ShareQuantity = "fractional"
+	cfg.Execution.FractionalIncrement = "" // Use the D7-F default (ADR 0026).
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestFractionalEngineMonth(t *testing.T) {
 // with AAA's raw price scaled up, to distinguish D7-F from D7-L (ADR 0026).
 func TestFractionalEngineKeepsAnExpensivePick(t *testing.T) {
 	cfg := boostConfiguration(t, momentumConfigPath)
-	cfg.Execution.ShareQuantity = event.ShareQuantityFractional
+	cfg.Execution.FractionalIncrement = "" // Use the D7-F default (ADR 0026).
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)

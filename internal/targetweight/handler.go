@@ -408,7 +408,18 @@ import (
 //     still working than the release, fills, earlier listings or end allow
 //     (ADR 0026, points 2.5 and 4). Under 1.44.0 the earlier facts could
 //     leave more shares free, changing an exit or the sale back to 98%.
-const RulesVersion = "1.45.0"
+//   - 1.46.0 reads a total cash (account.reconciliation), net liquidation or
+//     excess liquidity (account.broker.snapshot) that the record leaves out
+//     or sends as null as unreadable, where 1.45.0 read it as zero, and
+//     refuses a record of either kind that repeats a top-level field, or a
+//     broker snapshot that leaves net liquidation out while stating IBKR's
+//     figure at the read (ADR 0016; docs/manual/reconciliation.md). A refused
+//     broker snapshot or reconciliation now stops the run durably with a
+//     strategy.input.refused version 1 record (docs/manual/restart.md).
+//     A journal holding such a record can decide differently here.
+//     This stays at 1.46.0 because the only logs written by a 1.46.0
+//     build are the committed shadow logs, which CI replays.
+const RulesVersion = "1.46.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -1453,6 +1464,7 @@ func (h *Handler) reconcileReading(in event.Envelope, p event.ReconciliationPayl
 	if err != nil {
 		return nil, fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
+	h.counted = true
 	b := &emissions{h: h, in: in, at: p.AsOf}
 	// A pending cash difference this reconciliation decided is journalled
 	// before its own result, each with the state it moved (ADR 0019,
@@ -1566,6 +1578,7 @@ func (h *Handler) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, erro
 	if err != nil {
 		return nil, fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
+	h.counted = true
 	h.learnListings(p.OpenOrders)
 	return h.observed(in, p.AsOf, obs)
 }
@@ -1629,9 +1642,10 @@ func (h *Handler) observed(in event.Envelope, at time.Time, obs risklimit.Observ
 // recomputed; fail closed, AGENTS.md). It is decided before the record is
 // observed, on what fires says the gate would fire from it
 // (risklimit.Gate.BrokerFires or MarginReadingFires), so a refused record
-// leaves the alarm and every withheld sale's retry as they were, and a later
-// one fires what this one would have (ADR 0027, section 6: replay goes on
-// past a refused input).
+// leaves the alarm and every withheld sale's retry as they were. Replay
+// can continue past a refused margin reading (ADR 0027, section 6), so a
+// later one can still fire the sale. A refused broker snapshot stops the
+// run (docs/manual/restart.md).
 func (h *Handler) refuseUnstatedSale(in event.Envelope, fires func() (urgent, retryExit bool, err error)) error {
 	stated := h.approved || h.recovered && h.gate.RestoredIncident() == h.recordedIncident
 	if h.recordedIncident == "" || stated || h.started {

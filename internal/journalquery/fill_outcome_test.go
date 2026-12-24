@@ -1,6 +1,7 @@
 package journalquery_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -15,7 +16,7 @@ func refusedFill(id string) rec {
 
 // A refused partial fill must not complete another order on the same stock
 // and side (ADR 0027, "A venue report the engine refuses" in docs/manual/engine.md).
-func TestFillsIdentifyEachOrderAndRefusedExecution(t *testing.T) {
+func TestFillsDistinguishOutcomesWithoutIdentifiers(t *testing.T) {
 	release := func(id string) rec {
 		p := event.OrderReleasedPayload{AccountID: "I", ClientOrderID: id, PlanID: "plan-" + id, Tag: "t", InstrumentID: "AAA",
 			Side: "buy", Quantity: 5, LimitPrice: 2.5, Mode: "paper", Send: true, Figures: cashFigures}
@@ -33,13 +34,13 @@ func TestFillsIdentifyEachOrderAndRefusedExecution(t *testing.T) {
 			if err != nil || len(fills.Rows) != 2 {
 				t.Fatalf("fills: %v %v", fills.Rows, err)
 			}
-			for row, want := range []map[string]string{
-				{"client_order_id": "c-one", "fill_id": "one", "quantity": "3", "engine": "accepted", "reason": "-"},
-				{"client_order_id": "c-two", "fill_id": "two", "quantity": "2", "engine": "refused", "reason": "already terminal"},
-			} {
-				for column, value := range want {
-					if got := cell(fills, row, column); got != value {
-						t.Errorf("row %d %s = %q, want %q", row, column, got, value)
+			for row, want := range []string{"accepted", "refused"} {
+				if got := cell(fills, row, "engine"); got != want {
+					t.Errorf("row %d engine = %q, want %q", row, got, want)
+				}
+				for _, column := range []string{"client_order_id", "fill_id", "quantity", "reason"} {
+					if got := cell(fills, row, column); got != "(withheld)" {
+						t.Errorf("row %d %s = %q, want it withheld", row, column, got)
 					}
 				}
 			}
@@ -82,5 +83,17 @@ func TestFillsNeverInferAcceptanceFromUncertainEvidence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAMarkWhosePayloadDoesNotReadIsNotReadStrictly: a known-version mark
+// whose payload is not valid JSON is refused at once, never read field by
+// field without end (fail closed, AGENTS.md; ADR 0027).
+func TestAMarkWhosePayloadDoesNotReadIsNotReadStrictly(t *testing.T) {
+	for _, version := range []uint32{event.InputRefusedSchemaVersion, event.InputProcessingFailedVersion} {
+		mark := event.Envelope{Type: event.InputRefusedEventType, SchemaVersion: version, CausationID: "in", Payload: json.RawMessage(`{!`)}
+		if why := journalquery.UndeclaredMark(mark, "in"); why == "" {
+			t.Errorf("version %d: a payload that does not read is read strictly", version)
+		}
 	}
 }

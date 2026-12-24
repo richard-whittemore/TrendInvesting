@@ -55,7 +55,12 @@ func (f Filter) keepTime(at time.Time) bool {
 	return (f.from.IsZero() || !at.Before(f.from)) && (f.until.IsZero() || at.Before(f.until))
 }
 
-func (f Filter) keepAccount(it item) bool { return f.Account == "" || f.Account == it.account }
+// keepAccount keeps a record of the filter's account, and a refused
+// observation whose account cannot be read under every account filter
+// (docs/manual/journal-query.md, "Refused reports").
+func (f Filter) keepAccount(it item) bool {
+	return f.Account == "" || f.Account == it.account || it.accountUnknown
+}
 
 func (f Filter) keep(it item, instrument string) bool {
 	return f.keepAccount(it) && f.keepInstrument(instrument) && f.keepTime(it.at)
@@ -85,6 +90,11 @@ func (f Filter) keepQuantity(it item) bool {
 		return f.keep(it, it.retired.InstrumentID)
 	case it.skipped != nil:
 		return f.keep(it, it.skipped.InstrumentID)
+	case it.rejected != nil:
+		// A refused report is in no figure, but its quantities still declare
+		// its account's scale (ADR 0026, D7-F), as quantityScale reads them.
+		r := it.rejected
+		return f.keepQuantity(item{account: it.account, at: it.at, fill: r.fill, lifecycle: r.lifecycle, retired: r.retired})
 	default:
 		return false
 	}
@@ -114,19 +124,24 @@ func money(v float64) string {
 
 // Fills lists fill reports in journal order, including refusals. Only
 // target-weight inputs under rules that record refusals can show acceptance
-// (docs/manual/engine.md, "A venue report the engine refuses").
+// (docs/manual/engine.md, "A venue report the engine refuses"). A marked file
+// shows only locations and outcomes (docs/manual/journal-query.md, "Refused reports").
 func Fills(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
 	}
 	t := Table{Columns: []string{"journal", "seq", "time", "instrument", "kind", "quantity", "price", "commission", "client_order_id", "fill_id", "engine", "reason"}}
 	for _, j := range journals {
-		items, err := decodeRecords(j, fillOutcomes(j))
+		items, err := decodeRecords(j, true)
 		if err != nil {
 			return Table{}, err
 		}
 		for _, it := range items {
 			if !f.keepFill(it) {
+				continue
+			}
+			if it.line != 0 {
+				t.addWithheld(it, "engine", it.fill.outcome)
 				continue
 			}
 			orderID := "-"
@@ -136,7 +151,7 @@ func Fills(journals []Journal, f Filter) (Table, error) {
 			t.Rows = append(t.Rows, []string{
 				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), it.fill.InstrumentID, it.fill.Kind,
 				event.FormatQuantity(signedQuantity(it.fill.Kind, it.fill.Quantity), it.fill.QuantityScale), money(it.fill.Price), money(it.fill.Commission),
-				orderID, it.fill.id(), it.fill.outcome, dash(it.fill.reason),
+				orderID, it.fill.id(), it.fill.outcome, "-",
 			})
 		}
 	}
@@ -192,13 +207,20 @@ func Totals(journals []Journal, f Filter) (Table, error) {
 	perAccount := false
 	scales := map[string]int64{}
 	for _, items := range decoded {
+		own := namedAccounts(items)
 		for _, it := range items {
 			if !f.keepQuantity(it) {
 				continue
 			}
 			scale, _ := it.quantityScale()
-			scales[it.account] = max(scales[it.account], scale)
 			perAccount = perAccount || it.recordedScale != 0
+			if it.rejected != nil && !own[it.account] {
+				// A refused report naming an account its journal does not
+				// declares a scale but makes no TOTAL row: that account may
+				// be another's (ADR 0028).
+				continue
+			}
+			scales[it.account] = max(scales[it.account], scale)
 		}
 	}
 	type key struct {
@@ -236,11 +258,23 @@ func Totals(journals []Journal, f Filter) (Table, error) {
 				groups[k] = &tally{}
 			}
 			if err := groups[k].add(&execution); err != nil {
-				return Table{}, fmt.Errorf("%s: record %d: %w", it.journal, it.seq, err)
+				return Table{}, it.problem("quantity totals overflow", err)
 			}
 			if err := totals[account].add(&execution); err != nil {
-				return Table{}, fmt.Errorf("%s: record %d: %w", it.journal, it.seq, err)
+				return Table{}, it.problem("quantity totals overflow", err)
 			}
+		}
+	}
+	// The combined result has no single source line. Check every sum
+	// before withholding it (docs/manual/journal-query.md, "Refused reports").
+	t := Table{Columns: []string{"instrument", "year", "fills", "bought", "sold", "commission"}}
+	if perAccount {
+		t.Columns = append([]string{"account"}, t.Columns...)
+	}
+	for _, j := range journals {
+		if j.markedLines != nil {
+			t.addWithheld(item{}, "", "")
+			return t, nil
 		}
 	}
 	keys := make([]key, 0, len(groups))
@@ -256,10 +290,6 @@ func Totals(journals []Journal, f Filter) (Table, error) {
 		}
 		return keys[a].year < keys[b].year
 	})
-	t := Table{Columns: []string{"instrument", "year", "fills", "bought", "sold", "commission"}}
-	if perAccount {
-		t.Columns = append([]string{"account"}, t.Columns...)
-	}
 	for _, k := range keys {
 		row := groups[k].row(k.instrument, strconv.Itoa(k.year), scales[k.account])
 		if perAccount {

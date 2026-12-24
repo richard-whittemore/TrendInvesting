@@ -57,6 +57,8 @@ const (
 	CheckBoostSMA    = "boost-sma"
 	CheckBoostState  = "boost-state"
 	CheckDifferences = "differences"
+	// CheckNoChecks stands, in a merge, for a report that had no checks.
+	CheckNoChecks = "no-checks"
 )
 
 // Kind classifies a difference between the backtest and the Go module.
@@ -199,8 +201,14 @@ type MonthCounts struct {
 	Counts map[string]int
 }
 
-// Pass reports whether every check held.
+// Pass reports whether every check held. A report of no checks compared
+// nothing, so, like an empty check, it proves nothing and fails (fail
+// closed, AGENTS.md; docs/manual/parity.md, "What can go wrong, and what
+// the program does then").
 func (r Report) Pass() bool {
+	if len(r.Checks) == 0 {
+		return false
+	}
 	for _, c := range r.Checks {
 		if !c.Pass() {
 			return false
@@ -209,10 +217,21 @@ func (r Report) Pass() bool {
 	return true
 }
 
-// Merge joins reports in order.
+// noChecks describes a report that has no checks, which fails.
+const noChecks = "the report has no checks: nothing was compared"
+
+// Merge joins reports in order. A report of no checks joins as one failing
+// check named CheckNoChecks, its Run the report's place among them ("report
+// 2 of 3"), so the merge fails as that report does (fail
+// closed, AGENTS.md; docs/manual/parity.md, "What can go wrong, and what
+// the program does then").
 func Merge(reports ...Report) Report {
 	var out Report
-	for _, r := range reports {
+	for i, r := range reports {
+		if len(r.Checks) == 0 {
+			place := fmt.Sprintf("report %d of %d", i+1, len(reports))
+			out.Checks = append(out.Checks, Check{Run: place, Name: CheckNoChecks, Threshold: "at least one check", First: noChecks})
+		}
 		out.Checks = append(out.Checks, r.Checks...)
 		out.Differences = append(out.Differences, r.Differences...)
 		out.Months = append(out.Months, r.Months...)
@@ -241,6 +260,9 @@ func (r Report) Markdown() string {
 		overall = "FAIL"
 	}
 	fmt.Fprintf(&b, "\n**Overall: %s**\n\n", overall)
+	if len(r.Checks) == 0 {
+		b.WriteString("Why: " + noChecks + ".\n\n")
+	}
 	var fired []string
 	for _, c := range r.Checks {
 		if c.CountsFired {

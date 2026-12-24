@@ -1100,6 +1100,12 @@ def _record_universe(client, data, day, now, settle, warn):
     if not os.path.exists(grouped):   # a universe recording alone holds the session's bars already
         return
     recorded = history.read_grouped(grouped, day)
+    # A universe is never replaced, so a grouped file the encoder refuses (a
+    # ticker or its fetch time) must not be copied into one. The grouped file
+    # can then be re-fetched only while no later grouped or universe recording
+    # exists; otherwise it stops for a person (manual, Market data,
+    # "Re-fetching one grouped file").
+    encode.check_grouped_reuse(grouped, recorded)
     steps.require_settled(day, now, settle)
     try:
         record.write(data, steps.universe_with_bars(client, day, recorded["bars"], recorded["adjusted"], now))
@@ -1331,6 +1337,19 @@ def _write_manifest(directory, manifest):
     record._sync_dir(directory)
 
 
+def _manifest_span(directory, instance, entry):
+    """(first, last) of one manifest entry, refused unless the session in its file name
+    (<instance>-<last>.jsonl, the name the adapter takes a file by) is its last and first <= last: an entry
+    that contradicts its own name could understate what the run published (AGENTS.md rule 5)."""
+    first, last = dt.date.fromisoformat(entry["first"]), dt.date.fromisoformat(entry["last"])
+    named = re.fullmatch(re.escape(instance) + r"-(\d{4}-\d{2}-\d{2})\.jsonl", entry["name"])
+    if not named or dt.date.fromisoformat(named.group(1)) != last or first > last:
+        raise Refused("the run's manifest lists {} for {}..{}, which is not that file's name or a span of "
+                      "sessions; this stops the job for a person: {}".format(
+                          os.path.join(directory, entry["name"]), first, last, MANIFEST_REMEDY))
+    return first, last
+
+
 def _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker, retracted,
                rebuild=False):
     """The run's published files as its manifest lists them, checked (AGENTS.md rule 5; ADR 0027: an input
@@ -1367,15 +1386,10 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     if dt.date.fromisoformat(manifest["base"]) != base:
         raise Refused("the run's manifest gives the base {}, but {} {}".format(
             manifest["base"], "the run's first file's calendar" if existing else "--backfill-from", base))
-    pattern = re.compile(re.escape(instance) + r"-(\d{4}-\d{2}-\d{2})\.jsonl")
     listed = []
     for e in manifest["files"]:
         path = os.path.join(directory, e["name"])
-        first, last = dt.date.fromisoformat(e["first"]), dt.date.fromisoformat(e["last"])
-        named = pattern.fullmatch(e["name"])
-        if not named or dt.date.fromisoformat(named.group(1)) != last or first > last:
-            raise Refused("the run's manifest lists {} for {}..{}, which is not that file's name or a span of "
-                          "sessions; this stops the job for a person: {}".format(path, first, last, MANIFEST_REMEDY))
+        first, last = _manifest_span(directory, instance, e)
         if not os.path.exists(path):
             raise Refused("{} is missing: the job published it for the run (its manifest lists it), so nothing more "
                           "is written for the run: this stops the job for a person (restore it from the backup, "
@@ -1667,16 +1681,167 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     return path
 
 
+REFETCH_PUBLISHED_REMEDY = (
+    "the engine may already have read that day, so its recording is never replaced: this stops for a person; "
+    "bring it to the owner, whose path is a fresh run with its own warm-up (never a server snapshot restore; "
+    "docs/manual/market-data.md, \"Re-fetching one grouped file\")")
+REFETCH_PERSON = "docs/manual/market-data.md, \"Re-fetching one grouped file\""
+
+
+def _last_published(streams):
+    """[(last session, evidence)] of every run under ``streams`` (DATA/streams/<engine>/<run>/): the newest
+    session its stream files name (<engine>-<session>.jsonl, the name the adapter takes a file by) or its
+    manifest lists, each manifest entry checked against its own name (_manifest_span). A missing streams
+    folder, any folder or manifest that cannot be read, or a stream file of another name, is Refused, never
+    read as nothing published (AGENTS.md rule 5)."""
+    out = []
+
+    def entries(path):
+        try:
+            with os.scandir(path) as it:
+                return sorted((e.name, e.path, e.is_dir()) for e in it)
+        except OSError as e:
+            raise Refused("the published streams cannot be read ({}), so a re-fetch cannot show that no run "
+                          "has read the day (docs/manual/market-data.md, \"Re-fetching one grouped file\")"
+                          .format(e)) from None
+    try:
+        os.lstat(streams)
+    except FileNotFoundError:
+        raise Refused("{} does not exist, so a re-fetch cannot show that no run has read the day: a person must "
+                      "check where the runs' streams are (before an account's first warm-up has written any, bring "
+                      "it to the orchestrator or the owner; {})".format(streams, REFETCH_PERSON)) from None
+    except OSError as e:
+        raise Refused("the published streams cannot be read ({}), so a re-fetch cannot show that no run has "
+                      "read the day (docs/manual/market-data.md, \"Re-fetching one grouped file\")"
+                      .format(e)) from None
+    for engine, engine_path, engine_dir in entries(streams):
+        if not engine_dir:
+            continue
+        pattern = re.compile(re.escape(engine) + r"-(\d{4}-\d{2}-\d{2})\.jsonl")
+        for _, run_path, run_dir in entries(engine_path):
+            if not run_dir:
+                continue
+            for name, path, _ in entries(run_path):
+                if not name.endswith(".jsonl"):
+                    continue
+                m = pattern.fullmatch(name)
+                try:
+                    out.append((dt.date.fromisoformat(m.group(1)), path))
+                except (AttributeError, ValueError):
+                    raise Refused("{} is not a stream file of this job's naming, so what its run published cannot "
+                                  "be read (docs/manual/market-data.md, \"Re-fetching one grouped file\")"
+                                  .format(path)) from None
+            manifest = _read_manifest(run_path)
+            for e in manifest["files"] if manifest else ():
+                out.append((_manifest_span(run_path, engine, e)[1], os.path.join(run_path, MANIFEST)))
+    return out
+
+
+def _refuse_published(streams, day):
+    """Refused when any run has published ``day``: a run's files cover every session from its first through
+    the last one named, so a day on or before that last session may already be in its history (ADR 0027: an
+    input the engine may have read is never rewritten). The re-fetch serves only a day no run has read."""
+    for last, evidence in _last_published(streams):
+        if day <= last:
+            raise Refused("{} is already published to a run ({} reaches {}): {}".format(
+                day, evidence, last, REFETCH_PUBLISHED_REMEDY))
+
+
+def _refuse_retracted(data, day):
+    """Refused when the day's retraction file is present, or its path cannot be checked (only "no such file"
+    means it is absent: a listing error is never read as no retraction, AGENTS.md rule 5), and when any
+    retraction the encoder reads (encode.load_retractions: every retraction_*.json, by the session it
+    records) names the day, so the re-fetch never reads retractions differently from replay."""
+    path = os.path.join(data, "retraction_{}.json".format(day))
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        raise Refused("{} cannot be read ({}), so the day cannot be shown unretracted".format(path, e)) from None
+    else:
+        raise Refused("{} is retracted ({})".format(day, path))
+    if day in encode.load_retractions(data):
+        raise Refused("{} is retracted (a retraction_*.json in {} records it)".format(day, data))
+
+
+# A universe file is read as its session's bars too (encode.load_sessions).
+RECORDING_NAME = re.compile(r"(?:grouped|universe)_(\d{4}-\d{2}-\d{2})\.json")
+
+
+def _refuse_later_recording(data, day):
+    """Refused when any grouped recording in ``data`` is for a session later than ``day``, or has a name that
+    gives no session, or the folder cannot be listed. The re-fetch serves a bad recording of the newest
+    session, so a later one means a run may have gone past the day even if its stream file is gone; that
+    case stops for a person (AGENTS.md rule 5; ADR 0027: an input the engine may have read is never
+    rewritten)."""
+    try:
+        with os.scandir(data) as it:
+            names = sorted(e.name for e in it)
+    except OSError as e:
+        raise Refused("{} cannot be listed ({}), so a re-fetch cannot show that no later session is recorded ({})"
+                      .format(data, e, REFETCH_PERSON)) from None
+    for name in names:
+        if name.startswith("retraction_") and name.endswith(".json"):
+            # Read here as well as by encode.load_retractions, whose glob swallows listing errors.
+            if encode.load_retraction(os.path.join(data, name)) == day:
+                raise Refused("{} is retracted ({})".format(day, os.path.join(data, name)))
+            continue
+        if not (name.startswith(("grouped_", "universe_")) and name.endswith(".json")):
+            continue
+        m = RECORDING_NAME.fullmatch(name)
+        try:
+            session = dt.date.fromisoformat(m.group(1))
+        except (AttributeError, ValueError):
+            raise Refused("{} is not a grouped recording of this job's naming, so what it records cannot be "
+                          "read: a person must check it ({})".format(os.path.join(data, name), REFETCH_PERSON)) \
+                from None
+        if session > day:
+            raise Refused("{} records a session later than {}, so a run may already have read {}: {}".format(
+                os.path.join(data, name), day, day, REFETCH_PUBLISHED_REMEDY))
+
+
+def _refuse_unsafe(data, streams, day):
+    """Every re-fetch refusal that reads the folders, made before the request and again before the install."""
+    _refuse_retracted(data, day)
+    _refuse_published(streams, day)
+    _refuse_later_recording(data, day)
+
+
+def refetch_grouped(data, streams, day, client, now):
+    """Record one missing past session without touching streams (manual, Market data, Re-fetching one grouped file).
+
+    Only for a day no run has published, not retracted, and with no later grouped recording: all are checked
+    before the request and again after it, just before the install, so a firing or a retraction recorded
+    meanwhile stops it (a firing or retraction between that last check and the install is a known limit; the
+    manual says to run it only between firings)."""
+    if day >= steps.new_york_date(now):
+        raise Refused("--refetch needs a session before today in New York")
+    _refuse_unsafe(data, streams, day)
+    path = os.path.join(data, "grouped_{}.json".format(day))
+    if os.path.lexists(path):
+        raise Refused("{} already exists; quarantine the bad recording unchanged first".format(path))
+    rec = history.fetch_grouped(client, day, now, steps.SETTLE)
+    encode.check_grouped_replacement(data, day, rec)
+    _refuse_unsafe(data, streams, day)
+    return record.write(data, rec)
+
+
 def parse(argv):
-    ap = argparse.ArgumentParser(prog="ti-data", description=(
+    ap = argparse.ArgumentParser(prog="ti-data", allow_abbrev=False, description=(
         "The daily data job: record SPY's settled session from Massive and write the Boost engine's stream "
         "to STREAMS/boost/<run>/boost-<session>.jsonl. Exit 1, with nothing written for the session, on any "
         "refusal."))
     ap.add_argument("--version", action="version", version="ti-data " + STAMP)
     ap.add_argument("--data", default=os.environ.get("TI_DATA_DIR"), help="the recordings folder (TI_DATA_DIR)")
-    ap.add_argument("--streams", help="the streams folder (default DATA/streams)")
-    ap.add_argument("--config", required=True, help="the Boost engine's configuration")
-    ap.add_argument("--engine-log", required=True, help="the engine's durable log, <run>.log")
+    ap.add_argument("--streams", help="the streams folder (default DATA/streams); not with --refetch, which always "
+                                      "reads DATA/streams to refuse a day any run has published")
+    ap.add_argument("--config", help="the engine's configuration (required for a firing)")
+    ap.add_argument("--engine-log", help="the engine's durable log, <run>.log (required for a firing)")
+    ap.add_argument("--refetch", type=dt.date.fromisoformat, metavar="DATE",
+                    help="record one missing grouped file for a past session without writing a stream")
+    ap.add_argument("--refetch-kind", choices=("grouped", "universe"),
+                    help="only grouped (the default) can be re-fetched")
     ap.add_argument("--run-env", help="the engine's run.env: while it is missing or empty and the engine's folder holds no "
                                       "run log, no run has been started, and the job prints one waiting line and exits "
                                       "0, writing nothing; with a run log, a missing or unreadable run.env is refused")
@@ -1700,6 +1865,16 @@ def parse(argv):
                     help="momentum, by hand: encode again every published file that changed split or dividend "
                          "recordings reach, however many (a morning firing checks at most {})".format(MAX_REENCODED))
     args = ap.parse_args(argv)
+    if args.refetch:
+        if (args.session or args.backfill_from or args.run_env or args.engine != ENGINE or args.streams is not None
+                or args.config or args.engine_log or "--settle-minutes" in argv
+                or any(a.startswith("--settle-minutes=") for a in argv)):
+            ap.error("--refetch cannot be combined with a firing, warm-up or its options, or with --streams "
+                     "(it always reads DATA/streams)")
+    elif args.refetch_kind:
+        ap.error("--refetch-kind requires --refetch")
+    elif not (args.config and args.engine_log):
+        ap.error("a firing requires --config and --engine-log")
     if args.engine == ENGINE and (args.instance or args.ranker or args.reencode_all or args.rebuild_manifest):
         ap.error("--instance, --ranker, --reencode-all and --rebuild-manifest are for --engine momentum")
     if args.engine == MOMENTUM:
@@ -1802,13 +1977,17 @@ def main(argv, now=steps._now, client_factory=massive.Client, ranker=None, secto
     key = None   # held here, so every message printed below can have it replaced
     momentum = args.engine == MOMENTUM
     try:
+        if args.refetch_kind == "universe":
+            raise Refused("cannot re-fetch a past universe: today's reference tickers cannot replace that day's listing")
         if args.run_env and awaiting_first_run(args.run_env, os.path.join(args.streams,
                                                                           args.instance if momentum else ENGINE)):
             print("ti-data: waiting for the account's first run: {} is missing or empty (start the {} engine once)"
                   .format(args.run_env, args.instance if momentum else "Boost"), file=sys.stderr)
             return 0
         key = read_key(args.secrets_file)
-        if momentum:
+        if args.refetch:
+            path = refetch_grouped(args.data, args.streams, args.refetch, client_factory(key), now)
+        elif momentum:
             path = run_momentum(args.data, args.streams, args.config, args.engine_log, key, now,
                                 dt.timedelta(minutes=args.settle_minutes), args.instance,
                                 ranker_bin=args.ranker, ranker=ranker, reencode_all=args.reencode_all,

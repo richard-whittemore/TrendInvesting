@@ -29,20 +29,46 @@ func build(t *testing.T, recs ...rec) []byte {
 	return buildVersion(t, "s", recs...)
 }
 
-func buildVersion(t *testing.T, version string, recs ...rec) []byte {
+func fixtureEntries(t *testing.T, version string, recs []rec) []journal.Entry {
 	t.Helper()
 	var entries []journal.Entry
-	var start, end time.Time
+	input := ""
 	for i, r := range recs {
-		raw, err := json.Marshal(r.payload)
+		id := fmt.Sprintf("e%d", i+1)
+		payload, causation, recorded := r.payload, markCause(r, input), r.at
+		if w, ok := payload.(stamped); ok {
+			payload = w.payload
+			if w.id != "" {
+				id = w.id
+			}
+			if w.causation != "" || w.uncaused {
+				causation = w.causation
+			}
+			if !w.recorded.IsZero() {
+				recorded = w.recorded
+			}
+		}
+		if r.kind == journal.KindInput {
+			input = id
+		}
+		raw, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)
 		}
 		entries = append(entries, journal.Entry{Kind: r.kind, Envelope: event.Envelope{
-			ID: fmt.Sprintf("e%d", i+1), Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
-			EventTime: r.at, RecordedAt: r.at, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
+			ID: id, Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
+			EventTime: r.at, RecordedAt: recorded, CausationID: causation, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
 			PayloadHash: event.HashPayload(raw), Payload: raw,
 		}})
+	}
+	return entries
+}
+
+func buildVersion(t *testing.T, version string, recs ...rec) []byte {
+	t.Helper()
+	entries := fixtureEntries(t, version, recs)
+	var start, end time.Time
+	for _, r := range recs {
 		if r.kind == journal.KindInput {
 			if start.IsZero() || r.at.Before(start) {
 				start = r.at
@@ -91,6 +117,25 @@ func plannedPayload(instrument, side string) event.OrderPlannedPayload {
 		AccountID: "A", Tag: "t", ClientOrderID: "c", InstrumentID: instrument, Side: side, Phase: side, OrderType: event.OrderTypeLimit,
 		Quantity: 1, LimitPrice: 3, NetLiquidation: 1, ReferencePrice: 3, PriceBand: 0.05,
 	}
+}
+
+// stamped is a payload whose envelope has a custom ID, a causing input (or, when
+// uncaused, none) or a time recorded other than its rec's own.
+type stamped struct {
+	id        string
+	payload   any
+	causation string
+	uncaused  bool
+	recorded  time.Time
+}
+
+// markCause is the causing input the engine stamps on r when r is a refusal
+// mark: the input it follows (replay.Stamp), or "" for any other record.
+func markCause(r rec, input string) string {
+	if r.typ == event.InputRefusedEventType && r.kind == journal.KindDecision {
+		return input
+	}
+	return ""
 }
 
 func dec(typ string, schema uint32, when time.Time, p any) rec {
@@ -194,6 +239,59 @@ func TestTableFormats(t *testing.T) {
 	}
 	if err := tab.Write(&bytes.Buffer{}, "xml"); err == nil || journalquery.ValidFormat("xml") {
 		t.Error("xml accepted")
+	}
+}
+
+func TestOnlyTextEscapesControlsAndBackslashesBeforeAlignment(t *testing.T) {
+	tab := journalquery.Table{
+		Columns: []string{"by\t", "detail"},
+		Rows:    [][]string{{"Zoë", "first\nsecond\tcol\r\x1b[31m\\n\u009b\u202e"}},
+	}
+	for _, tc := range []struct{ format, want string }{
+		{"text", `by\t  detail` + "\n" + `Zoë   first\nsecond\tcol\r\x1b[31m\\n\u009b\u202e` + "\n"},
+		{"csv", "by\t,detail\nZoë,\"first\nsecond\tcol\r\x1b[31m\\n\u009b\u202e\"\n"},
+		{"json", `[{"by\t":"Zoë","detail":"first\nsecond\tcol\r\u001b[31m\\n` + "\u009b\u202e\"}]\n"},
+	} {
+		var out bytes.Buffer
+		if err := tab.Write(&out, tc.format); err != nil || out.String() != tc.want {
+			t.Errorf("%s: got %q, %v, want %q", tc.format, out.String(), err, tc.want)
+		}
+	}
+}
+
+func TestWriteTextBoundsPaddingWithoutCuttingLongValues(t *testing.T) {
+	const shortRows = 100
+	tab := journalquery.Table{Columns: []string{"id", "status"}}
+	for range shortRows {
+		tab.Rows = append(tab.Rows, []string{"x", "ok"})
+	}
+	tab.Rows = append(tab.Rows, []string{strings.Repeat("\n", 1024), "filled"})
+
+	var out bytes.Buffer
+	if err := tab.WriteText(&out); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(out.String(), "\n")
+	if len(lines) != shortRows+3 || lines[shortRows+1] != strings.Repeat(`\n`, 1024)+"  filled" {
+		t.Fatal("expected the complete escaped value and its status on one line")
+	}
+	want := "x" + strings.Repeat(" ", 64-1+2) + "ok"
+	for i, line := range lines[1 : shortRows+1] {
+		if line != want {
+			t.Fatalf("short row %d has length %d, want %d with alignment capped at 64", i, len(line), len(want))
+		}
+	}
+}
+
+func TestWriteTextAlignsByCodePointNotByte(t *testing.T) {
+	tab := journalquery.Table{Columns: []string{"id", "status"}, Rows: [][]string{{"éé", "ok"}, {"x", "ok"}}}
+	var out bytes.Buffer
+	if err := tab.WriteText(&out); err != nil {
+		t.Fatal(err)
+	}
+	want := "id  status\néé  ok\nx   ok\n"
+	if out.String() != want {
+		t.Fatalf("WriteText = %q, want %q", out.String(), want)
 	}
 }
 
@@ -433,17 +531,8 @@ func buildLog(t *testing.T, uncommitted bool, recs ...rec) []byte {
 func buildLogVersion(t *testing.T, version string, uncommitted bool, recs ...rec) []byte {
 	t.Helper()
 	var groups [][]journal.Entry
-	for i, r := range recs {
-		raw, err := json.Marshal(r.payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e := journal.Entry{Kind: r.kind, Envelope: event.Envelope{
-			ID: fmt.Sprintf("e%d", i+1), Type: r.typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: r.schema,
-			EventTime: r.at, RecordedAt: r.at, Sequence: uint64(i + 1), Source: "fixture", StrategyVersion: version, ConfigurationHash: "h",
-			PayloadHash: event.HashPayload(raw), Payload: raw,
-		}}
-		if r.kind == journal.KindInput {
+	for _, e := range fixtureEntries(t, version, recs) {
+		if e.Kind == journal.KindInput {
 			groups = append(groups, nil)
 		}
 		groups[len(groups)-1] = append(groups[len(groups)-1], e)

@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,15 @@ import (
 // DefaultMaxRecords is how many records a Recorder holds before it refuses to
 // record more: roughly twice the largest daily-bar run this platform is built
 // for, and a size the machines it runs on hold comfortably (ADR 0017).
+//
+// ADR 0017 sizes it at about 2 GB resident: 2,000,000 records at ~1 kB a
+// record. Entries copies every payload, so while a journal is written from
+// it the payloads are held twice; with ADR 0017's ~1 kB average record
+// that puts the peak at roughly 4 GB for a run that reaches the bound, and
+// about 2 GB for the ~1,000,000-record run the bound is sized at twice. The
+// bound stays a tripwire for that run, but on a machine with less free
+// memory than that peak a run at the bound can fail in the allocator
+// before its journal is written.
 const DefaultMaxRecords = 2_000_000
 
 // MaxEmissionsPerInput is the most decisions a Recorder journals for one
@@ -89,8 +99,8 @@ func (e *EmissionLimitError) Error() string {
 // a durable log, flushed, before Apply returns any of its decisions:
 // journal-before-send (ADR 0019, amended 2026-09-24; ADR 0026 §3; ADR 0027).
 // Apply's return is the only path a decision has towards an adapter, so a
-// decision that was not made durable is never returned, and after a
-// durability failure every later input is refused.
+// decision that was not made durable is never returned. A recording
+// failure in either mode prevents later inputs from reaching the handler.
 type Recorder struct {
 	handler    replay.Handler
 	entries    []Entry
@@ -98,12 +108,17 @@ type Recorder struct {
 
 	outputSequence uint64
 
-	// log is nil for a Recorder that holds its records in memory only.
+	// log is nil for a Recorder that holds its records in memory only, and
+	// for a durable Recorder built without one (durable tells them apart;
+	// that one is failed from the start).
 	log *LogWriter
+	// durable is set by NewDurableRecorder, log or no log, so a durable
+	// Recorder's refusal is a *DurabilityError even when it has no log.
+	durable bool
 	// expected is the recorded group the next input must reproduce while
 	// Resume rebuilds a run from its durable log, and nil otherwise.
 	expected []Entry
-	// failed is set once a durable Recorder cannot keep its log in step with
+	// failed is set once the Recorder cannot keep its records in step with
 	// its handler, and refuses every later input.
 	failed error
 	// committed indexes each committed group by its input's ID, first
@@ -138,7 +153,9 @@ type Committed struct {
 // refused before it was recorded (a resume divergence, the emission
 // ceiling) or whose group could not be made durable was never committed,
 // and reports false; an input the handler refused is committed with its
-// refusal. Because the group is the log's own record,
+// refusal. A live log can also hold an input and its valid prefix after a
+// stamp failure. Check Failed before treating a commit as delivery.
+// Because the group is the log's own record,
 // the reply built from it is the same however often it is asked for and
 // whether the run was resumed since (ADR 0027, sections 4 and 6).
 func (r *Recorder) Committed(inputID string) (Committed, bool) {
@@ -146,9 +163,9 @@ func (r *Recorder) Committed(inputID string) (Committed, bool) {
 	if !ok {
 		return Committed{}, false
 	}
-	c := Committed{Input: r.entries[g.start].Envelope, Refusal: g.refusal, Sent: g.sent}
+	c := Committed{Input: cloneEnvelope(r.entries[g.start].Envelope), Refusal: g.refusal, Sent: g.sent}
 	for _, e := range r.entries[g.start+1 : g.end] {
-		c.Decisions = append(c.Decisions, e.Envelope)
+		c.Decisions = append(c.Decisions, cloneEnvelope(e.Envelope))
 	}
 	return c, true
 }
@@ -182,7 +199,7 @@ func (r *Recorder) InputsRecordedBefore(inputID string, match func(event.Envelop
 		if e.Kind != KindInput {
 			continue
 		}
-		if !match(e.Envelope) {
+		if !match(cloneEnvelope(e.Envelope)) {
 			break
 		}
 		n++
@@ -208,13 +225,35 @@ func NewBoundedRecorder(handler replay.Handler, maxRecords int) *Recorder {
 // NewDurableRecorder returns a Recorder holding up to maxRecords records
 // that also streams every input's group to log before releasing any of its
 // decisions (ADR 0027).
+//
+// log is required. Without one the Recorder is failed from the start and
+// refuses every input before its handler sees it: a nil log must never
+// leave a durable Recorder releasing decisions held in memory only.
 func NewDurableRecorder(handler replay.Handler, log *LogWriter, maxRecords int) *Recorder {
-	return &Recorder{handler: handler, maxRecords: maxRecords, log: log}
+	if log == nil {
+		return &Recorder{handler: handler, maxRecords: maxRecords, durable: true, failed: errNoDurableLog}
+	}
+	return &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true}
+}
+
+// errNoDurableLog is why a durable Recorder built without a log refuses
+// every input (ADR 0027, journal-before-send).
+var errNoDurableLog = errors.New("journal: a durable recorder requires a durable log, so it records nothing and releases no decision")
+
+// cloneEnvelope returns e with a payload of its own. A Recorder keeps and
+// hands out only such copies, so no caller holding the same bytes can alter
+// the evidence a journal or a re-delivered reply is built from (ADR 0017;
+// ADR 0027, amendment "re-delivery on request").
+func cloneEnvelope(e event.Envelope) event.Envelope {
+	e.Payload = bytes.Clone(e.Payload)
+	return e
 }
 
 // DurabilityError reports an input whose records could not be made durable,
-// or that a durable Recorder could no longer accept because an earlier one
-// could not. None of its decisions is returned (ADR 0027).
+// or that a durable Recorder no longer accepts because recording has
+// stopped: an earlier input could not be made durable, stamped, or kept
+// within the record bound or emission ceiling; Err holds that cause. None of
+// its decisions is returned (ADR 0027).
 type DurabilityError struct {
 	Input string
 	Err   error
@@ -226,92 +265,93 @@ func (e *DurabilityError) Error() string {
 
 func (e *DurabilityError) Unwrap() error { return e.Err }
 
-// Apply implements replay.Handler. An in-memory Recorder returns the
-// wrapped handler's decisions and error unchanged, so the driver sees
-// exactly what it would without the Recorder in the way. A durable Recorder
-// returns them only once they are durable, and returns no decision with any
-// error of its own (journal-before-send; ADR 0027).
+// Failed reports whether recording has stopped. A committed input can
+// still have an incomplete decision group (docs/manual/engine.md, "What
+// can go wrong"). Never release decisions or count delivery after failure.
+func (r *Recorder) Failed() bool { return r.failed != nil }
+
+// Apply records one input and its decisions before releasing them (ADR
+// 0027). A handler refusal may include a valid explanation. A recording
+// failure releases nothing and stops the recorder in either mode.
 func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Envelope, error) {
 	if r.handler == nil {
 		return nil, errors.New("journal: a recorder requires a handler to record")
 	}
 	if r.failed != nil {
+		if !r.durable {
+			return nil, r.failed
+		}
 		return nil, &DurabilityError{Input: input.ID, Err: r.failed}
 	}
 	// Before the input is recorded, so nothing of this input reaches the
 	// journal without the decisions it caused.
 	if len(r.entries) >= r.maxRecords {
-		return nil, &RecordLimitError{Recorded: len(r.entries), Limit: r.maxRecords}
+		r.failed = &RecordLimitError{Recorded: len(r.entries), Limit: r.maxRecords}
+		return nil, r.failed
 	}
 
-	decisions, applyErr := r.handler.Apply(ctx, input)
+	// The journal keeps the input as it arrived, and the handler is applied
+	// to a copy of exactly those bytes, so neither a handler changing its
+	// argument nor a caller reusing its buffer alters what is recorded.
+	input = cloneEnvelope(input)
+	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
 	// check permits has a size this package states rather than one the
 	// handler chooses.
 	if len(decisions) > MaxEmissionsPerInput {
 		ceiling := &EmissionLimitError{Input: input.ID, Emitted: len(decisions), Limit: MaxEmissionsPerInput}
-		if applyErr != nil {
-			// The handler's error first, so errors.Is still finds it: a
-			// burst too large to journal must not hide why it was emitted.
-			return r.released(decisions), fmt.Errorf("%w; %w", applyErr, ceiling)
-		}
-		return r.released(decisions), ceiling
+		r.failed = errors.Join(applyErr, ceiling)
+		return nil, r.failed
 	}
 
 	group := []Entry{{Kind: KindInput, Envelope: input}}
 	var stampErr error
 	for i, decision := range decisions {
-		r.outputSequence++
-		stamped := replay.Stamp(input, decision, r.outputSequence)
+		stamped := replay.Stamp(input, decision, r.outputSequence+uint64(i)+1)
 		if err := stamped.Validate(); err != nil {
 			stampErr = fmt.Errorf("journal: emission %d of event %s cannot be journalled: %w", i, input.ID, err)
 			break
 		}
-		group = append(group, Entry{Kind: KindDecision, Envelope: stamped})
-	}
-	refusal := applyErr
-	if stampErr != nil {
-		refusal = stampErr
-	}
-	if err := r.record(input, group, refusal); err != nil {
-		return nil, err
+		group = append(group, Entry{Kind: KindDecision, Envelope: cloneEnvelope(stamped)})
 	}
 	if stampErr != nil {
-		return r.released(decisions), stampErr
+		// Preserve the live log's input and valid prefix (ADR 0027).
+		// A candidate or resume must never match that prefix as a
+		// complete group. Leaving expected set makes Resume diverge.
+		r.failed = errors.Join(applyErr, stampErr)
+		if r.log != nil && r.expected == nil {
+			if err := r.record(input, group, stampErr); err != nil {
+				r.failed = errors.Join(r.failed, err)
+			}
+		}
+		return nil, r.failed
+	}
+	if err := r.record(input, group, applyErr); err != nil {
+		r.failed = errors.Join(applyErr, err)
+		return nil, r.failed
 	}
 	return decisions, applyErr
 }
 
-// released is what Apply may return alongside an error of the Recorder's
-// own: everything, for an in-memory Recorder; nothing, for a durable one,
-// since some of decisions were never journalled.
-func (r *Recorder) released(decisions []event.Envelope) []event.Envelope {
-	if r.log != nil {
-		return nil
-	}
-	return decisions
-}
-
-// record takes one input's group: checked against the recorded run while
-// resuming, then made durable, then held for the end-of-run journal.
+// record checks the group against the recovered run while resuming, holds
+// it for the end-of-run journal and appends it to the live log (ADR 0027).
 //
 // A group whose log append failed is still held: the journal written at the
-// end of the run keeps it as evidence of what was decided, while the log a
-// restart reads does not, and nothing of it was released.
+// end of the run keeps it as evidence of what was decided, even if the log a
+// restart reads lacks it. Nothing of it was released.
 func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) error {
 	if r.expected != nil {
 		if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
-			r.failed = divergence
 			return divergence
 		}
 		r.expected = nil
 	}
 	start := len(r.entries)
+	r.outputSequence += uint64(len(group[1:]))
 	r.entries = append(r.entries, group...)
 	if r.log != nil {
 		if err := r.log.Append(group); err != nil {
-			r.failed = err
 			return &DurabilityError{Input: input.ID, Err: err}
 		}
 	}
@@ -328,10 +368,13 @@ func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) er
 	return nil
 }
 
-// Entries returns everything recorded, in recording order.
+// Entries returns a copy of everything recorded, in recording order, each
+// payload its own, so changing it changes nothing recorded.
 func (r *Recorder) Entries() []Entry {
 	out := make([]Entry, len(r.entries))
-	copy(out, r.entries)
+	for i, e := range r.entries {
+		out[i] = Entry{Kind: e.Kind, Envelope: cloneEnvelope(e.Envelope)}
+	}
 	return out
 }
 

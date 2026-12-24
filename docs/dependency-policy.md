@@ -44,7 +44,7 @@ Dependabot doesn't see these pins. Bump them by hand, re-deriving both checksums
 
 `make mutation` (`scripts/mutation/run.py`, [mutation testing](manual/mutation-testing.md)) runs two free mutation testers over the order path, weekly in CI and never in `make check`. Neither is a runtime dependency: nothing they install reaches the engine, the adapter or the server.
 
-- **gremlins v0.6.0** (Go, Apache-2.0) is a `tool` directive like the linters above, run with `go tool gremlins`, so `go.sum` checksums it and its dependencies. The alternative considered was go-mutesting (avito-tech's fork; also maintained, v2.3.1 of 2025-12-26). gremlins was chosen because it targets one package at a time and runs that package's tests, skips code those tests never reach and reports it as "not covered" instead of spending a test run on it, and writes a JSON report with each mutant's file, line, column and kind, which the driver reads as it is. gremlins v0.7.0 followed on 2026-12-01, so it is maintained. v0.6.0 (2025-12-05, `go 1.25`) is pinned rather than v0.7.0, released four days before the pin. Its dependencies share this module's graph: under minimum version selection it raises `github.com/spf13/viper` (v1.12.0 → v1.21.0), `github.com/spf13/cast` and `github.com/subosito/gotenv`, which golangci-lint also links; golangci-lint (v2.14.0 when gremlins was pinned, v2.16.0 now) builds and reports the same result with them.
+- **gremlins v0.9.2** (Go, Apache-2.0) is a `tool` directive like the linters above, run with `go tool gremlins`, so `go.sum` checksums it and its dependencies. The alternative considered was go-mutesting (avito-tech's fork; also maintained, v2.3.1 of 2025-12-26). gremlins was chosen because it targets one package at a time and runs that package's tests, skips code those tests never reach and reports it as "not covered" instead of spending a test run on it, and writes a JSON report with each mutant's file, line, column and kind, which the driver reads as it is. It is maintained: releases v0.7.0 to v0.9.2 followed v0.6.0. v0.9.2 is pinned; the mutant kinds it newly turns on by default are turned off in the driver until the baseline is refreshed with them ([mutation testing](manual/mutation-testing.md), "Reading the report"). Its dependencies share this module's graph: under minimum version selection it raises `github.com/spf13/viper` (v1.12.0 → v1.21.0), `github.com/spf13/cast` and `github.com/subosito/gotenv`, which golangci-lint also links; golangci-lint (v2.14.0 when gremlins was pinned, v2.16.0 now) builds and reports the same result with them. v0.9.2 also raises `github.com/bluekeyes/go-gitdiff`, `github.com/mattn/go-isatty` and `golang.org/x/text`, and adds `github.com/aymanbagabas/go-udiff`. It moves `github.com/hectane/go-acl`, which only gremlins' own tests import, to v1.0.0 (`go.sum` alone).
 - **mutmut 3.8.1** (Python, BSD-3-Clause) is installed into its own virtual environment under `.mutation/` from `scripts/mutation/requirements.txt`, which pins it and every package it needs (pytest, libcst, textual and the rest) by version and SHA-256, for Python 3.12, resolved with `uv pip compile --exclude-newer` two weeks before the pin; pip installs with `--require-hashes --only-binary :all: --no-deps`, so a mismatched or unlisted download stops it. Chosen over cosmic-ray: mutmut runs, for each mutant, only the tests that reach the mutated function (it records which tests call which function first), which keeps the adapter's ten-minute suite affordable per mutant; cosmic-ray runs one whole test command per mutant, and brings aiohttp, SQLAlchemy and GitPython with it. 3.8.1 (2026-10-28) is pinned rather than the newer 3.9.0 and 3.10.0, released within two weeks of the pin. It runs pytest over the adapter's unittest suites unchanged.
 
 Dependabot doesn't see the mutmut pins; bump them by hand with the command in the requirements file's header.
@@ -54,6 +54,37 @@ Dependabot doesn't see the mutmut pins; bump them by hand with the command in th
 **ruff 0.17.6** (Python's linter, a self-contained Rust binary in a wheel, MIT) lints the adapters' Python in `make adapter-test` (`docs/development.md`, "Python lint"). It is a development tool, not a runtime dependency: nothing it installs reaches the engine, the adapters or the server. `scripts/ruff/requirements.txt` pins it by version and by the SHA-256 of each wheel a contributor or CI machine needs (macOS arm64 and x86_64, Linux x86_64 and aarch64), copied from PyPI's published digests; `scripts/ruff/ruff.sh` installs it with pip `--require-hashes --only-binary :all: --no-deps` (ruff has no dependencies), so an unlisted or mismatched download stops the install, and refuses a binary whose `--version` is not the pin. 0.17.6 was released on 2026-11-19, the newest release at least two weeks old when pinned on 2026-12-05. Alternatives considered: flake8 with pyflakes (three packages to pin for the same `F` and `E` checks) and pyflakes alone (no `E7`/`E9`).
 
 Dependabot doesn't see this pin. Bump it by hand: choose a release at least two weeks old, copy the four wheels' SHA-256 from `https://pypi.org/pypi/ruff/<version>/json`, and change the version in the file; the cache key follows the file, so the new pin installs on the next run.
+
+### ruamel.yaml
+
+**ruamel.yaml 0.19.1** (MIT, released 2026-01-02) reads workflows in
+`make ci-jobs-test` ([Retried downloads](development.md#retried-downloads)).
+It is a development tool. Nothing it installs reaches the engine, adapters
+or server. Its pure Python safe loader reads YAML 1.2, so `on:` stays a
+string as it does in GitHub Actions. PyYAML uses YAML 1.1 resolution,
+which turns `on:` into `True`, and ships compiled wheels per platform.
+Four attempts to repair the line scanner still left cases where text
+inside a value could pass for a job or step.
+
+`scripts/ci-jobs/requirements.txt` pins the version and PyPI SHA-256 of the
+single pure Python wheel. It requires Python 3.9 or later and no other
+packages. On first use `scripts/ci-jobs/run.sh` caches the wheel under
+`~/.cache/trendinvesting/` by default. Set `TI_TOOLS_CACHE` to move it.
+Every run checks the cached bytes against the pinned SHA-256 with Python's
+`hashlib`. A missing wheel in an existing entry or a hash mismatch stops
+the run. The runner installs a copy of the checked bytes with
+`pip install --no-index` into a fresh private directory named for the
+version and wheel hash. Both download and install use
+`--require-hashes --only-binary :all: --no-deps`. Only the fresh install
+goes on `PYTHONPATH`. The runner and test module both require the pinned
+version. The runner removes the install on exit.
+
+Dependabot doesn't see this pin. To bump it by hand, choose a release
+at least two weeks old, check that the pure Python wheel still has no
+required dependencies, and copy its SHA-256 from
+`https://pypi.org/pypi/ruamel.yaml/<version>/json`. Update the version,
+hash and source note in the requirements file and run `make ci-jobs-test`.
+The cache key includes the file checksum, so the next run installs the new pin.
 
 ## GitHub Actions
 

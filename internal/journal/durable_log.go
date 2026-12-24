@@ -96,6 +96,8 @@ func canonicalLogHeaderBytes(header LogHeader) []byte {
 type logLine struct {
 	Record *Record    `json:"record,omitempty"`
 	Commit *logCommit `json:"commit,omitempty"`
+
+	ambiguity string // why the line read back is ambiguous (UnmarshalJSON)
 }
 
 // logCommit closes a group by naming its last record and that record's
@@ -303,6 +305,16 @@ type TornTail struct {
 	Records int
 }
 
+// LogReadError reports a failed read during recovery, including a stalled
+// read. The log may be intact (docs/runbooks/durable-log.md, "A log that
+// cannot be read").
+type LogReadError struct {
+	Err error
+}
+
+func (e *LogReadError) Error() string { return e.Err.Error() }
+func (e *LogReadError) Unwrap() error { return e.Err }
+
 // LogDamageError reports a durable log that is damaged in a way a crash
 // during an Append cannot cause. Nothing is recovered from it: the bytes a
 // repair would drop may hold a committed group whose orders were sent.
@@ -351,7 +363,9 @@ func (r Recovery) JournalHeader() (Header, error) {
 // and valid and whose chain is intact, then optionally a torn tail of
 // complete valid record lines of one uncommitted group followed by at most
 // one final fragment with no newline. The torn tail is reported, not
-// recovered. Anything else returns a *LogDamageError.
+// recovered. A failed read returns a *LogReadError. A complete header line
+// longer than maxLineBytes, and damage after a valid header, return a
+// *LogDamageError.
 //
 // One final fragment is no torn tail: exactly the mark of a clean stop for
 // the last commit, with no record after that commit, is reported as Stopped,
@@ -374,8 +388,9 @@ func RecoverLogStart(r io.Reader, groups int) (Recovery, error) {
 // recoverLog is RecoverLog stopping after groups committed groups, or at the
 // end of the log when groups is negative.
 func recoverLog(r io.Reader, groups int) (Recovery, error) {
-	reader := bufio.NewReader(r)
-	headerLine, err := readLogLine(reader)
+	guard := &readFaultGuard{r: r}
+	reader := bufio.NewReader(guard)
+	headerLine, err := readLogLine(reader, guard)
 	if err != nil {
 		return Recovery{}, fmt.Errorf("journal: read the durable log header: %w", err)
 	}
@@ -384,6 +399,11 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 	}
 	if !headerLine.complete {
 		return Recovery{}, errors.New("journal: the durable log's header line is incomplete; a log is created with its header flushed before any input, so nothing was ever recorded in it")
+	}
+	if headerLine.tooLong {
+		// Only the line's start was kept, so decoding it would pass over
+		// whatever follows (ADR 0027, fail closed).
+		return Recovery{}, &LogDamageError{Line: 1, Offset: 0, Reason: fmt.Sprintf("the header line is longer than the %d bytes a line may take", maxLineBytes)}
 	}
 	var header LogHeader
 	if err := event.DecodeStrict(headerLine.bytes, &header); err != nil {
@@ -399,7 +419,7 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 	scan := logScan{chain: newLogChain(header), offset: headerLine.n, committedOffset: headerLine.n}
 	stopped := false
 	for line := 2; ; line++ {
-		next, err := readLogLine(reader)
+		next, err := readLogLine(reader, guard)
 		if err != nil {
 			return Recovery{}, fmt.Errorf("journal: read the durable log at line %d: %w", line, err)
 		}
@@ -477,8 +497,14 @@ func (s *logScan) accept(line logLineRead, end int64) string {
 	}
 	switch {
 	case parsed.Record != nil && parsed.Commit == nil:
+		parsed.Record.Envelope.Ambiguity = parsed.ambiguity
 		return s.acceptRecord(*parsed.Record)
 	case parsed.Commit != nil && parsed.Record == nil:
+		// An ambiguous commit marks the group's last record, so the
+		// starts stop on it once it commits (docs/manual/restart.md).
+		if last := len(s.pending) - 1; last >= 0 && s.pending[last].Envelope.Ambiguity == "" {
+			s.pending[last].Envelope.Ambiguity = parsed.ambiguity
+		}
 		return s.acceptCommit(*parsed.Commit, end)
 	default:
 		return "a durable log line is exactly one of a record and a commit"
@@ -536,11 +562,18 @@ type logLineRead struct {
 
 // readLogLine reads up to and including the next newline, holding at most
 // maxLineBytes of it so a damaged file cannot make recovery allocate
-// without limit. A line not ended by a newline is the end of the file.
-func readLogLine(r *bufio.Reader) (logLineRead, error) {
+// without limit. A line not ended by a newline is the end of the file. Only a
+// bare io.EOF is the end, as the io.Reader contract states: any other error
+// guard has seen, one that wraps io.EOF or bufio.ErrBufferFull beside a fault
+// included, is returned as a read fault, so no branch takes a fault for the
+// end of the file or for a line longer than the buffer (ADR 0027).
+func readLogLine(r *bufio.Reader, guard *readFaultGuard) (logLineRead, error) {
 	var line logLineRead
 	for {
 		chunk, err := r.ReadSlice('\n')
+		if guard.fault != nil {
+			return logLineRead{}, &LogReadError{Err: guard.fault}
+		}
 		line.n += int64(len(chunk))
 		if !line.tooLong {
 			if len(line.bytes)+len(chunk) > maxLineBytes+1 {
@@ -555,13 +588,31 @@ func readLogLine(r *bufio.Reader) (logLineRead, error) {
 			line.bytes = bytes.TrimSuffix(line.bytes, []byte("\n"))
 			return line, nil
 		case errors.Is(err, bufio.ErrBufferFull):
+			// guard has refused any fault, so this is bufio's own sentinel
+			// for a line longer than the buffer.
 			continue
-		case errors.Is(err, io.EOF):
+		case err == io.EOF:
 			return line, nil
 		default:
-			return logLineRead{}, err
+			return logLineRead{}, &LogReadError{Err: err}
 		}
 	}
+}
+
+// readFaultGuard passes reads through and keeps the first read error other
+// than a bare io.EOF, so recovery refuses a fault whatever sentinel it wraps,
+// bufio's own included, which bufio would pass on as its own (readLogLine).
+type readFaultGuard struct {
+	r     io.Reader
+	fault error
+}
+
+func (g *readFaultGuard) Read(p []byte) (int, error) {
+	n, err := g.r.Read(p)
+	if err != nil && err != io.EOF && g.fault == nil {
+		g.fault = err
+	}
+	return n, err
 }
 
 // checkLogVersion fails closed in both directions, as checkFormatVersion

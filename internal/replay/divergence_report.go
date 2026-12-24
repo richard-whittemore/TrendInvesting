@@ -21,10 +21,14 @@ import (
 // an array element ("payload.units[2].price"); array position is never
 // treated as a named field, since sorting it away would report the wrong
 // element as "the same". Want and Got are the two values found there,
-// decoded from JSON: an ordinary number is a float64, an integer literal
-// float64 cannot carry exactly is a json.Number holding its exact digits
-// instead (see envelopeTree and diffNumber), and a path present on only one
-// side holds an absentField, with the matching *Absent flag also set.
+// decoded from JSON: a number is a float64 when float64 holds its value
+// exactly — and, for two numbers compared, the other's too — and otherwise
+// a json.Number holding its exact literal (see
+// envelopeTree, diffNumber and normalizeLoneNumber); an object or array is
+// the decoded map[string]any or []any, whose numbers are still json.Number
+// and are rendered by encodeValue by that same float64-when-exact rule; and
+// a path present on only one side holds an absentField, with the matching
+// *Absent flag also set.
 //
 // WantAbsent/GotAbsent, not the value at Want/Got, are what a caller must
 // check for absence: a path can be genuinely present with a value that
@@ -175,7 +179,10 @@ func diffAny(path string, want, got any) (foundPath string, wantVal, gotVal any,
 	if reflect.DeepEqual(want, got) {
 		return "", nil, nil, false
 	}
-	return path, want, got, true
+	// A pair of different JSON types (a number against null, a string, an
+	// object or an array) has no counterpart number to weigh a lossy
+	// conversion against, so each side is rendered as a lone value.
+	return path, normalizeLoneNumber(want), normalizeLoneNumber(got), true
 }
 
 // diffNumber compares two decoded JSON numbers and reports the pair in the
@@ -493,8 +500,23 @@ func renderValue(v any) string {
 // field "v" and the wrapper stripped back off: canonicalJSON never emits
 // insignificant whitespace, so the result is always exactly `{"v":<value>}`
 // and the strip is unconditional.
+//
+// A json.Number passed in directly is written as its literal: the callers
+// have already decided its representation (diffNumber reports both sides of
+// a pair as literals when either would lose value through float64;
+// normalizeLoneNumber converts a lone safe one to float64 first). A decoded
+// object or array is walked here rather than handed to CanonicalBytes
+// whole, and each member goes through normalizeLoneNumber first, so every
+// number inside it renders exactly as the same number reported on its own:
+// as its float64 value through CanonicalBytes when float64 holds it
+// exactly, and as its exact literal digits when float64 would lose them.
+// Objects are written with their keys in sorted order and each key and leaf
+// through CanonicalBytes, the same order and string encoding canonicalJSON
+// uses.
+// Invariant: no configuration or journal hash passes through encodeValue.
 func encodeValue(v any) json.RawMessage {
-	if n, ok := v.(json.Number); ok {
+	switch t := v.(type) {
+	case json.Number:
 		// json.Number's underlying string is exactly the literal digits
 		// UseNumber decoded it from — the entire reason to carry it this way
 		// instead of a float64 — so it is written out verbatim as a JSON
@@ -502,7 +524,36 @@ func encodeValue(v any) json.RawMessage {
 		// encoder sees json.Number's underlying string kind and would quote
 		// it, and which formats floats via a float64 conversion that is
 		// exactly the lossy step this exists to avoid.
-		return json.RawMessage(n.String())
+		return json.RawMessage(t.String())
+	case map[string]any:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var buf bytes.Buffer
+		buf.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.Write(encodeValue(k))
+			buf.WriteByte(':')
+			buf.Write(encodeValue(normalizeLoneNumber(t[k])))
+		}
+		buf.WriteByte('}')
+		return buf.Bytes()
+	case []any:
+		var buf bytes.Buffer
+		buf.WriteByte('[')
+		for i, elem := range t {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.Write(encodeValue(normalizeLoneNumber(elem)))
+		}
+		buf.WriteByte(']')
+		return buf.Bytes()
 	}
 	const prefix = `{"v":`
 	wrapped := event.CanonicalBytes(map[string]any{"v": v})

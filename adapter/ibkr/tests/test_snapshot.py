@@ -165,6 +165,94 @@ class BrokerSnapshotTests(unittest.TestCase):
                 self.assertEqual(payload["excess_liquidity"], 0)
                 self.assertNotIn("excess-liquidity", payload["unreadable"])
 
+    def test_only_excess_is_unreadable_when_the_margin_ratio_overflows(self):
+        for excess in ("-100", "100"):
+            with self.subTest(excess=excess):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-307", "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                                  (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                reading = read_account(h.conn)
+                self.assertEqual(reading.unread, {"excess-liquidity"})
+                for record in (broker_snapshot_record(reading, True, why=WHY),
+                               broker_snapshot_record(reading, False, close=CLOSE, net_liquidation=1000)):
+                    self.assertEqual(record.payload["unreadable"], ["excess-liquidity"])
+                    self.assertEqual(record.payload["excess_liquidity"], 0)
+                    self.assertEqual(record.payload["read_net_liquidation"], 1e-307)
+
+    def test_only_excess_is_unreadable_when_it_or_its_ratio_underflows(self):
+        for excess in ("1E-320", "-1E-320", "1E-400", "-1E-400"):
+            with self.subTest(excess=excess):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", "100000", "USD"), (ACCOUNT, "TotalCashValue", "1", "USD"),
+                                  (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                reading = read_account(h.conn)
+                self.assertEqual(reading.unread, {"excess-liquidity"})
+                for record in (broker_snapshot_record(reading, True, why=WHY),
+                               broker_snapshot_record(reading, False, close=CLOSE, net_liquidation=1)):
+                    self.assertEqual(record.payload["unreadable"], ["excess-liquidity"])
+                    self.assertEqual(record.payload["excess_liquidity"], 0)
+                    self.assertEqual(record.payload["read_net_liquidation"], 100000)
+
+    def test_genuine_zero_excess_is_readable(self):
+        h = connected()
+        h.fake.summary = [(ACCOUNT, "NetLiquidation", "100000", "USD"), (ACCOUNT, "TotalCashValue", "1", "USD"),
+                          (ACCOUNT, "ExcessLiquidity", "0.00", "USD")]
+        payload = broker_snapshot_record(read_account(h.conn), True, why=WHY).payload
+        self.assertEqual(payload["unreadable"], [])
+        self.assertEqual(payload["excess_liquidity"], 0)
+
+    def test_the_log_names_a_non_finite_margin_ratio(self):
+        h = connected()
+        h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-307", "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                          (ACCOUNT, "ExcessLiquidity", "100", "USD")]
+        with self.assertLogs("ibkr", level="WARNING") as log:
+            read_account(h.conn)
+        self.assertIn("excess-liquidity unreadable: its ratio to net liquidation is not finite", " ".join(log.output))
+
+    def test_a_positive_net_too_small_for_the_engine_makes_net_liquidation_unreadable(self):
+        h = connected()
+        h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-400", "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                          (ACCOUNT, "ExcessLiquidity", "1", "USD")]
+        with self.assertLogs("ibkr", level="WARNING") as log:
+            reading = read_account(h.conn)
+        self.assertEqual(reading.unread, {"net-liquidation"})
+        # values.is_unset_figure refuses the figure as it is read (ADR 0019),
+        # so the margin check's own reason is not reached; the refusal stands.
+        self.assertIn("net-liquidation unreadable", " ".join(log.output))
+
+    def test_unusable_excess_does_not_hide_underflowed_net_liquidation(self):
+        for excess in ([], [(ACCOUNT, "ExcessLiquidity", "1", "EUR")], [(ACCOUNT, "ExcessLiquidity", "1E999", "USD")],
+                       [(ACCOUNT, "ExcessLiquidity", "1E-400", "USD")]):
+            with self.subTest(excess=excess):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", "1E-400", "USD"),
+                                  (ACCOUNT, "TotalCashValue", "1", "USD")] + excess
+                reading = read_account(h.conn)
+                payload = broker_snapshot_record(reading, True, why=WHY).payload
+                self.assertEqual(payload["unreadable"], ["excess-liquidity", "net-liquidation"])
+                with self.assertRaisesRegex(ValueError, "net-liquidation could not be read"):
+                    account_snapshot_record(reading, CLOSE)
+
+    def test_non_positive_net_and_finite_ratios_stay_readable(self):
+        for net in ("0", "-12.50", "-1E-307", "1E-305", "1000"):
+            with self.subTest(net=net):
+                h = connected()
+                h.fake.summary = [(ACCOUNT, "NetLiquidation", net, "USD"), (ACCOUNT, "TotalCashValue", "1000", "USD"),
+                                  (ACCOUNT, "ExcessLiquidity", "-100", "USD")]
+                payload = broker_snapshot_record(read_account(h.conn), True, why=WHY).payload
+                self.assertEqual(payload["unreadable"], [])
+                self.assertEqual((payload["net_liquidation"], payload["excess_liquidity"]), (float(net), -100.0))
+
+    def test_a_non_finite_balance_is_itself_unreadable(self):
+        for tag, marker in (("NetLiquidation", "net-liquidation"), ("ExcessLiquidity", "excess-liquidity")):
+            for value in ("NaN", "1E999"):
+                with self.subTest(tag=tag, value=value):
+                    h = connected()
+                    h.fake.summary = [(a, t, value if t == tag else v, c) for a, t, v, c in full_summary()]
+                    payload = broker_snapshot_record(read_account(h.conn), True, why=WHY).payload
+                    self.assertEqual(payload["unreadable"], [marker])
+                    json.dumps(payload, allow_nan=False)
+
     def test_a_position_the_engine_cannot_name_makes_positions_unreadable(self):
         for name, row in {
             "an option": (ACCOUNT, contract(sec_type="OPT"), Decimal("1"), 1.0),
@@ -268,6 +356,68 @@ class BrokerSnapshotTests(unittest.TestCase):
                 payload = broker_snapshot_record(read_account(h.conn), market_open=True, why=WHY).payload
                 self.assertIn("open-orders", payload["unreadable"])
                 self.assertEqual(payload["open_orders"], [])
+
+    def test_an_order_on_both_sides_of_finished_in_one_list_makes_open_orders_unreadable(self):
+        # ADR 0019, one cutoff: a list showing one order both working and finished is no reading of it.
+        sell = order(action="SELL")
+        manual = order(action="SELL", client_id=0, perm_id=5005)
+        for name, rows in {
+            "Submitted then Cancelled": [(7, sell, "Submitted"), (7, sell, "Cancelled")],
+            "Cancelled then Submitted": [(7, sell, "Cancelled"), (7, sell, "Submitted")],
+            "Filled then PreSubmitted": [(7, sell, "Filled"), (7, sell, "PreSubmitted")],
+            "a perm-keyed manual order": [(0, manual, "Submitted"), (0, manual, "ApiCancelled")],
+        }.items():
+            with self.subTest(name):
+                h = connected()
+                h.fake.summary = full_summary()
+                h.fake.open_orders = [(i, contract(), o, state(s)) for i, o, s in rows]
+                reading = read_account(h.conn)
+                self.assertIn("open-orders", reading.unread)
+                self.assertEqual(reading.open_orders, [])
+
+    def test_an_order_status_on_the_other_side_of_finished_from_its_row_makes_open_orders_unreadable(self):
+        for row_status, said in (("Submitted", "Cancelled"), ("Cancelled", "Submitted"), ("PreSubmitted", "Filled")):
+            with self.subTest(row=row_status, status=said):
+                h = connected()
+                h.fake.summary = full_summary()
+                h.fake.open_orders = [(7, contract(), order(action="SELL"), state(row_status))]
+                h.fake.order_statuses[7] = (7, said, Decimal(0), Decimal(10), 0.0, 9001, 0, 0.0, 11, "", 0.0)
+                self.assertEqual(read_account(h.conn).unread, frozenset(), "only a snapshot's read judges statuses")
+                reading = read_account(h.conn, for_snapshot=True)
+                self.assertIn("open-orders", reading.unread)
+                self.assertEqual(reading.open_orders, [])
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.open_orders = [(7, contract(), order(action="SELL"), state("Submitted"))]
+        h.fake.order_statuses[7] = (7, "Submitted", Decimal(0), Decimal(10), 0.0, 9001, 0, 0.0, 11, "", 0.0)
+        self.assertEqual(read_account(h.conn, for_snapshot=True).unread, frozenset())
+
+    def test_a_working_status_for_an_order_no_row_names_makes_open_orders_unreadable(self):
+        # ADR 0019 (one cutoff): an order IBKR says is working during the list, which no row of any account names,
+        # is one the list left out, so the list is no reading of the account's working orders.
+        other = order(account=OTHER_ACCOUNT, action="SELL", perm_id=9002)
+        for said, unread in (("Submitted", {"open-orders"}), ("Filled", set())):
+            with self.subTest(status=said):
+                h = connected()
+                h.fake.summary = full_summary()
+                h.fake.open_orders = [(8, contract(), other, state("Submitted"))]
+                h.fake.order_statuses[8] = (9, said, Decimal(0), Decimal(10), 0.0, 9009, 0, 0.0, 11, "", 0.0)
+                self.assertEqual(read_account(h.conn).unread, frozenset(), "only a snapshot's read judges statuses")
+                self.assertEqual(set(read_account(h.conn, for_snapshot=True).unread), unread)
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.open_orders = [(8, contract(), other, state("Submitted"))]
+        h.fake.order_statuses[8] = (8, "Submitted", Decimal(0), Decimal(10), 0.0, 9002, 0, 0.0, 11, "", 0.0)
+        self.assertEqual(read_account(h.conn, for_snapshot=True).unread, frozenset(),
+                         "another account's order, named by its own row, is no omission")
+
+    def test_a_finished_order_alone_or_repeated_is_simply_absent(self):
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.open_orders = [(7, contract(), order(action="SELL"), state("Cancelled")),
+                              (7, contract(), order(action="SELL"), state("Filled"))]
+        reading = read_account(h.conn)
+        self.assertEqual((reading.open_orders, reading.unread), ([], frozenset()))
 
     def test_an_open_order_naming_no_account_stops_the_read_whatever_its_numbers_or_status(self):
         # ADR 0025 point 5: nobody can tell whose it is, so the list is never taken as read in full.

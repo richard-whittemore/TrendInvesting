@@ -224,8 +224,8 @@ tokens or enter them.
 
    `visudo -c` must say "parsed OK". If you made the rule before this
    change with `/bin/kill`, replace it with this one.
-3. **[OWNER] The gate's folder.** It holds the gate's runs, the module cache
-   and Go's vulnerability database; the job owns it, the gate user may only
+3. **[OWNER] The gate's folder.** It holds the gate's runs, the module cache,
+   Go's vulnerability database and the pinned Python wheels; the job owns it, the gate user may only
    read it and write in its `runs` folder:
 
    ```
@@ -240,7 +240,12 @@ tokens or enter them.
    gate's `make check` it fetches Go's vulnerability database
    (`https://vuln.go.dev/vulndb.zip`) into
    `/Users/Shared/ti-triage-gate/vulndb`, which `make vuln` reads through
-   `GOVULNDB`, since the gate has no network. Nothing to do here but create
+   `GOVULNDB`, since the gate has no network. Before each session it also
+   downloads the pinned ruff and ruamel.yaml wheels, hash-checked, with
+   `python3 -m pip download` into `/Users/Shared/ti-triage-gate/wheels`,
+   which the gate installs from (`TI_WHEEL_DIR`), asking PyPI only when
+   taking them from the wheels already there fails; `python3` with `pip`
+   (Homebrew's) must be on the plist's `PATH`. Nothing to do here but create
    the folder. To use the golden scenarios in the gate, copy the golden
    folder where the gate user can read it
    (`sudo install -d -o ti-triage -g ti-triage-gate -m 750 /Users/Shared/ti-golden`,

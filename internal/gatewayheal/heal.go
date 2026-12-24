@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -81,6 +82,10 @@ var ErrOrderBusy = errors.New("an order is between hand-over and its journal rec
 
 type healer struct{ log func(string) error }
 
+// say writes one journal row. A step ending -intended precedes an action the
+// checks may still refuse and -vetoed records that refusal. restarted is
+// written only once the new Gateway invocation is confirmed, adapter-started
+// only once systemctl reports success (server.md, Gateway healer).
 func (h healer) say(row, step string) error {
 	return h.log("gateway-heal: row=" + row + " step=" + step)
 }
@@ -256,13 +261,16 @@ func (r *recovery) restartThenStart() error {
 func (r *recovery) excludeRelays() (release func(), ok bool, err error) {
 	release, err = r.guard.Acquire()
 	if errors.Is(err, ErrOrderBusy) {
-		return nil, false, r.say("order-busy", "no-action")
+		return nil, false, r.say("order-busy", "no-action: "+oneLine(err))
 	}
 	if err != nil {
-		return nil, false, r.say("guard-unreadable", "no-action: "+strings.ReplaceAll(err.Error(), "\n", " "))
+		return nil, false, r.say("guard-unreadable", "no-action: "+oneLine(err))
 	}
 	return release, true, nil
 }
+
+// oneLine keeps a reason within its own journal row.
+func oneLine(err error) string { return strings.Join(strings.Fields(err.Error()), " ") }
 
 // reserveRestart checks the gates, then saves the reservation before any
 // restart is issued, and returns its time (server.md, Gateway healer).
@@ -281,7 +289,7 @@ func (r *recovery) reserveRestart() (reserved time.Time, ok bool, err error) {
 	if err := r.store.Save(State{LastRestart: reserved, Incident: r.failed.Invocation}); err != nil {
 		return time.Time{}, false, err
 	}
-	if err := r.say("eligible", "restart"); err != nil {
+	if err := r.say("eligible", "restart-intended"); err != nil {
 		return time.Time{}, false, err
 	}
 	return reserved, true, nil
@@ -303,7 +311,7 @@ func (r *recovery) restartGateway(reserved time.Time) (ok bool, err error) {
 		if err := r.store.Save(r.prior); err != nil {
 			return false, err
 		}
-		return false, r.say(row, "before-restart")
+		return false, r.say(row, "restart-vetoed")
 	}
 	restartErr := r.ctl.Act("restart", gatewayForAdapter(r.unit))
 	// Keep the durable reservation and advance it after either command result;
@@ -328,6 +336,9 @@ func (r *recovery) confirmRestart(reserved time.Time) (restarted Status, ok bool
 	}
 	if restarted.Invocation == "" || restarted.Invocation == r.gateway.Invocation || restarted.Started.Before(reserved.Truncate(time.Second)) {
 		return Status{}, false, r.say("logged-out", "restart-identity-unconfirmed")
+	}
+	if err := r.say("eligible", "restarted"); err != nil {
+		return Status{}, false, err
 	}
 	return restarted, true, nil
 }
@@ -476,13 +487,24 @@ func (c actionChecks) check(unit string, failed, gateway Status) (string, error)
 // deadline (server.md, Gateway healer). The caller holds the lock until every
 // submitted systemd mutation has returned.
 func (h healer) serialize(clock Clock, store Store, deadline time.Time) (func(), error) {
+	var since time.Time // when contention began; zero while uncontended
 	for clock.Now().Before(deadline) {
 		release, err := store.Lock()
 		if !errors.Is(err, ErrAnotherHealer) {
-			return release, err
+			if err != nil || since.IsZero() {
+				return release, err
+			}
+			if err := h.say("another-healer", "acquired waited="+clock.Now().Sub(since).Round(time.Second).String()); err != nil {
+				release()
+				return nil, err
+			}
+			return release, nil
 		}
-		if err := h.say("another-healer", "wait"); err != nil {
-			return nil, err
+		if since.IsZero() {
+			since = clock.Now()
+			if err := h.say("another-healer", "wait"); err != nil {
+				return nil, err
+			}
 		}
 		remaining := deadline.Sub(clock.Now())
 		if remaining <= 0 {
@@ -492,7 +514,11 @@ func (h healer) serialize(clock Clock, store Store, deadline time.Time) (func(),
 			return nil, err
 		}
 	}
-	return nil, h.say("login-timeout", "waiting-for-healer")
+	step := "waiting-for-healer"
+	if !since.IsZero() {
+		step += " waited=" + clock.Now().Sub(since).Round(time.Second).String()
+	}
+	return nil, h.say("login-timeout", step)
 }
 
 func (c actionChecks) startAdapter(h healer, decision, unit string, failed, gateway Status) error {
@@ -501,9 +527,9 @@ func (c actionChecks) startAdapter(h healer, decision, unit string, failed, gate
 		return err
 	}
 	if !hasRemedy(lines) {
-		return h.say("no-remedy", "before-adapter-start")
+		return h.say("no-remedy", "adapter-start-vetoed")
 	}
-	if err := h.say(decision, "adapter-start"); err != nil {
+	if err := h.say(decision, "adapter-start-intended"); err != nil {
 		return err
 	}
 	row, err := c.check(unit, failed, gateway)
@@ -511,9 +537,12 @@ func (c actionChecks) startAdapter(h healer, decision, unit string, failed, gate
 		return err
 	}
 	if row != "" {
-		return h.say(row, "before-adapter-start")
+		return h.say(row, "adapter-start-vetoed")
 	}
-	return c.ctl.Act("start", unit)
+	if err := c.ctl.Act("start", unit); err != nil {
+		return err
+	}
+	return h.say(decision, "adapter-started")
 }
 func AllowedAdapter(unit string) bool {
 	for _, name := range AdapterUnits {
@@ -532,12 +561,36 @@ func loginProblem(lines []string) bool {
 	return false
 }
 
+// completedLogin anchors the whole journal message: optional leading
+// whitespace, then optionally one IBC 3.24.2 stamp in its
+// yyyy-MM-dd HH:mm:ss:SSS form ("2026-11-20 13:05:45:805 "), then the
+// literal completion line and trailing whitespace only. Any other prefix,
+// such as a diagnostic quoting the line or a partial stamp, does not count
+// (fails closed; docs/manual/server.md, Gateway healer).
+var completedLogin = regexp.MustCompile(`^\s*(?:(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}):\d{3} )?IBC: Login has completed\s*$`)
+
+// LoginCompleted recognizes IBC's completion line for recovery
+// (docs/manual/server.md, Gateway healer). A second-factor prompt alone
+// can clear the starter's attempt count but cannot authorize recovery.
+// A stamp must be a real calendar date and time, or the line does not count.
+func LoginCompleted(line string) bool {
+	match := completedLogin.FindStringSubmatch(line)
+	if match == nil {
+		return false
+	}
+	if match[1] == "" {
+		return true
+	}
+	_, err := time.Parse(time.DateTime, match[1])
+	return err == nil
+}
+
 // LoggedIn uses ordered evidence from exactly one invocation. A logout or
 // refused login after completion withdraws permission (ADR 0019, Alerting).
 func LoggedIn(lines []string) bool {
 	logged := false
 	for _, line := range lines {
-		if strings.Contains(line, "Login has completed") {
+		if LoginCompleted(line) {
 			logged = true
 		}
 		if strings.Contains(line, "LOGGED_OUT") || strings.Contains(line, "Unrecognized Username or Password") || strings.Contains(line, "gateway-start: starting IBC") || strings.Contains(line, "gateway-start: cannot start IBC") {

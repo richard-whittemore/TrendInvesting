@@ -45,7 +45,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   than 300 pages leaves the session or action window open for retry. The
   job checks individual splits and dividends when it reads the recorded
   windows for the requested tickers. At fetch and replay it checks the raw
-  adjustment flag and each bar's New York date. LEAN, which fed the Turtle
+  adjustment flag and each bar's New York date. After quarantine,
+  [`ti-data --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
+  can restore one past session's grouped bars that no run has published
+  yet; a day any run already published, a missing `DATA/streams`, or a
+  later grouped recording is refused and stops for a person. It leaves universe
+  recordings and published streams untouched. LEAN, which fed the Turtle
   backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live
@@ -66,17 +71,40 @@ each piece does, which decision backs it, and what can go wrong. Its table
   month, which the owner runs before shipping a change.
 - Before a new engine build is installed, a **shadow replay** has it
   re-decide the sessions in copies of the server's durable logs and
-  compares each decision with production's; only sessions recorded under
-  the current rules version gate it (`ti-engine shadow-replay`,
-  `docs/manual/shadow-replay.md`); any undeclared difference in a log
-  recorded under the current rules blocks the install, and logs recorded
-  under older rules versions are reported without blocking it, unless one
-  names an account with no session compared, or no account at all. Every
-  release replays the Linux program it built against committed synthetic
-  logs and publishes the attested result: `ti-release --engine` refuses an
-  engine without a PASS, and the other programs install either way; a
-  nightly run builds `main` the same way and replays it, and a difference
-  fails that run only.
+  compares each decision with production's (`ti-engine shadow-replay`,
+  [shadow replay](docs/manual/shadow-replay.md#reading-the-result)).
+  Under current rules, any undeclared difference blocks installation.
+  A candidate refusal without the required evidence also blocks it, even
+  when every decision matches. If the candidate refuses a broker snapshot
+  or reconciliation, replay stops at that input and fails the current log
+  even if the refusal matches. Logs recorded under older rules versions
+  block it only if an account has no session
+  compared, a log names no account, a configuration input or decision has
+  a strategy identity difference, or the candidate's strategy identity
+  was refused. An interruption before the verdict leaves no usable result.
+  Every release replays the Linux program it built against committed synthetic
+  logs and publishes the attested result. A nightly run builds and replays
+  `main` the same way. Both require exit 0 and a single complete PASS verdict
+  at the end of the report. An invalid report fails the nightly run. In a
+  release it blocks `ti-release --engine`, and the other programs still
+  install without `--engine`.
+- **A missing balance is unreadable, never zero.** If a reconciliation or
+  broker snapshot leaves its total cash, net liquidation or excess liquidity
+  out, or sends it as `null`, the engine counts that figure as unreadable and
+  uses the rest of the record. It refuses a snapshot that leaves net
+  liquidation out but states IBKR's figure at the read. It also refuses a
+  record of either kind that repeats a top-level field; a field repeated
+  inside a nested row, such as a position, is not yet refused
+  (`docs/manual/reconciliation.md`).
+  From rules 1.46.0, a refusal of either input stops the engine. The log
+  keeps the input and its refusal mark. Neither the engine nor the adapter
+  will start on that log. [Keep both stopped for investigation](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+- **At startup the adapter checks saved margin readings and broker snapshots**
+  before retrying, moving or removing inputs. It checks the pending input,
+  the entire outbox and this run's whole staged batch if any part remains
+  to queue. A zero in a readable balance, an unsafe margin ratio or a
+  reading it cannot judge stops the adapter with the files intact.
+  See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
@@ -125,19 +153,29 @@ each piece does, which decision backs it, and what can go wrong. Its table
   and `ti-gateway@trad-ira` for the IRA login. A non-secret selector (`joint`
   or `live`) names the login the first one uses. Each Gateway has its own
   encrypted login file and sees only that login. If another login displaces
-  one, it takes its IBKR session back and pages once. Each listens on the
-  server's loopback only, behind a port guard (`ti-gateway-guard.service`).
+  one, it takes its IBKR session back and pages once. Each listens on every
+  interface, and a port guard (`ti-gateway-guard.service`) lets only the
+  server itself reach its API port.
   Each waits out IBKR's nightly reset and scheduled maintenance, and a
-  **healer** restarts it once when IBKR's connection never returns after a
-  scheduled window.
+  **healer** can restart it once after a scheduled window if the connection
+  stays down and its safety checks pass. If IBKR's servers are unreachable
+  from a logged-in Gateway, do not restart it or start its adapter by hand.
+  Read that Gateway's healer journal, wait for the healer during a scheduled
+  window and otherwise stop and tell the developer.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach it only when a session is near, and are handled
   without the owner otherwise. For Boost's automatic sale back to 98%, a
   refused venue report cannot mark the sale as filled or failed. The
-  urgent warning tells you to check IBKR before selling by hand. If the
-  journal's orders cannot be verified, the dashboard names each sale whose
-  outcome is unknown and the reporter pages that it cannot read the log.
+  urgent warning tells you to check IBKR before selling by hand. The
+  [failure alert](docs/manual/alerts-and-dashboard.md#what-triggers-an-alert)
+  counts accepted late fills. A fill naming no order released in this
+  log puts every sale already released in doubt, even if an approval
+  names the order. When the count is uncertain, the alert gives only
+  the verified fill quantity, omits the remainder and warns that the
+  engine may have counted more. If the journal's orders cannot be
+  verified, the dashboard names each sale whose outcome is unknown
+  and the reporter pages that it cannot read the log.
 
 `docs/architecture.md` draws the boundaries, `docs/adr/` records every
 decision, `docs/live-trading/plan.md` is the owner's plan and its gates, and
@@ -165,19 +203,27 @@ or `DU` or `DF` followed by five or more uppercase letters or digits including
 at least one digit; everything from the `DU` or `DF` to the end of the run of
 capitals and digits is masked), live IDs (`U` followed by
 seven or eight digits) and any account number known from this run's journal.
-It replaces any key containing a detected number with `[redacted]`. For a repeating
-alert, [find the full key on the server](docs/manual/alerts-and-dashboard.md#account-numbers-on-the-phone)
+It replaces any key containing a detected number with `[redacted]`. It may
+also hide surrounding text when keys overlap or an escape sits beside a
+redaction. For a repeating alert,
+[find the full key on the server](docs/manual/alerts-and-dashboard.md#account-numbers-on-the-phone)
 to acknowledge it.
 
 A watchdog that restarts networking when the server's network interface fails
-and a page when CPU steal stays high also await installation. When something
+and a page when CPU steal stays high also await installation, as does the
+reporter and dashboard build that keeps an order "released (send requested)"
+in the daily summary when the log marks its retirement refused, and says
+"Retirements not read" there, on a day the log records a retirement, when a
+mark in the log cannot be read: an order retired that day may then show as
+released or not be listed. When something
 goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
-`.github/workflows/release.yml`). A merge that changes one of them, or
-`go.mod`/`go.sum`, is tagged with the next patch version automatically
+`.github/workflows/release.yml`). A merge that changes one of them,
+`go.mod`/`go.sum`, or the [release replay's logs, declarations or scripts](docs/manual/shadow-replay.md#in-the-release-and-nightly-on-main)
+gets the next patch tag automatically
 (`.github/workflows/release-tag.yml`, which then starts the release build on
-the tag); a docs, tests or Python change is not. The change is read since the
+the tag). Changes only to docs, tests, Python outside the release replay or other scripts get no tag. The change is read since the
 last version tag (a merge with no version tag in its own history is tagged
 whatever it changed, with the usual next patch tag, v0.1.0 if there is none),
 so a merge whose own run was dropped or failed is released by the next one,
@@ -207,6 +253,18 @@ class: `auto` (reporter, dashboard, journal-query, universe-rank),
 operator). The
 Python adapters and the data jobs still install with `provision.sh`
 (`docs/manual/server.md`, "Upgrading the programs").
+`provision.sh services` and `ti-release` share an installation lock.
+Services requires a valid `BUILD`, and the `checksums.txt` manifest
+`deploy/build-engine.sh` writes beside it, for any staged Go programs it
+selects, even when installing only helpers, and installs only when `BUILD`
+and each program match that manifest and no program it lists is missing, so
+one install cannot mix two builds. A `dist/` built before the manifest
+existed is refused by every services run that would install a Go program
+from it, the data step included: rebuild it with the current
+`deploy/build-engine.sh` first.
+Before using the new services step, reinstall `ti-release` from the same
+checkout with `sudo deploy/release.sh --install`
+([Installing a build](docs/manual/server.md#installing-a-build)).
 
 ## Quick start
 
@@ -232,9 +290,10 @@ short hash of the worktree's path, emptied at the start and the end of each
 run; the empty folder is kept, so a later run keeps `go test`'s cached
 results. A second `make check` in the same worktree while one is live is
 refused (`docs/development.md`, "Local checks").
-`CONTRIBUTING.md` covers the toolchain. CI runs all of `make check` on
-every pull request, split over three jobs, and `make mutation` once a week
-([mutation testing](docs/manual/mutation-testing.md)).
+`CONTRIBUTING.md` covers the toolchain. CI runs `make check` on every pull
+request and checks that each deploy test belongs to exactly one of seven
+parallel shards.
+CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety
 

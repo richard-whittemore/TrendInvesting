@@ -206,7 +206,7 @@ func run(args, environ []string, log io.Writer, client *http.Client) error {
 	fixer := &gitWorkspace{
 		repoDir: *repoDir, workRoot: workRoot, run: timedRunner{execRunner{}, *checkTimeout},
 		env: gitEnv(kept(environ, keptNames)), gate: gate, checkCmd: strings.Fields(*checkCmd),
-		pushURL: "https://github.com/" + code + ".git", token: codeToken, fetchVulnDB: httpVulnDB(client),
+		pushURL: "https://github.com/" + code + ".git", token: codeToken, fetchVulnDB: httpVulnDB(client), log: log,
 	}
 	j := &job{
 		tracker: gh,

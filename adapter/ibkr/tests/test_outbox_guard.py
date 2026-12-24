@@ -1,0 +1,843 @@
+"""Restart with synthetic margin readings on disk (ADR 0019, ADR 0027, docs/manual/ibkr-adapter.md)."""
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+adapter_dir = str(Path(__file__).resolve().parents[1])
+if adapter_dir not in sys.path:
+    sys.path.insert(0, adapter_dir)
+
+import test_delivery as fixtures
+import delivery
+import relay
+from fake_tws import ACCOUNT
+from margin_reading import MARGIN_READING_TYPE
+from snapshot import BROKER_SNAPSHOT_TYPE
+from test_loop import released_order
+from urgent_snapshot import ID_SUFFIX
+
+AT = "2027-01-14T22:05:00Z"
+RATIOS = [(sign * excess, nl) for sign in (1, -1) for excess, nl in ((1e300, 1e-300), (1e-300, 1e300))]
+ZEROS = [(z, nl) for z in (0.0, -0.0) for nl in (100, -100)] + [(50, z) for z in (0.0, -0.0)]
+SNAPSHOTS = [(1, False), (2, False), (2, True), (3, False), (3, True)]
+STOP = "developer intervention required; do not edit the files"
+MALFORMED_LOG_ERRORS = (ValueError, RecursionError, LookupError, TypeError, AttributeError, OverflowError)
+
+
+def reading(ident="tick", excess=40, nl=100):
+    return dict(id=ident, event_type=MARGIN_READING_TYPE, schema_version=1, event_time=AT,
+                payload=dict(account_id=ACCOUNT, as_of=AT, currency="USD", excess_liquidity=excess,
+                             net_liquidation=nl))
+
+
+def snapshot(ident="daily", version=2, close=False, excess=40, nl=100):
+    at = "2027-01-14T21:00:00Z" if close else AT
+    payload = dict(account_id=ACCOUNT, as_of=at, market_open=False, unreadable=[], positions=[], open_orders=[],
+                   excess_liquidity=excess, net_liquidation=120 if close else nl)
+    if version >= 2:
+        payload.update(read_at=AT, as_of_close=close, read_net_liquidation=nl,
+                       not_as_of_close="" if close else "a later fill")
+    if version == 3:
+        payload["quantity_scale"] = 10000
+    return dict(id=ident, event_type=BROKER_SNAPSHOT_TYPE, schema_version=version, event_time=at,
+                payload=payload, run=fixtures.RUN)
+
+
+def stage(loop, entries, queued=0, snapshot_id="daily", encode=json.dumps):
+    staged = loop.delivery.staged.write(encode(e) for e in entries)
+    batch = dict(run=fixtures.RUN, snapshot=snapshot_id, staged=staged,
+                 files=[dict(name="boost-2027-01-14.jsonl", sha256="1" * 64, lines=2)])
+    loop.delivery.record.begin(batch)
+    if queued is not None:
+        loop.delivery.record.mark_queued(queued)
+
+
+def evidence(loop):
+    paths = [loop.pending.path, loop.outbox.path, loop.pending.handover_path, loop.pending.decisions_path,
+             loop.pending.run_ended_path, loop.pending.run_path]
+    if loop.delivery:
+        paths.extend((loop.delivery.record.path, loop.delivery.staged.path))
+    return {p: Path(p).read_bytes() for p in paths if Path(p).exists()}
+
+
+class StartTests(unittest.TestCase):
+    def fresh(self, streams=True):
+        self.site = fixtures.DeliveryTests()
+        self.addCleanup(self.site.doCleanups)
+        self.site.setUp()
+        self.engine = self.site.engine
+        self.loop = self.site.loop(streams=streams)
+        return self.loop
+
+    def waiting(self, entry, committed=False, record_run=True):
+        envelope = self.loop._envelope(entry, relay.read_engine_log(self.site.engine_log))
+        if record_run:
+            self.loop.pending.record_run(entry["id"], relay.run_identity(self.site.engine_log), self.engine.path.name)
+        self.loop.pending.save(envelope)
+        if committed:
+            self.engine.decide(envelope)
+        return envelope
+
+    def refused(self, *words, exception=relay.OutboxInvalid):
+        before, sent = evidence(self.loop), list(self.engine.received)
+        with self.assertRaises(exception) as caught:
+            self.loop.start()
+        self.assertEqual(self.engine.received, sent)
+        self.assertEqual(evidence(self.loop), before)
+        message = str(caught.exception)
+        for word in (*words, STOP):
+            self.assertIn(word, message)
+        return message
+
+    def test_pending_before_and_after_commit_including_a_second_restart(self):
+        for committed in (False, True):
+            for excess, nl in RATIOS + ZEROS:
+                with self.subTest(committed=committed, excess=excess, nl=nl):
+                    loop = self.fresh()
+                    entry = reading(excess=excess, nl=nl)
+                    self.waiting(entry, committed)
+                    loop.outbox.append(entry)
+                    stage(loop, [snapshot()])
+                    loop.pending.mark("other", relay.SENT)
+                    loop.pending.record_decision(dict(client_order_id="other", decision=relay.DECIDE_AT_BROKER))
+                    view = "committed, same content" if committed else "absent"
+                    rule = "zero" if (excess, nl) in ZEROS else "ratio"
+                    self.refused("tick", "pending", "outbox", view, rule, str(excess), str(nl))
+                    loop.close()
+                    self.loop = self.site.loop()
+                    self.refused("tick", view, rule)
+
+    def test_margin_cleanup_only_strikes_passing_readings(self):
+        for excess, nl in RATIOS + ZEROS + [(40, 100), (40, -100)]:
+            with self.subTest(excess=excess, nl=nl):
+                loop = self.fresh()
+                loop.outbox.append(reading(excess=excess, nl=nl))
+                if (excess, nl) in RATIOS + ZEROS:
+                    self.refused("tick", "outbox")
+                else:
+                    loop.start()
+                    self.assertEqual(loop.outbox.load(), [])
+
+    def test_daily_snapshot_versions_and_log_comparison(self):
+        for version, close in SNAPSHOTS:
+            for view in ("absent", "committed, same content", "committed, other content", "passing"):
+                with self.subTest(version=version, close=close, view=view):
+                    loop = self.fresh()
+                    entry = snapshot(version=version, close=close, excess=40 if view == "passing" else 1e300,
+                                     nl=100 if view == "passing" else 1e-300)
+                    loop.outbox.append(entry)
+                    if view != "absent":
+                        other = snapshot(version=version, close=close) if "other" in view else entry
+                        self.engine.decide(loop._envelope(other, relay.read_engine_log(self.site.engine_log)))
+                    if view == "passing":
+                        loop.start()
+                        loop.step()
+                        self.assertEqual(loop.outbox.load(), [])
+                        self.assertEqual(len(self.engine.received), 1)
+                    else:
+                        self.refused("daily", view, "ratio")
+
+    def test_earlier_stream_batch_is_kept_whole(self):
+        loop = self.fresh()
+        loop.outbox.extend([dict(snapshot(excess=0), run="earlier"), dict(snapshot("tail"), run="earlier")])
+        self.refused("daily", "outbox")
+
+    def test_urgent_snapshot_and_pending_daily_including_after_strike(self):
+        for urgent, pending, struck in ((True, False, False), (True, True, False),
+                                        (False, True, False), (False, True, True)):
+            with self.subTest(urgent=urgent, pending=pending, struck=struck):
+                loop = self.fresh()
+                entry = snapshot(excess=0)
+                if urgent:
+                    entry.pop("run")
+                    entry["id"] += ID_SUFFIX
+                if pending:
+                    self.waiting(entry)
+                if not struck:
+                    loop.outbox.append(entry)
+                self.refused(entry["id"], "pending" if pending else "outbox")
+
+    def test_conflicting_copies_with_and_without_streams(self):
+        for streams in (False, True):
+            for pending_bad in (False, True):
+                with self.subTest(streams=streams, pending_bad=pending_bad):
+                    loop = self.fresh(streams)
+                    self.waiting(reading(excess=0 if pending_bad else 40))
+                    loop.outbox.append(reading(excess=40 if pending_bad else 0))
+                    self.refused("tick", "pending", "outbox", "zero")
+
+    def test_queued_prefix_and_rest_and_queuing_before_or_after_commit(self):
+        for queued, index, held in ((1, 1, "none"), (1, 0, "none"), (None, 0, "outbox"),
+                                    (None, 1, "log"), (None, 1, "none")):
+            with self.subTest(queued=queued, index=index, held=held):
+                loop = self.fresh()
+                entries = [snapshot(), snapshot("tail")]
+                entries[index]["payload"]["excess_liquidity"] = 0
+                stage(loop, entries, queued)
+                if held == "outbox":
+                    loop.outbox.append(snapshot())
+                if held == "log":
+                    self.engine.decide(loop._envelope(snapshot(), relay.read_engine_log(self.site.engine_log)))
+                self.refused(entries[index]["id"], loop.delivery.staged.path, f"line {index + 1}", "zero")
+
+    def test_never_queued_passing_file_rebuilds(self):
+        loop = self.fresh()
+        fixtures.write_stream(self.site.folder, fixtures.FRIDAY, fixtures.session_envelopes([fixtures.FRIDAY]))
+        loop.start()
+        with mock.patch.object(loop.outbox, "extend", side_effect=OSError("stop")), self.assertRaises(OSError):
+            loop.step()
+        loop.close()
+        reads = len(self.site.fake.called("req_mkt_data"))
+        restarted = self.site.loop()
+        restarted.start()
+        self.site.settle(restarted)
+        self.assertGreater(len(self.site.fake.called("req_mkt_data")), reads)
+        self.assertEqual(self.site.types(), fixtures.FIRST + fixtures.DAY)
+
+    def test_exhausted_and_dropped_files_are_not_judged(self):
+        for dropped in (False, True):
+            with self.subTest(dropped=dropped):
+                loop = self.fresh()
+                stage(loop, [snapshot(excess=0)], 0 if dropped else 1)
+                if dropped:
+                    loop.delivery.record.mark_dropped()
+                loop.start()
+
+    def test_interrupted_move_and_uncounted_first_part_preserve_both_copies(self):
+        for ident in ("tail", "daily"):
+            with self.subTest(ident=ident):
+                loop = self.fresh()
+                entry = snapshot(ident, excess=0)
+                stage(loop, [entry])
+                loop.outbox.append(entry)
+                self.refused(ident, "outbox", loop.delivery.staged.path, "line 1")
+
+    def test_resume_judges_original_folder_and_fresh_run_drops_it(self):
+        loop = self.fresh()
+        fixtures.commit_bar(self.engine, "previous")
+        stage(loop, [snapshot(excess=0)])
+        log, self.engine = self.site.crash_resume()
+        self.loop = self.site.loop(engine=self.engine, engine_log=log)
+        self.refused("daily", "staged")
+        self.loop.close()
+        log, fresh = self.site.fresh_run()
+        other = self.site.loop(engine=fresh, engine_log=log)
+        other.start()
+        other.step()
+        self.assertEqual(other.delivery.record.load()[0]["state"], delivery.DROPPED)
+        self.assertNotIn("daily", [e["id"] for e in fresh.received])
+
+    def test_passing_crash_windows_count_every_physical_copy_left_to_settle(self):
+        for moving, queued in ((False, None), (False, 0), (True, 0)):
+            with self.subTest(moving=moving, queued=queued):
+                loop = self.fresh()
+                head, tail = snapshot(), snapshot("tail")
+                loop.outbox.extend([head, tail])
+                stage(loop, [tail] if moving else [head, tail], queued)
+                with self.assertLogs("ibkr", level="INFO") as logs:
+                    loop.start()
+                    self.site.settle(loop)
+                self.assertEqual(self.site.ids(), ["daily", "tail"])
+                outcome, = [line for line in logs.output if "outcome=delivered" in line]
+                counts = {k: int(v) for k, v in re.findall(r" (inputs|answered|struck)=(\d+)", outcome)}
+                self.assertEqual(counts["inputs"], 2 if moving else 4)
+                self.assertEqual(counts["answered"] + counts["struck"], counts["inputs"])
+
+    def test_each_readable_component_is_judged_even_without_a_pair(self):
+        for listed, field in (("excess-liquidity", "net_liquidation"), ("net-liquidation", "excess_liquidity")):
+            for value in (40, 0, None, "missing", float("inf")):
+                with self.subTest(listed=listed, value=value):
+                    loop = self.fresh()
+                    entry = snapshot(version=1)
+                    payload = entry["payload"]
+                    payload["unreadable"] = [listed]
+                    payload[listed.replace("-", "_")] = 0
+                    if value == "missing":
+                        del payload[field]
+                    else:
+                        payload[field] = value
+                    Path(loop.outbox.path).write_text(json.dumps([entry]))
+                    if value == 40:
+                        loop.start()
+                    else:
+                        self.refused("daily", field, "zero" if value == 0 else "cannot be judged")
+
+    def test_only_the_read_amount_drives_a_close_snapshot(self):
+        for version in (2, 3):
+            for nl in (0, 100, -100):
+                with self.subTest(version=version, nl=nl):
+                    loop = self.fresh()
+                    entry = snapshot(version=version, close=True, nl=nl)
+                    entry["payload"]["net_liquidation"] = 0 if nl else 100
+                    loop.outbox.append(entry)
+                    if nl:
+                        loop.start()
+                    else:
+                        self.refused("daily", "zero")
+
+    def test_settlement_never_exempts_an_entry_or_an_interrupted_pending_copy(self):
+        for excess, pending in ((40, False), (50, False), (0, False), (0, True)):
+            with self.subTest(excess=excess, pending=pending):
+                loop = self.fresh()
+                entry = snapshot(excess=excess)
+                envelope = self.waiting(entry) if pending else {"id": "settled"}
+                loop.pending.record_run_ended(dict(input=envelope, outbox=[] if pending else [snapshot()],
+                                                   unsent=[], refused=relay.RUN_ENDED, reason="a fresh run",
+                                                   run="earlier", at=AT, session_date=AT[:10]))
+                if not pending:
+                    loop.outbox.append(entry)
+                if excess:
+                    loop.start()
+                    loop.step()
+                    self.assertEqual(loop.outbox.load(), [])
+                    self.assertEqual(self.engine.received, [])
+                else:
+                    self.refused("daily", "zero")
+
+    def test_non_finite_tokens_and_huge_integers_on_disk(self):
+        for token in ("Infinity", "-Infinity", "NaN", "1e400", "9" * 400):
+            for location in ("pending", "outbox", "staged"):
+                with self.subTest(location=location, token=token[:10]):
+                    loop = self.fresh()
+                    entry = snapshot(excess="TOKEN")
+
+                    def encode(value):
+                        return json.dumps(value).replace('"TOKEN"', token)
+
+                    if location == "pending":
+                        envelope = self.waiting(entry)
+                        Path(loop.pending.path).write_text(encode(envelope))
+                    elif location == "outbox":
+                        Path(loop.outbox.path).write_text(encode([entry]))
+                    else:
+                        stage(loop, [entry], encode=encode)
+                    self.refused("daily", location, "cannot be judged", "excess_liquidity")
+
+    def test_only_integer_known_versions_are_judged(self):
+        for entry in (reading(), snapshot()):
+            for version in (True, 1.0, "1", 4, None, 2):
+                if version == 2 and entry["event_type"] == BROKER_SNAPSHOT_TYPE:
+                    continue
+                with self.subTest(kind=entry["event_type"], version=version):
+                    loop = self.fresh()
+                    loop.outbox.append(dict(entry, schema_version=version))
+                    self.refused(entry["id"], "cannot be judged", "schema_version")
+
+    def test_malformed_pending_and_snapshot_fields(self):
+        for field, values in (("payload", [None, []]), ("net_liquidation", ["missing", None, True, "1", {}, []]),
+                              ("unreadable", [None, {}, [1]]), ("as_of_close", [1, None, "true"]),
+                              ("read_net_liquidation", ["missing", None])):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    loop = self.fresh()
+                    entry = snapshot(close=field == "read_net_liquidation")
+                    if field == "payload":
+                        self.waiting(dict(entry, payload=value))
+                    else:
+                        if value == "missing":
+                            del entry["payload"][field]
+                        else:
+                            entry["payload"][field] = value
+                        loop.outbox.append(entry)
+                    self.refused("cannot be judged", field)
+
+    def test_stream_envelope_and_multiple_locations_include_staged_log_view(self):
+        loop = self.fresh()
+        loop.outbox.append(snapshot(excess=1e300, nl=1e-300))
+        item = snapshot("stream", excess=0)
+        envelope = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, item["id"], AT, item["payload"],
+                                      self.engine.next_sequence)
+        self.engine.decide(envelope)
+        self.waiting(reading(excess=0))
+        item.pop("run")
+        stage(loop, [snapshot("good"), dict(item, envelope=envelope), snapshot("also-bad", excess=0)])
+        message = self.refused("tick", "daily", "stream", "also-bad", "line 2", "line 3", "committed, same content")
+        self.assertLess(message.index("tick"), message.index("daily"))
+        self.assertLess(message.index("daily"), message.index("line 2"))
+
+    def released(self, excess=0):
+        loop = self.fresh()
+        marks = {"passing": relay.HANDING_OVER, "placed": relay.SENT, "shown": relay.AT_BROKER,
+                 "retired": relay.NEVER_SENT, "retry": "resend:2026-01-05", "unknown": None,
+                 "found": None, "disabled": None}
+        orders = []
+        for cid, mark in marks.items():
+            order = released_order()
+            order["payload"].update(client_order_id=cid, send=cid != "disabled")
+            orders.append(order)
+            if mark:
+                loop.pending.mark(cid, mark)
+        self.engine.decisions["tick"] = orders
+        self.waiting(reading(excess=excess), committed=True)
+        loop.pending.record_decision(dict(client_order_id="found", input_id="tick", decision=relay.DECIDE_AT_BROKER))
+        return loop
+
+    def test_real_marks_on_current_earlier_and_unrelated_stops(self):
+        for source in ("current", "earlier", "unrelated"):
+            with self.subTest(source=source):
+                loop = self.released(40 if source == "unrelated" else 0)
+                if source == "earlier":
+                    log, self.engine = self.site.fresh_run()
+                    self.loop = self.site.loop(engine=self.engine, engine_log=log)
+                if source == "unrelated":
+                    loop.outbox.append(snapshot(excess=0))
+                message = self.refused("tick", "check IBKR for these orders first",
+                                       "passing (may have reached IBKR: it was being handed over)",
+                                       "placed (sent to IBKR)", "shown (IBKR showed it)",
+                                       "retired (recorded as never sent)", "unknown (unmarked)",
+                                       "retry (cleared for resending on 2026-01-05; may already be at IBKR)",
+                                       "found (IBKR showed it (recorded decision))")
+                self.assertNotIn("disabled", message)
+                if source == "earlier":
+                    self.assertIn("engine.log", message)
+                    self.assertIn("earlier run", message)
+
+    def test_unreadable_handover_and_decisions_are_named(self):
+        for record in ("handover_path", "decisions_path"):
+            with self.subTest(record=record):
+                loop = self.released()
+                path = getattr(loop.pending, record)
+                Path(path).write_text("{")
+                message = self.refused("tick", path, "handover marks could not be read", "passing",
+                                       "check IBKR for these orders first")
+                self.assertNotIn("unmarked", message)
+
+    def break_record_chain(self, path):
+        data = path.read_text()
+        hashes = [json.loads(line)["record"]["record_hash"] for line in data.splitlines()
+                  if "record" in json.loads(line)]
+        path.write_text(data.replace(hashes[-1], "sha256:" + "a" * 64))
+        self.assertIsNotNone(relay._committed_groups(str(path)).chain_break)
+
+    def test_a_log_whose_record_chain_breaks_is_not_read_for_released_orders(self):
+        for source in ("current", "earlier"):
+            with self.subTest(source=source):
+                self.released()
+                path = self.engine.path
+                if source == "earlier":
+                    log, self.engine = self.site.fresh_run()
+                    self.loop = self.site.loop(engine=self.engine, engine_log=log)
+                self.break_record_chain(path)
+                # The earlier run's own verified walk refuses the broken log before it is read.
+                words = ("its releases are not read",) if source == "current" else ("could not be identified",)
+                message = self.refused("tick", "breaks its record hash chain", *words,
+                                       "check IBKR for any order this input released")
+                self.assertNotIn("could not be read or compared", message)
+                self.assertNotIn("check IBKR for these orders first", message)
+                self.assertNotIn("released no orders", message)
+
+    def test_changed_content_with_unchanged_input_ids_and_sequences_is_refused(self):
+        for change in ("no release", "extra release", "next_sequence", "configuration_hash", "strategy_version",
+                       "refused", "damaged", "send false", "send numeric", "input payload"):
+            with self.subTest(change=change):
+                loop = self.fresh()
+                order = released_order()
+                self.engine.decisions["tick"] = [order]
+                self.waiting(reading(excess=0), committed=True)
+                loop.pending.mark(order["payload"]["client_order_id"], relay.SENT)
+                first = relay.read_engine_log(self.site.engine_log)
+                if change == "no release":
+                    first = first._replace(released=())
+                elif change == "extra release":
+                    first = first._replace(released=first.released + (first.released[-1],))
+                elif change == "next_sequence":
+                    first = first._replace(next_sequence=first.next_sequence + 1)
+                elif change in ("configuration_hash", "strategy_version"):
+                    first = first._replace(**{change: "changed"})
+                elif change in ("refused", "damaged"):
+                    marked = first.inputs[-1]._replace(**{change: "changed"})
+                    first = first._replace(inputs=first.inputs[:-1] + (marked,))
+                elif change == "input payload":
+                    first.inputs[-1].payload["excess_liquidity"] = 40
+                else:
+                    first.released[0].payload["send"] = False if change == "send false" else 1
+                with mock.patch.object(relay, "read_engine_log", return_value=first):
+                    message = self.refused("tick", "changed while it was read",
+                                           "check IBKR for any order this input released")
+                self.assertNotIn("released no orders", message)
+                self.assertNotIn("check IBKR for these orders first", message)
+
+    def test_nonfinite_log_payload_preserves_margin_refusal(self):
+        self.released()
+        first = relay.read_engine_log(self.site.engine_log)
+        first.inputs[-1].payload["excess_liquidity"] = float("nan")
+        with mock.patch.object(relay, "read_engine_log", return_value=first):
+            self.refused("tick", "zero rule", "could not be read or compared",
+                         "check IBKR for any order this input released.")
+
+    def test_pending_input_committed_between_reads_is_refused(self):
+        for releases in (False, True):
+            with self.subTest(releases=releases):
+                self.fresh()
+                envelope = self.waiting(reading(excess=0))
+                writer = fixtures.LoggedEngine(self.site.engine_log)
+                if releases:
+                    writer.decisions["tick"] = [released_order()]
+                real = relay.read_engine_log
+
+                def read_then_commit(path):
+                    first = real(path)
+                    if not writer.received:
+                        writer.decide(envelope)
+                    return first
+
+                with mock.patch.object(relay, "read_engine_log", side_effect=read_then_commit):
+                    message = self.refused("tick", "changed while it was read",
+                                           "check IBKR for any order this input released")
+                self.assertNotIn("was not found committed", message)
+
+    def test_pending_input_not_committed_in_this_run_requires_broker_check(self):
+        self.fresh()
+        self.waiting(reading(excess=0))
+        self.refused("pending input tick was not found committed; check IBKR for any order this input released.\n")
+
+    def test_pending_input_not_committed_in_an_earlier_run_requires_broker_check(self):
+        for name in ("engine.log", "", None):
+            with self.subTest(log=name):
+                loop = self.fresh()
+                run = relay.run_identity(self.site.engine_log)
+                if name is not None:
+                    loop.pending.record_run("tick", run, name)
+                loop.pending.save(loop._envelope(reading(excess=0), relay.read_engine_log(self.site.engine_log)))
+                log, self.engine = self.site.fresh_run()
+                self.loop = self.site.loop(engine=self.engine, engine_log=log)
+                source = (name or run) if name is not None else "unknown"
+                self.refused(f"pending input tick from earlier run {source} was not found committed; "
+                             "check IBKR for any order this input released.\n")
+
+    def test_pending_input_committed_during_earlier_run_lookup_requires_broker_check(self):
+        self.fresh()
+        envelope = self.waiting(reading(excess=0))
+        writer = fixtures.LoggedEngine(self.site.engine_log, decisions={"tick": [released_order()]})
+        real = relay.read_engine_log
+
+        def commit_before_second_read(path):
+            if read.call_count == 2:
+                writer.decide(envelope)
+            return real(path)
+
+        with mock.patch.object(relay, "read_engine_log", side_effect=commit_before_second_read) as read:
+            message = self.refused("pending input tick: commitment changed during the check; "
+                                   "check IBKR for any order this input released.\n")
+        self.assertIn("tick", writer.committed)
+        self.assertNotIn("was not found committed", message)
+        self.assertIn("absent from the engine log on the first read", message)
+
+    def test_late_commit_without_a_pending_run_record_requires_broker_check(self):
+        self.fresh()
+        envelope = self.waiting(reading(excess=0), record_run=False)
+        writer = fixtures.LoggedEngine(self.site.engine_log, decisions={"tick": [released_order()]})
+        discover = relay.earlier_run
+
+        def commit_after_lookup(pending, path):
+            earlier = discover(pending, path)
+            self.assertFalse(earlier.committed)
+            writer.decide(envelope)
+            return earlier
+
+        with mock.patch.object(relay, "earlier_run", side_effect=commit_after_lookup):
+            message = self.refused("zero rule", "absent from the engine log on the first read",
+                                   "pending input tick: commitment changed during the check; "
+                                   "check IBKR for any order this input released.\n")
+        self.assertNotIn("was not found committed", message)
+
+    def test_broken_chain_on_commitment_recheck_preserves_margin_refusal(self):
+        self.fresh()
+        self.waiting(reading(excess=0), record_run=False)
+        discover = relay.earlier_run
+
+        def break_chain_after_lookup(pending, path):
+            earlier = discover(pending, path)
+            self.break_record_chain(Path(path))
+            return earlier
+
+        with mock.patch.object(relay, "earlier_run", side_effect=break_chain_after_lookup):
+            message = self.refused("Saved margin readings refused at start", "zero rule",
+                                   "pending input tick: commitment could not be rechecked",
+                                   "breaks its record hash chain", "check IBKR for any order this input released.\n")
+        self.assertNotIn("was not found committed", message)
+
+    def test_commit_between_recheck_reads_preserves_margin_refusal(self):
+        loop = self.fresh()
+        envelope = self.waiting(reading(excess=0), record_run=False)
+        earlier = relay.earlier_run(loop.pending, self.site.engine_log)
+        writer = fixtures.LoggedEngine(self.site.engine_log, decisions={"tick": [released_order()]})
+        real = relay.read_engine_log
+
+        def commit_after_recheck_read(path):
+            first = real(path)
+            if read.call_count == 2:
+                writer.decide(envelope)
+            return first
+
+        with mock.patch.object(relay, "earlier_run", return_value=earlier), \
+                mock.patch.object(relay, "read_engine_log", side_effect=commit_after_recheck_read) as read:
+            message = self.refused("Saved margin readings refused at start", "zero rule",
+                                   "pending input tick: commitment could not be rechecked",
+                                   "changed while it was read", "check IBKR for any order this input released.\n")
+        self.assertIn("tick", writer.committed)
+        self.assertNotIn("was not found committed", message)
+
+    def test_failed_commitment_recheck_preserves_margin_refusal(self):
+        for error in (OSError, relay.ResolveRefused):
+            with self.subTest(error=error), mock.patch.object(relay, "earlier_run", return_value=None):
+                self.fresh()
+                self.waiting(reading(excess=0))
+                first = relay.read_engine_log(self.site.engine_log)
+                with mock.patch.object(relay, "read_engine_log", side_effect=[first, error("unavailable")]):
+                    message = self.refused("zero rule", "pending input tick: commitment could not be rechecked: "
+                                           "unavailable; check IBKR for any order this input released.\n")
+                self.assertNotIn("was not found committed", message)
+
+    def test_earlier_run_for_a_different_input_is_refused_even_if_the_log_commits_tick(self):
+        self.fresh()
+        self.waiting(reading(excess=0), committed=True)
+        log, self.engine = self.site.fresh_run()
+        self.loop = self.site.loop(engine=self.engine, engine_log=log)
+        earlier = relay.earlier_run(self.loop.pending, log)
+        self.assertTrue(earlier.committed)
+        with mock.patch.object(relay, "earlier_run", return_value=earlier._replace(input_id="other")):
+            self.refused("pending input tick from earlier run engine.log: its log no longer confirms the "
+                         "committed input; check IBKR for any order this input released.\n")
+
+    def test_a_log_that_changes_between_its_two_reads_is_not_read_for_released_orders(self):
+        real = relay.read_engine_log
+
+        def grown(log):
+            found = real(log)
+            if log != path:
+                return found
+            extra = found.inputs[-1]._replace(id="later", sequence=found.next_sequence)
+            return found._replace(inputs=found.inputs + (extra,))
+
+        for source in ("current", "earlier"):
+            with self.subTest(source=source):
+                self.released()
+                path = str(self.engine.path)
+                if source == "earlier":
+                    log, self.engine = self.site.fresh_run()
+                    self.loop = self.site.loop(engine=self.engine, engine_log=log)
+                with mock.patch.object(relay, "read_engine_log", side_effect=grown):
+                    message = self.refused("tick", "changed while it was read", "its releases are not read",
+                                           "check IBKR for any order this input released")
+                self.assertNotIn("check IBKR for these orders first", message)
+                if source == "earlier":
+                    self.assertIn("from earlier run engine.log: its log could not be read for released orders:", message)
+                    self.assertNotIn("could not be identified", message)
+
+    def test_earlier_log_replaced_after_discovery_is_refused(self):
+        discover = relay.earlier_run
+        for change in ("committed prefix", "no releases", "different releases"):
+            with self.subTest(change=change):
+                self.fresh()
+                path = self.engine.path
+                prefix = path.read_bytes()
+                first, second = released_order(), released_order()
+                second["payload"]["client_order_id"] = "second"
+                if change != "committed prefix":
+                    self.engine.decisions["tick"] = [first, second]
+                envelope = self.waiting(reading(excess=0), committed=True)
+                log, self.engine = self.site.fresh_run()
+                self.loop = self.site.loop(engine=self.engine, engine_log=log)
+
+                def replace_after_discovery(pending, current):
+                    earlier = discover(pending, current)
+                    self.assertTrue(earlier.committed)
+                    path.write_bytes(prefix)
+                    if change != "committed prefix":
+                        writer = fixtures.LoggedEngine(path)
+                        if change == "different releases":
+                            writer.decisions["tick"] = [first]
+                        writer.decide(envelope)
+                    self.assertIsNone(relay._committed_groups(str(path)).chain_break)
+                    return earlier
+
+                with mock.patch.object(relay, "earlier_run", side_effect=replace_after_discovery):
+                    message = self.refused("pending input tick from earlier run engine.log",
+                                           "check IBKR for any order this input released.\n")
+                self.assertNotIn("was not found committed", message)
+                self.assertNotIn("released no orders", message)
+                self.assertNotIn("check IBKR for these orders first", message)
+
+    def test_malformed_log_header_preserves_margin_refusal(self):
+        read = relay.read_engine_log
+        for source in ("current", "earlier"):
+            for timing in ("before start", "between reads"):
+                with self.subTest(source=source, timing=timing):
+                    self.fresh(streams=False)
+                    self.engine.decisions["tick"] = [released_order()]
+                    self.waiting(reading(excess=0), committed=True)
+                    path = self.engine.path
+                    if source == "earlier":
+                        log, self.engine = self.site.fresh_run()
+                        self.loop = self.site.loop(engine=self.engine, engine_log=log, streams=False)
+                    header, rest = path.read_text().split("\n", 1)
+                    malformed = json.dumps(dict(json.loads(header), strategy_version="\ud800")) + "\n" + rest
+
+                    def read_then_damage(log_path):
+                        result = read(log_path)
+                        if Path(log_path) == path:
+                            path.write_text(malformed)
+                        return result
+
+                    if timing == "before start":
+                        path.write_text(malformed)
+                    with mock.patch.object(relay, "read_engine_log", side_effect=read_then_damage):
+                        message = self.refused("Saved margin readings refused at start", "tick", "zero rule",
+                                               "check IBKR for any order this input released.\n")
+                    self.assertNotIn("check IBKR for these orders first", message)
+                    if source == "earlier":
+                        self.assertIn("could not be identified" if timing == "before start" else
+                                      "its log could not be read for released orders", message)
+
+    def test_malformed_group_during_comparison_preserves_margin_refusal(self):
+        for error in MALFORMED_LOG_ERRORS:
+            with self.subTest(error=error):
+                self.fresh()
+                self.waiting(reading(excess=0), committed=True)
+                with mock.patch.object(relay, "_canonical", side_effect=error("invalid payload")):
+                    self.refused("Saved margin readings refused at start", "tick", "zero rule",
+                                 "could not be read or compared: invalid payload",
+                                 "check IBKR for any order this input released.\n")
+
+    def test_earlier_run_errors_preserve_margin_refusal(self):
+        for error in MALFORMED_LOG_ERRORS + (OSError,):
+            with self.subTest(error=error):
+                self.fresh()
+                self.waiting(reading(excess=0))
+                with mock.patch.object(relay, "earlier_run", side_effect=error("bad log")):
+                    self.refused("Saved margin readings refused at start", "tick", "zero rule",
+                                 "the earlier run could not be identified: bad log; "
+                                 "check IBKR for any order this input released.\n")
+
+    def test_earlier_run_cannot_be_identified(self):
+        loop = self.fresh()
+        self.waiting(reading(excess=0))
+        Path(loop.pending.run_path).write_text("{")
+        self.refused("tick", "the earlier run could not be identified", loop.pending.run_path)
+
+    def test_diagnostic_log_failure_does_not_change_the_verdict(self):
+        loop = self.fresh(streams=False)
+        loop.outbox.append(reading(excess=0))
+        with mock.patch.object(relay, "read_engine_log", side_effect=relay.ResolveRefused("unavailable")):
+            self.refused("tick", "could not be judged against the engine log")
+
+    def test_loader_errors_take_precedence_and_include_handover_risk(self):
+        for location in ("outbox", "staged"):
+            with self.subTest(location=location):
+                loop = self.released()
+                if location == "outbox":
+                    Path(loop.outbox.path).write_text(json.dumps([dict(snapshot(), payload=[])]))
+                    error = relay.OutboxInvalid
+                    first = loop.outbox.path + " is not a list of inputs as the adapter records them"
+                else:
+                    stage(loop, [snapshot()])
+                    Path(loop.delivery.staged.path).write_text("broken")
+                    error = delivery.DeliveryRecordInvalid
+                    first = "the staged batch " + loop.delivery.staged.path + " cannot be read: line 1 is not JSON"
+                message = self.refused("passing (may have reached IBKR", exception=error)
+                self.assertTrue(message.startswith(first), message)
+
+    def test_unreadable_earlier_log_does_not_hide_the_stop(self):
+        self.fresh()
+        self.waiting(reading(excess=0))
+        with mock.patch.object(relay, "earlier_run", side_effect=relay.ResolveRefused("bad chain")):
+            self.refused("the earlier run could not be identified: bad chain")
+
+    def test_pending_without_usable_id_and_bad_version_names_the_file(self):
+        loop = self.fresh()
+        envelope = self.waiting(reading())
+        del envelope["id"]
+        del envelope["schema_version"]
+        loop.pending.save(envelope)
+        self.refused(loop.pending.path, "schema_version", "cannot be judged")
+
+    def test_staged_stream_uses_its_envelope_and_compares_the_commit(self):
+        loop = self.fresh()
+        entry = snapshot(excess=0)
+        self.engine.decide(loop._envelope(snapshot(), relay.read_engine_log(self.site.engine_log)))
+        envelope = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, entry["id"], AT, entry["payload"], 1)
+        entry.pop("run")
+        stage(loop, [dict(entry, envelope=envelope)])
+        self.refused("line 1", "daily", "committed, other content")
+
+    def test_close_flag_on_a_legacy_snapshot_cannot_select_the_new_field(self):
+        loop = self.fresh()
+        legacy = snapshot(version=1, nl=0)
+        legacy["payload"].update(as_of_close=True, read_net_liquidation=100)
+        loop.outbox.append(legacy)
+        self.refused("daily", "zero")
+
+    def test_pure_ratio_checks_both_floats_even_when_the_divisor_is_negative(self):
+        import snapshot as snapshots
+        for tag, pair in ((snapshots.EXCESS_LIQUIDITY, (float("inf"), -1)),
+                          (snapshots.NET_LIQUIDATION, (1, float("nan")))):
+            with self.subTest(tag=tag):
+                self.assertIn(tag, snapshots.margin_pair_problems(*pair))
+
+    def test_loader_failure_reading_pending_is_not_masked_by_the_diagnostic_read(self):
+        loop = self.fresh()
+        with mock.patch.object(loop.pending, "load", side_effect=relay.OutboxInvalid("bad pending input")):
+            message = self.refused("bad pending input", loop.pending.path)
+        self.assertTrue(message.startswith("bad pending input"))
+
+    def test_unreadable_staged_file_is_a_delivery_stop_with_handover_risk(self):
+        loop = self.released()
+        stage(loop, [snapshot()])
+        scan = loop.delivery.staged
+        with mock.patch.object(scan, "_scan", side_effect=PermissionError("unreadable")):
+            self.refused(scan.path, "unreadable", "passing (may have reached IBKR",
+                         exception=delivery.DeliveryRecordInvalid)
+
+    def test_a_close_stamp_must_state_the_read_field_even_when_net_is_unreadable(self):
+        for version in (2, 3):
+            with self.subTest(version=version):
+                loop = self.fresh()
+                entry = snapshot(version=version, close=True)
+                entry["payload"].update(unreadable=["net-liquidation"], net_liquidation=0)
+                del entry["payload"]["read_net_liquidation"]
+                loop.outbox.append(entry)
+                self.refused("read_net_liquidation", "cannot be judged")
+
+    def test_outbox_only_stop_names_an_unreadable_decision_record(self):
+        loop = self.fresh()
+        loop.outbox.append(reading(excess=0))
+        Path(loop.pending.decisions_path).write_text("{")
+        self.refused("tick", "handover marks could not be read", loop.pending.decisions_path)
+
+    def test_close_zero_names_the_balance_the_alarm_uses(self):
+        loop = self.fresh()
+        loop.outbox.append(snapshot(close=True, nl=0))
+        self.refused("zero rule: read_net_liquidation")
+
+    def test_a_torn_pending_file_keeps_the_loaders_error_and_names_the_stop(self):
+        loop = self.fresh()
+        Path(loop.pending.path).write_text("{")
+        with self.assertRaises(json.JSONDecodeError) as loader:
+            loop.pending.load()
+        message = self.refused(loop.pending.path, exception=json.JSONDecodeError)
+        self.assertTrue(message.startswith(str(loader.exception)), message)
+
+    def test_a_pending_file_that_holds_no_input_object_is_refused(self):
+        for text in ("null", "[]", "1", '"tick"'):
+            with self.subTest(text=text):
+                loop = self.fresh()
+                loop.outbox.append(reading())
+                Path(loop.pending.path).write_text(text)
+                self.refused(loop.pending.path, "not an input object")
+
+    def test_a_staged_entry_whose_envelope_is_not_an_object_is_refused(self):
+        for envelope in (None, [], "x"):
+            with self.subTest(envelope=envelope):
+                loop = self.fresh()
+                stage(loop, [snapshot(), dict(id="tail", envelope=envelope)], 1)
+                self.refused("tail", loop.delivery.staged.path, "line 2", "cannot be judged", "envelope")
+
+    def test_a_decision_read_failure_during_the_order_check_still_reports_the_stop(self):
+        loop = self.released()
+        error = relay.HandoverRecordInvalid(loop.pending.decisions_path + " could not be read")
+        with mock.patch.object(relay, "_found_at_broker", side_effect=error):
+            self.refused("tick", loop.pending.decisions_path, "handover marks could not be read", "passing")

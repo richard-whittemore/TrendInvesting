@@ -119,12 +119,33 @@ class RealEngineMonthTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.work, True)
 
+    def stop_cleanly(self, engine, out, journal):
+        """Stop the engine as systemctl stop does and require the clean stop docs/manual/engine.md describes.
+
+        SIGTERM reaches the run as a cancelled context (cmd/engine/main.go),
+        so the engine writes its journal of the whole run (ADR 0017), prints
+        "wrote <journal>: ..." and exits 0. Any other exit status, or no exit
+        within ENGINE_TIMEOUT, is an unexpected end and fails the test: this
+        month never crashes the engine on purpose.
+        """
+        engine.send_signal(signal.SIGTERM)
+        try:
+            status = engine.wait(timeout=ENGINE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            engine.kill()
+            engine.wait()
+            self.fail("the engine did not stop within {} s of SIGTERM (TI_TEST_ENGINE_TIMEOUT): {}".format(
+                ENGINE_TIMEOUT, out.read_text()))
+        self.assertEqual(status, 0, "the engine's SIGTERM stop was not clean: {}".format(out.read_text()))
+        self.assertIn("wrote {}: ".format(journal), out.read_text())
+        self.assertTrue(journal.is_file(), "the clean stop wrote no journal")
+
     def run_month(self, **fake_overrides):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(root, True))
         sockets = tempfile.mkdtemp(dir=os.environ.get("TI_TEST_SOCKET_DIR", "/tmp"))
         self.addCleanup(lambda: shutil.rmtree(sockets, True))
-        cfg = json.loads((REPO / "cmd" / "engine" / "testdata" / "momentum-dry-run.json").read_text())
+        cfg = json.loads((REPO / "cmd" / "engine" / "testdata" / "momentum-d7f-dry-run.json").read_text())
         cfg["account_id"] = ACCOUNT
         cfg["momentum"]["universe_input"] = "compact"
         config_path = root / "trad-ira.config"
@@ -152,6 +173,8 @@ class RealEngineMonthTests(unittest.TestCase):
         write_stream(root / "streams" / "run-1", LAST, month("run-1", header["configuration_hash"],
                                                              header["strategy_version"]), prefix="trad-ira")
         fake = FakeTWS()
+        # The real mapper's D7-F units for an account at snapshot version 6 (quantities.quantity_scale).
+        fake.quantity_scale = 10000
         fake.server_time = int(READ_AT.timestamp())
         fake.summary = [(ACCOUNT, "NetLiquidation", "10000.00", "USD"), (ACCOUNT, "TotalCashValue", "10000.00", "USD"),
                         (ACCOUNT, "ExcessLiquidity", "10000.00", "USD"), (ACCOUNT, "SettledCash", "10000.00", "USD")]
@@ -163,7 +186,7 @@ class RealEngineMonthTests(unittest.TestCase):
         def sleep(seconds):
             clock.now += seconds
             fake.waited()
-        loop = AdapterLoop(config(client_id=12, account_snapshot_version=4, resolve_contracts=True, con_ids={}),
+        loop = AdapterLoop(config(client_id=12, account_snapshot_version=6, resolve_contracts=True, con_ids={}),
                            fake, connector(socket, 30.0), str(root / "pending.json"), str(log),
                            now=lambda: READ_AT, today=lambda: LAST, sleep=sleep, monotonic=clock, poll=0,
                            new_id=Ids(), streams=str(root / "streams"), engine_config=UNCHECKED)
@@ -173,8 +196,7 @@ class RealEngineMonthTests(unittest.TestCase):
             loop.step()
             if not loop.outbox.load() and "session-closed:2025-01-31" in log.read_text():
                 break
-        engine.send_signal(signal.SIGTERM)
-        engine.wait(timeout=ENGINE_TIMEOUT)
+        self.stop_cleanly(engine, out, root / "run-1.journal")
         groups = _committed_groups(str(log))[1]
         inputs = [g[0][2] for g in groups if g[0][1] == LOG_INPUT]
         decisions = [e for g in groups for _, kind, e in g if kind == LOG_DECISION]
@@ -200,14 +222,13 @@ class RealEngineMonthTests(unittest.TestCase):
             self.assertEqual(marks[stock]["schema_version"], 3)
             self.assertEqual(marks[stock]["payload"]["contract"]["con_id"], CON_IDS[stock])
         snapshots = [e for e in inputs if e["type"] == "account.snapshot"]
-        self.assertTrue(snapshots and all(e["schema_version"] == 4 for e in snapshots))
+        self.assertTrue(snapshots and all(e["schema_version"] == 6 for e in snapshots))
         self.assertEqual(snapshots[-1]["payload"]["settled_cash"], 10000.0)
         synthetic = [d for d in decisions if d["type"] == "execution.order.lifecycle"]
         self.assertEqual(len(synthetic), len(released), "each dry-run release ends with its synthetic cancel")
         self.assertTrue(all(d["payload"]["synthetic"] and d["payload"]["status"] == "canceled" for d in synthetic))
 
     def test_a_pick_whose_contract_cannot_be_resolved_is_refused_for_its_missing_mark_never_sized(self):
-        first, _ = self.run_month()
         _, decisions = self.run_month()
         picks = [t["instrument_id"] for d in decisions if d["type"] == "strategy.targets.decided"
                  for t in d["payload"]["targets"] if t["instrument_id"] in CON_IDS and CON_IDS[t["instrument_id"]] > 900000]

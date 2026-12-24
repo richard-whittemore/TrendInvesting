@@ -193,19 +193,20 @@ import uuid
 from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
-from connection import Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
+from connection import PAUSE_SLICE, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
 from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, market_open,
                       nyse_calendar, run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
-                    order_key, unverified_receipt)
+                    order_key, order_label, snapshot_agrees, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
+from outbox_guard import check_at_start
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
-from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
+from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
@@ -523,6 +524,15 @@ def _new_id(event_type):
     return "{}:{}:{}".format(SOURCE, event_type, uuid.uuid4().hex)
 
 
+class CallbacksUnsettled(EngineUnavailable):
+    """The callbacks queued when the engine's reply came could not all be applied in time, so the reply is not acted on.
+
+    The relay asks the engine again on a fresh connection, as for any
+    EngineUnavailable; the input stays awaiting its reply (ADR 0019: one
+    coherent cutoff; ADR 0027 section 4).
+    """
+
+
 class _AskedOnItsOwnThread:
     """An engine client whose decide runs on a thread of its own while await_engine(worker) keeps this one busy."""
 
@@ -558,6 +568,16 @@ class _AskedOnItsOwnThread:
             if (worker.is_alive() or "reply" not in outcome
                     or any(released_orders(outcome["reply"]))):
                 raise
+        except CallbacksUnsettled:
+            # The worker's own error is never masked: the engine's refusals
+            # stay terminal (engine_client.EngineRejected and the others).
+            # Only a reply is withheld, and its connection is closed first,
+            # since the relay drops it unclosed on EngineUnavailable and the
+            # engine takes one connection at a time (cmd/engine).
+            if "error" in outcome:
+                raise outcome["error"] from None
+            self.close()
+            raise
         if "error" in outcome:
             raise outcome["error"]
         return outcome["reply"]
@@ -643,6 +663,9 @@ class AdapterLoop:
         # appended since its last input (relay.FollowedEngineLog).
         self._followed_log = FollowedEngineLog(engine_log_path)
         self._followed_once = False
+        # True from an exchange until a bounded batch of the callbacks queued
+        # since completes; while True no input is sent (_settle_callbacks).
+        self._callbacks_unsettled = False
         self._now = now
         # One clock drives the session's date too: from now at each use, so a run crossing New York's midnight
         # dates its next order by the new day.
@@ -710,6 +733,7 @@ class AdapterLoop:
         self._last_wait = ""
         # How the reading after the close now being taken was cut off, "" while it was not (_batch_reading).
         self._cut_off = ""
+        self._retry_same_link = False
         # The wait for which that reading was not taken, "" when it was (_batch_reading).
         self._no_reading = ""
         # Whether IBKR finished its positions, open orders and account values in an attempt of that reading.
@@ -780,6 +804,11 @@ class AdapterLoop:
             limit_check.validate()
         if self.delivery is not None:
             self.delivery.check()
+        # Judge every saved margin pair before resume can strike a moved
+        # entry, cleanup can drop it or the relay can retry it (ADR 0019,
+        # ADR 0027, docs/manual/ibkr-adapter.md, "The margin ratio").
+        check_at_start(self.pending, self.outbox, self.delivery, self._engine_log_path)
+        if self.delivery is not None:
             # A batch a stop left queued is taken up before its input
             # awaiting a reply is asked for again (_settle_waiting below), so
             # that answer counts toward it (delivery.Deliverer.resume).
@@ -1554,16 +1583,19 @@ class AdapterLoop:
             if self.reports.awaiting_commission():
                 why = "an execution awaits its commission"
                 continue
-            before = self._activity()
-            reading = read_account(self.conn)
+            before, strays = self._activity(), self.conn.open_order_strays
+            reading = read_account(self.conn, for_snapshot=True)
             if self._unended(reading):
                 return None, _unfinished(reading.unended)
             prices = read_marks(self.conn, {s: self.config.con_ids[s] for s in reading.positions
                                             if s in self.config.con_ids})
-            confirm = read_account(self.conn) if not reading.unread else reading
+            confirm = read_account(self.conn, for_snapshot=True) if not reading.unread else reading
             if self._unended(confirm):
                 return None, _unfinished(confirm.unended)
-            broker = self._broker_lists() if not confirm.unread else "unread"
+            broker = self._broker_lists(confirm, strays) if not confirm.unread else "unread"
+            if broker is None and self._retry_same_link:
+                why = self._cut_off
+                continue
             if broker is None:
                 return None, self._cut_off
             if not self.ready():
@@ -1768,13 +1800,27 @@ class AdapterLoop:
         self.tracker.placed(record.broker_order_id)
 
     def _await_engine(self, worker):
-        """While worker asks the engine, read every callback IB Gateway has sent and check for overdue commissions."""
+        """While worker asks the engine, read IB Gateway's callbacks in bounded batches, checking for overdue
+        commissions after each; CallbacksUnsettled if the reply's cut-off cannot be reached in time.
+
+        Each batch takes at most the callbacks queued at its start, for at
+        most PAUSE_SLICE seconds (Connection.pump_queued), so traffic that
+        never lets up cannot hold the wait. The batch after the worker is
+        seen finished is the reply's cut-off: whatever arrived during the
+        exchange is applied before anything else. One the bound cuts short
+        fails closed: the reply is not acted on, and the journal says why
+        (ADR 0019: one coherent cutoff, bounded waits; docs/manual/ibkr-adapter.md).
+        """
         while True:
-            # Read after the worker is seen finished too, so whatever arrived
-            # during the exchange is applied before anything else.
             alive = worker.is_alive()
-            self._pump_all()
+            taken = self.conn.pump_queued(PAUSE_SLICE)
+            self.reports.check_overdue()
             if not alive:
+                if not taken:
+                    reason = ("the callbacks IB Gateway had queued when the engine's reply came could not all be "
+                              "applied within {}s".format(PAUSE_SLICE))
+                    log.warning("ibkr engine reply not acted on: %s; the engine is asked again", reason)
+                    raise CallbacksUnsettled(reason)
                 return
             worker.join(ENGINE_WAIT_POLL)
 
@@ -1806,13 +1852,14 @@ class AdapterLoop:
         outcome line states (delivery.Deliverer, outcome=waiting).
 
         A reading cut off is put in the episode record, so the reporter
-        pages once it has stayed so for 60 minutes: the link is made again
-        and reconciled after each, with no limit, so nothing else would
-        tell a person (fail closed, AGENTS.md; incomplete_read). Inside the
+        pages once it has stayed so for 60 minutes. There is no limit on
+        fresh reads. A contradictory final list keeps the link (ADR 0019,
+        one cutoff). A lost link or unended untagged list needs a new link
+        and reconciliation first (AGENTS.md, incomplete_read). Inside the
         nightly restart window none is counted, as a reconnect's is not
         (docs/manual/ibkr-adapter.md, "Nightly Gateway restart").
         SnapshotRefused ends the episode, as every stop for a person does,
-        and so does a reading IBKR finished, whether it is delivered or the
+        and so does a coherent reading IBKR finished, whether delivered or the
         adapter holds it. That is judged once the reading is over: one cut
         off after an attempt IBKR finished is still cut off. A wait in which
         no reading is taken neither counts nor ends it; its reason names the
@@ -1959,7 +2006,8 @@ class AdapterLoop:
         the reading's own stamp after it (_held_for_later_close), the batch
         waits for the executions proof (_awaits_proof), the link went, an
         execution awaits its commission, a read was cut off before answers
-        that carry no request ID ended, the account changed on every attempt,
+        that carry no request ID ended, the last open-order list contradicted
+        itself, the account changed on every attempt,
         or the read time does not follow the last snapshot the engine holds);
         SnapshotRefused when the account could not be read in full within
         BROKER_SNAPSHOT_ATTEMPTS, each read after one that left a component
@@ -2011,8 +2059,8 @@ class AdapterLoop:
                         return None
                     found, refused = resolved
                     contracts = {**(contracts or {}), **found}
-            before = self._activity()
-            reading = read_account(self.conn)
+            before, strays = self._activity(), self.conn.open_order_strays
+            reading = read_account(self.conn, for_snapshot=True)
             if self._unended(reading):
                 self._cut_off = _unfinished(reading.unended)
                 return None
@@ -2025,16 +2073,21 @@ class AdapterLoop:
             # client only (an order placed in its own app) still changes
             # the holdings, open orders and cash, and only a second read
             # shows it.
-            confirm = read_account(self.conn) if not reading.unread else None
+            confirm = read_account(self.conn, for_snapshot=True) if not reading.unread else None
             if confirm is not None and self._unended(confirm):
                 self._cut_off = _unfinished(confirm.unended)
                 return None
             # IBKR's open orders and executions, read last and inside the
             # same cutoff: the open-order list checked is the last one IBKR
             # returned, and an execution arriving during it reads again.
-            broker = self._broker_lists() if confirm is not None else "unread"
+            broker = self._broker_lists(confirm, strays) if confirm is not None and not confirm.unread else "unread"
             if broker is None:
-                return None  # _broker_lists says how it was cut off
+                # _broker_lists says how it was cut off. A list withheld on a
+                # link still up is not read again here: the file waits for a
+                # fresh reading on the next turn (docs/manual/ibkr-adapter.md,
+                # "How the balances are read"), and only the urgent snapshot,
+                # which has no next turn, reads again after its waits.
+                return None
             if not self.ready():
                 self._cut_off = "the link to IB Gateway went"
                 log.info("ibkr link went during the broker snapshot; the stream waits until it is reconciled")
@@ -2130,29 +2183,60 @@ class AdapterLoop:
                         "it (missing-mark): %s", symbol, refused[symbol])
         return contracts, refused
 
-    def _broker_lists(self):
+    def _broker_lists(self, confirm, strays):
         """IBKR's open orders and executions for a broker snapshot: orders.BrokerOrders, "unread", or None to wait.
 
-        None when the link went or the open-order list was cut off (it carries
-        no request ID, so the link is dropped first; see the module);
-        "unread" when only the executions could not be read in full.
+        None when the link went, the open-order list contradicted itself or
+        its working orders are not confirm's (the account read the snapshot
+        is built from: side, instrument and quantity included), an open-order
+        row or end came with no list outstanding since the attempt's first
+        account read (Connection.open_order_strays changed from strays, or a
+        resync is due): an end not a list's own may have ended each list of
+        the attempt before its rows, so the lists agree on the same omission
+        (ADR 0019: a list not read in full is unread), or it never
+        ended (no request ID, so drop the link first, during an upstream
+        outage too: Connection.drop waits for the restoration). Rule: ADR
+        0019 (one cutoff). _retry_same_link is true only for the
+        contradiction, the disagreement or a stray on a link still up: a
+        read a few seconds later may agree. "unread" when only the executions were
+        incomplete and the list agreed.
         """
         self._cut_off = "the link to IB Gateway went"
+        self._retry_same_link = False
         if not self.ready():
             return None
         try:
-            broker = collect_broker_orders(self.conn)
+            broker = collect_broker_orders(self.conn, for_snapshot=True)
+            listed = broker.open_orders
         except NotConnected:
             return None
+        except OpenOrdersUnsettled as err:
+            return self._withheld(str(err))
         except BrokerOrdersIncomplete as err:
-            if "open-orders" in err.missing and "connection" not in err.missing:
+            if "open-orders" in err.missing and ("connection" not in err.missing or self.conn.upstream_lost):
                 self._cut_off = _unfinished({OPEN_ORDERS})
                 self.conn.drop("untagged-read-interrupted")
             if "connection" in err.missing or "open-orders" in err.missing:
                 return None
-            broker = "unread"
+            broker, listed = "unread", err.open_orders
+        if self.conn.open_order_strays != strays or self.conn._resync_due:
+            return self._withheld("an open-order list end or row came with no list outstanding during the read, so "
+                                  "an open-order list may have ended before its rows")
+        if not snapshot_agrees(listed, confirm.open_orders, confirm.quantity_scale):
+            return self._withheld("IBKR's last open-order list does not show the account read's working orders "
+                                  "({})".format(", ".join(sorted(
+                                      {order_label(order_key(r.client_id, r.broker_order_id, r.perm_id))
+                                       for r in listed} | {row["broker_order_id"] for row in confirm.open_orders}))
+                                      or "none"))
         self._cut_off = ""
         return broker
+
+    def _withheld(self, why):
+        """_broker_lists' None for a list that is no reading of the account on a link still up (ADR 0019)."""
+        self._cut_off = why
+        self._retry_same_link = self.ready()
+        log.warning("ibkr broker snapshot withheld: %s", why)
+        return None
 
     def _not_as_of_close(self, reading, close, closes, broker):
         """Whether reading stands for the account as of close: (why, valuation, drift, unexplained, unverified), or None.
@@ -2683,6 +2767,10 @@ class AdapterLoop:
         self._exchange(waiting)
 
     def _exchange(self, envelope):
+        # Set before the exchange, the replay of a waiting input included, so
+        # one that raises still leaves its callbacks to be settled before the
+        # next input is sent (_settle_callbacks).
+        self._callbacks_unsettled = True
         # The relay strikes the entry off before it clears the input
         # awaiting its reply (its settled).
         reply = self.relay.exchange(envelope)
@@ -2702,6 +2790,11 @@ class AdapterLoop:
                 # Finish the current acknowledged input before honoring a
                 # stop; never start another exchange after it (ADR 0027
                 # section 4: the pending input is the one awaiting a reply).
+                self.conn._check_stop()
+                if self._callbacks_unsettled and not self._settle_callbacks():
+                    return
+                # A stop may come in during the batch; never start another
+                # exchange after it (ADR 0027 section 4).
                 self.conn._check_stop()
                 entries = self.outbox.load()
                 if not entries:
@@ -2776,6 +2869,27 @@ class AdapterLoop:
                 self._exchange(self._envelope(entry, engine_log))
         except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
             self._hold(err)
+
+    def _settle_callbacks(self):
+        """Apply the callbacks IB Gateway queued while the last reply was acted on, before the next input is built.
+
+        One bounded batch (Connection.pump_queued), then the overdue check,
+        so a report IBKR sent meanwhile is recorded, and goes ahead of a
+        stream entry, before the next input is chosen (ADR 0019: no decision
+        on a book behind a report received). False, with the reason logged,
+        when the bound cut it short: the loop stays unsettled
+        (_callbacks_unsettled), so every later drain, in this step or a
+        later one, takes another bounded batch first and sends nothing until
+        a batch completes.
+        """
+        taken = self.conn.pump_queued(PAUSE_SLICE)
+        self.reports.check_overdue()
+        if taken:
+            self._callbacks_unsettled = False
+        else:
+            log.warning("ibkr next input waits: the callbacks IB Gateway had queued could not all be applied "
+                        "within %ss", PAUSE_SLICE)
+        return taken
 
     def _read_followed_log(self):
         """The engine's log as the send loop reads it before each input (relay.FollowedEngineLog), saying why when a

@@ -241,3 +241,27 @@ func TestAMalformedSecretsLineSetsAsideOnlyWhatItLeavesUnset(t *testing.T) {
 		t.Error("an alert carries the malformed line's text")
 	}
 }
+
+// TestAnUnknownChannelNameThatIsNotUTF8KeepsTheStateReadable: the state
+// file is JSON, which cannot hold a name that is not UTF-8, so the fault
+// and its alert keys must carry the name in a form that reads back the same;
+// otherwise a later firing refuses the file the reporter wrote and silences
+// the working channel too (ADR 0019, "Alerting").
+func TestAnUnknownChannelNameThatIsNotUTF8KeepsTheStateReadable(t *testing.T) {
+	n := &ntfyRecorder{}
+	server := httptest.NewServer(http.HandlerFunc(n.handler))
+	defer server.Close()
+	dir := t.TempDir()
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pig\xff\xfeeon"}
+	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL})
+	now := func() time.Time { return t0.Add(time.Hour) }
+	for firing := 1; firing <= 3; firing++ {
+		err := run(args, environment, now, &bytes.Buffer{}, server.Client())
+		if err == nil || !strings.Contains(err.Error(), "unknown channel") {
+			t.Fatalf("firing %d: err = %v, want the unknown channel named", firing, err)
+		}
+		if strings.Contains(err.Error(), "state file is unreadable") {
+			t.Fatalf("firing %d refused the state file the reporter wrote: %v", firing, err)
+		}
+	}
+}
