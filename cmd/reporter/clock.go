@@ -303,9 +303,13 @@ func resolveAll(senders []sender, key string, seen map[string]bool, now time.Tim
 	return append(names, cancelled...), errors.Join(append(failures, err)...)
 }
 
+// osHostname looks up this machine's name for hostName; tests replace it so
+// a page's host does not depend on the machine the suite runs on.
+var osHostname = os.Hostname
+
 // hostName names this server in the clock alert; the clock is the host's.
 func hostName() string {
-	h, err := os.Hostname()
+	h, err := osHostname()
 	if err != nil || h == "" {
 		return "this server"
 	}

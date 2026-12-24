@@ -146,7 +146,8 @@ def fetch_universe(client, session, now=_now, grouped_body=None):
 
 def universe_with_bars(client, session, bars, adjusted, now):
     """Pair a fresh listing with verified grouped bars, fetched or recorded (manual, Market data, Recording)."""
-    tickers = massive.page_rows(massive.TICKERS, client.tickers(session, "CS"))
+    with fetch_context("tickers for {}".format(session)):
+        tickers = massive.page_rows(massive.TICKERS, client.tickers(session, "CS"))
     if not tickers:
         raise MissingData("no common-stock reference tickers for session {}".format(session))
     return {"kind": "universe", "source": SOURCE, "session": session.isoformat(),
@@ -156,6 +157,15 @@ def universe_with_bars(client, session, bars, adjusted, now):
 
 def _bar_day(row):
     return dt.datetime.fromtimestamp(row["t"] / 1000, NEW_YORK).date()
+
+
+@contextlib.contextmanager
+def fetch_context(label):
+    """Name the configured instrument or session without logging request data (manual, Market data, Recording)."""
+    try:
+        yield
+    except MarketDataError as e:
+        raise type(e)("{}: {}".format(label, e), status=e.status) from None
 
 
 def fetch_bars(client, instruments, session, lookback_days=400, now=_now):
@@ -168,9 +178,12 @@ def fetch_bars(client, instruments, session, lookback_days=400, now=_now):
     out = {}
     for sym in instruments:
         path = massive.daily_path(sym, first, session)
-        raw = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=False), adjusted=False)
-        split = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=True), adjusted=True)
-        divs = massive.page_rows(massive.DIVIDENDS, client.dividends(sym, first, session))
+        with fetch_context("{} raw daily bars".format(sym)):
+            raw = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=False), adjusted=False)
+        with fetch_context("{} split-adjusted daily bars".format(sym)):
+            split = massive.page_rows(path, client.daily_bars(sym, first, session, adjusted=True), adjusted=True)
+        with fetch_context("{} dividends".format(sym)):
+            divs = massive.page_rows(massive.DIVIDENDS, client.dividends(sym, first, session))
         for row in divs:
             invalid = massive.invalid_action_field("dividends", row)
             if invalid:

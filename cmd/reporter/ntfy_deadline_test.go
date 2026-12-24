@@ -12,15 +12,16 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts: the send timeout
-// bounds one send to one channel, so a message posted in parts has one
-// deadline for them all, not one per part. A message that cannot be sent
-// within it fails the ntfy channel alone, and the next channel is reached
-// without waiting for the rest of the parts (ADR 0019, "Alerting": one
-// channel's fault must not silence another).
+// TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts checks that ntfy's
+// shared deadline cuts the send short and the incidents channel still pages
+// (ADR 0019, "Alerting"). Each part fits within a second on its own, but
+// the server cannot receive all eight in that time at 300ms per response.
 func TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts(t *testing.T) {
+	const parts = 8
 	const perPart, timeout = 300 * time.Millisecond, time.Second
+	var received atomic.Int32
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Add(1)
 		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case <-time.After(perPart):
@@ -40,14 +41,9 @@ func TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts(t *testing.T) {
 		ntfySender{server: slow.URL, topic: "t", client: client},
 		incidentsSender{url: pd.URL, client: client},
 	}
-	// Eight parts at 300ms each take 2.4s, each part within the timeout; the
-	// bound below sits 700ms over the deadline and 700ms under the serial
-	// time, so a slow machine does not fail it and one deadline per part would.
-	a := report.Alert{Key: "k", Title: "joint: engine degraded", Body: strings.Repeat("x", 8*4096), Severity: report.Urgent}
+	a := report.Alert{Key: "k", Title: "joint: engine degraded", Body: strings.Repeat("x", parts*ntfyMessageLimit), Severity: report.Urgent}
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
-	begun := time.Now()
-	err := deliver(senders, a, seen, sent, repeats, begun, time.Hour, func() error { return nil }, nil)
-	took := time.Since(begun)
+	err := deliver(senders, a, seen, sent, repeats, time.Now(), time.Hour, func() error { return nil }, nil)
 	if err == nil || !strings.Contains(err.Error(), "ntfy") {
 		t.Errorf("a message not sent within the send timeout must fail the ntfy channel: %v", err)
 	}
@@ -57,7 +53,13 @@ func TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts(t *testing.T) {
 	if paged.Load() != 1 || !seen[channelKey("incidents", "k")] {
 		t.Errorf("the incidents channel took the alert %d time(s); the ntfy deadline must not hold it back", paged.Load())
 	}
-	if took > timeout+700*time.Millisecond {
-		t.Errorf("the delivery took %s: the multipart ntfy send overran its %s deadline", took, timeout)
+	// Part k reaches the server no earlier than k*perPart after the send
+	// begins, so one shared deadline lets at most timeout/perPart+1 parts
+	// start. A slower machine starts fewer. A deadline per part starts all
+	// eight, and a shared one longer than most*perPart starts more than most
+	// on an unloaded machine; a shorter overrun may go undetected here.
+	most := int32(timeout/perPart) + 1
+	if got := received.Load(); got < 1 || got > most {
+		t.Errorf("ntfy received %d of %d parts, want 1 to %d within one %s deadline", got, parts, most, timeout)
 	}
 }

@@ -234,6 +234,7 @@ func TestGatewaySelectionKeepsSchedulesStateAndAdaptersSeparate(t *testing.T) {
 }
 
 func TestInstanceGatewayResetWaitNamesItsOwnIncidentAndUnit(t *testing.T) {
+	host := withTestHost(t)
 	g := newStandInGateway(t)
 	g.write("ti-gateway@trad-ira.service", stamp(tuesday(23, 45), "host gateway-start[1]: gateway-start: reset wait: login refused at 23:45"))
 	r := &relay{sent: map[string][]string{}}
@@ -255,7 +256,7 @@ func TestInstanceGatewayResetWaitNamesItsOwnIncidentAndUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(record.Keys, ","), "gateway-logged-out:"+hostName()+"/trad-ira") {
+	if !strings.Contains(strings.Join(record.Keys, ","), "gateway-logged-out:"+host+"/trad-ira") {
 		t.Fatalf("wrong reset-wait key: %v", record.Keys)
 	}
 	calls, err := os.ReadFile(filepath.Join(g.dir, "systemctl-argv"))
@@ -268,6 +269,7 @@ func TestInstanceGatewayResetWaitNamesItsOwnIncidentAndUnit(t *testing.T) {
 }
 
 func TestGatewayIncidentsRemindAndRecoverIndependentlyOnOneHost(t *testing.T) {
+	server := withTestHost(t)
 	g := newStandInGateway(t)
 	g.logout()
 	g.write("ti-gateway@trad-ira.service", stamp(tuesday(0, 0), ibcRefused))
@@ -311,7 +313,7 @@ func TestGatewayIncidentsRemindAndRecoverIndependentlyOnOneHost(t *testing.T) {
 	}
 	found := false
 	for _, key := range ira.Keys {
-		if strings.Contains(key, "gateway-logged-out:"+hostName()+"/trad-ira") {
+		if strings.Contains(key, "gateway-logged-out:"+server+"/trad-ira") {
 			found = true
 		}
 	}

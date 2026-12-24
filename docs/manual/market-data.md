@@ -61,8 +61,30 @@ carry the start of their window in the name). The file holds the raw rows as
 Massive sent them, the source, the time they were fetched and a SHA-256
 fingerprint of the content. The job never overwrites a file. It refuses a
 repeat request, and a backfill verifies an existing recording before
-skipping it. The job writes the entire file and flushes the folder to disk
-so a power cut cannot leave half a file under the final name (ADR 0018).
+skipping it.
+
+**When a file is installed.** The job writes and syncs a temporary file,
+then installs it under its final name with a hard link (ADR 0018). The
+same rule applies to streams. A failure before the link leaves the final
+name unchanged. Earlier files from the same run stay in place.
+After the link the whole file is visible. The job syncs the directory
+and, for recordings, the parent of each directory it created. If a sync
+fails, the command reports `NotDurable` and exits 1. The file is already
+installed but its name may not survive a power cut. Check that it reads,
+keep it in place and resolve the disk fault. A second write to that name
+will be refused.
+
+Massive request logs and errors use fixed endpoint names such as
+`grouped bars` and `tickers`. The error for a failed request or page of one
+instrument's bars or dividends, one session's ticker listing, or a
+recorded session's grouped bars also starts with the configured ticker
+and view, such as
+`SPY raw daily bars: `, or the session, such as
+`tickers for 2026-11-27: `, and `grouped bars for 2026-11-27: ` when
+the backfill or the daily job records a session's grouped bars.
+A retry reports HTTP 429 and the wait.
+Request paths, query strings and the vendor's HTTP error text stay out
+of these messages.
 
 Before recording a Massive answer, the job checks every page, including
 the last. Each must be a JSON object with no duplicate fields, an explicit
@@ -179,10 +201,10 @@ asked for.
 ## Encoding
 
 `encode` reads only the recordings and writes a new file (never overwriting
-one) of envelopes, one per line. The file is written in full or not at all:
-it is built under a temporary name in the same folder, flushed to disk, then
-given its final name, so a failed or interrupted run leaves nothing to block
-the retry. For momentum (the default, `--engine momentum`) the order is:
+one) of envelopes, one per line. As with a [recording](#recording), a
+failure before the hard link leaves the final name unchanged.
+A directory sync failure after the link leaves the complete
+stream in place. For momentum (the default, `--engine momentum`) the order is:
 
 1. one `market.session.calendar`: every session from the first to one past
    the last, from the NYSE calendar;
@@ -940,18 +962,23 @@ shows as failed, which pages you once ([server](server.md), "A failed
 unit"); a warm-up or another run you start by hand under its own name does
 not page, so read its journal. The unit
 is never skipped: before the job is installed each firing fails with a message
-saying so. Before the Boost engine has been started once (no `run.env`, no
-`.log` run log in its folder and no run folder under `streams/boost`) the firing is not a failure: it prints one line, `ti-data: waiting for the
-account's first run: ... run.env is missing or empty`, writes nothing and
-succeeds, so nothing pages you ([server](server.md), "The reporter before the
-first run"). Once `run.env` exists the job is unchanged. A `run.env` that is
-missing or empty while a run log or a run stream folder exists, or that is not a regular file, is over
-64 KiB or cannot be read (a link to nothing included), is a refusal like any other.
+saying so.
 
-**What can go wrong.** In every case no file is written for the session,
-so the engine never reads half a day. Recordings already made are kept, and
-the next run (or `sudo systemctl start ti-data` once the cause is fixed)
-carries on from them.
+**Before the first run.** With `--run-env`, the job waits if `run.env` is
+missing, empty or all whitespace and there is neither a `.log` entry beside
+it nor a run folder under this engine's streams directory (`streams/boost`
+or `streams/trad-ira`). After the build stamp it prints
+`ti-data: waiting for the account's first run`, writes nothing and exits 0
+before reading the key. There is no page ([server](server.md), "The reporter
+before the first run"). Either sign of a run makes missing or blank settings
+a refusal. An unreadable, nonregular or oversized file (over 64 KiB), a
+dangling link or a failure to inspect the folders also causes a refusal.
+
+**What can go wrong.** The checks below stop the job before it installs a
+new stream. The next firing or a manual retry (`sudo systemctl start ti-data`
+once the cause is fixed) can reuse recordings already made. If the job
+reports `NotDurable` after the hard link, the recording or stream is already
+in place. Follow [Recording](#recording) before retrying.
 
 - **No Massive key**: the line `MASSIVE_API_KEY=` in `secrets.env`
   (stored encrypted; edit it with `sudo ti-secrets edit secrets.env`) is
@@ -972,8 +999,7 @@ carries on from them.
   log beside it as the likely first run's. Restore the first run's log
   from the backup, unchanged, and start again; do not run a warm-up under
   the new name.
-- **The engine's durable log cannot be read** (a `run.env` exists, so a run
-  was started; before that the job waits quietly and succeeds), or its first input is not a Boost configuration.
+- **The engine's durable log cannot be read** or its first input is not a Boost configuration.
 - **The configuration file and the engine's log disagree**: the file was
   edited after the engine started. Put the file back as the engine started
   with it; an edited configuration is a new run.
@@ -1158,6 +1184,11 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    first run before its first reading holds nothing. A snapshot, fill or
    approval of another version, or a log whose record hash chain is broken
    (changed after the engine wrote it), stops the job, naming the log.
+   Positions that are not a list, or a position without a non-empty text
+   `instrument_id`, also stop the job (its quantity is not read here). The
+   message gives the log line and the field, such as
+   `positions[1].instrument_id` for the second position, without printing
+   the position's contents.
    The log is read a line at a time, keeping a few fields of each input, so
    the memory it needs is its longest line (a day's universe snapshot, under
    1 MB) and a few hundred bytes an input, not the log: a test reads a year of
@@ -1289,8 +1320,10 @@ Follow it with `sudo journalctl -fu ti-warmup-ira` until `ti-warmup-ira.service:
 Deactivated successfully.`; the file it wrote is the last path in that
 journal. Until the warm-up has run, each morning firing of the run is
 refused with a message naming this command (and pages). Before the IRA
-engine's first run (no `run.env`) each firing waits quietly: `ti-data:
-waiting for the account's first run: ... (start the trad-ira engine once)`.
+engine's first run, the same quiet wait as for Boost applies only with
+`--run-env`, missing or blank settings, no `.log` entry beside them and
+no run folder under `streams/trad-ira`. The job prints the waiting line,
+writes nothing and exits 0.
 
 **Who delivers it.** The IRA's own adapter, `ti-adapter@trad-ira`, started
 after the warm-up (it refuses to start until the run's folder exists), picks
@@ -2336,7 +2369,7 @@ for the recording and encoding steps.
 | "stale ECB archive" or "incomplete ECB archive" | The firing warns, writes no FX recording and continues with existing recordings, granting no coverage | Let the next firing retry. Required foreign-dividend conversion refuses while coverage is incomplete |
 | "invalid ECB recording <name>: ..." or "unreadable ECB recording" | A recorded ECB file fails the checks when it is loaded, so the run refuses; waiting does not clear it, because the file is already on disk | Restore the named recording from the backup if it was damaged. If it cannot be restored, quarantine the fx recordings as for other recordings and let the next firing bootstrap again. Any IRA run whose files used the old rates then needs a fresh run |
 | The ECB recording is missing or malformed, or converted dividend cash is outside 0 < cash < prior close | Missing or malformed ECB input refuses publication. Invalid converted cash refuses required or held instruments, naming ticker and ex-date. For universe members it removes that date's actions and excludes one session | Check the recorded input and the issuer's dividend notice; preserve the existing recordings |
-| `ti-data refused:` "expected adjusted=false, got ...", "bar N (TICKER) timestamp t=... is <date> in New York, expected <date>", "bar N has invalid timestamp t=...", "expected kind ...", "expected session ...", "the grouped and universe recordings of <date> hold different bars", "Malformed: <file> has fetch time ...", "Malformed: <file> holds a missing or repeated ticker ..." or "Massive grouped response for <date> holds a missing or repeated ticker ..." ("Recording"; "Checking recordings before an upgrade") | No file is written. A message beginning "Massive grouped response for <date>" is Massive's answer, which is not recorded. One naming a `grouped_` or `universe_` file is a recording on disk: it is read again at every firing, a retraction for its day is refused while it is there, and neither job automatically replaces a past recording, so waiting does not clear it; moving the only copy aside leaves "no recording for trading day <date>". A bad fetch time in a `universe_` file beside a `grouped_` file is different: Boost is not stopped, and the IRA's job is refused only when it encodes a file that includes that session's universe snapshot (a new file, or a published one it checks again), so a later firing may go on. `marketdata verify` names it either way. A `retraction_` file with a bad fetch time stops both jobs | For a Massive response, let the next firing retry it; if it repeats, Massive's feed has changed, so tell the orchestrator. `marketdata verify` names every failing file at once ("Checking recordings before an upgrade"). For a bad grouped file, follow [Re-fetching one grouped file](#re-fetching-one-grouped-file). Leave a bad universe or an unexplained disagreement in place, unchanged, and stop for a person: the paper run waits. For a bad fetch time in a `universe_` file beside a `grouped_` file, also stop the IRA's job yourself, since a later firing may go on. For a `retraction_` file, see "A recorded retraction with a bad fetch time" (above) |
+| `ti-data refused:` "expected adjusted=false, got ...", "bar N (TICKER) timestamp t=... is <date> in New York, expected <date>", "bar N has invalid timestamp t=...", "expected kind ...", "expected session ...", "the grouped and universe recordings of <date> hold different bars", "Malformed: <file> has fetch time ...", "Malformed: <file> holds a missing or repeated ticker ..." or "Massive grouped response for <date> holds a missing or repeated ticker ..." ("Recording"; "Checking recordings before an upgrade") | No file is written. A message containing "Massive grouped response for <date>" (a fresh fetch prefixes it with "grouped bars for <date>: ") is Massive's answer, which is not recorded. One naming a `grouped_` or `universe_` file is a recording on disk: it is read again at every firing, a retraction for its day is refused while it is there, and neither job automatically replaces a past recording, so waiting does not clear it; moving the only copy aside leaves "no recording for trading day <date>". A bad fetch time in a `universe_` file beside a `grouped_` file is different: Boost is not stopped, and the IRA's job is refused only when it encodes a file that includes that session's universe snapshot (a new file, or a published one it checks again), so a later firing may go on. `marketdata verify` names it either way. A `retraction_` file with a bad fetch time stops both jobs | For a Massive response, let the next firing retry it; if it repeats, Massive's feed has changed, so tell the orchestrator. `marketdata verify` names every failing file at once ("Checking recordings before an upgrade"). For a bad grouped file, follow [Re-fetching one grouped file](#re-fetching-one-grouped-file). Leave a bad universe or an unexplained disagreement in place, unchanged, and stop for a person: the paper run waits. For a bad fetch time in a `universe_` file beside a `grouped_` file, also stop the IRA's job yourself, since a later firing may go on. For a `retraction_` file, see "A recorded retraction with a bad fetch time" (above) |
 | `ti-data refused:` The job reports an unusable Massive response, invalid results, a missing or inconsistent count, bad pagination or "exceeded 300 pages" ("Recording") | The job discards the whole answer, including earlier pages. It writes no partial universe, no new action files for a failed window and no new stream. Earlier recordings remain in place. | Let the next firing retry. If the refusal repeats, give the orchestrator the endpoint and message. Preserve existing recordings. They do not retain the original status, counts or page links. |
 | `Conflict: dividends row with invalid <field> in the window <from> to <to> (ticker <ticker>)` or the same for splits | The job kept the whole-market recording but cannot use the named field for a requested action, or cannot tell which ticker the row belongs to. No new stream is written. | Check the named window and field. Preserve the original recording and follow "Two recordings give different figures for one dividend" to quarantine and fetch the window again once the feed is correct. |
 | `ti-data refused: Malformed: universe <date> has conflicting reference types for <ticker>: '<type>' and '<type>'`, or the same reason inside "the run's file ... cannot be encoded again from its recordings (Malformed: ...)" | No file is written. For the session being published, the universe recording is on disk and is read again at every firing, so the refusal repeats. For an older published file, the job re-checks it only when it is the requested file, a split or dividend recording reaching it changed, or manifest recovery takes it in (an unlisted newest file after a stopped run, or every file under `--rebuild-manifest`). That re-check gives the second form and writes no stream file at that firing. After a changed split or dividend or a manifest recovery, the manifest is not updated, so later firings keep refusing. A file checked only because it was requested is different: a later firing that does not request it goes on publishing, so that refusal alone does not keep the run stopped. Recordings ask Massive for common stocks only, so this means Massive's feed broke its own filter. `marketdata verify` names such a file before an upgrade ("Checking recordings before an upgrade") | Leave the recording in place and unchanged, and stop for a person: stop the IRA's job (and the adapter if a decision may be affected) yourself, since a later firing may go on. Tell the orchestrator with the date and ticker. A fresh warm-up reads the same recording and cannot clear the failure. Preserve it for all runs that share it. [Re-fetching one grouped file](#re-fetching-one-grouped-file) explains why a past universe cannot be replaced with a new listing. |
@@ -2354,8 +2387,9 @@ for the recording and encoding steps.
 | `<account>: reading after the close could not stand for the close`, urgent, for the Traditional IRA only | Both snapshots are stamped at the read time with the reason. No decision was due, so nothing is withheld or ordered. If it lasts to the month's last session, that month's rebalance is withheld | Read this alert's full text on the reporter's other channels for the reason, and fix its cause before the month's last session. The reasons are in "The reading cannot stand for the close" under "What happens to the file". No message says it has ended: the dashboard stops listing it once a reading stands |
 | You are paged: `decision withheld (stale-account-snapshot)`, or for the Traditional IRA `rebalance withheld (stale-account-snapshot)`, "The adapter's reading after the close could not stand for the close" | Both snapshots are stamped at the read time with the reason; the engine orders nothing for that session. A run's first reading that is not your starting book instead halts the account as unverifiable | "The reading cannot stand for the close" under "What happens to the file" |
 
-**The recording and encoding steps.** Every failure writes nothing and
-exits with status 1 and a message on stderr, for the scheduler to alert on.
+**The recording and encoding steps.** A failure exits with status 1 and a
+message on stderr for the scheduler. Files already installed stay in place,
+including a file whose directory sync failed after the hard link.
 
 - **The session has not settled.** A session is refused until an hour after
   its close (`--settle-minutes`, default 60), so an intraday price is never
@@ -2428,9 +2462,9 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - **The NYSE calendar does not reach the year asked for** (it covers
   2022-2030). Refused; extend it and check it against NYSE's published
   holidays and early closes.
-- **A recording fails to flush to disk after it is written.** The step says
-  the file is recorded but may not survive a power cut; check it reads, and do
-  not record it again.
+- **A directory sync fails after installation.** The recording or stream is
+  already in place. Check that it reads and keep it as [Recording](#recording)
+  describes.
 
 ## What backs it
 

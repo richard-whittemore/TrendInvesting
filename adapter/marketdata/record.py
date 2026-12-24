@@ -77,8 +77,12 @@ def filename(record):
 
 
 def write(directory, record):
-    """Writes ``record`` atomically and returns the path. Raises
-    AlreadyRecorded if the file exists; leaves nothing behind on failure."""
+    """Install ``record`` by hard link and return its path (ADR 0018).
+
+    Until the link succeeds the final name is unchanged. An existing
+    recording raises AlreadyRecorded. After the link, a directory sync
+    failure raises NotDurable with the complete recording still in place.
+    """
     text = canonical(record)   # fails before any file exists
     doc = json.dumps({"sha256": hashlib.sha256(text.encode()).hexdigest(), "record": record},
                      sort_keys=True)

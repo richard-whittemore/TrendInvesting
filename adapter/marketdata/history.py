@@ -22,7 +22,8 @@ import glob
 import os
 
 from . import massive, nyse_calendar, record
-from .steps import SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_recording, grouped_bars, require_settled
+from .steps import (SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_recording, fetch_context,
+                    grouped_bars, require_settled)
 
 KINDS = ("splits", "dividends")
 
@@ -58,8 +59,9 @@ def _weekdays_back(asof):
 def fetch_grouped(client, day, now, settle):
     """Fetch and check one settled session before recording it (manual, Market data, Recording)."""
     require_settled(day, now, settle)
-    body = client.grouped(day)
-    bars = grouped_bars(body, day)
+    with fetch_context("grouped bars for {}".format(day)):
+        body = client.grouped(day)
+        bars = grouped_bars(body, day)
     return {"kind": "grouped", "source": SOURCE, "session": day.isoformat(),
             "fetched_at": _stamp(now), "adjusted": body["adjusted"], "bars": bars}
 

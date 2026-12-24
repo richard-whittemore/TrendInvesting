@@ -372,6 +372,15 @@ class MomentumHoldingsTest(unittest.TestCase):
             tidata.read_engine_log(str(log), engine="momentum")
         self.assertIn("positions", str(caught.exception))
 
+    def test_bad_position_reports_only_its_location_and_field(self):
+        marker = "synthetic-private-position"
+        positions = [{"instrument_id": "AAA"}, {"instrument_id": None, "note": marker}]
+        job = MomentumJob(self.tmp.name, inputs=[SNAPSHOT + ({"positions": positions},)])
+        status, _, err = job.main(after_settle(D(2026, 11, 30)))
+        self.assertEqual(status, 1)
+        self.assertNotIn(marker, err)
+        self.assertIn("line 4: cannot read holdings: invalid positions[1].instrument_id", err)
+
     def test_there_is_no_flag_for_the_holdings(self):
         job = MomentumJob(self.tmp.name, data=self.data)
         with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
@@ -469,6 +478,36 @@ class MomentumJobTest(unittest.TestCase):
         self.assertTrue((self.data / "sectors-nasdaq_2026-11-27.json").exists())
         snapshots = [e for e in job.envelopes(D(2026, 11, 27)) if e["type"] == "market.universe.snapshot"]
         self.assertEqual([e["payload"]["session"] for e in snapshots], ["2026-11-27"])
+
+    def test_sector_directory_sync_failure_propagates_after_installation(self):
+        day = D(2026, 11, 27)
+        with mock.patch.object(record, "_sync_dir", side_effect=OSError("sync failed")):
+            with self.assertRaises(record.NotDurable) as caught:
+                tidata._record_sectors(str(self.data), day, sector_pages, lambda: after_settle(day),
+                                       tidata.steps.SETTLE, mock.Mock())
+        self.assertEqual(Path(caught.exception.path), self.data / "sectors-iwv_2026-11-27.json")
+        self.assertEqual(record.read(caught.exception.path)["session"], str(day))
+
+    def test_sector_directory_sync_failure_stops_the_firing_before_a_new_stream(self):
+        day = D(2026, 11, 27)
+        job = MomentumJob(self.tmp.name, data=self.data, client=FakeMassive({day: bars_for(day)}), ranker=FakeRanker())
+        installed = self.data / "sectors-iwv_2026-11-27.json"
+        sync_dir = record._sync_dir
+
+        def fail_sector_sync(path):
+            if Path(path) == self.data and installed.exists():
+                sync.side_effect = sync_dir
+                raise OSError("sync failed")
+            sync_dir(path)
+
+        last_firing = dt.datetime(2026, 11, 30, 8, 15, tzinfo=nyse_calendar.NEW_YORK)
+        with mock.patch.object(record, "_sync_dir", side_effect=fail_sector_sync) as sync:
+            status, _, err = job.main(last_firing, "--backfill-from", "2026-11-23")
+        self.assertEqual(status, 1, err)
+        self.assertIn("NotDurable", err)
+        self.assertIn(str(installed), err)
+        self.assertEqual(record.read(str(installed))["session"], str(day))
+        self.assertFalse(job.path(day).exists())
 
     def test_a_session_with_no_labels_within_a_week_gets_no_universe_and_the_next_morning_carries_on(self):
         # The sector sources are down at 11-27 and no labels are recorded within the week before it: the
