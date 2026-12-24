@@ -316,6 +316,17 @@ class StartTests(unittest.TestCase):
                         stage(loop, [entry], encode=encode)
                     self.refused("daily", location, "cannot be judged", "excess_liquidity")
 
+    def test_a_saved_unset_marker_or_unsendable_figure_is_refused(self):
+        # values.is_unset_figure applies to saved readings too (ADR 0019): a
+        # record written before the rule may hold the marker with a finite ratio.
+        for value in (sys.float_info.max, -sys.float_info.max, 1.7e308, 1e-310):
+            for field in ("excess", "nl"):
+                for make in (reading, snapshot):
+                    with self.subTest(value=value, field=field, kind=make.__name__):
+                        loop = self.fresh()
+                        Path(loop.outbox.path).write_text(json.dumps([make(**{field: value})]))
+                        self.refused("cannot be judged", "unset")
+
     def test_only_integer_known_versions_are_judged(self):
         for entry in (reading(), snapshot()):
             for version in (True, 1.0, "1", 4, None, 2):

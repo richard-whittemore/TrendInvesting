@@ -8,10 +8,12 @@ import json
 import math
 import os
 from collections import defaultdict, namedtuple
+from decimal import Decimal
 
 import relay
 from delivery import DeliveryRecordInvalid
 from snapshot import BROKER_SNAPSHOT_TYPE, EXCESS, NET, margin_pair_problems
+from values import is_unset_figure
 from wire import kinds
 
 
@@ -44,6 +46,11 @@ def _amount(payload, field):
         raise CannotJudge(f"{field} overflows a float") from None
     if not math.isfinite(amount):
         raise CannotJudge(f"{field} is not finite")
+    # A saved figure gets the same unset-figure rule as a fresh read (ADR 0019,
+    # docs/manual/ibkr-adapter.md): a record written before that rule may hold
+    # IBKR's unset marker beside a finite ratio.
+    if is_unset_figure(Decimal(repr(amount))):
+        raise CannotJudge(f"{field} is IBKR's unset marker or cannot be sent exactly")
     return amount
 
 

@@ -173,7 +173,10 @@ summary is no longer used.
   stated, finite, nonzero number. For a snapshot stamped at the close,
   the margin check uses IBKR's net liquidation at the read. As on a fresh
   read, only positive net liquidation calls for division. An unsafe ratio
-  or a reading the adapter cannot judge also stops the start.
+  or a reading the adapter cannot judge also stops the start. So does a
+  saved balance that the unset-marker rule above refuses (the marker of
+  either sign, or a figure the engine could not receive exactly), which a
+  record written by an older adapter could hold.
 
   This check covers the adapter's own records present at start. It cannot
   prevent the engine replaying its own log before it listens. It leaves
