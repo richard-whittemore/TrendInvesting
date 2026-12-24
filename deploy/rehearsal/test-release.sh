@@ -3013,8 +3013,9 @@ for dead in --rollback v1.1.0; do
   done
 done
 # One killed between the state writes, before it dropped the copies it had
-# installed: they go before their build is current, so a later failed install
-# puts back what is installed then.
+# installed: once the programs they stand for are shown to be installed, they
+# go before their build is current, so a later failed install puts back what
+# is installed then.
 fresh_server
 run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
@@ -3022,10 +3023,37 @@ run v1.3.0 >/dev/null
 expect "a rollback killed before it drops its copies" 137 "$(FAKE_RM_KILL=$TI_PREFIX/releases/v1.1.0/.starter-installed run --rollback 2>/dev/null)"
 rm -r "$TI_PREFIX/releases/.lock"
 test -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "no used copy was left for the next run"
+expect "the next run after it settles the records" 1 "$(run --rollback)"
+says "the next run after it settles the records" "now recorded as the current build"
+test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "the settled run left a used copy"
 for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done
 expect "a failed install after it" 1 "$(run v1.2.0)"
 on "a failed install after it" v1.1.0 own
 state_is "a failed install after it" v1.1.0 v1.3.0
+# The same kill, but the programs those copies were put back as did not
+# survive: the next run keeps the copies, their checksums, the records and the
+# mark, and stops for a person (docs/manual/server.md, "After an install or
+# rollback that died").
+for lost in ti-gateway-start ti-gateway-heal; do
+  what="a run after the rollback killed, with $lost not as put back"
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run v1.3.0 >/dev/null
+  expect "$what: killed" 137 "$(FAKE_RM_KILL=$TI_PREFIX/releases/v1.1.0/.starter-installed run --rollback 2>/dev/null)"
+  rm -r "$TI_PREFIX/releases/.lock"
+  (cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do printf '%s %s\n' "$f" "$(sha "$f")"; done) >"$work/kept-before"
+  fake_program "$TI_PREFIX/bin/$lost" "echo $lost lost"
+  expect "$what" 1 "$(run v1.3.0)"
+  says "$what" "ALERT: the last run died as it recorded v1.1.0"
+  says "$what" "the installed $lost does not match the copy kept with v1.1.0"
+  says "$what" "Stop and ask the owner"
+  expect "$what: the kept copies" "$(cat "$work/kept-before")" "$(cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do printf '%s %s\n' "$f" "$(sha "$f")"; done)"
+  expect "$what: current" v1.3.0 "$(state current)"
+  expect "$what: previous" v1.3.0 "$(state previous)"
+  test -e "$TI_PREFIX/releases/installing" || fail "$what: the mark was dropped"
+  expect "$what: $lost left as it is" "echo $lost lost" "$(installed "$lost")"
+done
 # Both names alike and no mark, as an older ti-release could leave them: nothing
 # says what is installed, so the tag is installed again, with nothing to roll
 # back to.
@@ -3650,6 +3678,33 @@ rm "$TI_PREFIX/releases/v1.1.0/.ti-gateway-heal-installed"
 expect "a rollback with a missing kept copy" 1 "$(run --rollback)"
 says "a rollback with a missing kept copy" "nothing changed"
 on "a rollback with a missing kept copy" v1.3.0 v1.3.0
+
+# A rollback to a split build puts its weekend programs back from their kept
+# copies, which may be the only ones: those programs and bin reach the disk
+# before any record names the build or the copies go. A flush that fails there
+# leaves the records, the copies and their checksums as they were, keeps the
+# mark, and reports the rollback failed (docs/manual/server.md, "After an
+# install or rollback that died").
+kept_copies() { (cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do printf '%s %s\n' "$f" "$(sha "$f")"; done); }
+for at in bin bin/ti-gateway-start; do
+  what="a rollback whose restored $at cannot be flushed"
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run v1.3.0 >/dev/null
+  kept_copies >"$work/kept-before"
+  expect "$what" 1 "$(FAKE_SYNC_FAIL="$at * marked v1.3.0" synced --rollback)"
+  says "$what" "could not be forced to disk"
+  says "$what" "the copies kept with v1.1.0 were left"
+  expect "$what: current" v1.3.0 "$(state current)"
+  expect "$what: previous" v1.1.0 "$(state previous)"
+  expect "$what: the mark" marked "$(marked)"
+  expect "$what: the kept copies" "$(cat "$work/kept-before")" "$(kept_copies)"
+  # Finishing the build the records name, then rolling back again, works.
+  expect "$what: finished" 0 "$(run v1.3.0)"
+  expect "$what: rolled back again" 0 "$(run --rollback)"
+  on "$what: rolled back again" v1.1.0 v1.0.0
+done
 
 for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
   # shellcheck disable=SC2086  # the arguments are split on purpose
