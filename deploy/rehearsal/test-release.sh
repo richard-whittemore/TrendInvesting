@@ -673,8 +673,9 @@ run v1.0.0 >/dev/null
 run v1.3.0 >/dev/null
 expect "status with equal stamps and no kept build of the engine" 0 "$(run --status)"
 says "status with equal stamps and no kept build of the engine" "operator: held back on the engine's build (hand-build), not v1.3.0's"
-# A stamp that is missing, given twice, or not the engine's and BUILD's proves nothing.
-for stamps in "" "v1.1.0" "hand-build v1.1.0"; do
+# A stamp that is missing, given twice, not the engine's and BUILD's, or
+# running on past BUILD into other text proves nothing.
+for stamps in "" "v1.1.0" "hand-build v1.1.0" "hand-build+x" "hand-build/x"; do
   # shellcheck disable=SC2086  # one argument per stamp
   stamped operator hand $stamps
   run --status >/dev/null

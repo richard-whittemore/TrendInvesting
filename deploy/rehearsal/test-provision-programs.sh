@@ -660,19 +660,30 @@ refuse_engine_stamp() {
   run_scenario
   test "$status" != 0 || fail "accepted $1"
   grep -Fq "ti-engine in $work/dist was not built as new-build; copy the whole build again" "$work/out" || fail "missing mismatched BUILD diagnostic for $1"
+  grep -Fq "(its build stamp: $2)" "$work/out" || fail "the refusal for $1 does not name the stamp found ($2): $(cat "$work/out")"
   if grep -q '^install ' "$work/calls"; then fail "$1 installed files"; fi
 }
 cp "$work/dist/ti-engine" "$work/stamped-engine"
 head -c 20 "$work/stamped-engine" >"$work/dist/ti-engine"
-refuse_engine_stamp 'truncated engine'
+refuse_engine_stamp 'truncated engine' none
 cp "$work/unstamped-engine" "$work/dist/ti-engine"
 printf '\000buildinfo.Version=new-build-2\000' >>"$work/dist/ti-engine"
-refuse_engine_stamp 'engine with a longer stamp and bare BUILD text'
+refuse_engine_stamp 'engine with a longer stamp and bare BUILD text' new-build-2
 cp "$work/stamped-engine" "$work/dist/ti-engine"
 printf '\000buildinfo.Version=another-build\000' >>"$work/dist/ti-engine"
-refuse_engine_stamp 'engine with two distinct stamps'
+refuse_engine_stamp 'engine with two distinct stamps' 'none or more than one'
 cp "$work/unstamped-engine" "$work/dist/ti-engine"
-refuse_engine_stamp 'engine with only bare BUILD text'
+refuse_engine_stamp 'engine with only bare BUILD text' none
+# A stamp ends at a delimiter the linker leaves (NUL, white space or a
+# quote): one running on into other text is not BUILD.
+for tail in '+other' '/other' ':x'; do
+  cp "$work/unstamped-engine" "$work/dist/ti-engine"
+  printf '\000buildinfo.Version=new-build%s\000' "$tail" >>"$work/dist/ti-engine"
+  refuse_engine_stamp "engine stamped new-build$tail" 'none or more than one'
+done
+cp "$work/unstamped-engine" "$work/dist/ti-engine"
+printf '\000buildinfo.Version=new-build\000buildinfo.Version=new-build+x\000' >>"$work/dist/ti-engine"
+refuse_engine_stamp 'engine with BUILD and a stamp running past it' 'none or more than one'
 mv "$work/stamped-engine" "$work/dist/ti-engine"
 printf 'old engine\n' >"$bin/ti-engine"
 printf 'old-build\n' >"$bin/BUILD"
@@ -928,7 +939,7 @@ printf '\076\000new-ti-engine\000buildinfo.Version=new-build-2-gabc\000' >>"$wor
 reset_operator
 printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
 printf 'old-build\n' >"$bin/BUILD"
-refuse_engine_stamp 'engine with BUILD only as a stamp prefix'
+refuse_engine_stamp 'engine with BUILD only as a stamp prefix' new-build-2-gabc
 grep -Fxq 'old engine buildinfo.Version=old-build' "$bin/ti-engine" || fail 'engine stamped past BUILD replaced the installed engine'
 operator_kept 'operator beside a staged engine stamped past BUILD'
 mv "$work/staged-engine" "$work/dist/ti-engine"

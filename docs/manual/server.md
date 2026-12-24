@@ -143,7 +143,11 @@ non-empty ASCII line, contain only letters, digits, dots, underscores or
 hyphens, and be at most 64 characters, with an optional final newline.
 The services step checks this and any installed `bin/BUILD`. Before installing
 any files, it requires the staged engine to carry exactly one distinct
-`buildinfo.Version` stamp whose value equals `BUILD`.
+`buildinfo.Version` stamp whose value equals `BUILD`. A stamp must end where
+the linker ends it (a NUL byte, white space or a quote); one that runs on
+into other text, such as `new-build+other`, is refused rather than read as
+`new-build`, and `ti-release` reads stamps the same way. The refusal names
+the stamp it found, or says there was none or more than one.
 A selected program missing from a data-only install (no
 `BUILD`, no `checksums.txt`) leaves an installed copy in place; one a build's
 `checksums.txt` lists but that is missing stops the install (above). With no copy installed,

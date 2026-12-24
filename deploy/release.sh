@@ -618,9 +618,17 @@ operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(aw
 
 # build_stamp FILE: the build identity the linker put in FILE
 # (deploy/build-engine.sh). Fails unless FILE holds exactly one.
+# A stamp ends at a byte the linker leaves after it (NUL, white space or a
+# quote). Every occurrence must so end; one that runs on into other text
+# (new-build+other) is refused, not cut short (docs/manual/server.md,
+# "Installing a build").
 build_stamp() {
   local s
-  s=$(LC_ALL=C grep -aoE 'buildinfo\.Version=[A-Za-z0-9._-]+' "$1" 2>/dev/null | sort -u) || return 1
+  test -r "$1" || return 1
+  # shellcheck disable=SC2020  # each delimiter byte becomes a newline
+  s=$(LC_ALL=C tr '\000\t\r "'"'"'`' '\n\n\n\n\n\n\n' <"$1" | LC_ALL=C grep -aoE 'buildinfo\.Version=.*') || return 1
+  if printf '%s\n' "$s" | LC_ALL=C grep -vqxE 'buildinfo\.Version=[A-Za-z0-9._-]{1,64}'; then return 1; fi
+  s=$(printf '%s\n' "$s" | sort -u)
   case $s in "" | *$'\n'*) return 1 ;; esac
   printf '%s\n' "${s#*=}"
 }
