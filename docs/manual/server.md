@@ -2116,9 +2116,44 @@ an hour or once per escalation period if longer, even after a reporter
 restart. Saving the start alone gives no evidence that a channel took the
 page. See [Paging invariant](alerts-and-dashboard.md#paging-invariant).
 
-**After a clock step.** If the server's clock is set back (a bad clock at
-boot, then a time correction), the journals can hold lines dated later than
-the time now. The reporter treats a line dated more than two minutes ahead of
+**After a clock step.** If the server's clock is set back, or you restore
+an account's reporter file from a later time, a channel's saved start time
+can hide new alerts as history. When the reporter loads that file it checks
+every channel, even one set aside or left out of `-channel`. A start time
+even slightly later than either of the firing's two clock readings is
+reset to zero.
+The reporter logs one note without channel names. Zero keeps the channel
+on record and lets it receive missed alerts from the whole current log,
+including refusals between the step and the firing. Old alerts the channel
+never took can arrive too, each once, acknowledged Halted and Degraded
+incidents included (an emergency on Pushover). Saved delivery keys still stop
+resends. A reminder whose last send time is ahead of the clock waits until the
+clock reaches that time plus the repeat interval. If the
+channel still needs its state-at-start page, the reporter sends it when
+there is something in force. See "The delivery rules" in
+[Where alerts go](alerts-and-dashboard.md#where-alerts-go).
+
+The firing that detects this must save the correction before sending
+anything. If the write or either disk flush fails, the firing fails without
+sending alerts or pinging the outside heartbeat. Check the reporter's
+output and the state folder's free space and permissions. The unit's
+failure hook can page separately, subject to maintenance, an earlier page
+for the same failure and a working channel.
+
+There are two limits to recovery.
+
+- If every delivery channel is unavailable or `run.env` cannot be read,
+  the reporter can exit before loading the file. If no correction reaches
+  disk before the clock catches up, including after a stop before the
+  first save, the old start time looks valid again. Check the log for
+  missed alerts.
+- If the directory flush fails after the rename, the replacement may be
+  visible yet still be lost on a power cut. A later firing that reads zero
+  uses it without forcing another write to confirm the directory entry.
+
+**Gateway journals and outage timers** have separate rules. After a
+backward step the journals can hold lines dated later than the time now.
+The reporter treats a line dated more than two minutes ahead of
 its own clock as written before the step, and lets it hold a Gateway incident
 open but never close one or postpone it. Two minutes is the same allowance the
 Gateway's start program gives a refusal ahead of the clock, and covers a line
@@ -2141,7 +2176,7 @@ written while the reporter is reading the journals. In practice:
   superseded by that login, so no outage opens when the clock reaches its
   date.
 
-The reporter's own records are treated the same way. If the time it saved as
+The reporter also checks its Gateway records. If the time it saved as
 the start of an open outage is ahead of the clock, it counts the outage from
 now instead and says so in its output ("stored times were up to ... ahead of
 the clock (the clock stepped back by at least ...); the outage's stored start

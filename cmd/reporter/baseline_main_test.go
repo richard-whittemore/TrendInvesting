@@ -14,9 +14,10 @@ import (
 // TestMain swaps it out.
 var durableSync = syncFile
 
-// TestMain starts every test with no channel baseline, so a test that
-// delivers a log's alerts to a fresh state file sees them sent. The tests of
-// the baseline itself restore it (withBaseline).
+// TestMain puts the channel baseline before the fixtures so a fresh state
+// file delivers the log's alerts. Zero would also request the standing
+// after a clock step (server.md, "After a clock step"). Tests of the
+// baseline itself restore it (withBaseline).
 //
 // It also runs every test's state writes without flushing them to disk: a
 // test's temp directory need not survive a power cut, and on macOS each flush
@@ -25,7 +26,7 @@ var durableSync = syncFile
 // rename, directory flush) is unchanged; the tests of the flush itself
 // restore it (withDurableSync) or replace it with a failure.
 func TestMain(m *testing.M) {
-	channelBaseline = func(time.Time) time.Time { return time.Time{} }
+	channelBaseline = func(time.Time) time.Time { return time.Unix(0, 0).UTC() }
 	syncFile = func(*os.File) error { return nil }
 	code := m.Run()
 	if standIns.dir != "" {
