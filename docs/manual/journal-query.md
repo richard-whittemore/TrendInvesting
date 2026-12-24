@@ -506,9 +506,7 @@ refuses that file, unless a mark in it cannot be paired, which is reported
 instead (above) ([engine](engine.md#a-report-counted-before-the-engine-failed)).
 
 It reads fills of versions 4 (Turtle), 5 (whole-share target-weight) and
-6 (fractional target-weight), and refuses a fill stating any field twice, in
-any letter case (`key "..." is stated more than once`), since the decoder
-would keep whichever copy came last; order lifecycle changes of versions 1 (Turtle
+6 (fractional target-weight); order lifecycle changes of versions 1 (Turtle
 stop orders), 2 (whole-share venue reports), 3 (whole-share synthetic reports),
 4 (fractional venue reports) and 5 (fractional synthetic reports). A synthetic
 report at a venue version, or a venue report at a synthetic version, is refused.
@@ -540,9 +538,23 @@ cash), 5 (fractional positions), 6 (fractional positions and cash) and 7
 positions, is passed over by design, but aggregations refuse a nonzero
 `quantity_scale` on that schema. `totals`, `positions` and `reconcile` refuse
 any record stating a `quantity_scale` other than 0 or 10000
-(`unsupported quantity scale`), even one of a type they pass over; that error
-masks an account number it names to its last two characters
-(`<account …67>`).
+(`unsupported quantity scale`), or stating `quantity_scale` more than once in
+any letter case, even one of a type they pass over.
+
+Every payload it reads (each type above) is refused if it states a field
+twice in any letter case (`key "..." is stated more than once`), since the
+decoder would keep whichever copy came last, and so is a record whose line
+or envelope states a key twice (two `payload` objects, say), in either
+format. Errors that name an account (`unsupported quantity scale`, `mixed
+quantity scales`, `cannot upcast whole-share quantity`, and the two split
+errors in `positions` and `reconcile`) mask its number to its last two
+characters (`<account …67>`). In a file with a refusal mark these errors
+give only the line and a fixed explanation, as every payload error there
+does: `line N: invalid record payload (withheld)` for a field stated twice,
+`line N: ambiguous record (withheld)` for a line or envelope stating a key
+twice, `line N: invalid quantity metadata (withheld)` for a repeated scale,
+and the error's own summary (`line N: unsupported quantity scale
+(withheld)`, say) for the others.
 
 It does not report the broker snapshots, the margin readings and alarms, the marks, the bars, deposits,
 withdrawals and costs, withheld decisions, the morning reconciliation's results (`risk.reconciliation.result`;

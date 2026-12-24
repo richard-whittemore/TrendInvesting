@@ -15,10 +15,12 @@ package journalquery
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -75,6 +77,45 @@ func journalLines(data []byte) []int {
 	return lines
 }
 
+// markAmbiguousLines sets each record's Envelope.Ambiguity, as the durable
+// log's reader does, when its line or its envelope states a key twice in any
+// case: journal.Read keeps the last copy, and the chain verifies the decoded
+// values, so an earlier copy could say otherwise (ADR 0015, fail closed).
+// records are data's lines after the header, blank lines skipped, as
+// journal.Read reads them and journalLines counts them.
+func markAmbiguousLines(data []byte, records []journal.Record) {
+	var lines [][]byte
+	n := 0
+	for line := range bytes.Lines(data) {
+		n++
+		if n > 1 && len(bytes.TrimSpace(line)) != 0 {
+			lines = append(lines, line)
+		}
+	}
+	for i := range records {
+		records[i].Envelope.Ambiguity = repeatedKey(lines[i])
+	}
+}
+
+// repeatedKey is why line, one decoded record, is ambiguous, or "": a key
+// stated twice in the line or in its envelope.
+func repeatedKey(line []byte) string {
+	if err := event.RefuseDuplicateKeys(line, "journal line"); err != nil {
+		return err.Error()
+	}
+	// journal.Read decoded line as a record, so it is a valid object.
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(line, &fields)
+	for key, value := range fields {
+		if strings.EqualFold(key, "envelope") {
+			if err := event.RefuseDuplicateKeys(value, "envelope"); err != nil {
+				return err.Error()
+			}
+		}
+	}
+	return ""
+}
+
 // withheldError keeps the cause for errors.Is and errors.As without printing
 // unverified file contents (docs/manual/journal-query.md, "Refused reports").
 type withheldError struct {
@@ -97,6 +138,7 @@ func Load(name string, data []byte) (Journal, error) {
 		var verification journal.Verification
 		verification, err = journal.VerifyRecords(header, records)
 		if err == nil {
+			markAmbiguousLines(data, records)
 			j := Journal{Name: name, Header: header, Records: records, Verification: &verification}
 			if j.needsLines() {
 				j.markedLines = journalLines(data)

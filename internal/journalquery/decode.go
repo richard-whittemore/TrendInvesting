@@ -3,10 +3,12 @@ package journalquery
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
@@ -201,6 +203,12 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 		if record.Kind == journal.KindInput {
 			input = i
 		}
+		// A line or envelope stating a key twice verified on the copy the
+		// decoder kept, so what it records is ambiguous (ADR 0015, fail
+		// closed; event.Envelope.Ambiguity).
+		if env.Ambiguity != "" {
+			return nil, it.problem("ambiguous record", errors.New(env.Ambiguity))
+		}
 		it.at, it.recordedAt = env.EventTime, env.RecordedAt
 		var err error
 		switch env.Type {
@@ -262,6 +270,9 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			// 1 (no cash scope) included, by the rule every reader of a
 			// recorded approval applies (ADR 0015).
 			var p event.OperatorRunApprovedPayload
+			if err = event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
+				break
+			}
 			if p, err = event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion); err != nil {
 				err = fmt.Errorf("%s: %w", env.Type, err)
 			}
@@ -269,6 +280,11 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			it.at, it.account = it.approved.ApprovedAt, it.approved.AccountID
 		case event.MarketCorporateActionEventType:
 			var p event.CorporateActionPayload
+			// Whether it is a split is read from the payload, so a key
+			// stated twice is refused before that is decided (ADR 0015).
+			if err = event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
+				break
+			}
 			if p, err = event.UpcastCorporateActionPayload(env.SchemaVersion, env.Payload); err != nil {
 				err = fmt.Errorf("%s: %w", env.Type, err)
 			} else if p.Kind != event.CorporateActionKindSplit {
@@ -286,6 +302,9 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 			// any other version is refused rather than guessed (ADR 0015).
 			var exit struct {
 				Reason string `json:"reason"`
+			}
+			if err = event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
+				break
 			}
 			if err = json.Unmarshal(env.Payload, &exit); err == nil {
 				if exit.Reason != event.ExitReasonDelisting {
@@ -462,6 +481,13 @@ func read(env event.Envelope, schemas []uint32, into any) error {
 	if !known {
 		return fmt.Errorf("%s at schema version %d, which this build does not read (it reads %v)", env.Type, env.SchemaVersion, schemas)
 	}
+	// encoding/json keeps the last of two copies of a key, matched in any
+	// letter case, so a payload stating a field twice would be read by
+	// whichever came last: it is ambiguous evidence and is refused (ADR
+	// 0015, fail closed).
+	if err := event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
+		return err
+	}
 	if err := json.Unmarshal(env.Payload, into); err != nil {
 		return fmt.Errorf("decode %s: %w", env.Type, err)
 	}
@@ -496,14 +522,8 @@ func read(env event.Envelope, schemas []uint32, into any) error {
 
 // readFill decodes Turtle and whole or fractional target-weight fills
 // (ADR 0026 D7-F); unknown versions or mismatched scales are refused.
-//
-// encoding/json keeps the last of two copies of a key, matched in any letter
-// case, so a fill stating a field twice would count whichever came last: it
-// is ambiguous evidence and is refused (ADR 0015, fail closed).
+// A field stated twice is refused by read.
 func readFill(env event.Envelope) (*fill, error) {
-	if err := event.RefuseDuplicateKeys(env.Payload, env.Type); err != nil {
-		return nil, err
-	}
 	if slices.Contains(event.TargetWeightFillVersions(), env.SchemaVersion) {
 		p := new(event.TargetWeightFillPayload)
 		if err := read(env, event.TargetWeightFillVersions(), p); err != nil {
@@ -607,6 +627,11 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 			if err := json.Unmarshal(record.Envelope.Payload, &units); err != nil {
 				return nil, it.problem("invalid quantity metadata", err)
 			}
+			// The decoder keeps the last of two copies in any case, so a
+			// repeated scale is ambiguous and refused (ADR 0015).
+			if n := countKey(record.Envelope.Payload, "quantity_scale"); n > 1 {
+				return nil, it.problem("invalid quantity metadata", fmt.Errorf("%s: quantity_scale is stated %d times", record.Envelope.Type, n))
+			}
 			if units.QuantityScale != 0 && units.QuantityScale != event.FractionalQuantityScale {
 				// Any record can state this, read before it is validated, so
 				// its account number is masked (docs/live-trading/lessons-2026-10.md L12).
@@ -634,7 +659,7 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 			}
 			it.recordedScale = scale
 			if previous, seen := journalScales[it.account]; seen && previous != scale && previous != 0 {
-				return nil, it.problem("mixed quantity scales", fmt.Errorf("account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", dash(it.account), previous, scale))
+				return nil, it.problem("mixed quantity scales", fmt.Errorf("account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", maskAccounts(dash(it.account)), previous, scale))
 			}
 			journalScales[it.account] = scale
 			if scale > scales[it.account] {
@@ -647,12 +672,24 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 		for _, it := range items {
 			if it.recordedScale == 0 && scales[it.account] == event.FractionalQuantityScale {
 				if err := it.upcastQuantities(); err != nil {
-					return nil, it.problem("cannot upcast whole-share quantity", fmt.Errorf("account %q: %w", dash(it.account), err))
+					return nil, it.problem("cannot upcast whole-share quantity", fmt.Errorf("account %q: %w", maskAccounts(dash(it.account)), err))
 				}
 			}
 		}
 	}
 	return decoded, nil
+}
+
+// countKey is how many top-level keys of payload, valid JSON, match key in
+// any letter case, as encoding/json matches them.
+func countKey(payload []byte, key string) int {
+	n := 0
+	for _, k := range topLevelKeys(payload) {
+		if strings.EqualFold(k, key) {
+			n++
+		}
+	}
+	return n
 }
 
 // maskAccounts replaces every IBKR account number in s, as internal/accountid

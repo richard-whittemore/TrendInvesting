@@ -198,7 +198,7 @@ func rebuild(items []item) (steps []step, checks []check, trailing []step, err e
 					continue
 				case viewBroker:
 				default:
-					return nil, nil, nil, it.problem("cannot determine share units for split", fmt.Errorf("the split of %s cannot be applied to account %q: the journal does not show whether its position is counted in the engine's split-adjusted shares or the broker's own, so the position after it would be a guess (ADR 0015)", it.split.InstrumentID, dash(account)))
+					return nil, nil, nil, it.problem("cannot determine share units for split", fmt.Errorf("the split of %s cannot be applied to account %q: the journal does not show whether its position is counted in the engine's split-adjusted shares or the broker's own, so the position after it would be a guess (ADR 0015)", it.split.InstrumentID, maskAccounts(dash(account))))
 				}
 				// A split effective before the snapshot the book was last
 				// set from is already in it, as the engine's reconciliation
@@ -209,7 +209,7 @@ func rebuild(items []item) (steps []step, checks []check, trailing []step, err e
 				before := book[it.split.InstrumentID]
 				after, err := reconcile.SplitShares(before, it.split.NewShares, it.split.OldShares, scales[account])
 				if err != nil {
-					return nil, nil, nil, it.problem("cannot apply split", fmt.Errorf("the split of %s in account %q: %w", it.split.InstrumentID, dash(account), err))
+					return nil, nil, nil, it.problem("cannot apply split", fmt.Errorf("the split of %s in account %q: %w", it.split.InstrumentID, maskAccounts(dash(account)), err))
 				}
 				book[it.split.InstrumentID] = after
 				row := it
