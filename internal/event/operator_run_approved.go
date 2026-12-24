@@ -530,6 +530,21 @@ var incidentKeys = []string{"incident_id", "state", "scope_instrument_ids", "sal
 // version 2.
 const incidentCashKey = "scope_cash_components"
 
+// laterIncidentKeys are the incident in force's keys an approval may state
+// only from the schema version given. A key present under an earlier version
+// is refused whatever its value, zero and null included, since a value is
+// never read as absence (ADR 0015; ADR 0019, amended 2026-09-24).
+var laterIncidentKeys = []struct {
+	key     string
+	version uint32
+}{
+	{"sale_retired_attempts", retiredAttemptsVersion},
+	{"sale_settlements", settlementsVersion},
+	{"scope_order_ids", orderScopeVersion},
+	{"scope_order_instruments", orderInstrumentsVersion},
+	{"orders_unknown", orderInstrumentsVersion},
+}
+
 // checkMomentumKeys checks an approval's stated momentum key: only from
 // schema version 6, an object, stating its rebalance in progress, null when
 // none, and every key of a rebalance it states.
@@ -657,6 +672,11 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 		}
 		if len(missing) > 0 {
 			return OperatorRunApprovedPayload{}, fmt.Errorf("the approval states no %s; every key of an incident in force is required (ADR 0019, amended 2026-09-24)", strings.Join(missing, ", "))
+		}
+		for _, later := range laterIncidentKeys {
+			if _, ok := incident[later.key]; ok && schemaVersion < later.version {
+				return OperatorRunApprovedPayload{}, fmt.Errorf("a schema version %d approval cannot state incident_in_force.%s, whatever its value; version %d states it (ADR 0015)", schemaVersion, later.key, later.version)
+			}
 		}
 	}
 	var p OperatorRunApprovedPayload
