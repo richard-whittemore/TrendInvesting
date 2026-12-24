@@ -888,21 +888,28 @@ func TestEveryAlertTitleIsExplainedInExactlyOneRow(t *testing.T) {
 // of its rows that alertRowHasClass refuses.
 func classIndexOf(manual string) (classIndex chapter, problems []string) {
 	classIndex = chapter{name: "alert class index"}
-	before, index, found := strings.Cut(manual, "## Alert class index\n")
-	if !found {
-		return classIndex, []string{"missing alert class index"}
+	lines := strings.Split(manual, "\n")
+	var headings []int
+	for i, line := range lines {
+		if line == "## Alert class index" {
+			headings = append(headings, i)
+		}
 	}
-	// A comment or fence would hide rows from the reader of the rendered page.
-	if open := codeSpan.ReplaceAllString(before, ""); strings.LastIndex(open, "<!--") > strings.LastIndex(open, "-->") {
-		problems = append(problems, "the alert class index begins inside an HTML comment")
+	if len(headings) != 1 {
+		return classIndex, []string{fmt.Sprintf("the alert manual has %d alert class index headings; want one", len(headings))}
 	}
-	if (strings.Count(before, "```")+strings.Count(before, "~~~"))%2 != 0 {
-		problems = append(problems, "the alert class index begins inside a code fence")
+	// Anything that could open a comment, block or fence over the index is
+	// refused, closed or not.
+	for _, line := range lines[:headings[0]] {
+		if strings.Contains(line, "<!--") || htmlBlockLine.MatchString(line) || fenceLine.MatchString(line) {
+			problems = append(problems, "the text before the alert class index holds a comment, HTML block or fence: "+line)
+		}
 	}
-	index, _, _ = strings.Cut(index, "\n## ")
-	for _, line := range strings.Split(index, "\n") {
-		text := strings.TrimSpace(line)
-		if strings.HasPrefix(text, "```") || strings.HasPrefix(text, "~~~") || strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+	for _, line := range lines[headings[0]+1:] {
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
+		if fenceLine.MatchString(line) || strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
 			problems = append(problems, "the alert class index holds a code block: "+line)
 		}
 		header := line == "| Alert text | Paging class |" || line == "| --- | --- |"
@@ -913,12 +920,19 @@ func classIndexOf(manual string) (classIndex chapter, problems []string) {
 			if !alertRowHasClass(line) {
 				problems = append(problems, "alert row without a class: "+line)
 			}
-		case !plainMarkup(line):
+		case strings.ContainsAny(line, "<>[]"):
 			problems = append(problems, "the alert class index holds markup that can hide rows: "+line)
 		}
 	}
 	return classIndex, problems
 }
+
+// htmlBlockLine and fenceLine are a line that begins an HTML tag or a code
+// fence, inside a quote or list item included.
+var (
+	htmlBlockLine = regexp.MustCompile(`^[\s>*+0-9.)-]*<[A-Za-z!?/]`)
+	fenceLine     = regexp.MustCompile("^[\\s>*+0-9.)-]*(?:```|~~~)")
+)
 
 func TestEveryRowSaysAllThreeThings(t *testing.T) {
 	for _, c := range readManual(t, repoRoot(t)) {
@@ -1343,17 +1357,16 @@ func alerts(account string) Alert {
 // or is followed by ". " or "; " and a qualification. A qualification names no
 // class and does not say "class", apart from the conditional one written here in
 // full. The alert cell names no class and has no word "class", so a row states
-// one class. Each cell holds only markup plainMarkup allows, and is read twice,
+// one class. Each cell holds only what plainCell allows and no word that only
+// resembles a class word (nearClassWord), and is read twice,
 // with HTML entities decoded and invisible format characters dropped: as
 // written, and with simple markup removed (an HTML comment or tag, which only
 // a code span can hold here, and an inline link target). A class name is looked
 // for in each reading's letters alone, and a row is refused if either reading
-// names one. Only ASCII spellings are looked for, so a letter outside ASCII,
-// which could look like one of them, is refused in the class cell and in the
-// alert cell outside code spans.
+// names one.
 func alertRowHasClass(row string) bool {
 	c := cells(row)
-	if len(c) != 2 || !plainMarkup(c[0]) || !plainMarkup(c[1]) || foreignLetter(codeSpan.ReplaceAllString(c[0], "")) || foreignLetter(c[1]) || namesPagingClass(c[0]) || saysClass(c[0]) {
+	if len(c) != 2 || !plainCell.MatchString(c[0]) || !plainCell.MatchString(c[1]) || nearClassWord(c[0]) || nearClassWord(c[1]) || namesPagingClass(c[0]) || saysClass(c[0]) {
 		return false
 	}
 	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
@@ -1379,62 +1392,55 @@ var (
 	unrenderedMarkup = regexp.MustCompile(`(?s)<!--.*?-->|<[^>]*>|\]\([^)]*\)`)
 )
 
-// plainLink is the one link form an index cell may hold: text with no markup
-// of its own and a destination of ASCII letters, digits and ._/#%:=+~- only,
-// so it holds no character reference.
-var plainLink = regexp.MustCompile("^\\[[^\\[\\]<`\\\\]*\\]\\([A-Za-z0-9._/#%:=+~-]*\\)")
+// plainCell is all an index cell may hold: the ASCII letters, digits, spaces
+// and punctuation the index uses; one inline link form, whose destination
+// holds no character reference; and code spans of printable ASCII or the dash
+// the program writes in a title, without "&" or a backtick. Anything else,
+// "&", "<", ">", other brackets, backslashes, emphasis and every other letter
+// or symbol outside ASCII included, is refused.
+var plainCell = regexp.MustCompile("^(?:[A-Za-z0-9 '(),.:;-]" +
+	"|\\[[A-Za-z0-9 '(),.:;-]*\\]\\([A-Za-z0-9._/#%:=+~-]*\\)" +
+	"|`[A-Za-z0-9 !\"#$%'()*+,./:;<=>?@\\[\\\\\\]^_{|}~\u2014-]+`)*$")
 
-// plainMarkup reports a cell whose markup cannot hide part of what it renders:
-// outside code spans, which render as written, it holds no "<" (an HTML tag,
-// comment, CDATA section or autolink), no image, and no square bracket except
-// in a plainLink. Markup that quotes or nests its own delimiters, and
-// reference-style links, are refused rather than parsed.
-func plainMarkup(cell string) bool {
-	for i := 0; i < len(cell); i++ {
-		switch cell[i] {
-		case '\\':
-			// An escaped punctuation character is literal text: an escaped
-			// backtick opens no code span.
-			if i+1 < len(cell) && strings.IndexByte("\\`[]<!", cell[i+1]) >= 0 {
-				i++
+// classWords are the words a class is written with, each with how many edits
+// from it still read as it.
+var classWords = map[string]int{"class": 1, "safety": 1, "capital": 2, "operational": 2, "capitalsafety": 2}
+
+var asciiWord = regexp.MustCompile(`[A-Za-z0-9]+`)
+
+// nearClassWord reports a word that is not a class word but reads as one, such
+// as one with a capital I for its l.
+func nearClassWord(text string) bool {
+	for _, word := range asciiWord.FindAllString(text, -1) {
+		for class, most := range classWords {
+			if d := editDistance(strings.ToLower(word), class); d > 0 && d <= most {
+				return true
 			}
-		case '`':
-			n := backticks(cell[i:])
-			end := i + n
-			for j := end; j < len(cell); j++ {
-				if m := backticks(cell[j:]); m == n {
-					end = j + m
-					break
-				} else if m > 0 {
-					j += m - 1
-				}
-			}
-			i = end - 1
-		case '!':
-			if strings.HasPrefix(cell[i:], "![") {
-				return false
-			}
-		case '[':
-			link := plainLink.FindString(cell[i:])
-			if link == "" {
-				return false
-			}
-			i += len(link) - 1
-		case '<', ']':
-			return false
 		}
 	}
-	return true
+	return false
 }
 
-// foreignLetter reports a letter outside ASCII, HTML entities decoded.
-func foreignLetter(text string) bool {
-	return strings.ContainsFunc(html.UnescapeString(text), func(r rune) bool { return r > unicode.MaxASCII && unicode.IsLetter(r) })
-}
-
-// backticks is the length of the run of backticks text begins with.
-func backticks(text string) int {
-	return len(text) - len(strings.TrimLeft(text, "`"))
+// editDistance is the fewest letters inserted, removed or changed to make a
+// into b, both ASCII.
+func editDistance(a, b string) int {
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		diagonal := row[0]
+		row[0] = i
+		for j := 1; j <= len(b); j++ {
+			change := diagonal
+			if a[i-1] != b[j-1] {
+				change++
+			}
+			diagonal = row[j]
+			row[j] = min(change, row[j]+1, row[j-1]+1)
+		}
+	}
+	return row[len(b)]
 }
 
 // readings is text with HTML entities decoded and invisible format characters
@@ -1583,6 +1589,14 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"| `alert` | Class: operational. Really \u0441apital-safety |",
 		"| `alert` | Class: operational. Really `\u0441apital-safety` |",
 		"| `alert` \uff4fperational | Class: capital-safety |",
+		"| `alert` | Class: operational. See &lt;[capital-](abc)safety&gt; |",
+		"| `alert` | Class: operational. [&#93;&#40;capital-](abc)safety |",
+		"| `alert` &lt;[Cl](abc)ass: capital&gt; | Class: operational |",
+		"| `alert` | Class: operational. Really capitaI-safety |",
+		"| `alert` | Class: operational. Really 0perational |",
+		"| `alert` | Class: operational. Really \u24d2\u24d0\u24df\u24d8\u24e3\u24d0\u24db-safety |",
+		"| `<\u0441apital-safety>` | Class: operational |",
+		"| `<capitaI-safety>` | Class: operational |",
 	} {
 		if alertRowHasClass(row) {
 			t.Errorf("accepted a malformed row: %s", row)

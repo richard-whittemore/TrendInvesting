@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -90,24 +91,32 @@ func TestTheClassIndexAgreesWithTheCode(t *testing.T) {
 }
 
 // rewrittenTitle is a title written onto an alert another function built.
-// builder is the internal/report function whose literals give its kind, and
-// sources are the only other ways the retitled variable may be bound.
+// builders are the internal/report functions that build that alert, each
+// with the only kind it writes, and sources are the only ways the retitled
+// variable may be bound.
 type rewrittenTitle struct {
-	kind    report.Kind
-	builder string
-	sources []string
+	builders map[string]report.Kind
+	sources  []string
 }
 
-// parameterSource is a variable bound by a signature, a range or a bare var.
-const parameterSource = "unread"
+// parameterSource is a variable the declaration does not build. Only
+// stateRetitler may hold one, and rewrittenSourceProblems checks its callers.
+const (
+	parameterSource = "unread"
+	stateRetitler   = "WithFailedUnits"
+	stateTitle      = "%s: state at reporter start: %s"
+)
 
 var rewrittenTitleKinds = map[string]rewrittenTitle{
-	"%s: state at reporter start: %s": {report.KindStateAtStart, "StateAtStartAlert", []string{parameterSource}},
-	"%s: IB Gateway is logged in but IBKR's servers are unreachable": {report.KindGatewayLoggedOut, "GatewayLoggedOutAlert", []string{
-		"report.GatewayLoggedOutAlert(host, *h.Since, now, said)",
-		"report.GatewayResetWaitAlert(host, now, said)",
-		"target.present(a)",
-	}},
+	stateTitle: {map[string]report.Kind{"StateAtStartAlert": report.KindStateAtStart}, []string{parameterSource}},
+	"%s: IB Gateway is logged in but IBKR's servers are unreachable": {
+		map[string]report.Kind{"GatewayLoggedOutAlert": report.KindGatewayLoggedOut, "GatewayResetWaitAlert": report.KindGatewayResetWait},
+		[]string{
+			"report.GatewayLoggedOutAlert(host, *h.Since, now, said)",
+			"report.GatewayResetWaitAlert(host, now, said)",
+			"target.present(a)",
+		},
+	},
 }
 
 // keptTitles are the only titles the audit need not read: each is another
@@ -120,32 +129,101 @@ var keptTitles = map[string]bool{
 	"report.WhatToDoAbout(a)": true,
 }
 
-// rewrittenTitleProblems holds each rewrittenTitleKinds entry to its builder:
-// every Kind the builder writes is the entry's.
+// rewrittenTitleProblems holds each rewrittenTitleKinds builder to its kind:
+// every return is an Alert literal, empty or with that Kind.
 func rewrittenTitleProblems(src source, consts constants) (problems []string) {
 	for format, entry := range rewrittenTitleKinds {
-		found := 0
-		for _, f := range src.files {
-			for _, decl := range f.Decls {
-				fd, ok := decl.(*ast.FuncDecl)
-				if !ok || fd.Name.Name != entry.builder {
-					continue
-				}
-				ast.Inspect(fd, func(n ast.Node) bool {
-					kv, ok := n.(*ast.KeyValueExpr)
-					if !ok || types.ExprString(kv.Key) != "Kind" {
+		for builder, kind := range entry.builders {
+			found := 0
+			for _, f := range src.files {
+				for _, decl := range f.Decls {
+					fd, ok := decl.(*ast.FuncDecl)
+					if !ok || fd.Name.Name != builder {
+						continue
+					}
+					ast.Inspect(fd, func(n ast.Node) bool {
+						ret, ok := n.(*ast.ReturnStmt)
+						if !ok || len(ret.Results) == 0 {
+							return true
+						}
+						lit, ok := ret.Results[0].(*ast.CompositeLit)
+						if !ok {
+							problems = append(problems, fmt.Sprintf("rewritten title %q: %s returns %s, whose kind the audit cannot read", format, builder, types.ExprString(ret.Results[0])))
+							return true
+						}
+						if len(lit.Elts) == 0 {
+							return true
+						}
+						var written ast.Expr
+						for _, elt := range lit.Elts {
+							if kv, ok := elt.(*ast.KeyValueExpr); ok && types.ExprString(kv.Key) == "Kind" {
+								written = kv.Value
+							}
+						}
+						if v, ok := constString(written, consts, 0); !ok || report.Kind(v) != kind {
+							problems = append(problems, fmt.Sprintf("rewritten title %q: %s does not return kind %q", format, builder, kind))
+						}
+						found++
 						return true
-					}
-					found++
-					if v, ok := constString(kv.Value, consts, 0); !ok || report.Kind(v) != entry.kind {
-						problems = append(problems, fmt.Sprintf("rewritten title %q says kind %q; %s writes %s", format, entry.kind, entry.builder, types.ExprString(kv.Value)))
-					}
-					return true
-				})
+					})
+				}
+			}
+			if found == 0 {
+				problems = append(problems, fmt.Sprintf("rewritten title %q: no Kind found in %s; the entry is stale", format, builder))
 			}
 		}
-		if found == 0 {
-			problems = append(problems, fmt.Sprintf("rewritten title %q: no Kind found in %s; the entry is stale", format, entry.builder))
+	}
+	return problems
+}
+
+// rewrittenSourceProblems holds the other sources: every caller of
+// stateRetitler passes it StateAtStartAlert's alert, and the Gateway target's
+// present returns only the alert it is given.
+func rewrittenSourceProblems(src source) (problems []string) {
+	for _, f := range src.files {
+		for _, decl := range f.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			from := map[string][]string{}
+			ast.Inspect(fd, func(n ast.Node) bool {
+				if a, ok := n.(*ast.AssignStmt); ok {
+					for i, lhs := range a.Lhs {
+						value := a.Rhs[0]
+						if len(a.Rhs) == len(a.Lhs) {
+							value = a.Rhs[i]
+						} else if i > 0 {
+							continue
+						}
+						by := types.ExprString(value)
+						if call, ok := value.(*ast.CallExpr); ok {
+							by = types.ExprString(call.Fun)
+						}
+						from[types.ExprString(lhs)] = append(from[types.ExprString(lhs)], by)
+					}
+				}
+				return true
+			})
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.CallExpr:
+					if name := types.ExprString(n.Fun); name != stateRetitler && name != "report."+stateRetitler {
+						return true
+					}
+					by := from[types.ExprString(n.Args[0])]
+					if !slices.Contains(by, "report.StateAtStartAlert") || slices.ContainsFunc(by, func(s string) bool {
+						return s != "report.StateAtStartAlert" && s != "report."+stateRetitler
+					}) {
+						problems = append(problems, fmt.Sprintf("%s: %s is given an alert not from StateAtStartAlert alone", src.fset.Position(n.Pos()), stateRetitler))
+					}
+				case *ast.ReturnStmt:
+					if fd.Name.Name == "present" && fd.Recv != nil && (len(n.Results) != 1 || types.ExprString(n.Results[0]) != "a") {
+						problems = append(problems, fmt.Sprintf("%s: present returns an alert it was not given", src.fset.Position(n.Pos())))
+					}
+				}
+				return true
+			})
 		}
 	}
 	return problems
@@ -162,19 +240,46 @@ func classRuleProblems(src source) (problems []string) {
 				continue
 			}
 			found = true
+			// kinds are the Kind constants compared with a.Kind.
+			kinds := map[*ast.Ident]bool{}
+			compared := func(exprs ...ast.Expr) {
+				for _, e := range exprs {
+					if id, ok := e.(*ast.Ident); ok && strings.HasPrefix(id.Name, "Kind") {
+						kinds[id] = true
+					}
+				}
+			}
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
 				switch n := n.(type) {
+				case *ast.SwitchStmt:
+					if n.Tag == nil || types.ExprString(n.Tag) != "a.Kind" {
+						return true
+					}
+					for _, clause := range n.Body.List {
+						compared(clause.(*ast.CaseClause).List...)
+					}
+				case *ast.BinaryExpr:
+					if types.ExprString(n.X) == "a.Kind" {
+						compared(n.Y)
+					}
+				case *ast.Ident:
+					if !kinds[n] && !slices.Contains([]string{"a", "near", "strings", "true", "false", "CapitalSafety", "Operational"}, n.Name) {
+						problems = append(problems, "Alert.Class reads "+n.Name+", which the audit does not probe")
+					}
 				case *ast.SelectorExpr:
 					if s := types.ExprString(n); s != "a.Kind" && s != "a.Key" && s != "strings.HasPrefix" {
 						problems = append(problems, "Alert.Class reads "+s+", which the audit does not probe")
 					}
+					return false // the selected names are judged with it
 				case *ast.CallExpr:
 					if s := types.ExprString(n.Fun); s != "strings.HasPrefix" {
 						problems = append(problems, "Alert.Class calls "+s+", which the audit does not probe")
 					}
 				case *ast.BasicLit:
 					v, _ := strconv.Unquote(n.Value)
-					if !slices.ContainsFunc(probedUnits, func(unit string) bool { return strings.HasPrefix(report.UnitFailedKey(unit, "i"), v) }) || !strings.HasPrefix(v, "unit-failed:ti-") {
+					probed := slices.ContainsFunc(probedUnits, func(unit string) bool { return strings.HasPrefix(report.UnitFailedKey(unit, "i"), v) })
+					whole := strings.HasSuffix(v, "@") || strings.HasSuffix(v, ".") || v == "unit-failed:ti-adapter"
+					if !probed || !whole {
 						problems = append(problems, "Alert.Class reads "+n.Value+", which the audit does not probe")
 					}
 				}
@@ -208,7 +313,11 @@ func alertKinds(t *testing.T, root string) map[string]map[report.Kind]bool {
 	for _, p := range append(rewrittenTitleProblems(events, events.consts()), classRuleProblems(events)...) {
 		t.Error(p)
 	}
-	for _, src := range []source{events, parseDir(t, filepath.Join(root, "cmd", "reporter"))} {
+	reporter := parseDir(t, filepath.Join(root, "cmd", "reporter"))
+	for _, p := range append(rewrittenSourceProblems(events), rewrittenSourceProblems(reporter)...) {
+		t.Error(p)
+	}
+	for _, src := range []source{events, reporter} {
 		for _, p := range addTitleKinds(out, src, events.consts()) {
 			t.Error(p)
 		}
@@ -252,10 +361,16 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 			cannot := func(n ast.Node, why string) {
 				problems = append(problems, fmt.Sprintf("%s: %s, which this audit cannot follow", src.fset.Position(n.Pos()), why))
 			}
+			var addressed []*ast.Ident
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.AssignStmt:
 					paired := len(n.Lhs) == len(n.Rhs)
+					for _, lhs := range n.Lhs {
+						if _, pointer := lhs.(*ast.StarExpr); pointer {
+							cannot(n, "a write through a pointer")
+						}
+					}
 					for i, lhs := range n.Lhs {
 						if paired {
 							bind(lhs, n.Rhs[i])
@@ -279,6 +394,14 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 							bind(name, nil)
 						}
 					}
+				case *ast.FuncDecl:
+					if n.Recv != nil {
+						for _, field := range n.Recv.List {
+							for _, name := range field.Names {
+								bind(name, nil)
+							}
+						}
+					}
 				case *ast.FuncType:
 					for _, list := range []*ast.FieldList{n.Params, n.Results} {
 						if list != nil {
@@ -293,10 +416,23 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 					bind(n.Key, nil)
 					bind(n.Value, nil)
 				case *ast.UnaryExpr:
-					if n.Op == token.AND {
-						if id, ok := n.X.(*ast.Ident); ok && id.Name == "kind" {
-							bind(id, nil)
+					if n.Op != token.AND {
+						return true
+					}
+					root := n.X
+				find:
+					for {
+						switch e := root.(type) {
+						case *ast.SelectorExpr:
+							root = e.X
+						case *ast.IndexExpr:
+							root = e.X
+						default:
+							break find
 						}
+					}
+					if id, ok := root.(*ast.Ident); ok {
+						addressed = append(addressed, id)
 					}
 				case *ast.CompositeLit:
 					if positionalAlert(n) {
@@ -305,6 +441,20 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 				}
 				return true
 			})
+			for _, id := range addressed {
+				for _, value := range locals[id.Name] {
+					if u, ok := value.(*ast.UnaryExpr); ok {
+						value = u.X
+					}
+					if lit, ok := value.(*ast.CompositeLit); ok && slices.ContainsFunc(lit.Elts, func(e ast.Expr) bool {
+						kv, ok := e.(*ast.KeyValueExpr)
+						return ok && types.ExprString(kv.Key) == "Kind"
+					}) {
+						cannot(id, "the address of an alert")
+					}
+				}
+				bind(id, nil)
+			}
 			kindsOf := func(e ast.Expr) []report.Kind {
 				if e == nil {
 					return []report.Kind{""}
@@ -362,8 +512,11 @@ func addTitleKinds(out map[string]map[report.Kind]bool, src source, reportConsts
 					if len(sources) > 0 {
 						entry, declared := rewrittenTitleKinds[format]
 						allowed := declared && !slices.ContainsFunc(sources, func(s string) bool { return !slices.Contains(entry.sources, s) })
+						if fd, ok := decl.(*ast.FuncDecl); slices.Contains(sources, parameterSource) && (!ok || fd.Name.Name != stateRetitler) {
+							allowed = false
+						}
 						if allowed {
-							own = append(slices.Clip(own), entry.kind)
+							own = slices.AppendSeq(slices.Clip(own), maps.Values(entry.builders))
 						} else {
 							own = append(slices.Clip(own), "")
 						}
@@ -592,12 +745,35 @@ import "github.com/richard-whittemore/TrendInvesting/internal/report"
 	a := report.Alert{Kind: report.KindRefusal}
 	a.Title, _ = g()
 }`,
+		"address of another name": `func f() report.Alert {
+	k := report.KindRefusal
+	set(&k)
+	return report.Alert{Kind: k, Title: "t"}
+}`,
+		"address of the alert": `func f() {
+	a := report.Alert{Kind: report.KindRefusal, Title: "t"}
+	mutate(&a)
+}`,
+		"pointer write": `func f(p *report.Alert) {
+	_ = report.Alert{Kind: report.KindRefusal, Title: "t"}
+	*p = other()
+}`,
+		"receiver": `func (kind myKind) alert() report.Alert {
+	if kind == "" {
+		kind = report.KindRefusal
+	}
+	return report.Alert{Kind: kind, Title: "t"}
+}`,
+		"parameter retitled as the state": `func f(a report.Alert) {
+	_ = "t"
+	a.Title = "%s: state at reporter start: %s"
+}`,
 		"unreadable title": `func f() report.Alert { return report.Alert{Kind: report.KindRefusal, Title: g()} }`,
 	} {
 		out := map[string]map[report.Kind]bool{}
 		events := parseDir(t, filepath.Join(repoRoot(t), "internal", "report"))
 		problems := addTitleKinds(out, parseSource(t, head+body), events.consts())
-		if len(problems) == 0 && !out["t"][""] {
+		if len(problems) == 0 && !out["t"][""] && !out["%s: state at reporter start: %s"][""] {
 			t.Errorf("%s: passed with kinds %v", name, out["t"])
 		}
 	}
@@ -649,6 +825,12 @@ func TestAHiddenClassIndexRowFails(t *testing.T) {
 		"```\n## Alert class index\n\n" + row + "\n```\n",
 		"## Alert class index\n\n<details>\n" + row + "\n",
 		"## Alert class index\n\n    " + row + "\n",
+		"A stray ` tick.\n\n<!-- ` hidden\n## Alert class index\n\n" + row + "\n-->\n",
+		"~~~~~~\n## Alert class index\n\n" + row + "\n",
+		"````\n```\n## Alert class index\n\n" + row + "\n",
+		"<details>\n\n## Alert class index\n\n" + row + "\n",
+		"### Alert class index\n\n" + row + "\n\n## Alert class index\n\n" + strings.Replace(row, "capital-safety", "operational", 1) + "\n",
+		"## Alert class index\n\n" + row + "\n\n## Alert class index\n",
 	} {
 		if got := classIndexProblems(manual, kinds); len(got) == 0 {
 			t.Errorf("passed: %q", manual)
@@ -661,6 +843,10 @@ func TestAClassRuleTheProbeDoesNotCoverFails(t *testing.T) {
 		`if a.Severity == 1 { return "x" }; return "y"`,
 		`if strings.HasPrefix(a.Key, "unit-failed:ti-new") { return "x" }; return "y"`,
 		`if isTrading(a.Key) { return "x" }; return "y"`,
+		`if strings.HasPrefix(a.Key, newUnit) { return "x" }; return "y"`,
+		`if a.Key == reporterKey { return "x" }; return "y"`,
+		`for _, p := range units { if strings.HasPrefix(a.Key, p) { return "x" } }; return "y"`,
+		`if strings.HasPrefix(a.Key, "unit-failed:ti-g") { return "x" }; return "y"`,
 	} {
 		src := parseSource(t, "package report\n\nfunc (a Alert) Class(near bool) Class { "+body+" }\n")
 		if got := classRuleProblems(src); len(got) == 0 {
@@ -669,5 +855,20 @@ func TestAClassRuleTheProbeDoesNotCoverFails(t *testing.T) {
 	}
 	if got := classRuleProblems(parseDir(t, filepath.Join(repoRoot(t), "internal", "report"))); len(got) != 0 {
 		t.Errorf("the program's own rule: %q", got)
+	}
+}
+
+func TestARewrittenSourceTheCodeDoesNotBearOutFails(t *testing.T) {
+	src := parseSource(t, `package main
+
+func f() {
+	a := somethingElse()
+	a, _ = report.WithFailedUnits(a, false, nil)
+}
+
+func (g gatewayTarget) present(a report.Alert) report.Alert { return other() }
+`)
+	if got := rewrittenSourceProblems(src); len(got) != 2 {
+		t.Errorf("problems %q; want the caller and present", got)
 	}
 }
