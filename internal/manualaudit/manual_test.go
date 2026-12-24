@@ -888,18 +888,33 @@ func TestEveryAlertTitleIsExplainedInExactlyOneRow(t *testing.T) {
 // of its rows that alertRowHasClass refuses.
 func classIndexOf(manual string) (classIndex chapter, problems []string) {
 	classIndex = chapter{name: "alert class index"}
-	_, index, found := strings.Cut(manual, "## Alert class index\n")
+	before, index, found := strings.Cut(manual, "## Alert class index\n")
 	if !found {
 		return classIndex, []string{"missing alert class index"}
 	}
+	// A comment or fence would hide rows from the reader of the rendered page.
+	if open := codeSpan.ReplaceAllString(before, ""); strings.LastIndex(open, "<!--") > strings.LastIndex(open, "-->") {
+		problems = append(problems, "the alert class index begins inside an HTML comment")
+	}
+	if (strings.Count(before, "```")+strings.Count(before, "~~~"))%2 != 0 {
+		problems = append(problems, "the alert class index begins inside a code fence")
+	}
 	index, _, _ = strings.Cut(index, "\n## ")
 	for _, line := range strings.Split(index, "\n") {
+		text := strings.TrimSpace(line)
+		if strings.HasPrefix(text, "```") || strings.HasPrefix(text, "~~~") || strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+			problems = append(problems, "the alert class index holds a code block: "+line)
+		}
 		header := line == "| Alert text | Paging class |" || line == "| --- | --- |"
-		if strings.Contains(line, "|") && !header {
+		switch {
+		case header:
+		case strings.Contains(line, "|"):
 			classIndex.rows = append(classIndex.rows, line)
 			if !alertRowHasClass(line) {
 				problems = append(problems, "alert row without a class: "+line)
 			}
+		case !plainMarkup(line):
+			problems = append(problems, "the alert class index holds markup that can hide rows: "+line)
 		}
 	}
 	return classIndex, problems
@@ -1333,10 +1348,12 @@ func alerts(account string) Alert {
 // written, and with simple markup removed (an HTML comment or tag, which only
 // a code span can hold here, and an inline link target). A class name is looked
 // for in each reading's letters alone, and a row is refused if either reading
-// names one.
+// names one. Only ASCII spellings are looked for, so a letter outside ASCII,
+// which could look like one of them, is refused in the class cell and in the
+// alert cell outside code spans.
 func alertRowHasClass(row string) bool {
 	c := cells(row)
-	if len(c) != 2 || !plainMarkup(c[0]) || !plainMarkup(c[1]) || namesPagingClass(c[0]) || saysClass(c[0]) {
+	if len(c) != 2 || !plainMarkup(c[0]) || !plainMarkup(c[1]) || foreignLetter(codeSpan.ReplaceAllString(c[0], "")) || foreignLetter(c[1]) || namesPagingClass(c[0]) || saysClass(c[0]) {
 		return false
 	}
 	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
@@ -1363,9 +1380,9 @@ var (
 )
 
 // plainLink is the one link form an index cell may hold: text with no markup
-// of its own and a destination with no space, quote, parenthesis, angle
-// bracket or backslash.
-var plainLink = regexp.MustCompile("^\\[[^\\[\\]<`\\\\]*\\]\\([A-Za-z0-9._/#%:@=&+~-]*\\)")
+// of its own and a destination of ASCII letters, digits and ._/#%:=+~- only,
+// so it holds no character reference.
+var plainLink = regexp.MustCompile("^\\[[^\\[\\]<`\\\\]*\\]\\([A-Za-z0-9._/#%:=+~-]*\\)")
 
 // plainMarkup reports a cell whose markup cannot hide part of what it renders:
 // outside code spans, which render as written, it holds no "<" (an HTML tag,
@@ -1408,6 +1425,11 @@ func plainMarkup(cell string) bool {
 		}
 	}
 	return true
+}
+
+// foreignLetter reports a letter outside ASCII, HTML entities decoded.
+func foreignLetter(text string) bool {
+	return strings.ContainsFunc(html.UnescapeString(text), func(r rune) bool { return r > unicode.MaxASCII && unicode.IsLetter(r) })
 }
 
 // backticks is the length of the run of backticks text begins with.
@@ -1556,6 +1578,11 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"| `alert` oper<b title=\"x>y\"></b>ational | Class: capital-safety |",
 		"| `alert` [oper](x(y)z)ational | Class: capital-safety |",
 		"| `alert` \\`<b title=\"x>y\">` | Class: capital-safety |",
+		"| `alert` | Class: operational. [capital-](a&#41b)safety |",
+		"| `alert` [Cl](a&#41b)ass: urgent | Class: operational |",
+		"| `alert` | Class: operational. Really \u0441apital-safety |",
+		"| `alert` | Class: operational. Really `\u0441apital-safety` |",
+		"| `alert` \uff4fperational | Class: capital-safety |",
 	} {
 		if alertRowHasClass(row) {
 			t.Errorf("accepted a malformed row: %s", row)
