@@ -115,11 +115,11 @@ It cannot tell you whether IBKR received it. Check even if no alert arrived.
    had been sold when the alarm was raised: it came from a reading during the
    day, and the latest full IBKR snapshot was too old to size the sale. **First
    look for "sale back to 98% released for sending"** with the alarm's alert
-   or just after it. Without the alerts, a SPY `released` sell row in
-   `journal-query orders <log>` after the alarm's record may be the sale, but
-   that row alone does not say which sale it belongs to: do not take it as
-   the sale back to 98% unless its client order ID matches the one in the
-   full alert or at IBKR ([check IBKR first](#before-you-intervene)).
+   or just after it. Without the alerts, `journal-query orders <log>` cannot
+   tell you whether the sale went: a `released` SPY sell row does not say
+   which sale it belongs to, so do not take one as the sale back to 98%.
+   [Check IBKR first](#before-you-intervene) and recalculate from IBKR's
+   holding.
    The adapter takes one extra full snapshot at once. The program
    can sell from it during the session. If no release alert arrived, read the adapter's
    journal (`journalctl -u ti-adapter-boost | grep 'extra full snapshot'`):
