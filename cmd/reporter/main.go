@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -227,6 +228,9 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
+	// The delivery records as loaded, before this firing delivers anything:
+	// a close-retry record is judged against these (closeForgotten).
+	seenAtLoad := maps.Clone(seen)
 	// A maintenance window is open for this firing only if it was open when
 	// the firing started and is still open at the moment of each decision it
 	// holds (windowNow, asked at that moment with the clock at that moment):
@@ -475,7 +479,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		failures = append(failures, err)
 	}
 	// A forgotten alert closes its issue, so its next incident is a new one.
-	if err := closeForgotten(senders, forgotten, seen, sent, repeats); err != nil {
+	if err := closeForgotten(senders, forgotten, seenAtLoad, seen, sent, repeats); err != nil {
 		failures = append(failures, err)
 	}
 	if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {

@@ -1385,20 +1385,28 @@ the alert resolves:
   the issue then gets a reminder in the first firing in which the channel
   works, and every reminder says "still failing since" the new report, not the
   first one;
-- a broken history that is whole again, or a restored-log alert whose folder
-  no longer holds a newer log, closes its issue at the end of the firing that
-  finds it so, so the same fault arising again opens a new issue that
-  notifies you. If GitHub refuses that close, it is tried again at the end
-  of each of the next firings, whether or not the fault is back; after 3
-  firings it is given up, and the fault's next incident opens a new issue
-  that begins by naming the earlier one, left open, for you to close by
-  hand. Only a close GitHub was asked to make and refused counts toward the
-  3; a firing in which GitHub could not be reached, or had no time left, does
-  not. A retry record in the state file that names any other alert (an
-  engine-state incident, say) or an alert this channel has no record of
-  delivering is refused: it closes nothing, the alerts are still sent, and
-  the firing fails with "the close-retry record ... is refused" until the
-  state file is moved aside as the troubleshooting table says.
+- a broken history that is whole again, a restored-log alert whose folder
+  no longer holds a newer log, an incomplete-read page whose adapter record
+  is gone (the read completed), and an unreadable-record notice whose record
+  can be read again close their issues at the end of the firing that finds
+  them so, so the same fault arising again opens a new issue that notifies
+  you. If GitHub refuses that close, it is tried again at the end of each of
+  the next firings, whether or not the fault is back; after 3 firings it is
+  given up, and the fault's next incident opens a new issue that begins by
+  naming the earlier one, left open, for you to close by hand. Only a close
+  GitHub was asked to make and refused counts toward the 3; a firing in which
+  GitHub could not be reached, or had no time left, does not. Only these four
+  kinds of alert have their closes retried. A retry record in the state file
+  that names any other alert (an engine-state incident, say), an alert this
+  channel had no record of delivering when the firing began, or a count other
+  than 0, 1 or 2 is refused: it closes nothing, the alerts are still sent,
+  and the firing fails with "the close-retry record ... is refused" until the
+  state file is moved aside as the troubleshooting table says. A delivery
+  made in the same firing does not make such a record valid. One case cannot
+  be caught: if a firing is stopped after saving a new delivery of the alert
+  a damaged record names and before it checks the record, the next firing
+  takes the record as a real retry and closes that new issue, and the firing
+  after that opens another issue for the same alert.
 
 **Design note: a resolved issue leaves the `alert` label.** When the reporter
 resolves an issue it gives it the label `alert-resolved` and takes the `alert`
@@ -3102,7 +3110,7 @@ the other cards are unaffected.
 | "github-issues: more than 1000 issues carry the alert label, so the list of alert issues is incomplete and none is written ..." | The channel fails every firing and writes nothing, since an issue it could not see would be opened twice. ntfy still receives each alert, and Pushover follows the paging policy, but each such firing fails the reporter's unit (its failure page) and sends no outside heartbeat ping. The reporter takes the `alert` label off every issue it resolves (and adds `alert-resolved`), so what fills the list is issues you closed by hand, and single-event alerts you have read | Remove the `alert` label only from closed alert issues whose incident is over, such as a single-event alert you have read (filter `label:alert is:closed`, select, Label), until fewer than 1,000 carry it. Leave the label on an issue you closed by hand while its alert still repeats (not yet acknowledged): without it the reporter cannot see that issue |
 | "github-issues: issue has more than 1000 comments, so whether this delivery was made cannot be told and nothing is written" | That issue takes no more comments, so its repeats and reminders fail on GitHub every firing; Pushover and ntfy still get them, but each such firing fails the reporter's unit (its failure page) and sends no outside heartbeat ping | If the phone shows `[redacted]`, [find the full key on the server](#account-numbers-on-the-phone). Run `operator acknowledge` with the full key to stop repeats. The issue then closes, with no closing comment and with its `alert` label taken off, and the alert's next incident opens a new issue that does not name it (find the closed one by the label `alert-resolved`) |
 | "github-issues: resolve: ... (given up after 3 firings: the next incident opens a fresh issue)" | GitHub refused, three firings running, to close the issue of a broken history made whole or a restored log cleared. The reporter stops trying, so the fault's next incident is not held back: it opens a new issue that names the old one | Close the issue it names by hand |
-| "github-issues: the close-retry record github-issues\|close-tries:<key> is refused: it names no alert of a forgotten family that this channel delivered, so it closes nothing" | The state file holds a record to retry closing an issue that the reporter never writes: it names an alert outside the families whose close is retried (a broken history, a restored log, an incomplete read), such as an engine-state incident, or an alert this channel has no record of delivering. The state file is damaged. The record closes nothing and is kept, every alert is still sent, and every firing fails naming it, so the reporter's unit fails (its failure page) and no outside heartbeat ping is sent | Move the state file aside, as in the row "the state file is unreadable and is not reset" below: `sudo -u ti-trader mv /var/lib/trend-investing/reports/boost.reporter.json /var/lib/trend-investing/reports/boost.reporter.json.bad`. The next firing starts a new state file and pages, once per channel, the state at reporter start and every open alert; they then repeat until acknowledged. Keep the moved file for diagnosis |
+| "github-issues: the close-retry record github-issues\|close-tries: of family <family> (key hash <hash>) is refused: it names no alert of a forgotten family that this channel delivered before this firing, or its count is not one the reporter writes, so it closes nothing" (or "of an unknown family") | The state file holds a record to retry closing an issue that the reporter never writes: it names an alert outside the families whose close is retried (a broken history, a restored log, an incomplete read, an unreadable incomplete-read record), such as an engine-state incident, or an alert this channel had no record of delivering when the firing began, or its count of tries is not 0, 1 or 2. The record's key is never printed, since it can hold an account number: `<family>` is shown only when it is one of those four, and `<hash>` is the first 12 characters of the key's SHA-256. The state file is damaged. The record closes nothing and is kept, every alert is still sent, and every firing fails naming it, so the reporter's unit fails (its failure page) and no outside heartbeat ping is sent | Move the failing instance's state file aside to a name of its own, so no earlier moved file is overwritten. INSTANCE is the failing unit's instance (`boost` for `ti-reporter@boost`, `trad-ira` for `ti-reporter@trad-ira`), whose state file is `INSTANCE.reporter.json`: `sudo -u ti-trader mv -n /var/lib/trend-investing/reports/INSTANCE.reporter.json /var/lib/trend-investing/reports/INSTANCE.reporter.json.bad-$(date -u +%Y%m%dT%H%M%SZ)`, then `sudo ls -l /var/lib/trend-investing/reports/` to check that the `.bad-` file is there and `INSTANCE.reporter.json` is gone (if it is still there, the move did not happen: run it again a second later). The next firing starts a new state file and pages, once per channel, the state at reporter start and every open alert; they then repeat until acknowledged. Keep the moved file for diagnosis |
 | "github-issues: GitHub's listing named an issue without its number or its state" | GitHub's answer was not one the reporter can trust, so nothing is written to GitHub that firing | Usually clears at the next firing; if it persists, check `TI_GITHUB_API_URL` points at GitHub's API |
 | "github-issues: GitHub did not name the token's user", or "github-issues: GitHub named a comment without its author, so whether this delivery was made cannot be told and nothing is written" | The reporter cannot tell its own comments from others', so a delivery that must check them (a repeat, a reminder, a close, or a first delivery whose earlier issue is closed) writes nothing; the token's user is asked once a firing, so every such delivery that firing fails at once. A first delivery with no earlier issue still opens its issue | Usually clears at the next firing; if it persists, check `TI_GITHUB_API_URL` points at GitHub's API |
 | "ntfy: server answered 403 Forbidden" (or another status), "pushover: server answered 400 Bad Request", "pushover: the answer did not acknowledge the message", or "post failed" | That channel failed, so the alert is not delivered, even if the other channel took it. Only the failed channel is retried, at every firing, until it takes the alert | A wrong topic, server, token or user key: correct `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN` or `TI_PUSHOVER_USER_KEY` in `secrets.env`. A network fault clears by itself |

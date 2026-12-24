@@ -391,23 +391,45 @@ func unclosedKey(key string, n int) string {
 func closeTriesKey(key string) string { return channelKey(issuesChannel, "close-tries:"+key) }
 
 // closeRetried reports whether key is of a family closeForgotten is given,
-// the only alerts whose close is retried: an account's history-unavailable
-// and restored-log-newer alerts and an instance's incomplete-read pages and
-// unreadable-record notice (report's KeyPrefix functions). It goes by family,
-// not by account, since a retry outlives the firing that forgot the alert.
+// the only alerts whose close is retried (ADR 0019, "Alerting": once per
+// incident): an account's history-unavailable and restored-log-newer alerts
+// and an instance's incomplete-read pages and unreadable-record notice. It
+// goes by family, not by account, since a retry outlives the firing that
+// forgot the alert.
 func closeRetried(key string) bool {
+	return retriedFamily(key) != ""
+}
+
+// retriedFamily is the family name of key when it is one closeRetried
+// accepts, and "" otherwise, so a caller may print it: it is never text the
+// key brought.
+func retriedFamily(key string) string {
 	for _, family := range []string{
 		report.HistoryUnavailableKeyPrefix(""), report.RestoredLogNewerKeyPrefix(""),
 		report.IncompleteReadKeyPrefix(""), report.IncompleteReadUnreadableKeyPrefix(""),
 	} {
-		// Each prefix of an empty account or instance ends at the family's
-		// first colon: "history-unavailable:", "incomplete-read:".
+		// Cutting the empty-account prefix at its first colon leaves the
+		// family's name, whatever delimiters follow it
+		// ("incomplete-read::" gives "incomplete-read").
 		name, _, _ := strings.Cut(family, ":")
 		if strings.HasPrefix(key, name+":") {
-			return true
+			return name
 		}
 	}
-	return false
+	return ""
+}
+
+// refusedCloseRetry names a refused close-retry record of key by its fixed
+// prefix, its family when closeRetried accepts it, and the first 12
+// characters of keyHash(key): never the key's own text, which a damaged
+// state can fill with an account number or a receipt
+// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+func refusedCloseRetry(key string) string {
+	family := "an unknown family"
+	if name := retriedFamily(key); name != "" {
+		family = "family " + name
+	}
+	return fmt.Sprintf("%s of %s (key hash %s)", closeTriesKey(""), family, keyHash(key)[:12])
 }
 
 // open is an alert's first delivery: a new issue, unless the newest issue of
@@ -588,8 +610,10 @@ func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]
 // not counted. After maxCloseTries the record is dropped all the same and
 // the issue's number is recorded as unclosed (unclosedKey), so the next
 // incident opens a fresh issue that names the one left open, and an
-// unfinished close never suppresses it.
-func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) error {
+// unfinished close never suppresses it. loaded is the delivery records as the
+// firing loaded them, before any delivery; a close-retry record is taken only
+// for an alert in both loaded and seen.
+func closeForgotten(senders []sender, prefixes []string, loaded, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) error {
 	var failures []error
 	for _, s := range senders {
 		r, ok := s.(*issuesSender)
@@ -608,16 +632,23 @@ func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, s
 			if !ok {
 				continue
 			}
-			// Only a forgotten family's close is ever retried, and only of
-			// an alert this tracker took: any other record (a damaged
+			// Only a forgotten family's close is ever retried, only of an
+			// alert this tracker took before the firing began, and only
+			// with a count its writer leaves: any other record (a damaged
 			// state naming another family's incident, an engine-state
 			// halt say) would close that unacknowledged incident's issue,
 			// so it is refused, kept and closes nothing, and the alerts
-			// are still delivered (ADR 0019, "Alerting"). A forgotten
-			// family's retry closes its issue even while its fault is back,
-			// as every retry does; the next firing opens a new issue.
-			if !closeRetried(key) || !seen[channelKey(s.name(), key)] {
-				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: it names no alert of a forgotten family that this channel delivered, so it closes nothing", s.name(), k))
+			// are still delivered (ADR 0019, "Alerting"). The delivery
+			// record is judged as loaded, so this firing's own delivery of
+			// the key cannot vouch for the record. Known limit: a firing
+			// stopped after saving that delivery and before this check
+			// leaves a state that cannot be told from a legitimate retry,
+			// so the next firing closes that issue. A forgotten family's
+			// retry closes its issue even while its fault is back, as
+			// every retry does; the next firing opens a new issue.
+			delivered := channelKey(s.name(), key)
+			if count := repeats[k]; !closeRetried(key) || !loaded[delivered] || !seen[delivered] || count < 0 || count >= maxCloseTries {
+				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: it names no alert of a forgotten family that this channel delivered before this firing, or its count is not one the reporter writes, so it closes nothing", s.name(), refusedCloseRetry(key)))
 				continue
 			}
 			due[key] = true
