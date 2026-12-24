@@ -861,7 +861,7 @@ func TestAMarginAlarmWithNoRatioSaysWhy(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("alerts = %+v", got)
 	}
-	for i, want := range []string{"could not read Excess Liquidity or net liquidation, at least 30 minutes after", "last reading: 2024-01-02T20:00:00Z", "net liquidation of -1.00, zero or less"} {
+	for i, want := range []string{"could not read Excess Liquidity or net liquidation, stamped at least 30 minutes after", "last reading: 2024-01-02T20:00:00Z", "net liquidation of -1.00, zero or less"} {
 		if !contains(got[i].Body, want) || got[i].Severity != report.Urgent {
 			t.Errorf("alert %d = %q, want %q at urgent", i, got[i].Body, want)
 		}
