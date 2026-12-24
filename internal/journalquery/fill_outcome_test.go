@@ -1,6 +1,7 @@
 package journalquery_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -82,5 +83,17 @@ func TestFillsNeverInferAcceptanceFromUncertainEvidence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAMarkWhosePayloadDoesNotReadIsNotReadStrictly: a known-version mark
+// whose payload is not valid JSON is refused at once, never read field by
+// field without end (fail closed, AGENTS.md; ADR 0027).
+func TestAMarkWhosePayloadDoesNotReadIsNotReadStrictly(t *testing.T) {
+	for _, version := range []uint32{event.InputRefusedSchemaVersion, event.InputProcessingFailedVersion} {
+		mark := event.Envelope{Type: event.InputRefusedEventType, SchemaVersion: version, CausationID: "in", Payload: json.RawMessage(`{!`)}
+		if why := journalquery.UndeclaredMark(mark, "in"); why == "" {
+			t.Errorf("version %d: a payload that does not read is read strictly", version)
+		}
 	}
 }

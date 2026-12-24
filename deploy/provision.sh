@@ -1,7 +1,7 @@
 #!/bin/bash
 # Idempotent provisioning for the Trend Investing server (Ubuntu 24.04 LTS,
 # x86_64, a Lightsail VM), or for the Mac mini's container (TI_TARGET below).
-# Safe to run again after any partial failure.
+# Check for unfinished installs before retrying (docs/manual/server.md, Installing a build).
 #
 #   sudo deploy/provision.sh base       users, packages, automatic updates, Tailscale binaries
 #   sudo deploy/provision.sh clock      enable time syncing and refuse to finish unless the clock is good
@@ -57,6 +57,7 @@ rehearsal=${TI_REHEARSAL:-0}
 target=${TI_TARGET:-lightsail}
 etc=/etc/trend-investing
 unit_dir=/etc/systemd/system
+releases=/opt/trend-investing/releases
 gateway_home=/var/lib/ti-gateway
 # Absolute, because the vendor installers run from "/" (cd / && runuser ...).
 dl_cache=${TI_DOWNLOAD_CACHE-/var/cache/trend-investing}
@@ -648,15 +649,13 @@ elf_machine() {
   od -An -tu2 -j18 -N2 "$1" | tr -d ' \n'
 }
 
-# require_native_programs DIST: refuses, before anything is installed, if a
-# Go program in DIST is not an ELF file for this machine's architecture
-# (dist/ built for the other machine: deploy/build-engine.sh builds
-# linux/amd64 for Lightsail, linux/arm64 with --arch arm64 for the Mac mini).
-# Includes ti-engine, installed atomically by services (docs/manual/server.md,
-# "Installing a build").
+# Check each private copy in COPY for the target ELF architecture, including
+# ti-engine. Name its DIST path on refusal (deploy/build-engine.sh builds
+# linux/amd64 for Lightsail and linux/arm64 for the Mac mini with --arch arm64,
+# docs/manual/server.md, Installing a build).
 require_native_programs() {
   # PROGRAMS is required: the caller reads it from ti-release's one list.
-  local dist=$1 programs=$2 machine want b got
+  local copy=$1 programs=$2 dist=$3 machine want b got
   machine=$(uname -m)
   case $machine in
     x86_64) want=62 ;;
@@ -664,8 +663,8 @@ require_native_programs() {
     *) die "no Go build for $machine; not installing" ;;
   esac
   for b in $programs; do
-    test -f "$dist/$b" || continue
-    got=$(elf_machine "$dist/$b")
+    test -f "$copy/$b" || continue
+    got=$(elf_machine "$copy/$b")
     test "$got" = "$want" || die "$dist/$b is not a Linux program for this machine ($machine; its ELF machine is ${got:-none, not ELF}): build it with deploy/build-engine.sh for this machine and copy dist/ again; nothing installed"
   done
 }
@@ -842,7 +841,75 @@ gateway_guard_install() {
   systemctl daemon-reload
 }
 
+# Release only this install's files (docs/manual/server.md, Installing a
+# build). The paths must outlive step_services' locals for the EXIT trap.
+cleanup_services() {
+  require_install_lock || return 1
+  if test -n "$staged_program"; then rm -f "$staged_program"; fi
+  if test -n "$snapshot"; then rm -rf "$snapshot"; fi
+  require_install_lock || return 1
+  rm -f "$lock/pid" && rmdir "$lock"
+}
+
+# Check before touching scratch and again before unlinking the pid. A
+# manual takeover can happen during cleanup (server.md, Installing a build).
+require_install_lock() {
+  if test -L "$lock" || test ! -f "$lock/pid" || test -L "$lock/pid" || ! printf '%s\n' "$$" | cmp -s - "$lock/pid"; then
+    log "ALERT: cannot confirm ownership of $lock; leaving it in place. Check both installers with sudo ti-release --status"
+    return 1
+  fi
+}
+
+# Read a pointer exactly as ti-release writes it (server.md, Installing a
+# release). A failed read, even one that returned a plausible tag, is fatal.
+release_pointer() {
+  local name
+  test ! -L "$1" && valid_build_identity "$1" && name=$(cat "$1") || return 1
+  printf '%s\n' "$name" | cmp -s - "$1" || return 1
+  if test "$name" != initial; then
+    [[ $name =~ ^v[0-9][A-Za-z0-9._-]*$ && $name != *..* ]] || return 1
+  fi
+  printf '%s\n' "$name"
+}
+
+# Recheck the source after the last copy, including files absent on the
+# first pass (server.md, Installing a build).
+check_build_copy() {
+  if test -f "$1" || test -f "$2"; then
+    cmp -s "$1" "$2" || die "$1 changed while copying the build; finish staging it and retry; nothing installed"
+  fi
+}
+
+# Publish one checked executable under the shared lock. The reserved name
+# beside it is reused after an interruption (server.md, Installing a build).
+publish_program() {
+  local name=$1 bin=$2 stamp=${3:-} stage=$2/.$1.services
+  test ! -d "$bin/$name" || die "cannot replace directory $bin/$name"
+  rm -f "$stage" || die "cannot clear $stage"
+  staged_program=$stage
+  install -m 0755 "$snapshot/$name" "$stage" || die "could not stage $name; $name unchanged"
+  cmp -s "$snapshot/$name" "$stage" || die "staged $name differs from the private copy; $name unchanged"
+  # The lock excludes ti-release. The installed engine and BUILD must still
+  # match the checked operator before it can write approvals (ADR 0027 §6).
+  if test "$name" = operator; then
+    local installed
+    if ! installed=$(build_stamp "$bin/ti-engine") || test "$installed" != "$stamp" ||
+      ! valid_build_identity "$bin/BUILD" || ! installed=$(cat "$bin/BUILD") || test "$installed" != "$stamp"; then
+      die "the installed engine or $bin/BUILD changed during this run; operator unchanged (docs/manual/server.md, Installing a build)"
+    fi
+  fi
+  sync -- "$stage" || die "could not sync staged $name; $name unchanged"
+  mv -f "$stage" "$bin/$name" || die "could not replace $name"
+  staged_program=''
+  sync -- "$bin" || die "could not sync installed $name"
+}
+
 step_services() {
+  local dist=${TI_DIST:-$here/../dist} bin=/opt/trend-investing/bin b
+  # The default dist can be absent on a server provisioned without a build.
+  if test -n "${TI_DIST:-}" || test -e "$dist"; then
+    dist=$(CDPATH='' cd -P -- "$dist" && pwd -P) || die "cannot resolve the build directory; nothing installed"
+  fi
   # Refuse transitions and failed queries before any writes
   # (docs/manual/server.md, Installing a build). Rehearsals have no systemd.
   if test "$rehearsal" != 1; then
@@ -855,10 +922,37 @@ step_services() {
 $busy"
     fi
   fi
-  # Release-managed builds are installed through ti-release
-  # (docs/manual/server.md, Installing a build).
-  local current=/opt/trend-investing/releases/current
-  local dist=${TI_DIST:-$here/../dist} b
+  # Serialize with ti-release even on the first install. New parents must
+  # be traversable by service users (server.md, Installing a build).
+  local current='' previous='' mark
+  lock=$releases/.lock snapshot='' staged_program=''
+  (umask 022; mkdir -p "$releases") || die "cannot create $releases; nothing installed"
+  mkdir "$lock" 2>/dev/null || die "cannot take $lock; check for ti-release or provision.sh with sudo ti-release --status; nothing installed"
+  trap cleanup_services EXIT
+  printf '%s\n' "$$" | tee "$lock/pid" >/dev/null || die "cannot record the holder of $lock; nothing installed"
+  # A release moves programs before recording both pointers. Only ti-release
+  # can finish that operation (server.md, If a release fails part way).
+  for mark in installing .engine-before/pending .replaced; do
+    if test -e "$releases/$mark" || test -L "$releases/$mark"; then
+      die "unfinished release ($releases/$mark); run sudo ti-release --status and finish the release first; nothing installed"
+    fi
+  done
+  if test -e "$releases/current" || test -L "$releases/current"; then
+    current=$(release_pointer "$releases/current") || die "cannot verify releases/current; run sudo ti-release --status; nothing installed"
+  fi
+  if test -z "$current"; then
+    # An empty release tree (apart from our lock) is a first install.
+    # A missing pointer beside a saved release cannot mean first install.
+    local other
+    other=$(find "$releases" -mindepth 1 -maxdepth 1 ! -name .lock -print -quit) ||
+      die "cannot inspect $releases; nothing installed"
+    test -z "$other" || die "missing releases/current but found $other; run sudo ti-release --status; nothing installed"
+  elif test -e "$releases/previous" || test -L "$releases/previous"; then
+    previous=$(release_pointer "$releases/previous") || die "cannot verify releases/previous; run sudo ti-release --status; nothing installed"
+    if test "$current" = "$previous"; then
+      die "inconsistent releases/current and previous; run sudo ti-release --status; nothing installed"
+    fi
+  fi
   # The programs a release carries are ti-release's one list (server.md,
   # Installing a release); on a release-managed server ti-release installs
   # every one the installed release carries. A release saved by an older
@@ -885,25 +979,63 @@ $busy"
   done <<<"$list"
   release_programs=${release_programs# }
   local programs=$release_programs
-  if test -e "$current"; then
-    local sums
-    sums=/opt/trend-investing/releases/$(cat "$current")/checksums.txt
-    test -f "$sums" || die "releases/current names $(cat "$current"), whose $sums is missing; run sudo ti-release --status; nothing installed"
+  if test -n "$current"; then
+    local kept carried=''
+    test ! -L "$releases/$current" || die "linked release directory for $current; nothing installed"
+    kept=$("$here/release.sh" --programs "$releases/$current") || die "cannot verify release $current; run sudo ti-release --status; nothing installed"
+    while read -r entry class; do
+      test -n "$entry" || die "empty release inventory for $current; nothing installed"
+      carried="$carried $entry"
+    done <<<"$kept"
     programs=
     for b in $release_programs; do
-      case " $engine_programs " in *" $b "*) continue ;; esac
-      if ! awk -v f="$b" '$2 == f { found = 1 } END { exit !found }' "$sums" || test ! -f "$(dirname "$sums")/$b"; then programs="$programs $b"; fi
+      case "$engine_programs$carried " in *" $b "*) continue ;; esac
+      programs="$programs $b"
     done
     programs=${programs# }
   fi
-  # Only the programs services installs are checked.
-  if test -n "$programs"; then require_native_programs "$dist" "$programs"; fi
+  # build-engine.sh withdraws BUILD first and publishes it last. Check it
+  # around the whole copy. Hash the selected files before copying any of
+  # them, including helpers a writer could replace before their turn
+  # (server.md, Installing a build).
+  snapshot=$(mktemp -d "$lock/build.XXXXXXXX") || die "cannot make a private build copy; nothing installed"
+  if test -n "$programs" && test -f "$dist/BUILD"; then
+    cp "$dist/BUILD" "$snapshot/BUILD" || die "cannot copy $dist/BUILD; nothing installed"
+  fi
+  local data_job=${TI_DATA_BUILD:-$dist/ti-data} before after
+  local inputs=()
+  for b in $programs; do
+    if test -f "$dist/$b"; then inputs+=("$b"); fi
+  done
+  local selected_go="${inputs[*]:-}"
+  if test "$data_job" = "$dist/ti-data" && test -f "$data_job"; then inputs+=(ti-data); fi
+  if test -n "${inputs[0]:-}"; then
+    before=$(cd -- "$dist" && sha256sum "${inputs[@]}") || die "cannot checksum $dist; nothing installed"
+    for b in "${inputs[@]}"; do
+      cp "$dist/$b" "$snapshot/$b" || die "cannot copy $dist/$b; nothing installed"
+    done
+    after=$(cd -- "$snapshot" && sha256sum "${inputs[@]}") || die "cannot checksum private build; nothing installed"
+    if test -z "$before" || test "$before" != "$after"; then
+      die "build changed while copying $dist; nothing installed"
+    fi
+  fi
+  if test "$data_job" != "$dist/ti-data" && test -f "$data_job"; then
+    cp "$data_job" "$snapshot/ti-data" || die "cannot copy $data_job; nothing installed"
+  fi
+  check_build_copy "$data_job" "$snapshot/ti-data"
+  for b in $programs; do check_build_copy "$dist/$b" "$snapshot/$b"; done
+  if test -n "$programs"; then
+    check_build_copy "$dist/BUILD" "$snapshot/BUILD"
+    require_native_programs "$snapshot" "$programs" "$dist"
+  fi
+  if test -n "$selected_go"; then
+    valid_build_identity "$snapshot/BUILD" || die "no valid BUILD in $dist for $selected_go; deploy/build-engine.sh writes it"
+  fi
   # Validate identities before installation (docs/manual/server.md, Installing a build).
-  local bin=/opt/trend-investing/bin old_build=none new_build=
-  if ! test -e "$current" && test -f "$dist/ti-engine"; then
-    valid_build_identity "$dist/BUILD" || die "ti-engine in $dist has no valid BUILD; deploy/build-engine.sh writes it"
-    new_build=$(cat "$dist/BUILD")
-    LC_ALL=C grep -aqF -- "$new_build" "$dist/ti-engine" || die "ti-engine in $dist was not built as $new_build; copy the whole build again"
+  local old_build=none new_build=
+  if test -z "$current" && test -f "$snapshot/ti-engine"; then
+    new_build=$(cat "$snapshot/BUILD") || die "cannot read the private BUILD; nothing installed"
+    LC_ALL=C grep -aqF -- "$new_build" "$snapshot/ti-engine" || die "ti-engine in $dist was not built as $new_build; copy the whole build again"
     if test -f "$bin/BUILD"; then
       valid_build_identity "$bin/BUILD" || die "invalid build identity in $bin/BUILD"
       old_build=$(cat "$bin/BUILD")
@@ -913,21 +1045,24 @@ $busy"
   # with, the rule ti-release follows: a newer operator can write a fresh-run
   # approval at a version an older engine cannot read (docs/manual/server.md,
   # "Installing a build"; ADR 0027 section 6). Decided here, before anything
-  # is copied: a staged engine's own stamp and BUILD must both be the build in
+  # is installed: a staged engine's own stamp and BUILD must both be the build in
   # the operator's stamp; otherwise the installed engine and BUILD must be.
   local operator_ok=0
-  if ! test -e "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && test -f "$dist/operator"; then
+  if test -z "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && test -f "$snapshot/operator"; then
     local op_stamp='' eng_stamp='' eng_file=$bin/ti-engine build_file=$bin/BUILD build_seen
-    op_stamp=$(build_stamp "$dist/operator") || op_stamp=
-    if test -n "$new_build"; then eng_file=$dist/ti-engine build_file=$dist/BUILD; fi
-    eng_stamp=$(build_stamp "$eng_file") || eng_stamp=
-    if ! test -e "$build_file"; then
+    op_stamp=$(build_stamp "$snapshot/operator") || op_stamp=
+    if test -n "$new_build"; then
+      eng_file=$snapshot/ti-engine
+      build_file=$dist/BUILD
+      build_seen=$new_build
+    elif ! test -e "$build_file"; then
       build_seen=missing
     elif valid_build_identity "$build_file"; then
       build_seen=$(cat "$build_file")
     else
       build_seen=invalid
     fi
+    eng_stamp=$(build_stamp "$eng_file") || eng_stamp=
     if test -n "$op_stamp" && test "$op_stamp" = "$eng_stamp" && test "$eng_stamp" = "$build_seen"; then
       operator_ok=1
     else
@@ -941,12 +1076,15 @@ $busy"
   # reporter that does not know a name fails every firing and cannot page for
   # it, so an older one is refused before anything is written
   # (docs/manual/server.md, "The network watchdog"). Its names are compiled in.
-  local reporter=$bin/ti-reporter watch
-  case " $programs " in *" ti-reporter "*) if test -f "$dist/ti-reporter"; then reporter=$dist/ti-reporter; fi ;; esac
+  local reporter=$bin/ti-reporter reporter_dir=$bin watch
+  if test -f "$snapshot/ti-reporter"; then
+    reporter=$snapshot/ti-reporter
+    reporter_dir=$dist
+  fi
   if test -f "$reporter"; then
     for watch in ti-cpu-steal ti-network-watchdog; do
       LC_ALL=C grep -aqF -- "$watch" "$reporter" ||
-        die "$reporter does not know $watch, which the reporter's unit file names, so every reporter firing would fail. Install a newer build first (sudo ti-release <tag>, or a newer dist/), then run services again; nothing installed"
+        die "$reporter_dir/ti-reporter does not know $watch, which the reporter's unit file names, so every reporter firing would fail. Install a newer build first (sudo ti-release <tag>, or a newer dist/), then run services again; nothing installed"
     done
   fi
   # Preserve the owner's joint login choice; stale selectors must be resolved
@@ -1032,9 +1170,8 @@ CONF
   # The data step comes from TI_DIST (default dist/ beside deploy/), unless
   # TI_DATA_BUILD selects it. A missing staged program leaves any installed
   # copy in place; its unit fails only if none is installed (server.md).
-  local data_job=${TI_DATA_BUILD:-$dist/ti-data}
-  if test -f "$data_job"; then
-    install -m 0755 "$data_job" /opt/trend-investing/bin/ti-data
+  if test -f "$snapshot/ti-data"; then
+    publish_program ti-data "$bin"
     log "installed the data step from $data_job"
   else
     log "no $data_job: the data step is not installed (deploy/build-data.sh builds it)"
@@ -1048,17 +1185,17 @@ CONF
   # as `sudo -u ti-operator operator ...` and runs `sudo -u ti-trader
   # journal-query ...` and `sudo -u ti-trader operator approve ...`: sudo's
   # PATH includes /usr/local/bin, where each is linked.
-  if test -e "$current"; then
-    log "programs are managed by ti-release (releases/current names $(cat "$current")); skipping $release_programs${programs:+ except $programs, which that release does not carry} (docs/manual/server.md, Installing a release)"
+  if test -n "$current"; then
+    log "programs are managed by ti-release (releases/current names $current); skipping $release_programs${programs:+ except $programs, which that release does not carry} (docs/manual/server.md, Installing a release)"
   fi
   for b in $programs; do
     # operator is installed after this loop, once ti-engine is in place.
     if test "$b" = operator; then continue; fi
-    if test -f "$dist/$b"; then
+    if test -f "$snapshot/$b"; then
       if test "$b" = ti-engine; then
         # Preserve the running inode and a backup before the atomic rename
         # (docs/manual/server.md, "Installing a build"). No engine is restarted.
-        if test -f "$bin/ti-engine" && cmp -s "$bin/ti-engine" "$dist/ti-engine"; then
+        if test -f "$bin/ti-engine" && cmp -s "$bin/ti-engine" "$snapshot/ti-engine"; then
           printf '%s\n' "$new_build" | install -m 0644 /dev/stdin "$bin/.BUILD.new" || die "could not stage BUILD"
           sync -- "$bin/.BUILD.new" || die "could not sync staged BUILD"
           mv -f "$bin/.BUILD.new" "$bin/BUILD" || die "could not replace BUILD"
@@ -1091,7 +1228,7 @@ $busy"
             fi
           fi
         fi
-        install -m 0755 "$dist/$b" "$bin/.ti-engine.new" || die "could not stage ti-engine"
+        install -m 0755 "$snapshot/$b" "$bin/.ti-engine.new" || die "could not stage ti-engine"
         printf '%s\n' "$new_build" | install -m 0644 /dev/stdin "$bin/.BUILD.new" || die "could not stage BUILD"
         sync -- "$bin/.ti-engine.new" "$bin/.BUILD.new" || die "could not sync staged ti-engine and BUILD"
         if test "$backup" != none && ! test -e "$bin/$backup"; then
@@ -1108,7 +1245,7 @@ $busy"
         log "installed ti-engine $new_build over $old_build (backup $backup)"
         continue
       else
-        install -m 0755 "$dist/$b" "/opt/trend-investing/bin/$b"
+        publish_program "$b" "$bin"
       fi
       log "installed $b from $dist"
     else
@@ -1117,27 +1254,10 @@ $busy"
   done
   # Only after ti-engine is installed, so a failed engine install never
   # leaves a newer operator beside the older engine (server.md, Installing a build).
-  # The copy is staged beside the installed one and checked again there: no
-  # release appeared, the staged bytes are still the approved build, and the
-  # engine and BUILD now are. Only then is it synced and renamed into place, so the bytes
-  # published are the bytes checked and an interrupted copy leaves the old one.
-  local op_now
   if test "$operator_ok" = 1; then
-    install -m 0755 "$dist/operator" "$bin/.operator.new" || { rm -f "$bin/.operator.new"; die "could not stage operator; the other programs are installed, operator unchanged"; }
-    if test -e "$current" || ! op_now=$(build_stamp "$bin/.operator.new") || test "$op_now" != "$op_stamp" ||
-      test "$(build_stamp "$bin/ti-engine")" != "$op_stamp" || ! valid_build_identity "$bin/BUILD" || test "$(cat "$bin/BUILD")" != "$op_stamp"; then
-      operator_ok=0
-      rm -f "$bin/.operator.new"
-      log "operator in $dist, the installed engine or $bin/BUILD changed during this run, or a release is now installed; operator left as it is (docs/manual/server.md, \"Installing a build\")"
-    fi
-  fi
-  if test "$operator_ok" = 1; then
-    # Persist the checked bytes before the rename, as for ti-engine above.
-    sync -- "$bin/.operator.new" || { rm -f "$bin/.operator.new"; die "could not sync staged operator; operator unchanged"; }
-    mv -f "$bin/.operator.new" "$bin/operator" || { rm -f "$bin/.operator.new"; die "could not replace operator"; }
-    sync -- "$bin" || die "could not sync installed operator"
+    publish_program operator "$bin" "$op_stamp"
     log "installed operator from $dist"
-  elif ! test -e "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && ! test -f "$dist/operator"; then
+  elif test -z "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && ! test -f "$snapshot/operator"; then
     log "no $dist/operator: operator is not installed (deploy/build-engine.sh builds it)"
   fi
   for b in operator journal-query; do
@@ -1323,6 +1443,8 @@ EOF
       log "enabled; started ti-data.timer, ti-data@trad-ira.timer, ti-data@roth-ira.timer, ti-reporter@boost.timer, ti-reporter@trad-ira.timer, ti-reporter@roth-ira.timer and ti-dashboard; start the gateway with: systemctl start ti-gateway (after the owner enters the IBKR login)"
     fi
   fi
+  trap - EXIT
+  cleanup_services
 }
 
 # Replaces the whole UFW rule set: `ufw --force reset` removes every existing

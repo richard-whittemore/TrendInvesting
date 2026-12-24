@@ -71,11 +71,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   month, which the owner runs before shipping a change.
 - Before a new engine build is installed, a **shadow replay** has it
   re-decide the sessions in copies of the server's durable logs and
-  compares each decision with production's; only sessions recorded under
-  the current rules version gate it (`ti-engine shadow-replay`,
-  `docs/manual/shadow-replay.md`); any undeclared difference in a log
-  recorded under the current rules blocks the install, and logs recorded
-  under older rules versions block it only if an account has no session
+  compares each decision with production's (`ti-engine shadow-replay`,
+  [shadow replay](docs/manual/shadow-replay.md#reading-the-result)).
+  Under current rules, any undeclared difference blocks installation.
+  A candidate refusal without the required evidence also blocks it, even
+  when every decision matches. Logs recorded under older rules versions
+  block it only if an account has no session
   compared, a log names no account, a configuration input or decision has
   a strategy identity difference, or the candidate's strategy identity
   was refused. An interruption before the verdict leaves no usable result.
@@ -93,6 +94,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   record of either kind that repeats a top-level field; a field repeated
   inside a nested row, such as a position, is not yet refused
   (`docs/manual/reconciliation.md`).
+- **At startup the adapter checks saved margin readings and broker snapshots**
+  before retrying, moving or removing inputs. It checks the pending input,
+  the entire outbox and this run's whole staged batch if any part remains
+  to queue. A zero in a readable balance, an unsafe margin ratio or a
+  reading it cannot judge stops the adapter with the files intact.
+  See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
@@ -141,8 +148,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   and `ti-gateway@trad-ira` for the IRA login. A non-secret selector (`joint`
   or `live`) names the login the first one uses. Each Gateway has its own
   encrypted login file and sees only that login. If another login displaces
-  one, it takes its IBKR session back and pages once. Each listens on the
-  server's loopback only, behind a port guard (`ti-gateway-guard.service`).
+  one, it takes its IBKR session back and pages once. Each listens on every
+  interface, and a port guard (`ti-gateway-guard.service`) lets only the
+  server itself reach its API port.
   Each waits out IBKR's nightly reset and scheduled maintenance, and a
   **healer** can restart it once after a scheduled window if the connection
   stays down and its safety checks pass. If IBKR's servers are unreachable
@@ -154,9 +162,15 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Gateway logged out) reach it only when a session is near, and are handled
   without the owner otherwise. For Boost's automatic sale back to 98%, a
   refused venue report cannot mark the sale as filled or failed. The
-  urgent warning tells you to check IBKR before selling by hand. If the
-  journal's orders cannot be verified, the dashboard names each sale whose
-  outcome is unknown and the reporter pages that it cannot read the log.
+  urgent warning tells you to check IBKR before selling by hand. The
+  [failure alert](docs/manual/alerts-and-dashboard.md#what-triggers-an-alert)
+  counts accepted late fills. A fill naming no order released in this
+  log puts every sale already released in doubt, even if an approval
+  names the order. When the count is uncertain, the alert gives only
+  the verified fill quantity, omits the remainder and warns that the
+  engine may have counted more. If the journal's orders cannot be
+  verified, the dashboard names each sale whose outcome is unknown
+  and the reporter pages that it cannot read the log.
 
 `docs/architecture.md` draws the boundaries, `docs/adr/` records every
 decision, `docs/live-trading/plan.md` is the owner's plan and its gates, and
@@ -234,6 +248,12 @@ class: `auto` (reporter, dashboard, journal-query, universe-rank),
 operator). The
 Python adapters and the data jobs still install with `provision.sh`
 (`docs/manual/server.md`, "Upgrading the programs").
+`provision.sh services` and `ti-release` share an installation lock.
+Services requires a valid `BUILD` for any staged Go programs it selects,
+even when installing only helpers.
+Before using the new services step, reinstall `ti-release` from the same
+checkout with `sudo deploy/release.sh --install`
+([Installing a build](docs/manual/server.md#installing-a-build)).
 
 ## Quick start
 

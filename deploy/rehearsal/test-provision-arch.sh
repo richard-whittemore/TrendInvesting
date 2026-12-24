@@ -18,7 +18,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # The caller's environment must not decide any case.
-unset TI_TARGET TI_REHEARSAL TI_REHEARSAL_ANY_ARCH TI_REHEARSAL_SKIP_INSTALLER TI_DIST
+unset TI_DATA_BUILD TI_TARGET TI_REHEARSAL TI_REHEARSAL_ANY_ARCH TI_REHEARSAL_SKIP_INSTALLER TI_DIST
 # The harness's own switches are the caller's to set per case, never inherited.
 unset FAKE_ANY_ARCH FAKE_SKIP FAKE_DIST FAKE_NO_CLOCK FAKE_LIVE FAKE_MIGRATION_REFUSED
 
@@ -26,6 +26,13 @@ failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 
 cp -R "$here/.." "$work/deploy"
+# Redirect the release tree and the instance path the provisioner probes
+# (docs/manual/server.md, Installing a build).
+sed -e "s|/opt/|$work/root/opt/|g" -e "s|/var/lib/ti-gateway-trad-ira/Jts|$work/root&|g" \
+  "$here/../provision.sh" >"$work/deploy/provision.sh"
+test_bin=$work/root/opt/trend-investing/bin
+test_lock=$work/root/opt/trend-investing/releases/.lock
+mkdir -p "$test_bin"
 # shellcheck disable=SC1091
 . "$here/../versions.env"
 
@@ -57,6 +64,9 @@ scenario() {
     record() { echo "$*" >>"$TEST_CALLS"; }
     install() {
       record install "$@"
+      if [[ $# = 4 && $4 = "$test_bin/"*.services && $3 = "$test_lock/"* ]]; then
+        command cp "$3" "$4" || exit 97
+      fi
       # What the provisioner writes from a here-document, kept by its whole
       # destination path (two steps write a 50-trend-investing.conf).
       if test "${3:-}" = /dev/stdin || test "${5:-}" = /dev/stdin; then dest=${*: -1}; cat >"$TEST_CALLS.${dest//\//_}"; fi
@@ -73,8 +83,30 @@ scenario() {
     chmod() { record chmod "$@"; }
     chown() { record chown "$@"; }
     ln() { record ln "$@"; }
-    rm() { record rm "$@"; }
-    mv() { record mv "$@"; }
+    # Only the test's own lock and private copy may be created and removed
+    # for real (docs/manual/server.md, Installing a build).
+    mkdir() {
+      if [[ $# = 2 && $1 = -p && $2 = "${test_lock%/*}" ]] || [[ $# = 1 && $1 = "$test_lock" ]]; then
+        command mkdir "$@"
+      else
+        exit 97
+      fi
+    }
+    tee() { [[ $# = 1 && $1 = "$test_lock/pid" ]] || exit 97; command tee "$@"; }
+    rmdir() { [[ $# = 1 && $1 = "$test_lock" ]] || exit 97; command rmdir "$@"; }
+    rm() {
+      record rm "$@"
+      if [[ $# = 2 && $1 = -f && $2 = "$test_lock/pid" ]] ||
+        [[ $# = 2 && $1 = -rf && ${2%/*} = "$test_lock" && ${2##*/} = build.???????? ]]; then
+        command rm "$@"
+      fi
+    }
+    mv() {
+      record mv "$@"
+      if [[ $# = 3 && $1 = -f && $2 = "$test_bin/"*.services && $3 = "$test_bin/"* ]]; then
+        command mv "$@" || exit 97
+      fi
+    }
     sync() { record sync "$@"; }
     tar() { record tar "$@"; }
     systemd-tmpfiles() { record systemd-tmpfiles "$@"; }
@@ -97,9 +129,12 @@ scenario() {
       esac
       return 1
     }
-    # The step's scratch folders go under $work, which the EXIT trap removes:
-    # rm is a recording stand-in here.
-    mktemp() { command mktemp -d "$work/scratch.XXXXXX"; }
+    mktemp() {
+      case ${*: -1} in
+        "$test_lock"/build.*) command mktemp "$@" ;;
+        *) command mktemp -d "$work/scratch.XXXXXX" ;;
+      esac
+    }
     # The service users are test-target.sh's subject, not this test's.
     ensure_user() { record ensure_user "$@"; }
     ensure_operator_user() { record ensure_operator_user "$@"; }
@@ -112,8 +147,14 @@ scenario() {
     if test "${FAKE_LIVE:-0}" = 1; then rehearsal=0; fi
     twsapi_root=$work/twsapi
     adapter_venv=$work/venv
+    case ${releases:-} in
+      "$work/root/opt/trend-investing/releases") ;;
+      *) echo "unsafe rehearsal release directory: $releases" >&2; exit 97 ;;
+    esac
     main "$step"
   ) >"$work/out" 2>&1 || status=$?
+  if test "$status" = 97; then cat "$work/out" >&2; exit 1; fi
+  test ! -e "$test_lock" || fail "$step left its lock behind"
   return "$status"
 }
 # A stand-in for IBKR's TWS API installer, an install4j program: its Java takes
@@ -318,8 +359,8 @@ PYCODE
 # Installation leaves the owner's new Gateway disabled (server.md,
 # "The Traditional IRA's Gateway"); Boost retains its existing enable policy.
 FAKE_LIVE=1 FAKE_DIST=$work/amd64 scenario "" x86_64 services || fail "instance services failed"
-called 'runuser -u ti-gateway -- install -d -m 0700 /var/lib/ti-gateway-trad-ira/Jts' || fail "instance settings directory not prepared as its own user"
-if called 'install -d -o ti-gateway -g ti-gateway -m 0700 /var/lib/ti-gateway-trad-ira/Jts'; then fail "root created the settings folder under the service-owned home"; fi
+called "runuser -u ti-gateway -- install -d -m 0700 $work/root/var/lib/ti-gateway-trad-ira/Jts" || fail "instance settings directory not prepared as its own user"
+if called "install -d -o ti-gateway -g ti-gateway -m 0700 $work/root/var/lib/ti-gateway-trad-ira/Jts"; then fail "root created the settings folder under the service-owned home"; fi
 grep -q 'test ! -L /var/lib/ti-gateway-trad-ira/Jts' "$here/../provision.sh" || fail "provisioning does not refuse a linked instance settings folder"
 called "$work/deploy/systemd/ti-gateway@.service" || fail "instance template not installed"
 called "$work/etc/gateway-trad-ira.env" || fail "instance environment not installed"
@@ -354,20 +395,24 @@ done
 rm "$work/etc/gateway-login"
 
 # --- services refuses a Go program built for another architecture.
+rm -f "$test_bin/ti-reporter"
 FAKE_DIST=$work/amd64 scenario "" x86_64 services || fail "Lightsail services refused an x86_64 dist/: $(cat "$work/out")"
-called "install -m 0755 $work/amd64/ti-reporter /opt/trend-investing/bin/ti-reporter" || fail "Lightsail services did not install the reporter"
+cmp -s "$work/amd64/ti-reporter" "$test_bin/ti-reporter" || fail "wrong reporter bytes"
+if ! grep -F "install -m 0755 $test_lock/build." "$work/calls" | grep -F "/ti-reporter $test_bin/" >/dev/null; then
+  fail "Lightsail services did not install the private reporter copy"
+fi
 
 dist "$work/arm64" 183
 if FAKE_DIST=$work/arm64 scenario "" x86_64 services; then fail "Lightsail services accepted an arm64 dist/"; fi
 said "ti-engine" || fail "the refusal does not name the program: $(cat "$work/out")"
 said "x86_64" || fail "the refusal does not name the server's architecture: $(cat "$work/out")"
-if called "/opt/trend-investing/bin/"; then fail "a refused dist/ installed something: $(cat "$work/calls")"; fi
+if called "$test_bin/"; then fail "a refused dist/ installed something: $(cat "$work/calls")"; fi
 
 dist "$work/mixed" 62
 elf "$work/mixed/journal-query" 183
 if FAKE_DIST=$work/mixed scenario "" x86_64 services; then fail "Lightsail services accepted one arm64 program"; fi
 said "journal-query" || fail "the refusal does not name the arm64 program: $(cat "$work/out")"
-if called "/opt/trend-investing/bin/"; then fail "a dist/ with one arm64 program installed the others: $(cat "$work/calls")"; fi
+if called "$test_bin/"; then fail "a dist/ with one arm64 program installed the others: $(cat "$work/calls")"; fi
 
 dist "$work/notelf" 62
 echo '#!/bin/sh' >"$work/notelf/operator"

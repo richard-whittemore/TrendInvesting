@@ -142,12 +142,42 @@ func TestAMissingJournalPathIsAlertedOnceWithoutAHeartbeatCheck(t *testing.T) {
 	if !strings.Contains(all, "missing.journal: the reporter cannot read the journal") || strings.Contains(all, "no engine heartbeat") || strings.Contains(all, "The heartbeat is still checked") || !strings.Contains(all, "The heartbeat is NOT checked: the journal file has no modification time") {
 		t.Fatalf("want the refusal alert and no heartbeat alert:\n%s", all)
 	}
+	if !strings.Contains(all, `"dedup_key":"journal-refused:missing.journal:`) || strings.Contains(all, dir) {
+		t.Fatalf("want a refusal alert and incident key without the host directory:\n%s", all)
+	}
 	sent := count(r.to("incidents.test"), "cannot read the journal")
 	if err := run(args, environment, now, &bytes.Buffer{}, client); err == nil {
 		t.Fatal("the failure must be returned on every run")
 	}
 	if again := count(r.to("incidents.test"), "cannot read the journal"); again != sent || sent != 1 {
 		t.Fatalf("the refusal must be delivered once: %d then %d", sent, again)
+	}
+}
+
+func TestEachMissingRunLogAlertsOnceForTheSameAccount(t *testing.T) {
+	dir := t.TempDir()
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	environment := env(map[string]string{"TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": "https://incidents.test"})
+	now := func() time.Time { return t0.Add(time.Hour) }
+	names := []string{"run-1.log", "run-2.log"}
+	for _, name := range names {
+		args := []string{"-account", "boost", "-journal", filepath.Join(dir, name), "-state", filepath.Join(dir, "s.json"), "-channel", "incidents"}
+		for range 2 {
+			if err := run(args, environment, now, &bytes.Buffer{}, client); err == nil {
+				t.Fatalf("missing %s was accepted", name)
+			}
+		}
+	}
+	sent := r.to("incidents.test")
+	if len(sent) != len(names) {
+		t.Fatalf("want one incident per missing log, got %v", sent)
+	}
+	for i, name := range names {
+		key := `"dedup_key":"journal-refused:boost:reporter: read journal ` + name + ":"
+		if !strings.Contains(sent[i], key) || !strings.Contains(sent[i], `"severity":"critical"`) || strings.Contains(sent[i], dir) {
+			t.Errorf("want a refusal for %s without the host directory, got %s", name, sent[i])
+		}
 	}
 }
 

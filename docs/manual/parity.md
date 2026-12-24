@@ -486,6 +486,8 @@ the IRA has traded on paper since 2026-11-30 without it.
   rounded to the record's shares, failing `ira-plan` once per order, and a
   held or working count too large to convert to ticks fails `ira-export`,
   naming the first such held name in order, then the first working one.
+  A working count is a magnitude: a negative one, in either sizing mode,
+  is refused by the planner and fails `ira-export` for that month.
   Whole-share records are
   compared as before. Tests: in `internal/parity`, the `TestAD7F...` tests,
   `TestARunOfMixedSizingFailsTheExport`, `TestARunNamedD7FMustBeD7F`,
@@ -580,8 +582,8 @@ outside the check with how it was identified, and the price-band information.
 It exits 0 only when every order but the carriers and those outside the check
 was released, 1 when any was refused or not evaluated or none was released,
 and 2 when an input cannot be read: no configuration or an invalid one, an unknown strategy, a missing
-file, a file with no export in it, or another kind of run's export, which it
-names.
+file, a file with no export in it, another kind of run's export, which it
+names, or an order ID two months' exports both record as placed.
 
 **The result on the kept exports (2026-12-15): it does not pass.** Run by
 hand against the shipped limits:
@@ -636,13 +638,13 @@ status.
 | `months` FAIL (momentum and Boost): a planned month is missing, or an unplanned one is present | The check fails and that month is not compared further. | The backtest did not rebalance that month, or the tag was lost. Check the run's `Parity` statistic, which counts the months it exported. |
 | `glide-months`, `d7l-months` or `ira-months` FAIL: a planned month was not exported exactly once, or any other month was exported more than once | The check fails. A month exported once that was not planned is not a failure: it is compared like the planned ones. | The backtest did not export that month, or exported it twice, or the tag was lost. Re-export from QuantConnect and check the run's `Parity` statistic. |
 | `export`, `glide-export`, `d7l-export` or `ira-export` FAIL: the export is malformed (a price column of the wrong length, dates out of order or repeated, a picked stock with no weight, a stock ranked twice, a member count that is not the ranked plus the too short), Go gave a stock a status the tool has no backtest mark for, or, for Boost, a close that is not positive or an RSI outside 0 to 100 | The check fails and nothing in that month is compared further. An RSI just over 100 is refused so it cannot pass the 1e-9 tolerance against a Go RSI of 100. A Boost export that stops short of its plan, for example one missing its final chunk, fails here too. | Re-export from QuantConnect. If Go gave a status the tool does not know, that is a tool or rule defect: open an issue. |
-| Exit status 2 and a line starting `parity:`: a required field missing or null (a weight or a close count included), an empty ticker, a tag that is not valid, a file that cannot be read, a plan file whose first session is not before its last, that has no sessions or more sessions than weekdays between them, or a run with no planned months | The tool stops before any comparison and prints no table. | Fix the input named in the message. |
+| Exit status 2 and a line starting `parity:`: a required field missing or null (a weight or a close count included), an empty ticker, a tag that is not valid, a file that cannot be read, a plan file whose first session is not before its last, that has no sessions or more sessions than weekdays between them, a run with no planned months, or, for `parity limits`, an order ID two months' exports both record as placed | The tool stops before any comparison and prints no table. | Fix the input named in the message. |
 | `ira-orders` FAIL on a buy the backtest never placed | The check fails for that month. A refusal given as non-tradable, or an `unplaced` stock waited for five sessions, would have been listed as `delisted` and passed, so this is a refusal of another reason or an `unfinished` month (a sell still working at the next rebalance). Since the owner's decision of 2026-10-18 a sell that cannot complete is set aside after five sessions and the buys go ahead; it is reported as `set-aside` (a sell refused as non-tradable as `delisted`) | Look at the export's `refused` list and whether the month is `unfinished` before suspecting the planner. In the held-out 2026-10 runs one sell never filled (CBAY, 2024-04), and with that template every later month is `unfinished` |
 | `differences` FAIL, with an `unexplained` row in the departures table | The live rule departs from the backtest for a reason ADR 0026 point 8 does not list. | Treat it as a Go defect until shown otherwise: open an issue, do not edit the threshold or the list to make it pass. |
 | Any other check FAIL (`ranked-order`, `cap-marks`, `weights`, `scores`, `volatility`, `risk-off`, `history`, `boost-rsi`, `boost-sma`, `boost-state`, and the other `glide-`, `d7l-` and `ira-` checks). The first failure line says where | The Go code and the backtest disagree. This is a result, not a tool fault. | Record it, open an issue for it, and do not change a threshold after seeing it. |
-| A check that compared nothing shows FAIL with "nothing was compared" | It proves nothing, so it fails. | Check the plan and the export actually cover what you meant to compare. |
+| A check that compared nothing shows FAIL with "nothing was compared", or a report has no checks at all | It proves nothing, so it fails, and a report with no checks is an overall FAIL. | Check the plan and the export actually cover what you meant to compare. |
 | `parity limits` prints FAIL with refused orders | The report names each order and the gate's reason. Nothing else happens: no configuration is changed and nothing is sent. | ADR 0026 point 3 calls a limit that refuses a backtested order a configuration error. Take the first refusal of a month first: the `engine-degraded` ones follow from it. Do not change a limit to make it pass; that is your decision, recorded in the ADR. |
-| `parity limits` prints FAIL with orders not evaluated | Each is named with the input the export lacks, or the setting its month was planned under that is not the configuration's. It is never counted as passing. | Check a run planned as the configuration trades, or export the missing input from QuantConnect. An order with no plan that is not one of the two kinds named outside the check needs its cause found first. |
+| `parity limits` prints FAIL with orders not evaluated | Each is named with the input the export lacks, or the setting its month was planned under that is not the configuration's. An order a month's export records as placed must be listed as that month's order: one missing from the listing, listed as an export carrier, or listed as another month's order fails, named in the month that placed it. It is never counted as passing. | Check a run planned as the configuration trades, or export the missing input from QuantConnect. An order with no plan that is not one of the two kinds named outside the check needs its cause found first. |
 | A later re-run fails after the PASS | The tool prints FAIL and exits 1. Nothing else happens: no alert, no stop to trading, no automatic run. | ADR 0026 point 2 asks for a rerun of the buy scaling (this chapter reads it as covering the buffer, which came later), but nothing in the plan (`docs/live-trading/plan.md`, section 6), ADR 0026 or the deploy files says who re-runs the comparison after a later rule change, or when. They name it as a gate before dry-run, and the research note re-ran it by hand after each rule change so far. Whether to re-run it after every change to the rules, and who must, is your decision. If it fails, treat it as the row above says and do not start a dry run or paper run on code that fails it. |
 
 ## Tests that back it
@@ -667,7 +669,7 @@ pass what matches and fail each kind of alteration.
   `TestAnRSIOutsideItsRangeFailsTheExport` and
   `TestABoostExportThatStartsLateOrCountsOtherwiseFails`.
 - `internal/parity/report_test.go`: `TestACheckThatComparedNothingFails`,
-  `TestThresholdsAreTheSpecifications` and
+  `TestAReportOfNoChecksFails`, `TestThresholdsAreTheSpecifications` and
   `TestTheReportListsEveryCheckWithItsThresholdAndResult`.
 - `internal/parity/momentum_internal_test.go`:
   `TestALiveBookTheListedRulesExplainIsNoDeparture`,
@@ -682,7 +684,8 @@ pass what matches and fail each kind of alteration.
   `TestAnOrderNotShownToBeOutsideThePlanStaysAFailure`,
   `TestAMonthSizedOtherwiseThanTheConfigurationIsNotEvaluated`,
   `TestAWholeShareConfigurationRefusesAFractionalMonthAndABuffer`,
-  `TestAnOrderTheCheckCannotEvaluateFails`, `TestAnUnfilledSellStaysHeld`,
+  `TestAnOrderTheCheckCannotEvaluateFails`,
+  `TestAPlacedOrderIsMatchedInItsOwnMonth`, `TestAnUnfilledSellStaysHeld`,
   `TestTheLimitsCheckRefusesWhatProvesNothing`,
   `TestBoostOrdersAreNotEvaluatedWithoutNetLiquidation` and
   `TestABoostExportWithNetLiquidationIsStillNotEvaluated`; and

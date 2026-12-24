@@ -245,7 +245,7 @@ parallel-tests-test:
 # (docs/development.md, "What CI runs").
 .PHONY: ci-jobs-test
 ci-jobs-test:
-	cd scripts/ci-jobs && python3 -m unittest test_ci_jobs
+	./scripts/ci-jobs/run.sh
 
 # make check runs its checks (check-run) under its worktree's own temporary
 # folder, /tmp/ti. and eight hex digits derived from the worktree's path,

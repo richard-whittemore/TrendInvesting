@@ -139,29 +139,49 @@ know they are right):
 | Socket port | **4002** | IB Gateway's paper-trading port (4001 is the live one; the adapter's paper configuration must use 4002) |
 | Enable ActiveX and Socket Clients | on | Without it the adapter's connection is refused |
 | Read-Only API | **on (leave it on) for now** | A read-only API refuses every order, which is what you want until the moment of the first order. On the server this is `TWS_READONLY_API=yes` in `ibkr-login-joint.env`, the shipped value. You turn it off in B4, immediately before the first order, and leave it off while paper runs (owner decision of 2026-11-24; C) |
-| Trusted IPs | `127.0.0.1` only | The adapter runs on the same machine as the Gateway. Do not add another address, and do not open the port in any firewall: the server's firewall already allows inbound traffic on the Tailscale interface only |
+| Trusted IPs | `127.0.0.1` only on the Mac; on the server IBC renders an empty list, checked below | The adapter runs on the same machine as the Gateway. Do not add another address, and do not open the port in any firewall (on the server, see "Listening and reachability" below) |
 | Allow connections from localhost only | on for the Mac | On the server the Gateway listens on every interface; check the nftables guard below and IBC's reject setting |
 | Master API client ID | **11** (Boost's client ID) | IBKR shows an API client the executions of other clients, of TWS and of IBKR's own app only when its client ID is the Master API client ID. The adapter asks for every client's executions to check that nothing executed since the close (`docs/manual/paper-trading.md`, "A paper day"); with this set, its list has them all. On the server, set it once in Gateway's own settings as for the others (IBC does not set it); the adapter's check of the holdings and cash since the previous close does not depend on it |
 
-Check that the Gateway is listening on 4002. On the server run
-`ss -ltnp | grep 4002`; a `0.0.0.0` or `*` listen is expected (after the
-Gateway has logged in; it does not listen before). Run
-`sudo nft list table inet ti_gateway_guard` and check the input hook at
-priority -10 and `tcp dport 4001-4004 iifname != "lo" drop`. Follow the owner
-checks in [the server's own guard on the Gateway's ports](../manual/server.md#the-servers-own-guard-on-the-gateways-ports),
-including confirming the adapters still connect. From the Mac,
-`nc -vz -G 5 trend-investing-1 4002` must time out while the Gateway is
-listening. This Mac probe is also blocked by the Tailscale policy; the nft
-listing shows the server's own guard. On the Mac run `lsof -nP -iTCP:4002 -sTCP:LISTEN`; you should see
+**Listening and reachability.** A listening address says where the Gateway
+accepts connections, not who can reach it. On the server the Gateway listens
+on every interface. The server's own guard, the nftables table
+`inet ti_gateway_guard`, is what keeps other machines out: it drops TCP
+traffic to ports 4001–4004 unless it arrives on loopback (`lo`). Those ports
+are 4001 (live), 4002 (the joint paper login), 4003 (the Traditional IRA's)
+and 4004 (reserved for the Roth's). The IBC `reject` setting refuses clients
+from other addresses. ufw also denies the four ports, but only as a second
+layer: Tailscale's own rules can accept tailnet traffic before ufw sees it.
+
+Check that the Gateway is listening and filtered (steps 1 and 2, on the
+server) and unreachable from another machine (step 3, from the Mac):
+
+1. **Listener.** `ss -ltnp | grep 4002`. A `0.0.0.0` or `*` address is
+   expected. Do not try to change it. The Gateway does not listen before it
+   has logged in.
+2. **Firewall.** `sudo nft list table inet ti_gateway_guard` shows the input
+   hook at priority -10 and `tcp dport 4001-4004 iifname != "lo" drop`.
+   `systemctl status ti-gateway-guard --no-pager` shows `active (exited)`.
+3. **Remote access.** From the Mac, `nc -vz -G 5 trend-investing-1 4002` must
+   time out while the Gateway is listening. The Tailscale rules that close
+   these ports come later, in B4 step 2; once they are in, this probe is also
+   blocked by the Tailscale policy, so the `nft` listing is what shows the
+   server's own guard.
+
+Also follow the owner checks in
+[the server's own guard on the Gateway's ports](../manual/server.md#the-servers-own-guard-on-the-gateways-ports),
+including confirming that the adapters still connect.
+
+**Mac mini.** On the Mac run `lsof -nP -iTCP:4002 -sTCP:LISTEN`; you should see
 the Gateway's Java process listening on `127.0.0.1:4002` or `localhost:4002`.
 If nothing is listening, the Gateway is not logged in yet or its API is off:
 check the login (A3), then Gateway's API settings above (Enable ActiveX and
 Socket Clients, port 4002), and run the check again. On the Mac, if the address is
 `0.0.0.0` or `*` (every interface), "Allow connections from localhost only"
 is off: turn it on and check again before going on.
-Then check, as the owner: the Gateway log shows `Login has completed`, and `sudo grep -E '^(AcceptIncomingConnectionAction|TrustedTwsApiClientIPs)=' /run/ti-gateway/config.ini` (run on the server, not the Mac: it is the Linux IBC runtime file) prints `AcceptIncomingConnectionAction=reject` and `TrustedTwsApiClientIPs=` (an empty list). The guards are: the IBC files' modes; those two settings; the server's `inet ti_gateway_guard` nftables table, which drops non-loopback TCP connections to ports 4001–4004 independently of Tailscale and IBC; the Gateway's read-only API, which holds in dry-run only; and ufw's denies, a second layer that Tailscale's own input rules may bypass. Before turning read-only off, also add the Tailscale access rules that close ports 4001 and 4002 to tailnet devices, a separate owner step.
+Then check, as the owner: the Gateway log shows `Login has completed`, and `sudo grep -E '^(AcceptIncomingConnectionAction|TrustedTwsApiClientIPs)=' /run/ti-gateway/config.ini` (run on the server, not the Mac: it is the Linux IBC runtime file) prints `AcceptIncomingConnectionAction=reject` and `TrustedTwsApiClientIPs=` (an empty list). The guards are: the IBC files' modes; those two settings; the server's `inet ti_gateway_guard` nftables table, which drops non-loopback TCP connections to ports 4001–4004 independently of Tailscale and IBC; the Gateway's read-only API, which holds in dry-run only; and ufw's denies, a second layer that Tailscale's own input rules may bypass. Before turning read-only off, also add the Tailscale access rules that close ports 4001–4004 to tailnet devices, a separate owner step.
 The
-firewall's deny of 4001 and 4002 is only a second layer, since Tailscale's own
+firewall's deny of those ports is only a second layer, since Tailscale's own
 rules accept tailnet traffic first; IBC's `BindAddress` is the command
 server's address and is not used.
 Also confirm the paper account was given trading permissions for US stocks
@@ -289,7 +309,7 @@ holding no order explains found at the next start.
 Order of starting, each on the server, each an explicit step of yours:
 
 1. The Gateway is running and logged in (A3).
-2. **Close the Gateway's ports to your other tailnet devices.** Read-only holds only in dry-run. Once paper sending is on, the IBC `reject` setting is the only guard inside the Gateway, so add the Tailscale access rules that close ports 4001 and 4002 to tailnet devices now, before the next step turns the Read-Only API off. The steps, the policy to paste and the checks are in `docs/manual/server.md`, "Closing the Gateway's ports to your other devices"; do not go on to step 3 until its checks pass.
+2. **Close the Gateway's ports to your other tailnet devices.** Read-only holds only in dry-run. Once paper sending is on, the IBC `reject` setting is the only guard inside the Gateway, so add the Tailscale access rules that close ports 4001–4004 to tailnet devices now, before the next step turns the Read-Only API off. The steps, the policy to paste and the checks are in `docs/manual/server.md`, "Closing the Gateway's ports to your other devices"; do not go on to step 3 until its checks pass.
 3. **Turn the Read-Only API off, now, and not before.** On the server:
    `sudo ti-secrets edit ibkr-login-joint.env`, set
    `TWS_READONLY_API=no`, then `sudo systemctl restart ti-gateway` and
@@ -467,12 +487,27 @@ Check in this order, and compare the three: they must agree.
 2. **The journal, with `journal-query`** (`docs/manual/journal-query.md`), on
    the engine's durable log:
 
+   On the server, which has no Go, run the installed program as the engine's
+   user. `<TI_RUN>` is the run's name from `run.env` (B4):
+
    ```sh
-   go run ./cmd/journal-query orders  <durable log>   # planned, released, IBKR's lifecycle changes
-   go run ./cmd/journal-query fills   <durable log>   # each fill, its order and execution IDs, and the engine's answer; count only `accepted` rows
-   go run ./cmd/journal-query refusals <durable log>  # nothing expected
-   go run ./cmd/journal-query positions <durable log> # holding rebuilt from the fills
-   go run ./cmd/journal-query reconcile <durable log> # fills against the account snapshots; it fails on an empty log or a torn (uncommitted) tail
+   # planned, released, IBKR's lifecycle changes
+   sudo -u ti-trader journal-query orders /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   # each fill, its order and execution IDs, and the engine's answer; count only `accepted` rows
+   sudo -u ti-trader journal-query fills /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   # nothing expected
+   sudo -u ti-trader journal-query refusals /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   # holding rebuilt from the fills
+   sudo -u ti-trader journal-query positions /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   # fills against the account snapshots; it fails on an empty log or a torn (uncommitted) tail
+   sudo -u ti-trader journal-query reconcile /var/lib/trend-investing/engines/boost/<TI_RUN>.log
+   ```
+
+   From a developer checkout only (for example on the Mac mini), from the
+   repository root:
+
+   ```sh
+   go run ./cmd/journal-query <report> <durable log>
    ```
 
    A paper run is not registered, so it has no registry anchor and there is no
@@ -762,8 +797,9 @@ If unsure, stop for a person.
   account this usually means a paper-account setting, such as trading
   permission for stocks (A4).
 - **What to do:** read the reason with
-  `go run ./cmd/journal-query orders ENGINE_LOG`, fix the setting at IBKR,
-  and ask before trying again.
+  `sudo -u ti-trader journal-query orders ENGINE_LOG` on the server (from a
+  developer checkout, `go run ./cmd/journal-query orders ENGINE_LOG`), fix
+  the setting at IBKR, and ask before trying again.
 
 ### D9. A commission report never arrived
 

@@ -758,6 +758,16 @@ func faultLogRead(t *testing.T, path string, n int64, fault error) {
 // file.
 var errDiskFault = errors.New("input/output error")
 
+type emptyReads int
+
+func (r *emptyReads) Read([]byte) (int, error) {
+	if *r == 0 {
+		return 0, io.EOF
+	}
+	*r--
+	return 0, nil
+}
+
 // TestAReadThatFailsPartwayIsAFaultNotDamage: a log that opens but whose
 // read fails after its header and first committed group is a fault in
 // reading it, never damage to what it holds, so it is never reported as an
@@ -772,11 +782,31 @@ func TestAReadThatFailsPartwayIsAFaultNotDamage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("stall reading the latest log", func(t *testing.T) {
+		opened := openDurableLog
+		t.Cleanup(func() { openDurableLog = opened })
+		openDurableLog = func(string) (io.ReadCloser, error) {
+			stall := emptyReads(100)
+			return io.NopCloser(io.MultiReader(bytes.NewReader(whole), &stall)), nil
+		}
+		_, _, err := readLogs(options{logPath: filepath.Join(dir, "run-2.log")})
+		if !errors.Is(err, io.ErrNoProgress) || !strings.Contains(err.Error(), "could not be read") || strings.Contains(err.Error(), "quarantine") {
+			t.Fatalf("readLogs = %v, want a read refusal without quarantine", err)
+		}
+	})
 	faultLogRead(t, path, int64(len(whole)), errDiskFault)
 	_, err = recoverLogFile(path)
 	var unrecoverable *unrecoverableLogError
 	if err == nil || errors.As(err, &unrecoverable) || !errors.Is(err, errDiskFault) {
 		t.Fatalf("recoverLogFile() = %v, want the read fault, not an unrecoverable log", err)
+	}
+
+	// Only a bare io.EOF is the end of the file (the io.Reader contract): a
+	// fault joined beside io.EOF at the end of the log is a read fault too.
+	faultLogRead(t, path, int64(len(whole)), errors.Join(io.EOF, errDiskFault))
+	_, err = recoverLogFile(path)
+	if err == nil || errors.As(err, &unrecoverable) || !errors.Is(err, errDiskFault) {
+		t.Fatalf("recoverLogFile() of a fault joined with io.EOF = %v, want the read fault, not an unrecoverable log", err)
 	}
 
 	damaged := filepath.Join(dir, "run-2.log")

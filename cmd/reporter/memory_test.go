@@ -179,23 +179,79 @@ func TestReadJournalReportsAReadFaultAsARead(t *testing.T) {
 	}
 	const hostPath = "/var/lib/host-only/joint.log"
 	cause := errors.New("input/output error")
+	pathErr := &fs.PathError{Op: "read", Path: hostPath, Err: cause}
 	was := openJournal
 	t.Cleanup(func() { openJournal = was })
-	openJournal = func(string) (io.ReadCloser, error) {
-		return io.NopCloser(io.MultiReader(bytes.NewReader(data[:cut]), &failingRead{&fs.PathError{Op: "read", Path: hostPath, Err: cause}})), nil
+	// Only a bare io.EOF is the end of the file (the io.Reader contract), so a
+	// path fault joined beside io.EOF is reported as the same read fault.
+	for name, fault := range map[string]error{
+		"a path fault":                 pathErr,
+		"a path fault joined with EOF": errors.Join(io.EOF, pathErr),
+	} {
+		openJournal = func(string) (io.ReadCloser, error) {
+			return io.NopCloser(io.MultiReader(bytes.NewReader(data[:cut]), &failingRead{fault})), nil
+		}
+		_, _, _, _, err = readJournal(path, "boost", t0.Add(time.Hour), time.Minute, map[string]bool{})
+		if err == nil {
+			t.Fatalf("%s: a log that could not be read whole was accepted", name)
+		}
+		if !errors.Is(err, cause) || !strings.Contains(err.Error(), "reporter: read journal") {
+			t.Fatalf("%s: error %q, want a read fault naming %q", name, err, cause)
+		}
+		if strings.Contains(err.Error(), "does not verify") {
+			t.Fatalf("%s: error %q reports a read fault as a log that does not verify", name, err)
+		}
+		if strings.Contains(err.Error(), hostPath) {
+			t.Fatalf("%s: error %q names the host's path", name, err)
+		}
 	}
-	_, _, _, _, err = readJournal(path, "boost", t0.Add(time.Hour), time.Minute, map[string]bool{})
-	if err == nil {
-		t.Fatal("a log that could not be read whole was accepted")
+}
+
+func TestStrippingAPathNeverTurnsAFaultIntoBareEOF(t *testing.T) {
+	const path = "/var/lib/host-only/joint.log"
+	end := &fs.PathError{Op: "read", Path: path, Err: io.EOF}
+	disk := errors.New("disk fault")
+	for name, fault := range map[string]error{
+		"path wraps EOF":                end,
+		"path wraps EOF beside a fault": errors.Join(end, disk),
+		"wrapped join":                  fmt.Errorf("read: %w", errors.Join(end, disk)),
+		"both faults name a path":       errors.Join(end, &fs.PathError{Op: "read", Path: path, Err: disk}),
+	} {
+		read := &faultRecorder{r: pathlessReader{&failingRead{fault}}}
+		_, err := read.Read(make([]byte, 1))
+		if read.fault == nil || !errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), path) {
+			t.Errorf("%s: Read = %v, recorded %v, want a path-free read fault", name, err, read.fault)
+		}
+		if errors.Is(fault, disk) && (!errors.Is(err, disk) || !strings.Contains(err.Error(), disk.Error())) {
+			t.Errorf("%s: lost the disk fault in %v", name, err)
+		}
 	}
-	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "reporter: read journal") {
-		t.Fatalf("error %q, want a read fault naming %q", err, cause)
-	}
-	if strings.Contains(err.Error(), "does not verify") {
-		t.Fatalf("error %q reports a read fault as a log that does not verify", err)
-	}
-	if strings.Contains(err.Error(), hostPath) {
-		t.Fatalf("error %q names the host's path", err)
+}
+
+// emptyJoin is a multi-error with no causes, which Go's error contract
+// allows.
+type emptyJoin struct{}
+
+func (emptyJoin) Error() string   { return "no causes" }
+func (emptyJoin) Unwrap() []error { return nil }
+
+func TestStrippingAPathKeepsAFaultWithNoCauses(t *testing.T) {
+	const path = "/var/lib/host-only/joint.log"
+	for name, fault := range map[string]error{
+		"empty multi-error": &fs.PathError{Op: "read", Path: path, Err: emptyJoin{}},
+		"no cause":          &fs.PathError{Op: "read", Path: path, Err: nil},
+	} {
+		err := withoutPath(fault)
+		if err == nil || strings.Contains(err.Error(), path) {
+			t.Fatalf("%s: withoutPath = %v, want a non-nil path-free fault", name, err)
+		}
+		if !errors.Is(err, errNoStatedCause) {
+			t.Errorf("%s: withoutPath = %v, want it to say the read failed with no stated cause", name, err)
+		}
+		read := &faultRecorder{r: pathlessReader{&failingRead{fault}}}
+		if _, err := read.Read(make([]byte, 1)); err == nil || read.fault == nil {
+			t.Fatalf("%s: Read = %v, recorded %v, want a read fault", name, err, read.fault)
+		}
 	}
 }
 

@@ -134,6 +134,36 @@ and its record is `host-gateway-trad-ira.json`. Logout, unreachable-IBKR and
 reset-wait notices share that Gateway's incident; recovery of one Gateway
 cannot resolve the other's page or maintenance hold.
 
+If the reporter cannot save the Gateway state before a page is due, it
+still sends the page under the usual routing rules. If no outage start
+was saved yet, the ten minutes cannot be counted, so the page goes out at
+once rather than after them (a restart window still holds it). A saved
+start ahead of the clock after a clock step counts as not saved. With an
+escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
+such an outage waits for the session-near period while saves fail; ntfy
+still pages at every firing. Don't rely on the failing-start rule (the
+restart count) while saves fail: its baseline can't move, so it may not
+count a Gateway that keeps failing to start until a save works, and when
+it does page, the page may continue after the loop ends. A page sent
+while saves fail is not recorded, so it repeats at every firing, and
+each Pushover page must be acknowledged by hand. A delivery saved before
+the saves began failing keeps its usual reminder interval; after a clock
+step, its reminder waits until the clock passes the stored delivery time
+plus that interval.
+The full notice and the Pushover page both warn that the save failed:
+the title starts "State not saved. Acknowledge by hand.", and the full
+notice says what may repeat or be missed. The firing reports the
+write error and the incident stays open. On the next working firing, a
+reminder may repeat or the incident's clocks may restart. Only deliveries
+missing from the saved record can repeat early. A page whose delivery was
+never saved may get no all-clear if the Gateway logs in again first, so
+the warning asks you to acknowledge that page by hand. The warning is
+reported only when the last save before the page failed. Once the Gateway
+is back, its all-clear is still sent when the save fails, and may repeat
+at each firing until a save works. Only when that firing also clears an
+expired Pushover receipt does the all-clear wait for a firing whose save
+works.
+
 The instance reads its restart times directly from
 `/etc/trend-investing/gateway-<instance>.env` (`-gateway-instance-env`), without
 replacing Boost's environment settings. A missing file quietly skips that
@@ -233,6 +263,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: sale back to 98% released, not sent (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% filled <detail> of <detail> (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% failed (<detail>, <detail>)` | Class: capital-safety |
+| `<account>: sale back to 98% complete after IBKR reported <detail> (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% refused, sell by hand (<detail>)` | Class: capital-safety |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety |
 | `<account>: state at reporter start: <state>` | Class: capital-safety |
@@ -271,7 +302,12 @@ account.
   urgent "the reporter cannot read the journal" alert naming the problem,
   still checks the heartbeat (unless the file is missing altogether or the calendar cannot answer, and then the alert says "The heartbeat is NOT checked" and why), sends nothing else from the file, and exits
   with the error. The dashboard says "journal does not verify" when the file's fingerprints fail, and
-  "journal unavailable" for any other record it cannot read.
+  "journal unavailable" for any other record it cannot read. If opening or
+  reading the journal fails, the reporter leaves the host directory out of
+  both the alert and its incident key. If the file cannot be opened, both
+  include the file name so a missing log from a later run gets its own alert.
+  After an upgrade from a version that included the directory in the key,
+  an opening failure still in progress can alert once more.
 - An input that fails (a bar, an account snapshot, a fill) is skipped and
   counted. The log keeps inputs the engine itself refused, so stopping for one
   would silence every later alert. An account snapshot is also skipped when
@@ -322,8 +358,8 @@ account.
 | A full IBKR snapshot in the log lists open orders, net liquidation or, for the joint account, Excess Liquidity as unreadable ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). This is a second check: the adapter is built never to send such a snapshot. Positions that could not be read page as an unverifiable reconciliation instead. An IRA has no margin alarm, so Excess Liquidity alone never pages for it | urgent | value, from the first snapshot that misses it until one that reads it; values first missed by the same snapshot share a page. When all a page names have been read the dashboard stops listing it, with no further message, and a later failure is a new page. So is a snapshot recorded late, with an earlier time, that misses a value whose page has ended: one failure can then page twice. A snapshot the reporter cannot read at all has its own page (next row). One limit: a snapshot the engine refused but the log keeps can end a page early if it is later and read everything |
 | A broker snapshot record in the log cannot be read at all: it lists as unreadable a value the reporter does not know, is at a version it does not read, or holds figures or text that fail its checks ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). It pages whichever account the record names, for the joint account and an IRA alike. A damaged log is another matter: the whole journal is refused, with its own page | urgent | run of such records, from the first until a later snapshot for the account reads. Then the dashboard stops listing it, with no further message, and the next such record is a new page. A snapshot that reads but names another account, or is no later than the last one read, leaves the page standing; a record after it that cannot be read still pages again. The same limit as the row above: a snapshot the engine refused can end the page if it is later |
 | A sale back to 98% was released to be sent, sized from the IBKR snapshot it names; in dry-run, released and not sent | routine | sale (its client order ID) |
-| A sale back to 98% filled, in part or in full: the alert says how many shares are filled and how many are left. Only a fill the engine read counts: one it refused sends no such message and pages as a venue report not read instead ([order lifecycle](order-lifecycle.md)) | routine | fill (its fill ID; a resent fill is not counted again) |
-| IBKR canceled or refused a sale back to 98% that the log shows as incomplete, and the engine accepted that report. The program will not try again. The count can miss refused or later fills. Follow [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely) from the start. In step 5 check IBKR's executions and work out the quantity again | urgent | sale |
+| A sale back to 98% filled, in part or in full: the alert says how many shares are filled and, only while the order may still fill and nothing later in the log ends it or disputes the count, how many are left; otherwise it says to check IBKR, and no further alert may follow. Only a fill the engine read counts: one it refused sends no such message and pages as a venue report not read instead ([order lifecycle](order-lifecycle.md)) | routine | fill (its fill ID; a resent fill is not counted again) |
+| IBKR canceled or refused a sale back to 98%, and the engine accepted that report. It pages even when the log already counts the sale in full: a full count changes the page's title to "complete", never whether it is sent. The program will not try again. The page counts every accepted fill in the log, late fills included. If they complete the sale, check IBKR's executions and do not place another order. If shares remain, follow [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely) from the start. In step 5 check IBKR's executions and work out the quantity again | urgent | sale |
 | The engine went Degraded or Halted | urgent, repeated until acknowledged | change of state, reason and scope; the same state coming back after another is a new alert |
 | A reconciliation did not match: an unexplained difference (Degraded) or evidence that could not be compared (Halted); see [reconciliation](reconciliation.md) | urgent, repeated until acknowledged | reconciliation; the state change it caused is part of the same alert, not a second one |
 | A pending cash read: only an IRA's cash differs, on a day the Flex reader has not covered; see [reconciliation](reconciliation.md), "A deposit or withdrawal you make" | urgent. More cash than the book, with the account Normal, the kill switch off and no earlier read of less cash undecided, is **for information**: sent once, then listed in the daily summary until it clears. Any other is repeated until acknowledged | pending difference; its turning Degraded is the alert above, a new one |
@@ -368,10 +404,76 @@ IBKR never reported on alerts as an order not acknowledged. The sale alerts
 read the records the engine already writes: the planned sale, its release, the
 fills and IBKR's reports on it. If the engine could not read a report or
 marked it as refused, you get the venue report warning even when the
-details match the released order. A refused cancellation raises no sale
-failure alert. A refused fill adds nothing to the share count, so a later
+details match the released order. A cancellation the engine refused raises
+no sale failure alert where the reporter reads the journal's verdicts; the
+envelope-only reading, which trusts no mark (below), pages it with no
+remaining quantity. A refused fill adds nothing to the share count, so a later
 cancellation the engine accepts still triggers the failure alert if the
 sale is incomplete.
+
+The page keeps the time of IBKR's report and counts each accepted fill
+once through the end of the journal the reporter read. When the count
+is certain, the page says how many shares the engine counted. If a fill
+has no verdict or the quantities cannot be reconciled, the page gives
+only the quantity the reader could verify and warns that the engine may
+have counted more. A fill recorded after delivery can make the count
+stale. A channel that already received the page does not get a revised copy.
+
+If a fill cannot be read or names no order this log released, check the
+executions at IBKR for **every sale back to 98% already released in
+that log**. A damaged ID may hide a sale's ID, even if it matches a
+planned buy that was never released or an order carried over from the
+previous run. An approval alone never proves that this run released an
+order. Each affected cancellation or failure page warns that the quantities
+cannot be reconciled and gives no remaining quantity. The same warning
+applies to an individual sale if a fill uses different quantity units,
+exceeds the shares left or reuses a counted fill ID for a different
+execution. An identical resend counts only once. If the log shows the
+sale complete despite a warning about
+a fill that would exceed the shares left, verify the executions at IBKR and
+do not place another order. A count the log itself disputes (a fill ID
+reused for a different execution, or a fill with no engine verdict) is
+never read as complete: the page keeps the failed title and the hand-sale
+steps, and a cancellation after such a count still raises it. A resend under
+a counted fill ID that states another account is such a reused fill ID.
+
+A fill the engine refused that names a released sale, or a fill naming
+another account, is evidence those shares may have sold even though the log
+counts none of them: the page warns that the quantities cannot be reconciled
+and gives no remaining quantity. A fill ID belongs to the account, not to one
+order. If the engine counted a fill or its verdict is unknown, a later
+report of that fill ID under another order puts both sales in doubt and
+adds no shares to the count. This applies even if the first fill was
+marked as refused in a log read without the journal's verdicts.
+
+If the approval carried over the incident's own sale back to 98%, check
+IBKR's executions of that sale before any hand sale. A late fill of that
+order in the new log sends no "sale back to 98% filled" message of its own
+and the earlier run's failed-sale page could not count it.
+
+A terminal report that the engine refused or could not read leaves the
+sale it may be about in doubt. So does a report that contradicts the
+terms of the release, even after an earlier report ended that sale.
+The same ID check applies to terminal reports as to fills. If this log
+never released the order, every sale already released is in doubt.
+
+Each "sale back to 98% filled" message gives the remaining quantity only
+while the order may still fill and the count is reconciled. Once IBKR
+ends the order or the count is in doubt, the message says to check IBKR.
+A message for an earlier fill includes any later fills in the log when
+it gives the remaining quantity.
+
+Without the journal's verdicts, the envelope-only reader treats a marked
+fill as undecided, so it never calls that sale complete. The mark must
+be readable, match the input's ID and type, and follow it in the same
+group. Only known decisions may come between the input and the mark.
+Every new input starts a group, including a broker snapshot or session close.
+A mark the reader cannot place leaves every input in doubt. The reader
+never takes a mark as proof the engine counted nothing. A cancellation under
+any mark, a refusal included, still raises the sale failure, with no
+remaining quantity, and instead of "will not try the sale again" it says the
+sale may still be working or be made again under a new order reference, so
+check IBKR's open orders first.
 
 A refused report still matters at IBKR. The sale may have ended with
 shares unsold, and the program never retries a failed sale. Check the
@@ -381,9 +483,24 @@ from the start. Recalculate in step 5 after confirming no order is working.
 
 If the engine [counted a report before it failed](engine.md#a-report-counted-before-the-engine-failed),
 the dashboard counts that verified fill or cancellation in the sale alerts.
-The order history still needs investigation. A damaged mark proves nothing
-about its report or later reports, so the dashboard shows no fill or failure
-from those records.
+The order history still needs investigation. A damaged mark leaves its
+input and all later reports in doubt. A mark the reader cannot place in its
+own input's group makes the orders unreadable, with no verdict kept: one
+that names an input in another group or one no record carries, one whose
+ID or type it cannot read (even one written with differently cased field
+names), one that repeats a field name, one stating a field its version
+does not declare (such as a refusal that also states an outcome), one
+whose record names no input or another input as its cause, and a refusal
+record filed as an input. The reporter then refuses the log. `operator approve` either stops
+earlier because the restart state cannot be read back (see
+[restart](restart.md); a stated book does not clear that), or asks you to
+check IBKR and state the book first (see [operator](operator.md)). The
+dashboard shows the urgent
+"orders in the journal cannot be read" warning naming each unresolved
+sale, so no sale outcome is left out without a warning. After a damaged
+mark, a disputed late fill cannot turn a verified cancellation into a
+completed sale. The dashboard keeps the cancellation, warns that the
+quantities cannot be reconciled and gives no remaining quantity.
 
 A trade the momentum engine skipped (one share costs more than its target,
 or it waits for a working sell: [momentum minimum lot](momentum-minimum-lot.md))
@@ -1583,7 +1700,8 @@ passes:
    even one long before the end the job keeps. **Green.** In the gate, at the fix's commit, it
    runs `-check-cmd` (default `make check`), which must **pass**.
 4. It checks the commits' messages, every path they add, rename or remove,
-   and every added line with the reporter's identifier rules, and pushes
+   and every added line (one whose own text begins with plus signs
+   included) with the reporter's identifier rules, and pushes
    nothing that holds an account id, a token, a secret or a host name, or
    any binary file, which no line check can read.
 5. It pushes the branch `triage/alert-<issue>` to the code repository
@@ -1888,8 +2006,10 @@ only the current log is read whole, and only while the tie lasts. An earlier run
 for its fingerprint and its share of the equity history, and read again only
 when its size or modification time changes; the current log is read afresh on
 every request, as a stream, so the page's memory follows the records it shows
-and not a second copy of the file. A read that fails part-way shows "journal
-unavailable", never "journal does not verify". The triage job's extract of the
+and not a second copy of the file. A read that fails or stalls part-way shows
+"journal unavailable". If reading the first records fails while the page
+looks for the current run, the next request retries even if the file's size
+and modification time are unchanged. The triage job's extract of the
 log (`/api/journal-slice`) still reads the log whole.
 
 If a link cannot be followed (an earlier log is missing, was changed, is
@@ -2569,6 +2689,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<account>: sale back to 98% released for sending (<instrument>)` and `... released, not sent (<mode>)` | routine | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% filled <filled> of <wanted> (<instrument>)` | routine | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% failed (<status>, <instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
+| `<account>: sale back to 98% complete after IBKR reported <status> (<instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% refused, sell by hand (<instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
@@ -2614,7 +2735,7 @@ and whether the alert is urgent:
 | `missing-bars`, `stale-account-snapshot` | urgent (missing data) | [engine](engine.md) |
 | `missing-universe`, `histories-missing` | urgent (missing data) | [momentum universe](momentum-universe.md) |
 | `labels-missing` | urgent | [momentum universe](momentum-universe.md) |
-| `all-unaffordable` | urgent | [momentum minimum lot](momentum-minimum-lot.md) |
+| `all-unaffordable` (retired D7-L only: seen in a recorded log, never from a run this build starts) | urgent | [momentum minimum lot](momentum-minimum-lot.md) |
 | `no-eligible-names`, `insufficient-trend-history` | routine | [momentum](momentum.md) |
 | `rebalance-in-progress` | routine | [momentum](momentum.md) |
 

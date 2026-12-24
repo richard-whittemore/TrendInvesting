@@ -1,4 +1,4 @@
-"""The IRA rehearsal and documented probe follow ADR 0026's D7-F/D7-L rule."""
+"""The IRA rehearsal and documented probe follow ADR 0026's D7-F rule; D7-L is retired."""
 import json
 from pathlib import Path
 import re
@@ -23,7 +23,9 @@ class ProbeRehearsalTests(unittest.TestCase):
             assignment = self.version_assignment(path)
             with tempfile.TemporaryDirectory() as folder:
                 config = Path(folder) / "engine.config"
-                for rule, version in (("fractional", "6"), ("minimum-lot", "4"),
+                # The retired D7-L (minimum-lot) is refused like an unknown rule
+                # (ADR 0026, "Note (2026-12-23): D7-L is retired").
+                for rule, version in (("fractional", "6"), ("minimum-lot", None),
                                       ("unknown", None), (None, None)):
                     with self.subTest(path=path, rule=rule):
                         config.write_text(json.dumps({"execution": {"share_quantity": rule}}))
@@ -42,7 +44,7 @@ class ProbeRehearsalTests(unittest.TestCase):
                          if line.startswith('grep ') and '"type":"account.snapshot"' in line)
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "run-ira-2026-10-29.log"
-            for expected in (4, 6):
+            for expected in (6,):
                 for actual in (4, 6):
                     with self.subTest(expected=expected, actual=actual):
                         log.write_text(json.dumps({"type": "account.snapshot", "schema_version": actual},
@@ -58,12 +60,10 @@ class ProbeRehearsalTests(unittest.TestCase):
         setup = text[start:text.index("step ira-probe", start)]
         runbook = (ROOT / "docs/runbooks/first-dry-run-day.md").read_text()
         expected = runbook.split("<!-- expect: ira-probe -->", 1)[1].split("```text\n", 1)[1].split("```", 1)[0]
-        for version in (4, 6):
-            with self.subTest(version=version):
-                result = subprocess.run(["bash", "-eu", "-c",
-                                         'snapshot_version=$1; ' + setup + '\nsed -e "$remap_expr"',
-                                         "test", str(version)], input=expected, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"account snapshot version {version} as of", result.stdout)
-                self.assertNotIn(f"account snapshot version {10 - version} as of", result.stdout)
-                self.assertEqual("probe: ok holdings:" in result.stdout, version == 6)
+        result = subprocess.run(["bash", "-eu", "-c",
+                                 'snapshot_version=$1; ' + setup + '\nsed -e "$remap_expr"',
+                                 "test", "6"], input=expected, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("account snapshot version 6 as of", result.stdout)
+        self.assertNotIn("account snapshot version 4 as of", result.stdout)
+        self.assertIn("probe: ok holdings:", result.stdout)

@@ -286,6 +286,34 @@ adapter suites, when `go` differs in any line but a comment from the job the
 test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
+The gating check compares the parsed job IDs with `go.needs`. The only
+exceptions are `go` itself and `deploy-amd64-shard`, which gates the deploy
+summary. An underscore in an ID or a comment after its colon makes no
+difference. The check reads conditions, settings and commands from each
+job and its own `steps` sequence. A multiline name cannot supply a job,
+and a dash inside an environment value cannot separate a command from
+its `if`. Use lowercase letters and hyphens for workflow, job and step
+keys, starting with a letter. This spelling rule does not apply to job IDs.
+The entire parsed `go` job and deploy summary must match their
+expected definitions, including the shell commands. Make reads its flags
+and extra makefiles from environment variables (`MAKEFLAGS`,
+`GNUMAKEFLAGS`, `MFLAGS`, `MAKEFILES` and others), so any name starting
+`MAKE` followed by a capital or underscore, `MFLAGS`, or `GITHUB_ENV`
+(through which a step sets variables for later steps; also spelled as the
+expression `github.env` or `github['env']`, in any case), anywhere in
+`ci.yml`, in the raw text or in a value as decoded, an action input or a
+comment, counts as no check run. The check matches these names as they
+are spelled in the file: a step that reaches the environment file only by
+building its name or path at run time (indirect expansion, a glob on the
+runner's file-command folder) is not seen by it, and is for review to
+refuse.
+
+Separate layout checks use the parser's boundaries to compare the required
+job, deploy summary and deploy test step line by line, ignoring blank lines
+and whole-line comments. Keep six spaces before each step dash in
+`go-amd64`. Write `if:` with no whitespace before the colon. The download
+checks below also refuse whitespace before a key's colon.
+
 The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
 `COVERAGE_MIN` variable in the environment, the one in `ci.yml` included, does
 not change it. Make's own overrides do, up or down, for that run only:
@@ -305,16 +333,34 @@ does not fail a run. The versions and checksums are unchanged by this.
   key anywhere in a workflow is refused. The guard scans the full text of
   every `.yml` and `.yaml` file in `.github/workflows/` for shell overrides,
   regardless of layout, indentation or comment position. It refuses
-  `defaults`, a `\u`, `\x` or `\U` escape, an anchor, alias or tag at the start
+  YAML directives (including a switch to YAML 1.1), `defaults`, a `\u`,
+  `\x` or `\U` escape, an anchor, alias or tag at the start
   of a token (`&name`, `*name`, `!tag` or bare `!`), an explicit key (`? `),
-  a quoted mapping key (`'key':`, `"key":`), or a carriage return or Unicode
-  line break (U+0085, U+2028, U+2029). These patterns apply inside comments
-  and quoted values too. The Go-module prefetch check also refuses a workflow
-  with a line at two spaces that is not a job heading (a lowercase name and a
-  colon), or
-  with any top-level key after `jobs:`. Workflow files are read with their
-  line endings untranslated.
-  To recognise a download, the guard still requires the literal block layout
+  certain quoted keys, a carriage return or Unicode line break
+  (U+0085, U+2028, U+2029), or any whitespace other than space, tab and
+  newline (such as a no-break space, U+00A0). The guard reads workflow files with line endings
+  untranslated and scans comments and quoted values too.
+
+  The quoted-key pattern looks for `'key':` or `"key":` at the start of a
+  line (after indentation and an optional list dash followed by whitespace)
+  or after `{` or `,`. Spaces and tabs may precede the quote and the colon.
+  Only double quotes allow a backslash followed by a newline. The pattern
+  stops at the next matching quote, even if doubled or escaped. It misses
+  `'it''s': ready` and `# "BASH_ENV": example` (the quote follows `#`).
+
+  After these text checks, the guard loads one YAML 1.2 document with
+  [ruamel.yaml](dependency-policy.md#ruamelyaml) in pure Python safe mode.
+  Invalid YAML, duplicate mapping keys and a second document fail the check.
+  The parser also catches quoted keys missed by the text check. Use plain
+  keys without `#`, merge keys (`<<`) or whitespace before the colon.
+
+  The guard reads each step's parsed `run` value and compares the download
+  count with the raw text. It checks for both spaces and tabs after
+  `curl` or `wget`, including a tab decoded from `\t` in a quoted value.
+  Either word anywhere in a command outside the recognised download form
+  fails the check, even a quoted executable or a second command following
+  a valid fetch. A multiline step name cannot supply a download.
+  Keep the literal block layout
   used in `ci.yml`. Write exactly `run: |` at eight spaces or `- run: |` at
   six spaces, with no trailing comment. Indent the commands beneath it.
   The checksum check must immediately follow the fetch.
@@ -322,15 +368,68 @@ does not fail a run. The versions and checksums are unchanged by this.
   the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
   `go-amd64` job and the weekly mutation workflow first run
-  `./scripts/go-mod-download.sh` in an unconditional step. These jobs and
-  their workflows set no `defaults` (the whole-file refusal above applies).
-  Through that step, use block mappings and align each step's keys with its first key after
-  the dash. Only the step's own `run` is a command. Before the fetch, the
-  guard accepts action steps, the pinned shellcheck setup and simple
-  `true`, `echo` or `printf` commands. It reads those `run` blocks as
-  written, so a line starting with `#` inside one is a command, and it
-  refuses a line that leaves a quote open or ends in a backslash. Run all Go commands, all make targets
-  (including `deps`) and repository scripts after the fetch.
+  `./scripts/go-mod-download.sh` in an unconditional step with only `run`
+  and an optional `name`. Run all Go commands, make targets (including
+  `deps`) and other repository scripts after the fetch.
+
+  The Go prefetch check applies the whole-file refusals above. It also
+  refuses the word `BASH_ENV` or `ENV` followed by optional whitespace and a colon
+  anywhere in either workflow, even in comments or values. This covers
+  block and inline `env` mappings at workflow, job and step level.
+
+  The guard selects `jobs.go-amd64` in `ci.yml` and `jobs.mutation` in
+  `mutation.yml` from the parsed document. Only the selected job's own
+  `steps` sequence supplies commands. The parser determines where a job,
+  step or scalar ends. The prefetch check therefore accepts `jobs:` in
+  any position, with a trailing comment or different indentation.
+  A single document may have start and end markers. A
+  `needs: [build, lint]` list, a quoted name, a multiline plain name
+  containing quotes and a `>-` header on the line after `- name:` all work.
+  A block scalar can also be a list item. Expressions are scalar text,
+  so the guard needs no special rules for braces or quotes inside them.
+  The separate gating check still requires its layout above.
+
+  Use lowercase letters and hyphens for workflow and checked job keys,
+  starting with a letter. The guard refuses `container` on the checked job
+  because a container can change `PATH` before the fetch. At workflow level
+  and on the checked job, `env` allows only `COVERAGE_MIN`, `GOTOOLCHAIN`,
+  `SHELLCHECK_VERSION` and `SHELLCHECK_SHA256`. For these settings and
+  the action inputs below, use a nonempty block or flow mapping. Values
+  must be one-line literals made of ASCII letters, digits, dots, underscores
+  or hyphens. They may be quoted. The parser separates YAML comments,
+  including trailing ones, from values. Expressions cannot supply a
+  setting, action input or mapping.
+
+  From the first step through the expected `make check-main` or
+  `make mutation` step **inclusive**, use block mappings with exactly
+  one direct `run` or `uses` key. A flow-style step still fails, even
+  between the fetch and that make step. The guard stops checking step
+  layout once it finds that command. Job settings anywhere in the
+  mapping, including after the steps, still apply.
+
+  Before the fetch, the guard accepts only these steps.
+
+  - A setup action with a literal `uses: owner/repo@<40 hex digits>`
+    on one line, optionally followed by a comment. The only other step
+    keys allowed are `name`, `id`, `if` and `with`. A step-level `env` fails.
+    The only allowed actions and their optional `with` keys are
+    `actions/checkout` (`persist-credentials`), `actions/setup-go`
+    (`go-version-file`, `cache`) and `actions/setup-python` (`python-version`).
+    `python-version` must be a one-line literal. A `>-` block or an
+    expression fails. The guard preserves the spelling of scalars for
+    these checks, including `true` as a shell command. GitHub can read
+    an unquoted `3.10` as 3.1. Quote it or include the patch number,
+    such as `3.10.16`.
+  - A `run` step with optional `name`, `id` and `if` and no other keys.
+    Use simple `true`, `echo` or `printf` commands. The guard refuses a first
+    `printf` argument starting with `-v` after shell quote removal, a line
+    that leaves a quote open or ends in an unescaped trailing backslash,
+    and a comment inside the command block.
+  - The pinned shellcheck install, with the same step keys and all eight
+    commands in one `run: |` block in the order in `ci.yml`. Missing,
+    reordered, extra or split commands fail. In particular, the line
+    adding `$RUNNER_TEMP/bin` to `GITHUB_PATH` cannot run on its own.
+
   The script tries `go mod download` up to three times, waiting 5 s and then 10 s.
   It stops immediately on `checksum mismatch`, `checksum error`,
   `SECURITY ERROR`, `missing go.sum entry` or `malformed go.sum`. Go also says
@@ -338,9 +437,14 @@ does not fail a run. The versions and checksums are unchanged by this.
   Those failures get another try. For public modules Go checks `go.sum`
   first and consults the signed checksum database if the sum is missing.
 - Ruff and mutmut use `pip install --retries 5` for failed connections.
-  `--require-hashes` still refuses a mismatched file.
+  The workflow runner uses `pip download --retries 5` to cache the
+  ruamel.yaml wheel. Every run checks the wheel's SHA-256 against
+  `scripts/ci-jobs/requirements.txt` before installing a verified copy
+  into a fresh private directory with `pip install --no-index`.
+  A mismatched cache entry stops the run. All these pip commands use
+  `--require-hashes`.
 
-Each Go try and the entire Ruff install, including pip's retries, run under
+Each Go try, Ruff install and ruamel.yaml download or install, including pip's retries, runs under
 `timeout -k 10 300`. It sends TERM after 300 s and KILL 10 s later if needed.
 The Go script reports which try timed out (124) or was killed (137) on stderr.
 The mutmut install has no deadline of its own yet. In CI it relies on the
@@ -401,7 +505,17 @@ A coverage percentage cannot detect a branch that has become unreachable: dead c
 
 Each entry identifies one block by file, enclosing function, statement text and occurrence: its 1-based ordinal among all blocks with identical text in that function, including covered blocks, in source order. An omitted occurrence defaults to 1. The key survives edits outside the function and edits inside it that do not add, remove or reorder identical statements. `TestIdenticalGuardsCannotExchangeCoverage` ensures exchanging which identical guard is covered fails the audit even when the total uncovered count is unchanged; `TestEditsAboveExcludedGuardPreserveExclusion` ensures unrelated edits above a guard preserve its exclusion. The dump lists each occurrence separately and omits the default occurrence; it does not supply reasons for you. Legacy counts of zero (the default) or one remain accepted, but grouped counts are rejected.
 
-The audit fails in both directions: an unlisted statement that becomes uncovered, and a listed one that becomes covered or no longer exists. It generates its own coverage profile, so `go test ./...` enforces it. Prefer this default whenever inputs have changed.
+The audit reads statement text as Go tokens. It drops comments, leading and trailing whitespace, one leading `{` and one trailing `}`. Between tokens, a run of whitespace or comments becomes one space. Adjacent tokens stay together, and literals keep their exact source text, including spaces and line breaks. The audit rejects execution counts outside the `uint32` range in all modes and counts above one in `mode: set`.
+
+The audit indexes every non-test Go source selected for coverage under `internal/`, even if the profile never names the file. It rejects a `//line` directive that changes the reported basename of a function declaration or outermost function literal. Go uses that basename with physical counter coordinates, so matching counters from two files can merge under one name. The audit also rejects profile records for `_test.go` files, which Go skips during instrumentation.
+
+The audit runs `go list` with its own build settings. It rejects selected sources with a `//go:build` or `// +build` constraint and any file listed in `CgoFiles`. In each audited package it also rejects every non-test file in `IgnoredGoFiles`, including files excluded by platform suffixes, unset tags such as `race`, or disabled cgo. These files could contribute counters under different build settings. The omitted-directory check follows Go's `./internal/...` wildcard, skipping `testdata`, directories whose names start with `.` or `_`, nested modules with their own `go.mod`, and packages beneath a `vendor` directory (a package directly in `vendor` is still checked). In the remaining tree, the audit fails if `go list` omits a directory containing a non-test `.go` file. The ignored-source regression tests run with `GOENV=off`, `GOWORK=off`, empty `GOFLAGS` and cgo disabled so local settings cannot change which fixture files Go selects.
+
+Before assigning occurrences, the audit requires exactly one record for every counter Go derives from each audited file's tokens and syntax tree. Both ends must match the same range, even when a shorter span would contain only complete tokens. The statement count must match Go's count for that range. Go counts statements from the block's own list whose start falls within the range. A missing or repeated counter can shift a later block into another block's exclusion, so the audit reports the file and span and stops.
+
+Go can stop before a header's opening `{` or at the start of the line after the last line of code, even inside a trailing comment. A gap within a statement keeps that statement together. A range with no code can have a zero-width counter, including before a leading nested block. Empty switches and selects have no body counter. The audit rejects an empty `else` when a comment immediately follows the keyword without whitespace because Go starts scanning inside the comment. The audit keeps raw strings whole and reports the file and span for malformed coordinates or a range mismatch.
+
+The audit fails in both directions: an unlisted statement that becomes uncovered, and a listed one that becomes covered or no longer exists. It generates its own coverage profile, so `go test ./...` enforces it. Before starting the nested test run, the parent test registers repository files and directory listings with Go's test cache. This includes `go.mod`, `go.sum`, inputs outside `internal/` such as adapter fixtures, deployment files and manuals, and every inherited environment variable. Optional variables the audited tests read (listed in the audit) are registered even while unset; another variable that goes from unset to set is not seen, so run with `-count=1` after setting one. A symbolic link is registered as the link itself, so a broken link in a local environment does not stop the audit; a directory that can't be listed, or a file whose metadata can't be read, does. The nested run uses `-count=1`, so a package's cached result can't replay counters from an input Go can't see, such as a script a test runs through a shell. Files outside the checkout are not registered: run with `-count=1` after changing one. Prefer this default whenever inputs have changed.
 
 `COVERAGE_AUDIT_PROFILE` accepts an existing profile only under a caller-maintained freshness contract: use it immediately after a successful, complete test run against the same checkout, test options, toolchain, environment and external inputs. The audit rejects profiles older than any repository Go source (including tests), `go.mod`, `go.sum`, or file under `testdata/`. This catches a new test even when the production source spans did not move.
 
@@ -613,8 +727,8 @@ Greptile reviews only when asked (owner decision, 2026-12-16: its free plan allo
 
 - An independent Claude review of every PR head: Fable for a `priority/p1` pull request that touches orders, sales, cash or the risk gate, Opus for every other (owner decision, 2026-12-16, until the usage limit resets on 2026-12-22; before it, Fable reviewed every head). The reviewer reads whole files, not only the diff, and works from the brief in `.greptile/rules.md` (the file keeps its old path because `tools/review.py prepare` reads it there; the brief is the project's review guidance, not a Greptile setting; `tools/review.py` and `tools/gate.py` are the orchestrating session's own tools, kept outside this repository). A fix head gets a review of its delta against the head that was reviewed.
 - Every finding is addressed or answered, and no review thread is left unresolved.
-- The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`) on every pull request Greptile wasn't asked to review, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not reviewed that head itself. Where Greptile was asked, the gate runs without the waiver, so its review is required; if it answers that its monthly credits are used up, the gate runs with the waiver until they reset. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
-- The gate does not count unresolved threads from a Claude review: it looks only for Greptile's and CodeRabbit's. Whoever merges must confirm separately that the pull request has no unresolved review thread.
+- The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`) on every pull request Greptile wasn't asked to review, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not run on that head: any `Greptile Review` check run there, whatever its outcome (a failed or unfinished one included), rules the waiver out. Separately, and with or without the waiver, an earlier commit of the pull request whose newest `Greptile Review` check succeeded counts as Greptile's review of the head, when posted Claude reviews chain from that commit to the head with no gap (a full review reaches back to the merge base, a delta review to the commit it names, and a review that states no base to the previous head `tools/review.py` posted a review of, or the merge base for the first; any other review that states no base covers only its own commit, so a hand-posted review without a base can break the chain). That ancestor cover stands even over a failed or unfinished Greptile run on the head itself, and the gate then neither waits for nor reads that run, so whoever merges reads the head's Greptile result, if any, first. Where Greptile was asked, the gate runs without the waiver, so its review is required; if it answers that its monthly credits are used up, the gate runs with the waiver until they reset, and the waiver still holds only on a head where Greptile left no check run. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
+- Every unresolved review thread among the pull request's latest 60 blocks the gate, whoever opened it (a Claude, Astra, Greptile or CodeRabbit thread alike), and the main ruleset requires every review thread resolved. Whoever merges still confirms that the pull request has no unresolved review thread.
 - A Dependabot pull request is never merged as opened. CodeQL runs as GitHub's default setup, which scans pull requests ["excluding pull requests from forks"](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-default-setup). The docs don't name Dependabot there, but GitHub [treats Dependabot's workflow runs like a fork's](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions), and on this repository a Dependabot head gets a neutral `CodeQL` result and no `Analyze (go)` run. `main` requires `Analyze (go)`, so that head can't satisfy it. Instead, carry every pending bump on one normal pull request cut from `main`: pinned and checksummed ([dependency policy](dependency-policy.md)), passing `make check`, with a Claude review of the diff and the changelogs. Once that pull request has merged, close each Dependabot pull request with a link to it: a Dependabot pull request closed earlier is not offered again for that version, so a stalled combined pull request would lose the bump. If Dependabot pull requests should merge directly, the owner can switch CodeQL to [advanced setup](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-advanced-setup): a checked-in workflow that runs on `pull_request` and keeps the required check names. That changes a repository setting, so it is the owner's decision.
 - Push once per review round: batch all fixes for a round into one push, so each head costs one review.
 - Draft pull requests are reviewed and gated like any other. Stacked work stays draft until its base merges.

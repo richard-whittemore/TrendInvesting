@@ -709,6 +709,34 @@ class Deliverer:
                     self.folder, self.run))
         self.record.load()
 
+    def scan_staged_at_start(self, visit):
+        """Visit every line this run could resume, before a move can strike copies (ADR 0027).
+
+        _finish can queue a QUEUING file again from zero. For a QUEUED
+        file with more to deliver, check its prefix as well as its rest.
+        _scan verifies the recorded digest and length even on a refusal.
+        """
+        batches = self.record.load()
+        if not batches:
+            return
+        batch = batches[-1]
+        if batch["run"] != self.run or "staged" not in batch:
+            return
+        if batch["state"] != QUEUING and not (batch["state"] == QUEUED and _remaining(batch)):
+            return
+
+        line = 0
+
+        def keep(entry):
+            nonlocal line
+            line += 1
+            visit(entry, self.staged.path, line)
+
+        try:
+            self.staged._scan(batch["staged"], lambda n: True, keep)
+        except OSError as err:
+            raise self.staged._invalid(str(err)) from None
+
     def deliver(self):
         """Record the next batch of undelivered files, after a fresh broker snapshot, in the outbox (see the module)."""
         batches = self.record.load()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -272,6 +273,36 @@ func TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs(t *testing.T) {
 	report, err = shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), dir)
 	if err != nil || !strings.Contains(report, "but for 2 declared difference(s)") {
 		t.Fatalf("an exact declaration listed once per log did not cover both: %v\n%s", err, report)
+	}
+}
+
+// An older log with a refused input must leave the exact declaration for
+// the current log (docs/manual/shadow-replay.md, "Logs recorded under older rules").
+func TestShadowOlderRefusalConsumesNoDeclaration(t *testing.T) {
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	older := rewriteLog(t, "older.log", recovery, underRules(t, recovery.Header, "1.20.0"), nil, nil)
+	changeShadowCompositionForLog(t, older, func(c *composition) {
+		handler := c.handler
+		c.handler = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := handler.Apply(ctx, in)
+			if in.ID == "mark:0" && err == nil {
+				return out, errors.New("stale")
+			}
+			return out, err
+		})
+	})
+	changeFirstDecision(t, event.TargetsDecidedEventType)
+	record, session := firstRecordOf(t, current, event.TargetsDecidedEventType)
+	id := recovery.Entries[record-1].Envelope.ID
+	repo, expected := writeDeclarations(t, `{"declarations":[{"reference":"docs/adr/0026-test.md#the-change","reason":"the first decision changes",`+
+		`"strategy":"boost","record_type":"`+event.TargetsDecidedEventType+`","kind":"changed","session":"`+session+`","record_id":"`+id+`"}]}`)
+	report, err := shadowReplayOf(t, "-expected", expected, "-repo", repo, older, current)
+	gating, reported, found := strings.Cut(report, "Logs recorded under older rules")
+	if err != nil || !found || !strings.Contains(gating, "declared difference: account joint") ||
+		!strings.Contains(reported, `("market.mark.recorded" "mark:0"): "stale"`) ||
+		!strings.Contains(reported, "\n  reported difference: account joint") || strings.Contains(reported, "declared in ") {
+		t.Fatalf("want the older refusal and difference reported, and only the current difference declared: %v\n%s", err, report)
 	}
 }
 

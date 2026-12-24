@@ -270,6 +270,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	gkey := report.GatewayKey(target.scope(host))
 	escalationKey := channelKey("escalation", gkey)
 	var startAhead, ahead time.Duration
+	// A start ahead of the clock is moved to the clock below, a start that
+	// was never saved, so it does not count as saved.
+	savedStart := h.Since != nil && !h.Since.After(now)
 	if h.Since != nil && h.Since.After(now) {
 		startAhead = h.Since.Sub(now)
 		if sent[escalationKey].After(now) {
@@ -307,6 +310,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	scope := target.scope(host)
 	key := report.GatewayKey(scope)
 	observed, escalation := sent[channelKey("observed", key)], sent[channelKey("escalation", key)]
+	var pruneErr error
 	if pruneReceipts(seen, sent, repeats, now) {
 		// Expiring an earlier receipt cannot erase an open incident's clocks
 		// (ADR 0019; alerts-and-dashboard.md, "Paging invariant").
@@ -318,9 +322,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 				sent[channelKey("escalation", key)] = escalation
 			}
 		}
-		if err := record(); err != nil {
-			return err
-		}
+		pruneErr = record()
 	}
 	// Unless owner intent skips the instance, an open outage is closed only
 	// by a completed login or a restored link
@@ -348,6 +350,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		}
 	}
 	if !out {
+		if pruneErr != nil {
+			return errors.Join(retErr, pruneErr)
+		}
 		// A Gateway that logged in again while a window held its outage is
 		// handled at the window's close, not before. The bookkeeping of that
 		// never stands between an outage and its page: a fault in it is
@@ -382,9 +387,12 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if sent[channelKey("escalation", key)].IsZero() {
 		sent[channelKey("escalation", key)] = *h.Since
 	}
-	if err := record(); err != nil {
-		return errors.Join(retErr, err)
-	}
+	// A failed save fails the firing but cannot withhold a due page
+	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+	// The warning reports only this save: it writes the whole state, so it
+	// supersedes a failed prune save.
+	saveErr := record()
+	retErr = errors.Join(retErr, pruneErr, saveErr)
 	// A maintenance window records the outage and pages nothing, reminders
 	// included. It does not move the outage's start, so the ten minutes still
 	// count from it: an outage already that old pages at the first firing after
@@ -414,13 +422,27 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		a = report.GatewayResetWaitAlert(host, now, said)
 	}
 	a = target.present(a)
+	if saveErr != nil {
+		// Pushover omits the body and selects its instructions from the
+		// title after the host's colon (the Gateway title patterns that
+		// report.WhatToDoAbout matches), so the warning must contain no colon.
+		// The title's warning stays short, so the issue tracker's title limit
+		// (maxIssueTitle) still keeps the incident's own words; the body says
+		// the rest.
+		a.Title = "State not saved. Acknowledge by hand. " + a.Title
+		a.Body += " Gateway state could not be saved. A reminder may repeat or clocks may restart, and no all-clear may follow the login, so acknowledge this page by hand."
+	}
 	// After a reset wait the grace counts from its night's end, the announced
 	// retry (docs/manual/server.md, "The retry is bounded").
 	grace := sched.graceFrom(*h.Since, now)
 	if ev.resetEnd.After(grace) {
 		grace = ev.resetEnd
 	}
-	if !ev.resetWait && (sched.inWindow(now) || now.Sub(grace) < gatewayPagesAfter) {
+	// An outage start that was never saved restarts at every firing, so its
+	// ten minutes can never pass: it pages at once instead, fail closed
+	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+	uncounted := saveErr != nil && !savedStart
+	if !ev.resetWait && (sched.inWindow(now) || (!uncounted && now.Sub(grace) < gatewayPagesAfter)) {
 		if policy != nil {
 			_, _, _, policyErr := policy.routeAndCancel(senders, a, seen, sent, now, gatewayRemindEvery)
 			retErr = errors.Join(retErr, policyErr)

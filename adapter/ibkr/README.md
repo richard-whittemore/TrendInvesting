@@ -44,10 +44,11 @@ order only when that configuration also sets `paper_sending_enabled` to
 yet been sent to IBKR's real paper servers.
 
 **For an IRA's momentum engine** (`ti-adapter@<instance>`, configuration
-`account_snapshot_version` 4 and `resolve_contracts` true; Boost's
+`account_snapshot_version` 6 and `resolve_contracts` true; Boost's
 configuration leaves both off and its records are unchanged): the
-`account.snapshot` is version 4, with IBKR's `SettledCash` and
-`TotalCashValue` from the same reading (both or no snapshot); on a decision
+`account.snapshot` is version 6 (D7-F; version 7 when IBKR gives no
+`SettledCash`), with IBKR's `SettledCash` and `TotalCashValue` from the same
+reading; on a decision
 session every ranked member is marked at its universe row's close
 (`delivery.last_session`), and every mark is version 3, with the IBKR
 contract `snapshot.resolve_contracts` resolved for the name by
