@@ -326,7 +326,10 @@ not counted, since it names any file). The check over-approximates and fails clo
 every bracket class is read as `?`, a folder name must match the whole part, and a
 file counts when a leading piece of the part matches its prefix and the rest holds
 only `?`, `*`, hex digits and hyphens, so any UUID could follow (`*.sh` is not counted,
-since no UUID holds `.`, `s` or `h`). These are examples, not every way to build the
+since no UUID holds `.`, `s` or `h`). Before the parts are read, quotes and
+backslashes are removed and each `${...}`, `$(...)` or `$NAME` is read as `*`, since
+the shell joins quoted pieces and an expansion can hold anything (`se"t"_env_*`,
+`se\t_env_*` and `se${Z}t_env_*` all count). These are examples, not every way to build the
 name. The check still reads only text: a step that reaches the environment file some
 other way (a relative glob after `cd "$RUNNER_TEMP"`, a walk up from another folder, a
 sibling path kept in a quoted variable and then cut with `${d%/*}`, or a file name

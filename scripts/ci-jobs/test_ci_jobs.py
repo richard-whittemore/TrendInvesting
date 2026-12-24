@@ -181,7 +181,11 @@ ENV_FILE_PREFIXES = ("set_env_", "set_output_", "add_path_", "save_state_", "ste
 
 
 def globs_env_file(text):
-    """Whether any glob path part in text could match ENV_FILE_FOLDERS or a file named by ENV_FILE_PREFIXES."""
+    """Whether any glob path part in text could match ENV_FILE_FOLDERS or a file named by ENV_FILE_PREFIXES.
+    The shell joins quoted pieces and drops backslashes before it globs, and an expansion can hold anything, so
+    quotes and backslashes go first and each ${...}, $(...) or $NAME is read as * (se"t"_env_*, se${Z}t_env_*)."""
+    text = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*", "*", text)
+    text = re.sub(r"[\"'\\]", "", text)
     for part in re.findall(r"[^\s/\"'`$(){};|&<>=,:]+", text):
         if not (re.search(r"[*?\[]", part) and re.search(r"[^*?\[\]!]", part)):
             continue
@@ -574,7 +578,8 @@ class CIJobsTest(unittest.TestCase):
                        "/home/runner/work/*/*/s[e]t_env_[1-9a-f]*", "/home/runner/work/*/*/s?t_?nv_*-*",
                        "/home/runner/work/*/_r?nner_file_*/x", "/home/runner/work/*/*/se?_env_?[!1]*",
                        "/home/runner/work/*/*/s?t_e?v_*[!8]", "/home/runner/work/*/*/s?t_?nv_??[!b]*",
-                       "/home/runner/work/*/*/se?_env_????????-????-????-[9ab]*"):
+                       "/home/runner/work/*/*/se?_env_????????-????-????-[9ab]*", '*/*/se"t"_env_*',
+                       "*/*/se't'_env_*", "*/*/se\\t_env_*", "*/*/se${Z}t_env_*"):
             with self.subTest(target=target):
                 new = '      - run: V=MAKE; echo "${V}FLAGS=-i" >> ' + target + "\n" + step
                 missing = unrun(self.makefile, self.changed(self.workflow, step, new))
