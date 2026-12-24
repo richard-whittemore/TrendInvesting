@@ -2061,9 +2061,10 @@ or delete the file, then start the unit.
 An accepted login clears counted attempts, but preserves rolling reset
 allowances, expired ones too (the Gateway healer paragraph above says what that keeps
 blocked). The deadline is wall-clock time from the file: when the timer ends
-before the clock reaches it (the clock stepped back or the server was
-suspended during the wait), the program journals "gateway-start: the reset
-timer ended … before the recorded deadline … ET; waiting the rest" and waits
+before the clock reaches it (the wall clock stepped back during the wait; the
+timer itself runs on the monotonic clock), the program journals "gateway-start: the reset
+timer ended … before the recorded deadline … ET; waiting the rest" (the
+shortfall rounded up to whole seconds) and waits
 again; a clock that has by then stepped back more than two minutes past the
 recorded refusal stops the unit with exit 77, as above. The unit is
 `Type=simple`, with no explicit `TimeoutStartSec` or watchdog: its start is

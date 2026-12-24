@@ -492,8 +492,8 @@ func TestResetWaitSurvivesABackwardClockStep(t *testing.T) {
 	})
 }
 
-// A timer that fires before the persisted wall-clock deadline (a clock step
-// back or a suspend during the wait) cannot permit a launch: the deadline in
+// A timer that fires before the persisted wall-clock deadline (the wall clock
+// stepped back during the wait) cannot permit a launch: the deadline in
 // the window file decides (docs/manual/server.md, reset policy).
 func TestResetWaitRechecksTheDeadlineAfterTheTimerFires(t *testing.T) {
 	at := time.Date(2026, time.November, 1, 4, 8, 0, 0, time.UTC)
@@ -531,6 +531,18 @@ func TestResetWaitRechecksTheDeadlineAfterTheTimerFires(t *testing.T) {
 		code := awaitReset(c, &journal{w: &messages, timeout: time.Second}, make(chan os.Signal))
 		if code != 0 || len(*delays) != 2 || (*delays)[0] != 14*time.Minute || (*delays)[1] != 5*time.Minute || c.Now().Before(w.until) {
 			t.Fatalf("code=%d delays=%v now=%s; want 0 after 14m then 5m, at or after %s: %s", code, *delays, c.Now(), w.until, messages.String())
+		}
+		if want := "gateway-start: the reset timer ended 5m0s before the recorded deadline 00:23 ET; waiting the rest\n"; !strings.Contains(messages.String(), want) {
+			t.Fatalf("want %q in the journal: %s", want, messages.String())
+		}
+	})
+	t.Run("a shortfall under a second is reported rounded up", func(t *testing.T) {
+		c, delays := setup(t, at.Add(time.Minute), 300*time.Millisecond)
+		var messages bytes.Buffer
+		code := awaitReset(c, &journal{w: &messages, timeout: time.Second}, make(chan os.Signal))
+		want := "gateway-start: the reset timer ended 1s before the recorded deadline 00:23 ET; waiting the rest\n"
+		if code != 0 || len(*delays) != 2 || (*delays)[1] != 300*time.Millisecond || !strings.Contains(messages.String(), want) {
+			t.Fatalf("code=%d delays=%v; want %q: %s", code, *delays, want, messages.String())
 		}
 	})
 	t.Run("a clock stepped back past the refusal during the wait stops the start", func(t *testing.T) {

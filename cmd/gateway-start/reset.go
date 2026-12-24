@@ -160,10 +160,11 @@ func awaitReset(cfg config, errj *journal, sigs <-chan os.Signal) int {
 	}
 	_ = errj.write(w.message(cfg.Now()))
 	// Compute again after the bounded journal write and after every timer: the
-	// durable wall-clock deadline, not the sink's speed or a timer that ended
-	// early (a clock step back, a suspend), determines when another login is
-	// permitted; a clock that stepped back meanwhile is judged exactly as it
-	// was above (docs/manual/server.md, reset policy).
+	// durable wall-clock deadline, not the sink's speed or a monotonic timer
+	// that ended before it (the wall clock stepped back during the wait),
+	// determines when another login is permitted; a clock that stepped back
+	// meanwhile is judged exactly as it was above (docs/manual/server.md,
+	// reset policy).
 	for waited := false; ; waited = true {
 		now = cfg.Now()
 		if w.refused.After(now.Add(resetClockSkew)) {
@@ -177,7 +178,7 @@ func awaitReset(cfg config, errj *journal, sigs <-chan os.Signal) int {
 		}
 		if waited {
 			_ = errj.write(fmt.Sprintf("gateway-start: the reset timer ended %s before the recorded deadline %s ET; waiting the rest\n",
-				delay.Round(time.Second), resetClockLabel(w.until)))
+				(delay+time.Second-1)/time.Second*time.Second, resetClockLabel(w.until)))
 		}
 		select {
 		case <-cfg.After(delay):
