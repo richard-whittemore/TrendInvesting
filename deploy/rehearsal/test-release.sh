@@ -1274,6 +1274,25 @@ expect "a release refuses over a .replaced with no TAG" nonzero "$(nonzero "$(ru
 grep -q "probably v1.0.0, whose folder is missing" "$work/out" || fail "the refusal does not name the probable tag: $(cat "$work/out")"
 expect "--status with a .replaced with no TAG" 0 "$(run --status)"
 grep -q "probably v1.0.0, whose folder is missing" "$work/out" || fail "--status does not name the probable tag: $(cat "$work/out")"
+# A TERM between moving the current release aside (its tag released again)
+# and writing the TAG note: the current build's folder is the missing one, so
+# the probable tag is the current build's. Both folders missing is ambiguous
+# and stays unknown (docs/manual/server.md, "If a release fails part way").
+was_previous=$(cat "$TI_PREFIX/releases/previous")
+was_current=$(cat "$TI_PREFIX/releases/current")
+mkdir -p "$TI_PREFIX/releases/v0.9.0"
+echo "v0.9.0" >"$TI_PREFIX/releases/previous"
+mv "$TI_PREFIX/releases/$was_current" "$work/current-aside"
+expect "a release refuses over a .replaced with no TAG and current's folder missing" nonzero "$(nonzero "$(run --engine v1.3.0)")"
+grep -q "probably $was_current, whose folder is missing" "$work/out" || fail "the refusal does not name the current build as the probable tag: $(cat "$work/out")"
+expect "--status with a .replaced with no TAG and current's folder missing" 0 "$(run --status)"
+grep -q "probably $was_current, whose folder is missing" "$work/out" || fail "--status does not name the current build as the probable tag: $(cat "$work/out")"
+rmdir "$TI_PREFIX/releases/v0.9.0"
+expect "--status with a .replaced with no TAG and both folders missing" 0 "$(run --status)"
+grep -q "\.replaced: kept build not recorded (current $was_current and previous v0.9.0 are both missing)" "$work/out" || fail "--status does not call two missing folders unknown: $(cat "$work/out")"
+if grep -q "probably" "$work/out"; then fail "--status guesses a tag when two folders are missing: $(cat "$work/out")"; fi
+mv "$work/current-aside" "$TI_PREFIX/releases/$was_current"
+echo "$was_previous" >"$TI_PREFIX/releases/previous"
 rmdir "$TI_PREFIX/releases/.replaced"
 mv "$TI_PREFIX/releases/aside" "$TI_PREFIX/releases/.replaced"
 
