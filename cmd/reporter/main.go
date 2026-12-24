@@ -259,18 +259,16 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	start := now()
-	// Compare with the earlier of the two clock readings, so a clock that
-	// catches up, or steps back, during the unit checks cannot hide a
-	// baseline ahead of it. Keep even an absent channel's entry so it cannot
-	// be mistaken for a new channel on return (server.md, "After a clock
-	// step").
-	earliest := sampledAt
-	if start.Before(earliest) {
-		earliest = start
-	}
+	// Compare with both clock readings, so a clock that catches up, or steps
+	// back, during the unit checks cannot hide a baseline ahead of it. Each
+	// stored time carries no monotonic reading, so After compares wall
+	// clocks; comparing the two readings with each other would use their
+	// monotonic readings and miss a wall-clock step. Keep even an absent
+	// channel's entry so it cannot be mistaken for a new channel on return
+	// (server.md, "After a clock step").
 	corrected := false
 	for name, at := range baselines {
-		if at.After(earliest) {
+		if at.After(sampledAt) || at.After(start) {
 			baselines[name] = time.Time{}
 			corrected = true
 		}

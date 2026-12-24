@@ -2073,7 +2073,7 @@ page. See [Paging invariant](alerts-and-dashboard.md#paging-invariant).
 an account's reporter file from a later time, a channel's saved start time
 can hide new alerts as history. When the reporter loads that file it checks
 every channel, even one set aside or left out of `-channel`. A start time
-even slightly later than the earlier of the firing's two clock readings is
+even slightly later than either of the firing's two clock readings is
 reset to zero.
 The reporter logs one note without channel names. Zero keeps the channel
 on record and lets it receive missed alerts from the whole current log,
@@ -2081,7 +2081,7 @@ including refusals between the step and the firing. Old alerts the channel
 never took can arrive too, each once, acknowledged Halted and Degraded
 incidents included (an emergency on Pushover). Saved delivery keys still stop
 resends. A reminder whose last send time is ahead of the clock waits until the
-clock passes that time plus the repeat interval. If the
+clock reaches that time plus the repeat interval. If the
 channel still needs its state-at-start page, the reporter sends it when
 there is something in force. See "The delivery rules" in
 [Where alerts go](alerts-and-dashboard.md#where-alerts-go).
