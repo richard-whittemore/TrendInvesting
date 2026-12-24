@@ -24,9 +24,10 @@ joint Gateway (`ti-gateway`) and Boost's adapter.
 `ti-reporter@trad-ira` reads `/etc/trend-investing/gateway-trad-ira.env`,
 checks `ti-gateway@trad-ira` and `ti-adapter@trad-ira`, and keeps its record in
 `/var/lib/trend-investing/reports/host-gateway-trad-ira.json` (Boost's is
-`host-gateway.json` in the same folder). A reporter whose Gateway environment
-file is missing skips the Gateway check without a message. A file that exists
-but cannot be read, or is invalid, fails that run.
+`host-gateway.json` in the same folder). An IRA reporter whose
+`gateway-<instance>.env` is missing skips the Gateway check without a message;
+one whose file exists but cannot be read, or is invalid, fails that run.
+Boost's reporter, the joint Gateway's owner, reads no instance file.
 
 **A Roth IRA Gateway is not available.** The Roth is on hold, and provisioning
 writes no `gateway-roth-ira.env`, so the Roth's reporter skips the Gateway
