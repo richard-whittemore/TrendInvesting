@@ -62,10 +62,14 @@ func TestWriteJournalRefusesWhatWriteRefuses(t *testing.T) {
 // TestWriteJournalCopiesNoPayload: writing a journal from a recorder holds
 // its payloads once, not twice, so a run at ADR 0017's record bound needs no
 // second copy of them to be journalled. Its allocations are Write's own over
-// the same records plus a constant, however many records there are; a copy
-// per record would add at least one allocation for each. The minimum over
-// several measurements is compared, so a stray allocation elsewhere cannot
-// fail it.
+// the same records, give or take noise; a copy per record would add at least
+// one allocation for each. The race detector makes sync.Pool drop a random
+// share of what is put back, and the journal encodes each record through a
+// pooled encoder, so under the race detector the two measurements differ by
+// a random amount that grows with the record count. The bound is therefore
+// half the record count: well above that noise, and well short of a copy's
+// one per record. The minimum over several measurements is compared, so a
+// stray allocation elsewhere cannot fail it.
 func TestWriteJournalCopiesNoPayload(t *testing.T) {
 	for _, n := range []int{32, 256} {
 		recorder, header := recordedRun(t, n)
@@ -80,7 +84,7 @@ func TestWriteJournalCopiesNoPayload(t *testing.T) {
 				t.Fatalf("WriteJournal() error = %v", err)
 			}
 		})
-		if extra := viaRecorder - viaWrite; extra > 4 {
+		if extra := viaRecorder - viaWrite; extra >= float64(len(records))/2 {
 			t.Fatalf("%d records: WriteJournal made %.0f allocations, %.0f more than Write over the same records; a copy of each record's payload makes at least %d more", len(records), viaRecorder, extra, len(records))
 		}
 	}
