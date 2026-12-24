@@ -1303,6 +1303,7 @@ printf 'v0.9.0 %s 1\nti-reporter\n' "$was_current" >"$work/linked-installing"
 ln -s "$work/linked-installing" "$TI_PREFIX/releases/installing"
 expect "--status with no TAG and an installing link naming the missing tag" 0 "$(run --status)"
 if grep -q "probably" "$work/out"; then fail "--status guesses a tag through an installing link: $(cat "$work/out")"; fi
+grep -q "\.replaced: kept build not recorded" "$work/out" || fail "--status does not call the kept build unknown through an installing link: $(cat "$work/out")"
 rm -f "$TI_PREFIX/releases/installing" "$work/linked-installing"
 # The unfinished install's record names the tag it was installing: a missing
 # folder of another tag is not the one in .replaced, so no tag is guessed; the
