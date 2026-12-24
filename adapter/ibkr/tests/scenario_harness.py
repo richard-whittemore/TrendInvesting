@@ -536,9 +536,27 @@ class HeldIraScenario(IraScenario):
     HELD_SYMBOL = "DDD"
     START_CASH, START_HELD = Decimal("10000.00"), 100
 
+    def __init__(self, start):
+        # IBKR's settled cash: the starting cash only, as a cash IRA's same-day sale proceeds are not yet settled.
+        self.settled = self.START_CASH
+        super().__init__(start)
+
+    def held_price(self):
+        """HELD_SYMBOL's last close of the synthetic month (test_ira_engine.month), IBKR's synthetic valuation."""
+        from test_ira_engine import LAST, NAMES, price, sessions
+        base, growth = [(n[4], n[5]) for n in NAMES if n[0] == self.HELD_SYMBOL][0]
+        return Decimal(str(price(base, growth, sessions()[:-1].index(LAST))))
+
     def book(self):
-        super().book()
+        """IBKR's account with the holding: net liquidation is the cash plus the holding at its last close; total
+        cash includes any sale proceeds; settled cash does not (synthetic)."""
         from test_ira_engine import CON_IDS
+        value = str(self.cash + self.held * self.held_price())
+        self.gateway.summary = [(ACCOUNT, "NetLiquidation", value, "USD"),
+                                (ACCOUNT, "TotalCashValue", str(self.cash), "USD"),
+                                (ACCOUNT, "ExcessLiquidity", str(self.cash), "USD"),
+                                (ACCOUNT, "SettledCash", str(self.settled), "USD")]
+        self.gateway.positions = []
         if self.held:
             self.gateway.positions = [(ACCOUNT, fake_contract(CON_IDS[self.HELD_SYMBOL], self.HELD_SYMBOL),
                                        Decimal(self.held), 20.0)]

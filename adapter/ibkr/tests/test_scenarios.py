@@ -566,7 +566,7 @@ class IraPartialSaleTests(ScenarioTest):
         | Monday 10:00 a.m. | IBKR fills part of the sell; the adapter dies before its commission report arrives | no fill with the engine |
         | Monday 10:01 a.m. | The engine crashes and is resumed from its log | |
         | Monday 10:05 a.m. | The adapter starts; IBKR delivers the same execution again, now with its commission | one fill, one fee |
-        | Monday 10:30 a.m. | IBKR cancels the rest of the sell | the buys are released, whole shares, within the cash plus the one sale's proceeds less its one fee |
+        | Monday 10:30 a.m. | IBKR cancels the rest of the sell | only then the buys are released, whole shares; their cash is the cash plus the one sale's proceeds less its one fee and the 1% buffer |
         """
         from scenario_harness import HeldIraScenario
         last, morning = date(2025, 1, 31), date(2025, 2, 3)
@@ -626,6 +626,9 @@ class IraPartialSaleTests(ScenarioTest):
         s.gateway.commissions[exec_id] = SimpleNamespace(execId=exec_id, commissionAndFees=str(fee), currency="USD")
         s.at(morning, 10, 5)
         self.assertEqual(s.adapter(lambda: bool(s.of(FILL)) and s.outbox_empty()), 0, s.log_tail())
+        # Sells first (docs/manual/momentum.md): with the sell still working, nothing is bought.
+        self.assertEqual([b for i in s.of(LIFECYCLE) for b in s.released(i["id"]) if b["side"] == "buy"], [])
+        self.assertEqual(len(s.gateway.placed), 1, "nothing but the sell placed while it works")
 
         # 10:30: IBKR cancels the rest of the sell; the engine releases the buys.
         s.at(morning, 10, 30)
@@ -635,31 +638,44 @@ class IraPartialSaleTests(ScenarioTest):
 
         def cancel_then_buys():
             if not cancelled and len(s.of(RECONCILIATION)) > reconciled:
-                cancelled.append(True)
+                # What IBKR had been sent when the rest of the sell is cancelled: the sell alone.
+                cancelled.append(len(s.gateway.placed))
                 s.gateway.open_orders = [o for o in s.gateway.open_orders if o[0] != order_id]
                 s.gateway.status(order_id, "Cancelled", filled=str(partial), remaining=str(s.START_HELD - partial),
                                  avg_fill_price=float(price), last_fill_price=float(price))
-            buys[:] = [b for i in s.of(LIFECYCLE) for b in s.released(i["id"]) if b["side"] == "buy"]
-            return bool(buys) and (len(s.gateway.placed) > len(buys) or bool(s.of(RETIRED)))
+            buys[:] = [(i, b) for i in s.of(LIFECYCLE) for b in s.released(i["id"]) if b["side"] == "buy"]
+            return bool(cancelled) and bool(buys) and (len(s.gateway.placed) > len(buys) or bool(s.of(RETIRED)))
         self.assertEqual(s.adapter(cancel_then_buys), 0, s.log_tail())
+        self.assertEqual(cancelled, [1], "no buy placed before the sell's cancellation")
+        # Every buy is released in the engine's reply to the sell's cancellation, the report that ends the sell.
+        self.assertEqual({(i["payload"]["client_order_id"], i["payload"]["status"]) for i, _ in buys},
+                         {(sell["client_order_id"], "canceled")}, [i["payload"] for i, _ in buys])
+        buys = [b for _, b in buys]
 
         fills = [f["payload"] for f in s.of(FILL)]
         self.assertEqual([f["fill_id"] for f in fills], [exec_id], "exactly one fill")
         self.assertEqual(Decimal(str(fills[0]["quantity"])) / (fills[0].get("quantity_scale") or 1), partial)
         self.assertEqual([Decimal(str(f["commission"])) for f in fills], [fee], "exactly one fee")
         self.assertEqual(s.of(RETIRED), [])
-        # The buys go after the sell ended (ADR 0026, point 2), each a whole number of shares, and together within
-        # the decision's cash plus the one partial sale's proceeds less its one fee (total-cash, plan decision D5).
-        budget = s.START_CASH + price * partial - fee
+        # The buys' cash is exactly the decision's cash plus the one partial sale's proceeds less its one fee, less
+        # the 1% cash buffer of net liquidation (total-cash; docs/manual/momentum.md, "The buy budget"; ADR 0026,
+        # point 2): proceeds ignored, or the fee taken twice, changes it.
+        net_liquidation = s.START_CASH + s.START_HELD * s.held_price()
+        available = s.START_CASH + price * partial - fee - Decimal("0.01") * net_liquidation
+        figures = [b["figures"] for b in buys]
+        self.assertEqual(round(Decimal(str(figures[0]["cash_available"])), 2), available, figures)
+        self.assertEqual(Decimal(str(figures[0]["net_liquidation"])), net_liquidation, figures)
+        # Each buy a whole number of shares, as placed, and together, fees and slack included, within that cash.
         cost = Decimal(0)
         placed = {o.orderRef: o for _, _, o in s.gateway.placed}
         for buy in buys:
             shares = Decimal(str(buy["quantity"])) / (buy.get("quantity_scale") or 1)
             self.assertEqual(shares % 1, 0, buy)
             self.assertEqual(Decimal(placed[buy["client_order_id"]].totalQuantity), shares)
-            cost += shares * Decimal(str(buy["limit_price"]))
-        self.assertLessEqual(cost, budget)
-        self.assertGreater(cost, s.START_CASH - Decimal("2000"), "the buys spend the budget, not a fraction of it")
+            cost += Decimal(str(buy["figures"]["buy_cost"]))
+        self.assertLessEqual(cost, available)
+        # More than the cash alone allows: the sale's proceeds were spent.
+        self.assertGreater(cost, s.START_CASH - Decimal("0.01") * net_liquidation)
         self.assertEqual(len(s.gateway.placed), 1 + len(buys), "the sell once, each buy once")
 
 
