@@ -494,7 +494,7 @@ func (h healer) serialize(clock Clock, store Store, deadline time.Time) (func(),
 			if err != nil || since.IsZero() {
 				return release, err
 			}
-			if err := h.say("another-healer", "acquired waited="+clock.Now().Sub(since).String()); err != nil {
+			if err := h.say("another-healer", "acquired waited="+clock.Now().Sub(since).Round(time.Second).String()); err != nil {
 				release()
 				return nil, err
 			}
@@ -516,7 +516,7 @@ func (h healer) serialize(clock Clock, store Store, deadline time.Time) (func(),
 	}
 	step := "waiting-for-healer"
 	if !since.IsZero() {
-		step += " waited=" + clock.Now().Sub(since).String()
+		step += " waited=" + clock.Now().Sub(since).Round(time.Second).String()
 	}
 	return nil, h.say("login-timeout", step)
 }

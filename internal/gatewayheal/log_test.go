@@ -145,3 +145,25 @@ func TestFailedAcquiredLogReleasesTheLock(t *testing.T) {
 		t.Fatalf("err=%v released=%v", err, released)
 	}
 }
+
+// A real clock never lands on whole seconds; the journal row states the wait
+// to the second (server.md, Gateway healer).
+func TestContentionWaitIsLoggedToTheSecond(t *testing.T) {
+	r := fixture()
+	attempts := 0
+	r.onGlobalLock = func() (func(), error) {
+		attempts++
+		r.at = r.at.Add(250 * time.Millisecond)
+		if attempts <= 3 {
+			return nil, ErrAnotherHealer
+		}
+		return func() {}, nil
+	}
+	if err := r.run(); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(r.logs, "\n") + "\n"
+	if !strings.Contains(joined, "row=another-healer step=acquired waited=4s\n") {
+		t.Fatalf("journal=%q", r.logs)
+	}
+}

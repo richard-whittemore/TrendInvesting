@@ -128,7 +128,7 @@ func TestLateDiagnosticStillContainsExactRemedy(t *testing.T) {
 	r := fixture()
 	r.journals["failed-run"] = append(r.journals["failed-run"], "later diagnostic")
 	assertRun(t, r, "eligible", "restart "+GatewayUnit, "start "+AdapterUnits[0])
-	if !strings.Contains(strings.Join(r.logs, "\n"), "step=adapter-start") {
+	if !strings.Contains(strings.Join(r.logs, "\n")+"\n", "step=adapter-started\n") {
 		t.Fatal(r.logs)
 	}
 }
