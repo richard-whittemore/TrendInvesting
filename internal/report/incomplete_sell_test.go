@@ -26,7 +26,7 @@ func (r *logRun) sellFill(n int, o event.OrderReleasedPayload, id string, qty in
 
 // TestASellStillIncompleteOnTheFirstSessionPagesOncePerSession: the IRA buys
 // once sells finish, by fill or another accepted terminal event, then fits
-// buys to settled cash (docs/manual/momentum.md; ADR 0026, point 2).
+// buys to the configured cash rule (docs/manual/momentum.md; ADR 0026, point 2).
 // An unfinished sell blocks that second phase. The page names the
 // instrument and the shares outstanding, comes once per session while the
 // sell is incomplete, and a completed sell pages nothing.
@@ -204,7 +204,7 @@ func TestIncompleteSellPageOrdersSafeHandSaleSteps(t *testing.T) {
 		}
 		last = n
 	}
-	for _, want := range []string{"settled cash", "docs/manual/momentum.md", "withholds every month", "docs/runbooks/missed-rebalance.md", "rebalance-cleared"} {
+	for _, want := range []string{"configured cash rule", "docs/manual/momentum.md", "withholds every month", "docs/runbooks/missed-rebalance.md", "rebalance-cleared"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q: %s", want, body)
 		}
