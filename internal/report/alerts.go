@@ -92,9 +92,11 @@ const (
 	// 0019, amended 2026-10-15, "No order when it cannot be checked";
 	// docs/manual/states-and-kill-switch.md, "Selling by hand safely").
 	KindSaleByHand Kind = "sale-by-hand"
-	// KindChannelRefused is the reporter's own failure to use one delivery
-	// channel, an empty or malformed secret: that channel is set aside and
-	// the others still deliver.
+	// KindChannelRefused is a fault in the reporter's own channel
+	// configuration. For an empty or malformed secret, or an unknown name,
+	// that channel is set aside and the others still deliver; for a name
+	// given twice in -channel, only its first entry is used and nothing is
+	// set aside (alerts and dashboard, "Where alerts go").
 	KindChannelRefused Kind = "channel-refused"
 	// KindHistoryUnavailable is a chain of runs that cannot be followed back
 	// to the first run: only the equity comparison's history is lost.

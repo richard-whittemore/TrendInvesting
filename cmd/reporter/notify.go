@@ -174,7 +174,10 @@ func channelNames() []string {
 // given more than once is built from its first entry only, so one endpoint
 // has one sender and one set of set-aside counters (alerts and dashboard,
 // "Where alerts go"). Each later entry is a fault marked repeated, which sets
-// no channel aside (unavailable). Empty entries name no channel, so each is
+// no channel aside: every caller passes only unavailable(faults) to what
+// treats a channel as set aside, since a working channel counted as set aside
+// would have a recovered alert's record held for it, silencing that alert's
+// next incident (awaitingResolve). Empty entries name no channel, so each is
 // an unknown name of its own. The error
 // is set only when no channel that reaches a person was built: it joins every
 // fault, since nothing can then deliver.
