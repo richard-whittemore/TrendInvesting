@@ -15,7 +15,8 @@
 // The reasons are read from internal/event's closed sets and the titles from
 // every way internal/report sets an alert's Title, so a new reason or alert
 // fails this test until a chapter explains it, and a constant or title the
-// reader cannot classify fails it too rather than being skipped.
+// reader cannot classify fails it too rather than being skipped. The alert
+// class index is also held to report.Alert.Class (classIndexProblems).
 package manualaudit
 
 import (
@@ -291,16 +292,9 @@ func isEventTypeOrVersion(name string, e ast.Expr, consts constants) bool {
 	return false
 }
 
-// titlesIn returns the format string of every alert title in a report
-// package, from each Title field or assignment, whether it is set from a
-// string literal, a constant, fmt.Sprintf with a literal or constant format,
-// or a call to one of the package's own functions whose every return is one
-// of these, and whether it is a keyed field, an assignment or the Title's
-// place in an Alert literal that lists its fields by position; and a
-// problem, naming its position, for every Title set any other way and every
-// positional Alert literal whose Title it cannot place, so a title the reader
-// cannot see fails the audit.
-func titlesIn(src source) (titles, problems []string) {
+// titleFormats reads the format strings an expression gives an alert's Title
+// (titlesIn says which forms it reads).
+func titleFormats(src source) func(e ast.Expr, depth int) ([]string, bool) {
 	consts := src.consts()
 	funcs := map[string]*ast.FuncDecl{}
 	for _, f := range src.files {
@@ -310,7 +304,6 @@ func titlesIn(src source) (titles, problems []string) {
 			}
 		}
 	}
-	seen := map[string]bool{}
 	var formats func(e ast.Expr, depth int) ([]string, bool)
 	formats = func(e ast.Expr, depth int) ([]string, bool) {
 		if depth > 16 {
@@ -354,6 +347,21 @@ func titlesIn(src source) (titles, problems []string) {
 		})
 		return out, readable && len(out) > 0
 	}
+	return formats
+}
+
+// titlesIn returns the format string of every alert title in a report
+// package, from each Title field or assignment, whether it is set from a
+// string literal, a constant, fmt.Sprintf with a literal or constant format,
+// or a call to one of the package's own functions whose every return is one
+// of these, and whether it is a keyed field, an assignment or the Title's
+// place in an Alert literal that lists its fields by position; and a
+// problem, naming its position, for every Title set any other way and every
+// positional Alert literal whose Title it cannot place, so a title the reader
+// cannot see fails the audit.
+func titlesIn(src source) (titles, problems []string) {
+	formats := titleFormats(src)
+	seen := map[string]bool{}
 	add := func(e ast.Expr) {
 		vs, ok := formats(e, 0)
 		if !ok {
@@ -860,35 +868,41 @@ func TestEveryAlertTitleIsExplainedInExactlyOneRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, index, found := strings.Cut(string(raw), "## Alert class index\n")
-	if !found {
-		t.Fatal("missing alert class index")
-	}
-	index, _, _ = strings.Cut(index, "\n## ")
-	classIndex := chapter{name: "alert class index"}
-	for _, line := range strings.Split(index, "\n") {
-		if strings.HasPrefix(line, "| `") {
-			classIndex.rows = append(classIndex.rows, line)
-			if !alertRowHasClass(line) {
-				t.Errorf("alert row without a class: %s", line)
-			}
-		}
+	classIndex, problems := classIndexOf(string(raw))
+	for _, p := range problems {
+		t.Error(p)
 	}
 	for _, title := range titles {
 		rows := matchedRows([]chapter{classIndex}, titleCell(title))
 		if len(rows) != 1 {
 			t.Errorf("alert %q needs exactly one class-index row; got %d", title, len(rows))
 		}
-		for _, row := range rows {
-			if !alertRowHasClass(row.row) {
-				t.Errorf("alert row without a class: %s", row.row)
-			}
-		}
 		if rows := rowsMatching(chapters, titleCell(title)); len(rows) != 1 {
 			t.Errorf("alert title %q (written as %s) begins %d \"What can go wrong\" rows %v; want exactly one",
 				title, titlePattern(title), len(rows), rows)
 		}
 	}
+}
+
+// classIndexOf returns the manual's alert class index, and a problem for each
+// of its rows that alertRowHasClass refuses.
+func classIndexOf(manual string) (classIndex chapter, problems []string) {
+	classIndex = chapter{name: "alert class index"}
+	_, index, found := strings.Cut(manual, "## Alert class index\n")
+	if !found {
+		return classIndex, []string{"missing alert class index"}
+	}
+	index, _, _ = strings.Cut(index, "\n## ")
+	for _, line := range strings.Split(index, "\n") {
+		header := line == "| Alert text | Paging class |" || line == "| --- | --- |"
+		if strings.Contains(line, "|") && !header {
+			classIndex.rows = append(classIndex.rows, line)
+			if !alertRowHasClass(line) {
+				problems = append(problems, "alert row without a class: "+line)
+			}
+		}
+	}
+	return classIndex, problems
 }
 
 func TestEveryRowSaysAllThreeThings(t *testing.T) {
@@ -1314,15 +1328,15 @@ func alerts(account string) Alert {
 // or is followed by ". " or "; " and a qualification. A qualification names no
 // class and does not say "class", apart from the conditional one written here in
 // full. The alert cell names no class and has no word "class", so a row states
-// one class. Each cell is read twice, with HTML entities decoded and invisible
-// format characters dropped: as written, and with simple markup removed (an
-// HTML comment up to its first "-->", any other HTML tag up to its first ">",
-// an inline link target up to its first ")"). A class name is looked for in each reading's letters alone, and a
-// row is refused if either reading names one. Markup that quotes or nests those
-// characters, and reference-style links, are not removed.
+// one class. Each cell holds only markup plainMarkup allows, and is read twice,
+// with HTML entities decoded and invisible format characters dropped: as
+// written, and with simple markup removed (an HTML comment or tag, which only
+// a code span can hold here, and an inline link target). A class name is looked
+// for in each reading's letters alone, and a row is refused if either reading
+// names one.
 func alertRowHasClass(row string) bool {
 	c := cells(row)
-	if len(c) != 2 || namesPagingClass(c[0]) || saysClass(c[0]) {
+	if len(c) != 2 || !plainMarkup(c[0]) || !plainMarkup(c[1]) || namesPagingClass(c[0]) || saysClass(c[0]) {
 		return false
 	}
 	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
@@ -1347,6 +1361,59 @@ var (
 	invisibleFormat  = regexp.MustCompile(`\p{Cf}`)
 	unrenderedMarkup = regexp.MustCompile(`(?s)<!--.*?-->|<[^>]*>|\]\([^)]*\)`)
 )
+
+// plainLink is the one link form an index cell may hold: text with no markup
+// of its own and a destination with no space, quote, parenthesis, angle
+// bracket or backslash.
+var plainLink = regexp.MustCompile("^\\[[^\\[\\]<`\\\\]*\\]\\([A-Za-z0-9._/#%:@=&+~-]*\\)")
+
+// plainMarkup reports a cell whose markup cannot hide part of what it renders:
+// outside code spans, which render as written, it holds no "<" (an HTML tag,
+// comment, CDATA section or autolink), no image, and no square bracket except
+// in a plainLink. Markup that quotes or nests its own delimiters, and
+// reference-style links, are refused rather than parsed.
+func plainMarkup(cell string) bool {
+	for i := 0; i < len(cell); i++ {
+		switch cell[i] {
+		case '\\':
+			// An escaped punctuation character is literal text: an escaped
+			// backtick opens no code span.
+			if i+1 < len(cell) && strings.IndexByte("\\`[]<!", cell[i+1]) >= 0 {
+				i++
+			}
+		case '`':
+			n := backticks(cell[i:])
+			end := i + n
+			for j := end; j < len(cell); j++ {
+				if m := backticks(cell[j:]); m == n {
+					end = j + m
+					break
+				} else if m > 0 {
+					j += m - 1
+				}
+			}
+			i = end - 1
+		case '!':
+			if strings.HasPrefix(cell[i:], "![") {
+				return false
+			}
+		case '[':
+			link := plainLink.FindString(cell[i:])
+			if link == "" {
+				return false
+			}
+			i += len(link) - 1
+		case '<', ']':
+			return false
+		}
+	}
+	return true
+}
+
+// backticks is the length of the run of backticks text begins with.
+func backticks(text string) int {
+	return len(text) - len(strings.TrimLeft(text, "`"))
+}
 
 // readings is text with HTML entities decoded and invisible format characters
 // (soft hyphens, zero-width spaces) dropped, as written and with simple HTML
@@ -1472,6 +1539,23 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"| `alert` class\\: x | Class: capital-safety |",
 		"| `alert` Classes: x | Class: capital-safety |",
 		"| `alert` classed | Class: capital-safety |",
+		// Each renders as one class name: the markup quotes or nests the
+		// character the simple removal ends at, or is not removed at all.
+		"| `alert` | Class: capital-safety; oper<b title=\"x>y\">ational |",
+		"| `alert` | Class: capital-safety; [oper](x(y)z)ational |",
+		"| `alert` | Class: capital-safety; [oper](x((y))z)ational |",
+		"| `alert` | Class: capital-safety; [oper](x.md \"a)b\")ational |",
+		"| `alert` | Class: capital-safety; [oper](<x)y>)ational |",
+		"| `alert` | Class: capital-safety; [oper](x\\)y)ational |",
+		"| `alert` | Class: operational. capital[-][r]safety |",
+		"| `alert` | Class: capital-safety; [oper][]ational |",
+		"| `alert` | Class: capital-safety; oper![](x.png)ational |",
+		"| `alert` | Class: capital-safety; oper<![CDATA[>x]]>ational |",
+		"| `alert` | Class: capital-safety; oper<?a >b?>ational |",
+		"| `alert` | Class: capital-safety; Cl<b title=\"x>y\"></b>ass: urgent |",
+		"| `alert` oper<b title=\"x>y\"></b>ational | Class: capital-safety |",
+		"| `alert` [oper](x(y)z)ational | Class: capital-safety |",
+		"| `alert` \\`<b title=\"x>y\">` | Class: capital-safety |",
 	} {
 		if alertRowHasClass(row) {
 			t.Errorf("accepted a malformed row: %s", row)
@@ -1482,6 +1566,7 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"Class: operational",
 		"Class: operational. routine; never paged",
 		"Class: operational; same Gateway incident. Read the healer journal.",
+		"Class: capital-safety. See [server](server.md#when-another-login) and run `a <b> [c]`",
 		conditional,
 	} {
 		if !alertRowHasClass("| `alert` | " + cell + " |") {
