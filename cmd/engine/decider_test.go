@@ -480,8 +480,14 @@ func TestDuplicateKeyStopsServingDuringAbandonedDecision(t *testing.T) {
 	go guard.afterReply(refusal)
 	select {
 	case <-serving.Done():
-		if !errors.Is(context.Cause(serving), refusal) {
-			t.Errorf("stop cause = %v, want %v", context.Cause(serving), refusal)
+		cause := context.Cause(serving)
+		if !errors.Is(cause, refusal) {
+			t.Errorf("stop cause = %v, want %v", cause, refusal)
+		}
+		// The decision still running may yet fail to record, so the cause
+		// must send the operator to a fresh run, never a resume (ADR 0027).
+		if !errors.Is(cause, errRefusedDuringDecision) {
+			t.Errorf("stop cause = %v, want it to name the decision still running", cause)
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("duplicate-key stop waited for the abandoned decision")
@@ -489,6 +495,23 @@ func TestDuplicateKeyStopsServingDuringAbandonedDecision(t *testing.T) {
 	close(release)
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("abandoned decision = %v, want cancellation", err)
+	}
+}
+
+// TestDuplicateKeyStopsAnIdleRunWithThePlainRefusal checks that with no
+// decision running, a repeated key stops the run with the refusal alone.
+func TestDuplicateKeyStopsAnIdleRunWithThePlainRefusal(t *testing.T) {
+	guard, _, _ := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, nil
+	}))
+	serving, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	guard.stop, guard.stopGrace = stop, time.Hour
+	refusal := errors.New("duplicate top-level JSON key")
+	guard.afterReply(refusal)
+	<-serving.Done()
+	if cause := context.Cause(serving); !errors.Is(cause, refusal) || errors.Is(cause, errRefusedDuringDecision) {
+		t.Errorf("stop cause = %v, want the plain refusal", cause)
 	}
 }
 

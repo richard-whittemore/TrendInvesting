@@ -264,9 +264,23 @@ func (g *wireGuard) stopWith(cause error) error {
 	return cause
 }
 
+// errRefusedDuringDecision marks a refusal that arrived while an abandoned
+// decision still held mu. That decision may yet fail to record or commit
+// incomplete decisions, so the run's cause sends the operator to a fresh
+// run they approve, never a resume (ADR 0027).
+var errRefusedDuringDecision = errors.New("engine: the wire refused a frame while an abandoned decision was still running, so this engine's state can no longer be vouched for; check the log and every order at IBKR, then start a fresh run you approve")
+
 // beforeRefusal records a repeated key without waiting for a decision
-// still holding mu (ADR 0014). An earlier abandonment takes precedence.
+// still holding mu (ADR 0014). An earlier abandonment takes precedence, and
+// a decision still running turns the cause into errRefusedDuringDecision:
+// fail closed rather than let a later failure of it go unreported.
 func (g *wireGuard) beforeRefusal(refusal error) {
+	if g.mu.TryLock() {
+		// Same lock order as applyLocked and close: mu, then stopMu.
+		defer g.mu.Unlock()
+	} else {
+		refusal = fmt.Errorf("%w: %w", errRefusedDuringDecision, refusal)
+	}
 	g.stopMu.Lock()
 	defer g.stopMu.Unlock()
 	if g.poisoned != nil {
