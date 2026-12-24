@@ -2,13 +2,17 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
@@ -141,5 +145,86 @@ func TestServeContextReportsAnAcceptFailure(t *testing.T) {
 		}
 	case <-time.After(internalTestTimeout):
 		t.Fatal("ServeContext never returned: its watcher is still waiting on a context that was never cancelled")
+	}
+}
+
+// Cross-check against Go's own string decoding and field matching, independently
+// of how the request reader compares names (docs/manual/engine.md, "What it is").
+func TestFrameKeyComparisonMatchesEqualFold(t *testing.T) {
+	prefix := strings.Repeat("a", 500000)
+	for _, tc := range []struct{ name, a, b string }{
+		{"empty", "", ""},
+		{"prefix", "x", "xy"},
+		{"Kelvin", "k", "K"},
+		{"long s", `\u017f`, "S"},
+		{"final sigma", "ς", "σ"},
+		{"capital sigma", "Σ", "ς"},
+		{"sharp s", "ß", "ss"},
+		{"combining", "é", `e\u0301`},
+		{"NUL", `\u0000a`, `\u0000A`},
+		{"NUL vs end", "x", `x\u0000`},
+		{"after NUL", `\u0000a`, `\u0000b`},
+		{"controls", `\b\f\n\r\t\/\\\"`, `\u0008\u000c\u000a\u000d\u0009/\u005c\u0022`},
+		{"surrogates", `\uD801\uDC00`, "𐐨"},
+		{"max rune", `\udbff\udfff`, "\U0010ffff"},
+		{"lone high", `\ud800a`, "�A"},
+		{"lone low", `\udc00`, `\ufffd`},
+		{"two high", `\ud800\ud83d\ude00`, "�😀"},
+		{"unpaired", `\ud800\u0061`, "�a"},
+		{"invalid UTF-8", "\xff\x80", "��"},
+		{"invalid vs single", "\xc0\xaf", "�"},
+		{"long prefix", prefix + "Z", prefix + "z"},
+		{"long distinct", prefix + "y", prefix + "z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decode := func(s string) string {
+				var key string
+				if err := json.Unmarshal([]byte(`"`+s+`"`), &key); err != nil {
+					t.Fatal(err)
+				}
+				return key
+			}
+			a, b := decode(tc.a), decode(tc.b)
+			frame := `{"` + tc.a + `":1,"` + tc.b + `":2}`
+			var want error
+			if strings.EqualFold(a, b) {
+				want = errDuplicateFrameKey
+			}
+			checkFrameKeyBound(t, frame, 2, utf8.RuneCountInString(a)+utf8.RuneCountInString(b)+2, want)
+		})
+	}
+	var keys strings.Builder
+	for i := range 100000 {
+		if i > 0 {
+			keys.WriteByte(',')
+		}
+		fmt.Fprintf(&keys, `"%05d":0`, i)
+	}
+	many := "{" + keys.String() + "}"
+	t.Run("ManyDistinct", func(t *testing.T) { checkFrameKeyBound(t, many, 100000, 600000, nil) })
+	t.Run("LateRepeat", func(t *testing.T) {
+		checkFrameKeyBound(t, strings.Replace(many, "99999", "00000", 1), 100000, 600000, errDuplicateFrameKey)
+	})
+	t.Run("MaximumMembers", func(t *testing.T) {
+		const k = (DefaultMaxFrameBytes - 2) / 5
+		checkFrameKeyBound(t, "{"+strings.Repeat(`"":0,`, k-1)+`"":0}`, k, k, errDuplicateFrameKey)
+	})
+	t.Run("ExcessStarts", func(t *testing.T) {
+		checkFrameKeyBound(t, "{"+strings.Repeat(`"",`, 300000)+"}", 0, 0, errMalformedFrameKeys)
+	})
+}
+
+func checkFrameKeyBound(t *testing.T, frame string, keys, symbols int, want error) {
+	t.Helper()
+	var scan frameKeyScan
+	if err := scan.check([]byte(frame)); !errors.Is(err, want) {
+		t.Fatalf("got %v, want %v", err, want)
+	}
+	if got := cap(scan.cursors); got != keys || got*4 > 838856 || got*5+1 > len(frame) {
+		t.Fatalf("allocated %d cursors for %d keys in %d bytes", got, keys, len(frame))
+	}
+	if scan.walked == 0 || scan.walked > 2*len(frame) || scan.partitions > 21*uint64(symbols) ||
+		(keys > 1 && (scan.partitions == 0 || scan.maxPending > bits.Len(uint(keys-1)))) {
+		t.Fatalf("walked %d bytes, made %d partition visits, held %d ranges for %d keys and %d symbols", scan.walked, scan.partitions, scan.maxPending, keys, symbols)
 	}
 }

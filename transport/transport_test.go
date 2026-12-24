@@ -1,15 +1,18 @@
 package transport_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -813,4 +816,225 @@ func TestMaxConnectionsRefusesASecondConnectionWhoseCallsDoNotOverlap(t *testing
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// Like TestSocketRejectsNonCompactPayloadBeforeDecider, splice members after
+// marshaling so the wire retains duplicate names and exact payload bytes (ADR 0017).
+func barFrame(t *testing.T, payload string) string {
+	t.Helper()
+	bar := newBar(t, "bar-1", 1)
+	bar.Payload = nil
+	bar.PayloadHash = event.HashPayload([]byte(payload))
+	raw, err := json.Marshal(bar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Replace(string(raw), `"payload":null`, `"payload":`+payload, 1)
+}
+
+// A frame probe echoes precisely what reached the decider (ADR 0014).
+type frameProbe struct {
+	conn   net.Conn
+	reader *bufio.Reader
+	calls  atomic.Int32
+	last   string
+}
+
+func newFrameProbe(t *testing.T) *frameProbe {
+	t.Helper()
+	p := new(frameProbe)
+	server, path := startServer(t, func(_ context.Context, in event.Envelope) (event.Envelope, error) {
+		p.calls.Add(1)
+		return in, nil
+	}, transport.ServerConfig{})
+	t.Cleanup(func() {
+		done := make(chan error, 1)
+		go func() { done <- server.Close() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(testTimeout):
+			t.Error("shutdown blocked on frame check")
+		}
+	})
+	conn, err := net.DialTimeout("unix", path, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	p.conn, p.reader = conn, bufio.NewReader(conn)
+	return p
+}
+
+func (p *frameProbe) exchange(t *testing.T, frame, code, id string) *event.Envelope {
+	t.Helper()
+	before := p.calls.Load()
+	if err := p.conn.SetDeadline(time.Now().Add(testTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(p.conn, frame+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := p.reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.last = strings.TrimSuffix(string(line), "\n")
+	var r transport.Response
+	if err := json.Unmarshal(line, &r); err != nil {
+		t.Fatal(err)
+	}
+	calls := p.calls.Load() - before
+	if code == "" {
+		if calls != 1 || r.Error != nil || r.Envelope == nil || r.Envelope.ID != id {
+			t.Fatalf("want one decision for %q, got %d calls and %.300s", id, calls, line)
+		}
+		return r.Envelope
+	}
+	if calls != 0 || r.Envelope != nil || r.Error == nil || r.Error.Code != code || r.Error.CausationID != id {
+		t.Fatalf("want %s, id %q and no decision, got %d calls and %.300s", code, id, calls, line)
+	}
+	if id == "" && (strings.Contains(string(line), `"causation_id":`) || strings.Contains(string(line), `"sequence":`)) {
+		t.Fatalf("unexpected identity or sequence: %s", line)
+	}
+	return nil
+}
+
+func (p *frameProbe) duplicate(t *testing.T, frame, clean string) {
+	t.Helper()
+	p.exchange(t, frame, transport.CodeInvalidFrame, "")
+	const want = `{"error":{"code":"invalid_frame","message":"duplicate top-level JSON key"}}`
+	if p.last != want {
+		t.Fatalf("want only the fixed duplicate refusal, got %.300s", p.last)
+	}
+	p.exchange(t, clean, "", "bar-1")
+}
+
+func TestSocketRejectsRepeatedTopLevelKeys(t *testing.T) {
+	p := newFrameProbe(t)
+	payload := string(newBar(t, "bar-1", 1).Payload)
+	clean := barFrame(t, payload)
+	first := func(m string) string { return "{" + m + "," + clean[1:] }
+	last := func(m string) string { return clean[:len(clean)-1] + "," + m + "}" }
+	duplicate := func(name, frame string) {
+		t.Run(name, func(t *testing.T) { p.duplicate(t, frame, clean) })
+	}
+	for _, tc := range []struct{ name, key, alias, value string }{
+		{"ExactHash", "configuration_hash", "configuration_hash", "cfg-abc"},
+		{"ExactVersion", "strategy_version", "strategy_version", testStrategyVersion},
+		{"FoldedHash", "configuration_hash", "Configuration_Hash", "cfg-abc"},
+		{"FoldedVersion", "strategy_version", "STRATEGY_VERSION", testStrategyVersion},
+		{"Unicode", "strategy_version", "ſtrategy_version", testStrategyVersion},
+		{"Escaped", "configuration_hash", `\u0063onfiguration_hash`, "cfg-abc"},
+	} {
+		key, alias := `"`+tc.key+`":`, `"`+tc.alias+`":`
+		match := `"` + tc.value + `"`
+		checkOrder := func(order, left, right string) {
+			pair := func(a, b string) string {
+				return strings.Replace(clean, key+match, left+a+","+right+b, 1)
+			}
+			duplicate(tc.name+"ForeignFirst/"+order, pair(`"foreign"`, match))
+			duplicate(tc.name+"ForeignLast/"+order, pair(match, `"foreign"`))
+			duplicate("EqualStamps/"+tc.name+"/"+order, pair(match, match))
+		}
+		checkOrder("canonical", key, alias)
+		if key == alias {
+			duplicate("MissingFirst/"+tc.name+"/empty", first(key+`""`))
+			duplicate("MissingFirst/"+tc.name+"/null", first(key+"null"))
+			duplicate("NullLast/"+tc.name, last(key+"null"))
+			duplicate("EmptyLast/"+tc.name, last(key+`""`))
+			duplicate("WrongType/"+tc.name+"/first", first(key+"42"))
+			duplicate("WrongType/"+tc.name+"/last", last(key+"42"))
+			continue
+		}
+		checkOrder("alias", alias, key)
+		t.Run("SingleAlias/"+tc.name, func(t *testing.T) {
+			got := p.exchange(t, strings.Replace(clean, key, alias, 1), "", "bar-1")
+			if got.ConfigurationHash != "cfg-abc" || got.StrategyVersion != testStrategyVersion {
+				t.Fatalf("alias lost: %+v", got)
+			}
+		})
+	}
+	for _, member := range []string{`"id":"old"`, `"sequence":2`, `"source":"old"`, `"sequence":"wrong"`} {
+		duplicate("OtherEnvelopeField/"+member, first(member))
+	}
+	duplicate("OtherEnvelopeField/forbiddenSource", last(`"source":"engine"`))
+	duplicate("OtherEnvelopeField/forbiddenType", last(`"type":"operator"`))
+	duplicate("RepeatedPayload", first(`"payload":{"old":true}`))
+	duplicate("UnknownRepeat/exact", last(`"extra":1,"extra":2`))
+	duplicate("UnknownRepeat/empty", last(`"":0,"":0`))
+	duplicate("UnknownRepeat/whitespace", " \t\r "+last(`"extra":1e400,"EXTRA":null`))
+	duplicate("UnknownRepeat/deep", last(`"deep":`+strings.Repeat("[", 9998)+"0"+strings.Repeat("]", 9998)+`,"DEEP":0`))
+	for _, pair := range []string{`"a\"b":0,"A\u0022b":0`, `"😀":0,"\ud83d\ude00":1`, `"�":0,"\ud800":0`, "\"\xff\":0,\"�\":0"} {
+		duplicate("DecodedUnknownRepeat", last(pair))
+	}
+	name := strings.Repeat(`\"\\`, (transport.DefaultMaxFrameBytes-len(clean)-12)/8)
+	duplicate("LongRepeat", last(`"`+name+`":0,"`+name+`":1`))
+	for _, nested := range []string{`{"a":0,"A":1}`, `[{"a":1,"a":2}]`} {
+		t.Run("NestedRepeat", func(t *testing.T) {
+			got := p.exchange(t, barFrame(t, nested), "", "bar-1")
+			if string(got.Payload) != nested {
+				t.Fatalf("payload changed to %s", got.Payload)
+			}
+		})
+	}
+	t.Run("SeparateScopes", func(t *testing.T) {
+		p.exchange(t, last(`"symbol":{"id":"a\",\\},[\"id\":0","sequence":[1,2]},"ß":1,"ss":2,"extra":1e400,"extrb":0`), "", "bar-1")
+	})
+	for _, bad := range []string{
+		strings.Replace(clean, `"configuration_hash":"cfg-abc",`, "", 1),
+		strings.Replace(clean, `"cfg-abc"`, "null", 1),
+		strings.Replace(clean, `"cfg-abc"`, `""`, 1),
+		strings.Replace(clean, "AAPL", "MSFT", 1),
+		barFrame(t, `{"a": 1}`),
+	} {
+		t.Run("InvalidEnvelope", func(t *testing.T) { p.exchange(t, bad, transport.CodeInvalidEnvelope, "bar-1") })
+	}
+	for _, bad := range []string{"", "{", `{"\q":0}`, `{"\u12zz":1}`, `{"a":"\`, clean[:len(clean)-1], clean + "junk", clean + " {}", "{" + strings.Repeat(`"",`, 300000) + "}"} {
+		t.Run("Malformed", func(t *testing.T) { p.exchange(t, bad, transport.CodeInvalidFrame, "") })
+	}
+	for _, root := range []string{"[]", `"a"`, "false", "12"} {
+		t.Run("NonObject", func(t *testing.T) { p.exchange(t, root, transport.CodeInvalidFrame, "") })
+	}
+	t.Run("NullRoot", func(t *testing.T) { p.exchange(t, "null", transport.CodeInvalidEnvelope, "") })
+	t.Run("Oversized", func(t *testing.T) {
+		frame := first(`"id":"old"`)
+		p.exchange(t, frame+strings.Repeat(" ", transport.DefaultMaxFrameBytes-len(frame)), transport.CodeOversized, "")
+		p.exchange(t, clean, "", "bar-1")
+	})
+	for _, body := range []string{clean, clean + strings.Repeat(" ", transport.DefaultMaxFrameBytes+65536)} {
+		t.Run("BrokenStream", func(t *testing.T) {
+			probe := newFrameProbe(t)
+			conn := probe.conn.(*net.UnixConn)
+			if err := conn.SetDeadline(time.Now().Add(testTimeout)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(conn, body); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := probe.reader.ReadByte(); !errors.Is(err, io.EOF) || probe.calls.Load() != 0 {
+				t.Fatalf("want EOF without decision, got %v and %d calls", err, probe.calls.Load())
+			}
+		})
+	}
+}
+
+func TestSocketChecksManyTopLevelKeysWithinFrameLimit(t *testing.T) {
+	p := newFrameProbe(t)
+	clean := barFrame(t, `{"a":1}`)
+	var frame strings.Builder
+	frame.Grow(transport.DefaultMaxFrameBytes)
+	frame.WriteString(clean[:len(clean)-1])
+	for i := range 100000 {
+		fmt.Fprintf(&frame, `,"%05d":0`, i)
+	}
+	frame.WriteByte('}')
+	frame.WriteString(strings.Repeat(" ", transport.DefaultMaxFrameBytes-1-frame.Len()))
+	t.Run("ManyDistinct", func(t *testing.T) { p.exchange(t, frame.String(), "", "bar-1") })
+	t.Run("LateRepeat", func(t *testing.T) { p.duplicate(t, strings.Replace(frame.String(), `"99999"`, `"00000"`, 1), clean) })
 }

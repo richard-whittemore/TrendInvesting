@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -506,5 +509,315 @@ func TestRunIdentityAfterQueueCommit(t *testing.T) {
 	requireText(t, d.guard.failure(), "strategy_version")
 	if !bytes.Equal(before, readFile(t, d.opts.logPath)) {
 		t.Fatal("retry changed the resumed log")
+	}
+}
+
+// rawEngine sends unmodified JSON over one engine connection (ADR 0014).
+type rawEngine struct {
+	opts   options
+	conn   net.Conn
+	reader *bufio.Reader
+}
+
+func (s *rawEngine) close() {
+	if s.conn != nil {
+		_ = s.conn.Close()
+		s.conn = nil
+	}
+}
+
+func (s *rawEngine) send(t *testing.T, frame string) transport.Response {
+	t.Helper()
+	deadline := time.Now().Add(testWaitBound(t))
+	for {
+		dial := s.conn == nil
+		if dial {
+			c, err := net.DialTimeout("unix", s.opts.socketPath, time.Until(deadline))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.conn, s.reader = c, bufio.NewReader(c)
+			t.Cleanup(s.close)
+		}
+		if err := s.conn.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		_, err := io.WriteString(s.conn, frame+"\n")
+		var line []byte
+		if err == nil {
+			line, err = s.reader.ReadBytes('\n')
+		}
+		if err != nil {
+			// On reconnect the previous handler may still hold the single
+			// slot (ADR 0014). Never retry on an established connection.
+			if !dial || len(line) != 0 || time.Now().After(deadline) {
+				t.Fatal(err)
+			}
+			s.close()
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		var r transport.Response
+		if err := json.Unmarshal(line, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Error != nil && r.Error.Code == transport.CodeInvalidFrame {
+			const want = `{"error":{"code":"invalid_frame","message":"duplicate top-level JSON key"}}`
+			if string(bytes.TrimSpace(line)) != want {
+				t.Fatalf("unexpected error fields: %s", line)
+			}
+		}
+		return r
+	}
+}
+
+func engineEvidence(t *testing.T, opts options) map[string]string {
+	t.Helper()
+	files := map[string]string{opts.logPath: string(readFile(t, opts.logPath))}
+	if opts.operatorDir != "" {
+		dir := operatorNotesDir(opts.operatorDir)
+		notes, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, note := range notes {
+			path := filepath.Join(dir, note.Name())
+			files[path] = string(readFile(t, path))
+		}
+	}
+	return files
+}
+
+func (s *rawEngine) reject(t *testing.T, frame string) {
+	t.Helper()
+	before := engineEvidence(t, s.opts)
+	r := s.send(t, frame)
+	if !maps.Equal(before, engineEvidence(t, s.opts)) {
+		t.Error("ambiguous request changed log or operator notes")
+	}
+	if r.Envelope != nil || r.Error == nil || r.Error.Code != transport.CodeInvalidFrame {
+		t.Fatalf("want duplicate refusal before decision, got decision=%t, error=%v", r.Envelope != nil, r.Error)
+	}
+}
+
+func ambiguousBar(t *testing.T, in event.Envelope) string {
+	t.Helper()
+	return `{"configuration_hash":"foreign",` + string(wireBytes(t, in)[1:])
+}
+
+// Check the same saved input on reconnect and as the first request after
+// restoring the durable log (ADR 0027, sections 4 and 6).
+func checkResumedRequests(t *testing.T, opts options, stop func() error, check func(*rawEngine)) {
+	t.Helper()
+	s := &rawEngine{opts: opts}
+	check(s)
+	s.close()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(opts.logPath)
+	opts.resumePath, opts.approvalPath = asCrashed(t, opts.logPath), ""
+	opts.logPath, opts.outPath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal")
+	stop = startEngine(t, opts)
+	s = &rawEngine{opts: opts}
+	check(s)
+	s.close()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEngineRefusesAmbiguousRequestsBeforeDelivery(t *testing.T) {
+	version, hash := testIdentity(t)
+	bar := identityBar(t, &boostFeed{version: version, hash: hash}, 0, sourceMarketData, 2)
+	clean := string(wireBytes(t, bar))
+	for _, tc := range []struct{ name, key, alias string }{
+		{"ExactHash", "configuration_hash", "configuration_hash"},
+		{"ExactVersion", "strategy_version", "strategy_version"},
+		{"FoldedHash", "configuration_hash", "Configuration_Hash"},
+		{"FoldedVersion", "strategy_version", "STRATEGY_VERSION"},
+		{"Unicode", "strategy_version", "ſtrategy_version"},
+		{"Escaped", "configuration_hash", `\u0063onfiguration_hash`},
+		{"Source", "source", "source"},
+		{"Type", "type", "type"},
+	} {
+		t.Run(tc.name+"ForeignLast", func(t *testing.T) {
+			opts := boostOptions(t, t.TempDir())
+			stop := startEngine(t, opts)
+			s := &rawEngine{opts: opts}
+			s.reject(t, clean[:len(clean)-1]+`,"`+tc.alias+`":"foreign"}`)
+			if tc.alias != tc.key {
+				reversed := strings.Replace(clean, tc.key, tc.alias, 1)
+				s.reject(t, reversed[:len(reversed)-1]+`,"`+tc.key+`":"foreign"}`)
+			}
+			if r := s.send(t, clean); r.Envelope == nil || r.Envelope.Sequence != bar.Sequence {
+				t.Fatalf("clean bar: %+v", r)
+			}
+			if err := stop(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if tc.key == "source" || tc.key == "type" {
+			continue
+		}
+		t.Run("SingleForeign/"+tc.name, func(t *testing.T) {
+			opts := boostOptions(t, t.TempDir())
+			ended := startRun(t, opts)
+			s := &rawEngine{opts: opts}
+			bad := bar
+			if tc.key == "configuration_hash" {
+				bad.ConfigurationHash = "other"
+			} else {
+				bad.StrategyVersion = "other"
+			}
+			before := engineEvidence(t, opts)
+			r := s.send(t, strings.Replace(string(wireBytes(t, bad)), tc.key, tc.alias, 1))
+			if r.Error == nil || r.Error.Code != transport.CodeDeciderFailed || !strings.Contains(r.Error.Message, tc.key) {
+				t.Fatalf("want identity refusal: %+v", r)
+			}
+			requireText(t, awaitRunEnd(t, ended), tc.key, "run stops")
+			if !maps.Equal(before, engineEvidence(t, opts)) {
+				t.Fatal("foreign stamp recorded")
+			}
+		})
+	}
+
+	t.Run("PendingDelivery", func(t *testing.T) {
+		log, ledger := instanceDirs(t, "joint")
+		opts := inboxOptions(t, filepath.Dir(log))
+		opts.logPath, opts.cashLedger = log, ledger
+		stop := startEngine(t, opts)
+		// A configuration alone is a start cut short, not a run to resume
+		// (ADR 0027). Finish a session before queuing the two records.
+		feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, opts.configPath), opts.build, 2)
+		feed.sessions(0, 1)
+		_ = feed.client.Close()
+		next := identityBar(t, feed, 1, sourceMarketData, feed.sequence)
+		pending := writeKillSwitch(t, opts.operatorDir, "joint", boostSession(1).Add(-time.Hour), true)
+		writeFile(t, ledger, ledgerRecord("T1"))
+		checkResumedRequests(t, opts, stop, func(s *rawEngine) {
+			s.reject(t, ambiguousBar(t, next))
+			s.close()
+			s.reject(t, ambiguousBar(t, next))
+			if s.opts.resumePath == "" {
+				return
+			}
+			for range 2 {
+				r := s.send(t, string(wireBytes(t, next)))
+				if r.Envelope == nil || r.Envelope.Sequence != next.Sequence+2 {
+					t.Fatalf("want the clean input after both queues, got %+v", r)
+				}
+			}
+			var delivered []string
+			for _, e := range recoverFile(t, s.opts.logPath).Entries {
+				if e.Kind == journal.KindInput && e.Envelope.Sequence >= next.Sequence {
+					delivered = append(delivered, e.Envelope.ID)
+				}
+			}
+			if want := []string{pending.ID, "ibkr-flex:T1", next.ID}; !slices.Equal(delivered, want) {
+				t.Fatalf("committed inputs from sequence %d = %v, want %v", next.Sequence, delivered, want)
+			}
+			if _, err := os.Stat(noteFor(opts.operatorDir, pending.FileName(), deliveredSuffix)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("AfterQueueCommit", func(t *testing.T) {
+		log, ledger := instanceDirs(t, "joint")
+		opts := inboxOptions(t, filepath.Dir(log))
+		opts.resumePath, opts.cashLedger = log, ledger
+		on, _ := switchPair(t)
+		recordedLog(t, log, opts, func(c composition, _ time.Time) event.Envelope {
+			return on.Envelope(2, c.strategyVersion, c.configurationHash)
+		})
+		stop := startEngine(t, opts)
+		writeFile(t, ledger, ledgerRecord("T1"))
+		writeKillSwitch(t, opts.operatorDir, "joint", boostSession(0).Add(-time.Hour), false)
+		s := &rawEngine{opts: opts}
+		before := engineEvidence(t, opts)
+		s.reject(t, ambiguousBar(t, bar))
+		r := s.send(t, clean)
+		if r.Error == nil || r.Error.Code != transport.CodeDeciderFailed || r.Error.Sequence != 0 ||
+			!strings.Contains(r.Error.Message, "non-contiguous sequence") || !maps.Equal(before, engineEvidence(t, opts)) {
+			t.Fatalf("want stale sequence refusal without delivery, got %+v", r)
+		}
+		if err := stop(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("CommittedSuccess", func(t *testing.T) {
+		opts, cfg := paperBoostOptions(t, t.TempDir())
+		stop := startEngine(t, opts)
+		feed := newBoostFeed(t, opts.socketPath, cfg, opts.build, paperFirstInput)
+		session := feedUntilReleased(t, feed)
+		_ = feed.client.Close()
+		checkResumedRequests(t, opts, stop, func(s *rawEngine) {
+			before := engineEvidence(t, s.opts)
+			s.reject(t, ambiguousBar(t, feed.last))
+			for _, name := range []string{"ChangedContent", "IneligibleSequence"} {
+				t.Run(name, func(t *testing.T) {
+					other := feed.last
+					if name == "ChangedContent" {
+						other.CorrelationID += "changed"
+					} else {
+						other.Sequence++
+					}
+					s.reject(t, ambiguousBar(t, other))
+					r := s.send(t, string(wireBytes(t, other)))
+					if r.Error == nil || r.Error.Code != transport.CodeDeciderFailed || !strings.Contains(r.Error.Message, "committed with different content") {
+						t.Fatalf("want conflict, got %+v", r)
+					}
+				})
+			}
+			r := s.send(t, string(wireBytes(t, feed.last)))
+			if r.Envelope == nil || !bytes.Equal(wireBytes(t, *r.Envelope), wireBytes(t, feed.lastReply)) {
+				t.Fatal("released order bundle changed")
+			}
+			log := recoverFile(t, s.opts.logPath)
+			if !maps.Equal(before, engineEvidence(t, s.opts)) ||
+				countRecords(log, journal.KindInput, event.SessionClosedEventType) != session+1 ||
+				countRecords(log, journal.KindDecision, event.OrderReleasedEventType) != len(feed.released) {
+				t.Fatal("retry changed committed inputs or released orders")
+			}
+		})
+	})
+
+	for _, name := range []string{"CommittedRefusal", "DisplacedRefusal"} {
+		t.Run(name, func(t *testing.T) {
+			opts := inboxOptions(t, t.TempDir())
+			stop := startEngine(t, opts)
+			writeKillSwitch(t, opts.operatorDir, "joint", boostSession(0).Add(-time.Hour), true)
+			in := bar
+			in.ID, in.Type, in.SchemaVersion, in.Source = "other-account", event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, event.AdapterIBKR
+			payload, err := json.Marshal(event.AccountPositionsSnapshotPayload{AccountID: "ira", AsOf: in.EventTime, Currency: "USD", NetLiquidation: 4000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Payload, in.PayloadHash = payload, event.HashPayload(payload)
+			first := &rawEngine{opts: opts}
+			r := first.send(t, string(wireBytes(t, in)))
+			first.close()
+			if r.Error == nil || r.Error.Code != transport.CodeDeciderFailed || r.Error.Sequence != 3 {
+				t.Fatalf("expected committed refusal at 3: %+v", r)
+			}
+			want := *r.Error
+			bare, _, ok := strings.Cut(want.Message, " (operator inputs were recorded first")
+			if !ok || bare == "" {
+				t.Fatalf("missing displacement: %v", r.Error)
+			}
+			if name == "CommittedRefusal" {
+				in.Sequence, want.Sequence, want.Message = 3, 0, bare
+			}
+			checkResumedRequests(t, opts, stop, func(s *rawEngine) {
+				before := engineEvidence(t, s.opts)
+				s.reject(t, ambiguousBar(t, in))
+				got := s.send(t, string(wireBytes(t, in)))
+				if got.Error == nil || *got.Error != want || !maps.Equal(before, engineEvidence(t, s.opts)) {
+					t.Fatalf("clean refusal = %v, want %v and unchanged evidence", got.Error, &want)
+				}
+			})
+		})
 	}
 }

@@ -378,6 +378,10 @@ func (s *Server) handle(conn net.Conn) {
 }
 
 func (s *Server) respond(frame []byte) Response {
+	var keys frameKeyScan
+	if err := keys.check(frame); err != nil {
+		return errorResponse(CodeInvalidFrame, err.Error(), "")
+	}
 	var input event.Envelope
 	if err := json.Unmarshal(frame, &input); err != nil {
 		return errorResponse(CodeInvalidFrame, err.Error(), "")
