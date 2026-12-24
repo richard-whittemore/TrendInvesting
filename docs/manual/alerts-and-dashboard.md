@@ -814,28 +814,58 @@ The delivery rules:
   taken it. One channel working does not make up for another failing.
 - A channel that failed is retried on the next run, and only that channel.
   A channel that already took the alert is not sent it again.
-- Each send has a time limit (`-send-timeout`, default 30 seconds). A channel
-  that does not answer in time has failed and is retried next run. When a
-  request to ntfy or Pushover gets no answer at all in a run (it times out
-  or fails on the way), that channel is not asked again in that run: its
-  remaining alerts, the unit checks' pages and reminders, and a Pushover
-  cancel fail at once ("not tried: ntfy failed earlier in this firing
-  (...)", or pushover, the first failure in the brackets), stay due on that
-  channel alone, and are sent at the next run. An error answer to one
-  message (an HTTP 4xx or 5xx) fails only that message: the channel's other
-  alerts in the run are still sent. A channel that answers in time is sent
-  every alert of the run, however many there are and however long they take
-  together, each with its own full `-send-timeout`. So a channel that
-  stalls, however many alerts are waiting and however many runs it stays
-  stalled, costs each run at most 30 seconds, and the other channel is sent
-  every alert in the same run. GitHub has its own rule: it stops for the
-  run on a failed listing, a deadline, a rate limit, a server error or a
-  request that gets no answer (a 4xx answer to one delivery fails only
-  that one), and all its requests together are bounded to one `-send-timeout`
-  a run ("Alerts as GitHub Issues", below). The three stalled together cost at most 90
-  seconds of a run, well inside the 4 minutes after which the run is
-  stopped ("When the reporter runs"), so the unit, clock and Gateway checks
-  after the alerts always run too.
+- Each phone send gets its full `-send-timeout` (default 30 seconds). The reporter
+  stops asking ntfy or Pushover for the rest of the run after **one request
+  with no answer** (a timeout or transport failure) or **two slow answers**
+  on that channel. An answer is slow if it takes more than half the timeout
+  (over 15 seconds by default). Both successes and HTTP errors such as a
+  proxy's 502 or 504 count. Faster answers neither count nor reset the
+  count, so a healthy channel gets every alert however many are due.
+  The reporter saves a successful delivery even on the second slow
+  answer. An HTTP error leaves that alert due.
+
+  Later sends, including unit pages and reminders, and Pushover cancels
+  fail immediately on that channel. The log says "not tried: ntfy failed
+  earlier in this firing (...)" or "not tried: ntfy answered slowly twice
+  earlier in this firing (...)" (or "pushover"). The other channels keep
+  working. At the next run the count starts over and each channel is
+  retried for the alerts still due that it has yet to take. While a channel
+  stays slow, that can take several runs; an alert whose cause has ended in
+  the meantime is not sent.
+
+  **Known limits.** The reporter sets a phone channel aside for one firing
+  and tries alerts in the same order each firing. If the same first alerts
+  keep failing slowly, later alerts on that channel, such as a Halted alert
+  or a failed-unit page, can wait several firings. With both phone channels
+  set aside, an overdue-order warning that clears before the next firing
+  may never reach your phone. The dashboard lists the order only while it
+  is still waiting, so it is gone after it clears. A lasting record exists
+  only if the GitHub channel is set up, has not stopped for that run, and
+  created its issue.
+  Error responses that arrive just under half the timeout don't count
+  toward the two slow answers. Nothing bounds their total time, so many of
+  them can use up all of the service's four minutes in one firing, and
+  systemd then stops the run before the unit, clock and Gateway checks.
+  A planned capital-safety
+  follow-up will send urgent and new incidents first after a set-aside
+  and address the time spent waiting for those errors.
+
+  GitHub stops for the run on a failed listing, a deadline, a rate limit,
+  a server error or a request that gets no answer. A 4xx answer to one
+  delivery other than a rate limit fails only that delivery. All GitHub
+  requests together get one `-send-timeout` per run ("Alerts as GitHub
+  Issues", below).
+
+  At the default timeout, a stalled request costs at most 30 seconds, and
+  two slow answers at most about 60 seconds per phone channel. With GitHub's
+  30 seconds, the requests that stop a channel use at most about
+  60 + 60 + 30 = 150 seconds of the reporter's 4-minute `TimeoutStartSec`
+  ("When the reporter runs"). That is not a bound on the whole run: answers
+  that take half the timeout or less are not counted and have no combined
+  limit, and the unit, clock and Gateway checks have their own limits. A run
+  that goes past 4 minutes is stopped by systemd; every delivery is saved as
+  it is taken, so the next run carries on, and the outside heartbeat pages
+  if no run finishes for 20 minutes.
 - For reconciliation figures and the reasons a comparison failed, read the
   full alert on your own ntfy server or the dashboard. The public ntfy.sh
   relay gets a short form without figures. It names the instruments and cash
@@ -1848,8 +1878,9 @@ closed is an error); `-benchmark` (default SPY); `-heartbeat-sessions`
 (default 2 NYSE sessions with nothing written); `-account` (the systemd unit
 instance name used to build the account's units, such as `trad-ira`; required
 for momentum journals);
-`-send-timeout` (default 30 seconds per send; a phone channel that gets no
-answer in time is not asked again that run: "Where alerts go"); `-repeat-interval` (default 30
+`-send-timeout` (default 30 seconds per send, with one unanswered request or
+two slow answers stopping a phone channel for the run, as described in
+"Where alerts go"); `-repeat-interval` (default 30
 minutes; how often an unacknowledged Degraded, Halted or reconciliation alert
 that needs action is sent again; must be positive); `-ack-within` (default 10 minutes: how long
 an order to be sent may go unacknowledged by IBKR, from its commit, before an
