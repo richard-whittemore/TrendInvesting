@@ -580,6 +580,33 @@ grep -v ' BUILD$' "$work/dist/checksums.txt" >"$work/short-sums"
 mv "$work/short-sums" "$work/dist/checksums.txt"
 SEAL=0 refuse_unchanged 'a manifest that does not list BUILD'
 grep -Fq "$work/dist/checksums.txt does not list BUILD once" "$work/out" || fail "missing unlisted-BUILD diagnostic: $(cat "$work/out")"
+# A copy cut short after BUILD and its manifest, before any selected program
+# arrived, is refused too: only a copy with no BUILD, no checksums.txt and no
+# selected program is a data-only install (docs/manual/server.md, Installing
+# a build).
+seal "$work/dist"
+mkdir "$work/held-programs"
+while IFS= read -r program; do mv "$work/dist/$program" "$work/held-programs/"; done <"$work/release-programs"
+SEAL=0 refuse_unchanged 'a copy holding BUILD and checksums.txt but no selected program'
+grep -Fq "$work/dist/checksums.txt lists $(head -n 1 "$work/release-programs") but $work/dist has no $(head -n 1 "$work/release-programs")" "$work/out" || fail "missing cut-short diagnostic with no program staged: $(cat "$work/out")"
+mv "$work/held-programs/"* "$work/dist/"
+rmdir "$work/held-programs"
+# The manifest lists each file once with a 64-character lowercase sha256: a
+# duplicated line or a malformed hash, for a selected program or for BUILD,
+# is refused.
+for listed in universe-rank BUILD; do
+  for flaw in duplicate short uppercase; do
+    seal "$work/dist"
+    case $flaw in
+      duplicate) awk -v f="$listed" '{ print } $2 == f { print }' "$work/dist/checksums.txt" >"$work/flawed-sums" && mv "$work/flawed-sums" "$work/dist/checksums.txt" ;;
+      short) awk -v f="$listed" '$2 == f { $1 = substr($1, 1, 63) } { print }' "$work/dist/checksums.txt" >"$work/flawed-sums" && mv "$work/flawed-sums" "$work/dist/checksums.txt" ;;
+      uppercase) awk -v f="$listed" '$2 == f { $1 = toupper($1) } { print }' "$work/dist/checksums.txt" >"$work/flawed-sums" && mv "$work/flawed-sums" "$work/dist/checksums.txt" ;;
+    esac
+    SEAL=0 refuse_unchanged "a manifest with a $flaw line for $listed"
+    grep -Fq "$work/dist/checksums.txt does not list $listed once" "$work/out" || fail "missing $flaw-line diagnostic for $listed: $(cat "$work/out")"
+  done
+done
+seal "$work/dist"
 rm "$work/dist/BUILD"
 PUBLISH_BUILD=1 refuse_unchanged 'BUILD published part way through snapshot'
 printf 'new-build\n' >"$work/dist/BUILD"

@@ -68,10 +68,13 @@ server, then run
 The services step installs all eight programs from `deploy/build-engine.sh`,
 including `ti-engine`. `operator` goes in only beside the engine build it
 came with, the rule `ti-release` follows: its build stamp must be the staged
-engine's own stamp and the staged `BUILD`, or, when no engine is staged, the installed engine's and
-`bin/BUILD`'s. A newer `operator` could write a fresh-run approval the
+engine's own stamp and the staged `BUILD`. A newer `operator` could write a fresh-run approval the
 installed engine cannot read. Otherwise the installed `operator` is left as it
 is and the log says so, naming both builds; the other programs still go in.
+On a server with no release, services installs only a whole build: every
+build `deploy/build-engine.sh` makes lists all eight programs in its
+`checksums.txt`, so a build directory with `ti-engine` or a helper taken out
+is a copy cut short and is refused. Copy the whole `dist/`.
 
 Finish copying the build before running services. Under the lock, services
 copies `BUILD` and `checksums.txt` first, calculates the selected files'
@@ -88,8 +91,8 @@ build's before the first checksum pass reached it, or a copy of the build
 cut short; the manifest can. A build directory with no `checksums.txt`, one
 that does not list `BUILD` or a staged selected program exactly once, a
 `BUILD` or program that does not match it, or a selected program it lists
-that is missing from the build directory, stops the install with nothing
-installed: copy the whole build directory again, or rebuild it. A difference
+that is missing from the build directory (even when no selected program
+arrived at all), stops the install with nothing installed: copy the whole build directory again, or rebuild it. A difference
 or failed read stops the install too. All later checks and installs use the
 private copy.
 
@@ -105,7 +108,7 @@ Gateway files and `ti-data` are not installed either, so the data step
 Before the next services run, rebuild `dist/` with the current
 `deploy/build-engine.sh` (from a clean checkout whose `deploy/build-engine.sh` writes `checksums.txt`)
 and copy the whole folder again, or, to install only `ti-data` or the unit
-files, take the older Go programs out of the build directory first.
+files, take the older Go programs and `BUILD` out of the build directory first.
 
 Services installs `operator` only after `ti-engine` and checks the installed
 engine and `BUILD` again before publishing `operator`. It stages each helper,
@@ -120,9 +123,11 @@ By default `ti-data` comes from the same build directory.
 `TI_DATA_BUILD` can select a different data-job file. With `TI_DIST` unset,
 the build directory defaults to `dist/` beside `deploy/`.
 
-Whenever services selects any staged Go program, the build directory must
-contain a valid `BUILD` and the build's `checksums.txt`, even for helpers
-alone.
+Whenever services selects any staged Go program, or the build directory
+holds `BUILD` or `checksums.txt`, the build directory must contain a valid
+`BUILD` and the build's `checksums.txt`, and every selected program that
+manifest lists. A data-only install copies `ti-data` alone (or names it with
+`TI_DATA_BUILD`): no `BUILD`, no `checksums.txt` and no Go program.
 `deploy/build-engine.sh` writes the build stamp of a clean, committed tree
 there. A dirty tree is refused, by `scripts/build-stamp.sh --require-clean`,
 which `deploy/build-data.sh` uses too. `TI_ALLOW_DIRTY=1` is for local experiments
@@ -133,9 +138,9 @@ non-empty ASCII line, contain only letters, digits, dots, underscores or
 hyphens, and be at most 64 characters, with an optional final newline.
 The services step checks this and any installed `bin/BUILD`, and requires
 the staged engine to contain the BUILD stamp as a literal string before
-installing files. A program the build's `checksums.txt` does not list, and
-that is not in the build directory, leaves an installed copy in place; one it
-lists but that is missing stops the install (above). With no copy installed,
+installing files. A selected program missing from a data-only install (no
+`BUILD`, no `checksums.txt`) leaves an installed copy in place; one a build's
+`checksums.txt` lists but that is missing stops the install (above). With no copy installed,
 the engine and the Gateway healer are skipped and any other unit that needs
 its program fails.
 

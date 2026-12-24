@@ -1068,8 +1068,11 @@ $busy"
     check_build_copy "$dist/checksums.txt" "$snapshot/checksums.txt"
     require_native_programs "$snapshot" "$programs" "$dist"
   fi
-  if test -n "$selected_go"; then
-    valid_build_identity "$snapshot/BUILD" || die "no valid BUILD in $dist for $selected_go; deploy/build-engine.sh writes it"
+  # A copy holding BUILD or checksums.txt is a build, checked even when no
+  # selected program arrived (a copy cut short); only one with neither and no
+  # selected program is data-only (docs/manual/server.md, Installing a build).
+  if test -n "$selected_go" || test -f "$snapshot/BUILD" || test -f "$snapshot/checksums.txt"; then
+    valid_build_identity "$snapshot/BUILD" || die "no valid BUILD in $dist for ${selected_go:-the build its checksums.txt lists}; deploy/build-engine.sh writes it"
     require_one_build "$snapshot" "$programs" "$dist"
   fi
   # Validate identities before installation (docs/manual/server.md, Installing a build).
@@ -1087,7 +1090,9 @@ $busy"
   # approval at a version an older engine cannot read (docs/manual/server.md,
   # "Installing a build"; ADR 0027 section 6). Decided here, before anything
   # is installed: a staged engine's own stamp and BUILD must both be the build in
-  # the operator's stamp; otherwise the installed engine and BUILD must be.
+  # the operator's stamp. A real build always stages the engine here, since
+  # its manifest lists all eight and a copy without one was refused above;
+  # the installed-engine branch only keeps an unexpected copy fail-closed.
   local operator_ok=0
   if test -z "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && test -f "$snapshot/operator"; then
     local op_stamp='' eng_stamp='' eng_file=$bin/ti-engine build_file=$bin/BUILD build_seen
@@ -1220,11 +1225,12 @@ CONF
   # The engine, the reporter, the dashboard, the owner's two tools and universe-rank (the
   # Go ranker the IRAs' data job runs: ti-data@.service), built for the
   # server by deploy/build-engine.sh (the server has no Go)
-  # and staged in TI_DIST (default dist/ beside deploy/). A program the
-  # build's checksums.txt does not list and that is not staged leaves any
-  # installed copy in place; its unit fails only if none is installed. One
-  # the manifest lists but that is missing was refused above
-  # (docs/manual/server.md, Installing a build). The owner records instructions
+  # and staged in TI_DIST (default dist/ beside deploy/). A program missing
+  # from a data-only install (no BUILD, no checksums.txt) leaves any
+  # installed copy in place; its unit fails only if none is installed. One a
+  # build's manifest lists but that is missing was refused above, so with no
+  # release only a whole build goes in (docs/manual/server.md, Installing a
+  # build). The owner records instructions
   # as `sudo -u ti-operator operator ...` and runs `sudo -u ti-trader
   # journal-query ...` and `sudo -u ti-trader operator approve ...`: sudo's
   # PATH includes /usr/local/bin, where each is linked.
