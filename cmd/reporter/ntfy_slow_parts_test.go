@@ -50,7 +50,7 @@ func TestASlowPartFinishesItsMessageThenStopsTheChannel(t *testing.T) {
 		t.Fatalf("the started message must finish: %v", err)
 	}
 	err := n.send(report.Alert{Title: "third", Body: "short"}, 0)
-	if err == nil || !strings.Contains(err.Error(), "not tried: ntfy answered slowly twice") {
+	if err == nil || !strings.Contains(err.Error(), "not tried: ntfy answered slowly or unsuccessfully twice") {
 		t.Errorf("err = %v, want the next alert not tried", err)
 	}
 	p.mu.Lock()
