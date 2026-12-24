@@ -1306,18 +1306,70 @@ func alerts(account string) Alert {
 	}
 }
 
-// alertRowHasClass enforces the paging invariant in alerts-and-dashboard.md.
-// The class must be attached to the alert row, not inherited from a heading.
+// alertRowHasClass enforces the paging invariant in alerts-and-dashboard.md,
+// "Alert class index": a row is an alert cell and a paging class cell, and the
+// class cell begins "Class: " and one supported class. The class ends the cell
+// or is followed by ". " or "; " and a qualification. A qualification names no
+// class, apart from the conditional one written here in full.
 func alertRowHasClass(row string) bool {
-	return strings.Contains(row, "Class: capital-safety") || strings.Contains(row, "Class: operational")
+	c := cells(row)
+	if len(c) != 2 {
+		return false
+	}
+	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
+		return true
+	}
+	m := pagingClassCell.FindStringSubmatch(c[1])
+	return len(m) == 2 && !pagingClassName.MatchString(m[1])
 }
+
+var (
+	pagingClassCell = regexp.MustCompile(`^Class: (?:capital-safety|operational)(?:[.;] +(\S.*))?$`)
+	pagingClassName = regexp.MustCompile(`(?i)\bclass:|capital-safety|\boperational\b`)
+)
+
 func TestAnAlertRowWithoutAClassFails(t *testing.T) {
 	if alertRowHasClass("| `alert` | does something | read the capital-safety chapter |") {
 		t.Fatal("accepted a row without a class")
 	}
 	for _, class := range []string{"capital-safety", "operational"} {
-		if !alertRowHasClass("| `alert` | Class: " + class + ". Does something | Act |") {
+		if !alertRowHasClass("| `alert` | Class: " + class + ". Does something |") {
 			t.Fatal("rejected class", class)
+		}
+	}
+}
+
+func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
+	const conditional = "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session"
+	for _, row := range []string{
+		"| `alert` | does something. Class: operational |  x",
+		"| `alert` Class: operational | does something |",
+		"| `alert` | Read first. Class: operational |",
+		"| `alert` | Class: operationally |",
+		"| `alert` | Class: capital-safety-ish |",
+		"| `alert` | Class: operationl |",
+		"| `alert` | Class: operational, sometimes |",
+		"| `alert` | Class: operational.sometimes |",
+		"| `alert` | Class: operational; |",
+		"| `alert` | Class: operational. Class: capital-safety |",
+		"| `alert` | Class: operational; capital-safety |",
+		"| `alert` | Class: capital-safety; operational |",
+		"| `alert` | " + conditional + " or operational |",
+		"| `alert` | does something | Class: operational |",
+	} {
+		if alertRowHasClass(row) {
+			t.Errorf("accepted a malformed row: %s", row)
+		}
+	}
+	for _, cell := range []string{
+		"Class: capital-safety",
+		"Class: operational",
+		"Class: operational. routine; never paged",
+		"Class: operational; same Gateway incident. Read the healer journal.",
+		conditional,
+	} {
+		if !alertRowHasClass("| `alert` | " + cell + " |") {
+			t.Errorf("rejected a documented cell: %s", cell)
 		}
 	}
 }
