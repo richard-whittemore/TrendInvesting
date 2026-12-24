@@ -298,8 +298,11 @@ deploy/rehearse-paper.sh --account
 
 From a checkout, on the machine that will run the test. It asks for your
 paper account at a hidden prompt (leave `--account` off for a synthetic
-one), builds the real engine (`make engine`) and runs synthetic paper days
-with it, in paper mode, deciding Boost: the data job writes the run's
+one; an empty answer at the prompt also runs with the synthetic one). It
+checks only that the number begins `DU`: the fake gateway manages whatever
+account it is given, so a well-formed typo passes here and is found only by
+the real Gateway's account list at the first connection. It builds the
+real engine (`make engine`) and runs synthetic paper days with it, in paper mode, deciding Boost: the data job writes the run's
 warm-up and each day's file from invented Massive prices, and the adapter's
 own start command, with sending switched on, delivers them to the engine
 through the fake gateway. It prints a `PASS` line for each of:
