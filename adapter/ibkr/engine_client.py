@@ -12,7 +12,12 @@ ACCEPTED_SCHEMA_VERSIONS: event.CurrentEnvelopeVersion and cmd/engine's
 decisionsSchemaVersion; another shape could carry other orders under the
 same keys), and its payload's exact bytes match its payload_hash
 (event.Envelope.Validate's rule; Go's encoding is not re-created here, so
-the bytes are taken from the line as received).
+the bytes are taken from the line as received). The bytes hashed are those
+of the very payload the reply is read for: the reply states no name twice
+in any object (json.loads keeps the last of two, so a hash over the first
+would vouch for a payload never read), and the payload is found by its
+place in the reply, the envelope member's payload member, never by a search
+of the line.
 
 Any failure to get a usable reply to an input sent raises
 relay.EngineUnavailable: the relay keeps the input on disk and asks for it
@@ -26,7 +31,9 @@ succeed, so the adapter stops.
 import hashlib
 import json
 import socket
+from json.decoder import scanstring
 
+from flex import _stated_once
 from relay import ENVELOPE_VERSION, EngineUnavailable
 
 MAX_FRAME_BYTES = 1 << 20
@@ -34,7 +41,7 @@ CODE_UNAVAILABLE = "unavailable"
 DECISIONS_TYPE = "engine.decisions"
 ACCEPTED_ENVELOPE_VERSIONS = (ENVELOPE_VERSION,)
 ACCEPTED_SCHEMA_VERSIONS = (1,)
-_PAYLOAD_KEY = b'"payload":'
+_WHITESPACE = " \t\n\r"
 
 
 class EngineRejected(Exception):
@@ -63,14 +70,45 @@ class InputNotEncodable(Exception):
     """
 
 
-def _raw_payload(line):
-    """The exact bytes of the decision envelope's own payload: the first '"payload":' key, before any nested one."""
-    at = line.find(_PAYLOAD_KEY)
-    if at < 0:
-        raise EngineUnavailable("the engine's reply carries no payload")
-    text = line[at + len(_PAYLOAD_KEY):].decode("utf-8")
-    _, end = json.JSONDecoder().raw_decode(text)
-    return text[:end].encode("utf-8")
+def _skip_whitespace(text, at):
+    while at < len(text) and text[at] in _WHITESPACE:
+        at += 1
+    return at
+
+
+def _member(text, at, name):
+    """The (start, end) in text of member name's value in the JSON object at text[at].
+
+    text has already been read whole by json.loads with no name stated twice
+    (_stated_once), so the one member called name is the one json.loads
+    kept. EngineUnavailable when the object has no such member.
+    """
+    decoder = json.JSONDecoder()
+    at = _skip_whitespace(text, at)
+    if text[at:at + 1] != "{":
+        raise EngineUnavailable("the engine's reply has no object where {} was looked for".format(name))
+    at = _skip_whitespace(text, at + 1)
+    while text[at:at + 1] == '"':
+        key, at = scanstring(text, at + 1)
+        at = _skip_whitespace(text, at)
+        if text[at:at + 1] != ":":
+            break
+        start = _skip_whitespace(text, at + 1)
+        _, end = decoder.raw_decode(text, start)
+        if key == name:
+            return start, end
+        at = _skip_whitespace(text, end)
+        if text[at:at + 1] != ",":
+            break
+        at = _skip_whitespace(text, at + 1)
+    raise EngineUnavailable("the engine's reply carries no {}".format(name))
+
+
+def _raw_payload(text):
+    """The exact UTF-8 bytes of the decision envelope's own payload value: reply.envelope.payload, by place."""
+    envelope, _ = _member(text, 0, "envelope")
+    start, end = _member(text, envelope, "payload")
+    return text[start:end].encode("utf-8")
 
 
 class EngineClient:
@@ -121,8 +159,11 @@ class EngineClient:
                                 "engine has decided nothing on it".format(
                                     envelope.get("id"), len(frame), MAX_FRAME_BYTES))
         self._sock.sendall(frame)
-        line = self._read_line()
-        reply = json.loads(line)
+        # One strict UTF-8 text is both parsed and searched for the payload,
+        # so the hashed bytes and the payload read cannot come from two
+        # decodings of the line.
+        text = self._read_line().decode("utf-8")
+        reply = json.loads(text, object_pairs_hook=_stated_once)
         if not isinstance(reply, dict):
             raise EngineUnavailable("the engine's reply is not a JSON object")
         error = reply.get("error")
@@ -149,7 +190,7 @@ class EngineClient:
             if not isinstance(value, int) or isinstance(value, bool) or value not in accepted:
                 raise EngineUnavailable("the engine's reply has {} {!r}; this adapter reads only {}".format(
                     key, value, ", ".join(map(str, accepted))))
-        if hashlib.sha256(_raw_payload(line)).hexdigest() != decision.get("payload_hash"):
+        if hashlib.sha256(_raw_payload(text)).hexdigest() != decision.get("payload_hash"):
             raise EngineUnavailable("the engine's decision payload does not match its payload_hash")
         if not isinstance(decision.get("payload"), dict) or not isinstance(decision["payload"].get("decisions"), list):
             raise EngineUnavailable("the engine's decision payload carries no decisions list")

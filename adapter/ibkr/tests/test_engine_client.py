@@ -39,6 +39,38 @@ def reply_line(req, payload=b'{"decisions":[]}', drop=(), **overrides):
     return b'{"envelope":' + text[:-1].encode() + b',"payload":' + payload + b"}}\n"
 
 
+RELEASE = b'{"decisions":[{"type":"order.released","payload":{"client_order_id":"tw-x","quantity":1}}]}'
+BENIGN = b'{"decisions":[]}'
+
+
+def head_bytes(req, payload):
+    """The decision envelope's fields before its payload, as reply_line writes them, hashed over payload."""
+    return reply_line(req, payload)[len(b'{"envelope":'):-len(b',"payload":' + payload + b"}}\n")]
+
+
+def forged_replies(req):
+    """Replies whose hashed bytes are not the payload json.loads selects, or that state a name twice."""
+    head = head_bytes(req, BENIGN)
+    return {
+        # Two payloads: the first is hashed, the last is the one json.loads keeps.
+        "two payloads": b'{"envelope":' + head + b',"payload":' + BENIGN + b',"payload":' + RELEASE + b"}}\n",
+        # A decoy object before the envelope's own payload holds the hashed bytes.
+        "decoy in the envelope": b'{"envelope":' + head + b',"note":{"payload":' + BENIGN + b'},"payload":'
+                                 + RELEASE + b"}}\n",
+        "decoy before the envelope": b'{"note":{"payload":' + BENIGN + b'},"envelope":' + head + b',"payload":'
+                                     + RELEASE + b"}}\n",
+        # Two envelopes: the first is hashed, the last is the one json.loads keeps.
+        "two envelopes": b'{"envelope":' + head + b',"payload":' + BENIGN + b'},"envelope":' + head
+                         + b',"payload":' + RELEASE + b"}}\n",
+        # A name stated twice inside the payload, hashed over all of it.
+        "a name twice in the payload": reply_line(req, b'{"decisions":[],"decisions":[]}'),
+        "a name twice in a decision": reply_line(
+            req, b'{"decisions":[{"type":"x","payload":{"quantity":1,"quantity":2}}]}'),
+        "a name twice in the envelope": b'{"envelope":' + head + b',"causation_id":"' + req["id"].encode()
+                                        + b'","payload":' + BENIGN + b"}}\n",
+    }
+
+
 class EngineClientTests(unittest.TestCase):
     def setUp(self):
         fail_on_thread_exceptions(self)
@@ -142,6 +174,39 @@ class EngineClientTests(unittest.TestCase):
                     client.decide(INPUT)
                 with self.assertRaises(EngineUnavailable):
                     client.decide(INPUT)
+
+    def test_a_reply_whose_hashed_bytes_are_not_its_selected_payload_or_that_states_a_name_twice_is_refused(self):
+        # The hash must cover exactly the bytes of the payload json.loads
+        # selects (event.Envelope.Validate's rule), so a name stated twice
+        # anywhere in the reply, or bytes that only look like the payload, are
+        # refused and the connection abandoned (ADR 0014; fail closed,
+        # AGENTS.md).
+        for name in forged_replies(INPUT):
+            with self.subTest(name):
+                self.tearDown_socket()
+                self.received = []
+                self.serve(lambda req, name=name: forged_replies(req)[name], reply_line)
+                client = EngineClient(self.path, timeout=2)
+                with self.assertRaises(EngineUnavailable):
+                    client.decide(INPUT)
+                with self.assertRaises(EngineUnavailable) as caught:
+                    client.decide(INPUT)
+                self.assertIn("abandoned", str(caught.exception))
+                self.assertEqual(self.received, [INPUT], "the abandoned connection is never asked again")
+
+    def test_a_reply_with_whitespace_and_a_nested_payload_name_is_still_read(self):
+        # The envelope's own payload is found by its place in the reply, not
+        # by the first '"payload":' in the line.
+        payload = b'{ "decisions" : [ {"type":"x", "payload": {"a": "\\"payload\\":1"}} ] }'
+
+        def answer(req):
+            head = head_bytes(req, payload)
+            return b'{ "envelope" : ' + head + b' , "payload" : ' + payload + b" }\t}\n"
+        self.serve(answer)
+        client = EngineClient(self.path, timeout=2)
+        self.addCleanup(client.close)
+        reply = client.decide(INPUT)
+        self.assertEqual(reply["payload"], json.loads(payload))
 
     def test_a_reply_that_is_not_json_or_never_comes_is_unavailable(self):
         for answer in (b"not json\n", b"[]\n", b'{"envelope":null}\n', None):
