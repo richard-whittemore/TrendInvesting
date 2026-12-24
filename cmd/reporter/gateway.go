@@ -413,15 +413,6 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if sent[escalationKey].IsZero() {
 		sent[escalationKey] = *h.Since
 	}
-	// A removed IBKR window or superseded reset wait ends now. Save
-	// that correction before routing so a failed write cannot restart
-	// the delay at every firing (alerts-and-dashboard.md, "Paging invariant").
-	hold := holdFor(report.KindGatewayLoggedOut, window)
-	moveEscalation := sent[escalationKey].After(now) && hold.IsZero() && !ev.resetWait &&
-		policy != nil && !policy.bypass && policy.schedule.WindowEnd(now).IsZero()
-	if moveEscalation {
-		sent[escalationKey] = now
-	}
 	// A failed save fails the firing but cannot withhold a due page
 	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
 	// The warning reports only this save: it writes the whole state, so it
@@ -433,7 +424,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// count from it: an outage already that old pages at the first firing after
 	// the window closes, and a shorter one waits out the rest (restart windows
 	// still count).
-	if !hold.IsZero() {
+	if hold := holdFor(report.KindGatewayLoggedOut, window); !hold.IsZero() {
 		// The shared hold is written first, then this file's: a stop between
 		// leaves the shared hold, which the close always looks for.
 		retErr = errors.Join(retErr, holdGateway(unitState, scope, hold, now))
@@ -534,7 +525,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		h.Resolving = false
 	}
 	every := gatewayRemindEvery
-	delayPassed := !savedStart || (moveEscalation && saveErr != nil) || slices.Contains(movedDeliveries, channelKey("pushover", key))
+	delayPassed := !savedStart || slices.Contains(movedDeliveries, channelKey("pushover", key))
 	if delayPassed && policy != nil && policy.after > 0 {
 		// Waive only the initial delay. Preserve the reminder interval,
 		// quiet windows and other incidents' routing (alerts-and-dashboard.md,

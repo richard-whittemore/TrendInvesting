@@ -153,15 +153,18 @@ it, and a login before any delivery was saved may bring no all-clear.
   corrected start. The default `session` restriction, scheduled IBKR quiet
   periods, restart windows and explicit maintenance holds still apply.
 - If a scheduled window is removed or a reset wait ends early, the
-  escalation delay starts when the reporter sees the hold has ended.
-  If it cannot save that correction, it treats the delay as elapsed.
-  Detection grace and each channel's reminder interval still apply.
+  escalation delay still counts from the end the reporter saved for that
+  hold, so Pushover can wait up to the delay past the old end. This is a
+  known limitation. Detection grace and each channel's reminder interval
+  still apply.
   After a backward clock step, a delivery time during reset night alone
   cannot waive logout grace. It may belong to an immediate reset notice.
 - If the reporter cannot save the first or replacement restart baseline,
   the firing fails with the `reporter: write state` warning. The restart
   rule cannot detect a Gateway that keeps failing to start until a save
-  succeeds. Check the unit by hand with `systemctl status ti-gateway.service`.
+  succeeds. Check the unit by hand with `systemctl status ti-gateway.service`,
+  or `systemctl status ti-gateway@trad-ira.service` for the Traditional
+  IRA's Gateway.
   The failed save alone raises no page and cannot close an open outage
   or suppress a due reminder.
 - A channel whose delivery could not be saved can get a page at every

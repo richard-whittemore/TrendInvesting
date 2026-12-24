@@ -170,8 +170,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach Pushover only when a session is near by default.
   If the reporter cannot save a Gateway outage start, it skips grace and
-  any configured duration delay. If a quiet period ends early and the
-  reporter cannot save the revised escalation time, it skips only the delay.
+  any configured duration delay. If a quiet period ends early, the delay
+  still counts from the saved end of that period (a known limitation).
   If the reporter cannot save the restart baseline, the check fails.
   [Check the Gateway unit by hand](docs/manual/server.md#the-gateway-is-logged-out)
   until saves work again. A page can repeat at every eligible check
