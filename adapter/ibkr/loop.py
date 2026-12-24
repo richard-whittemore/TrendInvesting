@@ -194,8 +194,8 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
 from connection import PAUSE_SLICE, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
-from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, market_open,
-                      nyse_calendar, run_name)
+from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, batch_run,
+                      market_open, nyse_calendar, run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
@@ -427,13 +427,6 @@ def _utc_now():
     return datetime.now(timezone.utc)
 
 
-def _batch_run(entry):
-    """The run a stream batch's outbox entry was recorded for (its envelope's, or its snapshot's), or None for any other."""
-    if "envelope" in entry:
-        return entry["envelope"].get("correlation_id")
-    return entry.get("run")
-
-
 def _unfinished(components):
     """How a reading after the close was cut off, naming the answers IBKR did not finish (AccountReading.unended)."""
     return "IBKR did not finish its " + ", ".join(sorted(components))
@@ -450,7 +443,7 @@ def _next_entry(entries):
     """The outbox entry to send next: the oldest, except that a broker report behind a stream entry goes before it."""
     if "envelope" in entries[0]:
         for entry in entries[1:]:
-            if _batch_run(entry) is None:
+            if batch_run(entry) is None:
                 return entry
     return entries[0]
 
@@ -1503,8 +1496,13 @@ class AdapterLoop:
 
     def submit(self, event_type, schema_version, payload, event_time, input_id=None):
         """Record an input for the engine in the outbox; it is sent, in order, while the link is ready."""
-        self.outbox.append({"id": input_id or self._new_id(event_type), "event_type": event_type,
-                            "schema_version": schema_version, "event_time": event_time, "payload": payload})
+        entry = {"id": input_id or self._new_id(event_type), "event_type": event_type,
+                 "schema_version": schema_version, "event_time": event_time, "payload": payload}
+        if event_type == RECONCILIATION_TYPE:
+            # A reconnect compares against this run's book. A crash resume
+            # keeps its identity and a fresh approval changes it (ADR 0027 §6).
+            entry["run"] = run_identity(self._engine_log_path)
+        self.outbox.append(entry)
 
     def step(self):
         """One turn of the loop: keep the link up, reconcile it if needed, take one callback, check, and drain."""
@@ -2583,10 +2581,9 @@ class AdapterLoop:
         committed = {i.id for i in inputs}
         pending = [e["payload"] for e in self.outbox.load()
                    if e["event_type"] == FILL_TYPE and e["id"] not in committed]
-        # A commission posting is a fill's own when it names any fill the
-        # engine holds: every fill this run has journalled, and those still in
-        # the outbox, which reach it first; not only those since a basis
-        # (_transfers; the engine's reconcile.fillCommissions).
+        # Both comparisons exclude commissions for every fill of this run
+        # and the outbox. Each also excludes its own window's inherited
+        # fills, whose commissions cash_change books (ADR 0019, 2026-12-04).
         executions = [i.payload for i in inputs if i.event_type == FILL_TYPE] + pending
         # Each order's commission is rounded once, on its fills' exact sum, so
         # the fills are booked on their orders' fills before them, the
@@ -2622,7 +2619,7 @@ class AdapterLoop:
         # subtracted before the bound is applied, the bound itself unchanged
         # (ADR 0019, amended 2026-10-21 and 2026-12-04); a ledger that cannot
         # be read fails the check.
-        transfers, refused = self._transfers(daily.as_of, reading.as_of, executions)
+        transfers, refused = self._transfers(daily.as_of, reading.as_of, executions + fills)
         if refused:
             reasons.append(refused)
             failed = True
@@ -2648,7 +2645,7 @@ class AdapterLoop:
             reasons.append(cumulative.refused)
             return drift, Decimal(0), not daily.own
         since = fills_since(cumulative.fills + pending, cumulative.as_of, reading.as_of)
-        transferred, _ = self._transfers(cumulative.as_of, reading.as_of, executions)
+        transferred, _ = self._transfers(cumulative.as_of, reading.as_of, executions + since)
         booked = list(cumulative.booked) + pending
         unexplained = _cents(cash - (cumulative.cash + cash_change(since, booked) + transferred))
         if (self.config.account_snapshot_version != ACCOUNT_SNAPSHOT_VERSION and daily.cashless
@@ -2673,7 +2670,7 @@ class AdapterLoop:
         A cost counts at its latest record (flex.read_costs: IBKR's last restatement; a reversal is 0), its amount as
         IBKR states it, money in positive, so interest received adds and interest paid, a fee or a commission
         adjustment takes away; a commission whose transaction ID is the execution ID of one of executions, the fill
-        payloads the engine holds (every fill of this run, not only those dated in the window), or a correction of
+        payloads of this run, the outbox and the window's inherited fills, or a correction of
         it, is that fill's own commission, already in the cash the fills give, and is not counted again (ADR 0019,
         amended 2026-12-04; the engine's reconcile.fillCommissions). Each amount is rounded to the cent, half away
         from zero, before it is added, as the engine counts each (reconcile.Cents; book_basis.cents).
@@ -2804,11 +2801,11 @@ class AdapterLoop:
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
                     continue
-                batch_run = _batch_run(entry)
+                stream = batch_run(entry)
                 # The run's stream folder name: a crash resume keeps the
                 # first run's (delivery.stream_run), so its batch goes on.
                 running = self.delivery.run if self.delivery is not None else run_name(self._engine_log_path)
-                if batch_run is not None and batch_run != running:
+                if stream is not None and stream != running:
                     # An earlier run's stream batch: the run now running is a
                     # fresh run with its own, and the earlier run gets it
                     # again if resumed.
@@ -2816,11 +2813,11 @@ class AdapterLoop:
                     # write, so a stop leaves the batch whole in the outbox
                     # (sent whole to that run if it is resumed) or wholly
                     # gone, never its stream without its snapshot.
-                    batch = [e["id"] for e in entries if _batch_run(e) == batch_run]
+                    batch = [e["id"] for e in entries if batch_run(e) == stream]
                     log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: the engine now runs %s",
-                             batch_run, len(batch), running)
+                             stream, len(batch), running)
                     if self.delivery is not None:
-                        self.delivery.dropped(batch_run)
+                        self.delivery.dropped(stream)
                     self.outbox.strike_all(batch)
                     continue
                 engine_log = self._read_followed_log()
@@ -2843,12 +2840,20 @@ class AdapterLoop:
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
                     continue
-                if batch_run is not None and self._reconciliation_due:
+                if stream is None and entry["event_type"] == RECONCILIATION_TYPE:
+                    if "run" not in entry:
+                        raise OutboxInvalid(f"reconciliation {entry['id']} has no run in the outbox. "
+                                            "Keep the files intact for developer investigation.")
+                    if entry["run"] != self._followed_log.identity():
+                        log.info("ibkr reconnect reconciliation %s of an earlier run struck off unsent", entry["id"])
+                        self.outbox.strike(entry["id"])
+                        continue
+                if stream is not None and self._reconciliation_due:
                     # The reconciliation a reconcile owes goes ahead of the
                     # stream (ADR 0019): no session is decided before it.
                     log.info("ibkr stream input %s waits behind the reconciliation still to be read", entry["id"])
                     return
-                if batch_run is not None and self.reports.awaiting_commission():
+                if stream is not None and self.reports.awaiting_commission():
                     # An execution IBKR reported awaits its commission, so its
                     # fill is not recorded yet: no stream input goes ahead of
                     # it (ADR 0019: no decision on a book behind a report

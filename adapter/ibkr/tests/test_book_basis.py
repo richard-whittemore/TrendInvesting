@@ -433,6 +433,31 @@ class BookCashTests(unittest.TestCase):
         daily, cumulative = self.bases(self.first)
         self.assertEqual((daily.cash, cumulative.cash), (Decimal(0), Decimal(100)))
 
+    def test_daily_zero_requires_unambiguous_readability(self):
+        ident = "b1:account.reconciliation"
+        commit(self.first, ident, kind="account.reconciliation", payload={
+            "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "currency": "", "Unreadable": ["total-cash"]})
+        self.close(self.first)
+        self.refused(self.fresh(), "daily", "a.log", ident, "invalid unreadable list")
+
+    def test_conflicting_cash_spellings_are_refused(self):
+        ident = "b1:account.reconciliation"
+        commit(self.first, ident, kind="account.reconciliation", payload={
+            "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "Total_Cash": None, "unreadable": []})
+        self.close(self.first)
+        self.refused(self.first, "daily", "a.log", ident, "ambiguous total_cash")
+
+    def test_explained_cash_requires_a_valid_unreadable_list(self):
+        for n, fields in enumerate(({}, {"unreadable": None}, {"unreadable": "positions"}, {"unreadable": [0]},
+                                    {"unreadable": ["unknown"]}, {"unreadable": ["positions", "positions"]},
+                                    {"unreadable": [], "Unreadable": ["total-cash"]})):
+            with self.subTest(fields=fields):
+                ident = f"R{n}"
+                self.first.decisions[ident] = [self.result(ident, "explained")]
+                commit(self.first, ident, kind="account.reconciliation", payload={
+                    "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "currency": "USD", **fields})
+                self.refused(self.first, "cumulative", "a.log", ident, "invalid unreadable list")
+
     def test_unpaired_snapshot(self):
         for ident in ("b1:account.snapshot", "no-suffix"):
             with self.subTest(ident=ident):
@@ -638,6 +663,20 @@ class BookCashTests(unittest.TestCase):
                 with self.assertNoLogs("ibkr", level="WARNING"):
                     self.assertEqual(self.bases(engine), walked)
                 self.assertEqual(json.loads(self.cache.read_text()), good)
+
+    def test_cache_rebuild_with_a_current_snapshot_keeps_only_history(self):
+        snapshot(self.first, "older", {}, 90)
+        engine = self.fresh()
+        self.bases(engine)
+        original = self.cache.read_bytes()
+        snapshot(engine, "current", {}, 80)
+        self.cache.unlink()
+        walked = self.bases(engine)
+        self.assertEqual([basis.cash for basis in walked], [Decimal(80), Decimal(100)])
+        self.assertTrue(self.cache.exists())
+        self.assertEqual(self.cache.read_bytes(), original)
+        self.first.path.unlink()
+        self.assertEqual(self.bases(engine), walked)
 
     def test_rebuild_bad_history(self):
         self.cache.write_text("{")

@@ -115,7 +115,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   At [book selection](docs/manual/ibkr-adapter.md#the-book-basis) the
   adapter stops before staging the batch if either book has missing, null
   or unreadable cash, or the snapshot lacks its paired reconciliation.
-  A stated zero counts. An older approval cannot replace a defective book.
+  A stated zero counts. A reconciliation must explicitly list which
+  components were unreadable (`[]` if all were read).
+  An older approval cannot replace a defective book.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

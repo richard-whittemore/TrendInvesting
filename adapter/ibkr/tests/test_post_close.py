@@ -58,7 +58,7 @@ from delivery import SnapshotRefused, nyse_calendar
 from incomplete_read import read_episode
 import loop as loop_module
 from orders import AccountNotNamed
-from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
+from loop import BASIS_SUFFIX, UNCHECKED, AdapterLoop, ReconcileIncomplete
 from orders import BrokerOrdersIncomplete
 from relay import OUTBOX_SUFFIX, RELEASED, ResolveRefused
 from reports import FILL_TYPE, FILL_VERSION
@@ -594,6 +594,27 @@ class PostCloseTests(unittest.TestCase):
         restarted = self.loop()
         self.assertEqual(len(restarted.outbox.load()), 1)
         self.assertEqual(self.comparison(restarted, 148, "99998"), (0, 0, False, []))
+
+    def test_inherited_fill_books_its_flex_commission_once(self):
+        at = "2027-01-14T15:00:00Z"
+        fill = {"account_id": ACCOUNT, "client_order_id": "tw-test", "fill_id": "0001f4e8.t.01.01",
+                "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 1, "filled_at": at}
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=fill)
+        approval = run_approval(ACCOUNT, RUN + ".log", final_hash(self.engine_log))
+        approval["approved_at"] = "2027-01-14T16:00:00Z"
+        self.engine_log = str(self.streams.parent / "fresh.log")
+        self.engine = LoggedEngine(self.engine_log, approval=approval)
+        cache = Path(self.pending + BASIS_SUFFIX)
+        for transaction in (fill["fill_id"], "0001f4e8.t.01.02"):
+            self.journal_cost(transaction, "commission", -1, at)
+            loop = self.loop()
+            cache.unlink(missing_ok=True)
+            for cached in (False, True):
+                with self.subTest(transaction=transaction, cached=cached):
+                    self.assertEqual(cache.exists(), cached)
+                    self.assertEqual(self.comparison(loop, 148, "99998"), (0, 0, False, []))
+                    self.assertEqual(self.comparison(loop, 148, "99997"), (-1, -1, False, []))
+            loop.close()
 
     def test_a_first_cash_book_after_a_book_without_cash_needs_cash_the_chain_verifies(self):
         # The owner's starting cash is 10 less than IBKR's: while the book

@@ -48,7 +48,7 @@ bases their walk finds are kept, once per run, in the adapter's own file
 beside its pending file (cache_path), under the approval's previous_log and
 previous_log_final_hash. The current log is always walked first. A kept file
 that does not read, or names another approval, is rebuilt from the earlier
-logs when both historical bases are sought (previous_close); a file reads
+logs when either historical basis is needed (previous_close); a file reads
 only when every field is as the adapter writes it (each fill as the engine
 reads one, a finite cash), and one that does not is logged, naming it.
 
@@ -86,13 +86,12 @@ import report_versions
 from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, ResolveRefused, is_fill, run_chain
 from reports import FILL_TYPE
 from quantities import shares, units, SCALE
-from snapshot import ACCOUNT_SNAPSHOT_TYPE, BASE_CURRENCY, RECONCILIATION_TYPE
+from snapshot import ACCOUNT_SNAPSHOT_TYPE, BASE_CURRENCY, CASH, POSITIONS, RECONCILIATION_TYPE
 
 RECONCILIATION_RESULT_TYPE = "risk.reconciliation.result"
 # The classifications whose cash the engine accounted for exactly
 # (internal/event ReconciliationMatched, ReconciliationExplained).
 EXPLAINED = ("matched", "explained")
-TOTAL_CASH_COMPONENT = "total-cash"
 CENT = Decimal("0.01")
 # The kept bases' file format (see the module).
 CACHE_VERSION = 6
@@ -200,7 +199,7 @@ def fills_since(fills, after, before=None):
     return kept
 
 
-def _cash(reading, slot, name, ident):
+def _cash(reading, slot, name, ident, *, starting_book=False):
     """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis")."""
     if reading is None:
         reason = "unpaired"
@@ -208,10 +207,20 @@ def _cash(reading, slot, name, ident):
         reason = "missing"
     elif reading["total_cash"] is None:
         reason = "null"
-    elif TOTAL_CASH_COMPONENT in reading.get("unreadable", ()):
-        reason = "listed unreadable"
+    elif any(k != "total_cash" and k.casefold() == "total_cash" for k in reading):
+        reason = "ambiguous total_cash"
     else:
-        return Decimal(str(reading["total_cash"]))
+        # Go matches keys without regard to case. Only a starting book
+        # may omit the explicit list (internal/event ReconciliationPayload,
+        # ADR 0019, "An unavailable balance is not zero").
+        unreadable = reading.get("unreadable", [] if starting_book else None)
+        if (any(k != "unreadable" and k.casefold() == "unreadable" for k in reading)
+                or unreadable not in ([], [POSITIONS], [CASH], [POSITIONS, CASH])):
+            reason = "invalid unreadable list"
+        elif CASH in unreadable:
+            reason = "listed unreadable"
+        else:
+            return Decimal(str(reading["total_cash"]))
     raise ResolveRefused(
         f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
         "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md).")
@@ -220,7 +229,7 @@ def _cash(reading, slot, name, ident):
 def _book(payload, name, ident=RUN_APPROVED, slot="daily"):
     """(positions, cash, refused) of a Run approval's starting book, in the log called name."""
     book = payload["starting_book"]
-    cash = _cash(book, slot, name, ident)
+    cash = _cash(book, slot, name, ident, starting_book=True)
     refused = ""
     if book.get("currency") != BASE_CURRENCY:
         refused = ("the starting book the owner stated in the Run approval of {} is in {!r}, not the account's "
@@ -479,6 +488,13 @@ def _after(basis, later):
     return None if basis is None else basis._replace(fills=fills_since(later, basis.as_of) + list(basis.fills))
 
 
+def _history(stream, wanted, daily=None, unexplained=None):
+    """Finish all orders in one pass, including this run's, so no earlier fills are skipped (ADR 0019)."""
+    found = _walk(stream, daily, unexplained)
+    _complete(stream, found[2], found[3], _orders(found[2]) | wanted)
+    return found
+
+
 def previous_close(engine_log_path, cache_path=None, orders=()):
     """(daily, unexplained): the two bases of the module, each a Basis, or (None, None) when the chain has neither.
 
@@ -497,15 +513,21 @@ def previous_close(engine_log_path, cache_path=None, orders=()):
         before = _kept(cache_path, key) if key else None
         rest = _groups(runs, own=False)
         if before is None:
-            found = _walk(rest, daily, unexplained)
-            # One walk on for every order wanted, this run's too: rest is
-            # consumed, so a second walk would start where this one stops
-            # and miss an order's fills it passed.
-            _complete(rest, found[2], found[3], _orders(found[2]) | _orders(later) | set(orders))
-            before = found
-            # Only a walk for both historical bases can populate the cache.
-            # A skipped slot is neither absent nor this run's to keep (ADR 0027).
-            if key and daily is None and unexplained is None:
+            wanted = _orders(later) | set(orders)
+            history = None
+            if key and (daily is not None or unexplained is not None):
+                # Select the required basis first. Only the cache needs the
+                # superseded one, which may be unreadable (ADR 0027). Reuse
+                # the verified groups without reopening the logs.
+                rest, history = itertools.tee(rest)
+            before = _history(rest, wanted, daily, unexplained)
+            if history is not None:
+                try:
+                    before = _history(history, wanted)
+                except ResolveRefused:
+                    # Never cache a current book or mark a skipped slot absent.
+                    key = None
+            if key:
                 _keep(cache_path, key, before)
         if daily is None:
             daily = _after(before[0], later)

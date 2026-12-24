@@ -840,7 +840,7 @@ class Deliverer:
         """
         self.resume()
         self._finish_move(batch)
-        if any(_entry_run(e) is not None for e in self._outbox.load()):
+        if any(batch_run(e) is not None for e in self._outbox.load()):
             return  # a part is still being sent
         staged = batch["staged"]
         part = self.staged.read(staged, staged["queued"], CHUNK_ENTRIES)
@@ -899,7 +899,7 @@ class Deliverer:
         if batch["run"] != self.run:
             return
         texts = self._outbox.load_texts()
-        mine = [(e["id"], t) for e, t in texts if _entry_run(e) == batch["run"]]
+        mine = [(e["id"], t) for e, t in texts if batch_run(e) == batch["run"]]
         del texts
         rest = mine[CHUNK_ENTRIES:]
         del mine
@@ -935,7 +935,7 @@ class Deliverer:
             # A move a stop left half made holds its entries both in the
             # outbox and staged: finished first, each is counted once.
             self._finish_move(last)
-        ids = [e["id"] for e in self._outbox.load() if _entry_run(e) == self.run]
+        ids = [e["id"] for e in self._outbox.load() if batch_run(e) == self.run]
         if ids or _remaining(last):
             self._track([f["name"] for f in last["files"]], ids, resumed=True, inputs=len(ids) + _remaining(last),
                         more=_remaining(last) > 0)
@@ -1061,7 +1061,7 @@ class Deliverer:
         # loop finds them, and counted so). Its first part was put whole, but
         # is counted from none: it is put again only once the outbox has none
         # of it, every entry committed and struck off unsent (_next_part).
-        ids = [e["id"] for e in self._outbox.load() if _entry_run(e) == batch["run"]]
+        ids = [e["id"] for e in self._outbox.load() if batch_run(e) == batch["run"]]
         staged = batch.get("staged")
         self.record.mark_queued(0 if staged else None)
         if batch["run"] == self.run:
@@ -1070,8 +1070,14 @@ class Deliverer:
         return True
 
 
-def _entry_run(entry):
-    """The run an outbox entry of a batch was recorded for: its envelope's, or the adapter entry's own."""
+def batch_run(entry):
+    """Return the stream folder for a batch entry, or None for an independent input (ADR 0019).
+
+    Only a batch reconciliation has a snapshot-derived ID (_derived).
+    A reconnect carries a run identity but must go ahead of the stream.
+    """
+    if entry["event_type"] == RECONCILIATION_TYPE and not entry["id"].endswith(":" + RECONCILIATION_TYPE):
+        return None
     envelope = entry.get("envelope")
     return envelope.get("correlation_id") if isinstance(envelope, dict) else entry.get("run")
 
