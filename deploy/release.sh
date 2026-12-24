@@ -616,13 +616,31 @@ operator_source() {
 }
 operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt")"; }
 
-# build_stamp FILE: the build identity the linker put in FILE
-# (deploy/build-engine.sh). Fails unless FILE holds exactly one.
+# build_stamp FILE prints the one distinct linker identity or fails with
+# a reason (docs/manual/server.md, "Installing a build"). Check the status
+# before using the output. Keep provision.sh and release.sh in step.
 build_stamp() {
-  local s
-  s=$(LC_ALL=C grep -aoE 'buildinfo\.Version=[A-Za-z0-9._-]+' "$1" 2>/dev/null | sort -u) || return 1
-  case $s in "" | *$'\n'*) return 1 ;; esac
-  printf '%s\n' "${s#*=}"
+  local -x LC_ALL=C
+  local stamps malformed values
+  test -r "$1" || return 1
+  # Keep the byte before the symbol. Append an invalid byte before grep
+  # can turn an unterminated final value into a complete line.
+  # shellcheck disable=SC2020  # each delimiter byte becomes a newline
+  stamps=$(
+    { tr '\000\t\r "'"'"'`' '\n\n\n\n\n\n\n' <"$1" && printf '!\n'; } |
+      { grep -aoE '.?buildinfo\.Version=.*' || test "$?" -eq 1; }
+  ) || return 1
+  if test -z "$stamps"; then echo none; return 1; fi
+  malformed=$(printf '%s\n' "$stamps" |
+    { grep -vxE '[^A-Za-z0-9_]?buildinfo\.Version=[A-Za-z0-9._-]{1,64}' || test "$?" -eq 1; }
+  ) || return 1
+  if test -n "$malformed"; then echo malformed; return 1; fi
+  values=$(printf '%s\n' "$stamps" | sed 's/^.*=//' | sort -u) || return 1
+  case $values in
+    "") return 1 ;;
+    *$'\n'*) echo 'more than one distinct stamp'; return 1 ;;
+  esac
+  printf '%s\n' "$values"
 }
 # same_stamp OPERATOR: OPERATOR, the installed engine and BUILD are one build.
 same_stamp() {

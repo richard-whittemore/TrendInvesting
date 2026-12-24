@@ -829,14 +829,31 @@ valid_build_identity() {
     LC_ALL=C grep -qx '[A-Za-z0-9._-]\{1,64\}' "$1"
 }
 
-# build_stamp FILE: the build identity the linker put in FILE
-# (deploy/build-engine.sh), as deploy/release.sh reads it. Fails unless FILE
-# holds exactly one.
+# build_stamp FILE prints the one distinct linker identity or fails with
+# a reason (docs/manual/server.md, "Installing a build"). Check the status
+# before using the output. Keep provision.sh and release.sh in step.
 build_stamp() {
-  local s
-  s=$(LC_ALL=C grep -aoE 'buildinfo\.Version=[A-Za-z0-9._-]+' "$1" 2>/dev/null | sort -u) || return 1
-  case $s in "" | *$'\n'*) return 1 ;; esac
-  printf '%s\n' "${s#*=}"
+  local -x LC_ALL=C
+  local stamps malformed values
+  test -r "$1" || return 1
+  # Keep the byte before the symbol. Append an invalid byte before grep
+  # can turn an unterminated final value into a complete line.
+  # shellcheck disable=SC2020  # each delimiter byte becomes a newline
+  stamps=$(
+    { tr '\000\t\r "'"'"'`' '\n\n\n\n\n\n\n' <"$1" && printf '!\n'; } |
+      { grep -aoE '.?buildinfo\.Version=.*' || test "$?" -eq 1; }
+  ) || return 1
+  if test -z "$stamps"; then echo none; return 1; fi
+  malformed=$(printf '%s\n' "$stamps" |
+    { grep -vxE '[^A-Za-z0-9_]?buildinfo\.Version=[A-Za-z0-9._-]{1,64}' || test "$?" -eq 1; }
+  ) || return 1
+  if test -n "$malformed"; then echo malformed; return 1; fi
+  values=$(printf '%s\n' "$stamps" | sed 's/^.*=//' | sort -u) || return 1
+  case $values in
+    "") return 1 ;;
+    *$'\n'*) echo 'more than one distinct stamp'; return 1 ;;
+  esac
+  printf '%s\n' "$values"
 }
 
 # Install and load the guard without stopping running Gateways
@@ -1100,8 +1117,11 @@ $busy"
   # Validate identities before installation (docs/manual/server.md, Installing a build).
   local old_build=none new_build=
   if test -z "$current" && test -f "$snapshot/ti-engine"; then
+    local staged_stamp
     new_build=$(cat "$snapshot/BUILD") || die "cannot read the private BUILD; nothing installed"
-    LC_ALL=C grep -aqF -- "$new_build" "$snapshot/ti-engine" || die "ti-engine in $dist was not built as $new_build; copy the whole build again"
+    if ! staged_stamp=$(build_stamp "$snapshot/ti-engine") || test "$staged_stamp" != "$new_build"; then
+      die "ti-engine in $dist was not built as $new_build; copy the whole build again (its build stamp: ${staged_stamp:-check failed})"
+    fi
     if test -f "$bin/BUILD"; then
       valid_build_identity "$bin/BUILD" || die "invalid build identity in $bin/BUILD"
       old_build=$(cat "$bin/BUILD")
