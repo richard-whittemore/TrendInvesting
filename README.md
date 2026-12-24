@@ -99,10 +99,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log. [Keep both stopped for investigation](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
-- **At startup the adapter checks saved margin readings and broker snapshots**
-  before retrying, moving or removing inputs. It checks the pending input,
-  the entire outbox and this run's whole staged batch if any part remains
-  to queue. A zero in a readable balance, an unsafe margin ratio or a
+- **At startup the adapter checks saved margin readings, broker snapshots
+  and account snapshots** before retrying, moving or removing inputs. It
+  checks the pending input, the entire outbox and this run's whole staged
+  batch if any part remains to queue. A zero in a readable margin balance,
+  an unsafe margin ratio, IBKR's unset marker in a saved figure (an account
+  snapshot's net liquidation, settled cash or total cash included) or a
   reading it cannot judge stops the adapter with the files intact.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
