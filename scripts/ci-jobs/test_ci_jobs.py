@@ -171,9 +171,12 @@ MAKE_VARIABLE = re.compile(
     r'|(?<!"\$)GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)|GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)(?!"(?:\s|$))'
     r'|="\$GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)|(?i:\bgithub\s*(?:[)\],]|\|\||&&))')
 # A path part that is a glob holding something besides * ? [ ] ! counts when it would match the runner temp
-# folder, its file-commands folder or a set_env_ file (/home/runner/work/_te*/_r*/set_e*). A part of only *
+# folder, its file-commands folder or a file in it (/home/runner/work/_te*/_r*/set_e*). The runner names each
+# file a prefix and a UUID, so a sample of each prefix with every leading hex digit is matched. A part of only *
 # names any file and is left to the patterns above (docs/development.md, "What CI runs").
-ENV_FILE_PARTS = ("_temp", "_runner_file_commands", "set_env_0")
+ENV_FILE_PARTS = ("_temp", "_runner_file_commands", *(
+    f"{prefix}{digit}1b2c3d4-e5f6-4789-8abc-def012345678" for digit in "0123456789abcdef"
+    for prefix in ("set_env_", "set_output_", "add_path_", "save_state_", "step_summary_")))
 
 
 def globs_env_file(text):
@@ -560,7 +563,10 @@ class CIJobsTest(unittest.TestCase):
         for target in ("/home/runner/work/_te*/_r*/set_e*", "~/work/_tem*/*/set_e*", "/home/runner/work/_t?mp/x",
                        '"$(dirname "$GITHUB_OUTPUT")"/"$f"', '"${GITHUB_OUTPUT%/*}"/"$f"', '"${GITHUB_PATH}"/../"$f"',
                        '$GITHUB_STATE/../"$f"', '"${{ (github).env }}"', '"${{ ( GitHub ).env }}"',
-                       '"${{ (github || runner).env }}"', '"${{ join(runner.*, \' \') }}"/*/s*'):
+                       '"${{ (github || runner).env }}"', '"${{ join(runner.*, \' \') }}"/*/s*',
+                       "/home/runner/work/*/*/set_e?v_??*", "~/work/*/*/se?_env_??*",
+                       "/home/runner/work/*/*/s[e]t_env_[1-9a-f]*", "/home/runner/work/*/*/s?t_?nv_*-*",
+                       "/home/runner/work/*/_r?nner_file_*/x"):
             with self.subTest(target=target):
                 new = '      - run: V=MAKE; echo "${V}FLAGS=-i" >> ' + target + "\n" + step
                 missing = unrun(self.makefile, self.changed(self.workflow, step, new))
@@ -839,11 +845,14 @@ BRACE_LIMIT = 64
 
 def brace_alternatives(word):
     """The words bash's brace expansion makes of one word ({a,b} and single-character {x..y}, innermost first),
-    or None past BRACE_LIMIT. A brace straight after $ is a parameter expansion and is left alone."""
+    or None past BRACE_LIMIT or for a stepped range {x..y..n}, which fails closed. A brace straight after $ is a
+    parameter expansion and is left alone (docs/development.md, "Retried downloads")."""
     found, done = [word], []
     while found:
         current = found.pop()
         brace = re.search(r"(?<!\$)\{([^{}]*)\}", current)
+        if brace and re.fullmatch(r"[^.]+\.\.[^.]+\.\..*", brace[1]):
+            return None
         if brace and "," in brace[1]:
             parts = brace[1].split(",")
         elif brace and re.fullmatch(r"(.)\.\.(.)", brace[1]):
@@ -870,8 +879,11 @@ def names_download_tool(word):
     alternatives = brace_alternatives(word)
     if alternatives is None:
         return True
+    # The word whole, with only a leading $ and the braces of a ${NAME} dropped ($curl, ${curl}), as well as the
+    # pieces above.
     return any(names_download_piece(piece) for alternative in alternatives
-               for piece in [EXPANSION.sub("", alternative), *EXPANSION.split(alternative)])
+               for piece in [re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", r"\1", alternative),
+                             EXPANSION.sub("", alternative), *EXPANSION.split(alternative)])
 
 
 def names_download_piece(word):
@@ -902,7 +914,8 @@ def unresolved_shell(line, words):
 
 
 # Words that end one command and start the next, reserved words a command may follow, and wrappers whose
-# following words (after any options and NAME=value words) are a command too.
+# following words (after any options and NAME=value words) are a command too (docs/development.md, "Retried
+# downloads").
 COMMAND_SEPARATOR = re.compile(r"[;|&()]+")
 RESERVED_WORDS = {"!", "{", "}", "if", "then", "elif", "else", "while", "until", "do", "time"}
 COMMAND_WRAPPERS = {"command", "builtin", "exec", "env", "nohup", "nice"}
@@ -911,7 +924,7 @@ COMMAND_WRAPPERS = {"command", "builtin", "exec", "env", "nohup", "nice"}
 def expanded_command(words):
     """Whether any command on the line is named by an expansion: a word holding $ where the shell looks for a
     command, after any NAME=value prefixes, reserved words or wrappers. The shell runs whatever it spells
-    (c=cu; ${c}rl), so the guard cannot read it."""
+    (c=cu; ${c}rl), so the guard cannot read it (docs/development.md, "Retried downloads")."""
     start, wrapper = True, False
     for word in words:
         if COMMAND_SEPARATOR.fullmatch(word):
@@ -1125,10 +1138,19 @@ class DownloadRetryTest(unittest.TestCase):
                 workflow = self.TOOLS + f"      - run: |\n          {line}\n"
                 self.assertTrue(self.downloads(workflow)[1])
 
+    def test_a_variable_named_after_a_download_tool_is_refused_wherever_it_stands(self):
+        # A wrapper's option arguments end the command-position scan, so the word itself must still be read.
+        for line in ("timeout 10 $curl https://example.org/file", "sudo $curl https://example.org/file",
+                     "xargs $wget < f", "timeout 10 ${curl} https://example.org/file"):
+            with self.subTest(line=line):
+                # The word check on its own, apart from the raw-text count that also sees these names.
+                self.assertTrue(shell_spelled_downloads(line))
+
     def test_a_brace_expansion_that_names_a_download_tool_is_refused(self):
         for line in ("{c''url,https://example.org/file}", "{cu,}rl https://example.org/file",
                      "c{u,x}rl https://example.org/file", "{c..c}url https://example.org/file",
-                     "{c{u,}rl,x} https://example.org/file", "{w''get,https://example.org/file}"):
+                     "{c{u,}rl,x} https://example.org/file", "{w''get,https://example.org/file}",
+                     "{c..c..1}url https://example.org/file", "{a..z..2}url https://example.org/file"):
             with self.subTest(line=line):
                 workflow = self.TOOLS + f"      - run: |\n          {line}\n"
                 self.assertTrue(self.downloads(workflow)[1])
@@ -1381,7 +1403,7 @@ class DownloadRetryTest(unittest.TestCase):
             self.assertIn("larger than 1048576 bytes", run.stderr)
             self.assertNotIn("SHA-256 mismatch", run.stderr)
 
-    def test_a_cached_wheel_that_reads_longer_than_its_size_is_refused(self):
+    def test_a_cached_wheel_that_is_a_device_is_refused_before_it_is_read(self):
         # /dev/zero reports size 0 and never ends; it is a device, so it is refused before any read.
         version = ruamel.yaml.__version__
         key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]
@@ -1400,7 +1422,26 @@ class DownloadRetryTest(unittest.TestCase):
             self.assertIn("is not a regular file", run.stderr)
             self.assertNotIn("SHA-256 mismatch", run.stderr)
 
-    def test_a_cached_wheel_that_is_not_a_regular_file_is_refused_before_it_is_opened(self):
+    def test_a_cached_wheel_that_reads_longer_than_its_size_is_refused(self):
+        # A file can grow after its size is checked, so the read itself is bounded. The check runs run.sh's own
+        # wheel-reading code with fstat reporting the size it had before growing.
+        script = Path(__file__).with_name("run.sh").read_text()
+        code = re.search(r"(?s)\$tmp\" <<'PY'\n(.*?)\nPY\n", script)[1]
+        harness = ("import os, sys\nreal = os.fstat\n"
+                   "def fstat(fd):\n    found = real(fd)\n"
+                   "    return os.stat_result((found.st_mode, *found[1:6], 0, *found[7:]))\n"
+                   "os.fstat = fstat\nexec(compile(sys.stdin.read(), 'run.sh', 'exec'))\n")
+        with tempfile.TemporaryDirectory() as folder:
+            wheel = Path(folder, "ruamel_yaml-0-py3-none-any.whl")
+            with open(wheel, "wb") as file:
+                file.truncate(1024 * 1024 + 1)
+            run = subprocess.run([sys.executable, "-I", "-S", "-c", harness, str(wheel), "0" * 64, folder],
+                                 input=code, capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("larger than 1048576 bytes", run.stderr)
+            self.assertNotIn("SHA-256 mismatch", run.stderr)
+
+    def test_a_cached_wheel_that_is_not_a_regular_file_is_refused_without_waiting_on_it(self):
         # Opening a FIFO for reading blocks until a writer comes, with no deadline.
         version = ruamel.yaml.__version__
         key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]

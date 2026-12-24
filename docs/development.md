@@ -319,8 +319,9 @@ fails as `runner.*`); the `github` context used whole, before `)`, `]`, a comma,
 exact quoted word (`"$GITHUB_PATH"`) followed by a space or the line end and not straight
 after `=` (so `"$(dirname "$GITHUB_OUTPUT")"` and `"${GITHUB_OUTPUT%/*}"` count); and a
 glob path part holding anything besides `*`, `?`, `[`, `]` and `!` that would match
-`_temp`, `_runner_file_commands` or a `set_env_` file name
-(`/home/runner/work/_te*/_r*/set_e*`, `~/work/_tem*/*/set_e*`; a part of only `*` is
+`_temp`, `_runner_file_commands` or a file in it (`set_env_`, `set_output_`,
+`add_path_`, `save_state_` or `step_summary_` and a UUID)
+(`/home/runner/work/_te*/_r*/set_e*`, `~/work/*/*/se?_env_??*`; a part of only `*` is
 not counted, since it names any file). These are examples, not every way to build the
 name. The check still reads only text: a step that reaches the environment file some
 other way (a relative glob after `cd "$RUNNER_TEMP"`, a walk up from another folder, a
@@ -393,8 +394,10 @@ does not fail a run. The versions and checksums are unchanged by this.
   `/usr/bin/cur?` are all refused. A glob of four `?` matches both names,
   so even `echo ????` is refused. Each word is also read as bash's brace
   expansion would make it (`{a,b}` and a one-character `{x..y}`, nested
-  braces innermost first; past 64 alternatives the word is refused), so
-  `{c''url,URL}` and `{cu,}rl` are refused, and cut at each `${...}`,
+  braces innermost first; past 64 alternatives, or for a stepped range
+  `{x..y..n}`, the word is refused), so
+  `{c''url,URL}` and `{cu,}rl` are refused, read whole with a leading `$`
+  or the braces of `${NAME}` dropped (`timeout 10 $curl`), and cut at each `${...}`,
   `$(...)` or `$NAME`, since IFS splitting can make a command of the text
   before one (`c''url${IFS}URL`). A brace is read as expanding even when
   quoted, which fails closed. A command named by an expansion is refused
