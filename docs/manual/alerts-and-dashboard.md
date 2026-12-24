@@ -2606,9 +2606,11 @@ dashboard shows each one on the IRA's card under **Dividends skipped for want
 of an exchange rate**, in a table of the **ticker**, the **ex-date** (the day
 the stock began trading without the dividend), the **currency** and **why**
 no rate was usable. A ticker that is not a plain ticker shows as
-`[nonstandard ticker]`, and different stocks can share that label, so two
-rows that look the same are two stocks, not one skip counted twice; find them
-in the recording by ex-date and currency ([market data](market-data.md)). A
+`[nonstandard ticker]`, and different stocks can share that label. Two rows
+that look the same are two skipped dividends, never one skip counted twice:
+two stocks sharing the label, or one stock's ordinary and special dividend on
+the same ex-date in the same currency (a plain ticker can show this too). Find
+them in the recording by ex-date and currency ([market data](market-data.md)). A
 run with no skip shows no such card at all.
 
 A skipped dividend leaves a step in the stock's adjusted prices on its
