@@ -800,14 +800,14 @@ def shell_words(line):
 
 def names_download_tool(word):
     """Whether one shell word runs curl or wget: the bare name or a path ending in it, after a leading $ and any
-    ${...} or $(...) inside it are dropped, or a glob holding a letter or folder that the name would match."""
+    ${...} or $(...) inside it are dropped, or a glob whose last part holds a letter and that the name would match."""
     name = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)", "", word)
     name = re.sub(r"^\$", "", name).rsplit("/", 1)[-1]
     if name in ("curl", "wget"):
         return True
-    # A lone * or ? is a case pattern or an argument far more often than a command, so a glob counts only with a
-    # letter or a folder in it.
-    glob = re.search(r"[*?\[]", name) and (re.search(r"[a-z]", name) or "/" in word)
+    # A glob whose last part holds no letter (*, dir/*, a case arm) names files, not a command, so a glob counts
+    # only when that last part holds a letter.
+    glob = re.search(r"[*?\[]", name) and re.search(r"[a-z]", name)
     return bool(glob) and any(fnmatch.fnmatchcase(tool, name) for tool in ("curl", "wget"))
 
 
@@ -819,9 +819,13 @@ def unresolved_shell(line, words):
     for index, word in enumerate(words):
         if word == "eval":
             return True
-        if (word.rsplit("/", 1)[-1] in ("sh", "bash") and index + 1 < len(words)
-                and re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", words[index + 1])):
-            return True
+        if word.rsplit("/", 1)[-1] in ("sh", "bash"):
+            # Any flag word before the first operand may carry c (sh -e -c, sh -eu -xc).
+            for flag in words[index + 1:]:
+                if not flag.startswith("-"):
+                    break
+                if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", flag):
+                    return True
     return False
 
 
@@ -987,6 +991,19 @@ class DownloadRetryTest(unittest.TestCase):
         # The shell never continues a comment, so the second line runs the tool.
         workflow = self.TOOLS + "      - run: |\n          # note \\\n          c''url https://example.org/file\n"
         self.assertTrue(self.downloads(workflow)[1])
+
+    def test_ordinary_globs_are_not_taken_for_a_download_tool(self):
+        # A folder glob names files, not a command, so it must not read as a disguised curl or wget.
+        for line in ("cp build/* dest/", "sha256sum dist/*", 'rm -rf "$tmp"/*', "for f in dist/*; do true; done"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertEqual(self.downloads(workflow)[1], [])
+
+    def test_a_shell_c_flag_after_other_flags_is_refused(self):
+        for line in ("bash -e -c \"c''url https://example.org/file\"", "sh -eu -xc 'c\"\"url https://example.org/file'"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
 
     def test_a_run_line_the_shell_parser_cannot_split_is_refused(self):
         for line in ("echo 'unterminated", 'echo "unterminated'):

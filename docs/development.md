@@ -316,8 +316,9 @@ a `github` index that is not one quoted literal, or `github.*`; the words
 These are examples, not every way to build the name. The check still reads only text: a
 step that reaches the environment file some other way (a relative glob after
 `cd "$RUNNER_TEMP"`, a walk up from another folder) is not seen by it, and
-is for review to refuse. `github.env` is matched in prose too, so a sentence
-such as "GitHub. Environment" also fails the check; reword it.
+is for review to refuse. These words are matched in prose and comments too:
+a sentence such as "GitHub. Environment", or a comment naming `eval`,
+`printenv` or a `format(` call, fails the check; reword it.
 
 Separate layout checks use the parser's boundaries to compare the required
 job, deploy summary and deploy test step line by line, ignoring blank lines
@@ -376,11 +377,12 @@ does not fail a run. The versions and checksums are unchanged by this.
   Comment lines are dropped first, since the shell never continues a
   comment onto the next line. A line whose words name `curl` or `wget`
   (alone, at the end of a path, with `${...}` or `$(...)` dropped from the
-  word, or as a glob with a letter or folder in it that the name matches)
+  word, or as a glob whose last part holds a letter and matches the name)
   and is not a recognised download line fails the check, so `c''url`,
   `cu\rl`, `"cu"rl`, `command curl`, `env curl`, `cu${Z}rl` and
   `/usr/bin/cur?` are all refused. A line holding `eval`, `sh -c` or
-  `bash -c`, a backquote outside single quotes, or `$'...'` quoting fails
+  `bash -c` (the `c` in any flag before the first operand), a backquote outside single quotes, or `$'...'` quoting (a
+  `$'` anywhere, even inside single quotes) fails
   it whatever it runs, and so does a line `shlex` cannot split (an unclosed
   quote). These spellings are examples: the guard reads text and is not
   exhaustive, and any other built-up spelling of a command name is for
