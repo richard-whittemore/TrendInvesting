@@ -1278,11 +1278,25 @@ moved_toward() {
   moved_list "$1"
 }
 
-# write_list FILE FROM TO PROGRAMS: FILE as moved_list reads it, on disk.
+# write_list FILE FROM TO PROGRAMS: flush a fresh move list without following
+# a link planted after check_state. The file is created with O_EXCL and
+# O_NOFOLLOW, so any entry that appears between the removal and the creation,
+# a link to a device or a pipe included, is refused rather than written
+# through. It does not stop an entry being swapped after the creation: that
+# needs write access to releases/ while the run holds its lock, and the next
+# run's check_state refuses a link in releases/ (fail closed,
+# docs/manual/server.md, "Release state").
 write_list() {
-  local names
-  names=$(printf '%s\n' "$4" | tr ' ' '\n' | sed '/^$/d' | sort -u)
-  { printf '%s %s %s\n' "$2" "$3" "$(($(printf '%s\n' "$names" | wc -l)))" && printf '%s\n' "$names"; } >"$1" && flush "$1"
+  local names count
+  names=$(printf '%s\n' "$4" | tr ' ' '\n' | sed '/^$/d' | sort -u) || return 1
+  count=$(printf '%s\n' "$names" | wc -l) || return 1
+  rm -f "$1" || return 1
+  printf '%s %s %d\n%s\n' "$2" "$3" "$count" "$names" | python3 -I -c '
+import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+with os.fdopen(fd, "wb") as f:
+    f.write(sys.stdin.buffer.read())
+' "$1" && flush "$1"
 }
 
 # begin_moves FROM TO PROGRAMS [UNDO]: write releases/installing for PROGRAMS

@@ -189,7 +189,12 @@ if test -n "\${FAKE_MV_FAIL:-}" && test "\$last" = "\$FAKE_MV_FAIL" && test "\$(
 fi
 exec "$real_mv" "\$@"
 STUB
-# The stand-in rm fails for a path matching FAKE_RM_FAIL.
+# The stand-in rm fails for a path matching FAKE_RM_FAIL. For a path matching
+# FAKE_RM_PLANT it plants a link to /dev/null where the removed entry was, as a
+# link made just after the removal would be; with FAKE_RM_PLANT_KIND=hard it
+# plants a hard link to releases/moved instead, a regular file that is a record.
+# It plants only at the first removal of each path and logs each entry it
+# planted to FAKE_RM_PLANT_LOG, so a test can tell a refused plant from none.
 real_rm=$(command -v rm)
 cat >"$work/path/rm" <<STUB
 #!/bin/bash
@@ -199,7 +204,13 @@ for a in "\$@"; do
     exit 1
   fi
 done
-exec "$real_rm" "\$@"
+"$real_rm" "\$@" || exit
+for a in "\$@"; do
+  if test -n "\${FAKE_RM_PLANT:-}" && [[ "\$a" == \$FAKE_RM_PLANT ]] && ! grep -q " \$a\$" "\$FAKE_RM_PLANT_LOG"; then
+    kind=\${FAKE_RM_PLANT_KIND:-link}
+    if test "\$kind" = hard; then ln "\$TI_PREFIX/releases/moved" "\$a"; else ln -s /dev/null "\$a"; fi && echo "\$kind \$a" >>"\$FAKE_RM_PLANT_LOG"
+  fi
+done
 STUB
 chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/mv" "$work/path/rm"
 export PATH="$work/path:$PATH"
@@ -218,10 +229,12 @@ fresh_server() {
   : >"$work/gh.log"
   : >"$work/gh.log.verified"
   : >"$work/curl.log"
+  : >"$work/rm-plant.log"
 }
 export TI_RELEASE_URL=file://$work/rel TI_RELEASE_API=file://$work/api TI_RELEASE_NO_ROOT=1 TI_RELEASE_ANY_ARCH=1
 export TI_SYSTEMCTL=$work/stub/systemctl TI_GH=$work/stub/gh TI_RELEASE_SETTLE=0
 export FAKE_CTL_LOG=$work/ctl.log FAKE_GH_LOG=$work/gh.log FAKE_CURL_LOG=$work/curl.log
+export FAKE_RM_PLANT_LOG=$work/rm-plant.log
 # The maintenance window and the wait for a 5-minute mark: a stand-in
 # ti-maintenance and sleep that log into the systemctl log, so the order of
 # window, wait, install and close can be read from one file; the time is fixed
@@ -3302,6 +3315,53 @@ on "rollback once the current tag is back" v1.0.0 v1.0.0
 fi
 
 if section durability; then
+
+# Links planted during the wait, after check_state, must leave both records
+# intact if the second list fails to flush (docs/manual/server.md, "Release state").
+fresh_server
+expect "prepare move lists" 0 "$(run v1.0.0)"
+expect "leave an unfinished move" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run v1.1.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+cp "$TI_PREFIX/releases/moved" "$TI_PREFIX/releases/installing" "$work/"
+cat >"$work/stub/link-lists" <<'STUB'
+#!/bin/bash
+set -e
+cd "$TI_PREFIX/releases"
+ln -s moved moved.next.new
+ln -s installing installing.new
+echo "linked both temporary lists"
+STUB
+chmod +x "$work/stub/link-lists"
+expect "linked lists not flushed" 1 "$(TI_RELEASE_NOW=0 TI_RELEASE_SLEEP=$work/stub/link-lists FAKE_SYNC_FAIL="releases/installing.new *" synced v1.3.0)"
+says "linked lists" "linked both temporary lists"
+says "linked lists" "could not record what this run is about to replace; nothing installed"
+for f in moved installing; do
+  cmp -s "$work/$f" "$TI_PREFIX/releases/$f" || fail "writing through a temporary link changed $f"
+done
+on "linked lists not flushed" v1.0.0 v1.0.0
+for f in moved.next.new installing.new; do
+  grep -q "^releases/$f " "$FAKE_SYNC_LOG" || fail "linked lists: $f never reached its flush"
+done
+
+# An entry planted between a temporary list's removal and its creation, a link
+# to a device or a hard link to a record, is refused at creation, never written
+# through, so it never reaches its flush (docs/manual/server.md, "Release state").
+for kind in link hard; do
+  for f in moved.next.new installing.new; do
+    fresh_server
+    expect "prepare $f $kind planted" 0 "$(run v1.0.0)"
+    cp "$TI_PREFIX/releases/moved" "$work/moved"
+    expect "$f $kind planted after removal" 1 "$(FAKE_RM_PLANT="*/releases/$f" FAKE_RM_PLANT_KIND=$kind synced v1.1.0)"
+    says "$f $kind planted after removal" "could not record what this run is about to replace; nothing installed"
+    grep -qx "$kind $TI_PREFIX/releases/$f" "$FAKE_RM_PLANT_LOG" || fail "$f $kind planted after removal: the entry was never planted"
+    if grep -q "^releases/$f " "$FAKE_SYNC_LOG"; then fail "$f $kind planted after removal: written and flushed, not refused at creation"; fi
+    for g in moved installing moved.next; do
+      test ! -L "$TI_PREFIX/releases/$g" || fail "$f $kind planted after removal: $g became a link"
+    done
+    cmp -s "$work/moved" "$TI_PREFIX/releases/moved" || fail "$f $kind planted after removal: moved changed"
+    on "$f $kind planted after removal" v1.0.0 v1.0.0
+  done
+done
 
 # Each record reaches disk before its rename and the directory before the
 # next step, including recovery (docs/manual/server.md, "Release state").
