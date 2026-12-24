@@ -4,7 +4,12 @@
 Each run takes one reading. The interface is down when systemd-networkd calls
 it failed or it has no global IPv4 address. Two down readings in a row restart
 systemd-networkd, never the machine, and repeats back off to one an hour. A
-reading that cannot be made is logged and changes nothing on the host.
+reading that cannot be made is logged and changes nothing on the host: it
+neither counts as down nor clears the down count, which only a good reading
+does. A change of primary interface starts the down count again; the backoff
+and the incident are kept. A restart command that fails or does not confirm
+in time is a restart attempt, not a confirmed restart (systemd may still carry
+out a restart it queued): it backs off and pages as an attempt.
 
 Exit 1 is the page, through OnFailure= (ADR 0019, "Alerting"): the network is
 back after a restart, or a restart did not clear the failure while a route
@@ -31,8 +36,13 @@ BACK_POLL_SECONDS = 5
 # A page sent as the network settles can be lost. The failed-unit record pages
 # each channel once per episode, so repeats only fill in a missed channel.
 PAGE_RUNS = 3
-FRESH = dict(interface=None, down=0, since=None, restarted=0, backoff=0, last_restart=None, page_runs=0, message="",
-             unknown=0, up_since=None)
+# `attempts` counts restart commands run in the incident, `restarted` those that
+# systemctl confirmed; the backoff and the pages go by attempts.
+# `failed_interface` is the interface the incident started on, which the page names.
+FRESH = dict(interface=None, down=0, since=None, attempts=0, restarted=0, backoff=0, last_restart=None, page_runs=0,
+             message="", unknown=0, up_since=None, failed_interface=None)
+# Keys a state saved by an earlier build may lack, with how each is filled in.
+ADDED = dict(attempts=lambda state: state["restarted"], failed_interface=lambda state: state["interface"])
 
 
 class Unknown(Exception):
@@ -133,12 +143,13 @@ def well_formed(state, now):
     def moment(value):
         return type(value) in (int, float) and 0 <= value <= now
     return (isinstance(state, dict) and set(state) == set(FRESH)
-            and (state["interface"] is None or isinstance(state["interface"], str))
+            and all(state[key] is None or isinstance(state[key], str) for key in ("interface", "failed_interface"))
             and isinstance(state["message"], str)
-            and all(count(state[key]) for key in ("down", "restarted", "backoff", "page_runs", "unknown"))
+            and all(count(state[key]) for key in ("down", "attempts", "restarted", "backoff", "page_runs", "unknown"))
+            and state["restarted"] <= state["attempts"]
             and all(state[key] is None or moment(state[key]) for key in ("since", "last_restart"))
             and (state["last_restart"] is not None or not state["backoff"])
-            and (state["since"] is not None or not (state["down"] or state["restarted"]))
+            and (state["since"] is not None or not (state["down"] or state["attempts"]))
             and (state["up_since"] is None or moment(state["up_since"])
                  and not state["down"] and state["up_since"] >= (state["last_restart"] or 0)))
 
@@ -146,6 +157,15 @@ def well_formed(state, now):
 def load(path, now):
     try:
         state = json.loads(path.read_text())
+        if isinstance(state, dict) and set(state) <= set(FRESH) and set(FRESH) - set(state) <= set(ADDED):
+            # Saved by an earlier build: its restart count was the count of
+            # attempts and its interface the incident's, so the backoff and a
+            # pending page keep them. A key it cannot be filled from is malformed.
+            for key in sorted(set(FRESH) - set(state)):
+                try:
+                    state[key] = ADDED[key](state)
+                except KeyError:
+                    raise ValueError from None
         if isinstance(state, dict) and not well_formed(state, now):
             # With no usable up time the settled hour starts again; the backoff is kept.
             state["up_since"] = None
@@ -191,13 +211,17 @@ def watch(path, *, run=run_command, now=boot_seconds, sleep=time.sleep, say=prin
     if state["unknown"]:
         # The network was not seen to be up through an unknown reading.
         state["up_since"] = None
+    if state["interface"] is not None and name != state["interface"]:
+        say(f"network-watchdog: the primary interface is now {name}, was {state['interface']}; "
+            "the count of down readings starts again")
+        interrupt(state)
     state.update(interface=name, unknown=0)
     if up:
         return healthy(path, state, routed, now(), say)
 
     state.update(down=state["down"] + 1, up_since=None)
     if state["since"] is None:
-        state["since"] = now()
+        state.update(since=now(), failed_interface=name)
     wait = 0
     if state["backoff"]:
         delay = BACKOFF_SECONDS[min(state["backoff"], len(BACKOFF_SECONDS)) - 1]
@@ -208,13 +232,20 @@ def watch(path, *, run=run_command, now=boot_seconds, sleep=time.sleep, say=prin
             f"no restart for now ({wait:.0f} s of backoff left)")
         return still_down(state, name, routed, say)
 
-    state.update(restarted=state["restarted"] + 1, backoff=state["backoff"] + 1, last_restart=now(), page_runs=0)
+    # The attempt is saved before the command runs, so a restart that cannot be
+    # recorded is never made and every attempt counts toward the backoff.
+    state.update(attempts=state["attempts"] + 1, backoff=state["backoff"] + 1, last_restart=now(), page_runs=0)
     save(path, state)
     say(f"network-watchdog: {name} has failed or has no address; restarting systemd-networkd")
     try:
         run("systemctl", "restart", "systemd-networkd.service", timeout=60)
     except (OSError, subprocess.SubprocessError) as err:
-        say(f"network-watchdog: the restart failed: {type(err).__name__}")
+        # A timeout leaves the restart job that systemd queued free to run.
+        say(f"network-watchdog: the restart command failed or did not confirm in time ({type(err).__name__}); "
+            "the restart may or may not have happened")
+    else:
+        state["restarted"] += 1
+        save(path, state)
     deadline = now() + BACK_WAIT_SECONDS
     while True:
         try:
@@ -229,21 +260,39 @@ def watch(path, *, run=run_command, now=boot_seconds, sleep=time.sleep, say=prin
         sleep(BACK_POLL_SECONDS)
 
 
+def interrupt(state):
+    """Start the count of down readings again after a change of primary interface.
+
+    The backoff and the incident (its attempts, restarts, interface and pending
+    page) are kept, so the change can neither hasten a restart nor drop a page.
+    An unknown reading never calls this: it neither counts nor clears.
+    """
+    state["down"] = 0
+    if not state["attempts"]:
+        state.update(since=None, failed_interface=None)
+
+
 def still_down(state, name, routed, say):
-    if not (routed and state["restarted"]):
+    if not (routed and state["attempts"]):
         return 0
-    say(f"network-watchdog: {name} is still failed after {state['restarted']} restart(s) of systemd-networkd, "
-        "though the network works for now")
+    # Only the default route was seen, not traffic: say so, not that the network works.
+    say(f"network-watchdog: {name} is still failed after {state['attempts']} restart attempt(s) of systemd-networkd, "
+        f"{state['restarted']} of them confirmed, though {name} still has the default route")
     return 1
 
 
 def healthy(path, state, routed, now, say):
-    if state["restarted"] and routed:
-        state.update(page_runs=PAGE_RUNS, restarted=0, message=(
-            f"network-watchdog: {state['interface']} had failed or had no address for {now - state['since']:.0f} s; "
-            f"systemd-networkd was restarted {state['restarted']} time(s) and the network is back"))
-    if not state["restarted"]:
-        state["since"] = None
+    if state["attempts"] and routed:
+        failed = state["attempts"] - state["restarted"]
+        state.update(page_runs=PAGE_RUNS, attempts=0, restarted=0, message=(
+            f"network-watchdog: {state['failed_interface'] or state['interface']} had failed or had no address "
+            f"for {now - state['since']:.0f} s; "
+            f"systemd-networkd was restarted {state['restarted']} time(s)"
+            + (f" ({failed} of {state['attempts']} restart command(s) failed or did not confirm in time)"
+               if failed else "")
+            + " and the network is back"))
+    if not state["attempts"]:
+        state.update(since=None, failed_interface=None)
     state["down"] = 0
     if not routed:
         state["up_since"] = None

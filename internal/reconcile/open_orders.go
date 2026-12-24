@@ -113,8 +113,11 @@ type AttributeChange struct {
 // OrderFinding is one difference no journalled event explains. InstrumentIDs
 // are the instruments it freezes (ADR 0019, "An affected order freezes its
 // instrument"), ascending: one, or both when an order's instrument differs.
-// Holding and WorkingSells are set on containment only, and WorkingSells
-// stops at the largest int64.
+// On containment, HoldingRead reports whether the broker's holdings were
+// read. If false, only an overflow proves containment and Holding is 0 to
+// indicate an unread quantity (ADR 0019, "An unavailable balance is not zero").
+// WorkingSells stops at the largest int64. Other findings leave HoldingRead
+// false and both quantities at zero.
 type OrderFinding struct {
 	Kind          string
 	InstrumentIDs []string
@@ -122,6 +125,7 @@ type OrderFinding struct {
 	BrokerOrderID string
 	Changes       []AttributeChange
 	Holding       int64
+	HoldingRead   bool
 	WorkingSells  int64
 	Detail        string
 }
@@ -574,14 +578,12 @@ func (o OpenOrder) faults() []string {
 	return faults
 }
 
-// containment is a finding for each instrument whose working sells exceed its
-// holding (ADR 0019, "Working sell quantity never exceeds the holding"), by
-// instrument. Holdings that were not read prove nothing here; the result is
-// then unverifiable.
+// containment reports working sells above the holding in instrument order
+// (ADR 0019, "Working sell quantity never exceeds the holding"). It counts
+// duplicate rows separately to fail closed. Deduplicating by broker ID risks
+// understating how much could execute. Unread holdings leave the result
+// unverifiable, but an overflow exceeds every representable holding.
 func containment(observed OpenOrdersObservation) []OrderFinding {
-	if observed.Holdings == nil {
-		return nil
-	}
 	sells := map[string]int64{}
 	overflow := map[string]bool{}
 	for _, o := range observed.Orders {
@@ -597,21 +599,27 @@ func containment(observed OpenOrdersObservation) []OrderFinding {
 		}
 	}
 	var findings []OrderFinding
+	holdingRead := observed.Holdings != nil
 	for _, id := range slices.Sorted(maps.Keys(sells)) {
 		holding := observed.Holdings[id]
-		if !overflow[id] && sells[id] <= holding {
+		if !overflow[id] && (!holdingRead || sells[id] <= holding) {
 			continue
 		}
-		held := event.FormatQuantity(holding, observed.QuantityScale)
 		var detail string
 		if overflow[id] {
-			detail = fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s exceed the largest representable quantity, so they could open a short even with %s held", id, held)
+			detail = fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s exceed the largest representable quantity, so they could open a short", id)
+			if !holdingRead {
+				detail += ". The holding was not read."
+			} else {
+				detail += " even with " + event.FormatQuantity(holding, observed.QuantityScale) + " held"
+			}
 		} else {
 			detail = fmt.Sprintf("CONTAINMENT REQUIRED: working sells of %s %s exceed the %s held, so they could open a short",
-				event.FormatQuantity(sells[id], observed.QuantityScale), id, held)
+				event.FormatQuantity(sells[id], observed.QuantityScale), id, event.FormatQuantity(holding, observed.QuantityScale))
 		}
 		findings = append(findings, OrderFinding{
-			Kind: OrderContainment, InstrumentIDs: []string{id}, Holding: holding, WorkingSells: sells[id],
+			Kind: OrderContainment, InstrumentIDs: []string{id},
+			Holding: holding, HoldingRead: holdingRead, WorkingSells: sells[id],
 			Detail: detail,
 		})
 	}

@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,7 +14,8 @@ import (
 // (ADR 0027). A log written under target-weight rules before 1.43.0 holds
 // none whatever it refused, so a reader must never take its absence there as
 // a report counted. At InputProcessingFailedVersion it says the opposite: the
-// run counted the report and then failed.
+// run counted the report and then failed. Broker snapshots and reconciliations
+// carry refusal marks only from target-weight rules 1.46.0.
 const InputRefusedEventType = "strategy.input.refused"
 
 // InputRefusedSchemaVersion is the current schema version of
@@ -31,14 +33,20 @@ type InputRefusedPayload struct {
 }
 
 // RecordsRefusal reports whether a run records its refusal of an input of
-// this type: a fill, a lifecycle report, a retirement or a clearance, the
-// reports that say what became of a released order.
+// this type (docs/manual/engine.md, "A venue report the engine refuses",
+// and docs/manual/restart.md, "When the engine refuses a broker snapshot or reconciliation").
 func RecordsRefusal(inputType string) bool {
 	switch inputType {
 	case FillEventType, OrderLifecycleEventType, OrderRetiredEventType, RebalanceClearedEventType:
 		return true
 	}
-	return false
+	return RefusalStopsRun(inputType)
+}
+
+// RefusalStopsRun identifies observations whose refusal can hide an order
+// or a reason to halt (ADR 0019, docs/manual/restart.md).
+func RefusalStopsRun(inputType string) bool {
+	return inputType == BrokerSnapshotEventType || inputType == ReconciliationEventType
 }
 
 // Validate checks the input named and the reason.
@@ -109,16 +117,60 @@ func (p InputProcessingFailedPayload) Validate() error {
 	return nil
 }
 
-// ProcessingFailedError is a handler's error after it counted a venue report
-// in its books (InputProcessingFailedPayload). A driver that finds one in an
-// error's chain applies nothing more: the books hold the report and not what
-// should follow from it (ADR 0027, note of 2026-12-17).
+// RefuseDuplicateKeys refuses a JSON object stating any top-level key twice,
+// in any case, as ambiguous evidence (ADR 0015, fail closed). A value that
+// is not an object is left to the caller's decoder.
+func RefuseDuplicateKeys(raw []byte, what string) error {
+	return refuseDuplicateKeys(raw, what)
+}
+
+// RefusalMarkReason checks a refusal or processing failure against its own
+// input before restart (docs/manual/restart.md). Read the exact field names
+// after checking the payload for duplicates; the durable log's reader checks
+// the envelope (Ambiguity). Both versions require every field, and none may
+// be supplied by a case-insensitive alias.
+func RefusalMarkReason(input, mark Envelope) (string, error) {
+	if err := refuseDuplicateKeys(mark.Payload, "refusal mark"); err != nil {
+		return "", err
+	}
+	var fields map[string]string
+	if err := json.Unmarshal(mark.Payload, &fields); err != nil {
+		return "", err
+	}
+	id, typ, reason := fields["input_id"], fields["input_type"], fields["reason"]
+	if mark.CausationID != input.ID || id != input.ID || typ != input.Type {
+		return "", errors.New("the refusal does not match its group's input")
+	}
+	var err error
+	switch {
+	case mark.SchemaVersion == InputRefusedSchemaVersion && len(fields) == 3:
+		p := InputRefusedPayload{InputID: id, InputType: typ, Reason: reason}
+		err = p.Validate()
+	case mark.SchemaVersion == InputProcessingFailedVersion && len(fields) == 4:
+		p := InputProcessingFailedPayload{InputID: id, InputType: typ, Reason: reason, Outcome: fields["outcome"]}
+		err = p.Validate()
+	default:
+		return "", errors.New("expected a version 1 refusal or version 2 processing failure")
+	}
+	if err != nil {
+		return "", err
+	}
+	return reason, nil
+}
+
+// ProcessingFailedError stops the driver after an unfinished update to the
+// books (ADR 0027, note of 2026-12-17) or a refused observation
+// (RefusalStopsRun). A driver that finds one applies nothing more.
 type ProcessingFailedError struct {
 	InputID, InputType string
 	Err                error
+	Refused            bool // the input was never counted (InputRefusedPayload)
 }
 
 func (e *ProcessingFailedError) Error() string {
+	if e.Refused {
+		return fmt.Sprintf("the engine refused %s %s, so its state needs investigation: %v", e.InputType, e.InputID, e.Err)
+	}
 	return fmt.Sprintf("the engine counted %s %s and then failed, so its state needs investigation: %v", e.InputType, e.InputID, e.Err)
 }
 

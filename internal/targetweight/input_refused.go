@@ -17,7 +17,9 @@ import (
 // or in Boost's verdict count after the gate has ended a retired order (ADR
 // 0027, note of 2026-12-17). The handler makes either record, never the
 // recorder around it, so a replay of the inputs makes it again (ADR 0017). A
-// refused approval records nothing (ADR 0027).
+// refused approval records nothing (ADR 0027). A refused broker snapshot
+// or reconciliation stops the driver too, with a version 1 refusal because
+// it never reached the books (docs/manual/restart.md).
 //
 // Invariant: a handler changes its own books only once every check, the
 // gate's included, has passed, and sets counted as it first does, so a report
@@ -36,6 +38,9 @@ func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope,
 		failed := &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: err}
 		return h.recorded(out, failed, "input-processing-failed:", event.InputProcessingFailedVersion, in,
 			event.InputProcessingFailedPayload{InputID: in.ID, InputType: in.Type, Outcome: event.OutcomeProcessingFailed, Reason: err.Error()})
+	}
+	if event.RefusalStopsRun(in.Type) {
+		err = &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: err, Refused: true}
 	}
 	return h.recorded(out, err, "input-refused:", event.InputRefusedSchemaVersion, in,
 		event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: err.Error()})

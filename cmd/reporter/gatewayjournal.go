@@ -62,6 +62,11 @@ type gatewayEvidence struct {
 	said        string
 	// ibkrUnreachable selects wording only, from this firing's evidence; it
 	// never changes detection or persists (docs/manual/server.md, "Gateway healer").
+	// With IBC's newest login event a completed login, any adapter loss that no
+	// restoration, reconciliation or newer completed login has ended selects
+	// it, however young and across adapter starts: a start is not IBC logout
+	// evidence, so it never brings back the logged-out remedy's hand restart
+	// (docs/manual/server.md, "The Gateway is logged out").
 	ibkrUnreachable bool
 	// recoveredAt is the time of the newest positive event the journals show:
 	// IBC's completed login when it is IBC's newest login event, or the
@@ -302,7 +307,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 		if !ibcOut && ahead == "" {
 			login = recovered
 		}
-		var diagnostics []string
+		var diagnostics, unrestored []string
 		var readErr error
 		for _, unit := range adapters {
 			lines, err := journalQuery(journalctl, unit, linkEvent)
@@ -332,6 +337,8 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			}
 			if !since.IsZero() && now.Sub(since) >= gatewayLinkLossAfter && !lossOutdated(lines, login) {
 				reasons = append(reasons, fmt.Sprintf("%s has reported IBKR's servers lost (1100/2110) with no restoration since, for over %s: %s", unit, gatewayLinkLossAfter, line))
+			} else if l := unrestoredLoss(lines, now); l != "" && !lossOutdated(lines, login) {
+				unrestored = append(unrestored, fmt.Sprintf("%s reports IBKR's servers lost (1100/2110) with no restoration or reconciliation since, an adapter start notwithstanding: %s", unit, l))
 			}
 		}
 		ev := gatewayEvidence{recoveredAt: recovered, ahead: ahead, resetEnd: resetEnd}
@@ -349,6 +356,11 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			ev.said = "gateway: no login evidence: the " + strings.TrimSuffix(unit, ".service") + " journal holds no login event in the last 14 days"
 		default:
 			ev.said = "gateway: logged in (IBC's newest login event is a completed login)"
+			// No outage opens from this; it keeps the wording of one still open.
+			if len(unrestored) > 0 {
+				ev.ibkrUnreachable = true
+				ev.said += "; " + strings.Join(unrestored, "; ")
+			}
 		}
 		if len(diagnostics) > 0 {
 			ev.said += "; " + strings.Join(diagnostics, "; ")
@@ -385,9 +397,10 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 // the newest restoration/reconciliation time, and a loss dated ahead of now
 // that no restoration has ended (docs/manual/server.md, "The Gateway is logged
 // out"; ADR 0019, "Alerting"). Lines must be filtered by linkEvent in journal
-// order. Starts end loss evidence without inventing positive recovery
-// evidence; repeated losses keep the earliest time even across plain connects
-// within an invocation. A line dated beyond gatewayLineAllowance ahead of now
+// order. Starts end loss evidence for detection without inventing positive
+// recovery evidence, and never for the wording (unrestoredLoss); repeated
+// losses keep the earliest time even across plain connects within an
+// invocation. A line dated beyond gatewayLineAllowance ahead of now
 // neither starts the loss clock nor ends a loss: it can only hold an incident
 // open.
 func lostSince(lines []string, now time.Time) (since time.Time, first string, restored time.Time, ahead string, err error) {
@@ -416,6 +429,31 @@ func lostSince(lines []string, now time.Time) (since time.Time, first string, re
 		}
 	}
 	return since, first, restored, ahead, nil
+}
+
+// unrestoredLoss returns the first loss line after the newest restoration or
+// reconciliation, or "" if none. Unlike lostSince it reads through adapter
+// starts: a start ends a loss for detection's three-hour clock only, and is
+// never evidence that IBKR is reachable or that IBC logged out, so it cannot
+// change an open IBKR-unreachable notice's remedy (docs/manual/server.md, "The
+// Gateway is logged out"). A restoration dated ahead of now, or whose time
+// cannot be read, ends nothing; a loss dated ahead still counts. Lines must be
+// filtered by linkEvent in journal order.
+func unrestoredLoss(lines []string, now time.Time) string {
+	first := ""
+	for _, l := range lines {
+		switch {
+		case strings.Contains(l, "state=connectivity-lost"):
+			if first == "" {
+				first = l
+			}
+		case strings.Contains(l, "state=connected reason=restored") || strings.Contains(l, "ibkr reconciled client_id="):
+			if at, err := lineTime(l); err == nil && !datedAhead(at, now) {
+				first = ""
+			}
+		}
+	}
+	return first
 }
 
 // lossOutdated reports whether every loss in an adapter's lines is strictly

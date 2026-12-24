@@ -96,6 +96,8 @@ func canonicalLogHeaderBytes(header LogHeader) []byte {
 type logLine struct {
 	Record *Record    `json:"record,omitempty"`
 	Commit *logCommit `json:"commit,omitempty"`
+
+	ambiguity string // why the line read back is ambiguous (UnmarshalJSON)
 }
 
 // logCommit closes a group by naming its last record and that record's
@@ -361,8 +363,9 @@ func (r Recovery) JournalHeader() (Header, error) {
 // and valid and whose chain is intact, then optionally a torn tail of
 // complete valid record lines of one uncommitted group followed by at most
 // one final fragment with no newline. The torn tail is reported, not
-// recovered. A failed read returns a *LogReadError. Damage after a valid
-// header returns a *LogDamageError.
+// recovered. A failed read returns a *LogReadError. A complete header line
+// longer than maxLineBytes, and damage after a valid header, return a
+// *LogDamageError.
 //
 // One final fragment is no torn tail: exactly the mark of a clean stop for
 // the last commit, with no record after that commit, is reported as Stopped,
@@ -396,6 +399,11 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 	}
 	if !headerLine.complete {
 		return Recovery{}, errors.New("journal: the durable log's header line is incomplete; a log is created with its header flushed before any input, so nothing was ever recorded in it")
+	}
+	if headerLine.tooLong {
+		// Only the line's start was kept, so decoding it would pass over
+		// whatever follows (ADR 0027, fail closed).
+		return Recovery{}, &LogDamageError{Line: 1, Offset: 0, Reason: fmt.Sprintf("the header line is longer than the %d bytes a line may take", maxLineBytes)}
 	}
 	var header LogHeader
 	if err := event.DecodeStrict(headerLine.bytes, &header); err != nil {
@@ -489,8 +497,14 @@ func (s *logScan) accept(line logLineRead, end int64) string {
 	}
 	switch {
 	case parsed.Record != nil && parsed.Commit == nil:
+		parsed.Record.Envelope.Ambiguity = parsed.ambiguity
 		return s.acceptRecord(*parsed.Record)
 	case parsed.Commit != nil && parsed.Record == nil:
+		// An ambiguous commit marks the group's last record, so the
+		// starts stop on it once it commits (docs/manual/restart.md).
+		if last := len(s.pending) - 1; last >= 0 && s.pending[last].Envelope.Ambiguity == "" {
+			s.pending[last].Envelope.Ambiguity = parsed.ambiguity
+		}
 		return s.acceptCommit(*parsed.Commit, end)
 	default:
 		return "a durable log line is exactly one of a record and a commit"

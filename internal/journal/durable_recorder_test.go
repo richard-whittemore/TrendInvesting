@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -39,6 +40,50 @@ func (h *runningTotal) Apply(_ context.Context, input event.Envelope) ([]event.E
 func durableRecorder(t *testing.T, handler replay.Handler, d *disk) *journal.Recorder {
 	t.Helper()
 	return journal.NewDurableRecorder(handler, createLog(t, d), journal.DefaultMaxRecords)
+}
+
+// The chain attests the decoded envelope, which keeps the last copy of a
+// repeated key, so recovery keeps why a committed line is ambiguous for
+// both starts to stop on (docs/manual/restart.md).
+func TestRecoveryKeepsWhyALineRepeatsAKey(t *testing.T) {
+	d := &disk{}
+	input, mark := testEnvelope(1), testEnvelope(2)
+	input.Type = event.FillEventType
+	mark.Type, mark.CausationID = event.InputRefusedEventType, input.ID
+	mark.Payload = json.RawMessage(`{"input_id":"evt-1","input_type":"execution.fill","reason":"bad"}`)
+	mark.PayloadHash = event.HashPayload(mark.Payload)
+	appendGroups(t, createLog(t, d), []journal.Entry{
+		{Kind: journal.KindInput, Envelope: input},
+		{Kind: journal.KindDecision, Envelope: mark},
+	})
+	lines := bytes.SplitAfter(d.durable, []byte("\n"))
+	for _, test := range []struct {
+		name     string
+		line     int // 1 is the header
+		old, new string
+		entry    int
+	}{
+		{"envelope field", 2, `"causation_id":"evt-1"`, `"causation_id":"other","causation_id":"evt-1"`, 1},
+		{"type on an input", 1, `"type":"execution.fill"`, `"type":"strategy.input.refused","type":"execution.fill"`, 0},
+		{"second envelope", 2, `,"record_hash":`, `,"envelope":{},"record_hash":`, 1},
+		{"second record", 2, `{"record":{`, `{"record":{},"record":{`, 1},
+		{"line, in another case", 2, `{"record":{`, `{"Record":{},"record":{`, 1},
+		{"commit", 3, `{"commit":{`, `{"commit":{"sequence":2,`, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changed := slices.Clone(lines)
+			changed[test.line] = bytes.Replace(changed[test.line], []byte(test.old), []byte(test.new), 1)
+			if bytes.Equal(changed[test.line], lines[test.line]) {
+				t.Fatal("nothing changed")
+			}
+			entries := recoverLog(t, bytes.Join(changed, nil)).Entries
+			for i, entry := range entries {
+				if got := entry.Envelope.Ambiguity != ""; got != (i == test.entry) {
+					t.Errorf("entry %d: ambiguity %q", i, entry.Envelope.Ambiguity)
+				}
+			}
+		})
+	}
 }
 
 // TestADurableRecorderMakesDecisionsDurableBeforeReturningThem is
@@ -348,5 +393,29 @@ func TestARestartReproducesAHandlersRecordedFailure(t *testing.T) {
 	}
 	if !bytes.Equal(again.durable, d.durable) {
 		t.Fatal("the resumed log differs from the one it recovered")
+	}
+}
+
+// Matching a group with no decisions cannot undo a processing failure
+// (ADR 0027 §6). Even the next input already on disk must stay unapplied.
+func TestResumeStopsOnProcessingFailureInMatchingInputOnlyGroup(t *testing.T) {
+	d := &disk{}
+	log := createLog(t, d)
+	in := testEnvelope(1)
+	in.Type = event.ReconciliationEventType
+	for _, input := range []event.Envelope{in, testEnvelope(2)} {
+		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: input}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Refused: true, Err: errors.New("invalid reconciliation")}
+	r := durableRecorder(t, replay.HandlerFunc(func(_ context.Context, input event.Envelope) ([]event.Envelope, error) {
+		if input.ID != in.ID {
+			t.Errorf("applied %s after processing failed", input.ID)
+		}
+		return nil, failed
+	}), &disk{})
+	if err := journal.Resume(t.Context(), r, r, recoverLog(t, d.durable)); !errors.Is(err, failed) {
+		t.Errorf("resume returned %v, want the processing failure", err)
 	}
 }

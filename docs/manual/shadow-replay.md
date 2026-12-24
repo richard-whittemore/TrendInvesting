@@ -343,7 +343,8 @@ empty. It appears only when the count is positive. Under the current rules,
 a refusal without the evidence required for its input type fails the log.
 This holds even if every decision matches or every difference is declared.
 The replay still compares all decisions of the refused input and continues
-to the next input, except after a processing failure (below).
+to the next input, except after a processing failure or a refused broker
+snapshot or reconciliation.
 
 - **Fills, order lifecycle reports, retirements and clearances** require
   exactly one readable version 1 `strategy.input.refused` mark in the
@@ -365,10 +366,13 @@ to the next input, except after a processing failure (below).
   records, then stops with `the candidate's engine failed processing input
   …`, and no later input or session close of that log is compared
   (ADR 0027, note of 2026-12-17).
+- **Broker snapshots and reconciliations** stop replay if the candidate
+  refuses them. Replay compares that input's records and stops there.
+  Under current rules the stop fails the log even if the refusal matches.
 - **Every other input, including a session close**, requires a readable
   refusal in production's log for that input with the same non-empty reason.
-  Today the engine records refusal marks only for the four venue reports
-  above, so a candidate refusal of any other input fails the check.
+  The six inputs above are the only ones the engine marks, so a candidate
+  refusal of any other input fails the check.
 
 The report names each refused close once per New York date. It lists
 other refusals that failed the check individually by record, input type,
@@ -564,13 +568,16 @@ program's as larger than expected, or still working after its end
 ([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
 A log in which that changed a decision fails until you have looked at it.
 
-1.46.0 has no file either. It changes a decision only where a reconciliation
+1.46.0 has no file either. It can change a decision where a reconciliation
 (`account.reconciliation`) left out, or sent as `null`, its total cash; where
 a broker snapshot (`account.broker.snapshot`) did the same with net
 liquidation or excess liquidity, or left net liquidation out beside IBKR's
 figure at the read; or where a record of either kind repeated a top-level
 field ([reconciliation](reconciliation.md), "What the adapter sends"). No
-writer in this project sends such a record. A declaration broad enough to
+writer in this project sends such a record. A refused broker snapshot or
+reconciliation now [stops the run](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+The engine records the refusal and neither the engine nor the adapter
+will start on that log. A declaration broad enough to
 cover these would also cover unrelated changes to the same records, so none
 is made: a log under the newest recorded rules for its strategy in which this
 change altered a decision fails until a person has looked at it. A change in
@@ -670,7 +677,13 @@ naming a strategy the registry does not hold is refused, a log whose
 `strategy_id` names one registry strategy but which opens with another's
 configuration input type is refused, a log whose header names another
 strategy than its configuration is refused under current, older and newer
-rules alike, and a log opening with no live
+rules alike, a log whose configuration input or a decision carries another
+strategy or rules version than its header, its hash chain intact, is refused
+alone and beside a passing current run under older and newer rules, while
+another build alone passes and a torn tail's identity is not judged
+(`cmd/engine/shadow_recorded_identity_test.go`; refusal marks, later
+groups and later inputs, the run approval and Flex inputs among them, in
+`internal/shadow/recorded_identity_test.go`), and a log opening with no live
 strategy's configuration input is refused with the registry's types and ids
 named; every registry entry reads a recorded configuration back with no
 load-time default applied (a Momentum configuration with no cash buffer
@@ -747,6 +760,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `cannot be replayed: the folder holds no durable log` | Fails the replay | Name the folder the logs were copied into |
 | `it does not open with a live strategy's configuration input (…)` | Fails the replay: it is not a run of any strategy in this build's registry (today Boost or Momentum, whose configuration input is `strategy.target-weight.configuration`); the message lists the input types and strategy ids the registry holds | Leave out files that are not engine logs |
 | `its header records strategy "…", but its configuration names strategy_id "…"`, or `its configuration's strategy_id cannot be read` | Fails the replay, whatever rules version the header records: rules are classified by the header's strategy and the sessions are re-decided as the configuration's, so a log whose two names cannot be shown to agree proves nothing for either. The engine writes both from one configuration | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |
+| `does not carry its header's strategy identity`, or `its header's strategy version cannot be read`, or `the log's header records rules version "…", which is not dot-separated numbers` (for a log holding only its header: `its header records rules version "…", which is not dot-separated numbers, so it cannot be ordered against the other logs' rules`) | Fails the replay before any input is applied, whatever rules version the header records and whatever is declared: a committed record, input or decision, names another strategy or rules version than the header, `1.2` and `1.2.0` counted as different, or a version that cannot be read. Every committed record is checked: the opening configuration input, every later input (the run approval and Flex inputs the engine stamps, and the adapter's inputs, all of which carry the run's own strategy version) and every decision, refusal marks included. Only the build may differ. The candidate is compared with the recorded version, so such a log proves nothing, and its rules are not classified, so it never makes other logs look older. The message names the first such record by its position. A torn tail is not checked, as it is never replayed (ADR 0027) | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |
 | `its configuration's strategy_id "…" is not a live strategy` | Fails the replay: the log names a strategy this build's registry does not hold (ADR 0029, point 2), so there is nothing to re-decide it with; there is no fallback strategy | Check the log came from this system's engine; a strategy removed from the build cannot be shadow-replayed by it |
 | `the candidate composed strategy_id "…" and version "…" for a configuration naming strategy_id "…"` | Refuses the log before replay because the composed ID or the ID in the version differs from the recorded configuration | Fix the candidate so both IDs match the configuration and replay again |
 | `cannot read the candidate's composed strategy version` or `the candidate's composed rules version "…" is not dot-separated numbers` | Refuses the log before applying any input | Fix the candidate's version to use `<strategy-id>/<rules-version>+<build>` with dot-separated numbers for the rules (ADR 0016) and replay again |
@@ -757,7 +771,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `N log(s) lack sufficient evidence for a candidate refusal` and `FAIL` | Counts each affected current log once, including refused closes | Do not approve the install. If production made the same refusal, [investigate and take the result to the owner](#at-a-fresh-run-approval). Otherwise repair the defect or obtain complete, valid evidence and replay again |
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
-| `the candidate's engine failed processing input …` and `stopped:` | The candidate counted a venue report and then failed (a version 2 processing failure), so its books are unfinished and the rest of that log is not compared. In a log under the current rules this fails the replay | Treat it as a defect in the candidate ([engine](engine.md#a-report-counted-before-the-engine-failed)) |
+| `the candidate's engine failed processing input …` and `stopped:` | The candidate refused a broker snapshot or reconciliation, or counted an input and then failed. The rest of the log is not compared. Under current rules either stop fails the replay | Investigate a [refused observation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Treat a [failure after counting](engine.md#a-report-counted-before-the-engine-failed) as an engine defect. |
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
 | `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | For an account an engine still runs, copy its logs that hold a session; after an upgrade with no session closed yet, wait for one close. Never leave its logs out. For a name no engine runs any more, follow "Logs under a former account name", above |
 | `… log(s) recorded under older rules name no account` and `FAIL` | Fails the replay: those logs cannot be replayed and the account cannot be read from the configuration they open with, so an account with no session compared may be missed. Each such log's own line says `names no account that can be read` | Find which account's folder it came from and copy it again. If the server's copy is the same, copying cannot help: the log is in a format that records no `account_id` where this build reads it. Check in that engine's installed configuration which account it runs, and that the report compares a session for that account and strategy up to the most recent close; only then leave that one log out of the copy and run again, keeping the original. If you cannot tell whose log it is, do not approve the install, and report it as a defect |

@@ -234,6 +234,13 @@ func resumeApproval(opts options, comp composition) (*event.OperatorRunApprovedP
 	if err != nil {
 		return nil, err
 	}
+	// These starts can return advice before checkResumable runs. Never
+	// recommend another start on an invalid mark (docs/manual/restart.md).
+	if recovery.Stopped || restart.CutShort(recovery) {
+		if err := refusalStop(recovery.Entries); err != nil {
+			return nil, fmt.Errorf("engine: -resume refuses this log: %w", err)
+		}
+	}
 	// Before the checks of the approval and, in run, of the build, the
 	// configuration and -as-of, which advise resuming with other settings.
 	if recovery.Stopped {
@@ -291,6 +298,11 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	if !restart.PreviousLogApproved(recovery, approval) {
 		return nil, fmt.Errorf("engine: the approval in %s names %s with final record hash %s, but that log's final record hash is %s; the approval must be of the log as it stands",
 			opts.approvalPath, latest, approval.PreviousLogFinalHash, recovery.FinalRecordHash)
+	}
+	// Check even a single record before treating it as a configuration
+	// from a cut-short start (docs/manual/restart.md).
+	if err := refusalStop(recovery.Entries); err != nil {
+		return nil, fmt.Errorf("engine: -approval refuses %s: %w", latest, err)
 	}
 	entries, stateLog := recovery.Entries, latest
 	if restart.CutShort(recovery) {
@@ -453,6 +465,9 @@ func stateBefore(opts options, named string) ([]journal.Entry, string, error) {
 		recovery, err := recoverLogFile(prefix + logs[i])
 		if err != nil {
 			return nil, "", err
+		}
+		if err := refusalStop(recovery.Entries); err != nil {
+			return nil, "", fmt.Errorf("engine: -approval refuses %s: %w", logs[i], err)
 		}
 		if !restart.CutShort(recovery) {
 			return recovery.Entries, logs[i], nil

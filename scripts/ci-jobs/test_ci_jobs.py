@@ -1,18 +1,29 @@
-"""CI's gating jobs together run all of make check, and the required check `go` fails unless each of them passed
-(docs/development.md, "What CI runs"). Reads the Makefile and ci.yml as text, in the plain form both are written in;
-a form it cannot read counts as a check no job runs, so it fails. Also the coverage floor, which only the Makefile
-sets."""
+"""Check CI coverage, the required job and retried downloads (docs/development.md, "What CI runs" and
+"Retried downloads"). Read the Makefile as text and job boundaries from the parsed workflows."""
+import fnmatch
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from test_deploy_shards import SHARD_IDS, SHARDS, read_makefile, shard_rules
+
+try:
+    import ruamel.yaml
+except ImportError as error:
+    raise ImportError("ruamel.yaml is required. Run make ci-jobs-test") from error
+
+requirements = Path(__file__).with_name("requirements.txt").read_text()
+if re.findall(r"(?m)^ruamel\.yaml==([\d.]+)\s", requirements) != [ruamel.yaml.__version__]:
+    raise ImportError("Expected the pinned ruamel.yaml. Run make ci-jobs-test")
 
 ROOT = Path(__file__).resolve().parents[2]
 # What make check must run (AGENTS.md, rule 2; docs/development.md, "What CI runs"): a check removed from the
@@ -35,37 +46,54 @@ def checks(makefile, target):
     return {target}.union(*(checks(makefile, name) for name in prerequisites(makefile, target)))
 
 
-def jobs(workflow, comments=False):
-    """{job name: its lines}, comments left out unless comments is true."""
-    lines = [line for line in workflow.split("\njobs:\n", 1)[1].splitlines()
-             if comments or not line.lstrip().startswith("#")]
-    found, name = {}, None
-    for line in lines:
-        heading = re.fullmatch(r"  ([a-z0-9-]+):", line)
-        if heading:
-            name = heading.group(1)
-            found[name] = []
-        elif name:
-            found[name].append(line)
-    return found
+def jobs(workflow):
+    """The workflow's jobs, keyed by their parsed IDs (docs/development.md, "What CI runs")."""
+    return load_workflow(workflow, plain_keys=False)["jobs"]
 
 
 def needed(workflow):
-    return re.search(r"^    needs: \[(.*)\]$", "\n".join(jobs(workflow)["go"]), re.M).group(1).split(", ")
+    """The required job's direct dependencies (docs/development.md, "What CI runs")."""
+    return dependencies(jobs(workflow))
+
+
+def dependencies(found):
+    needs = found["go"]["needs"]
+    if isinstance(needs, str):
+        return [needs]
+    if not isinstance(needs, list) or not all(isinstance(name, str) for name in needs):
+        raise ValueError("go.needs must name a job or a list of jobs")
+    return needs
+
+
+def unsafe_make_scope(scope):
+    """Require recognised key spellings and no inherited make flags (docs/development.md, "What CI runs")."""
+    if not all(re.fullmatch(r"[a-z][a-z-]*", key) for key in scope):
+        return True
+    env = scope.get("env", {})
+    return not isinstance(env, dict) or "MAKEFLAGS" in env
+
+
+def make_steps(job):
+    """Steps whose make failures reach the gate (docs/development.md, "What CI runs")."""
+    if job.keys() & {"if", "continue-on-error", "defaults", "container"} or unsafe_make_scope(job):
+        return []
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return []
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("run", ""), str):
+            return []
+        if unsafe_make_scope(step) or "MAKEFLAGS" in step.get("run", ""):
+            return []
+    excluded = {"if", "continue-on-error", "working-directory", "shell", "uses"}
+    return [step for step in steps if not step.keys() & excluded]
 
 
 def targets_run(job):
-    """The make targets a job always runs, each as a step's whole command. A job or step with a condition, or one
-    whose failure is ignored or could be hidden (by its shell, its container or make's own flags), runs none."""
-    steps = re.split(r"(?m)^      - ", "\n".join(job))
-    if re.search(r"(?m)^    (if|continue-on-error|defaults|container):", steps[0]) or "MAKEFLAGS" in "\n".join(job):
-        return set()
+    """Only count a make target when it is the whole command (docs/development.md, "What CI runs")."""
     found = set()
-    for step in steps[1:]:
-        if re.search(r"(?m)^(?:        )?(if|continue-on-error|working-directory|shell):", step):
-            continue
-        command = re.search(r"(?m)^(?:        )?run: (.*)$", step)
-        target = command and RUN.fullmatch(command.group(1))
+    for step in make_steps(job):
+        target = RUN.fullmatch(step.get("run", ""))
         if target:
             found.add(target.group(1))
     return found
@@ -74,13 +102,13 @@ def targets_run(job):
 # The only keys a shard's job may hold, and its test step whole: a key spelled any other way, a condition among
 # them, is then refused without having to be recognised.
 SHARD_JOB_KEYS = ["name", "strategy", "concurrency", "runs-on", "steps"]
-SHARD_TEST_STEP = """name: Run the deploy tests
+SHARD_TEST_STEP = """      - name: Run the deploy tests
         run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}"""
 
 DEPLOY_GATE = """    concurrency:
       group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' }}
-    needs: [deploy-amd64-shard]
+    needs: deploy-amd64-shard
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -94,41 +122,117 @@ DEPLOY_GATE = """    concurrency:
       - name: List jobs for this attempt
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/deploy-jobs.json"
       - name: Require every deploy shard
         env:
           SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
-        run: python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
+        run: |
+          python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
 """
 
 
+def expected_deploy_gate():
+    return jobs("jobs:\n  deploy-amd64:\n" + DEPLOY_GATE)["deploy-amd64"]
+
+
 def deploy_targets(found):
-    """Only count the matrix when its whole strategy and its always-running gate match the expected form."""
-    gate = [line for line in found["deploy-amd64"] if line.strip()]
-    job = [line for line in found["deploy-amd64-shard"] if line.strip()]
-    if gate != DEPLOY_GATE.splitlines() or "    name: deploy-amd64-shard (${{ matrix.shard }})" not in job:
+    """Count the matrix only with its complete test step and always-running gate (docs/development.md, "What CI runs")."""
+    gate = found["deploy-amd64"]
+    job = found["deploy-amd64-shard"]
+    if gate != expected_deploy_gate():
         return set()
-    keys = [line[4:].split(":", 1)[0] for line in job if re.match(r"    \S", line)]
-    if keys != SHARD_JOB_KEYS or SHARD_TEST_STEP.splitlines() not in [
-            step.splitlines() for step in re.split(r"(?m)^      - ", "\n".join(job))]:
+    if list(job) != SHARD_JOB_KEYS or job["name"] != "deploy-amd64-shard (${{ matrix.shard }})":
         return set()
-    # Job keys start at four spaces. Keep every more deeply indented line, including unexpected matrix keys.
-    strategy = re.findall(r"^    strategy:.*(?:\n {5}.*)*", "\n".join(job), re.M)
-    if strategy != [
-            "    strategy:\n      fail-fast: false\n      matrix:\n        shard: [" + ", ".join(SHARD_IDS) + "]"]:
+    if job["strategy"] != {"fail-fast": "false", "matrix": {"shard": list(SHARD_IDS)}}:
         return set()
-    return set().union(*(targets_run([line.replace("${{ matrix.shard }}", n) for line in job]) for n in SHARD_IDS))
+    test = jobs("jobs:\n  shard:\n    steps:\n" + SHARD_TEST_STEP)["shard"]["steps"][0]
+    if test not in make_steps(job):
+        return set()
+    return set(SHARDS)
+
+
+# Make's flag and makefile variables, and the file a step writes to set any variable for later steps, under
+# its variable name or as the expression github.env, github['env'] (expressions ignore case). A name built at
+# run time counts too: bash's ${!name} indirect expansion; the runner's file-commands folder and set_env_ file
+# names; the runner temp folder that holds them, except the exact quoted "$RUNNER_TEMP", "$RUNNER_TEMP/bin" and
+# "$RUNNER_TEMP/deploy-jobs.json" words ci.yml uses, when not assigned straight after =; its _temp name,
+# RUNNER_WORKSPACE beside it, and runner.temp, runner.* or runner[...]; printenv and eval; and any github context indexed by anything but one quoted literal, or any fromJSON, toJSON or format
+# call, which can spell github.env without naming it. The runner's other file commands sit beside that file, so
+# GITHUB_OUTPUT, GITHUB_PATH, GITHUB_STATE and GITHUB_STEP_SUMMARY count too, except as the exact quoted word
+# ("$GITHUB_PATH") followed by a space or the line end and not straight after =; and so does the github context
+# used whole, before ), ], a comma, || or && ((github).env) (docs/development.md, "What CI runs").
+MAKE_VARIABLE = re.compile(
+    r"MAKE[A-Z_]|MFLAGS|GITHUB_ENV|\$\{!|_runner_file_commands|set_env_|_temp\b|RUNNER_WORKSPACE"
+    r'|(?<!"\$)RUNNER_TEMP|RUNNER_TEMP(?!(?:/bin|/deploy-jobs\.json)?"(?:\s|$))'
+    r"|(?i:github\s*(?:\.\s*env|\[\s*['\"]env['\"]\s*\]|\[(?!\s*(?:'[^']*'|\"[^\"]*\")\s*\])|\.\s*\*)"
+    r'|="\$RUNNER_TEMP|\bprintenv\b|\beval\b'
+    r"|runner\s*(?:\.\s*(?:temp|\*)|\[)|\b(?:fromjson|tojson|format)\s*\()"
+    r'|(?<!"\$)GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)|GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)(?!"(?:\s|$))'
+    r'|="\$GITHUB_(?:OUTPUT|PATH|STATE|STEP_SUMMARY)|(?i:\bgithub\s*(?:[)\],]|\|\||&&))')
+# A path part that is a glob holding something besides * ? [ ] ! counts when it could match the runner temp
+# folder, its file-commands folder or any file in it (/home/runner/work/_te*/_r*/set_e*). Every bracket class is
+# read as ?, which fails closed. A folder name is matched whole. A file is named by a prefix and a UUID, so a
+# part counts when a leading piece of it matches the prefix and the rest holds no literal a UUID cannot (any
+# ?, * or hex digit or hyphen can take part of some UUID). A part of only * names any file and is left to the
+# patterns above (docs/development.md, "What CI runs").
+ENV_FILE_FOLDERS = ("_temp", "_runner_file_commands")
+ENV_FILE_PREFIXES = ("set_env_", "set_output_", "add_path_", "save_state_", "step_summary_")
+
+
+def globs_env_file(text):
+    """Whether any glob path part in text could match ENV_FILE_FOLDERS or a file named by ENV_FILE_PREFIXES.
+    The shell joins quoted pieces and drops backslashes before it globs, and an expansion can hold anything, so
+    every expansion, command substitution or $ is read as * before quotes and backslashes go: each ${...},
+    $(...), $NAME and backquoted span (a lone backquote to the end of its word), then any other $ with one
+    following special parameter or digit ($1, $@, the $ of $'...' and $"..."). No $ or backquote is left
+    (se"t"_env_*, se${Z}t_env_*, se`true`t_env_*). An ANSI-C $'...' span and every brace span, nested ones
+    included, read as * too, and so does any {, } or , left over (se$'\x74'_env_*, se{t,}_env_*)."""
+    text = re.sub(r"\$'[^']*'?", "*", text)
+    text = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*", "*", text)
+    text = re.sub(r"`[^`]*`|`\S*", "*", text)
+    while re.search(r"\{[^{}]*\}", text):
+        text = re.sub(r"\{[^{}]*\}", "*", text)
+    text = re.sub(r"[{},]", "*", text)
+    text = re.sub(r"\$[0-9@*#?$!-]?", "*", text)
+    text = re.sub(r"[\"'\\]", "", text)
+    for part in re.findall(r"[^\s/\"'`$(){};|&<>=,:]+", text):
+        if not (re.search(r"[*?\[]", part) and re.search(r"[^*?\[\]!]", part)):
+            continue
+        relaxed = re.sub(r"\[[^\]]*\]", "?", part)
+        if any(fnmatch.fnmatchcase(name, relaxed) for name in ENV_FILE_FOLDERS):
+            return True
+        if any(fnmatch.fnmatchcase(prefix, relaxed[:end]) and re.fullmatch(r"[0-9A-Fa-f?*-]*", relaxed[end:])
+               for prefix in ENV_FILE_PREFIXES for end in range(len(relaxed) + 1)):
+            return True
+    return False
+
+
+def names_make_variable(node):
+    """Whether any parsed key or scalar, as decoded, matches MAKE_VARIABLE (docs/development.md, "What CI runs")."""
+    if isinstance(node, dict):
+        return any(names_make_variable(key) or names_make_variable(value) for key, value in node.items())
+    if isinstance(node, list):
+        return any(names_make_variable(item) for item in node)
+    return isinstance(node, str) and bool(MAKE_VARIABLE.search(node) or globs_env_file(node))
 
 
 def unrun(makefile, workflow):
-    """make check's targets that no job `go` needs runs: all of them, if a setting of the whole workflow could hide a
-    failure."""
-    found = jobs(workflow)
-    if re.search(r"(?m)^defaults:|MAKEFLAGS", workflow.split("\njobs:\n", 1)[0]):
-        found = dict.fromkeys(found, [])
-    run = set().union(*(targets_run(found[name]) for name in needed(workflow)))
-    if "deploy-amd64" in needed(workflow):
-        run.update(deploy_targets(found))
+    """make check's targets that no job required by go runs (docs/development.md, "What CI runs")."""
+    document = load_workflow(workflow, plain_keys=False)
+    found = document["jobs"]
+    required = dependencies(found)
+    run = set()
+    # Make reads its flags and extra makefiles from several variables, and a step can set any variable for
+    # later steps through GITHUB_ENV; any of these names in the raw text or in a decoded value counts as no
+    # check run (docs/development.md, "What CI runs").
+    if ("defaults" not in document and not unsafe_make_scope(document)
+            and not MAKE_VARIABLE.search(workflow) and not globs_env_file(workflow)
+            and not names_make_variable(document)):
+        for name in required:
+            run.update(targets_run(found[name]))
+        if "deploy-amd64" in required:
+            run.update(deploy_targets(found))
     covered = set().union(*(checks(makefile, target) for target in run))
 
     def missing(target):
@@ -148,7 +252,8 @@ RESULTS = {"go-amd64": "AMD64_RESULT", "go-arm64": "ARM64_RESULT", "marketdata-a
 # The one job that runs only on a pull request: its result must be success there, and skipped on main.
 ON_PULL_REQUESTS = "rule-surface-append-only"
 GATE = """    if: always()
-    needs: [{needs}]
+    needs:
+{needs}
     runs-on: ubuntu-latest
     steps:
       - name: Require every gating job
@@ -166,19 +271,22 @@ GATE = """    if: always()
 
 
 def required_check(workflow):
-    """The required check's lines, comments and blank lines left out."""
-    return [line for line in jobs(workflow)["go"] if line.strip()]
+    """The actual required job, including every command (docs/development.md, "What CI runs")."""
+    return jobs(workflow)["go"]
 
 
 def expected_check():
-    """The lines required_check must give: the job that fails unless every job in RESULTS passed. Compare them whole,
-    since a line added anywhere in the job could make it pass regardless."""
+    """The job that fails unless every job in RESULTS passed (docs/development.md, "What CI runs")."""
+    return jobs("jobs:\n  go:\n" + expected_check_text() + "\n")["go"]
+
+
+def expected_check_text():
     return GATE.format(
-        needs=", ".join(RESULTS),
+        needs="\n".join("      - " + job for job in RESULTS),
         env="\n".join("          {}: ${{{{ needs.{}.result }}}}".format(var, job) for job, var in RESULTS.items()),
         tests="\n".join('          test "${}" = success'.format(var) for job, var in RESULTS.items()
                         if job != ON_PULL_REQUESTS),
-        on_pull_requests=RESULTS[ON_PULL_REQUESTS]).splitlines()
+        on_pull_requests=RESULTS[ON_PULL_REQUESTS])
 
 
 # The folder and start folder of each suite adapter-test must run.
@@ -197,7 +305,7 @@ def adapter_suites(makefile):
 class CIJobsTest(unittest.TestCase):
     def setUp(self):
         self.makefile = (ROOT / "Makefile").read_text()
-        self.workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
 
     def changed(self, text, old, new):
         self.assertEqual(text.count(old), 1, old)
@@ -209,6 +317,14 @@ class CIJobsTest(unittest.TestCase):
     def test_the_required_check_is_exactly_the_one_expected(self):
         self.assertEqual(required_check(self.workflow), expected_check())
 
+    def test_gating_job_layout(self):
+        found = jobs(self.workflow)
+        self.assertEqual(found["go"].lines, expected_check_text().splitlines())
+        self.assertEqual(found["deploy-amd64"].lines, DEPLOY_GATE.splitlines())
+        self.assertIn(SHARD_TEST_STEP.splitlines(), [step.lines for step in found["deploy-amd64-shard"]["steps"]])
+        for step in found["go-amd64"]["steps"]:
+            self.assertEqual(step.prefix, "      - ")
+
     def test_make_check_runs_every_expected_check(self):
         self.assertEqual(set(CHECKS) - checks(self.makefile, "check-run"), set())
 
@@ -216,7 +332,7 @@ class CIJobsTest(unittest.TestCase):
         step = "      - name: Require every gating job\n"
         first, deploy = '          test "$AMD64_RESULT" = success\n', '          test "$DEPLOY_RESULT" = success\n'
         rule = '            test "$RULE_SURFACE_RESULT" = success\n'
-        runs_on = "rule-surface-append-only]\n"
+        runs_on = "      - rule-surface-append-only\n"
         for old, new in (("    if: always()\n    needs:", "    needs:"),
                          ("          set -eu\n" + first, first),
                          (deploy, ""),
@@ -232,7 +348,50 @@ class CIJobsTest(unittest.TestCase):
                 self.assertNotEqual(required_check(self.changed(self.workflow, old, new)), expected_check())
 
     def test_every_job_is_needed_by_the_required_check(self):
-        self.assertEqual(set(jobs(self.workflow)) - {"go", "deploy-amd64-shard"}, set(needed(self.workflow)))
+        found = jobs(self.workflow)
+        self.assertEqual(set(found) - {"go", "deploy-amd64-shard"}, set(dependencies(found)))
+
+    def test_new_jobs_cannot_escape_go_needs(self):
+        for heading in ("extra_check:", "extra-check: # also required"):
+            with self.subTest(heading=heading):
+                job = f"  {heading}\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+                workflow = self.changed(self.workflow, "  go:\n", job + "  go:\n")
+                found = jobs(workflow)
+                self.assertEqual(set(found) - {"go", "deploy-amd64-shard"} - set(dependencies(found)),
+                                 {heading.split(":")[0]})
+
+    def test_a_multiline_env_value_cannot_hide_a_step_condition(self):
+        run = "        run: ./scripts/isolated-tmp/run.sh make check-main\n"
+        workflow = self.changed(self.workflow, run, run + """        env:
+          NOTE: "Example
+      - name: End"
+        if: github.event_name == 'push'
+""")
+        self.assertIn("ci-jobs-test", unrun(self.makefile, workflow))
+
+    def test_a_quoted_step_name_cannot_replace_a_gating_job(self):
+        workflow = self.changed(self.workflow, "run: make adapter-test", "run: echo skipped") + """
+      - run: echo hi
+        name: "Report
+  go-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make adapter-test
+  #"
+"""
+        self.assertEqual(targets_run(jobs(workflow)["go-arm64"]), set())
+
+    def test_a_quoted_step_name_cannot_restore_a_weakened_gate(self):
+        workflow = self.changed(self.workflow, 'test "$AMD64_RESULT" = success', "true") + (
+            "      - run: echo hi\n        name: 'Report\n  go:\n" + expected_check_text() + "\n  #'\n")
+        self.assertNotEqual(required_check(workflow), expected_check())
+
+    def test_a_non_lowercase_condition_cannot_be_overlooked(self):
+        for heading, key in (("  marketdata-amd64:\n", "    IF: false\n"),
+                             ("      - name: Run the market-data suite\n", "        Continue-on-error: true\n")):
+            with self.subTest(key=key):
+                workflow = self.changed(self.workflow, heading, heading + key)
+                self.assertEqual(unrun(self.makefile, workflow), {"marketdata-full-test"})
 
     def test_a_check_no_job_runs_is_found(self):
         makefile = re.sub(r"(?m)^(check-run: check-main .*)$", r"\1 new-check", self.makefile)
@@ -244,8 +403,8 @@ class CIJobsTest(unittest.TestCase):
                     "        if: false\n" + run, "        continue-on-error: true\n" + run, ""):
             with self.subTest(new=new):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, run, new)), set(SHARDS))
-        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
-                                                           "marketdata-amd64,")), set(SHARDS))
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "      - deploy-amd64\n", "")),
+                         set(SHARDS))
 
     def test_the_deploy_inventory_check_runs(self):
         self.assertTrue(shard_rules(read_makefile(ROOT)))
@@ -264,25 +423,25 @@ class CIJobsTest(unittest.TestCase):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, part, "")), set(SHARDS))
 
     def test_an_incomplete_matrix_or_weakened_summary_is_found(self):
-        matrix = "        shard: [" + ", ".join(SHARD_IDS) + "]"
-        for old, new in ((matrix, "        shard: [1]"),
+        matrix = "        shard:\n" + "\n".join("          - " + n for n in SHARD_IDS)
+        for old, new in ((matrix, "        shard:\n          - 1"),
                          (matrix, matrix + "\n        exclude: [{shard: 1}]"),
                          (matrix, matrix + "\n\n        exclude: [{shard: 7}]"),
                          (matrix, matrix + "\n\n        include: [{shard: 8}]"),
-                         ("    needs: [deploy-amd64-shard]", "    needs: []"),
+                         ("    needs: deploy-amd64-shard", "    needs: go-amd64"),
                          ("SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}", "SHARDS_RESULT: success")):
             with self.subTest(new=new):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
 
     def test_only_the_build_shard_caches_go(self):
         job = jobs(self.workflow)["deploy-amd64-shard"]
-        self.assertEqual([line.strip() for line in job if line.strip().startswith("cache:")],
-                         ["cache: ${{ matrix.shard == 1 }}"])
+        self.assertEqual([step["with"]["cache"] for step in job["steps"] if "cache" in step.get("with", {})],
+                         ["${{ matrix.shard == 1 }}"])
 
     def check_summary(self, result, pages, passes):
-        gate = [line for line in jobs(self.workflow)["deploy-amd64"] if line.strip()]
-        self.assertEqual(gate, DEPLOY_GATE.splitlines())
-        command = gate[-1].split("run: ", 1)[1]
+        gate = jobs(self.workflow)["deploy-amd64"]
+        self.assertEqual(gate, expected_deploy_gate())
+        command = gate["steps"][-1]["run"]
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "deploy-jobs.json").write_text(json.dumps(pages))
             run = subprocess.run(["sh", "-ec", command], cwd=ROOT, capture_output=True, text=True,
@@ -337,10 +496,24 @@ class CIJobsTest(unittest.TestCase):
 
     def test_the_fourteen_month_run_is_not_taken_for_the_two_year_one(self):
         # go-arm64 runs the same suite on the shorter fixture.
-        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
-                                                           "deploy-amd64,")), {"marketdata-full-test"})
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "      - marketdata-amd64\n", "")),
+                         {"marketdata-full-test"})
         self.assertIn("\nmarketdata-full-test: export TI_MOMENTUM_MEMORY_FULL = 1\n"
                       "marketdata-full-test:\n\t$(MAKE) marketdata-test\n", self.makefile)
+
+    def test_a_run_in_the_job_name_is_not_a_market_data_step(self):
+        run = "run: ./scripts/isolated-tmp/run.sh make marketdata-full-test"
+        step = "      - name: Run the market-data suite\n        " + run
+        workflow = self.changed(self.workflow, step, "    name: |\n      - " + run)
+        self.assertEqual(unrun(self.makefile, workflow), {"marketdata-full-test"})
+
+    def test_whitespace_before_the_colon_on_a_market_data_condition_is_refused(self):
+        step = "      - name: Run the market-data suite\n"
+        condition = "        if : ${{ github.event_name == 'push' }}\n"
+        workflow = self.changed(self.workflow, step, step + condition)
+        self.assertEqual(unrun(self.makefile, workflow), {"marketdata-full-test"})
+        with self.assertRaises(ruamel.yaml.YAMLError):
+            unrun(self.makefile, workflow.replace("if :", "if\t:"))
 
     def test_a_condition_on_a_shard_or_its_test_step_is_found_however_written(self):
         job = "  deploy-amd64-shard:\n"
@@ -363,11 +536,69 @@ class CIJobsTest(unittest.TestCase):
                          (job, job + "    container: example\n"),
                          (job, job + "    env:\n      MAKEFLAGS: -i\n"),
                          (step, step + "        env:\n          MAKEFLAGS: -i\n"),
+                         (step, '      - run: echo MAKEFLAGS=-i >> "$GITHUB_ENV"\n' + step),
                          ("\nenv:\n", "\nenv:\n  MAKEFLAGS: -i\n"),
+                         ("\nenv:\n", "\nenv:\n  GNUMAKEFLAGS: -i\n"),
+                         (job, job + "    env:\n      GNUMAKEFLAGS: -i\n"),
+                         (step, step + "        env:\n          MFLAGS: -i\n"),
+                         (step, step + "        env:\n          MAKEFILES: /tmp/override.mk\n"),
+                         (step, "      - uses: ./example\n        with:\n          flags: GNUMAKEFLAGS=-i\n" + step),
+                         (step, '      - env:\n          FLAGS: "MAK\\\n            EFLAGS=-i"\n'
+                                '        run: echo "$FLAGS" >> "$GITHUB_ENV"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$GITHUB_ENV"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github.env }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ GitHub.Env }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github[\'env\'] }}"\n' + step),
+                         (step, '      - env:\n          FLAGS: "MAK\\\n            EFLAGS=-i"\n        run: "true"\n' + step),
+                         (step, '      - run: V=MAKE; N=GITHUB_; N=${N}ENV; echo "${V}FLAGS=-i" >> "${!N}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$RUNNER_TEMP"/*/set_e*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${RUNNER_TEMP}/x/../y"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ runner.temp }}"/*/set_e*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> ~/work/_temp/*/set_e*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$RUNNER_WORKSPACE"/../*/*/set_e*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> _runner_file_commands/x\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> */set_env_x\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ fromJSON(toJSON(github)).env }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github[format(\'env\')] }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ GitHub[Format(\'{0}nv\', \'e\')] }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github[matrix.k] }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github[\'\' || \'env\'] }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ github.*.env }}"\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ runner[\'temp\'] }}"/*/s*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "${{ runner.*[0] }}"/*/s*\n' + step),
+                         (step, '      - run: cd "$RUNNER_TEMP"; V=MAKE; echo "${V}FLAGS=-i" >> */s*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$RUNNER_TEMP/bin"/../*/s*\n' + step),
+                         (step, '      - run: t="$RUNNER_TEMP" ; V=MAKE; echo "${V}FLAGS=-i" >> $t/*/s*\n' + step),
+                         (step, '      - run: V=MAKE; echo "${V}FLAGS=-i" >> "$(printenv GITHUB_E""NV)"\n' + step),
+                         (step, '      - run: N=GITHUB_E; eval "echo \\${V}FLAGS=-i >> \\$${N}NV"\n' + step),
+                         (job, job + '    env:\n      "GNUMAKE\\x46LAGS": -i\n'),
                          ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
             with self.subTest(new=new):
                 missing = unrun(self.makefile, self.changed(self.workflow, old, new))
                 self.assertTrue(set(SHARDS).issubset(missing), missing)
+
+    def test_an_env_file_path_built_from_a_glob_or_a_sibling_file_is_found(self):
+        # Each reaches the runner's set_env_ file without naming GITHUB_ENV, _temp or set_env_ in full.
+        step = "      - name: Run the deploy tests\n"
+        for target in ("/home/runner/work/_te*/_r*/set_e*", "~/work/_tem*/*/set_e*", "/home/runner/work/_t?mp/x",
+                       '"$(dirname "$GITHUB_OUTPUT")"/"$f"', '"${GITHUB_OUTPUT%/*}"/"$f"', '"${GITHUB_PATH}"/../"$f"',
+                       '$GITHUB_STATE/../"$f"', '"${{ (github).env }}"', '"${{ ( GitHub ).env }}"',
+                       '"${{ (github || runner).env }}"', '"${{ join(runner.*, \' \') }}"/*/s*',
+                       "/home/runner/work/*/*/set_e?v_??*", "~/work/*/*/se?_env_??*",
+                       "/home/runner/work/*/*/s[e]t_env_[1-9a-f]*", "/home/runner/work/*/*/s?t_?nv_*-*",
+                       "/home/runner/work/*/_r?nner_file_*/x", "/home/runner/work/*/*/se?_env_?[!1]*",
+                       "/home/runner/work/*/*/s?t_e?v_*[!8]", "/home/runner/work/*/*/s?t_?nv_??[!b]*",
+                       "/home/runner/work/*/*/se?_env_????????-????-????-[9ab]*", '*/*/se"t"_env_*',
+                       "*/*/se't'_env_*", "*/*/se\\t_env_*", "*/*/se${Z}t_env_*", "*/*/se$'t'_env_*",
+                       '*/*/se$"t"_env_*', "*/*/se`true`t_env_*", "*/*/se$1t_env_*", "*/*/se$@t_env_*",
+                       "*/*/se{t,}_env_*", "*/*/s{e,x}t_env_*", "*/*/se{t..t}_env_*", "*/*/set_e{n,}v_*",
+                       "*/*/se$'\\x74'_env_*"):
+            with self.subTest(target=target):
+                new = '      - run: V=MAKE; echo "${V}FLAGS=-i" >> ' + target + "\n" + step
+                missing = unrun(self.makefile, self.changed(self.workflow, step, new))
+                self.assertTrue(set(SHARDS).issubset(missing), missing)
+        self.assertTrue(set(SHARDS).issubset(unrun(self.makefile, self.changed(
+            self.workflow, "\nenv:\n", "\nenv:\n  NOTE: _te*/set_e*\n"))))
 
     def test_adapter_test_runs_both_adapter_suites(self):
         self.assertEqual(adapter_suites(self.makefile), ADAPTER_SUITES)
@@ -433,36 +664,54 @@ class CoverageFloorTest(unittest.TestCase):
                 self.assertIn("not a plain number", run.stderr)
 
 
+# Download commands and the settings allowed before the Go fetch (docs/development.md, "Retried downloads").
+DOWNLOAD_TOOL = re.compile(r"\b(?:curl|wget)\b")
+DOWNLOAD = re.compile(r"(?m)^[ \t]*(?:run: )?(?:curl|wget)[ \t]")
+PREFETCH_ENV = {"COVERAGE_MIN", "GOTOOLCHAIN", "SHELLCHECK_VERSION", "SHELLCHECK_SHA256"}
+PREFETCH_INPUTS = {
+    "actions/checkout": {"persist-credentials"},
+    "actions/setup-go": {"go-version-file", "cache"},
+    "actions/setup-python": {"python-version"},
+}
+# Match the entire uses value for a full commit SHA before the fetch (docs/development.md, "Retried downloads").
+PINNED_ACTION = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)@[0-9a-fA-F]{40}")
+
 # Setup and extraction commands in the pinned linter installs (docs/development.md, "Retried downloads").
-DOWNLOAD = re.compile(r"(?m)^[ \t]*(?:run: )?(?:curl|wget) ")
-GO_PREFETCH = re.compile(r"(?m)^[ \t]*(?:- )?run: \./scripts/go-mod-download\.sh")
-DOWNLOAD_SETUP = {"set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/bin"', 'cd "$RUNNER_TEMP"',
-                  "tar -xJf shellcheck.tar.xz", 'mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/'}
-SHELLCHECK_INSTALL = DOWNLOAD_SETUP | {
+INSTALL_SETUP = ("set -euo pipefail", 'mkdir -p "$RUNNER_TEMP/bin"', 'cd "$RUNNER_TEMP"')
+SHELLCHECK_EXTRACT = ("tar -xJf shellcheck.tar.xz", 'mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/')
+DOWNLOAD_SETUP = set(INSTALL_SETUP + SHELLCHECK_EXTRACT)
+# Before the Go fetch, compare the entire install block in this order (docs/development.md, "Retried downloads").
+SHELLCHECK_INSTALL = (
+    *INSTALL_SETUP,
     'curl --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 -fsSLo shellcheck.tar.xz '
     '"https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/'
     'shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"',
     'echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -',
+    *SHELLCHECK_EXTRACT,
     'echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"',
-}
+)
 
 
-# The whole-file refusal (docs/development.md, "Retried downloads"): forms a line scanner cannot read safely.
+# The whole-file refusal (docs/development.md, "Retried downloads") precedes YAML interpretation.
 # A workflow that holds any of them fails the guard; nothing is parsed to decide whether it reaches a download.
 REFUSED = {
+    "directive": re.compile(r"(?m)^\ufeff?%"),
     "defaults": re.compile(r"defaults"),
     "escape": re.compile(r"\\[uxU]"),
     # At a key or value boundary even ! and && can start nodes. A shell case arm
     # has a command or ;; after its pattern, never an alias key's colon.
     "node property": re.compile(
         r'(?m)(?:^[ \t]*(?!\*(?:"[^"\n]*"\*)?\)[ \t]+(?:[a-z]+[ \t].*)?;;[ \t]*$)'
-        r'|(?:[:?\[{,]|(?:^|\s)-)[ \t]*)(?:!|[&*]\S)'
+        r'|(?:[:?\[{,]|(?:^|\s)-|^---)[ \t]*)(?:!|[&*]\S)'
         # Elsewhere allow shell "if !", "!=", "&&", case patterns and the final star of a quoted cron schedule.
         r'|\s(?:![^\s=]|&[^\s&]|\*[^\s")])'),
     "explicit key": re.compile(r"(?m)(?:^|[\s\[{,])\?(?:\s|$|[\[\]{},])"),
-    "quoted key": re.compile(r"""(?m)(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)(?:'[^'\n]*'|"[^"\n]*")[ \t]*:"""),
+    "quoted key": re.compile(r"""(?m)(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)(?:'[^'\n]*'|"(?:[^"\n]|\\\n)*")[ \t]*:"""),
     # YAML also breaks lines at these, which the line patterns above never see.
     "line break": re.compile("[\r\u0085\u2028\u2029]"),
+    # YAML separates tokens only with space and tab; Python's strip() also removes these, so a key could pass as
+    # a comment or padding.
+    "unicode space": re.compile("[^\\S \t\n\r\u0085\u2028\u2029]"),
 }
 
 
@@ -482,54 +731,270 @@ def refused(workflow):
     return [name for name, pattern in REFUSED.items() if pattern.search(workflow)]
 
 
-def step_fields(step):
-    """Read one plain block mapping step (docs/development.md, "Retried downloads"), or None for any other layout.
+class WorkflowScalar(str):
+    """Keep a scalar's spelling and layout for the literal checks (docs/development.md, "Retried downloads")."""
 
-    Deeper lines belong to the value, even when they look like run keys.
-    """
-    marker = re.match(r" +- +(?=\S)", step)
-    if not marker:
-        return None
-    indent = " " * marker.end()
-    fields = {}
-    key = None
-    for line in (indent + step[marker.end():]).splitlines():
-        # A comment no deeper than the keys cannot be part of a value; a deeper one stays with its value.
-        if line.lstrip().startswith("#") and len(line) - len(line.lstrip()) <= len(indent):
-            continue
-        if not line.startswith(indent):
-            return None
-        text = line[len(indent):]
-        if key and text.startswith(" "):
-            fields[key] += "\n" + text
-            continue
-        field = re.fullmatch(r"([a-z][a-z-]*):(?:[ \t]+(.*))?", text)
-        if not field:
-            return None
-        key = field[1]
-        if key in fields:
-            return None
-        fields[key] = field[2] or ""
-    return fields
+    def __new__(cls, node):
+        value = super().__new__(cls, node.value)
+        start = node.start_mark
+        value.one_line = start.line == node.end_mark.line
+        value.literal_block = node.style == "|" and start.buffer.startswith("|\n", start.index)
+        value.line = start.line
+        return value
+
+
+class WorkflowMapping(dict):
+    """Use the parser's source span for separate layout checks (docs/development.md, "What CI runs")."""
+
+    def __init__(self, node, fields):
+        super().__init__(fields)
+        start = node.start_mark
+        line = start.index - start.column
+        self.prefix = start.buffer[line:start.index]
+        self.lines = [s for s in start.buffer[line:node.end_mark.index].splitlines()
+                      if s.strip() and not s.lstrip().startswith("#")]
+
+
+class FlowMapping(WorkflowMapping):
+    """Identify inline mappings where the guard requires a block step."""
+
+
+class WorkflowConstructor(ruamel.yaml.constructor.SafeConstructor):
+    """Retain scalar and mapping styles without losing the safe loader's duplicate-key check."""
+
+    def construct_object(self, node, deep=False):
+        if isinstance(node, ruamel.yaml.nodes.ScalarNode):
+            # A run command such as true must stay shell text, not become a Python boolean.
+            return WorkflowScalar(node)
+        if isinstance(node, ruamel.yaml.nodes.MappingNode):
+            mapping = FlowMapping if node.flow_style else WorkflowMapping
+            return mapping(node, self.construct_mapping(node, deep=True))
+        return super().construct_object(node, deep=deep)
+
+
+class PlainKeyConstructor(WorkflowConstructor):
+    """Enforce the additional key spelling rules in docs/development.md, "Retried downloads"."""
+
+    def construct_mapping(self, node, deep=False):
+        for key, _ in node.value:
+            end = key.end_mark
+            if (not isinstance(key, ruamel.yaml.nodes.ScalarNode) or key.style or key.value == "<<"
+                    or "#" in key.value or end.buffer[end.index] != ":"):
+                raise ruamel.yaml.YAMLError(f"line {key.start_mark.line + 1}: expected a plain key followed by ':'")
+        return super().construct_mapping(node, deep=deep)
+
+
+def load_workflow(workflow, *, plain_keys=True):
+    """Load one document after the whole-file refusals (docs/development.md, "Retried downloads")."""
+    yaml = ruamel.yaml.YAML(typ="safe", pure=True)
+    yaml.Constructor = PlainKeyConstructor if plain_keys else WorkflowConstructor
+    yaml.allow_duplicate_keys = False
+    document = yaml.load(workflow)
+    if not isinstance(document, dict) or not isinstance(document.get("jobs"), dict):
+        raise ruamel.yaml.YAMLError("expected a jobs mapping")
+    if not all(isinstance(job, dict) for job in document["jobs"].values()):
+        raise ruamel.yaml.YAMLError("expected a mapping for each job")
+    return document
+
+
+def prefetch_document(workflow):
+    """Apply the whole-file refusals before loading one workflow (docs/development.md, "Retried downloads")."""
+    bad = refused(workflow)
+    if bad or re.search(r"\b(?:BASH_ENV|ENV|shell)\s*:", workflow):
+        raise ruamel.yaml.YAMLError("refused workflow setting: " + (", ".join(bad) or "shell or startup file"))
+    return load_workflow(workflow)
+
+
+def literal_settings(value, allowed):
+    """Only named settings with simple one-line values (docs/development.md, "Retried downloads")."""
+    return (isinstance(value, dict) and bool(value) and value.keys() <= allowed
+            and all(isinstance(item, WorkflowScalar) and item.one_line and re.fullmatch(r"[A-Za-z0-9_.-]+", item)
+                    for item in value.values()))
+
+
+def setup_action(fields):
+    """Only pinned setup actions with their own inputs may precede the fetch (docs/development.md, "Retried downloads")."""
+    if not fields.keys() <= {"name", "id", "if", "uses", "with"}:
+        return False
+    if not isinstance(fields["uses"], WorkflowScalar) or not fields["uses"].one_line:
+        return False
+    action = PINNED_ACTION.fullmatch(fields["uses"])
+    if not action or action[1] not in PREFETCH_INPUTS:
+        return False
+    return "with" not in fields or literal_settings(fields["with"], PREFETCH_INPUTS[action[1]])
 
 
 def go_setup(command):
     """Only literal setup commands may run before the retried fetch (docs/development.md, "Retried downloads").
 
-    A line the shell would join to the next one (an open quote, a trailing backslash) is refused.
+    Refuse printf -v after quote removal and lines with an open quote or an unescaped trailing backslash.
+    Accept the shellcheck install only as one complete block in the specified order.
     """
-    commands = command.splitlines()[1:] if command.startswith("|\n") else [command]
+    if not command or not (command.one_line or command.literal_block):
+        return False
+    commands = tuple(line.strip() for line in command.splitlines()) if command.literal_block else (command,)
+    if commands == SHELLCHECK_INSTALL:
+        return command.literal_block
+    if not commands:
+        return False
     for line in commands:
-        line = line.strip()
         try:
-            shlex.split(line)
+            words = shlex.split(line)
         except ValueError:
             return False
-        if line == "true" or line in SHELLCHECK_INSTALL:
+        if len(words) > 1 and words[0] == "printf" and words[1].startswith("-v"):
+            return False
+        if line == "true":
             continue
         if not re.fullmatch(r"""(?:echo|printf)(?: +[A-Za-z0-9_.,% '"\\-]+)?""", line):
             return False
     return True
+
+
+def shell_words(line):
+    """The words the shell runs from one command line, quotes and backslashes removed, or None when shlex
+    cannot split it. Operators such as ; && | stand as words of their own."""
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+# An expansion inside a word: ${...}, $(...) or $NAME.
+EXPANSION = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*")
+# More brace alternatives than this in one word fail closed.
+BRACE_LIMIT = 64
+
+
+def brace_alternatives(word):
+    """The words bash's brace expansion makes of one word ({a,b} and single-character {x..y}, innermost first),
+    or None past BRACE_LIMIT or for a stepped range {x..y..n}, which fails closed. A brace straight after $ is a
+    parameter expansion and is left alone (docs/development.md, "Retried downloads")."""
+    found, done = [word], []
+    while found:
+        current = found.pop()
+        brace = re.search(r"(?<!\$)\{([^{}]*)\}", current)
+        if brace and re.fullmatch(r"[^.]+\.\.[^.]+\.\..*", brace[1]):
+            return None
+        if brace and "," in brace[1]:
+            parts = brace[1].split(",")
+        elif brace and re.fullmatch(r"(.)\.\.(.)", brace[1]):
+            first, last = sorted((ord(brace[1][0]), ord(brace[1][-1])))
+            parts = [chr(code) for code in range(first, last + 1)]
+        elif brace:
+            # Braces that expand to nothing stay literal; hide them so the next search moves on.
+            found.append(current[:brace.start()] + "\0" + brace[1] + "\1" + current[brace.end():])
+            continue
+        else:
+            done.append(current)
+            continue
+        found.extend(current[:brace.start()] + part + current[brace.end():] for part in parts)
+        if len(found) + len(done) > BRACE_LIMIT:
+            return None
+    return [word.replace("\0", "{").replace("\1", "}") for word in done]
+
+
+def names_download_tool(word):
+    """Whether one shell word runs curl or wget. Each brace alternative of the word (brace_alternatives) is read
+    whole with every expansion dropped, and also cut at each expansion, since IFS splitting can make a command
+    of the text before one (c''url${IFS}URL). A piece counts when it is the bare name or a path ending in it,
+    after a leading $ is dropped, or a glob whose last part holds a letter, ? or [ and that the name would match."""
+    alternatives = brace_alternatives(word)
+    if alternatives is None:
+        return True
+    # The word whole, with only a leading $ and the braces of a ${NAME} dropped ($curl, ${curl}), as well as the
+    # pieces above.
+    return any(names_download_piece(piece) for alternative in alternatives
+               for piece in [re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", r"\1", alternative),
+                             EXPANSION.sub("", alternative), *EXPANSION.split(alternative)])
+
+
+def names_download_piece(word):
+    name = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)", "", word)
+    name = re.sub(r"^\$", "", name).rsplit("/", 1)[-1]
+    if name in ("curl", "wget"):
+        return True
+    # A glob whose last part is only * (*, dir/*, a case arm) names files, not a command, so a glob counts only
+    # when that last part holds a letter, a ? or a [ class.
+    glob = re.search(r"[*?\[]", name) and re.search(r"[a-z?\[]", name)
+    return bool(glob) and any(fnmatch.fnmatchcase(tool, name) for tool in ("curl", "wget"))
+
+
+def unresolved_shell(line, words):
+    """Whether a line holds a form whose words the guard cannot read: eval, sh -c or bash -c, a backquote outside
+    single quotes, or $'...' quoting. Each can build a command name from text the word test never sees."""
+    if "$'" in line or "`" in re.sub(r"'[^']*'", "", line):
+        return True
+    for index, word in enumerate(words):
+        if word == "eval":
+            return True
+        # Any later word on the line that is a short-flag group holding c counts (sh -e -c, sh -o pipefail -c),
+        # failing closed rather than parsing which words are option arguments.
+        if word.rsplit("/", 1)[-1] in ("sh", "bash") and any(
+                re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", later) for later in words[index + 1:]):
+            return True
+    return False
+
+
+# Words that end one command and start the next, reserved words a command may follow, and wrappers whose
+# following words (after any options and NAME=value words) are a command too (docs/development.md, "Retried
+# downloads").
+COMMAND_SEPARATOR = re.compile(r"[;|&()]+")
+RESERVED_WORDS = {"!", "{", "}", "if", "then", "elif", "else", "while", "until", "do", "time"}
+COMMAND_WRAPPERS = {"command", "builtin", "exec", "env", "nohup", "nice"}
+
+
+def expanded_command(words):
+    """Whether any command on the line is named by an expansion: a word holding $ where the shell looks for a
+    command, after any NAME=value prefixes, reserved words or wrappers. The shell runs whatever it spells
+    (c=cu; ${c}rl), so the guard cannot read it (docs/development.md, "Retried downloads")."""
+    start, wrapper = True, False
+    for word in words:
+        if COMMAND_SEPARATOR.fullmatch(word):
+            start, wrapper = True, False
+        elif not start or word in RESERVED_WORDS or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
+            continue
+        elif "$" in word:
+            return True
+        elif word in COMMAND_WRAPPERS:
+            wrapper = True
+        elif not (wrapper and word.startswith("-")):
+            start = wrapper = False
+    return False
+
+
+def shell_spelled_downloads(command):
+    """Problems with a run command's lines: any line shlex cannot split; any line holding eval, sh -c, bash -c,
+    a backquote or $'...' quoting; any line running a command named by an expansion (expanded_command); and
+    any line whose words name curl or wget (see names_download_tool) that is
+    not a recognised download line. These are examples the guard refuses, not every spelling the shell accepts;
+    any other built-up name is for review to refuse (docs/development.md, "Retried downloads")."""
+    problems = []
+    # The shell never continues a comment, so comment lines go before continuation lines are joined.
+    kept = "\n".join(line for line in command.split("\n") if not line.lstrip().startswith("#"))
+    for line in re.sub(r"\\\n", "", kept).split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        words = shell_words(line)
+        if words is None:
+            problems.append("run line the shell parser cannot split")
+            continue
+        if unresolved_shell(line, words):
+            problems.append("run line builds a command the guard cannot read")
+            continue
+        if expanded_command(words):
+            problems.append("run line runs a command named by an expansion")
+            continue
+        # Dropping ${...} and $(...) from the line first catches a name split by an empty expansion; a nested
+        # expansion this cannot drop cleanly leaves only the words above to check.
+        stripped = shell_words(re.sub(r"\$\{[^}]*\}|\$\([^)]*\)", "", line)) or []
+        named = any(names_download_tool(word) for word in words + stripped)
+        if named and not DOWNLOAD.match(line):
+            problems.append("download tool spelled in a form the guard does not recognise")
+    return problems
 
 
 class DownloadRetryTest(unittest.TestCase):
@@ -544,36 +1009,62 @@ class DownloadRetryTest(unittest.TestCase):
 
     def downloads(self, workflow):
         """Count fetches and flag missing retries or verification (docs/development.md, "Retried downloads")."""
-        found = 0
         raw = workflow.splitlines()
-        lines = [line.strip() for line in raw]
         unsafe = re.compile(r"continue-on-error|\bshell\s*:|\bset\b.*\+[A-Za-z]*e|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b")
-        bad = [line for line in lines if unsafe.search(line)]
+        bad = [line.strip() for line in raw if unsafe.search(line)]
         bad.extend(refused(workflow))
-        # Only the workflow's setup and extraction commands may precede a fetch.
-        # A conditional or here-document could otherwise hide the whole fetch/check pair.
-        start = None
+        count = len(DOWNLOAD.findall(workflow))
+        if bad:
+            return count, bad
+        try:
+            document = load_workflow(workflow)
+        except ruamel.yaml.YAMLError as error:
+            return count, [str(error)]
+        found = 0
+        for job in document["jobs"].values():
+            if not isinstance(job.get("steps", []), list):
+                return count, ["invalid job"]
+            for step in job.get("steps", []):
+                if not isinstance(step, dict) or not isinstance(step.get("run", ""), str):
+                    return count, ["invalid step"]
+                command = step.get("run")
+                if command:
+                    bad.extend(f"line {command.line + 1}: {problem}" for problem in shell_spelled_downloads(command))
+                if not command or not DOWNLOAD_TOOL.search(command):
+                    continue
+                if DOWNLOAD_TOOL.search(DOWNLOAD.sub("", command)):
+                    bad.append(f"line {command.line + 1}: unrecognised download command")
+                if not command.literal_block or raw[command.line] not in ("        run: |", "      - run: |"):
+                    bad.append(f"line {command.line + 1}: download outside run: |")
+                found += self.check_download_block(command, bad)
+        # Keep the raw count too. A quoted name could hold a convincing but never executed run block.
+        if count != found:
+            bad.append("download count differs from the literal run steps")
+        return found, bad
+
+    def check_download_block(self, command, bad):
+        """Check the commands in a single parsed run block (docs/development.md, "Retried downloads")."""
+        lines = [line.strip() for line in command.split("\n")]
+        found = start = 0
         errexit = False
         for number, line in enumerate(lines):
-            if line and not raw[number].startswith(" " * 9):
-                header = raw[number] in ("        run: |", "      - run: |")
-                start = number + 1 if header else None
-                errexit = False
-            if line == "set -euo pipefail" and start is not None:
+            if line == "set -euo pipefail":
                 errexit = True
-            if DOWNLOAD.match(line):
-                found += 1
-                # The URL must end the command. A shell list can return success before sha256sum runs.
-                fetch = re.fullmatch(r"curl --retry 3 --retry-delay 5 --retry-all-errors "
-                                     r"--connect-timeout 30 --max-time 300 -fsSLo (([a-z]+)\.tar\.[a-z]+) "
-                                     r'"https://(?:[\w./-]|\$\{[A-Z_]+\})+"', line)
-                check = fetch and 'echo "${{{}_SHA256}}  {}" | sha256sum -c -'.format(fetch[2].upper(), fetch[1])
-                before = {cmd for cmd in lines[start:number] if cmd and not cmd.startswith("#")}
-                verified = fetch and number + 1 < len(lines) and lines[number + 1] == check
-                if not errexit or before - DOWNLOAD_SETUP or not verified:
-                    bad.append(line)
-                start = number + 2
-        return found, bad
+            if not DOWNLOAD.match(line):
+                continue
+            found += 1
+            # The URL must end the command. A shell list can return success before sha256sum runs.
+            fetch = re.fullmatch(r"curl --retry 3 --retry-delay 5 --retry-all-errors "
+                                 r"--connect-timeout 30 --max-time 300 -fsSLo (([a-z]+)\.tar\.[a-z]+) "
+                                 r'"https://(?:[\w./-]|\$\{[A-Z_]+\})+"', line)
+            check = fetch and 'echo "${{{}_SHA256}}  {}" | sha256sum -c -'.format(fetch[2].upper(), fetch[1])
+            # A conditional or here-document could otherwise hide the whole fetch/check pair.
+            before = {cmd for cmd in lines[start:number] if cmd and not cmd.startswith("#")}
+            verified = fetch and number + 1 < len(lines) and lines[number + 1] == check
+            if not errexit or before - DOWNLOAD_SETUP or not verified:
+                bad.append(line)
+            start = number + 2
+        return found
 
     def test_the_guard_reads_both_workflow_extensions(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -604,6 +1095,7 @@ class DownloadRetryTest(unittest.TestCase):
           echo "${EXAMPLE_SHA256}  example.tar.gz" | sha256sum -c -
 """ % fetch
         self.assertEqual(self.downloads(workflow), (1, []))
+        self.assertTrue(self.downloads(workflow + '          "wget" https://example.org/file\n')[1])
         for changed in (fetch + " && exit 0", fetch + " || true", fetch + "; exit 0",
                         "exit 0\n          " + fetch):
             with self.subTest(changed=changed):
@@ -615,8 +1107,117 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertTrue(self.downloads(hidden)[1])
         self.assertTrue(self.downloads(workflow.replace("run: |", "run: >"))[1])
 
+    def test_unrecognised_download_commands_are_refused(self):
+        for tool in ("curl", "wget"):
+            for command in (rf'"{tool}\thttps://example.org/file"', f"\"'{tool}' https://example.org/file\"",
+                            f"echo done && {tool} https://example.org/file"):
+                with self.subTest(command=command):
+                    workflow = self.TOOLS + f"      - run: {command}\n"
+                    self.assertTrue(self.downloads(workflow)[1])
+
+    def test_shell_spellings_of_a_download_tool_are_refused(self):
+        # The shell removes quotes and backslashes before it runs a word, so each of these runs the tool.
+        for tool in ("curl", "wget"):
+            for spelling in (f"{tool[0]}''{tool[1:]}", f"{tool[:2]}\\{tool[2:]}", f'"{tool[:2]}"{tool[2:]}',
+                             f"'{tool}'", f"\\{tool}", f"command {tool}", f"env {tool}", f"/usr/bin/{tool}",
+                             f"$'{tool}'", f"exec {tool[0]}''{tool[1:]}", f"true; {tool[0]}\"\"{tool[1:]}",
+                             f"$'\\{ord(tool[0]):o}{tool[1:]}'", f"/usr/bin/{tool[:3]}?", f"/usr/bin/[{tool[0]}]{tool[1:]}",
+                             f"eval {tool[0]}\\\\{tool[1:]}", f"bash -c \"{tool[0]}''{tool[1:]}\"", f"sh -c '{tool[0]}\"\"{tool[1:]}'",
+                             f"`{tool[0]}''{tool[1:]}", f"{tool[:2]}${{Z}}{tool[2:]}", f"{tool[:2]}$(){tool[2:]}"):
+                with self.subTest(spelling=spelling):
+                    workflow = self.TOOLS + f"      - run: |\n          {spelling} https://example.org/file\n"
+                    self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_comment_ending_in_a_backslash_does_not_hide_the_next_line(self):
+        # The shell never continues a comment, so the second line runs the tool.
+        workflow = self.TOOLS + "      - run: |\n          # note \\\n          c''url https://example.org/file\n"
+        self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_letter_free_glob_that_matches_a_download_tool_is_refused(self):
+        for line in ("/usr/bin/???? https://example.org/file", '"$d"/???? https://example.org/file'):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_ordinary_globs_are_not_taken_for_a_download_tool(self):
+        # A folder glob names files, not a command, so it must not read as a disguised curl or wget.
+        for line in ("cp build/* dest/", "sha256sum dist/*", 'rm -rf "$tmp"/*', "for f in dist/*; do true; done"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertEqual(self.downloads(workflow)[1], [])
+
+    def test_a_shell_c_flag_after_other_flags_is_refused(self):
+        for line in ("bash -e -c \"c''url https://example.org/file\"", "sh -eu -xc 'c\"\"url https://example.org/file'",
+                     "bash -o pipefail -c \"c''url https://example.org/file\"",
+                     "sh -O extglob -c 'c\"\"url https://example.org/file'"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_command_named_by_an_expansion_is_refused(self):
+        # The shell runs whatever an expansion in command position spells, after any NAME=value prefixes.
+        for line in ("c=cu; ${c}rl https://example.org/file", "c=cu; X=1 ${c}rl https://example.org/file",
+                     "X=1 c''url https://example.org/file", 'c=cu; "${c}rl" https://example.org/file',
+                     "$(printf cu)rl https://example.org/file", "if true; then $c https://example.org/file; fi",
+                     "env X=1 $c https://example.org/file", "true && $c https://example.org/file"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_variable_named_after_a_download_tool_is_refused_wherever_it_stands(self):
+        # A wrapper's option arguments end the command-position scan, so the word itself must still be read.
+        for line in ("timeout 10 $curl https://example.org/file", "sudo $curl https://example.org/file",
+                     "xargs $wget < f", "timeout 10 ${curl} https://example.org/file"):
+            with self.subTest(line=line):
+                # The word check on its own, apart from the raw-text count that also sees these names.
+                self.assertTrue(shell_spelled_downloads(line))
+
+    def test_a_brace_expansion_that_names_a_download_tool_is_refused(self):
+        for line in ("{c''url,https://example.org/file}", "{cu,}rl https://example.org/file",
+                     "c{u,x}rl https://example.org/file", "{c..c}url https://example.org/file",
+                     "{c{u,}rl,x} https://example.org/file", "{w''get,https://example.org/file}",
+                     "{c..c..1}url https://example.org/file", "{a..z..2}url https://example.org/file"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_word_split_by_an_expansion_that_names_a_download_tool_is_refused(self):
+        # IFS splitting turns one word into a command and its arguments.
+        for line in ("c''url${IFS}https://example.org/file", "c''url$IFS'https://example.org/file'",
+                     "w''get${IFS}https://example.org/file"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_ordinary_braces_and_expansions_are_not_taken_for_a_download_tool(self):
+        for line in ("mv a.{txt,bak} dest/", "cp f{,.orig} dest/", 'echo "${HOME}/x" > "$tmp/y"',
+                     'X=1 make lint', 'test "$EVENT_NAME" = push', "echo ${{ matrix.shard }}"):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertEqual(self.downloads(workflow)[1], [])
+
+    def test_a_run_line_the_shell_parser_cannot_split_is_refused(self):
+        for line in ("echo 'unterminated", 'echo "unterminated'):
+            with self.subTest(line=line):
+                workflow = self.TOOLS + f"      - run: |\n          {line}\n"
+                self.assertTrue(self.downloads(workflow)[1])
+
+    def test_a_download_must_belong_to_a_literal_run_step(self):
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        header = "      - name: Install pinned shellcheck\n"
+        self.assertEqual(workflow.count(header), 1)
+        for step in ("      - run: 'curl https://example.com'\n", '      - run: "wget https://example.com"\n',
+                     "      - run: >-\n          curl https://example.com\n"):
+            with self.subTest(step=step):
+                self.assertTrue(self.downloads(workflow.replace(header, step + header))[1])
+        # The same indented commands in a step name are not a download.
+        fake = workflow.replace(header, "      - name: 'Install pinned shellcheck\n").replace(
+            "      - name: Download Go modules and pinned tools\n",
+            "          done'\n        run: true\n      - name: Download Go modules and pinned tools\n")
+        self.assertTrue(self.downloads(fake)[1])
+
     def test_each_download_block_requires_errexit_and_the_default_shell(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         step = "      - name: Install pinned shellcheck\n"
         setup = "        run: |\n          set -euo pipefail\n"
         self.assertIn(step, workflow)
@@ -633,14 +1234,14 @@ class DownloadRetryTest(unittest.TestCase):
         self.assertTrue(self.downloads(workflow.replace(setup, "        run: |\n"))[1])
 
     def test_a_bare_tag_cannot_hide_the_linter_shell(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         step = "      - name: Install pinned linters\n"
         self.assertEqual(workflow.count(step), 1)
         changed = workflow.replace(step, step + "        ! 'shell': bash -n {0}\n")
         self.assertEqual(self.downloads(changed), (3, ["node property"]))
 
     def test_a_unicode_line_break_cannot_hide_the_linter_shell(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         step = "      - name: Install pinned linters\n"
         self.assertEqual(workflow.count(step), 1)
         for separator in ("\u0085", "\u2028", "\u2029", "\r"):
@@ -661,14 +1262,14 @@ class DownloadRetryTest(unittest.TestCase):
         self.assertEqual(refused("      - run: |\n          if ! cmd; then exit 1; fi\n"), [])
 
     def test_a_punctuation_alias_cannot_supply_the_linter_shell_key(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         step = "      - name: Install pinned linters\n"
         self.assertEqual(workflow.count(step), 1)
         changed = workflow.replace(step, "      - name: &.s shell\n        *.s : bash -n {0}\n")
         self.assertEqual(self.downloads(changed), (3, ["node property"]))
 
     def test_a_wider_step_layout_cannot_hide_a_shell_override(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         start = workflow.index("  workflow-and-shell-lint:\n")
         end = re.compile(r"(?m)^  [a-z]").search(workflow, start + 1).start()
         lint = workflow[start:end]
@@ -676,7 +1277,7 @@ class DownloadRetryTest(unittest.TestCase):
         wide = lint.replace("      - ", "     -  ")
         hidden = wide.replace("     -  name: Install pinned linters\n",
                               "     -  name: Install pinned linters\n        \"sh\\u0065ll\": bash -n {0}\n")
-        # Step layout is not read: a wider layout passes, and only a shell override could change the download.
+        # A wider step dash leaves the literal run header in place.
         self.assertEqual(self.downloads(workflow[:start] + wide + workflow[end:]), (3, []))
         self.assertTrue(self.downloads(workflow[:start] + hidden + workflow[end:])[1])
 
@@ -700,6 +1301,7 @@ class DownloadRetryTest(unittest.TestCase):
                          "    steps: [? run: echo ready]\n", "      - {name: lint,? run: echo ready}\n",
                          '    env: { ? "defau\\\n      lts": {}}\n'],
         "quoted key": ["        'shell': bash\n", '      - "run": echo ready\n', "    env: {'id': x}\n",
+                       '    env: {"B\\\n      ASH_ENV": scripts/setup.sh}\n',
                        '"defaults": {}\n'.replace("defaults", "jobs")],
     }
 
@@ -710,8 +1312,8 @@ class DownloadRetryTest(unittest.TestCase):
                     self.assertEqual(refused(repro), [name])
 
     def test_every_workflow_is_refused_for_any_unreadable_form(self):
-        ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        mutation = (ROOT / ".github/workflows/mutation.yml").read_text()
+        ci = read_workflow(ROOT / ".github/workflows/ci.yml")
+        mutation = read_workflow(ROOT / ".github/workflows/mutation.yml")
         for path in workflow_paths():
             with self.subTest(file=path.name):
                 self.assertEqual(refused(read_workflow(path)), [])
@@ -724,20 +1326,20 @@ class DownloadRetryTest(unittest.TestCase):
                     self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
 
     def test_quoted_values_outside_download_settings_are_accepted(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         for old, new in (("branches: [main]", "branches: [main, \"release/*\"]"),
                          ("branches: [main]", "branches:\n      - 'main'"),
                          ("  GOTOOLCHAIN: local\n", "  GOTOOLCHAIN: \"local\"\n")):
             with self.subTest(new=new):
                 self.assertEqual(workflow.count(old), 1)
                 self.assertEqual(self.downloads(workflow.replace(old, new)), (3, []))
-        mutation = (ROOT / ".github/workflows/mutation.yml").read_text()
+        mutation = read_workflow(ROOT / ".github/workflows/mutation.yml")
         quoted = mutation.replace("  GOTOOLCHAIN: local\n", "  GOTOOLCHAIN: \"local\"\n")
         self.assertEqual(self.downloads(quoted), (0, []))
         self.assertTrue(self.has_go_prefetch(quoted, "mutation", "make mutation"))
 
     def test_the_go_prefetch_job_cannot_inherit_a_shell_override(self):
-        workflow = (ROOT / ".github/workflows/mutation.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
         job = "  mutation:\n"
         self.assertEqual(workflow.count(job), 1)
         for defaults in ("defaults: {run: {\"sh\\u0065ll\": 'bash -n {0}'}}", "defaults: {run: {? shell : 'bash -n {0}'}}",
@@ -754,7 +1356,7 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertFalse(self.has_go_prefetch(workflow.replace(heading, replacement), "mutation", "make mutation"))
 
     def test_an_ignored_checksum_failure_is_found(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         check = 'echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -\n'
         self.assertEqual(workflow.count(check), 1)
         step = "      - name: Install pinned shellcheck\n"
@@ -777,54 +1379,214 @@ class DownloadRetryTest(unittest.TestCase):
                 self.assertIn(old, workflow)
                 self.assertNotEqual(self.downloads(workflow.replace(old, new))[1], [])
 
-    def test_every_pip_install_retries_and_requires_hashes(self):
+    def test_every_pip_download_and_install_retries_and_requires_hashes(self):
         for path, pattern in (("scripts/ruff/ruff.sh", r"-m pip install"),
+                              ("scripts/ci-jobs/run.sh", r"-m pip download"),
+                              ("scripts/ci-jobs/run.sh", r"-m pip install"),
                               ("scripts/mutation/run.py", r'"pip", "install"')):
-            with self.subTest(path=path):
+            with self.subTest(path=path, pattern=pattern):
                 text = (ROOT / path).read_text()
+                self.assertRegex(text, pattern)
                 start = re.search(pattern, text).start()
                 command = text[start:start + 250]
                 self.assertRegex(command, r'--retries(", "| )5\b')
                 self.assertIn("--require-hashes", command)
 
+    def test_a_tampered_cache_is_refused_even_at_the_pinned_version(self):
+        version = ruamel.yaml.__version__
+        key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "requirements.txt").write_text(requirements)
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            cache = Path(folder, f"ruamel-yaml-{version}-{key}")
+            (cache / "ruamel").mkdir(parents=True)
+            (cache / "ruamel/yaml.py").write_text(f"__version__ = '{version}'\n")
+            (cache / f"ruamel_yaml-{version}-py3-none-any.whl").write_bytes(b"tampered")
+            run = subprocess.run(["sh", runner], env=dict(os.environ, TI_TOOLS_CACHE=folder,
+                                 PIP_NO_INDEX="1", PIP_FIND_LINKS=""), capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("SHA-256 mismatch", run.stderr)
+
+    def test_an_oversized_cached_wheel_is_refused_before_it_is_read(self):
+        version = ruamel.yaml.__version__
+        key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "requirements.txt").write_text(requirements)
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            cache = Path(folder, f"ruamel-yaml-{version}-{key}")
+            cache.mkdir()
+            with open(cache / f"ruamel_yaml-{version}-py3-none-any.whl", "wb") as wheel:
+                wheel.truncate(1024 * 1024 + 1)
+            run = subprocess.run(["sh", runner], env=dict(os.environ, TI_TOOLS_CACHE=folder,
+                                 PIP_NO_INDEX="1", PIP_FIND_LINKS=""), capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("larger than 1048576 bytes", run.stderr)
+            self.assertNotIn("SHA-256 mismatch", run.stderr)
+
+    def test_a_cached_wheel_that_is_a_device_is_refused_before_it_is_read(self):
+        # /dev/zero reports size 0 and never ends; it is a device, so it is refused before any read.
+        version = ruamel.yaml.__version__
+        key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "requirements.txt").write_text(requirements)
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            cache = Path(folder, f"ruamel-yaml-{version}-{key}")
+            cache.mkdir()
+            (cache / f"ruamel_yaml-{version}-py3-none-any.whl").symlink_to("/dev/zero")
+            run = subprocess.run(["sh", runner], env=dict(os.environ, TI_TOOLS_CACHE=folder,
+                                 PIP_NO_INDEX="1", PIP_FIND_LINKS=""), capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("is not a regular file", run.stderr)
+            self.assertNotIn("SHA-256 mismatch", run.stderr)
+
+    def test_a_cached_wheel_that_reads_longer_than_its_size_is_refused(self):
+        # A file can grow after its size is checked, so the read itself is bounded. The check runs run.sh's own
+        # wheel-reading code with fstat reporting the size it had before growing.
+        script = Path(__file__).with_name("run.sh").read_text()
+        code = re.search(r"(?s)\$tmp\" <<'PY'\n(.*?)\nPY\n", script)[1]
+        harness = ("import os, sys\nreal = os.fstat\n"
+                   "def fstat(fd):\n    found = real(fd)\n"
+                   "    return os.stat_result((found.st_mode, *found[1:6], 0, *found[7:]))\n"
+                   "os.fstat = fstat\nexec(compile(sys.stdin.read(), 'run.sh', 'exec'))\n")
+        with tempfile.TemporaryDirectory() as folder:
+            wheel = Path(folder, "ruamel_yaml-0-py3-none-any.whl")
+            with open(wheel, "wb") as file:
+                file.truncate(1024 * 1024 + 1)
+            run = subprocess.run([sys.executable, "-I", "-S", "-c", harness, str(wheel), "0" * 64, folder],
+                                 input=code, capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("larger than 1048576 bytes", run.stderr)
+            self.assertNotIn("SHA-256 mismatch", run.stderr)
+
+    def test_a_cached_wheel_that_is_not_a_regular_file_is_refused_without_waiting_on_it(self):
+        # Opening a FIFO for reading blocks until a writer comes, with no deadline.
+        version = ruamel.yaml.__version__
+        key = subprocess.check_output(["cksum"], input=requirements, text=True).split()[0]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "requirements.txt").write_text(requirements)
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            cache = Path(folder, f"ruamel-yaml-{version}-{key}")
+            cache.mkdir()
+            fifo = cache / f"ruamel_yaml-{version}-py3-none-any.whl"
+            os.mkfifo(fifo)
+            run = subprocess.Popen(["sh", runner], env=dict(os.environ, TI_TOOLS_CACHE=folder, PIP_NO_INDEX="1",
+                                   PIP_FIND_LINKS=""), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                _, stderr = run.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                # Release the blocked reader with an empty write end so nothing is left running.
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+                run.communicate()
+                self.fail("run.sh blocked opening a FIFO at the cached wheel path")
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("is not a regular file", stderr)
+
+    def test_a_cold_cache_installs_from_the_wheel_folder_without_a_network(self):
+        # TI_WHEEL_DIR (docs/development.md, "Retried downloads"): a synthetic
+        # wheel and pin, the real pip, and an index URL nothing answers.
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "run.sh")
+            runner.write_bytes(Path(__file__).with_name("run.sh").read_bytes())
+            Path(folder, "test_ci_jobs.py").write_text(
+                "import unittest\nclass Example(unittest.TestCase):\n    def test_example(self): pass\n")
+            wheels, empty = Path(folder, "wheels"), Path(folder, "empty")
+            wheels.mkdir()
+            empty.mkdir()
+            wheel = wheels / "ruamel_yaml-0.0.1-py3-none-any.whl"
+            info = "ruamel_yaml-0.0.1.dist-info"
+            with zipfile.ZipFile(wheel, "w") as z:
+                z.writestr("ruamel/yaml/__init__.py", "__version__ = '0.0.1'\n")
+                z.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: ruamel.yaml\nVersion: 0.0.1\n")
+                z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+                z.writestr(f"{info}/RECORD", "")
+            digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+            Path(folder, "requirements.txt").write_text(f"ruamel.yaml==0.0.1 \\\n    --hash=sha256:{digest}\n")
+
+            def run(cache, source):
+                return subprocess.run(["sh", runner], capture_output=True, text=True, env=dict(
+                    os.environ, PIP_CONFIG_FILE=os.devnull, PIP_INDEX_URL="http://127.0.0.1:9/simple",
+                    PIP_RETRIES="0", PIP_NO_INDEX="0", TI_TOOLS_CACHE=str(Path(folder, cache)),
+                    TI_WHEEL_DIR=str(source)))
+
+            done = run("cache", wheels)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            # pip only warns about an index it cannot reach: none was asked.
+            for trace in ("127.0.0.1", "Retrying", "/simple/"):
+                self.assertNotIn(trace, done.stderr)
+            relative = run("cache-relative", "wheels")
+            self.assertNotEqual(relative.returncode, 0)
+            self.assertIn("TI_WHEEL_DIR must be an absolute path", relative.stderr)
+            refused = run("cache-empty", empty)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("holds no ruamel.yaml 0.0.1 wheel", refused.stderr)
+
+    def test_ci_jobs_requires_the_pinned_parser_even_when_run_directly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for version in (None, "0.0.0"):
+                with self.subTest(version=version):
+                    if version:
+                        package = Path(folder, "ruamel")
+                        package.mkdir()
+                        (package / "yaml.py").write_text(f"__version__ = '{version}'\n")
+                    run = subprocess.run([sys.executable, "-S", "-c", "import test_ci_jobs"],
+                                         cwd=Path(__file__).parent, env=dict(os.environ, PYTHONPATH=folder),
+                                         capture_output=True, text=True)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("make ci-jobs-test", run.stderr)
+
     def has_go_prefetch(self, workflow, job, first_use):
         """Require an unconditional download before first use (docs/development.md, "Retried downloads")."""
-        # Comment-looking lines stay: inside a run block they are commands (step_fields drops the real comments).
-        lines = [line for line in jobs(workflow, comments=True)[job] if line.strip()]
-        if lines.count("    steps:") != 1:
+        try:
+            document = prefetch_document(workflow)
+        except ruamel.yaml.YAMLError:
             return False
-        # Every job must be one the guard can split out, or a later job's steps could stand for this one's.
-        section = workflow.split("\njobs:\n", 1)[1].splitlines()
-        # jobs must be the last top-level key, or a later key's text could stand for this job's steps.
-        if any(line[:1] not in ("", " ", "#") for line in section):
+        return self.prefetch_before_use(document, job, first_use)
+
+    def prefetch_before_use(self, document, job, first_use):
+        """Check the selected job's inherited settings and ordered steps (docs/development.md, "Retried downloads")."""
+        job_fields = document["jobs"].get(job)
+        if job_fields is None or "container" in job_fields:
             return False
-        if any(re.match(r"  \S", line) and not re.fullmatch(r"  ([a-z0-9-]+):", line)
-               and not line.lstrip().startswith("#") for line in section):
-            return False
-        if refused(workflow):
-            return False
-        body = "\n".join(lines[lines.index("    steps:") + 1:])
-        marker = re.search(r"(?m)^ {4,}-", body)
-        if not marker or any(not line.lstrip().startswith("#") for line in body[:marker.start()].splitlines()):
+        for scope in (document, job_fields):
+            if not all(re.fullmatch(r"[a-z][a-z-]*", key) for key in scope):
+                return False
+            if "env" in scope and not literal_settings(scope["env"], PREFETCH_ENV):
+                return False
+        steps = job_fields.get("steps")
+        if not isinstance(steps, list):
             return False
         fetched = False
-        for step in re.split(r"(?m)(?=^" + marker[0] + ")", body)[1:]:
-            fields = step_fields(step)
-            if not fields:
+        for fields in steps:
+            if not isinstance(fields, dict) or isinstance(fields, FlowMapping):
                 return False
-            if "run" not in fields:
-                if "uses" not in fields:
+            if len(fields.keys() & {"run", "uses"}) != 1:
+                return False
+            if "uses" in fields:
+                if not fetched and not setup_action(fields):
                     return False
                 continue
             command = fields["run"]
+            if not isinstance(command, WorkflowScalar):
+                return False
             if not fetched:
                 if command == "./scripts/go-mod-download.sh" and fields.keys() <= {"name", "run"}:
                     fetched = True
-                elif not go_setup(command):
+                elif not fields.keys() <= {"name", "run", "id", "if"} or not go_setup(command):
                     return False
                 continue
-            command = re.sub(r"[ \t]+#.*$", "", command).strip()
-            target = RUN.fullmatch(command)
+            target = RUN.fullmatch(command.strip())
             if target and "make " + target[1] == first_use:
                 return True
             if not target and re.search(r"\bmake\b", command):
@@ -844,6 +1606,21 @@ jobs:
 """
         self.assertFalse(self.has_go_prefetch(workflow, "tools", "make mutation"))
 
+    def test_a_multiline_job_name_cannot_supply_the_prefetch(self):
+        workflow = """name: Tools
+jobs:
+  mutation:
+   runs-on: ubuntu-24.04
+   steps:
+     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+     - run: make mutation
+   name: |
+    steps:
+      - run: ./scripts/go-mod-download.sh
+      - run: make mutation
+"""
+        self.assertFalse(self.has_go_prefetch(workflow, "mutation", "make mutation"))
+
     def test_a_key_after_the_jobs_cannot_supply_the_prefetch(self):
         workflow = """name: Tools
 jobs:
@@ -857,6 +1634,164 @@ run-name: |
       - run: make mutation
 """
         self.assertFalse(self.has_go_prefetch(workflow, "tools", "make mutation"))
+
+    TOOLS = """name: Tools
+jobs:
+  tools:
+    steps:
+      - run: ./scripts/go-mod-download.sh
+      - run: make mutation
+"""
+
+    def test_go_prefetch_refuses_crlf_in_a_workflow_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "tools.yml")
+            path.write_bytes(self.TOOLS.replace("\n", "\r\n").encode())
+            self.assertFalse(self.has_go_prefetch(read_workflow(path), "tools", "make mutation"))
+
+    def test_go_prefetch_refuses_shell_startup_keys(self):
+        # The whole-file startup check covers even comments (docs/development.md, "Retried downloads").
+        for key in ("BASH_ENV", "ENV"):
+            for setting in (f"env:\n          {key}: scripts/setup.sh", f"env:\n          {key} : scripts/setup.sh",
+                            f"# {key}: scripts/setup.sh", f"# {key} : scripts/setup.sh"):
+                with self.subTest(setting=setting):
+                    changed = self.TOOLS + "        " + setting + "\n"
+                    self.assertEqual(refused(changed), [])
+                    control = changed.replace(key, "READY")
+                    self.assertEqual(self.has_go_prefetch(control, "tools", "make mutation"),
+                                     setting.startswith("#") or " :" not in setting)
+                    self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_go_prefetch_refuses_a_job_container(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        job = "  mutation:\n"
+        self.assertEqual(workflow.count(job), 1)
+        for container in ("    container:\n      image: ubuntu:24.04\n      env:\n        PATH: ./bin:/usr/bin:/bin\n",
+                          "    container: {image: ubuntu:24.04, env: {PATH: ./bin}}\n"):
+            with self.subTest(container=container):
+                changed = workflow.replace(job, job + container)
+                self.assertEqual(refused(changed), [])
+                self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_go_prefetch_allows_only_literal_inherited_settings(self):
+        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - run: true")
+        for entry in ("${{ 'BASH_ENV' }}: scripts/setup.sh", "PATH: bin", "PATH: './bin:/usr/bin:/bin'",
+                      "BASH_FUNC_true%%: () { ./scripts/setup.sh; }", "SHELLOPTS: xtrace",
+                      "PS4: debug", "PS4: $(./scripts/setup.sh)", "RUNNER_TEMP: .", "OTHER_VERSION: 1",
+                      "GOTOOLCHAIN: ${{ vars.TOOLCHAIN }}"):
+            for heading, indent in (("name: Tools", ""), ("  tools:", "    ")):
+                for env in ("env: {COVERAGE_MIN: 80.0, " + entry + "}",
+                            "env:\n  COVERAGE_MIN: 80.0\n  " + entry):
+                    with self.subTest(heading=heading, env=env):
+                        setting = indent + env.replace("\n", "\n" + indent)
+                        changed = workflow.replace(heading, heading + "\n" + setting)
+                        self.assertEqual(refused(changed), [])
+                        self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_go_prefetch_accepts_literal_inherited_settings(self):
+        workflow = self.TOOLS.replace("jobs:", "env: {GOTOOLCHAIN: local, COVERAGE_MIN: '80.0'}\njobs:")
+        workflow = workflow.replace("  tools:", "  tools:\n    env:\n      SHELLCHECK_VERSION: 0.11.0")
+        self.assertTrue(self.has_go_prefetch(workflow, "tools", "make mutation"))
+
+    def test_go_prefetch_ignores_whole_line_comments_in_settings(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for old, new in (("    steps:", "    env:\n      # note\n      GOTOOLCHAIN: local\n    steps:"),
+                         ("        with:\n          persist-credentials: false",
+                          "        with:\n          # note\n          persist-credentials: false"),
+                         ("env:\n  GOTOOLCHAIN: local", "env:\n  # note\n  GOTOOLCHAIN: local")):
+            with self.subTest(new=new):
+                self.assertEqual(workflow.count(old), 1)
+                changed = workflow.replace(old, new)
+                self.assertTrue(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_go_prefetch_refuses_dynamic_env_mappings(self):
+        for env in ("env: ${{ fromJSON(vars.SETTINGS) }}", "env : {PATH: ./bin}",
+                    "${{ 'env' }}: {PATH: ./bin}"):
+            for heading, indent in (("name: Tools", ""), ("  tools:", "    ")):
+                with self.subTest(heading=heading, env=env):
+                    changed = self.TOOLS.replace(heading, heading + "\n" + indent + env)
+                    self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_go_prefetch_limits_setup_run_keys(self):
+        setup = "    steps:\n      - name: Ready\n        id: ready\n        if: success()\n        run: true"
+        self.assertTrue(self.has_go_prefetch(self.TOOLS.replace("    steps:", setup), "tools", "make mutation"))
+        for key in ("env: {READY: yes}", "working-directory: scripts", "shell: bash", "continue-on-error: true"):
+            with self.subTest(key=key):
+                changed = self.TOOLS.replace("    steps:", setup + "\n        " + key)
+                self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_go_prefetch_requires_pinned_remote_actions(self):
+        sha = "0123456789abcdefABCD" * 2
+        pinned = "actions/checkout@" + sha
+        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - uses: ACTION")
+        self.assertTrue(self.has_go_prefetch(workflow.replace("ACTION", pinned + " # v1"), "tools", "make mutation"))
+        for action in ("./.github/actions/setup", "./setup@" + sha, "../setup@" + sha, "docker://tools",
+                       "actions/checkout", "actions/checkout@v1", "actions/checkout/subdir@" + sha, pinned[:-1],
+                       pinned + "0", pinned[:-1] + "g", pinned + " # v1\n          more"):
+            with self.subTest(action=action):
+                self.assertFalse(self.has_go_prefetch(workflow.replace("ACTION", action), "tools", "make mutation"))
+
+    def test_go_prefetch_limits_setup_actions_and_inputs(self):
+        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - uses: ACTION")
+        checkout = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+        script = "actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea"
+        for action in (script, script + "\n        with:\n          script: require('./scripts/setup.js')()",
+                       checkout + "\n        with:\n          path: scripts",
+                       checkout + "\n        with: {persist-credentials: false, cache: true}",
+                       checkout + "\n        with: ${{ fromJSON(vars.INPUTS) }}",
+                       checkout + "\n        env: {GOTOOLCHAIN: local}",
+                       checkout + "\n        continue-on-error: true"):
+            with self.subTest(action=action):
+                changed = workflow.replace("ACTION", action)
+                self.assertEqual(refused(changed), [])
+                self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_setup_python_version_before_the_fetch_must_be_a_one_line_literal(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for value, accepted in (("3.12.8", True), (">-\n            3.10", False), ("${{ '3.10' }}", False)):
+            with self.subTest(value=value):
+                changed, count = re.subn(r"(?m)^          python-version: .*",
+                                         f"          python-version: {value}", workflow)
+                self.assertEqual(count, 1)
+                self.assertEqual(self.has_go_prefetch(changed, "mutation", "make mutation"), accepted)
+
+    def test_go_prefetch_requires_plain_steps_through_first_use(self):
+        flow = "      - {name: Ready, run: echo ready}\n"
+        use = "      - run: make mutation\n"
+        self.assertTrue(self.has_go_prefetch(self.TOOLS + "      - name: Ready\n        run: echo ready\n", "tools",
+                                             "make mutation"))
+        for step in (flow, flow + use, "      - {run: make mutation}\n",
+                     "      - uses: ./setup\n        run: make mutation\n"):
+            with self.subTest(step=step):
+                self.assertFalse(self.has_go_prefetch(self.TOOLS.replace(use, step), "tools", "make mutation"))
+
+    def test_go_prefetch_refuses_printf_assignments(self):
+        workflow = self.TOOLS.replace("    steps:", "    steps:\n      - run: COMMAND")
+        for command in ("printf -v RUNNER_TEMP .", "printf '-v' NAME ready", r"printf -\v NAME ready",
+                        "printf -vNAME ready", "|\n          printf -v RUNNER_TEMP .\n"
+                        '          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"'):
+            with self.subTest(command=command):
+                self.assertFalse(self.has_go_prefetch(workflow.replace("COMMAND", command), "tools", "make mutation"))
+
+    def test_go_prefetch_requires_one_ordered_shellcheck_block(self):
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        move = '          mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/\n'
+        path = '          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"\n'
+        self.assertEqual(workflow.count(move + path), 1)
+        for replacement in (path + move, move, move + "          echo ready\n" + path,
+                            move + "      - run: |\n" + path, move + path + path):
+            with self.subTest(replacement=replacement):
+                changed = workflow.replace(move + path, replacement)
+                self.assertFalse(self.has_go_prefetch(changed, "go-amd64", "make check-main"))
+        redirect = self.TOOLS.replace("    steps:\n", "    steps:\n      - run: |\n" + path)
+        self.assertFalse(self.has_go_prefetch(redirect, "tools", "make mutation"))
+
+    def test_go_prefetch_requires_the_literal_shellcheck_header(self):
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        for header in ("|-", "| # install", "|2"):
+            with self.subTest(header=header):
+                changed = workflow.replace("run: |\n", f"run: {header}\n")
+                self.assertFalse(self.has_go_prefetch(changed, "go-amd64", "make check-main"))
 
     def test_a_conditional_go_prefetch_does_not_count(self):
         workflow = """name: Tools
@@ -900,7 +1835,7 @@ jobs:
                 self.assertFalse(self.has_go_prefetch(early, "tools", "make check-main"))
 
     def test_go_prefetch_precedes_other_uses_of_pinned_tools(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         fetch = "      - name: Download Go modules and pinned tools\n"
         self.assertEqual(workflow.count(fetch), 1)
         for command in ("make staticcheck", "go tool staticcheck ./...", "make golangci", "make vuln",
@@ -918,7 +1853,7 @@ jobs:
                 self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
 
     def test_only_plain_setup_steps_may_precede_the_go_prefetch(self):
-        workflow = (ROOT / ".github/workflows/mutation.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
         fetch = "      - name: Download Go modules and pinned tools\n"
         self.assertEqual(workflow.count(fetch), 1)
         for step in ("- {run: make staticcheck}", "- {run: go tool staticcheck ./...}",
@@ -929,19 +1864,20 @@ jobs:
                      "- run: |\n          echo \"ready\n          # x\" ; make mutation",
                      "- run: |\n          echo a\\\n          #x; make mutation",
                      "- run: |\n          echo 'starting\n          #'; go version",
-                     "- run: |\n          echo \"ready\n          echo done\""):
+                     "- run: |\n          echo \"ready\n          echo done\"",
+                     "-  name: Early\n         env:\n           run: make mutation\n         run: echo setup"):
             with self.subTest(step=step):
                 early = workflow.replace(fetch, f"      {step}\n" + fetch)
                 self.assertFalse(self.has_go_prefetch(early, "mutation", "make mutation"))
-        for step in ("- run: echo ready", "- run: printf '%s' ready", '- run: true',
+        for step in ("- run: echo ready", "- run: printf %s ready", "- run: true",
                      "- run: |\n          echo setup\n          printf '%s' ready",
-                     "-  name: Early\n         env:\n           run: make mutation\n         run: echo setup"):
+                     "-  name: Early\n         run: echo setup"):
             with self.subTest(step=step):
                 early = workflow.replace(fetch, f"      {step}\n" + fetch)
                 self.assertTrue(self.has_go_prefetch(early, "mutation", "make mutation"))
 
     def test_no_make_rule_can_run_before_the_go_prefetch(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         fetch = "      - name: Download Go modules and pinned tools\n"
         self.assertEqual(workflow.count(fetch), 1)
         early = workflow.replace(fetch, "      - run: make fast\n" + fetch)
@@ -950,11 +1886,187 @@ jobs:
             with self.subTest(rule=rule), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 (root / "Makefile").write_text(rule + "\n")
-                with patch(__name__ + ".ROOT", root):
+                with patch.dict(globals(), ROOT=root):
                     self.assertFalse(self.has_go_prefetch(early, "go-amd64", "make check-main"))
 
+    def test_go_prefetch_reads_step_dashes_aligned_with_steps(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        head, steps, body = workflow.partition("    steps:\n")
+        self.assertTrue(steps)
+        aligned = head + steps + re.sub(r"(?m)^  ", "", body)
+        self.assertTrue(self.has_go_prefetch(aligned, "mutation", "make mutation"))
+        self.assertFalse(self.has_go_prefetch("- run: true\n" + aligned, "mutation", "make mutation"))
+        early = aligned.replace(steps, steps + "    - run: make mutation\n")
+        self.assertFalse(self.has_go_prefetch(early, "mutation", "make mutation"))
+
+    def test_a_quoted_step_name_cannot_supply_the_go_prefetch(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        head, steps, body = workflow.partition("    steps:\n")
+        checkout = body.split("      - name: Set up Go\n", 1)[0]
+        fake = """      - name: "Download
+        run: ./scripts/go-mod-download.sh
+      - name: Actual"
+        run: make mutation
+"""
+        for layout in (checkout + fake, re.sub(r"(?m)^  ", "", checkout + fake)):
+            with self.subTest(layout=layout):
+                self.assertFalse(self.has_go_prefetch(head + steps + layout, "mutation", "make mutation"))
+
+    def test_a_quoted_step_name_cannot_hide_job_settings_after_first_use(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for quote in ('"', "'"):
+            for setting in ("container: {image: ubuntu, env: {PATH: ./bin}}", "env: {PATH: ./bin}"):
+                with self.subTest(quote=quote, setting=setting):
+                    changed = workflow + f"""      - name: {quote}Report
+  summary:
+      done{quote}
+        run: echo done
+    {setting}
+"""
+                    self.assertEqual(refused(changed), [])
+                    self.assertFalse(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
+    def test_go_prefetch_reads_yaml_values_in_their_own_step(self):
+        run = "      - run: ./scripts/go-mod-download.sh"
+        for name in ('"Download modules"', "it's ready", "Report\n          with \"quotes\" [here]",
+                     "\n          >-\n            Download modules", "${{ format('Report {0}', github.run_id) }}",
+                     '"Report\n          run: make mutation\n          done"'):
+            with self.subTest(name=name):
+                changed = self.TOOLS.replace(run, f"      - name: {name}\n        run: ./scripts/go-mod-download.sh")
+                self.assertTrue(self.has_go_prefetch(changed, "tools", "make mutation"))
+        for replacement in ("'./scripts/go-mod-download.sh'", '"./scripts/go-mod-download.sh"'):
+            with self.subTest(command=replacement):
+                changed = self.TOOLS.replace("./scripts/go-mod-download.sh", replacement)
+                self.assertTrue(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_go_prefetch_reads_flow_settings_and_lists(self):
+        workflow = self.TOOLS.replace("    steps:", """    needs: [build, lint]
+    env: {GOTOOLCHAIN: "local", COVERAGE_MIN: 80.0}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}""")
+        self.assertTrue(self.has_go_prefetch(workflow, "tools", "make mutation"))
+        for old, new in (("GOTOOLCHAIN", "PATH"), ("persist-credentials", "path")):
+            with self.subTest(key=new):
+                self.assertFalse(self.has_go_prefetch(workflow.replace(old, new), "tools", "make mutation"))
+
+    def test_go_prefetch_reads_literal_inputs_and_ignores_trailing_yaml_comments(self):
+        workflow = self.TOOLS.replace("    steps:", """    env:
+      GOTOOLCHAIN: 'local' # toolchain
+    steps:
+      - uses: "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+        with:
+          python-version: "3.10" # keep the zero""")
+        self.assertTrue(self.has_go_prefetch(workflow, "tools", "make mutation"))
+        self.assertFalse(self.has_go_prefetch(workflow.replace("3.10", "${{ vars.VERSION }}"), "tools", "make mutation"))
+
+    def test_the_workflow_cannot_switch_the_parser_to_yaml_1_1(self):
+        workflow = "on: push\n" + self.TOOLS
+        self.assertIn("on", prefetch_document(workflow))
+        self.assertFalse(self.has_go_prefetch("%YAML 1.1\n---\n" + workflow, "tools", "make mutation"))
+
+    def test_go_prefetch_reads_jobs_regardless_of_position_and_indentation(self):
+        for workflow in (self.TOOLS.removeprefix("name: Tools\n"), "---\n" + self.TOOLS + "...\n",
+                         self.TOOLS.replace("jobs:", "jobs: # real") + "run-name: Tools\n",
+                         self.TOOLS.replace("  tools:", "   tools:"),
+                         self.TOOLS + "  other_job:\n    steps:\n      - run: echo 'hello'\n",
+                         self.TOOLS + "    strategy:\n      matrix:\n        label:\n          - |\n            it's [a] {b}\n"):
+            with self.subTest(workflow=workflow):
+                self.assertTrue(self.has_go_prefetch(workflow, "tools", "make mutation"))
+
+    def test_go_prefetch_rejects_duplicate_keys_and_document_streams(self):
+        for extra in ("  other:\n    name: first\n    name: last\n",
+                      "  other:\n    steps:\n      - run: true\n        run: false\n",
+                      "    env: {GOTOOLCHAIN: local, GOTOOLCHAIN: auto}\n",
+                      "---\nname: second\n", "---\n", "jobs: {}\n"):
+            with self.subTest(extra=extra):
+                self.assertFalse(self.has_go_prefetch(self.TOOLS + extra, "tools", "make mutation"))
+
+    def test_go_prefetch_refuses_shell_anywhere_and_malformed_yaml(self):
+        for extra in ("      # shell: bash\n", "      - run: echo done\n        shell : bash\n",
+                      "  other:\n    name: [\n", "  other:\n    name: \"unfinished\n"):
+            with self.subTest(extra=extra):
+                self.assertFalse(self.has_go_prefetch(self.TOOLS + extra, "tools", "make mutation"))
+
+    def test_go_prefetch_refuses_a_hash_in_a_key(self):
+        for key in ("A#B", "A${{ 'B#C' }}"):
+            with self.subTest(key=key):
+                changed = self.TOOLS + f"      - run: echo done\n        env:\n          {key}: ready\n"
+                self.assertFalse(self.has_go_prefetch(changed, "tools", "make mutation"))
+
+    def test_a_block_scalar_on_a_list_items_first_key_ends_at_its_sibling_key(self):
+        step = '    steps:\n      - name: |\n          Report\n        run: echo "ready"'
+        changed = self.TOOLS.replace("    steps:", step)
+        self.assertTrue(self.has_go_prefetch(changed, "tools", "make mutation"))
+        self.assertFalse(self.has_go_prefetch(changed.replace('echo "ready"', 'make mutation'), "tools", "make mutation"))
+
+    def test_the_gating_needs_list_can_be_a_flow_sequence(self):
+        workflow = "jobs:\n  go:\n    needs: [build, 'test']\n"
+        self.assertEqual(needed(workflow), ["build", "test"])
+        self.assertEqual(needed(workflow.replace("[build, 'test']", "build")), ["build"])
+        with self.assertRaises(ValueError):
+            needed(workflow.replace("[build, 'test']", "{build: test}"))
+
+    def test_the_gating_needs_list_reads_past_blank_lines(self):
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        expected = needed(workflow)
+        self.assertEqual(set(expected), set(jobs(workflow)) - {"go", "deploy-amd64-shard"})
+        first = re.search(r"(?m)^      - [a-z0-9-]+\n", workflow[workflow.index("\n    needs:\n"):])
+        start = workflow.index("\n    needs:\n") + first.end()
+        for gap in ("\n", "      \n", "      # the rest\n"):
+            with self.subTest(gap=gap):
+                self.assertEqual(needed(workflow[:start] + gap + workflow[start:]), expected)
+        with self.assertRaises(ruamel.yaml.YAMLError):
+            needed(workflow[:start] + "\t\n" + workflow[start:])
+
+    def test_a_quoted_jobs_line_cannot_supply_the_prefetch(self):
+        fake = self.TOOLS.replace("jobs:", "jobs: # real").replace("./scripts/go-mod-download.sh", "true") + (
+            '    name: "Report\njobs:\n  tools:\n    steps:\n      - run: ./scripts/go-mod-download.sh\n'
+            '      - run: make mutation\n      - name: End"\n')
+        self.assertFalse(self.has_go_prefetch(fake, "tools", "make mutation"))
+
+    def test_quotes_and_brackets_in_block_scalars_comments_and_expressions_are_read_as_text(self):
+        for added in ("      # it's {a} [b]\n", "      - run: echo done # it's [b]\n",
+                      "      - run: echo a#b\n", "      - run: echo ${{ github.run_id }}\n",
+                      "      - if: ${{ github.event_name == 'push' }}\n        run: echo ready\n",
+                      "      - run: |\n          echo \"{it's}\" [b]\n"):
+            with self.subTest(added=added):
+                self.assertTrue(self.has_go_prefetch(self.TOOLS + added, "tools", "make mutation"))
+
+    def test_go_prefetch_checks_quoted_values_across_all_jobs(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for value, accepted in ((r'name: "Report\"', True), ("- 'it''", False),
+                                ('"name": "Report', False), ("'Report", False)):
+            with self.subTest(value=value):
+                changed = workflow + f"  other:\n    {value}\n      done{value[-1]}\n"
+                self.assertEqual(self.has_go_prefetch(changed, "mutation", "make mutation"), accepted)
+
+    def test_a_standalone_block_header_cannot_hide_a_plain_continuation(self):
+        for header in ("|", ">", "|2-", "- |", "- >"):
+            with self.subTest(header=header):
+                step = f"""    steps:
+      - name: Report
+          {header}
+            "hidden" [array] {{here}}
+        run: echo done"""
+                changed = self.TOOLS.replace("    steps:", step)
+                self.assertTrue(self.has_go_prefetch(changed, "tools", "make mutation"))
+                self.assertFalse(self.has_go_prefetch(changed.replace("echo done", "make mutation"),
+                                                       "tools", "make mutation"))
+
+    def test_go_prefetch_ignores_quotes_inside_block_scalars_and_comments(self):
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
+        for header in ("- run: |", "- run: >+ # folded", "- name: Report\n        run: |-", "- run: |2"):
+            with self.subTest(header=header):
+                changed = workflow + f"""      # name: "Report
+      {header}
+          name: "Report
+          - 'text
+"""
+                self.assertTrue(self.has_go_prefetch(changed, "mutation", "make mutation"))
+
     def test_go_prefetch_reads_commands_at_the_steps_key_column(self):
-        workflow = (ROOT / ".github/workflows/mutation.yml").read_text()
+        workflow = read_workflow(ROOT / ".github/workflows/mutation.yml")
         fetch = "- name: Download Go modules and pinned tools\n        run:"
         self.assertEqual(workflow.count(fetch), 1)
         for spaces in (2, 4):
@@ -972,8 +2084,22 @@ jobs:
         for workflow, job, first_use in (("ci.yml", "go-amd64", "make check-main"),
                                          ("mutation.yml", "mutation", "make mutation")):
             with self.subTest(workflow=workflow):
-                text = (ROOT / ".github/workflows" / workflow).read_text()
-                self.assertTrue(self.has_go_prefetch(text, job, first_use))
+                text = read_workflow(ROOT / ".github/workflows" / workflow)
+                try:
+                    document = prefetch_document(text)
+                except ruamel.yaml.YAMLError as error:
+                    self.fail(str(error))
+                self.assertTrue(self.prefetch_before_use(document, job, first_use),
+                                f"{job} must fetch Go modules before {first_use}")
+
+    def test_the_go_prefetch_workflow_failure_names_the_refused_line(self):
+        read = read_workflow
+        workflow = read(ROOT / ".github/workflows/mutation.yml")
+        changed = workflow + "    steps: []\n"
+        line = workflow.count("\n") + 1
+        with patch.dict(globals(), read_workflow=lambda path: changed if path.name == "mutation.yml" else read(path)):
+            with self.assertRaisesRegex(AssertionError, f"line {line}, column"):
+                DownloadRetryTest().test_the_jobs_that_run_go_tools_fetch_them_first_with_retries()
 
     def download(self, failures, message="dial tcp: i/o timeout", stalls=0, stall_status=124):
         """go-mod-download.sh with a stand-in go that fails the first `failures` times: (exit status, tries, waits)."""

@@ -335,3 +335,161 @@ func TestGatewayAdapterReadFaultFailsDuringMaintenance(t *testing.T) {
 		t.Errorf("maintenance must retain outage without delivery: %+v %+v %v", h, p.alerts, loadErr)
 	}
 }
+
+// An adapter start is not recovery evidence and not IBC logout evidence: after
+// an IBKR-unreachable page, a start with no restoration, reconciliation or
+// newer completed login leaves the incident open, and every later reminder,
+// from a reporter that reloads its state from disk, keeps the refusal of a
+// hand restart. Any unrestored loss, however young, keeps it; the logged-out
+// remedy needs IBC's own logout evidence (docs/manual/server.md, "The Gateway
+// is logged out"; ADR 0019, "Alerting").
+func TestGatewayAdapterStartKeepsUnreachableRefusal(t *testing.T) {
+	start := tuesday(12, 0)
+	for name, after := range map[string][]string{
+		"start":                 {stamp(start.Add(20*time.Minute), adapterStart)},
+		"start_conn":            {stamp(start.Add(20*time.Minute), adapterStart), stamp(start.Add(21*time.Minute), adapterConn)},
+		"start_conn_young_loss": {stamp(start.Add(20*time.Minute), adapterStart), stamp(start.Add(21*time.Minute), adapterConn), stamp(start.Add(22*time.Minute), linkLost)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted))
+			lines := []string{stamp(start.Add(-4*time.Hour), adapterStart), stamp(start.Add(-3*time.Hour), linkLost)}
+			g.adapter(lines...)
+			p := &policyRecorder{channel: "ntfy"}
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			gatewayNoticeStep(t, g, path, start, p, "ti-adapter-boost.service")
+			gatewayNoticeStep(t, g, path, start.Add(10*time.Minute), p, "ti-adapter-boost.service")
+			if len(p.alerts) != 1 || !strings.HasSuffix(p.alerts[0].Title, "IBKR's servers are unreachable") {
+				t.Fatalf("setup: want one IBKR-unreachable page, got %+v", p.alerts)
+			}
+			g.adapter(append(lines, after...)...)
+			for _, at := range []time.Time{start.Add(30 * time.Minute), start.Add(69 * time.Minute)} {
+				gatewayNoticeStep(t, g, path, at, p, "ti-adapter-boost.service")
+			}
+			gatewayNoticeStep(t, g, path, start.Add(70*time.Minute), p, "ti-adapter-boost.service")
+			h, err := loadHostGateway(path)
+			if err != nil || h.Since == nil || len(p.alerts) != 2 || p.alerts[1].Key != p.alerts[0].Key {
+				t.Fatalf("an adapter start closed or reshaped the incident: %+v %+v %v", h, p.alerts, err)
+			}
+			a := p.alerts[1]
+			if a.Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
+				t.Errorf("the reminder after an adapter start lost the IBKR-unreachable wording: %s", a.Title)
+			}
+			// The first page had a qualifying three-hour loss; the reminder,
+			// held open with none, says only what is known.
+			if !strings.Contains(p.alerts[0].Body, "for over three hours") {
+				t.Errorf("the first page lost the three-hour sentence: %s", p.alerts[0].Body)
+			}
+			if strings.Contains(a.Body, "over three hours") || !strings.Contains(a.Body, "An adapter reports a lost IBKR link that has not been restored.") {
+				t.Errorf("the reminder with no qualifying three-hour loss does not say only what is known: %s", a.Body)
+			}
+			for c, message := range map[string]string{"full message": a.Body, "Pushover page": pushoverMessage(a)} {
+				refuse := strings.Index(message, "Do not restart the Gateway or start the")
+				if refuse < 0 || !strings.Contains(message[refuse:], "tell the developer") {
+					t.Errorf("%s does not refuse a hand restart: %s", c, message)
+				}
+				if m := affirmativeRestart(message); m != "" {
+					t.Errorf("%s gives restart advice (%q): %s", c, m, message)
+				}
+				if restartProcedure.MatchString(message) {
+					t.Errorf("%s points to the logged-out procedure: %s", c, message)
+				}
+				for _, text := range []string{"check the paper login", "login-failures", "has been logged out", "systemctl"} {
+					if strings.Contains(message, text) {
+						t.Errorf("%s gives the logged-out remedy %q: %s", c, text, message)
+					}
+				}
+			}
+			// Restoration still ends the incident as before.
+			g.adapter(append(append(lines, after...), stamp(start.Add(71*time.Minute), linkUp))...)
+			gatewayNoticeStep(t, g, path, start.Add(75*time.Minute), p, "ti-adapter-boost.service")
+			if h, err := loadHostGateway(path); err != nil || h.Since != nil || len(h.Keys) != 0 {
+				t.Fatalf("restoration did not resolve the incident: %+v %v", h, err)
+			}
+		})
+	}
+}
+
+// A failing start with an adapter's unrestored loss keeps the
+// IBKR-unreachable title and its refusal of a hand restart in the full
+// message and on the phone. Without a qualifying three-hour loss at the
+// firing the body says only what is known: the Gateway keeps failing to start
+// and the lost link has not been restored; with one it keeps the three-hour
+// sentence (docs/manual/server.md, "The Gateway is logged out").
+func TestGatewayRestartRuleOutageWithUnrestoredLossKeepsRefusal(t *testing.T) {
+	const known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
+	const threeHours = "IBKR's servers have been unreachable from a logged-in Gateway for over three hours"
+	for name, c := range map[string]struct {
+		lossAge     time.Duration
+		want, never string
+	}{
+		"young_loss":      {20 * time.Minute, known, "over three hours"},
+		"qualifying_loss": {4 * time.Hour, threeHours, "an adapter reports a lost IBKR link"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := tuesday(12, 0)
+			g := newStandInGateway(t)
+			g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted))
+			g.adapter(stamp(start.Add(-5*time.Hour), adapterStart), stamp(start.Add(-c.lossAge), linkLost))
+			sched, err := gatewayScheduleFrom(func(string) string { return "" })
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &policyRecorder{channel: "ntfy"}
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			restarts := 0
+			for _, at := range []time.Time{start, start.Add(5 * time.Minute), start.Add(10 * time.Minute), start.Add(20 * time.Minute)} {
+				if err := gatewayStep(path, gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"}), func() (gatewayUnitSample, error) {
+					restarts += 4
+					return gatewayUnitSample{restarts: restarts}, nil
+				}, "synthetic", sched, nil, "", nil, []sender{p}, nil, func() time.Time { return at }, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(p.alerts) != 1 {
+				t.Fatalf("want one page, got %+v", p.alerts)
+			}
+			a := p.alerts[0]
+			if a.Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
+				t.Fatalf("a failing start with an unrestored loss lost the refusal title: %s", a.Title)
+			}
+			if !strings.Contains(a.Body, c.want) || strings.Contains(a.Body, c.never) {
+				t.Fatalf("body wants %q and never %q: %s", c.want, c.never, a.Body)
+			}
+			for m, message := range map[string]string{"full message": a.Body, "Pushover page": pushoverMessage(a)} {
+				if !strings.Contains(message, "Do not restart the Gateway or start the") {
+					t.Errorf("%s does not refuse a hand restart: %s", m, message)
+				}
+				if strings.Contains(message, "sudo systemctl restart") {
+					t.Errorf("%s gives the logged-out restart: %s", m, message)
+				}
+			}
+			if strings.Contains(pushoverMessage(a), "over three hours") {
+				t.Errorf("the Pushover page claims three hours: %s", pushoverMessage(a))
+			}
+		})
+	}
+}
+
+// unrestoredLoss reads through starts; only a restoration or reconciliation
+// not dated ahead of the clock ends a loss (docs/manual/server.md, "The
+// Gateway is logged out").
+func TestUnrestoredLoss(t *testing.T) {
+	now := tuesday(12, 0)
+	loss, later := stamp(now.Add(-3*time.Hour), linkLost), stamp(now.Add(-time.Hour), linkLost)
+	for name, c := range map[string]struct {
+		lines []string
+		want  string
+	}{
+		"start":            {[]string{loss, stamp(now.Add(-2*time.Hour), adapterStart)}, loss},
+		"reconciled":       {[]string{loss, stamp(now.Add(-2*time.Hour), linkReconciled)}, ""},
+		"reconciled_loss":  {[]string{loss, stamp(now.Add(-2*time.Hour), linkReconciled), later}, later},
+		"restored":         {[]string{loss, stamp(now.Add(-2*time.Hour), linkUp)}, ""},
+		"restored_ahead":   {[]string{loss, stamp(now.Add(gatewayLineAllowance+time.Minute), linkUp)}, loss},
+		"reconciled_ahead": {[]string{loss, stamp(now.Add(gatewayLineAllowance+time.Minute), linkReconciled)}, loss},
+	} {
+		if got := unrestoredLoss(c.lines, now); got != c.want {
+			t.Errorf("%s: unrestoredLoss = %q, want %q", name, got, c.want)
+		}
+	}
+}

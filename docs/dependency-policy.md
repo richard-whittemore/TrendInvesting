@@ -55,6 +55,37 @@ Dependabot doesn't see the mutmut pins; bump them by hand with the command in th
 
 Dependabot doesn't see this pin. Bump it by hand: choose a release at least two weeks old, copy the four wheels' SHA-256 from `https://pypi.org/pypi/ruff/<version>/json`, and change the version in the file; the cache key follows the file, so the new pin installs on the next run.
 
+### ruamel.yaml
+
+**ruamel.yaml 0.19.1** (MIT, released 2026-01-02) reads workflows in
+`make ci-jobs-test` ([Retried downloads](development.md#retried-downloads)).
+It is a development tool. Nothing it installs reaches the engine, adapters
+or server. Its pure Python safe loader reads YAML 1.2, so `on:` stays a
+string as it does in GitHub Actions. PyYAML uses YAML 1.1 resolution,
+which turns `on:` into `True`, and ships compiled wheels per platform.
+Four attempts to repair the line scanner still left cases where text
+inside a value could pass for a job or step.
+
+`scripts/ci-jobs/requirements.txt` pins the version and PyPI SHA-256 of the
+single pure Python wheel. It requires Python 3.9 or later and no other
+packages. On first use `scripts/ci-jobs/run.sh` caches the wheel under
+`~/.cache/trendinvesting/` by default. Set `TI_TOOLS_CACHE` to move it.
+Every run checks the cached bytes against the pinned SHA-256 with Python's
+`hashlib`. A missing wheel in an existing entry or a hash mismatch stops
+the run. The runner installs a copy of the checked bytes with
+`pip install --no-index` into a fresh private directory named for the
+version and wheel hash. Both download and install use
+`--require-hashes --only-binary :all: --no-deps`. Only the fresh install
+goes on `PYTHONPATH`. The runner and test module both require the pinned
+version. The runner removes the install on exit.
+
+Dependabot doesn't see this pin. To bump it by hand, choose a release
+at least two weeks old, check that the pure Python wheel still has no
+required dependencies, and copy its SHA-256 from
+`https://pypi.org/pypi/ruamel.yaml/<version>/json`. Update the version,
+hash and source note in the requirements file and run `make ci-jobs-test`.
+The cache key includes the file checksum, so the next run installs the new pin.
+
 ## GitHub Actions
 
 Third-party Actions must use immutable commit SHAs with the release version recorded in a comment. Grant the workflow only the permissions it needs.

@@ -78,6 +78,8 @@ PY_NOT_COVERED = {
     "masking.py": "masks account numbers in text; decides no order",
     "order_id_mark.py": "on the send path: saves each order ID as used before the order is placed, and refuses a start whose saved mark "
         "cannot be read; not mutated yet",
+    "outbox_guard.py": "on the send path: refuses a start whose saved margin readings could be redelivered unjudged; "
+        "not mutated yet",
     "probe.py": "reads logs after an install; sends no order",
     "quantities.py": "on the send path: converts shares and units for the sender; small, and reached through the covered files' tests, "
         "but its own lines are not mutated",
@@ -148,6 +150,8 @@ PY_UNSETTLED = ("timeout", "suspicious", "skipped", "segfault")
 # or pytest stopped (exit 2, a collection error among its causes). Either
 # stops the run, which would otherwise report too few survivors.
 PY_UNCHECKED = ("not checked", "check was interrupted by user")
+# Wall-clock bound on the mutmut install (docs/development.md, "Retried downloads").
+MUTMUT_INSTALL_SECONDS = 300
 
 
 # ---- keys -------------------------------------------------------------------
@@ -582,8 +586,16 @@ def venv_python(out, python, log):
         shutil.rmtree(venv, ignore_errors=True)
         log("mutmut: creating its environment with " + python)
         subprocess.run([python, "-m", "venv", str(venv)], check=True)
-        subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet", "--retries", "5", "--require-hashes",
-                        "--only-binary", ":all:", "--no-deps", "-r", str(REQUIREMENTS)], check=True)
+        # The install, pip's retries included, has the same five-minute
+        # deadline as the Ruff install (docs/development.md, "Retried
+        # downloads"). Past it pip is killed and the run stops; no stamp is
+        # written, so the next run rebuilds the environment.
+        try:
+            subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet", "--retries", "5", "--require-hashes",
+                            "--only-binary", ":all:", "--no-deps", "-r", str(REQUIREMENTS)],
+                           check=True, timeout=MUTMUT_INSTALL_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise SystemExit("mutmut install did not finish within {} s; stopped".format(MUTMUT_INSTALL_SECONDS))
         stamp.write_text(want + "\n")
     return venv / "bin"
 

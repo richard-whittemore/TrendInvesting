@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -425,6 +426,67 @@ func TestSuppliedProfileRejectsBuildDependentSources(t *testing.T) {
 	}
 }
 
+// TestAuditSkipsNonPackageDirectories distinguishes trees outside the Go
+// wildcard from build-dependent packages (docs/development.md, "The uncovered-branch audit").
+func TestAuditSkipsNonPackageDirectories(t *testing.T) {
+	setIgnoredSourceEnv(t)
+	for _, dir := range []string{"testdata", "_skip", ".hidden", "nested", "vendor/example.org/p"} {
+		t.Run(dir, func(t *testing.T) {
+			root := auditRoot(t)
+			base := "internal/x/" + dir + "/"
+			if dir == "nested" {
+				writeAuditFixture(t, root, base+"go.mod", "module example.com/nested\n")
+			}
+			writeAuditFixture(t, root, base+"golden.go", "package fixture\nfunc f() { return }\n")
+			sources := auditedSources(t, root)
+			if len(sources) != 1 || sources["internal/sample/doc.go"] == nil {
+				t.Fatalf("audited sources = %v, want only internal/sample/doc.go", sources)
+			}
+		})
+	}
+}
+
+// TestAuditChecksPackagesDirectlyInVendor keeps Go's terminal vendor
+// exception: the wildcard still matches a package named vendor, and a
+// checkout folder named vendor does not hide internal/
+// (docs/development.md, "The uncovered-branch audit").
+func TestAuditChecksPackagesDirectlyInVendor(t *testing.T) {
+	t.Run("package in vendor", func(t *testing.T) {
+		requireAuditFailure(t, "ignored-source:internal/x/vendor/only.go://go:build race\n\npackage vendor\n",
+			"internal/x/vendor: omitted by go list")
+	})
+	t.Run("checkout named vendor", func(t *testing.T) {
+		requireAuditFailure(t, "ignored-source:vendor-checkout/internal/raceonly/only.go://go:build race\n\npackage raceonly\n",
+			"internal/raceonly: omitted by go list")
+	})
+}
+
+// TestIgnoredSourceScenariosIgnoreUserSettings exercises both paths with a
+// foreign workspace and flags in the format saved by go env -w
+// (docs/development.md, "The uncovered-branch audit").
+func TestIgnoredSourceScenariosIgnoreUserSettings(t *testing.T) {
+	root := auditRoot(t)
+	t.Setenv("GOENV", writeAuditFixture(t, root, "goenv", "GOFLAGS=-tags=race\n"))
+	t.Setenv("GOFLAGS", "-tags=race")
+	t.Setenv("GOWORK", writeAuditFixture(t, root, "go.work", "go 1.22\nuse .\n"))
+	t.Run("environment", func(t *testing.T) {
+		setIgnoredSourceEnv(t)
+		for key, want := range map[string]string{"GOENV": "off", "GOWORK": "off", "GOFLAGS": "", "CGO_ENABLED": "0"} {
+			if got := os.Getenv(key); got != want {
+				t.Errorf("%s = %q, want %q", key, got, want)
+			}
+		}
+	})
+	t.Run("inherited workspace", func(t *testing.T) {
+		requireAuditFailure(t, "ignored-source:internal/raceonly/only.go://go:build race\n\npackage raceonly\n",
+			"internal/raceonly: omitted by go list")
+	})
+	t.Run("saved flags", func(t *testing.T) {
+		t.Setenv("GOWORK", "off")
+		requireAuditFailure(t, "race-merged-init", "internal/sample/a.go: ignored by go list")
+	})
+}
+
 // TestSuppliedProfileRejectsIgnoredGoFiles rejects non-test sources that
 // go list skips, even when it omits the entire package
 // (docs/development.md, "The uncovered-branch audit").
@@ -482,12 +544,98 @@ func TestSuppliedProfileRejectsNonCanonicalPaths(t *testing.T) {
 	}
 }
 
+// TestGeneratedProfileRegistersCacheInputs checks the parent test's action
+// log, since the nested go test's reads are invisible to the parent cache
+// (docs/development.md, "The uncovered-branch audit").
+func TestGeneratedProfileRegistersCacheInputs(t *testing.T) {
+	const fixtureEnv = "COVERAGE_AUDIT_CACHE_FIXTURE"
+	if root := os.Getenv(fixtureEnv); root != "" {
+		profile(t, root)
+		return
+	}
+
+	root := auditRoot(t)
+	writeAuditFixture(t, root, "go.sum", "")
+	writeAuditFixture(t, root, "cmd/sample/testdata/input.json", "{}")
+	writeAuditFixture(t, root, "docs/manual/sample.md", "sample")
+	// The checkout is reached through a symbolic link, as an opened worktree can be.
+	link := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	root = link
+	log := filepath.Join(t.TempDir(), "inputs.log")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "-test.run=^TestGeneratedProfileRegistersCacheInputs$", "-test.testlogfile="+log)
+	// TI_GOLDEN_DIR must be absent, not empty, to show it is registered while unset.
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "TI_GOLDEN_DIR=") })
+	env = append(env, fixtureEnv+"="+root, profileEnv+"=", "COVERAGE_AUDIT_CACHE_PROBE=1", "GOENV=off", "GOWORK=off", "GOFLAGS=-p=2")
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate fixture profile: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"go.mod", "go.sum", "cmd/sample/testdata/input.json", "docs/manual/sample.md"} {
+		path := filepath.Join(root, name) + "\n"
+		if !strings.Contains(string(raw), "stat "+path) && !strings.Contains(string(raw), "open "+path) {
+			t.Errorf("parent test did not register %s with Go's test cache", name)
+		}
+	}
+	// A directory listing is what makes an added or deleted file change the key.
+	if dir := filepath.Join(root, "docs", "manual") + "\n"; !strings.Contains(string(raw), "open "+dir) {
+		t.Errorf("parent test did not register the docs/manual listing with Go's test cache")
+	}
+	// The nested run inherits the environment, so each variable is part of the key.
+	if !strings.Contains(string(raw), "getenv COVERAGE_AUDIT_CACHE_PROBE\n") {
+		t.Errorf("parent test did not register the inherited environment with Go's test cache")
+	}
+	// An optional input the audited tests read must be registered while unset,
+	// so setting it later changes the key.
+	if !strings.Contains(string(raw), "getenv TI_GOLDEN_DIR\n") {
+		t.Errorf("parent test did not register the unset TI_GOLDEN_DIR with Go's test cache")
+	}
+}
+
+// TestRegisterProfileInputsToleratesDanglingLinks registers a symbolic link
+// itself, so a broken link in a local environment cannot stop the audit
+// (docs/development.md, "The uncovered-branch audit").
+func TestRegisterProfileInputsToleratesDanglingLinks(t *testing.T) {
+	root := auditRoot(t)
+	if err := os.MkdirAll(filepath.Join(root, ".venv", "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "missing"), filepath.Join(root, ".venv", "bin", "python")); err != nil {
+		t.Fatal(err)
+	}
+	registerProfileInputs(t, root)
+}
+
+// TestNestedProfileRunBypassesTestCache keeps the nested run from replaying a
+// cached package result whose inputs Go cannot see, such as a script a test
+// runs through a shell (docs/development.md, "The uncovered-branch audit").
+func TestNestedProfileRunBypassesTestCache(t *testing.T) {
+	args := profileArgs("out")
+	if !slices.Contains(args, "-count=1") {
+		t.Fatalf("nested go test arguments %q lack -count=1", args)
+	}
+}
+
 func TestSuppliedProfileRejectsNewerCoverageInputs(t *testing.T) {
 	for _, name := range []string{"internal/sample/sample_test.go", "internal/sample/sample.go", "go.mod", "go.sum", "internal/sample/testdata/input.json"} {
 		t.Run(name, func(t *testing.T) {
 			requireAuditFailure(t, "stale-profile:"+name, "coverage profile is older than "+name+"; regenerate it")
 		})
 	}
+	t.Run("symlinked-root", func(t *testing.T) {
+		const name = "internal/sample/sample_test.go"
+		requireAuditFailure(t, "stale-profile:symlink:"+name, "coverage profile is older than "+name+"; regenerate it")
+	})
 }
 
 func TestSuppliedProfileAcceptsFreshInputs(t *testing.T) {
@@ -629,6 +777,17 @@ func requireAuditFailure(t *testing.T, scenario, want string) {
 	t.Logf("expected audit failure:\n%s", out)
 }
 
+// setIgnoredSourceEnv keeps the fixture module independent of the caller's
+// workspace and build tags. An empty GOFLAGS alone falls back to go env -w
+// (docs/development.md, "The uncovered-branch audit").
+func setIgnoredSourceEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("CGO_ENABLED", "0")
+}
+
 func TestCoverageAuditFailure(t *testing.T) {
 	scenario := os.Getenv("COVERAGE_AUDIT_FAILURE")
 	if scenario == "" {
@@ -698,10 +857,15 @@ func TestCoverageAuditFailure(t *testing.T) {
 		return
 	}
 	if input, ok := strings.CutPrefix(scenario, "ignored-source:"); ok {
-		t.Setenv("GOFLAGS", "")
-		t.Setenv("CGO_ENABLED", "0")
+		setIgnoredSourceEnv(t)
 		file, source, _ := strings.Cut(input, ":")
 		root := auditRoot(t)
+		if vendored, ok := strings.CutPrefix(file, "vendor-checkout/"); ok {
+			file = vendored
+			root = filepath.Join(root, "vendor")
+			writeAuditFixture(t, root, "go.mod", "module "+strings.TrimSuffix(modulePath, "/")+"\n")
+			writeAuditFixture(t, root, "internal/sample/doc.go", "package sample\n")
+		}
 		writeAuditFixture(t, root, file, source)
 		uncoveredBlocks(t, root, writeAuditFixture(t, root, "coverage.out", "mode: count\n"))
 		return
@@ -710,8 +874,7 @@ func TestCoverageAuditFailure(t *testing.T) {
 		root := auditRoot(t)
 		tag := ""
 		if scenario == "race-merged-init" {
-			t.Setenv("GOFLAGS", "")
-			t.Setenv("CGO_ENABLED", "0")
+			setIgnoredSourceEnv(t)
 			tag = "//go:build race"
 		}
 		writeAuditFixture(t, root, "internal/sample/a.go", tag+"\n\npackage sample\n//line b.go:5\nfunc init() { if 1 == 2 { return } }\n")
@@ -741,7 +904,15 @@ func TestCoverageAuditFailure(t *testing.T) {
 		return
 	}
 	if name, ok := strings.CutPrefix(scenario, "stale-profile:"); ok {
+		name, symlink := strings.CutPrefix(name, "symlink:")
 		root, path := freshnessFixture(t, name, true)
+		if symlink {
+			link := filepath.Join(t.TempDir(), "checkout")
+			if err := os.Symlink(root, link); err != nil {
+				t.Fatal(err)
+			}
+			root = link
+		}
 		t.Setenv(profileEnv, path)
 		profile(t, root)
 		return

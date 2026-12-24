@@ -314,7 +314,7 @@ func (g relayGuard) Acquire() (func(), error) {
 		done, err := lockFile(filepath.Join(dir, "pending.json.lock"), stat.Uid, false, gatewayheal.ErrOrderBusy)
 		if err != nil {
 			release()
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		releases = append(releases, done)
 		raw, err := regularRead(filepath.Join(dir, "pending.json.handover"))

@@ -89,7 +89,17 @@ func FCombo() Config {
 	}
 }
 
-// Validate reports the first parameter that makes the rule meaningless.
+// MaxLength is the longest close window, ScoreLookback or TrendCloses,
+// Validate accepts: 100000 sessions, about 400 years of daily bars. It is an
+// operational limit, not a strategy parameter (docs/manual/momentum.md,
+// "What can go wrong"): it keeps the scorers' ScoreLookback+1 from
+// overflowing once Validate has run, bounds TrendCloses the same way so
+// neither window length is unbounded, and is far above any length the rule
+// uses (ADR 0026 point 6).
+const MaxLength = 100_000
+
+// Validate reports the first parameter that makes the rule meaningless, or a
+// window longer than MaxLength.
 func (c Config) Validate() error {
 	switch {
 	case c.ListingType == "":
@@ -100,6 +110,8 @@ func (c Config) Validate() error {
 		return fmt.Errorf("momentum: price floor %v", c.MinPrice)
 	case c.ScoreLookback < 1:
 		return fmt.Errorf("momentum: score lookback %d < 1", c.ScoreLookback)
+	case c.ScoreLookback > MaxLength:
+		return fmt.Errorf("momentum: score lookback %d above the operational ceiling %d", c.ScoreLookback, MaxLength)
 	case c.ScoreSkip < 0 || c.ScoreSkip >= c.ScoreLookback:
 		return fmt.Errorf("momentum: score skip %d outside [0, %d)", c.ScoreSkip, c.ScoreLookback)
 	case c.VolatilityReturns < 2 || c.VolatilityReturns > c.ScoreLookback:
@@ -116,6 +128,8 @@ func (c Config) Validate() error {
 		return errors.New("momentum: trend and risk-off instrument are the same")
 	case c.TrendCloses < 1:
 		return fmt.Errorf("momentum: trend closes %d < 1", c.TrendCloses)
+	case c.TrendCloses > MaxLength:
+		return fmt.Errorf("momentum: trend closes %d above the operational ceiling %d", c.TrendCloses, MaxLength)
 	case !finite(c.RiskOffFraction) || c.RiskOffFraction < 0 || c.RiskOffFraction > 1:
 		return fmt.Errorf("momentum: risk-off fraction %v outside [0, 1]", c.RiskOffFraction)
 	case !finite(c.MaxUnlabelledShare) || c.MaxUnlabelledShare <= 0 || c.MaxUnlabelledShare >= 1:

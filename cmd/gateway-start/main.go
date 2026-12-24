@@ -589,6 +589,13 @@ func runIBC(cfg config, out, errj *journal, sigs <-chan os.Signal) int {
 					}
 					if err := clearErr; err != nil {
 						say("the login attempts could not be confirmed cleared after the accepted login (%v); the count may still hold the old attempts", err)
+					} else if len(wait.refusals) > 0 {
+						// The header is kept even once every allowance has expired, and
+						// the Gateway healer refuses any nonempty counter; this line tells
+						// expired history from an active login failure without changing
+						// either (docs/manual/server.md, "The Gateway is logged out").
+						recent := len(wait.recentRefusals(cfg.Now()))
+						say("reset history kept after the accepted login: consumed reset allowances %d of %d in 24h, %d expired; the Gateway healer stands down (login-problem) while %s holds it", recent, maxResetWaits, len(wait.refusals)-recent, cfg.StateFile)
 					}
 					relogin, seen = true, false
 				}

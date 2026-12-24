@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // The Gateway health check: the reporter runs the check command
@@ -177,6 +179,193 @@ func TestAGatewayLoggedOutPastTheThresholdPagesOnBothChannelsOnce(t *testing.T) 
 		if !strings.Contains(joined, "Unrecognized Username or Password") || !strings.Contains(joined, "paper login") {
 			t.Errorf("%s: the page lacks what the check said or the remedy: %v", host, r.to(host))
 		}
+	}
+}
+
+// A failed save cannot withhold a due page or change its instructions
+// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+func TestGatewayPagesWhenStateSaveFails(t *testing.T) {
+	// failing says which numbered state write fails; warned says whether the
+	// last save before the page failed, the only one the warning reports.
+	cases := []struct {
+		name    string
+		prune   bool
+		failing func(write int) bool
+		warned  bool
+	}{
+		{"clock save fails", false, func(int) bool { return true }, true},
+		{"only the prune save fails", true, func(w int) bool { return w == 2 }, false},
+		{"prune and clock saves fail", true, func(w int) bool { return w >= 2 }, true},
+	}
+	for _, tc := range cases {
+		prune := tc.prune
+		t.Run(tc.name, func(t *testing.T) {
+			start := tuesday(12, 0)
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			h := hostGateway{Since: &start}
+			if prune {
+				expired := receiptChannel("pushover", "old", start.Add(-time.Hour))
+				h.Keys = []string{channelKey(expired, report.GatewayKey("synthetic"))}
+			}
+			raw, err := json.Marshal(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			g := newStandInGateway(t)
+			g.logout()
+			p := &policyRecorder{channel: "pushover"}
+			writeErr := errors.New("disk full")
+			saved := syncFile
+			t.Cleanup(func() { syncFile = saved })
+			// The session cursor saves first. Fail only the prune save in
+			// that case, so a later successful save cannot mask the error.
+			writes := 0
+			syncFile = func(f *os.File) error {
+				if f.Name() != filepath.Dir(path) {
+					writes++
+					if tc.failing(writes) {
+						return writeErr
+					}
+				}
+				return saved(f)
+			}
+			at := start.Add(15 * time.Minute)
+			err = gatewayNoticeStepError(t, g, path, at, p)
+			syncFile = saved
+			if !errors.Is(err, writeErr) {
+				t.Errorf("firing lost the write error: %v", err)
+			}
+			if len(p.alerts) != 1 {
+				t.Fatalf("delivered %d Gateway pages despite failed save, want 1", len(p.alerts))
+			}
+			a := p.alerts[0]
+			for message, warnings := range map[string][]string{
+				a.Body:             {"state could not be saved", "reminder may repeat", "clocks may restart", "acknowledge this page by hand"},
+				pushoverMessage(a): {"State not saved.", "Acknowledge by hand."},
+			} {
+				if !strings.Contains(message, "sudo systemctl restart ti-gateway") {
+					t.Errorf("instructions changed: %s", message)
+				}
+				for _, want := range warnings {
+					if strings.Contains(message, want) != tc.warned {
+						t.Errorf("warning %q present=%t, want %t, in %s", want, !tc.warned, tc.warned, message)
+					}
+				}
+			}
+			h, err = loadHostGateway(path)
+			if err != nil || h.Since == nil || !h.Since.Equal(start) || h.Resolving {
+				t.Fatalf("outage did not stay open: %+v, %v", h, err)
+			}
+			gatewayNoticeStep(t, g, path, at.Add(5*time.Minute), p)
+			gatewayNoticeStep(t, g, path, at.Add(10*time.Minute), p)
+			want := 1
+			if tc.warned {
+				want = 2 // Only a lost delivery record can cause one repeat.
+			}
+			if len(p.alerts) != want {
+				t.Errorf("after writes recover, got %d total pages, want %d", len(p.alerts), want)
+			}
+		})
+	}
+}
+
+// failStateWrites makes every state write fail until the test ends.
+func failStateWrites(t *testing.T, writeErr error) {
+	t.Helper()
+	saved := syncFile
+	t.Cleanup(func() { syncFile = saved })
+	syncFile = func(*os.File) error { return writeErr }
+}
+
+// An outage whose start cannot be saved cannot count its ten minutes, so it
+// pages at once, and again at every firing while saves keep failing (ADR
+// 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+func TestGatewayPagesAtOnceWhenNoOutageStartCanBeSaved(t *testing.T) {
+	g := newStandInGateway(t)
+	g.logout()
+	p := &policyRecorder{channel: "pushover"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	writeErr := errors.New("disk full")
+	failStateWrites(t, writeErr)
+	start := tuesday(12, 0)
+	for firing := 0; firing <= 24; firing++ {
+		at := start.Add(time.Duration(firing) * 5 * time.Minute)
+		if err := gatewayNoticeStepError(t, g, path, at, p); !errors.Is(err, writeErr) {
+			t.Fatalf("firing %d lost the write error: %v", firing, err)
+		}
+		if len(p.alerts) != firing+1 {
+			t.Fatalf("after firing %d (%s) delivered %d Gateway pages, want %d", firing, at.Format(time.Kitchen), len(p.alerts), firing+1)
+		}
+		if a := p.alerts[firing]; !strings.HasPrefix(a.Title, "State not saved. Acknowledge by hand. ") || !strings.Contains(a.Body, "acknowledge this page by hand") {
+			t.Fatalf("page %d does not warn of the failed save: %+v", firing, a)
+		}
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a state file was written despite failing writes: %v", err)
+	}
+}
+
+// A stored start ahead of the clock moves to the clock at every firing while
+// saves fail, so it counts as never saved and pages at once (docs/manual/
+// server.md, "After a clock step"; ADR 0019, "Alerting").
+func TestGatewayPagesAtOnceWhenAStartAheadOfTheClockCannotBeSaved(t *testing.T) {
+	g := newStandInGateway(t)
+	g.logout()
+	p := &policyRecorder{channel: "pushover"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	now := tuesday(12, 0)
+	ahead := now.Add(6 * time.Hour)
+	raw, err := json.Marshal(hostGateway{Since: &ahead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeErr := errors.New("disk full")
+	failStateWrites(t, writeErr)
+	if err := gatewayNoticeStepError(t, g, path, now, p); !errors.Is(err, writeErr) {
+		t.Fatalf("firing lost the write error: %v", err)
+	}
+	if len(p.alerts) != 1 {
+		t.Fatalf("delivered %d Gateway pages at the first firing, want 1", len(p.alerts))
+	}
+	if !strings.HasPrefix(p.alerts[0].Title, "State not saved. Acknowledge by hand. ") {
+		t.Fatalf("page does not warn of the failed save: %+v", p.alerts[0])
+	}
+}
+
+// The save warning leaves the incident's own title whole within the issue
+// tracker's title limit (maxIssueTitle, cmd/reporter/issues.go).
+func TestGatewaySaveWarningKeepsTheTitlesEnd(t *testing.T) {
+	g := newStandInGateway(t)
+	start := tuesday(12, 0)
+	g.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted))
+	g.adapter(stamp(start.Add(-3*time.Hour), linkLost))
+	p := &policyRecorder{channel: "pushover"}
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	raw, err := json.Marshal(hostGateway{Since: &start})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failStateWrites(t, errors.New("disk full"))
+	_ = gatewayNoticeStepError(t, g, path, start.Add(15*time.Minute), p, "ti-adapter-boost.service")
+	if len(p.alerts) != 1 {
+		t.Fatalf("delivered %d Gateway pages, want 1", len(p.alerts))
+	}
+	const original = "synthetic: IB Gateway is logged in but IBKR's servers are unreachable"
+	title := p.alerts[0].Title
+	if r := []rune(title); len(r) > maxIssueTitle {
+		title = string(r[:maxIssueTitle])
+	}
+	if !strings.HasSuffix(title, " "+original) || !strings.Contains(p.alerts[0].Title, "State not saved.") {
+		t.Fatalf("issue title %q (%d runes) lost the end of %q", title, len([]rune(p.alerts[0].Title)), original)
 	}
 }
 

@@ -319,11 +319,20 @@ account's sale back to 98%.
    in the engine's output. The `<file>.delivered` marker points to that input
    too. Both can appear **before a refusal**. Check the current run's
    durable log with the commands below. Match the account, time, action and
-   detail. If any refusal mark causes the report to show `(withheld)`,
-   read each indicated file line privately, including earlier requests.
-   Count the header and commit lines as [Refused reports](journal-query.md#refused-reports)
-   explains. The report's `seq` counts all records, including decisions, so it
-   can differ from the input number on the marker.
+   detail. In a log holding **any** refusal mark (from rules 1.43.0),
+   `journal-query operator` withholds all four for every request in that
+   file, and which input it is too: each row shows only its `journal`
+   column (`<run>.log:line N`) and `seq`, and the rest read `(withheld)`,
+   except a clearance the engine refused, which reads `refused, not
+   cleared` ([Refused reports](journal-query.md#refused-reports)). For such
+   a run, read each indicated line of the log privately on the server
+   (for Boost, `sudo -u ti-trader sed -n '<N>p'
+   /var/lib/trend-investing/engines/boost/<run>.log`), including earlier requests,
+   and match the account, time, action and detail there. Count the header
+   and commit lines as [Refused reports](journal-query.md#refused-reports)
+   explains; `-account` still selects by the account recorded. The report's
+   `seq` counts all records, including decisions, so it can differ from the
+   input number on the marker.
 3. **Accepted.** Check the engine's output through the end of that delivery
    for the same file. There must be **no** `engine: refused operator record
    <file>` line and **no** `<file>.refused` in `operator-notes`. Check both.
@@ -615,7 +624,8 @@ run stops it. The tool does not check the key against the alerts: it cannot
 see them, and the log is the only evidence of what you acknowledged.
 
 Two acknowledgements in the same second share a file name, so the second is
-refused; run it again a second later.
+refused; run it again with `-at` a later second than the one refused, or
+without `-at` once that second has passed.
 
 The engine refuses an acknowledgement more than five minutes ahead or
 one it cannot decode before it reaches the log. It journals one for another
@@ -883,9 +893,12 @@ overwrites anything.
 
 `journal-query operator <log or journal> [...]` lists the kill switches, approvals and clearances
 (not acknowledgements, below): the time to the second, the account, which input, what you asked for, who recorded
-it and why. A refusal mark anywhere in the file hides these fields for
-every request. Read the indicated lines privately and check acceptance
-separately ([Checking the switch](#checking-the-switch)). Every report
+it and why. A refusal mark anywhere in the file withholds all of these for
+every request: each row keeps only its file line and `seq`, and a clearance
+the engine refused reads `refused, not cleared`. Read the indicated lines
+privately ([Refused reports](journal-query.md#refused-reports)), and check
+acceptance and the switch in force separately, as for any run
+([Checking the switch](#checking-the-switch)). Every report
 refuses a file with a target-weight fill recorded as a decision or a
 refusal mark beside an input the engine never marks. For example, an
 unmarked file can show the following rows.
@@ -928,8 +941,8 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `operator: the inbox: stat ...: no such file or directory` | Nothing written: the inbox folder does not exist (the provisioner creates it on the server, so a path typed wrongly, or a folder removed by mistake) | Check the path against `/var/lib/trend-investing/engines/<instance>/operator`; if it is gone, create it as "The operator inbox" says |
 | `operator: the inbox <inbox> belongs to user <n>, the user that writes the owner's instructions, but this tool runs as user <m>: run it as the inbox's owner, ``sudo -u ti-operator operator ...`` on the server` | Nothing written: you ran it as yourself, as root or as `ti-trader`, not as the inbox's owner | Run it again with `sudo -u ti-operator operator ...`. If the folder belongs to the wrong user, fix it as "Who can write an instruction" says (`sudo chown ti-operator:ti-trader <inbox>`). `operator approve` writes no instruction and is run as `ti-trader` |
 | `operator: write into <inbox>: ... permission denied` (or `make <file> readable by the engine's group`, `write`, `flush`, `install`) | Nothing written, or a file the engine cannot read (it then stops the run naming it) | Check you ran it as `ti-operator`, the folder's owner and mode (`ti-operator:ti-trader`, `0750`), and that the disk is not full |
-| `operator: <file> already holds a record, which is never overwritten (ADR 0018); record it again a second later` | Nothing written: two instructions of one kind in the same second (or the same `-at`) share a file name | Run it again a second later, or with a later `-at` |
-| `operator: flush the inbox <inbox>, so the record's name survives a power loss: ...` | The file was written, but the folder could not be flushed to disk | Check the disk. The record is in the inbox; check the log and engine output before recording it again. For a switch, [check acceptance](#checking-the-switch) |
+| `operator: <file> already holds a record, which is never overwritten (ADR 0018); its name is the record's stated time, to the second, and its kind. It may be this same instruction, published by an earlier run whose flush failed: check it, the inbox and the run's durable log, and do not record it again if it is this same instruction. Only for a different instruction, run it again with -at a later second than ...` | Nothing written: a record of that kind with that stated time is already in the inbox. It may be this very instruction, which an earlier run published before its flush failed or it was interrupted. Running it again with the same `-at` names the same file and is refused again | First read the file already there, and look in the inbox and the run's durable log for its input. If it is the instruction you meant, do not record it again: a second record would be a second instruction. Only if it is a different instruction, run it again with `-at` a later second than the one refused that no record of that kind in the inbox states, or without `-at` once that second has passed |
+| `operator: flush the inbox <inbox>, so the record's name survives a power loss: ...; the record is at <file> and may already be published to the engine: check the inbox and the run's durable log ... before recording it again` | The whole file is already at its name in the inbox, where the engine may take it, but the folder could not be flushed to disk | Check the disk. Do not record it again until you have checked the inbox for the file and the run's durable log and engine output for its input ([after the tool has written it](#after-the-tool-has-written-it)); a second record would be a second instruction. For a switch, [check acceptance](#checking-the-switch) |
 | `operator: -state must be engaged or released, not "...": the switch is stated, never assumed` | Nothing written | Run it again with `-state engaged` or `-state released` |
 | `operator: -at must be an RFC 3339 time: ...` | Nothing written | Give a time like `2026-10-17T14:30:05Z`, or leave `-at` out |
 | `operator: invalid kill switch payload: account id is required` (or `operator is required`, `detail is required`) | Nothing written. A value is missing or empty | Check the [installed account](#reading-the-account), `-by` and `-detail`. If you need orders stopped, [stop the adapter first](#checking-the-switch) |
@@ -963,8 +976,9 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `engine: the rebalance in progress of <log> cannot be read back: ...` (`approve`, an IRA's log) | Nothing written: a record the IRA's rebalance in progress is read from cannot be read, or the run refused its only approval and accepted none, so the state in force is not that log's | For a refused approval: move the log, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the run before it (the message names it when the refused approval reads as this account's, else the latest run left in the folder), or, after an account's first run, start again with `operator approve -first-run -strategy momentum`. When it says `it ends with orders of two rebalances not terminal`, the log may be sound: first look in the reporter's alerts for a "venue report not read" on the last sale of the earlier rebalance whose reason is that the buys could not be planned. If there is one, the engine counted that sale and then marked it as refused: follow [engine](engine.md), "A report counted before the engine failed". Otherwise treat the log as damaged: `docs/runbooks/durable-log.md` |
 | `engine: <log> is not a momentum run's log: its configuration names strategy "...", so it is not this IRA's run` (the engine's refusal of an IRA approval at its start) | The run does not start: the latest log in the IRA's folder is another strategy's | If the log does not belong in this folder, move it, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then write the approval from the IRA's own latest log |
 | `engine: <log> is the run of "...", not of "..."` (`approve`, an IRA's log) | Nothing written: `-account` is not the account that log ran for | Check the [installed account](#reading-the-account) and the log path against the intended instance |
-| `operator: <file> already exists; an approval is evidence and is never overwritten (ADR 0018)` | Nothing written | Choose a new `-out` name |
-| `operator: create the approval: ... permission denied` | Nothing written: the user you ran it as cannot write that folder | Run `approve` as `sudo -u ti-trader`, with `-out` in the account's engine folder |
+| `operator: <file> already exists; an approval is evidence and is never overwritten (ADR 0018)` | Nothing written; the file already there keeps its contents | Choose a new `-out` name |
+| `operator: create the approval: ... permission denied` (or `write the approval`, `flush the approval`) | Nothing written: the user you ran it as cannot write that folder, or the disk failed. The approval is written under a temporary name and given its own name only once it is whole and flushed, so a failure leaves no file at `-out` | Run `approve` as `sudo -u ti-trader`, with `-out` in the account's engine folder; check the disk is not full |
+| `operator: flush <folder>, so the approval's name survives a power loss: ...; the approval is already written at <file>: check the disk before starting a run with it` | The whole approval is at `-out`, but its folder could not be flushed to disk. The tool still prints what the approval states (the book, a kill switch left engaged, the steps of a restart, refused reports) before this error, and exits with a failure | Check the disk. Read and act on what it printed, as for a written approval. The approval is whole; a second `approve` to the same `-out` is refused |
 | The approval prints `the kill switch was engaged when it ended; a fresh run starts with it released ...` | The approval is written; the fresh run will start with the switch off | Use [the account's command](states-and-kill-switch.md#the-kill-switch) before starting the engine |
 
 ### When you retire an order

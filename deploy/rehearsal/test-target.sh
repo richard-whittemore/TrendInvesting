@@ -36,7 +36,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 # The caller's environment must not decide any case.
-unset TI_TARGET TI_REHEARSAL TI_REHEARSAL_ANY_ARCH TI_REHEARSAL_SKIP_INSTALLER TI_CLOCK_VERIFY
+unset TI_DIST TI_DATA_BUILD TI_TARGET TI_REHEARSAL TI_REHEARSAL_ANY_ARCH TI_REHEARSAL_SKIP_INSTALLER TI_CLOCK_VERIFY
 
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
@@ -73,6 +73,11 @@ redirect_leaks() {
 # A copy of deploy/, whose clock scripts record that they ran (and the clock
 # check fails when FAKE_CLOCK_BAD=1).
 cp -R "$here/.." "$work/deploy"
+# Shell file tests bypass the command guards. Redirect program and Gateway
+# probes as well as writes (docs/manual/server.md, Installing a build).
+sed -e "s|/opt/|$work/opt/|g" -e "s|/var/lib/ti-gateway-trad-ira/Jts|$work&|g" \
+    -e "s|gateway_dir=/var/lib/|gateway_dir=$work/var/lib/|" \
+    "$here/../provision.sh" >"$work/deploy/provision.sh"
 # shellcheck disable=SC1091
 . "$here/../versions.env"
 cat >"$work/deploy/libexec/time-sync.sh" <<'STUB'
@@ -411,6 +416,7 @@ scenario() {
     gateway_home=$work/memory/gateway
     etc=$work/etc
     unit_dir=$work/units
+    releases=$work/opt/releases
     dl_cache=$work/cache
     twsapi_root=$work/opt/twsapi
     adapter_venv=$work/opt/adapter-venv
@@ -461,7 +467,7 @@ echo keep >"$canary/keep"
 up=$(printf '../%.0s' $(seq 1 40))
 for leak in "rm -rf $canary/keep" "cp /dev/null $canary/keep" "mv $canary/keep $canary/moved" \
   "mkdir $canary/made" "touch $canary/touched" "sed -i s/keep/gone/ $canary/keep" \
-  "rm -rf --one-file-system /opt/ibc-test-target-canary" \
+  "rm -rf --one-file-system $canary/keep" \
   "rm -f ${up%/}$canary/keep" "cp /dev/null ${up%/}$canary/keep" "touch $work/${up%/}$canary/touched" \
   "mkdir -p -- ${up%/}$canary/made" "rm -f -- $canary/keep" \
   "dd if=/dev/zero of=$canary/keep count=1" "dd if=/dev/zero of=${up%/}$canary/keep count=1" \

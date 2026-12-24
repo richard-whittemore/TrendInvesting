@@ -2102,6 +2102,58 @@ class LoopTests(unittest.TestCase):
                 with listener.accept()[0] as engine_side:
                     self.assertEqual(engine_side.recv(1), b"", "nothing was sent to the engine")
 
+    def test_a_reply_whose_hashed_bytes_are_not_its_selected_payload_hands_over_nothing_and_keeps_the_input(self):
+        # A stand-in engine hashes an empty first payload and puts a release
+        # in a second one, the one json.loads keeps. The client must refuse
+        # the reply as a lost engine (event.Envelope.Validate's rule; fail
+        # closed, AGENTS.md): no order is handed over or placed, and the input
+        # stays awaiting its reply (ADR 0027 section 4).
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        path = os.path.join(os.path.dirname(self.pending), "e.sock")
+        listener.bind(path)
+        listener.listen(4)
+        release = json.dumps({"decisions": [released_order()]}, separators=(",", ":")).encode()
+        benign = b'{"decisions":[]}'
+
+        def answer(req):
+            head = {"id": "decisions:" + req["id"], "type": "engine.decisions", "envelope_version": 1,
+                    "schema_version": 1, "causation_id": req["id"], "sequence": req["sequence"],
+                    "strategy_version": req["strategy_version"], "configuration_hash": req["configuration_hash"],
+                    "payload_hash": hashlib.sha256(benign).hexdigest()}
+            text = json.dumps(head, separators=(",", ":")).encode()[:-1]
+            return b'{"envelope":' + text + b',"payload":' + benign + b',"payload":' + release + b"}}\n"
+
+        listener.settimeout(0.05)
+        done = threading.Event()
+
+        def serve():
+            while not done.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except TimeoutError:
+                    continue
+                conn.settimeout(2)
+                with conn, conn.makefile("rb") as lines:
+                    for line in lines:
+                        conn.sendall(answer(json.loads(line)))
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(listener.close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(done.set)
+        fake = self.gateway()
+        fake.on_place = fake.accept
+        loop = self.loop(fake, engine=lambda: EngineClient(path, timeout=2))
+        loop.start()
+        self.session_closed(loop)
+        with self.assertRaises(EngineUnavailable):
+            loop.step()
+        loop.close()
+        self.assertEqual(fake.placed, [], "no order reached IBKR")
+        pending = PendingInput(self.pending)
+        self.assertEqual(pending.handovers(), {}, "no order was handed over")
+        self.assertEqual(pending.load()["id"], "session:1")
+
     def test_an_open_order_or_trade_at_ibkr_the_journal_does_not_know_stops_before_anything_is_sent(self):
         manual = (0, contract(), order(order_ref="", client_id=0, perm_id=4242, order_type="LMT", lmt_price=1.0),
                   SimpleNamespace(status="Submitted"))

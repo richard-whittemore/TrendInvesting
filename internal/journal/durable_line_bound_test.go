@@ -108,3 +108,25 @@ func TestAppendRefusesALineRecoveryWouldReject(t *testing.T) {
 	appendGroups(t, log, group(1, 2))
 	assertEntries(t, recoverLog(t, d.durable).Entries, group(1, 2))
 }
+
+// TestRecoverLogRefusesAHeaderLineLongerThanTheReadBound: only the first
+// maxLogLineBytes of a line are kept, so a header past the bound would be
+// read from its start alone, whatever follows on the line. It is damage.
+func TestRecoverLogRefusesAHeaderLineLongerThanTheReadBound(t *testing.T) {
+	t.Parallel()
+
+	header, groups, _ := bytes.Cut(logBytes(t, group(1, 2)), []byte{'\n'})
+	data := append([]byte(nil), header...)
+	data = append(data, strings.Repeat(" ", maxLogLineBytes)...)
+	data = append(data, "not JSON\n"...)
+	data = append(data, groups...)
+
+	_, err := journal.RecoverLog(bytes.NewReader(data))
+	var damage *journal.LogDamageError
+	if !errors.As(err, &damage) {
+		t.Fatalf("RecoverLog() error = %v, want *LogDamageError", err)
+	}
+	if damage.Line != 1 || damage.Offset != 0 {
+		t.Fatalf("damage at line %d, byte %d, want line 1, byte 0", damage.Line, damage.Offset)
+	}
+}

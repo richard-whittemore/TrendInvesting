@@ -3,6 +3,7 @@ package coverageaudit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
@@ -250,14 +251,74 @@ func profile(t *testing.T, root string) string {
 		checkProfileFreshness(t, root, path)
 		return path
 	}
+	registerProfileInputs(t, root)
 	path := filepath.Join(t.TempDir(), "audit.out")
-	cmd := exec.Command("go", "test", "-covermode=count", "-coverprofile="+path, auditedPackages)
+	cmd := exec.Command("go", profileArgs(path)...)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), childEnv+"=1", "GOTOOLCHAIN=local")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generating a coverage profile failed; the audit cannot run without one:\n%s\n%v", out, err)
 	}
 	return path
+}
+
+// optionalEnvInputs are environment variables tests under internal/ read
+// when set; each joins the cache key even while unset (docs/development.md,
+// "The uncovered-branch audit"). A new optional variable belongs here.
+var optionalEnvInputs = []string{"TI_GOLDEN_DIR"}
+
+// profileArgs are the nested go test arguments that write the profile to path.
+// -count=1 keeps a package's cached result from replaying counters from an
+// input Go cannot see, such as a script a test runs through a shell
+// (docs/development.md, "The uncovered-branch audit").
+func profileArgs(path string) []string {
+	return []string{"test", "-count=1", "-covermode=count", "-coverprofile=" + path, auditedPackages}
+}
+
+// registerProfileInputs makes the nested run's repository inputs visible to
+// Go's test cache (docs/development.md, "The uncovered-branch audit"). Tests
+// under internal/ also read adapter fixtures, deployment files and manuals.
+// WalkDir registers directory listings for additions and removals, and Lstat
+// registers edits to existing files, including go.mod and go.sum. Lstat
+// registers a symbolic link itself, so a broken link cannot stop the audit;
+// any other walk or stat error still does. Each inherited environment
+// variable is read so the nested run's environment is part of the key.
+func registerProfileInputs(t *testing.T, root string) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		os.Getenv(key)
+	}
+	// Optional inputs the audited tests read, registered even while unset so
+	// setting one later changes the key.
+	for _, key := range optionalEnvInputs {
+		os.LookupEnv(key)
+	}
+	if err := walkProfileInputs(root, func(path string, _ fs.DirEntry) error {
+		_, err := os.Lstat(path)
+		return err
+	}); err != nil {
+		t.Fatalf("register coverage inputs: %v", err)
+	}
+}
+
+// walkProfileInputs visits repository files for both coverage profile checks
+// (docs/development.md, "The uncovered-branch audit"). The trailing separator
+// makes WalkDir follow a symlinked checkout root without descending through
+// symbolic links inside the checkout.
+func walkProfileInputs(root string, visit func(string, fs.DirEntry) error) error {
+	return filepath.WalkDir(root+string(filepath.Separator), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if entry.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		return visit(path, entry)
+	})
 }
 
 // checkProfileFreshness rejects repository inputs newer than a reused profile.
@@ -270,16 +331,7 @@ func checkProfileFreshness(t *testing.T, root, path string) {
 	if err != nil {
 		t.Fatalf("stat coverage profile %s: %v", path, err)
 	}
-	err = filepath.WalkDir(root, func(name string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			if entry.Name() == ".git" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
+	err = walkProfileInputs(root, func(name string, entry fs.DirEntry) error {
 		rel, err := filepath.Rel(root, name)
 		if err != nil {
 			return err
@@ -346,11 +398,34 @@ func auditedSources(t *testing.T, root string) map[string]*sourceFile {
 	}
 	// The wildcard can omit a whole package when all its files are excluded.
 	// Reading directories here also makes additions visible to Go's test cache.
-	if err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, entry fs.DirEntry, err error) error {
+	internalDir := filepath.Join(root, "internal")
+	if err := filepath.WalkDir(internalDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !entry.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+		if entry.IsDir() {
+			// Match cmd/go/internal/modload's wildcard traversal. Only a
+			// go.mod file marks a module boundary. Other stat errors must
+			// not hide a package (docs/development.md, "The uncovered-branch audit").
+			name := entry.Name()
+			if name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
+			// The wildcard matches a vendor directory itself but no package
+			// beneath it.
+			if path != internalDir && filepath.Base(filepath.Dir(path)) == "vendor" {
+				return filepath.SkipDir
+			}
+			info, err := os.Stat(filepath.Join(path, "go.mod"))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err == nil && !info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
 			if dir := filepath.Dir(path); !listed[dir] {
 				t.Fatalf("%s: omitted by go list despite containing %s", filepath.ToSlash(dir), entry.Name())
 			}

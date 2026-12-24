@@ -44,8 +44,9 @@ func (s *stream) addBoostApproval(id string, payload any) {
 // key and no other, so a state the owner did not state is never a default
 // (ADR 0026, point 5; ADR 0015). The engine reads it by
 // event.DecodeRecordedOperatorRunApproved, and so must every other reader of
-// the log: the reporter's pages and its state at start, the dashboard, the
-// restart checks and journal-query. Each reads the same approval unaltered.
+// the log: the reporter's pages and its state at start, the summary and the
+// dashboard, the restart checks and journal-query. Each reads the same
+// approval unaltered.
 func TestEveryReaderRefusesAnApprovalTheEngineRefuses(t *testing.T) {
 	raw, err := json.Marshal(approvalOf("run-0.log", "sha256:"+strings.Repeat("0", 64)))
 	if err != nil {
@@ -91,6 +92,7 @@ func TestEveryReaderRefusesAnApprovalTheEngineRefuses(t *testing.T) {
 				return err
 			},
 			"the dashboard's alerts": func() error { _, err := report.AlertsForDashboard(s.out, ""); return err },
+			"the summary":            func() error { _, err := report.Summarize(s.out, "2024-01-02", "SPY"); return err },
 			"the restart's end state": func() error {
 				_, err := restart.ReadEndState(entries, "joint", "run-1.log")
 				return err
