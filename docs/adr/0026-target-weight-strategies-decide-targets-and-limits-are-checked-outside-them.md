@@ -219,6 +219,7 @@ durably journalled, may be sent (ADR 0019, amended 2026-09-24, "the state
 survives a restart"). The adapter checks the same values from the same hashed
 configuration before calling IBKR (ADR 0025 Consequences). "Per decision time"
 replaces `plan.md`'s "per run", since a live run spans many decisions.
+*(Amended 2026-12-24, see [the adapter's own hard limits](#amendment-2026-12-24-owner-decision-the-adapters-hard-limits-are-its-own-not-a-mirror-of-the-engines).)*
 
 | Limit (source) | Check | On breach |
 | --- | --- | --- |
@@ -2547,3 +2548,84 @@ Known limit: the rule holds within one run's log only. A retirement recorded
 in one run's log and a listing in a later run's log (after a fresh run) are
 not compared, as before 1.47.0; carrying retired orders into a fresh run is
 left to its own change.
+
+## Amendment (2026-12-24, owner decision): the adapter's hard limits are its own, not a mirror of the engine's
+
+**Status.** The owner decided the direction and values on 2026-12-24
+(#1221). Implementation follows in slices, starting with the case table.
+The engine's gate in point 3 is unchanged. The adapter keeps its mirrored
+check for each account until that account has the paper evidence in
+decision 8. It keeps the check if paper cannot prove how cash and positions
+move after a fill (decision 9).
+
+These decisions answer “What the owner must decide” in the
+[hard-limits proposal](../live-trading/adapter-hard-limits-proposal.md)
+in the same order. The section names below refer to that proposal.
+
+1. **Coverage** (“The proposed limits” and “What stays engine-only”).
+   The adapter checks the order against its own reading of IBKR. It stops
+   reconstructing the engine's verdict, including its risk flag, decision
+   and fill history. The new account limits belong in the hashed
+   configuration (ADR 0016, point 6 of this ADR). Each change requires a
+   fresh approved run. Keep the refusal procedure. Stop before sending,
+   page the owner and keep the refusal until the owner investigates and
+   retires the unsent order.
+
+2. **Fresh read and buy prices** (“Require a complete IBKR read” and
+   “Keep the price band”). Get a fresh, complete IBKR read before every
+   send. At send time the read must be no more than 30 minutes old.
+   For buys before the open, use IBKR's official close of the latest
+   completed NYSE session. For buys during regular hours, use
+   IBKR's last trade, no more than 30 minutes old. Neither price can
+   substitute for the other. Stop and page if the required price is
+   missing or stale. The release reference must be within 5% of the
+   send-time price. The buy limit may be at most 5% above the reference.
+   Covered sells are exempt from both price checks.
+
+3. **Covered sells** (“No short or opening sell” and “Never sell more
+   than is free”). For every sell, IBKR must show enough long shares in
+   that contract after subtracting all outstanding sells. Only such a
+   sale is covered. Refuse short or opening sells. Stop and page if the
+   read is incomplete, even if that delays an emergency sale. Count
+   pending and manual orders against available shares, cash and exposure.
+
+4. **Traditional IRA cash** (“Momentum IRA buys must fit cash”). The
+   owner approved this check for paper only. The new buy and outstanding
+   buys, plus a **$2.00** fee allowance per order, must fit IBKR's total
+   cash. Buys stop when a single execution cannot fully explain the
+   changes in cash and positions. Dividend and distribution handling
+   (#990) is required before live trading.
+
+5. **Boost exposure** (“Boost buys must fit the exposure cap”). The
+   holdings, outstanding buys and proposed buy together must not exceed
+   **150% of IBKR net liquidation**. Value all shares at each contract's
+   send-time price. Give no credit for unfilled sells.
+
+6. **Per-order ceilings** (“Cap the notional value of each buy”). Shares
+   times the limit price, before fees, must not exceed **$6,300 for Boost**
+   or **$18,900 for Momentum (Traditional IRA)**. Covered sells are exempt.
+   The owner chose option A and will resize the paper accounts in Client
+   Portal to the planned live sizes, about $4k for Boost and about $30k
+   for the Traditional IRA, timed with fresh runs.
+
+   Point 3 says “A value that refuses a backtested order is a configuration
+   error.” These ceilings and the daily caps in decision 7 are exempt from
+   that rule. On refusal the adapter stops and pages. The owner raises the
+   value. Each reset changes the hashed configuration and requires a fresh
+   approved run.
+
+7. **Daily caps** (“Cap orders per account per day”). Limit adapter
+   submissions per account per New York day to **2 for Boost** and
+   **80 for Momentum**. Resends count. Covered sells do not count and
+   the cap never blocks them. There is no other bypass.
+
+8. **Paper evidence** (“Migration”). Run both checks side by side on
+   paper. Either can stop a send. Keep the mirrored check for each account
+   until the new limits are installed and proven on paper for that account
+   and the owner has accepted the evidence.
+
+9. **If paper cannot prove the result of a fill** (“Momentum IRA buys
+   must fit cash” and “What the owner must decide”, item 9). If paper
+   cannot prove both the cash and position movements after a fill, keep
+   the mirrored check for that account. The owner rejected waiting for
+   the next session's read.
