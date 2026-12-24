@@ -48,7 +48,7 @@ bases their walk finds are kept, once per run, in the adapter's own file
 beside its pending file (cache_path), under the approval's previous_log and
 previous_log_final_hash. The current log is always walked first. A kept file
 that does not read, or names another approval, is rebuilt from the earlier
-logs when either historical basis is needed (previous_close); a file reads
+logs when both historical bases are sought (previous_close); a file reads
 only when every field is as the adapter writes it (each fill as the engine
 reads one, a finite cash), and one that does not is logged, naming it.
 
@@ -502,13 +502,6 @@ def _after(basis, later):
     return None if basis is None else basis._replace(fills=fills_since(later, basis.as_of) + list(basis.fills))
 
 
-def _history(stream, wanted, daily=None, unexplained=None):
-    """Finish all orders in one pass, including this run's, so no earlier fills are skipped (ADR 0019)."""
-    found = _walk(stream, daily, unexplained)
-    _complete(stream, found[2], found[3], _orders(found[2]) | wanted)
-    return found
-
-
 def previous_close(engine_log_path, cache_path=None, orders=()):
     """(daily, unexplained): the two bases of the module, each a Basis, or (None, None) when the chain has neither.
 
@@ -527,21 +520,15 @@ def previous_close(engine_log_path, cache_path=None, orders=()):
         before = _kept(cache_path, key) if key else None
         rest = _groups(runs, own=False)
         if before is None:
-            wanted = _orders(later) | set(orders)
-            history = None
-            if key and (daily is not None or unexplained is not None):
-                # Select the required basis first. Only the cache needs the
-                # superseded one, which may be unreadable (ADR 0027). Reuse
-                # the verified groups without reopening the logs.
-                rest, history = itertools.tee(rest)
-            before = _history(rest, wanted, daily, unexplained)
-            if history is not None:
-                try:
-                    before = _history(history, wanted)
-                except ResolveRefused:
-                    # Never cache a current book or mark a skipped slot absent.
-                    key = None
-            if key:
+            found = _walk(rest, daily, unexplained)
+            # One walk on for every order wanted, this run's too: rest is
+            # consumed, so a second walk would start where this one stops
+            # and miss an order's fills it passed.
+            _complete(rest, found[2], found[3], _orders(found[2]) | _orders(later) | set(orders))
+            before = found
+            # Only a walk for both historical bases can populate the cache.
+            # A skipped slot is neither absent nor this run's to keep (ADR 0027).
+            if key and daily is None and unexplained is None:
                 _keep(cache_path, key, before)
         if daily is None:
             daily = _after(before[0], later)

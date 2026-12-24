@@ -674,20 +674,6 @@ class BookCashTests(unittest.TestCase):
                     self.assertEqual(self.bases(engine), walked)
                 self.assertEqual(json.loads(self.cache.read_text()), good)
 
-    def test_cache_rebuild_with_a_current_snapshot_keeps_only_history(self):
-        snapshot(self.first, "older", {}, 90)
-        engine = self.fresh()
-        self.bases(engine)
-        original = self.cache.read_bytes()
-        snapshot(engine, "current", {}, 80)
-        self.cache.unlink()
-        walked = self.bases(engine)
-        self.assertEqual([basis.cash for basis in walked], [Decimal(80), Decimal(100)])
-        self.assertTrue(self.cache.exists())
-        self.assertEqual(self.cache.read_bytes(), original)
-        self.first.path.unlink()
-        self.assertEqual(self.bases(engine), walked)
-
     def test_rebuild_bad_history(self):
         self.cache.write_text("{")
         snapshot(self.first, "bad", {}, None)

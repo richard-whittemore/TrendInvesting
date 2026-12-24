@@ -135,10 +135,8 @@ file, older version or different approval causes a fresh walk. A malformed
 file, including a book object with missing or null `cash`, also logs
 `the kept bases file ... does not read`. A whole null cumulative slot
 means the walk found no such basis. Only a successful walk for both
-historical bases replaces the file, even when the current run already
-supplies one basis. If a newer reading supersedes an unreadable historical
-basis, the adapter uses the newer reading and skips writing the cache.
-A matching cache can supply earlier books without reopening their logs.
+historical bases replaces the file. A matching cache can supply earlier
+books without reopening their logs.
 
 ### How the balances are read
 
