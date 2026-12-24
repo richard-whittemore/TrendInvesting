@@ -1100,8 +1100,11 @@ $busy"
   # Validate identities before installation (docs/manual/server.md, Installing a build).
   local old_build=none new_build=
   if test -z "$current" && test -f "$snapshot/ti-engine"; then
+    local staged_stamp
     new_build=$(cat "$snapshot/BUILD") || die "cannot read the private BUILD; nothing installed"
-    LC_ALL=C grep -aqF -- "$new_build" "$snapshot/ti-engine" || die "ti-engine in $dist was not built as $new_build; copy the whole build again"
+    if ! staged_stamp=$(build_stamp "$snapshot/ti-engine") || test "$staged_stamp" != "$new_build"; then
+      die "ti-engine in $dist was not built as $new_build; copy the whole build again"
+    fi
     if test -f "$bin/BUILD"; then
       valid_build_identity "$bin/BUILD" || die "invalid build identity in $bin/BUILD"
       old_build=$(cat "$bin/BUILD")

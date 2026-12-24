@@ -43,6 +43,7 @@ while IFS= read -r program; do
   printf '\076\000new-%s' "$program" >>"$work/dist/$program"
 done <"$work/programs"
 printf '\000new-build\000' >>"$work/dist/ti-engine"
+cp "$work/dist/ti-engine" "$work/unstamped-engine"
 # Go records the -X ldflag in each binary's build info; the engine and its
 # operator carry the stamp services compares (docs/manual/server.md, Installing a build).
 printf '\000buildinfo.Version=new-build\000' >>"$work/dist/ti-engine"
@@ -653,13 +654,25 @@ test "$status" != 0 || fail 'late transition accepted'
 grep -Fq 'units, settings, data and Gateway files already provisioned' "$work/out" || fail 'late refusal lacks provisioning diagnostic'
 cmp -s "$work/managed-bin/ti-engine" "$bin/ti-engine" || fail 'late transition replaced engine'
 unset ENGINE_STATE
-# BUILD must be embedded in the staged engine before any installation.
+# The staged engine must carry one distinct stamp equal to BUILD before
+# any installation (docs/manual/server.md, "Installing a build").
+refuse_engine_stamp() {
+  run_scenario
+  test "$status" != 0 || fail "accepted $1"
+  grep -Fq "ti-engine in $work/dist was not built as new-build; copy the whole build again" "$work/out" || fail "missing mismatched BUILD diagnostic for $1"
+  if grep -q '^install ' "$work/calls"; then fail "$1 installed files"; fi
+}
 cp "$work/dist/ti-engine" "$work/stamped-engine"
 head -c 20 "$work/stamped-engine" >"$work/dist/ti-engine"
-run_scenario
-test "$status" != 0 || fail 'accepted engine without BUILD stamp'
-grep -Fq "ti-engine in $work/dist was not built as new-build; copy the whole build again" "$work/out" || fail 'missing mismatched BUILD diagnostic'
-if grep -q '^install ' "$work/calls"; then fail 'mismatched BUILD installed files'; fi
+refuse_engine_stamp 'truncated engine'
+cp "$work/unstamped-engine" "$work/dist/ti-engine"
+printf '\000buildinfo.Version=new-build-2\000' >>"$work/dist/ti-engine"
+refuse_engine_stamp 'engine with a longer stamp and bare BUILD text'
+cp "$work/stamped-engine" "$work/dist/ti-engine"
+printf '\000buildinfo.Version=another-build\000' >>"$work/dist/ti-engine"
+refuse_engine_stamp 'engine with two distinct stamps'
+cp "$work/unstamped-engine" "$work/dist/ti-engine"
+refuse_engine_stamp 'engine with only bare BUILD text'
 mv "$work/stamped-engine" "$work/dist/ti-engine"
 printf 'old engine\n' >"$bin/ti-engine"
 printf 'old-build\n' >"$bin/BUILD"
@@ -906,8 +919,8 @@ run_services
 operator_kept 'operator with no build stamp'
 grep -Fq 'operator in '"$work/dist"' is no build stamp, but' "$work/out" || fail "missing unstamped-operator diagnostic: $(cat "$work/out")"
 cp "$work/stamped-operator" "$work/dist/operator"
-# g. A staged engine whose own stamp merely contains BUILD is another build:
-# the engine installs as before, operator is left.
+# g. If BUILD is only a stamp prefix, services must leave both programs alone
+# (docs/manual/server.md, "Installing a build").
 mv "$work/dist/ti-engine" "$work/staged-engine"
 printf '\177ELF\002\001\001' >"$work/dist/ti-engine"
 head -c 11 /dev/zero >>"$work/dist/ti-engine"
@@ -915,10 +928,9 @@ printf '\076\000new-ti-engine\000buildinfo.Version=new-build-2-gabc\000' >>"$wor
 reset_operator
 printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
 printf 'old-build\n' >"$bin/BUILD"
-run_services
-cmp -s "$work/dist/ti-engine" "$bin/ti-engine" || fail 'engine stamped past BUILD was not installed as before'
+refuse_engine_stamp 'engine with BUILD only as a stamp prefix'
+grep -Fxq 'old engine buildinfo.Version=old-build' "$bin/ti-engine" || fail 'engine stamped past BUILD replaced the installed engine'
 operator_kept 'operator beside a staged engine stamped past BUILD'
-grep -Fq 'operator in '"$work/dist"' is build new-build, but the engine it would run beside is build new-build-2-gabc; '"$work/dist"'/BUILD is new-build; operator left as it is' "$work/out" || fail "missing staged-engine-stamp diagnostic: $(cat "$work/out")"
 mv "$work/staged-engine" "$work/dist/ti-engine"
 # h. A staged engine identical to the installed one, beside its operator.
 reset_operator

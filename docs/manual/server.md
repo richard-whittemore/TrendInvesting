@@ -141,9 +141,10 @@ only and must never be used for a server build. A tree git cannot describe
 does not change that. The identity must be one
 non-empty ASCII line, contain only letters, digits, dots, underscores or
 hyphens, and be at most 64 characters, with an optional final newline.
-The services step checks this and any installed `bin/BUILD`, and requires
-the staged engine to contain the BUILD stamp as a literal string before
-installing files. A selected program missing from a data-only install (no
+The services step checks this and any installed `bin/BUILD`. Before installing
+any files, it requires the staged engine to carry exactly one distinct
+`buildinfo.Version` stamp whose value equals `BUILD`.
+A selected program missing from a data-only install (no
 `BUILD`, no `checksums.txt`) leaves an installed copy in place; one a build's
 `checksums.txt` lists but that is missing stops the install (above). With no copy installed,
 the engine and the Gateway healer are skipped and any other unit that needs
