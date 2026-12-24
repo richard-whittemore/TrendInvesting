@@ -113,17 +113,20 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Shell lint
 
-`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main`, and that the same workflow cancels only the jobs of a pull request's replaced head, and on `main` only a waiting run that a newer one replaces.
+`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main`, and that the same workflow cancels only the jobs of a pull request's replaced head or of the draft run that marking it ready replaces, and on `main` only a waiting run that a newer one replaces.
 
 ## Local checks
 
 Before pushing, run the tests for what you changed and `make lint`. CI runs the
-full suite on every push to a pull request, and it gates the merge (`AGENTS.md`,
-rule 2). A new push cancels the unfinished jobs of the head it replaced, whose
-`go` check then fails; the merge reads only the current head's result. No other
-event cancels a job. Don't re-run a replaced head's run by hand while the
-current head's is going: it would cancel the current head's jobs, whose `go`
-would then fail until they are run again.
+full suite on every push to a pull request that is not a draft, and it gates the
+merge (`AGENTS.md`, rule 2); a draft runs the light set only ("What CI runs"). A
+new push cancels the unfinished jobs of the head it replaced, whose `go` check
+then fails; the merge reads only the current head's result. Marking a draft
+ready for review cancels the unfinished light-set jobs of its last run, which
+the full run repeats on the same head; that run's check also fails, which can
+only hold a merge back. No other event cancels a job. Don't re-run a replaced
+head's run by hand while the current head's is going: it would cancel the
+current head's jobs, whose `go` would then fail until they are run again.
 
 On `main`, one CI run goes at a time and one waits. A run that has started is
 never cancelled; a waiting one is dropped when a newer merge's run arrives. So
@@ -251,6 +254,37 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 CI runs the three parts of `make check` in parallel on amd64.
 
+GitHub's free plan runs at most 20 jobs at once, and a full run starts 14. So a
+draft pull request runs the **light set** only, and the rest, the **full set**,
+waits until the pull request can merge:
+
+| Set | Jobs | Runs on |
+|---|---|---|
+| light | `go-amd64` (all of `make check-main`: lint and the race-enabled Go tests among it), `workflow-and-shell-lint`, `rule-surface-append-only`, and `go` | every run |
+| full | `go-arm64`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
+
+A draft's push starts four jobs. Marking the pull request ready for review
+(`ready_for_review`) starts a full run on the same head, and so does every later
+push while it is not a draft. The workflow listens to `opened`, `synchronize`,
+`reopened` and `ready_for_review` only, so an edit to the title or body starts
+no run and cancels none. Converting a pull request back to a draft starts no run
+either; its next push runs the light set. CodeQL (GitHub's default setup, with
+the `CodeQL` and `Analyze (go)` checks) is not part of this workflow and runs as
+before.
+
+On a draft the summary job is named `go (draft)`. It passes when the light set
+succeeded and every full-set job was skipped, and says so. It never reports as
+`go`, so a draft's run, or a re-run of one after the pull request was marked
+ready (a re-run keeps its event, draft included), cannot supply the `go` that
+`main` requires. Everywhere else the job is `go`, and it fails unless every job
+it needs succeeded: a skipped full-set job fails it. The draft decision reads
+`github.event.pull_request.draft` from the event, as the full set's conditions
+do, and never a job's result, so a light job that failed, or a job skipped
+because the one it needs failed, is never taken for a draft's skip. Whoever
+merges (the merge gate included) waits for the `go` of the run that marking
+the pull request ready started: the draft's `go (draft)` result counts for
+nothing there.
+
 | Job | Runs |
 |---|---|
 | `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
@@ -276,15 +310,27 @@ that could hide recipes, and rules with multiple targets. It also rejects
 The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
 then `deploy-test`. The main-branch ruleset requires only the job `go`, which
-needs all six and fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
+needs all six and fails unless each succeeded (on a draft, see above). A
+full-set job's one condition, that the run is a push or a pull request that is
+not a draft, is the only job condition under which its checks count as run;
+`go` fails wherever it skipped them on a run that can merge. `make ci-jobs-test` (part of `make check`) reads
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs directly or through the deploy summary, when a check in
 the test's own list is gone from `check-run`, when a step that runs one has
-a condition or may fail unnoticed, when a deploy shard's job has any key or its
+a condition or may fail unnoticed, when a full-set job's condition is not the
+full set's, when a deploy shard's job has any key or its
 test step any line the test does not expect, when `adapter-test` no longer runs both
 adapter suites, when `go` differs in any line but a comment from the job the
 test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
-that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
+that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`,
+and to its light or full set there. The same test evaluates each job's
+condition, the summary's name and every concurrency setting for each event: a
+draft's run starts at most five jobs and a ready one all of them; `go` is
+named `go` only where it can merge, and its check script, run with every
+result for each needed job, passes only as described above; a push or marking
+the draft ready cancels only that pull request's unfinished jobs, and nothing
+cancels a job on `main`. It also checks that every action is pinned to a
+40-character commit SHA.
 
 The gating check compares the parsed job IDs with `go.needs`. The only
 exceptions are `go` itself and `deploy-amd64-shard`, which gates the deploy
