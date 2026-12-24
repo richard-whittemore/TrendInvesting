@@ -280,3 +280,186 @@ func TestGatewayUnsavedStartRespectsHolds(t *testing.T) {
 		})
 	}
 }
+
+// The scheduled hold may end early. A correction lost on every reload
+// must not keep resetting the delay (alerts-and-dashboard.md, "Paging invariant").
+func TestGatewayUnsavedEscalationAfterWindowRemoval(t *testing.T) {
+	windows, err := report.ParseIBKRSchedule([]byte(`{"windows":[{"days":["daily"],"start":"17:00","end":"19:00","zone":"America/New_York"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, path, sixPM := pagingGatewayFixture(t)
+	g.logout()
+	p := &policyRecorder{channel: "pushover"}
+	policy := &pagingPolicy{after: 30 * time.Minute, schedule: windows}
+	step := func(at time.Time, fault error, want int) {
+		t.Helper()
+		err := gatewaySaveStep(t, g, path, at, policy, p)
+		if !errors.Is(err, fault) {
+			t.Fatalf("%s: got %v, want %v", at, err, fault)
+		}
+		if len(p.alerts) != want {
+			t.Errorf("%s: got %d Pushover pages, want %d", at.Format("15:04"), len(p.alerts), want)
+		}
+	}
+	step(sixPM.Add(-65*time.Minute), nil, 0)
+	step(sixPM.Add(-55*time.Minute), nil, 0)
+	saved := syncFile
+	fault := errors.New("disk full")
+	failStateWrites(t, fault)
+	step(sixPM.Add(-35*time.Minute), fault, 0)
+	policy.schedule = report.IBKRSchedule{}
+	step(sixPM.Add(-30*time.Minute), fault, 1)
+	step(sixPM, fault, 2)
+	syncFile = saved
+	step(sixPM.Add(5*time.Minute), nil, 2)
+	step(sixPM.Add(35*time.Minute), nil, 3)
+}
+
+// Exercise the unit and journal checks against the same durable record
+// on each firing (server.md, "The Gateway is logged out").
+func gatewaySaveStep(t *testing.T, g standInGateway, path string, at time.Time, policy *pagingPolicy, senders ...sender) error {
+	t.Helper()
+	sched, err := gatewayScheduleFrom(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gatewayStep(path, gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"}), gatewayUnitSampler(filepath.Join(g.dir, "systemctl")),
+		"synthetic", sched, nil, "", nil, senders, nil, func() time.Time { return at }, policy)
+}
+
+// A failed baseline save alone cannot establish logout, even when it
+// opens an emergency (server.md, "The Gateway is logged out").
+func TestGatewayPrecautionaryPhoneInstruction(t *testing.T) {
+	g, path, at := pagingGatewayFixture(t)
+	g.unit(0, "reloading", "running")
+	phone, _, po, closeServer := emergency(t)
+	defer closeServer()
+	po.answer(200, pushoverOK)
+	n := &policyRecorder{channel: "ntfy"}
+	fault := errors.New("disk full")
+	failFirstGatewayWrites(t, 2, fault)
+	if err := gatewaySaveStep(t, g, path, at, &pagingPolicy{}, n, phone); !errors.Is(err, fault) {
+		t.Fatal(err)
+	}
+	if err := gatewaySaveStep(t, g, path, at.Add(time.Hour), &pagingPolicy{}, n, phone); err != nil {
+		t.Fatal(err)
+	}
+	got := po.received()
+	if len(got) != 2 || len(n.alerts) != 2 {
+		t.Fatalf("got %d phone pages and %d notices, want initial and reminder", len(got), len(n.alerts))
+	}
+	for i, form := range got {
+		msg := form.Get("message")
+		if form.Get("priority") != "2" || !strings.Contains(msg, report.GatewayKey("synthetic")) ||
+			!strings.Contains(form.Get("title"), "IB Gateway may be failing to start") ||
+			!strings.Contains(msg, "Check the Gateway unit and login before taking action.") {
+			t.Errorf("unsafe precautionary page: %s", msg)
+		}
+		for _, unsafe := range []string{"is logged out", "has been logged out", "keeps failing to start", "systemctl restart", "login-failures", "IBKR's website"} {
+			if strings.Contains(msg+n.alerts[i].Body, unsafe) {
+				t.Errorf("precaution contains %q", unsafe)
+			}
+		}
+	}
+}
+
+// A precaution must never replace the guarded remedy for a lost link
+// (server.md, "Gateway healer").
+func TestGatewayPrecautionKeepsUnreachableRemedy(t *testing.T) {
+	g, path, at := pagingGatewayFixture(t)
+	g.unit(0, "reloading", "running")
+	g.adapter(stamp(at.Add(-5*time.Minute), linkLost))
+	p := &policyRecorder{channel: "pushover"}
+	fault := errors.New("disk full")
+	failStateWrites(t, fault)
+	if err := gatewaySaveStep(t, g, path, at, &pagingPolicy{}, p); !errors.Is(err, fault) {
+		t.Fatal(err)
+	}
+	if len(p.alerts) != 1 || !strings.Contains(pushoverMessage(p.alerts[0]), "Do not restart the Gateway") ||
+		strings.Contains(p.alerts[0].Body, "keeps failing to start") {
+		t.Fatalf("unconfirmed start failure with a lost link: %+v", p.alerts)
+	}
+}
+
+// Fail file sync before rename, then let later saves in the same firing succeed.
+func failFirstGatewayWrites(t *testing.T, count int, fault error) {
+	t.Helper()
+	saved := syncFile
+	t.Cleanup(func() { syncFile = saved })
+	syncFile = func(f *os.File) error {
+		if count > 0 {
+			count--
+			return fault
+		}
+		return saved(f)
+	}
+}
+
+// The last write can save the corrected timestamp even when the channel
+// cannot yet take a reminder (server.md, "After a clock step").
+func TestGatewayLateSaveOfIneligibleDelivery(t *testing.T) {
+	g, path, _ := pagingGatewayFixture(t)
+	g.logout()
+	p := &policyRecorder{channel: "pushover"}
+	step := func(at time.Time, fault error, want int) {
+		t.Helper()
+		if err := gatewaySaveStep(t, g, path, at, &pagingPolicy{session: true}, p); !errors.Is(err, fault) {
+			t.Fatal(err)
+		}
+		if len(p.alerts) != want {
+			t.Errorf("%s: got %d pages, want %d", at.Format("15:04"), len(p.alerts), want)
+		}
+	}
+	step(tuesday(4, 30), nil, 0)
+	step(tuesday(5, 40), nil, 1)
+	fault := errors.New("disk full")
+	failFirstGatewayWrites(t, 2, fault)
+	step(tuesday(5, 25), fault, 1)
+	step(tuesday(5, 30), nil, 1)
+	step(tuesday(6, 25), nil, 2)
+}
+
+// A stop after the session cursor write must leave the two-quiet-sample
+// recovery replayable (server.md, "The Gateway is logged out").
+func TestGatewayRestartAfterQuietCursorSave(t *testing.T) {
+	g, path, at := pagingGatewayFixture(t)
+	g.ibc()
+	g.unit(0, "reloading", "running")
+	p := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "incidents"}}
+	step := func(minutes int) error {
+		return gatewaySaveStep(t, g, path, at.Add(time.Duration(minutes)*time.Minute), nil, p)
+	}
+	fault := errors.New("disk full")
+	failFirstGatewayWrites(t, 2, fault)
+	if err := step(0); !errors.Is(err, fault) || len(p.alerts) != 1 {
+		t.Fatalf("opening page count=%d err=%v", len(p.alerts), err)
+	}
+	g.unit(0, "active", "running")
+	if err := step(5); err != nil || len(p.resolutions) != 0 {
+		t.Fatalf("first quiet sample: resolutions=%v err=%v", p.resolutions, err)
+	}
+	saved := syncFile
+	func() {
+		const stop = "stop after cursor save"
+		defer func() {
+			syncFile = saved
+			if r := recover(); r != stop {
+				t.Fatalf("expected stop after cursor save, got %v", r)
+			}
+		}()
+		syncFile = func(f *os.File) error {
+			if f.Name() == filepath.Dir(path) {
+				panic(stop)
+			}
+			return saved(f)
+		}
+		_ = step(10)
+	}()
+	if err := step(65); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.alerts) != 1 || len(p.resolutions) != 1 || p.resolutions[0] != report.GatewayKey("synthetic") {
+		t.Fatalf("after restart: pages=%d resolutions=%v, want one page and one resolution", len(p.alerts), p.resolutions)
+	}
+}

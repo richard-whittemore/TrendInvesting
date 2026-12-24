@@ -170,7 +170,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach Pushover only when a session is near by default.
   If the reporter cannot save a Gateway outage start, it skips grace and
-  any configured duration delay. A page can repeat at every eligible check
+  any configured duration delay. If a quiet period ends early and the
+  reporter cannot save the revised escalation time, it skips only the delay.
+  For “IB Gateway may be failing to start”, check the unit and login before
+  acting. A page can repeat at every eligible check
   until its delivery is saved. The usual reminder interval then resumes.
   Acknowledge each [save warning](docs/manual/alerts-and-dashboard.md#paging-invariant)
   by hand. For Boost's automatic sale back to 98%, a

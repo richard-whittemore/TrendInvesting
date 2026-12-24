@@ -22,6 +22,11 @@ const (
 	gatewayPagesAfter = 10 * time.Minute
 	// gatewayRemindEvery is the reminder interval while it stays logged out.
 	gatewayRemindEvery = time.Hour
+
+	// The precaution and its phone instruction stay together even when
+	// the title names an instance (server.md, "The Gateway is logged out").
+	gatewayStartSuffix      = " may be failing to start"
+	gatewayStartInstruction = "Check the Gateway unit and login before taking action."
 )
 
 // gatewaySchedule is when the Gateway is documented to log in again: the
@@ -249,6 +254,10 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	}
 	if restartClosed && !ev.out && h.RestartOnly {
 		ev.recoveredAt = now
+		// Keep closure replayable through the session cursor and receipt
+		// writes. Clear the flag with Since and the resolution below
+		// (server.md, "The Gateway is logged out").
+		h.StartFailing = true
 	}
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 	for _, k := range h.Keys {
@@ -269,7 +278,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// page or reminder earlier. The escalation clock is not evidence of a
 	// step: inside a scheduled IBKR window the paging policy sets it to the
 	// window's end, ahead of the clock by design (alerts-and-dashboard.md,
-	// "Paging invariant"); it moves only with a start ahead of the clock. The
+	// "Paging invariant"). Only a future start moves it here. The
 	// note says how far the furthest was ahead: the clock stepped back by at
 	// least that much.
 	gkey := report.GatewayKey(target.scope(host))
@@ -346,9 +355,11 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Retry a failed cursor save before treating a non-active unit as a
 	// possible failing start (server.md, "The Gateway is logged out").
 	var saveErr error
+	precaution := false
 	if !out && rebased && !unit.active && !recorded {
 		saveErr = record()
 		if saveErr != nil {
+			precaution = true
 			out, restartOut, h.StartFailing = true, true, true
 			said += " " + target.unit() + " is not active and its restart baseline could not be saved. It may be failing to start."
 		}
@@ -394,7 +405,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			retErr = errors.Join(retErr, closeGatewayHold(unitState, scope, true, now, holdNote, target.name()))
 			h.Held = nil
 		}
-		h.Since, h.RestartOnly = nil, false
+		h.Since, h.RestartOnly, h.StartFailing = nil, false, false
 		h.IBKRUnreachable = false
 		delete(sent, channelKey("escalation", key))
 		delete(sent, channelKey("observed", key))
@@ -411,6 +422,13 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		h.Since = &t
 		h.RestartOnly = !ev.out && restartOut
 	}
+	// A later save can preserve the precautionary incident. Until a
+	// count or journal event confirms it, even a reminder must not
+	// prescribe a restart (server.md, "The Gateway is logged out").
+	if !precaution && h.RestartOnly && (h.Restarts == nil || h.Baseline == nil || *h.Restarts-*h.Baseline < gatewayRestartsPage) {
+		precaution = true
+		said = ev.said + " The reporter has not confirmed two quiet checks in a row for " + target.unit() + "."
+	}
 	// Only IBC logout evidence can bring back the restart instruction during
 	// an open incident (docs/manual/server.md, "Gateway healer").
 	if ev.ibcOut {
@@ -421,8 +439,17 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if sent[channelKey("observed", key)].IsZero() {
 		sent[channelKey("observed", key)] = *h.Since
 	}
-	if sent[channelKey("escalation", key)].IsZero() {
-		sent[channelKey("escalation", key)] = *h.Since
+	if sent[escalationKey].IsZero() {
+		sent[escalationKey] = *h.Since
+	}
+	// A removed IBKR window or superseded reset wait ends now. Save
+	// that correction before routing so a failed write cannot restart
+	// the delay at every firing (alerts-and-dashboard.md, "Paging invariant").
+	hold := holdFor(report.KindGatewayLoggedOut, window)
+	moveEscalation := sent[escalationKey].After(now) && hold.IsZero() && !ev.resetWait &&
+		policy != nil && !policy.bypass && policy.schedule.WindowEnd(now).IsZero()
+	if moveEscalation {
+		sent[escalationKey] = now
 	}
 	// A failed save fails the firing but cannot withhold a due page
 	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
@@ -437,7 +464,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// count from it: an outage already that old pages at the first firing after
 	// the window closes, and a shorter one waits out the rest (restart windows
 	// still count).
-	if hold := holdFor(report.KindGatewayLoggedOut, window); !hold.IsZero() {
+	if !hold.IsZero() {
 		// The shared hold is written first, then this file's: a stop between
 		// leaves the shared hold, which the close always looks for.
 		retErr = errors.Join(retErr, holdGateway(unitState, scope, hold, now))
@@ -457,14 +484,14 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// which adapters are affected, so it says only that the incident is open.
 	if h.IBKRUnreachable {
 		known := "The Gateway incident is still open. IBKR's servers were reported unreachable earlier in it, and this check shows no IBC logout."
-		if restartOut && !ev.ibkrUnreachable && !ev.out {
+		if restartOut && !precaution && !ev.ibkrUnreachable && !ev.out {
 			known += " The Gateway keeps failing to start."
 		}
 		if ev.ibkrUnreachable || ev.out {
 			known = "An adapter reports a lost IBKR link that has not been restored."
 			if ev.ibkrUnreachable && ev.out {
 				known = "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included)."
-			} else if restartOut {
+			} else if restartOut && !precaution {
 				known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
 			}
 			known += " The affected accounts' adapters are named in the check evidence below."
@@ -474,6 +501,12 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			"Remedy: Do not restart the Gateway or start the affected adapters yourself. The healer may still be on its way to its own adapter start, and an adapter may be handing an order over. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only; inside a scheduled IBKR window, wait for the healer: the adapter waits and the Gateway healer restarts the Gateway when the window ends. The Gateway healer acts only when an adapter stops at the end of a scheduled window, and only on exit 3 with the restart remedy, so no row for this outage means it may not have run. "+
 			"Otherwise stop and tell the developer, and give them the healer's row for this outage. The check said: %s",
 			known, h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
+	} else if precaution {
+		a = report.Alert{
+			Key: key, Kind: report.KindGatewayLoggedOut, Severity: report.Urgent, AccountID: host, At: now, Repeat: true,
+			Title: host + (": IB Gateway" + gatewayStartSuffix),
+			Body:  fmt.Sprintf("Logout is unconfirmed. %s The check said: %s", gatewayStartInstruction, said),
+		}
 	}
 	if ev.resetWait {
 		a = report.GatewayResetWaitAlert(host, now, said)
@@ -533,14 +566,8 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		forgetAlert(key, keep, seen, sent, repeats)
 		h.Resolving = false
 	}
-	// A correction lost at every firing would defer a reminder forever.
-	// Keep its receipt and repeat count, but let only a saved correction
-	// or a saved delivery defer it (server.md, "After a clock step").
-	for _, k := range movedDeliveries {
-		delete(sent, k)
-	}
 	every := gatewayRemindEvery
-	delayPassed := !savedStart || slices.Contains(movedDeliveries, channelKey("pushover", key))
+	delayPassed := !savedStart || (moveEscalation && saveErr != nil) || slices.Contains(movedDeliveries, channelKey("pushover", key))
 	if delayPassed && policy != nil && policy.after > 0 {
 		// Waive only the initial delay. Preserve the reminder interval,
 		// quiet windows and other incidents' routing (alerts-and-dashboard.md,
@@ -550,7 +577,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		immediate.after = 0
 		policy = &immediate
 	}
-	err = deliver(senders, a, seen, sent, repeats, now, every, record, policy)
+	err = deliver(senders, a, seen, sent, repeats, now, every, record, policy, movedDeliveries...)
 	return errors.Join(retErr, err, record())
 }
 

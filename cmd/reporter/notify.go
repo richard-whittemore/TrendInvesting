@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -348,7 +349,7 @@ func (e noAnswerError) Unwrap() []error { return []error{e.err, errNoAnswer} }
 // it made. The error joins every channel failure and every failed save.
 // policy routes the alert (alerts-and-dashboard.md, "Paging invariant"); a nil
 // policy sends it to every channel due at once, and the caller says why.
-func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy) error {
+func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, unsavedCorrections ...string) error {
 	// Account changes are routine notices, never pages, even when the
 	// paging delay is bypassed (manual, "The history across restarts").
 	if a.Kind == kindAccountChanged {
@@ -379,7 +380,13 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 			continue
 		}
 		key := channelKey(s.name(), a.Key)
-		if echo || report.Due(a, seen[key], sent[key], now, every) {
+		// An unsaved correction cannot defer a reminder. Keep it in sent
+		// for any later successful write (server.md, "After a clock step").
+		last := sent[key]
+		if slices.Contains(unsavedCorrections, key) {
+			last = time.Time{}
+		}
+		if echo || report.Due(a, seen[key], last, now, every) {
 			pending = append(pending, s)
 		}
 	}
@@ -988,9 +995,18 @@ func cutRunes(text string, limit int) string {
 	return string([]rune(text)[:limit-1]) + "\u2026"
 }
 
+// pushoverInstruction keeps the reporter's precautionary page distinct
+// from a confirmed logout (server.md, "The Gateway is logged out").
+func pushoverInstruction(a report.Alert) string {
+	if a.Kind == report.KindGatewayLoggedOut && strings.HasSuffix(a.Title, gatewayStartSuffix) {
+		return gatewayStartInstruction
+	}
+	return report.WhatToDoAbout(a)
+}
+
 // pushoverMessage is Pushover's short page for an alert
 // (docs/manual/alerts-and-dashboard.md, "Pushover details"), in order: the
-// title (the account and its state), what to do now (report.WhatToDo, the
+// title (the account and its state), what to do now (pushoverInstruction, the
 // alert's manual row's instruction), where the full text is
 // (pushoverFullTextLine), and the alert key with its account. The body is
 // not sent: cut at Pushover's 1024 characters, a long page lost the
@@ -998,7 +1014,7 @@ func cutRunes(text string, limit int) string {
 // and the full-text line are never cut; the title gives way first, down to
 // pushoverTitleRoom characters, then the key and account.
 func pushoverMessage(a report.Alert) string {
-	return pushoverPage(a, report.WhatToDoAbout(a))
+	return pushoverPage(a, pushoverInstruction(a))
 }
 
 // pushoverPage formats the short page with the supplied instruction
@@ -1021,7 +1037,7 @@ func (p *pushoverSender) send(a report.Alert, repeat int) error {
 	// What to do and the priority come from the alert as raised; only the
 	// text the phone shows is masked (docs/manual/alerts-and-dashboard.md,
 	// "Account numbers on the phone").
-	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a), AccountID: a.AccountID}, p.account).Title
+	do := phoneCopy(report.Alert{Body: pushoverInstruction(a), AccountID: a.AccountID}, p.account).Body
 	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
 	a = phoneCopy(a, p.account)
 	form := url.Values{
