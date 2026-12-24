@@ -114,7 +114,7 @@ scheduled IBKR windows included) only when a qualifying three-hour loss
 establishes the outage at that firing; an incident held open without one says
 instead that an adapter reports a lost IBKR link that has not been restored
 and, when the Gateway keeps failing to start, says that too. The Pushover page
-carries the title and its what-to-do text, not this body. It names the affected accounts by their adapters' unresolved loss
+carries the title and its what-to-do text, not this body. The full message names the affected accounts by their adapters' unresolved loss
 evidence; other accounts' trading status is not established. The Gateway healer
 acts only when an adapter stops at the end of a scheduled window.
 Do not restart the Gateway or start the adapters yourself. The healer may
