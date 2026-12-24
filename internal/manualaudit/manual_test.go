@@ -23,6 +23,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // reasonPrefixes are the names of internal/event's closed sets of reasons the
@@ -1310,25 +1312,41 @@ func alerts(account string) Alert {
 // "Alert class index": a row is an alert cell and a paging class cell, and the
 // class cell begins "Class: " and one supported class. The class ends the cell
 // or is followed by ". " or "; " and a qualification. A qualification names no
-// class, apart from the conditional one written here in full. The alert cell
-// names no class and has no word "class", so a row states one class.
+// class and does not say "class", apart from the conditional one written here in
+// full. The alert cell names no class and has no word "class", so a row states
+// one class. A class name is looked for in a cell's letters alone, so markup and
+// punctuation cannot split it.
 func alertRowHasClass(row string) bool {
 	c := cells(row)
-	if len(c) != 2 || pagingClassName.MatchString(c[0]) || pagingClassWord.MatchString(c[0]) {
+	if len(c) != 2 || namesPagingClass(c[0]) || pagingClassWord.MatchString(c[0]) {
 		return false
 	}
 	if c[1] == "Class: operational; capital-safety for an engine, adapter or Gateway failure near a session" {
 		return true
 	}
 	m := pagingClassCell.FindStringSubmatch(c[1])
-	return len(m) == 2 && !pagingClassName.MatchString(m[1])
+	return len(m) == 2 && !namesPagingClass(m[1]) && !strings.Contains(lettersOnly(m[1]), "class")
 }
 
 var (
 	pagingClassCell = regexp.MustCompile(`^Class: (?:capital-safety|operational)(?:[.;] +(\S.*))?$`)
-	pagingClassWord = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])class(?:[^\p{L}\p{N}]|$)`)
-	pagingClassName = regexp.MustCompile(`(?i)class[\s\p{Z}]*:|capital[\s\p{Z}\p{Pd}\p{Cf}_\x{2212}]*safety|(?:^|[^\p{L}\p{N}])operational`)
+	pagingClassWord = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])class(?:es|ed)?(?:[^\p{L}\p{N}]|$)`)
 )
+
+// lettersOnly is text's letters in lower case, once HTML entities are decoded.
+func lettersOnly(text string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsLetter(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, html.UnescapeString(text))
+}
+
+func namesPagingClass(text string) bool {
+	letters := lettersOnly(text)
+	return strings.Contains(letters, "capitalsafety") || strings.Contains(letters, "operational")
+}
 
 func TestAnAlertRowWithoutAClassFails(t *testing.T) {
 	if alertRowHasClass("| `alert` | does something; read the capital-safety chapter |") {
@@ -1369,6 +1387,39 @@ func TestAnAlertClassIsReadOnlyFromItsOwnCell(t *testing.T) {
 		"| `alert` Class: operational | Class: capital-safety |",
 		"| `alert` (operational) | Class: capital-safety |",
 		"| `alert` class | Class: capital-safety |",
+		"| `alert` | Class: operational; also capital\\-safety |",
+		"| `alert` | Class: operational; also capital&#8209;safety |",
+		"| `alert` | Class: operational; also capital&nbsp;safety |",
+		"| `alert` | Class: operational; also **capital**-safety |",
+		"| `alert` | Class: operational; also capital/safety |",
+		"| `alert` | Class: operational; also capital·safety |",
+		"| `alert` | Class: operational; also capital\u00adsafety |",
+		"| `alert` | Class: operational; also capital\u200bsafety |",
+		"| `alert` | Class: operational; also oper\u00adational |",
+		"| `alert` | Class: operational; also oper\u200bational |",
+		"| `alert` | Class: operational; also **o**perational |",
+		"| `alert` | Class: operational; also Class - x |",
+		"| `alert` | Class: operational; also Class = x |",
+		"| `alert` | Class: operational; also Class\uff1a x |",
+		"| `alert` | Class: operational; also Class&#58; x |",
+		"| `alert` | Class: operational; also class\\: x |",
+		"| `alert` | Class: operational; also Classes: x |",
+		"| `alert` | Class: operational; also classed x |",
+		"| `alert` capital\\-safety | Class: capital-safety |",
+		"| `alert` capital&#8209;safety | Class: capital-safety |",
+		"| `alert` capital&nbsp;safety | Class: capital-safety |",
+		"| `alert` **capital**-safety | Class: capital-safety |",
+		"| `alert` capital/safety | Class: capital-safety |",
+		"| `alert` capital·safety | Class: capital-safety |",
+		"| `alert` capital\u00adsafety | Class: capital-safety |",
+		"| `alert` **o**perational | Class: capital-safety |",
+		"| `alert` Class - x | Class: capital-safety |",
+		"| `alert` Class = x | Class: capital-safety |",
+		"| `alert` Class\uff1a x | Class: capital-safety |",
+		"| `alert` Class&#58; x | Class: capital-safety |",
+		"| `alert` class\\: x | Class: capital-safety |",
+		"| `alert` Classes: x | Class: capital-safety |",
+		"| `alert` classed | Class: capital-safety |",
 	} {
 		if alertRowHasClass(row) {
 			t.Errorf("accepted a malformed row: %s", row)
