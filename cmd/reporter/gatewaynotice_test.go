@@ -6,7 +6,7 @@ package main
 // (b) Link evidence with IBC logged in uses the same key with IBKR-unreachable wording.
 // (c) An adapter stop never resolves an IBC-established outage.
 // (e) An adapter journal read failure never suppresses an IBC-established outage.
-// (f) The existing state-file shape round-trips unchanged, with no new keys.
+// (f) Older state files round-trip unchanged without the optional remedy flag.
 
 import (
 	"encoding/json"
@@ -207,7 +207,7 @@ func TestGatewayIBKRUnreachableKeepsIncidentAndTiming(t *testing.T) {
 			g.adapter(stamp(start.Add(71*time.Minute), linkUp))
 			gatewayNoticeStep(t, g, path, start.Add(75*time.Minute), p, "ti-adapter-boost.service")
 			h, err := loadHostGateway(path)
-			if err != nil || h.Since != nil || len(h.Keys) != 0 {
+			if err != nil || h.Since != nil || h.IBKRUnreachable || len(h.Keys) != 0 {
 				t.Fatalf("restoration did not resolve the same incident: %+v %v", h, err)
 			}
 		})
@@ -256,7 +256,7 @@ func TestGatewayAdapterReadFailureDoesNotSuppressIBCOutage(t *testing.T) {
 	}
 }
 
-func TestGatewayMainStateShapeRoundTripsUnchanged(t *testing.T) {
+func TestGatewayLegacyStateRoundTripsWithoutUnreachableFlag(t *testing.T) {
 	const raw = `{"keys":["ntfy:gateway-logged-out:synthetic"],"sent":{"ntfy:gateway-logged-out:synthetic":"2024-01-02T17:00:00Z"},"repeats":{"ntfy:gateway-logged-out:synthetic":2},"baselines":{"ntfy":"2024-01-02T16:00:00Z"},"logged_out_since":"2024-01-02T16:50:00Z","resolving":true,"restarts":7,"baseline":4,"quiet":1,"start_failing":true,"restart_only":true,"held_in_maintenance_until":"2024-01-02T18:00:00Z","session_notified_through":"2024-01-02T17:00:00Z","session_notices":[{"at":"2024-01-02T17:00:00Z","resolving":true}]}`
 	path := filepath.Join(t.TempDir(), "gateway.json")
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
@@ -265,6 +265,9 @@ func TestGatewayMainStateShapeRoundTripsUnchanged(t *testing.T) {
 	h, err := loadHostGateway(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if h.IBKRUnreachable {
+		t.Fatal("legacy state inferred an unreachable notice without evidence")
 	}
 	got, err := json.Marshal(h)
 	if err != nil {
@@ -286,10 +289,78 @@ func TestGatewayMainStateShapeRoundTripsUnchanged(t *testing.T) {
 				continue
 			}
 			key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if key == "ibkr_unreachable" {
+				continue
+			}
 			if _, ok := before[key]; !ok {
 				t.Errorf("new state field %s (%q) absent from main's shape", field.Name, key)
 			}
 		}
+	}
+}
+
+// Each firing reloads the same incident from disk. A missing loss line is
+// neither recovery nor IBC logout (server.md, "The Gateway is logged out").
+func TestGatewayUnreachableRemindersAfterJournalChange(t *testing.T) {
+	start := tuesday(12, 0)
+	login := stamp(start.Add(-5*time.Hour), ibcCompleted)
+	loss := stamp(start.Add(-4*time.Hour), linkLost)
+	for name, c := range map[string]struct {
+		ibc, adapter []string
+		logout       bool
+	}{
+		"adapter_start": {ibc: []string{login}, adapter: []string{stamp(start.Add(20*time.Minute), adapterStart)}},
+		"rotation":      {ibc: []string{login}},
+		"silent":        {},
+		"ibc_rotated":   {adapter: []string{loss}},
+		"ibc_logout":    {ibc: []string{login, stamp(start.Add(20*time.Minute), "host ibc[1]: LoginState is LOGGED_OUT")}, adapter: []string{loss}, logout: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			g.ibc(login)
+			g.adapter(loss)
+			path := filepath.Join(t.TempDir(), "gateway.json")
+			p := &policyRecorder{channel: "ntfy"}
+			fire := func(minutes int) {
+				t.Helper()
+				gatewayNoticeStep(t, g, path, start.Add(time.Duration(minutes)*time.Minute), p, "ti-adapter-boost.service")
+			}
+			fire(0)
+			fire(10)
+			if len(p.alerts) != 1 || !strings.HasSuffix(p.alerts[0].Title, "IBKR's servers are unreachable") {
+				t.Fatalf("want one link-only page, got %+v", p.alerts)
+			}
+			g.ibc(c.ibc...)
+			g.adapter(c.adapter...)
+			fire(30)
+			if h, err := loadHostGateway(path); err != nil || h.Since == nil || !h.Since.Equal(start) || h.IBKRUnreachable == c.logout || len(p.alerts) != 1 {
+				t.Fatalf("incident changed before reminder: %+v %v", h, err)
+			}
+			for i, minutes := range []int{70, 130} {
+				fire(minutes)
+				if len(p.alerts) != i+2 || p.alerts[i+1].Key != p.alerts[0].Key {
+					t.Fatalf("want reminder of the same incident at +%dm, got %+v", minutes, p.alerts)
+				}
+				a := p.alerts[i+1]
+				for channel, msg := range map[string]string{"full message": a.Body, "phone page": pushoverMessage(a)} {
+					if c.logout {
+						if a.Title != "synthetic: IB Gateway is logged out" || !strings.Contains(msg, "sudo systemctl restart ti-gateway") {
+							t.Errorf("%s lost the IBC logout remedy: %s", channel, msg)
+						}
+					} else if !strings.Contains(msg, "Do not restart the Gateway or start the") || !strings.Contains(msg, "wait for the healer") ||
+						!strings.Contains(msg, "tell the developer") || affirmativeRestart(msg) != "" || a.Title != p.alerts[0].Title {
+						t.Errorf("%s lost the guarded remedy at +%dm: %s: %s", channel, minutes, a.Title, msg)
+					}
+				}
+				if !c.logout && !strings.Contains(a.Body, linkLost) &&
+					(strings.Contains(a.Body, "over three hours") || strings.Contains(a.Body, "are named in the check evidence")) {
+					t.Errorf("reminder claims missing loss evidence: %s", a.Body)
+				}
+				// Neither remedy should change when the remaining lines rotate away.
+				g.ibc()
+				g.adapter()
+			}
+		})
 	}
 }
 

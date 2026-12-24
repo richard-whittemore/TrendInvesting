@@ -112,7 +112,7 @@ off-session with the default policy, it reaches the orchestrator's channels
 unreachable from a logged-in Gateway for over three hours (elapsed time,
 scheduled IBKR windows included) only when a qualifying three-hour loss
 establishes the outage at that firing; an incident held open without one says
-instead that an adapter reports a lost IBKR link that has not been restored
+instead that the earlier IBKR link loss remains unresolved
 and, when the Gateway keeps failing to start, says that too. The Pushover page
 carries the title and its what-to-do text, not this body. The full message names the affected accounts by their adapters' unresolved loss
 evidence; other accounts' trading status is not established. The Gateway healer

@@ -1941,28 +1941,22 @@ When qualifying 1100/2110 lines establish the outage and IBC's newest login
 event is a completed login with no later logout, its title is
 **“IB Gateway is logged in but IBKR's servers are unreachable”**. This is wording
 on the same host Gateway incident and key, with the same detection grace,
-routing, reminders and resolution; it creates no per-adapter incident or
-additional saved state. An IBC logout or refused login keeps the logged-out
-wording and remedy regardless of what the adapters report.
+routing, reminders and resolution.
 
-An adapter start does not change that wording. A new `ibkr adapter starting`
-restarts the three-hour detection clock, but it is neither recovery evidence nor
-IBC logout evidence. So while an incident stays open, IBC's newest login event
-is a completed login, and an adapter still shows a loss with no restoration,
-reconciliation or newer completed login since, every reminder keeps the
-IBKR-unreachable title and its refusal of any hand restart. That holds however
-young the loss and across adapter starts. The Pushover page carries the title
-and the refusal's what-to-do text, not the message body; the full message
-(ntfy and the alerts issue) carries the body. The body's three-hour sentence
+While the incident stays open, the reporter remembers the IBKR-unreachable
+notice and repeats the same instruction in the full message and on the phone
+even after an adapter start or journal rotation — do not restart the Gateway
+or start the affected adapters yourself.
+Only evidence from IBC that the Gateway is logged out (a logout, a refused
+login, stopped retries or a Gateway start whose login has not completed)
+switches an open incident back to the logged-out remedy.
+
+A new `ibkr adapter starting` restarts the three-hour detection clock.
+The Pushover page carries the title and instructions. The full message
+(ntfy and the alerts issue) also carries the evidence. The three-hour sentence
 appears only when a qualifying three-hour loss establishes the outage at that
-firing. An incident held open without one keeps the same title and refusal,
-but its body says only what is known: an adapter reports a lost IBKR link
-that has not been restored, and, when the restart rule holds it, that the
-Gateway keeps failing to start. The logged-out wording, with its hand
-restart, comes back when IBC's newest login event is no longer a completed
-login (a logout, a refused login, stopped retries, or a Gateway start whose
-login has not completed, the healer's own restart included), when IBC's
-journal holds no login event, or when no adapter still shows such a loss.
+firing. Otherwise the body says the earlier loss remains unresolved and
+reports any continuing failure to start.
 
 For the IBKR-unreachable notice that qualifying loss lines establish, IBKR's
 servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
