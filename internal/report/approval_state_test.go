@@ -47,7 +47,7 @@ func approvedStream(t *testing.T, strategy, state string) *stream {
 // TestTheSummaryShowsTheStateAnApprovalCarries: a fresh run resumes in the
 // state its approval carries in force before any market input (ADR 0019,
 // amended 2026-09-24), so the summary and the dashboard built from it show
-// that state, never Normal, until a later engine-state record changes it;
+// that state rather than Normal, until a later engine-state record changes it;
 // the state at reporter start already reads it the same way.
 func TestTheSummaryShowsTheStateAnApprovalCarries(t *testing.T) {
 	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
@@ -69,18 +69,27 @@ func TestTheSummaryShowsTheStateAnApprovalCarries(t *testing.T) {
 		if got, err := report.Summarize(s.out, "2024-01-03", "SPY"); err != nil || got.EngineState != event.EngineStateHalted {
 			t.Errorf("%s, Degraded then a Halted record: engine state %q, %v, want Halted", strategy, got.EngineState, err)
 		}
-		// A later fresh run's approval carrying no incident leaves it Normal.
-		s = approvedStream(t, strategy, event.EngineStateHalted)
-		later := s.out[len(s.out)-1]
-		later.ID, later.EventTime, later.RecordedAt, later.Sequence = "operator-run-approved:y", day(1), day(1), later.Sequence+1
-		cleared, err := event.DecodeRecordedOperatorRunApproved(later.Payload, later.SchemaVersion)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cleared.IncidentInForce, cleared.ApprovedAt = nil, day(1)
-		s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:y", day(1), cleared)
-		if got, err := report.Summarize(s.out, "2024-01-03", "SPY"); err != nil || got.EngineState != event.EngineStateNormal {
-			t.Errorf("%s, Halted then an approval carrying none: engine state %q, %v, want Normal", strategy, got.EngineState, err)
+		// The engine applies only the approval straight after the
+		// configuration and refuses any other, so a later approval carrying
+		// no incident leaves a Halted account Halted, after the carried
+		// state and after a Halted record alike.
+		for _, halted := range []bool{false, true} {
+			s = approvedStream(t, strategy, event.EngineStateHalted)
+			if halted {
+				s = approvedStream(t, strategy, "")
+				s.add(event.EngineStateEventType, 3, "state:1", day(1),
+					event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+			}
+			first := s.out[1]
+			cleared, err := event.DecodeRecordedOperatorRunApproved(first.Payload, first.SchemaVersion)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cleared.IncidentInForce, cleared.ApprovedAt = nil, day(1)
+			s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:y", day(1), cleared)
+			if got, err := report.Summarize(s.out, "2024-01-03", "SPY"); err != nil || got.EngineState != event.EngineStateHalted {
+				t.Errorf("%s, Halted (record %v) then a misplaced approval carrying none: engine state %q, %v, want Halted", strategy, halted, got.EngineState, err)
+			}
 		}
 		s = approvedStream(t, strategy, "")
 		if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateNormal {
