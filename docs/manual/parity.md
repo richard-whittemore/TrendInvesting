@@ -515,7 +515,10 @@ Until it has passed, the path the IRA trades on paper is
 not described as parity-checked. If it fails, what that means for the running
 IRA is the owner's decision. Until he decides, the default in "A later re-run
 fails after the PASS" below applies to any new dry or paper start: do not start
-one on code that fails parity.
+one on code that fails parity. Nothing yet says whether a crash resume or an
+approved fresh run (the way an engine upgrade installs) counts as a new start
+under that rule: no ADR, plan or code settles it, so the owner decides at the
+time. It is on the before-live list for the owner to settle in advance.
 
 ## The hard limits against the backtest's orders
 
