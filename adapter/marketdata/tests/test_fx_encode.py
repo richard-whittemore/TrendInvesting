@@ -52,6 +52,18 @@ class FXEncodingTest(unittest.TestCase):
                 self.assertNotIn(url, json.dumps(entry))
                 self.assertEqual((entry['ticker'], entry['ex_date']), ('CCC', '2026-11-27'))
 
+    def test_compact_skipped_dividend_labels_a_nonstandard_ticker(self):
+        url = 'https://evil.example/x?apiKey=sk-SYNTHETIC'
+        row = {'ticker': url, 'ex_dividend_date': '2026-11-27', 'currency': 'ZZZ'}
+        refusal = encode.adjust.SkippedDividend('skipped', LAST, row, reason='not covered')
+        skipped = []
+        with mock.patch.object(encode.adjust, 'forward_factors', side_effect=[refusal, {}]):
+            encode._member_factors_from(url, {FIRST: 50.0}, {}, [FIRST, LAST], ([], [row]),
+                                        None, skipped=skipped)
+        [entry] = skipped
+        self.assertEqual(entry['ticker'], '[nonstandard ticker]')
+        self.assertNotIn(url, json.dumps(entry))
+
     def test_converts_bars_and_compact_histories_from_recording(self):
         for compact in (False, True):
             with self.subTest(compact=compact), tempfile.TemporaryDirectory() as d:

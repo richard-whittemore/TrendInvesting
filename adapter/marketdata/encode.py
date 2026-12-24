@@ -645,8 +645,9 @@ def _member_factors_from(ticker, closes, bad, days, actions, base, rates=None, s
     reads no other close, so the sessions left out are the same, and the
     factors are the same on every session ``closes`` holds. A dividend
     skipped for want of an exchange rate is also appended to ``skipped``
-    (a list, if given) as a dict of its ticker, ex-date, currency code or
-    None and reason (manual, Market data, "Dividend currencies")."""
+    (a list, if given) as a dict of its ticker label (steps.ticker_label),
+    ex-date, currency code or None and reason (manual, Market data,
+    "Dividend currencies")."""
     splits, dividends = actions
     while True:
         try:
@@ -657,7 +658,7 @@ def _member_factors_from(ticker, closes, bad, days, actions, base, rates=None, s
             if isinstance(e, adjust.SkippedDividend):
                 if skipped is not None:
                     currency = e.row.get("currency")
-                    skipped.append({"ticker": ticker, "ex_date": e.day.isoformat(),
+                    skipped.append({"ticker": steps.ticker_label(ticker), "ex_date": e.day.isoformat(),
                                     "currency": currency if fx.valid_currency(currency) else None,
                                     "reason": e.reason})
                 kept = (splits, [r for r in dividends if r is not e.row])

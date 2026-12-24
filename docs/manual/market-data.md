@@ -2222,7 +2222,8 @@ The original action stays in the recording.
 
 The data job writes each skipped dividend to `skipped-dividends.jsonl` in
 the instance's streams folder. Each version 1 JSON line holds the ticker,
-ex-date, currency, reason and session of the stream that found it. Each
+ex-date, currency, reason and session of the stream that found it. A
+ticker that is not a plain ticker is stored as `[nonstandard ticker]`. Each
 firing replaces the list or removes it if no dividend was skipped. The
 dashboard shows this list (alerts-and-dashboard.md, "Dividends skipped for
 want of an exchange rate"). For a universe member, the
