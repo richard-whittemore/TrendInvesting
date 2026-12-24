@@ -227,6 +227,19 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
+	// Use the earliest sample, before the clock can catch up during unit
+	// checks. Keep even an absent channel's entry so it cannot be mistaken
+	// for a new channel on return (server.md, "After a clock step").
+	corrected := false
+	for name, at := range baselines {
+		if at.After(sampledAt) {
+			baselines[name] = time.Time{}
+			corrected = true
+		}
+	}
+	if corrected {
+		_, _ = fmt.Fprintln(out, "reporter: resetting channel baselines ahead of the clock to allow missed alerts through")
+	}
 	// A maintenance window is open for this firing only if it was open when
 	// the firing started and is still open at the moment of each decision it
 	// holds (windowNow, asked at that moment with the clock at that moment):
@@ -259,7 +272,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	start := now()
-	if pruneReceipts(seen, sent, repeats, start) {
+	pruned := pruneReceipts(seen, sent, repeats, start)
+	if pruned && !corrected {
 		if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
 			failures = append(failures, err)
 		}
@@ -267,11 +281,18 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// A new baseline is on disk before any delivery starts, so a run stopped
 	// midway (systemd stops one at its TimeoutStartSec) cannot leave the next
 	// run to take a later one and drop what the log recorded between the two.
-	// One that cannot be saved is dropped: the channel is then sent the whole
-	// log, which fails noisy, never silent (ADR 0019, "Alerting").
-	if added := baseline(baselines, seen, senders, setAside, channelBaseline(start)); len(added) > 0 {
+	// Save corrections with any pruning and additions in the first write.
+	// If that fails, a restart after the clock catches up could silently
+	// hide alerts again (server.md, "After a clock step").
+	// Without a correction, drop unsaved additions and send those channels
+	// the whole log (ADR 0019, "Alerting").
+	added := baseline(baselines, seen, senders, setAside, channelBaseline(start))
+	if corrected || len(added) > 0 {
 		if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
 			failures = append(failures, err)
+			if corrected {
+				return errors.Join(failures...)
+			}
 			for _, name := range added {
 				delete(baselines, name)
 			}
@@ -609,11 +630,12 @@ func hasKeys(seen map[string]bool, channel string) bool {
 // is in force, not history, and is in starting, to be sent marked as the
 // state at reporter start until the channel has taken it, and in current
 // after that, so it repeats as usual (ADR 0019, "Alerting"). An alert with no
-// event time is current.
+// event time is current. A corrected (zero) baseline has no history
+// cutoff (server.md, "After a clock step").
 func sendersFor(senders []sender, a report.Alert, baselines map[string]time.Time, seen map[string]bool) (current, starting []sender) {
 	for _, s := range senders {
 		if _, echo := s.(echoOnly); !echo {
-			if b, ok := baselines[s.name()]; ok && !a.At.IsZero() && a.At.Before(b) {
+			if b, ok := baselines[s.name()]; ok && !b.IsZero() && !a.At.IsZero() && a.At.Before(b) {
 				switch {
 				case (!a.Repeat && !a.Standing) || a.Acknowledged:
 				case seen[channelKey(s.name(), a.Key)]:
@@ -630,12 +652,10 @@ func sendersFor(senders []sender, a report.Alert, baselines map[string]time.Time
 }
 
 // tellStateAtStart sends the account's standing (report.StateAtStartAlert)
-// once to every channel that has a baseline after the log's first event,
-// that is, one the log's earlier events are held back from as history, and
-// has not been told it: what is in force must reach the owner all the same
-// (ADR 0019, "Alerting"). A channel such an account has nothing in force for
-// is recorded as told, so an incident that begins later reaches it as itself
-// alone.
+// once to each channel whose baseline follows the log's first event or
+// was corrected to zero (ADR 0019, "Alerting"; server.md, "After a clock
+// step"). Record a quiet standing too, so a later incident reaches the
+// channel only as itself.
 func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []report.Alert, baselines map[string]time.Time, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, failedUnits []string, record func() error) error {
 	var first time.Time
 	for _, e := range envelopes {
@@ -655,7 +675,7 @@ func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []rep
 			continue
 		}
 		b, ok := baselines[s.name()]
-		if !ok || b.IsZero() || !first.Before(b) || seen[channelKey(s.name(), a.Key)] {
+		if !ok || (!b.IsZero() && !first.Before(b)) || seen[channelKey(s.name(), a.Key)] {
 			continue
 		}
 		due = append(due, s)
