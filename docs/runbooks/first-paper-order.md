@@ -291,9 +291,10 @@ rehearsal's below, look only at the number's shape (it begins `DU`), so a
 typo that keeps that shape passes both (the rehearsal's fake gateway is
 told to manage whatever account you type). Only the real Gateway's
 `managedAccounts` list proves that your login manages the account: the
-adapter checks it at every reconcile, so on the dry-run days a wrong number
-already leaves the link unreconciled, and the sender checks it again before every order (check 3
-above).
+link is never reconciled for an account the login does not manage, so on
+the dry-run days a wrong number already keeps the adapter from reconciling
+(you see either that the account could not be read or D5's message), and
+the sender checks the list again before every order (check 3 above).
 
 Then run the rehearsal of the paper days, which builds the real engine and
 runs it in paper mode, deciding Boost, against the fake gateway (it asks
