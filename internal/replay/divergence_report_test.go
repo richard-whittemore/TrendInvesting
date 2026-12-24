@@ -943,3 +943,78 @@ func TestDiffDistinguishesAnAbsentFieldFromItsOwnMarkerText(t *testing.T) {
 		t.Fatalf("decoded got = %q, want the present string %q", decoded.Got, "<absent>")
 	}
 }
+
+// TestDiffRendersNumbersInsideAnAbsentCompositeAsExactJSONNumbers: a field
+// present on one side only can be a whole object or array, and the numbers
+// inside it are decoded as json.Number like every other payload number
+// (envelopeTree). Both renderings — String and MarshalJSON — must show each
+// of them as a JSON number with its exact literal digits: never quoted as a
+// string, which would misstate its JSON type, and never passed through
+// float64, which would turn 9007199254740993 (2^53+1) into 9007199254740992.
+func TestDiffRendersNumbersInsideAnAbsentCompositeAsExactJSONNumbers(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		want     string
+		got      string
+		path     string
+		rendered string
+	}{
+		{
+			name:     "object missing from got",
+			want:     `{"stop":{"level":123.456,"nested":{"units":[9007199254740993,0.1]},"quantity":9007199254740993}}`,
+			got:      `{}`,
+			path:     "payload.stop",
+			rendered: `{"level":123.456,"nested":{"units":[9007199254740993,0.1]},"quantity":9007199254740993}`,
+		},
+		{
+			name:     "array missing from want",
+			want:     `{}`,
+			got:      `{"units":[9007199254740993,{"price":2.75},[0.1,12345678901234567890]]}`,
+			path:     "payload.units",
+			rendered: `[9007199254740993,{"price":2.75},[0.1,12345678901234567890]]`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			report, err := replay.Diff(
+				[]event.Envelope{fieldEnvelope("d-1", 1, tc.want)},
+				[]event.Envelope{fieldEnvelope("d-1", 1, tc.got)},
+			)
+			if err != nil {
+				t.Fatalf("Diff() error = %v", err)
+			}
+			if report == nil {
+				t.Fatal("Diff() = nil, want a report")
+			}
+			if report.FieldPath != tc.path {
+				t.Fatalf("FieldPath = %q, want %q", report.FieldPath, tc.path)
+			}
+
+			if line := report.String(); !strings.Contains(line, tc.rendered) {
+				t.Fatalf("String() = %q, want it to contain %s with every number unquoted and exact", line, tc.rendered)
+			}
+
+			encoded, err := json.Marshal(report)
+			if err != nil {
+				t.Fatalf("json.Marshal(report) error = %v", err)
+			}
+			var decoded struct {
+				Want json.RawMessage `json:"want"`
+				Got  json.RawMessage `json:"got"`
+			}
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				t.Fatalf("json.Unmarshal(encoded) error = %v", err)
+			}
+			present := decoded.Want
+			if report.WantAbsent {
+				present = decoded.Got
+			}
+			if string(present) != tc.rendered {
+				t.Fatalf("MarshalJSON present side = %s, want %s with every number unquoted and exact", present, tc.rendered)
+			}
+		})
+	}
+}

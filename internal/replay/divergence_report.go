@@ -493,8 +493,18 @@ func renderValue(v any) string {
 // field "v" and the wrapper stripped back off: canonicalJSON never emits
 // insignificant whitespace, so the result is always exactly `{"v":<value>}`
 // and the strip is unconditional.
+//
+// A decoded object or array is walked here rather than handed to
+// CanonicalBytes whole, so a json.Number anywhere inside it — one side of a
+// field present on one side only can be an entire object or array — gets
+// the same verbatim treatment as a top-level one. Objects are written with
+// their keys in sorted order and each key and leaf through CanonicalBytes,
+// the same order and string encoding canonicalJSON uses. Only this
+// reporter's rendering changes; canonical configuration and journal hashes
+// never pass through encodeValue.
 func encodeValue(v any) json.RawMessage {
-	if n, ok := v.(json.Number); ok {
+	switch t := v.(type) {
+	case json.Number:
 		// json.Number's underlying string is exactly the literal digits
 		// UseNumber decoded it from — the entire reason to carry it this way
 		// instead of a float64 — so it is written out verbatim as a JSON
@@ -502,7 +512,36 @@ func encodeValue(v any) json.RawMessage {
 		// encoder sees json.Number's underlying string kind and would quote
 		// it, and which formats floats via a float64 conversion that is
 		// exactly the lossy step this exists to avoid.
-		return json.RawMessage(n.String())
+		return json.RawMessage(t.String())
+	case map[string]any:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var buf bytes.Buffer
+		buf.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.Write(encodeValue(k))
+			buf.WriteByte(':')
+			buf.Write(encodeValue(t[k]))
+		}
+		buf.WriteByte('}')
+		return buf.Bytes()
+	case []any:
+		var buf bytes.Buffer
+		buf.WriteByte('[')
+		for i, elem := range t {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.Write(encodeValue(elem))
+		}
+		buf.WriteByte(']')
+		return buf.Bytes()
 	}
 	const prefix = `{"v":`
 	wrapped := event.CanonicalBytes(map[string]any{"v": v})
