@@ -327,9 +327,10 @@ every bracket class is read as `?`, a folder name must match the whole part, and
 file counts when a leading piece of the part matches its prefix and the rest holds
 only `?`, `*`, hex digits and hyphens, so any UUID could follow (`*.sh` is not counted,
 since no UUID holds `.`, `s` or `h`). Before the parts are read, quotes and
-backslashes are removed and each `${...}`, `$(...)` or `$NAME` is read as `*`, since
+backslashes are removed and every expansion, command substitution or `$` reads as `*`
+(`${...}`, `$(...)`, `$NAME`, a backquoted span, `$1`, `$@`, the `$` of `$'...'`), since
 the shell joins quoted pieces and an expansion can hold anything (`se"t"_env_*`,
-`se\t_env_*` and `se${Z}t_env_*` all count). These are examples, not every way to build the
+`se\t_env_*`, `se${Z}t_env_*` and ``se`true`t_env_*`` all count). These are examples, not every way to build the
 name. The check still reads only text: a step that reaches the environment file some
 other way (a relative glob after `cd "$RUNNER_TEMP"`, a walk up from another folder, a
 sibling path kept in a quoted variable and then cut with `${d%/*}`, or a file name
