@@ -1265,15 +1265,63 @@ expect "--status refuses extra arguments" nonzero "$(nonzero "$(run --status v1.
 test ! -e "$TI_PREFIX/releases/.lock" || fail "--status left a lock"
 
 # A .replaced without its TAG note (the run died between the rename and the
-# write): the tag is worked out as the previous build whose folder is missing.
+# write, so releases/installing names the tag it was installing): the tag is
+# worked out as the previous build whose folder is missing. With no such record
+# a missing folder is not evidence of what .replaced holds, so no tag is
+# guessed (docs/manual/server.md, "If a release fails part way").
 mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/aside"
 mkdir -p "$TI_PREFIX/releases/.replaced"
 echo "v1.0.0" >"$TI_PREFIX/releases/previous"
 rm -rf "$TI_PREFIX/releases/v1.0.0"
 expect "a release refuses over a .replaced with no TAG" nonzero "$(nonzero "$(run --engine v1.3.0)")"
-grep -q "probably v1.0.0, whose folder is missing" "$work/out" || fail "the refusal does not name the probable tag: $(cat "$work/out")"
+grep -q "a kept build (tag not recorded)" "$work/out" || fail "the refusal with no installing record does not say the tag is not recorded: $(cat "$work/out")"
+if grep -q "probably" "$work/out"; then fail "the refusal guesses a tag with no installing record: $(cat "$work/out")"; fi
+printf 'v0.9.9 v1.0.0 1\nti-reporter\n' >"$TI_PREFIX/releases/installing"
 expect "--status with a .replaced with no TAG" 0 "$(run --status)"
 grep -q "probably v1.0.0, whose folder is missing" "$work/out" || fail "--status does not name the probable tag: $(cat "$work/out")"
+rm -f "$TI_PREFIX/releases/installing"
+# A TERM between moving the current release aside (its tag released again)
+# and writing the TAG note: the current build's folder is the missing one, so
+# the probable tag is the current build's. Both folders missing is ambiguous
+# and stays unknown (docs/manual/server.md, "If a release fails part way").
+was_previous=$(cat "$TI_PREFIX/releases/previous")
+was_current=$(cat "$TI_PREFIX/releases/current")
+mkdir -p "$TI_PREFIX/releases/v0.9.0"
+echo "v0.9.0" >"$TI_PREFIX/releases/previous"
+mv "$TI_PREFIX/releases/$was_current" "$work/current-aside"
+expect "a release refuses over a .replaced with no TAG and current's folder missing" nonzero "$(nonzero "$(run --engine v1.3.0)")"
+if grep -q "probably" "$work/out"; then fail "the refusal guesses the current build with no installing record: $(cat "$work/out")"; fi
+expect "--status with a .replaced with no TAG and current's folder missing" 0 "$(run --status)"
+if grep -q "probably" "$work/out"; then fail "--status guesses the current build with no installing record: $(cat "$work/out")"; fi
+ln -s "$work/no-such-installing" "$TI_PREFIX/releases/installing"
+expect "--status with no TAG and a dangling installing link" 0 "$(run --status)"
+if grep -q "probably" "$work/out"; then fail "--status guesses a tag through a dangling installing link: $(cat "$work/out")"; fi
+rm -f "$TI_PREFIX/releases/installing"
+# A link to a readable file that names the missing tag is still not the run's
+# own record, so no tag is guessed through it.
+printf 'v0.9.0 %s 1\nti-reporter\n' "$was_current" >"$work/linked-installing"
+ln -s "$work/linked-installing" "$TI_PREFIX/releases/installing"
+expect "--status with no TAG and an installing link naming the missing tag" 0 "$(run --status)"
+if grep -q "probably" "$work/out"; then fail "--status guesses a tag through an installing link: $(cat "$work/out")"; fi
+grep -q "\.replaced: kept build not recorded" "$work/out" || fail "--status does not call the kept build unknown through an installing link: $(cat "$work/out")"
+rm -f "$TI_PREFIX/releases/installing" "$work/linked-installing"
+# The unfinished install's record names the tag it was installing: a missing
+# folder of another tag is not the one in .replaced, so no tag is guessed; the
+# install's own tag missing is still named.
+printf 'v0.9.0 v1.4.0 1\nti-reporter\n' >"$TI_PREFIX/releases/installing"
+expect "--status with no TAG, current's folder missing and another tag installing" 0 "$(run --status)"
+if grep -q "probably" "$work/out"; then fail "--status guesses a tag the unfinished install does not name: $(cat "$work/out")"; fi
+grep -q "\.replaced: kept build not recorded" "$work/out" || fail "--status does not call a kept build that contradicts installing unknown: $(cat "$work/out")"
+printf 'v0.9.0 %s 1\nti-reporter\n' "$was_current" >"$TI_PREFIX/releases/installing"
+expect "--status with no TAG, current's folder missing and current installing" 0 "$(run --status)"
+grep -q "probably $was_current, whose folder is missing" "$work/out" || fail "--status does not name the installing tag as the probable tag: $(cat "$work/out")"
+rm -f "$TI_PREFIX/releases/installing"
+rmdir "$TI_PREFIX/releases/v0.9.0"
+expect "--status with a .replaced with no TAG and both folders missing" 0 "$(run --status)"
+grep -q "\.replaced: kept build not recorded (current $was_current and previous v0.9.0 are both missing)" "$work/out" || fail "--status does not call two missing folders unknown: $(cat "$work/out")"
+if grep -q "probably" "$work/out"; then fail "--status guesses a tag when two folders are missing: $(cat "$work/out")"; fi
+mv "$work/current-aside" "$TI_PREFIX/releases/$was_current"
+echo "$was_previous" >"$TI_PREFIX/releases/previous"
 rmdir "$TI_PREFIX/releases/.replaced"
 mv "$TI_PREFIX/releases/aside" "$TI_PREFIX/releases/.replaced"
 

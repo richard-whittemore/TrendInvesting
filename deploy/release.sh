@@ -537,14 +537,36 @@ with entries:
 }
 
 # kept_tag: the tag of the build kept at .replaced: the TAG note beside it, or,
-# when the note is missing, the previous build, whose folder is then the one
-# that is missing (only the current and previous folders survive a prune).
+# when the note is missing, the one named build (current or previous) whose
+# folder is missing, since only those two folders survive a prune and a run
+# that dies between the rename and the note leaves exactly one missing. Two
+# missing folders are ambiguous, so no tag is guessed. Only a run installing a
+# tag moves that tag's folder to .replaced, after releases/installing names
+# that tag and before the note, so the missing folder is named only when
+# installing is a readable regular file naming it as the destination; with no
+# such record no tag is guessed (fail closed, docs/manual/server.md, "If a
+# release fails part way").
 kept_tag() {
-  local t prev=$state_previous
+  local t cur=$state_current prev=$state_previous missing='' to
   t=$(cat "$releases/.replaced/TAG" 2>/dev/null || true)
   if test -n "$t"; then printf '%s' "$t"; return; fi
-  if test -n "$prev" && test ! -d "$releases/$prev"; then
-    printf 'probably %s, whose folder is missing' "$prev"
+  if test -n "$prev" && test ! -d "$releases/$prev"; then missing=$prev; fi
+  if test -n "$cur" && test "$cur" != "$prev" && test ! -d "$releases/$cur"; then
+    if test -n "$missing"; then
+      printf 'not recorded (current %s and previous %s are both missing)' "$cur" "$prev"
+      return
+    fi
+    missing=$cur
+  fi
+  if test -n "$missing"; then
+    to=''
+    if test -f "$releases/installing" && test ! -L "$releases/installing"; then
+      to=$(head -n 1 "$releases/installing" 2>/dev/null | awk '{ print $2 }' || true)
+    fi
+    if test "$to" != "$missing"; then missing=''; fi
+  fi
+  if test -n "$missing"; then
+    printf 'probably %s, whose folder is missing' "$missing"
   else
     printf 'not recorded'
   fi
