@@ -148,13 +148,27 @@ func FillChange(p event.TargetWeightFillPayload) Change {
 // difference of the rounded totals at its ends. A fill of earlier that names
 // another order is not counted.
 func OrderFillChange(p event.TargetWeightFillPayload, earlier []event.TargetWeightFillPayload) Change {
-	value, valueErr := roundCents(new(big.Rat).Mul(decimal(p.Price), new(big.Rat).SetFrac64(p.Quantity, event.QuantityUnits(p.QuantityScale))))
+	value := fillValue(p)
 	before := new(big.Rat)
 	for _, f := range earlier {
 		if f.ClientOrderID == p.ClientOrderID {
 			before.Add(before, decimal(f.Commission))
 		}
 	}
+	return bookFill(p, value, before)
+}
+
+// fillValue is fill p's value in exact dollars, the product of its quantity
+// and its decimal price, before any rounding.
+func fillValue(p event.TargetWeightFillPayload) *big.Rat {
+	return new(big.Rat).Mul(decimal(p.Price), new(big.Rat).SetFrac64(p.Quantity, event.QuantityUnits(p.QuantityScale)))
+}
+
+// bookFill is fill p's change given its exact value and before, the exact
+// sum of the commissions of its order's fills booked before it
+// (OrderFillChange's rule). before is read, never changed.
+func bookFill(p event.TargetWeightFillPayload, exactValue, before *big.Rat) Change {
+	value, valueErr := roundCents(exactValue)
 	through := new(big.Rat).Add(before, decimal(p.Commission))
 	roundedBefore, beforeErr := roundCents(before)
 	roundedThrough, throughErr := roundCents(through)
@@ -200,11 +214,21 @@ func OrderFillChanges(fills []event.TargetWeightFillPayload) []Change {
 	slices.SortStableFunc(booking, func(a, b int) int {
 		return fills[a].FilledAt.Truncate(time.Second).Compare(fills[b].FilledAt.Truncate(time.Second))
 	})
+	// Each order's exact running commission is carried along the booking
+	// order, so a fill's sum before it is that of OrderFillChange over the
+	// fills booked before it, without adding them again for every fill.
 	changes := make([]Change, len(fills))
-	earlier := make([]event.TargetWeightFillPayload, 0, len(fills))
+	running := map[string]*big.Rat{}
 	for _, i := range booking {
-		changes[i] = OrderFillChange(fills[i], earlier)
-		earlier = append(earlier, fills[i])
+		p := fills[i]
+		value := fillValue(p)
+		before, ok := running[p.ClientOrderID]
+		if !ok {
+			before = new(big.Rat)
+			running[p.ClientOrderID] = before
+		}
+		changes[i] = bookFill(p, value, before)
+		before.Add(before, decimal(p.Commission))
 	}
 	return changes
 }
