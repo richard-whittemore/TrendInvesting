@@ -19,8 +19,10 @@ DAY limit order. Every component reads the same Clock:
 
 Only IBKR (the Gateway and its Flex statement) and Massive are stood in for;
 every price, account and contract ID here is synthetic. The harness starts
-one engine process per scenario and stops only that exact process, waiting
-for it (never a broad or group signal).
+one engine process per scenario at a time and stops only that exact
+process, waiting for it (never a broad or group signal): close() stops it
+with SIGTERM, and crash_and_resume_engine kills it with SIGKILL and starts a
+second, resumed from its log.
 """
 import contextlib
 import io
@@ -167,7 +169,8 @@ class SyntheticMassive:
 
 
 class AdapterCrashed(Exception):
-    """The adapter process died just after the engine committed an input, before its reply was read."""
+    """The adapter process died at a synthetic point of one exchange with the engine (Scenario.adapter's
+    crash_after_reading and drop_reply_to)."""
 
 
 class Scenario:
@@ -257,10 +260,15 @@ class Scenario:
             **self.approval_state())))
         out = self.work / "engine.out"
         with open(out, "w") as sink:
+            self.engine_as_of = stamp(self.clock.now())
             self.engine_process = subprocess.Popen(
-                [engine_binary(), "-mode", "paper", "-config", str(self.config), "-as-of", stamp(self.clock.now()),
+                [engine_binary(), "-mode", "paper", "-config", str(self.config), "-as-of", self.engine_as_of,
                  "-socket", self.socket, "-log", str(self.engine_log), "-out", str(self.work / "engine.journal"),
                  "-approval", str(approval)], stdout=sink, stderr=subprocess.STDOUT)
+        self.wait_listening(out)
+
+    def wait_listening(self, out):
+        """Wait until the engine started last writes "listening on" to out; fail if it stops or is slow."""
         deadline = time.monotonic() + ENGINE_TIMEOUT
         while "listening on" not in out.read_text():
             if self.engine_process.poll() is not None:
@@ -328,11 +336,16 @@ class Scenario:
         Path(flex.executions_path(str(self.ledger))).write_text(json.dumps(proof, sort_keys=True) + "\n")
 
     # -- the adapter ------------------------------------------------------------------
-    def adapter(self, until, steps=MAX_STEPS, crash_after=None):
+    def adapter(self, until, steps=MAX_STEPS, crash_after_reading=None, drop_reply_to=None):
         """The adapter's start command, run until until() holds (then it is stopped as on request) or it stops by
         itself; its exit status. Reaching the step limit with until() still false is a stalled scenario and fails
-        it, never a stop as on request. crash_after, an input ID, makes the adapter die just after the engine commits that
-        input and before its reply is read."""
+        it, never a stop as on request.
+
+        Two synthetic crashes, each named by an input ID. crash_after_reading makes the adapter die just after it
+        has read and checked the engine's reply to that input, before acting on it. drop_reply_to is a genuine
+        reply loss: the adapter sends that input, waits until the engine's durable log holds it committed, then
+        closes the socket without reading a byte of the reply and dies (journal-before-send: "durable means
+        possibly sent", ADR 0027 section 4; docs/manual/redelivery.md, "What it does")."""
         argv = ["run", "--config", str(self.adapter_config), "--pending", str(self.pending), "--engine-log",
                 str(self.engine_log), "--engine-config", str(self.config), "--socket", self.socket, "--streams", str(self.streams / self.INSTANCE), "--cash-ledger",
                 str(self.ledger), "--secrets", str(self.secrets), "--account-key", self.ACCOUNT_KEY,
@@ -352,19 +365,22 @@ class Scenario:
 
         def engine_connect(path, timeout):
             connect = connector(path, timeout)
-            if crash_after is None:
+            if crash_after_reading is None and drop_reply_to is None:
                 return connect
 
             def crashing():
                 client = connect()
                 decide = client.decide
 
-                def decide_then_crash(envelope):
+                def decide_or_crash(envelope):
+                    if envelope.get("id") == drop_reply_to:
+                        self.send_and_drop_reply(client, envelope)
                     reply = decide(envelope)
-                    if envelope.get("id") == crash_after:
-                        raise AdapterCrashed("synthetic: the adapter died before reading the reply to " + crash_after)
+                    if envelope.get("id") == crash_after_reading:
+                        raise AdapterCrashed("synthetic: the adapter died after reading the reply to "
+                                             + crash_after_reading + ", before acting on it")
                     return reply
-                client.decide = decide_then_crash
+                client.decide = decide_or_crash
                 return client
             return crashing
         # IBKR's account values are taken as ended after ACCOUNT_VALUES_QUIET
@@ -379,6 +395,44 @@ class Scenario:
             raise AssertionError("the scenario stalled: {} adapter steps passed and its condition never held\n{}".format(
                 steps, self.log_tail()))
         return status
+
+    def send_and_drop_reply(self, client, envelope):
+        """Send envelope to the engine on client's socket as engine_client frames it (one line of compact JSON),
+        wait until the engine's durable log holds it committed, then close the socket with the reply unread and
+        raise AdapterCrashed. The engine has written its reply, or is writing it; the adapter never receives it."""
+        frame = json.dumps(envelope, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+        client._sock.sendall(frame)
+        deadline = time.monotonic() + ENGINE_TIMEOUT
+        while not self.committed(envelope["id"]):
+            if time.monotonic() > deadline:
+                client.close()
+                raise AssertionError("the engine did not commit {} within {} s".format(envelope["id"], ENGINE_TIMEOUT))
+            time.sleep(0.01)
+        client.close()
+        raise AdapterCrashed("synthetic: the adapter lost the reply to {}: the socket closed after the engine "
+                             "committed it and before the reply was read".format(envelope["id"]))
+
+    def crash_and_resume_engine(self, name):
+        """Kill this scenario's engine process (SIGKILL, that one process only) and resume its run from its durable
+        log as the owner would after a crash: a new run name, engine -resume naming the crashed log (docs/manual/
+        restart.md). The scenario's engine log becomes the resumed run's; the adapter reads it from then on."""
+        process, self.engine_process = self.engine_process, None
+        if process is not None:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=ENGINE_TIMEOUT)
+        crashed = self.engine_log
+        self.run = name
+        self.engine_log = self.engines / (name + ".log")
+        if os.path.exists(self.socket):
+            os.unlink(self.socket)
+        out = self.work / (name + ".out")
+        with open(out, "w") as sink:
+            self.engine_process = subprocess.Popen(
+                [engine_binary(), "-mode", "paper", "-config", str(self.config), "-as-of", self.engine_as_of,
+                 "-socket", self.socket, "-log", str(self.engine_log), "-out", str(self.work / (name + ".journal")),
+                 "-resume", str(crashed)], stdout=sink, stderr=subprocess.STDOUT)
+        self.wait_listening(out)
 
     def resolve(self, client_order_id, decision, reason):
         """The owner's relay.py resolve, on the clock's day; its exit status."""
