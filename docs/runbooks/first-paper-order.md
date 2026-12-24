@@ -345,101 +345,174 @@ Order of starting, each on the server, each an explicit step of yours:
    port 4002 listening again. On the Mac: untick Read-Only API in
    Gateway's API settings. From here on the Gateway accepts orders
    from the adapter; it stays off while paper runs (C).
-4. **Approve the account's first run with its starting book.** In IBKR
-   (Client Portal or TWS), read the paper account's holdings, share for
-   share, and its total cash (`TotalCashValue` in USD, cash including
-   unsettled proceeds: the adapter reads IBKR's cash in USD, and `operator
-   approve` refuses any other `-currency`). On the server, use [Boost's first-run approval
-   command](../manual/operator.md#an-accounts-first-run), which reads the account
-   from the installed `boost.config`. On the Mac use the same
-   `operator approve -first-run` options with the account from the
-   configuration you set up in A5 and your local output path
-   (`-positions ""` when the account holds nothing). Approve right after
+4. **Stop the dry run.** The paper run is a fresh run after the dry run's,
+   never a resume, so do steps 4 to 11 in one sitting, from about 08:15 New
+   York (step 8 says why), once the dry run's adapter has delivered that
+   morning's file, if there is one (`docs/runbooks/durable-log.md`, "Start
+   a fresh run after an earlier one", step 1). Stop the adapter, then the engine, then the data
+   job's and the reporter's timers, so nothing fires for a run that is not
+   started yet:
+
+   ```sh
+   sudo systemctl stop ti-adapter-boost
+   sudo systemctl stop ti-engine@boost
+   sudo systemctl stop ti-data.timer ti-reporter@boost.timer
+   sudo cat /var/lib/trend-investing/engines/boost/run.env
+   sudo ls /var/lib/trend-investing/engines/boost/
+   ```
+
+   The `TI_RUN` that `run.env` still names is the dry run's latest run,
+   the log the next step approves. The reporter's outside heartbeat stops
+   with its timer, and Healthchecks pages you after about 20 minutes, so
+   keep going to step 11. The paper settings of A5 (`boost.config`,
+   `boost.env` and `boost.json`) are read only when the engine or the
+   adapter starts: make them now, with both stopped, if they are not made
+   yet.
+5. **Approve the paper run, naming the dry run's latest log, with its
+   starting book.** The dry run already used the first-run approval: its
+   step 2 ([first dry-run day](first-dry-run-day.md)) wrote
+   `first-run-approval.json`, and its logs are in the engine's folder. So
+   do not write a first run's approval again: `operator approve`
+   never overwrites an approval file ("already exists"), and the engine
+   refuses a first run's approval once the folder holds an earlier run
+   ("is a first run's, but ... holds an earlier run"). In IBKR (Client
+   Portal or TWS), read the paper account's holdings, share for share, and
+   its total cash (`TotalCashValue` in USD, cash including unsettled
+   proceeds: the adapter reads IBKR's cash in USD, and `operator approve`
+   refuses any other `-currency`). Then, with
+   [`engine_account`](../manual/operator.md#reading-the-account) defined,
+   `<latest>` the `TI_RUN` of step 4 and `<next>` a new name for the paper
+   run:
+
+   ```sh
+   sudo -u ti-trader operator approve -log /var/lib/trend-investing/engines/boost/<latest>.log \
+     -account "$(engine_account boost)" -by owner \
+     -positions SPY=<shares> -cash <total cash> -currency USD \
+     -out /var/lib/trend-investing/engines/boost/approval-<next>.json
+   ```
+
+   (`-positions ""` when the account holds nothing.) It reads the latch
+   and any incident from the log and prints the book back: check it
+   against IBKR once more. If it says the log ended in an incident, or
+   refuses it, follow what it says and `docs/runbooks/durable-log.md`,
+   "Start a fresh run after an earlier one", step 3. Approve right after
    you read the book, with no order working: the approval's time is the
    book's cutoff, so a trade before it is taken as in the book you typed
-   and one after it as a change since (`operator approve` refuses an
-   `-at` later than now with a starting book). A paper or live first
-   run decides nothing without it: the adapter compares the run's first
-   reading after a close with this book, and a reading that does not match
-   it is never taken as the book (the engine halts on its reconciliation
-   instead; ADR 0019 and ADR 0027, amended 2026-10-18). If you move shares
-   or cash in or out between two runs, approve the fresh run with the book
-   you then check in IBKR the same way (`operator approve -log ...
-   -positions ... -cash ... -currency USD`).
-5. Write the run file the engine reads, exactly as the "Restarting an engine"
-   section of `docs/runbooks/durable-log.md` says: a new `TI_RUN`, a
-   `TI_AS_OF`, and, for a first run, `TI_RESTART_ARGS=-approval
-   /var/lib/trend-investing/engines/boost/first-run-approval.json`. A log is
-   never reused.
-6. Start the engine, then the adapter: `sudo systemctl start ti-engine@boost`,
-   then, once the engine's log (`journalctl -u ti-engine@boost`) shows its
-   start, `sudo systemctl start ti-adapter-boost`. The adapter refuses to
-   start until the engine's socket is open and its durable log exists; for a
-   fresh run the engine records the Run approval before it opens its socket.
-   **Turn on the Flex reader before the first morning**: without it
-   there is no executions proof and every session delivered the next morning
-   is withheld at 09:00 (`stale-account-snapshot`). Create the Activity cash
-   query, the Trade Confirmation query and the Flex token
-   (`docs/manual/reconciliation.md`, "What you set up once", steps 1, 2 and
-   4), then fill in the three lines with `sudo ti-secrets edit secrets.env`:
-   `TI_IBKR_FLEX_TOKEN=`, `TI_IBKR_FLEX_QUERY_ID=` (the cash query) and
-   `TI_IBKR_FLEX_TRADES_QUERY_ID=` (the Trade Confirmation query). Once the
-   engine has started (the reader needs its `run.env`), run `sudo systemctl
-   start ti-flex@boost`, check that `sudo journalctl -u ti-flex@boost -n 20`
-   says it read and that `sudo cat
-   /var/lib/trend-investing/flex/boost/executions.json` shows `"state":
-   "read"`, then `sudo systemctl enable --now ti-flex@boost.timer`.
-   For a run's first paper day the order is: the engine; then the data
-   job's one-time warm-up (`docs/manual/market-data.md`, "The one-time
-   warm-up"), which writes the run's first file,
-   `/var/lib/trend-investing/data/streams/boost/<TI_RUN>/boost-<date>.jsonl`;
-   check it exists (`ls` that folder); **only then** start the adapter. The
-   adapter refuses to start until the run's stream folder exists ("the
-   run's stream folder ... does not exist"), and once started it delivers
-   the warm-up to the engine behind one account reading, with the
-   start-of-run reconciliation. **Run the warm-up from about 08:15 New York
-   on a weekday, on the day before the first session you want decided or
-   earlier, then start the adapter as soon as it finishes** (about an hour
-   and a half). Massive's free plan serves the previous session from the
-   morning, and the data job takes its 403 as "not served yet" until 08:00,
-   so from 08:15 the warm-up records up to the previous session; a weekend
-   day works the same way, Friday's session being served by then. Do not
-   wait for the data job to write a file first: on a fresh run its firings
-   write nothing until the warm-up has made the run's stream folder. The
-   first session you want decided then arrives in its own file the morning
-   after it, from 06:05, and is delivered behind that morning's reading. From then on, each weekday
-   morning the Flex reader runs at 05:30 (again at 06:30 and 07:30) and
-   writes its executions proof, and the data job writes the previous
-   session's file at 06:05 (again at 07:05 and 08:05). The adapter, left
-   running, delivers each file within seconds behind one reading of the
-   account that morning. That reading stands for the account as of the
-   close when nothing is working at IBKR, the proof shows nothing executed
-   from the close to midnight, IBKR's own list shows nothing since, and
-   nothing is recorded after the close (`docs/manual/paper-trading.md`, "A
-   paper day"). If the proof is not there yet, the delivery waits for the
-   Flex reader's next firing until 09:00; after 09:00 a delivery without
-   the proof is withheld at once. A reading that has its proof still stands
-   for the close until the next session opens (09:30). Set up
-   the Trade Confirmation query first (`docs/manual/reconciliation.md`,
-   "What you set up once", step 4). An order the engine releases is sent
-   that morning, as a DAY order for that day.
-   Neither is started or restarted by systemd on its own; every start is
-   yours.
-   **IBKR market data is not needed.** SPY's mark is the day's official
-   close from the data job; IBKR's last price is recorded beside it, and
-   the price band compares a buy with it when it is there. If the paper
-   login has no market data for SPY, the band compares the close with
-   itself and always passes, and nothing else changes.
-7. Confirm the engine's log begins with the paper configuration and the
-   first run's approval (its starting book), and that the
-   adapter says it connected on 4002, read the account's balances in full
-   and matched IBKR's open orders and today's trades to the orders the
-   engine released ("[reconciled](../manual/glossary.md)", the adapter's matching) before anything else. The adapter does this on
-   every start and reconnect (ADR 0025 point 5), and, once the engine
-   holds an account snapshot, sends IBKR's positions and cash for the
-   engine to reconcile against its book: `ibkr reconciliation recorded for
-   the engine` in its log, and a `risk.reconciliation.result` of
-   `continue` in the engine's journal.
+   and one after it as a change since (`operator approve` refuses an `-at`
+   later than now with a starting book). The paper run decides nothing
+   until the adapter's first reading after a close matches this book; a
+   reading that does not match it is never taken as the book (the engine
+   halts on its reconciliation instead; ADR 0019 and ADR 0027, amended
+   2026-10-18). If you move shares or cash in or out between two later
+   runs, approve each fresh run with the book you then check in IBKR the
+   same way.
+   **Only when the folder holds no earlier run** (step 4's `ls` shows no
+   `.log`: the account has never run, not even in dry-run) is this a first
+   run: approve it with [Boost's first-run approval
+   command](../manual/operator.md#an-accounts-first-run) instead, with an
+   `-out` file that does not exist yet. On the Mac use the same commands
+   with your local paths.
+6. **Write the run file** the engine reads, as the "Restarting an engine"
+   section of `docs/runbooks/durable-log.md` says, with
+   `sudo -u ti-trader -e /var/lib/trend-investing/engines/boost/run.env`:
+   `TI_RUN=<next>` (a log is never reused), a new `TI_AS_OF`, the first
+   session the paper run decides (it must differ from every earlier run's;
+   sessions before it only warm the indicators), and
+   `TI_RESTART_ARGS=-approval /var/lib/trend-investing/engines/boost/approval-<next>.json`.
+   The new `TI_RUN` is the paper run's identity: its log, its journal and
+   its own stream folder are named after it.
+7. **Start the engine:** `sudo systemctl start ti-engine@boost`, then
+   `sudo journalctl -u ti-engine@boost -n 20`. Expect "recorded the
+   owner's approval of a fresh run after `<latest>`.log" and "listening on
+   /run/ti-engine-boost/engine.sock": the engine records the approval
+   before it opens its socket. A refusal is in D12.
+8. **Run the new run's warm-up.** A fresh run is never handed the dry run's
+   stream folder: its data job's firings refuse it ("run ... has no stream
+   yet: run the warm-up once first") until its own warm-up has made its
+   folder. For Boost, run the warm-up block of
+   `docs/runbooks/first-dry-run-day.md`, "If the engine halts on its first
+   reading" (the one using `next`), with `next=<next>`, and its wait
+   (`docs/manual/market-data.md`, "The one-time warm-up"). The dry run's
+   recordings are on disk, so it fetches only what is missing and takes
+   seconds; on a machine with none it takes about an hour and a half. An
+   IRA's momentum run has its own warm-up command instead
+   (`docs/manual/market-data.md`, "A job for the IRAs"). Massive's free
+   plan serves the previous session from the morning, and the data job
+   takes its 403 as "not served yet" until 08:00, so from 08:15 the warm-up
+   records up to the previous session; a weekend day works the same way,
+   Friday's session being served by then. Run it on the day before the
+   session `TI_AS_OF` names, or earlier.
+9. **Check the run's stream:** `sudo ls
+   /var/lib/trend-investing/data/streams/boost/<next>/` must list
+   `boost-<date>.jsonl`, named after the last settled session. The adapter
+   refuses to start until the run's stream folder exists ("the run's
+   stream folder ... does not exist").
+10. **Start the adapter, as soon as the warm-up has finished:**
+    `sudo systemctl start ti-adapter-boost`. It refuses to start until the
+    engine's socket is open and its durable log exists. It delivers the
+    warm-up to the engine behind one account reading, with the
+    start-of-run reconciliation against the book of step 5;
+    `sudo journalctl -u ti-adapter-boost -n 30` shows `ibkr adapter
+    starting mode=paper`, `sending=on`, `reconciled` and `stream queued
+    run=<next>` (step 12 says what else to confirm).
+11. **Start the two timers again:** `sudo systemctl start ti-data.timer
+    ti-reporter@boost.timer`. The data job now follows the new run, and
+    the reporter its new log, by `run.env`.
+12. Confirm the engine's log begins with the paper configuration and the
+    approval of step 5 (its starting book), and that the
+    adapter says it connected on 4002, read the account's balances in full
+    and matched IBKR's open orders and today's trades to the orders the
+    engine released ("[reconciled](../manual/glossary.md)", the adapter's matching) before anything else. The adapter does this on
+    every start and reconnect (ADR 0025 point 5), and, once the engine
+    holds an account snapshot, sends IBKR's positions and cash for the
+    engine to reconcile against its book: `ibkr reconciliation recorded for
+    the engine` in its log, and a `risk.reconciliation.result` of
+    `continue` in the engine's journal.
+
+**After a crash, resume instead.** None of steps 4 to 11 is for an engine
+that crashed while paper runs: keep `TI_AS_OF`, write no approval, and run
+no warm-up for the new name; follow `docs/runbooks/durable-log.md`,
+"Resume after a crash".
+
+**Turn on the Flex reader before the first morning**: without it there is
+no executions proof and every session delivered the next morning is
+withheld at 09:00 (`stale-account-snapshot`). If the dry run turned it on
+(`docs/runbooks/first-dry-run-day.md`, "Monday after the close"), it stays
+on and reads the new run by `run.env`. If not: create the Activity cash
+query, the Trade Confirmation query and the Flex token
+(`docs/manual/reconciliation.md`, "What you set up once", steps 1, 2 and
+4), then fill in the three lines with `sudo ti-secrets edit secrets.env`:
+`TI_IBKR_FLEX_TOKEN=`, `TI_IBKR_FLEX_QUERY_ID=` (the cash query) and
+`TI_IBKR_FLEX_TRADES_QUERY_ID=` (the Trade Confirmation query). Once the
+engine has started (the reader needs its `run.env`), run `sudo systemctl
+start ti-flex@boost`, check that `sudo journalctl -u ti-flex@boost -n 20`
+says it read and that `sudo cat
+/var/lib/trend-investing/flex/boost/executions.json` shows `"state":
+"read"`, then `sudo systemctl enable --now ti-flex@boost.timer`.
+
+**Each morning from then on.** The first session the paper run decides
+arrives in its own file the morning after it, from 06:05, and is delivered
+behind that morning's reading. Each weekday morning the Flex reader runs
+at 05:30 (again at 06:30 and 07:30) and writes its executions proof, and
+the data job writes the previous session's file at 06:05 (again at 07:05
+and 08:05). The adapter, left running, delivers each file within seconds
+behind one reading of the account that morning. That reading stands for
+the account as of the close when nothing is working at IBKR, the proof
+shows nothing executed from the close to midnight, IBKR's own list shows
+nothing since, and nothing is recorded after the close
+(`docs/manual/paper-trading.md`, "A paper day"). If the proof is not there
+yet, the delivery waits for the Flex reader's next firing until 09:00;
+after 09:00 a delivery without the proof is withheld at once. A reading
+that has its proof still stands for the close until the next session opens
+(09:30). An order the engine releases is sent that morning, as a DAY order
+for that day. The engine and the adapter are never started or restarted by
+systemd on its own; every start is yours.
+
+**IBKR market data is not needed.** SPY's mark is the day's official
+close from the data job; IBKR's last price is recorded beside it, and the
+price band compares a buy with it when it is there. If the paper login has
+no market data for SPY, the band compares the close with itself and always
+passes, and nothing else changes.
 
 The adapter's startup command, its options and its service unit are in
 [paper trading](../manual/paper-trading.md), "Starting the adapter".
@@ -867,11 +940,16 @@ If unsure, stop for a person.
     you change the configuration, that is a new run.
   - **No `run.env`**: systemd cannot load
     `/var/lib/trend-investing/engines/boost/run.env`. Create it from
-    `deploy/etc/engines/run.env.example` (B4), with `TI_RUN`, `TI_AS_OF` and,
-    for a first run, `TI_RESTART_ARGS=-approval <the first run's approval>`.
+    `deploy/etc/engines/run.env.example` (B4), with `TI_RUN`, `TI_AS_OF` and
+    `TI_RESTART_ARGS=-approval <the approval of B4 step 5>`.
   - **A first paper run without its starting book** ("decides nothing until
     the owner's approval states the starting book"): write the first run's
-    approval as B4 step 4 says and give it with `-approval`.
+    approval as B4 step 5 says and give it with `-approval`.
+  - **A first run's approval after an earlier run** ("is a first run's,
+    but ... holds an earlier run"): the dry run's logs are in the folder,
+    so the paper run is a fresh run. Approve the latest log with
+    `operator approve -log`, as B4 step 5 says, under a new `-out` name,
+    and give that file with `-approval`.
   - **A repeated start** (the `TI_AS_OF` and configuration an earlier log in
     the folder already opens with): pick a new `TI_AS_OF`, or, if the latest
     log holds nothing past its configuration, resume that log instead
@@ -927,7 +1005,7 @@ If unsure, stop for a person.
   liquidation was not above zero, the holdings were not the previous
   close's plus or minus the fills since (a trade IBKR did not show the
   adapter, a transfer, a split; the previous close may be the last run's,
-  or the starting book you approved the first run with), the cash moved by
+  or the starting book you approved the run with), the cash moved by
   more than 1% of net liquidation beyond those fills, the reading was on
   a later date than the close without the Flex reader's executions proof
   (none by 9:00, one set aside, a statement that does not reach midnight,
