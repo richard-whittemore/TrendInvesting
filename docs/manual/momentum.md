@@ -188,9 +188,12 @@ section 5; ADR 0026, point 2):
    funded by unsettled proceeds, that is an order refused (two in a row
    stop the month's buys), never a borrowing
    (ADR 0026, point 2, "Budget" and "Carried forward", and point 3).
-   Before live trading, the owner must confirm with IBKR whether the real
-   Traditional IRA may spend unsettled sale proceeds (plan decision D5).
-   A paper fill cannot answer that question.
+   The real Traditional IRA is a Cash account today (drill checklist,
+   correction of 2026-11-29). Under plan decision D5 it is to become an IRA
+   Margin account before live, the owner's pending step: a cash account
+   needs settled cash for its stock purchases, so until the switch IBKR
+   refuses a buy funded by unsettled proceeds. A paper fill cannot show
+   which type the real account is.
    Anything a newer account snapshot shows has gone is subtracted; a later
    cash increase does not enlarge this rebalance's budget. Cash already in
    the account that no recorded transfer or fill explains yet is left out
@@ -438,7 +441,9 @@ Each account paper-trades on its own paper login (2026-11-03, superseding the
 The owner recorded the real Traditional IRA as a **Cash** account with
 fractional trading enabled ([drill checklist](../runbooks/ira-drill-checklist-trad-ira.md),
 correction of 2026-11-29). The shipped planner uses `total-cash` for buys
-(`deploy/etc/engines/trad-ira.config`, ADR 0026, point 2, "Budget").
+(`deploy/etc/engines/trad-ira.config`, ADR 0026, point 2, "Budget"), which
+needs the IRA Margin account plan decision D5 chose; switching the account
+is the owner's pending step before live (step 8 above).
 It uses D7-F with an increment of one share (ADR 0026, D7-F amendment and
 amendment of 2026-11-29). Only D7-F is accepted at start. The engine
 refuses `"minimum-lot"` (D7-L) and keeps that rule only to replay

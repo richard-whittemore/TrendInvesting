@@ -516,8 +516,10 @@ real Traditional IRA as a **Cash** account in the [drill checklist](ira-drill-ch
 on 2026-11-29. The shipped planner uses `total-cash` for buys, including
 unsettled sale proceeds (`deploy/etc/engines/trad-ira.config`,
 `internal/targetweight/momentum_run.go`, ADR 0026, point 2, "Budget").
-Before live trading, confirm with IBKR whether the real account may spend
-those proceeds before settlement.
+A cash account needs settled cash for its stock purchases, so IBKR would
+refuse those buys; under plan decision D5 the account is to become an IRA
+Margin account before live, the owner's pending step
+([plan](../live-trading/plan.md), D5).
 
 From the installed repository checkout containing the synthetic fixture,
 run this exact command on the server. The driver requires root only to run
