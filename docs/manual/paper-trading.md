@@ -741,7 +741,10 @@ and matched.
   version.
 - `adapter/ibkr/tests/test_engine_client.py`: the engine socket's replies
   are used only when they answer the input sent, byte for byte, in the
-  envelope and schema versions the adapter reads.
+  envelope and schema versions the adapter reads; an engine that holds the
+  connection open with no reply makes the exchange fail at the adapter's own
+  timeout, and one that closes the connection mid-exchange fails it at once,
+  and either way that connection is never used again.
 - `adapter/ibkr/tests/test_orders.py`: IBKR's refusal of an order this
   adapter placed (error 321 and the other placement codes) recorded as
   `invalid` with IBKR's reason, and the same codes on anything else not;
