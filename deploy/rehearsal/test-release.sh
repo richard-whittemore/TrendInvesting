@@ -189,7 +189,9 @@ if test -n "\${FAKE_MV_FAIL:-}" && test "\$last" = "\$FAKE_MV_FAIL" && test "\$(
 fi
 exec "$real_mv" "\$@"
 STUB
-# The stand-in rm fails for a path matching FAKE_RM_FAIL.
+# The stand-in rm fails for a path matching FAKE_RM_FAIL. For a path matching
+# FAKE_RM_PLANT it plants a link to /dev/null where the removed entry was, as a
+# link made just after the removal would be.
 real_rm=$(command -v rm)
 cat >"$work/path/rm" <<STUB
 #!/bin/bash
@@ -199,7 +201,10 @@ for a in "\$@"; do
     exit 1
   fi
 done
-exec "$real_rm" "\$@"
+"$real_rm" "\$@" || exit
+for a in "\$@"; do
+  if test -n "\${FAKE_RM_PLANT:-}" && [[ "\$a" == \$FAKE_RM_PLANT ]]; then ln -s /dev/null "\$a"; fi
+done
 STUB
 chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/mv" "$work/path/rm"
 export PATH="$work/path:$PATH"
@@ -3326,6 +3331,24 @@ for f in moved installing; do
   cmp -s "$work/$f" "$TI_PREFIX/releases/$f" || fail "writing through a temporary link changed $f"
 done
 on "linked lists not flushed" v1.0.0 v1.0.0
+for f in moved.next.new installing.new; do
+  grep -q "^releases/$f " "$FAKE_SYNC_LOG" || fail "linked lists: $f never reached its flush"
+done
+
+# A link planted between a temporary list's removal and its creation is
+# refused, never written through (docs/manual/server.md, "Release state").
+for f in moved.next.new installing.new; do
+  fresh_server
+  expect "prepare $f planted" 0 "$(run v1.0.0)"
+  cp "$TI_PREFIX/releases/moved" "$work/moved"
+  expect "$f planted after removal" 1 "$(FAKE_RM_PLANT="*/releases/$f" run v1.1.0)"
+  says "$f planted after removal" "could not record what this run is about to replace; nothing installed"
+  for g in moved installing moved.next; do
+    test ! -L "$TI_PREFIX/releases/$g" || fail "$f planted after removal: $g became a link"
+  done
+  cmp -s "$work/moved" "$TI_PREFIX/releases/moved" || fail "$f planted after removal: moved changed"
+  on "$f planted after removal" v1.0.0 v1.0.0
+done
 
 # Each record reaches disk before its rename and the directory before the
 # next step, including recovery (docs/manual/server.md, "Release state").
