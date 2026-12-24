@@ -829,7 +829,9 @@ The delivery rules:
   earlier in this firing (...)" or "not tried: ntfy answered slowly twice
   earlier in this firing (...)" (or "pushover"). The other channels keep
   working. At the next run the count starts over and each channel is
-  retried for the alerts it has yet to take.
+  retried for the alerts still due that it has yet to take. While a channel
+  stays slow, that can take several runs; an alert whose cause has ended in
+  the meantime is not sent.
 
   GitHub stops for the run on a failed listing, a deadline, a rate limit,
   a server error or a request that gets no answer. A 4xx answer to one
@@ -837,13 +839,16 @@ The delivery rules:
   requests together get one `-send-timeout` per run ("Alerts as GitHub
   Issues", below).
 
-  At the default timeout, a stalled request costs at most 30 seconds.
-  Two slow answers can take up to about 60 seconds per phone channel.
-  With GitHub's 30 seconds, that uses up to about 60 + 60 + 30 = 150
-  seconds of the reporter's 4-minute `TimeoutStartSec` ("When the reporter
-  runs"). The remaining 90 seconds cover the journal, unit, clock and
-  Gateway checks and any faster phone requests. Those requests have no
-  combined time limit.
+  At the default timeout, a stalled request costs at most 30 seconds, and
+  two slow answers at most about 60 seconds per phone channel. With GitHub's
+  30 seconds, the requests that stop a channel use at most about
+  60 + 60 + 30 = 150 seconds of the reporter's 4-minute `TimeoutStartSec`
+  ("When the reporter runs"). That is not a bound on the whole run: answers
+  that take half the timeout or less are not counted and have no combined
+  limit, and the unit, clock and Gateway checks have their own limits. A run
+  that goes past 4 minutes is stopped by systemd; every delivery is saved as
+  it is taken, so the next run carries on, and the outside heartbeat pages
+  if no run finishes for 20 minutes.
 - For reconciliation figures and the reasons a comparison failed, read the
   full alert on your own ntfy server or the dashboard. The public ntfy.sh
   relay gets a short form without figures. It names the instruments and cash

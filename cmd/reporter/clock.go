@@ -23,14 +23,13 @@ import (
 // process group is killed, and clockCheckWaitDelay bounds the wait for any
 // child that left the group yet still holds the output, so one check takes at
 // most 45 seconds. It runs only after every incident alert of the firing has
-// been sent, so it never holds one back (ADR 0019, "Alerting"); after it come
-// at most the clock alert or its resolve and the daily summary, two channels
-// at -send-timeout (30 s) each: the tail of the run is 45 + 60 + 60 = 165
-// seconds. Phone requests taking at most half the send timeout have no
-// combined limit (channelDown), so a backlog can still take the run past
-// the unit's 4-minute TimeoutStartSec (deploy/systemd/ti-reporter@.service)
-// during this step. The next firing makes the period's check again. Tests
-// shorten the bounds.
+// been sent, so it never holds one back (ADR 0019, "Alerting"). This bounds
+// the check alone, not the run: the Gateway check, the clock alert or its
+// resolve and the daily summary come after it, each bounded on its own, and
+// the phone requests before it are bounded per request (channelDown), not in
+// total. So a firing can still pass the unit's 4-minute TimeoutStartSec
+// (deploy/systemd/ti-reporter@.service); systemd then stops it, and the next
+// firing makes the period's check again. Tests shorten the bounds.
 var (
 	clockCheckTimeout   = 40 * time.Second
 	clockCheckWaitDelay = 5 * time.Second

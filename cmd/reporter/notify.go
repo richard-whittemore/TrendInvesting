@@ -269,11 +269,14 @@ func channelKey(channel, alertKey string) string { return channel + "|" + alertK
 // through its own delivery record (channelKey) for the next firing
 // (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Where alerts go").
 //
-// At the server's 30-second timeout, two slow answers can cost about
-// 60 seconds per phone channel. With GitHub's separate 30-second limit
-// (issuesSender), that is 150 seconds of the unit's 4-minute TimeoutStartSec
-// (deploy/systemd/ti-reporter@.service), leaving 90 seconds for faster
-// requests, journal work and the unit, clock and Gateway checks.
+// At the server's 30-second timeout, the requests that stop a channel cost
+// at most about 60 seconds per phone channel, and with GitHub's separate
+// 30-second limit (issuesSender) 150 seconds of the unit's 4-minute
+// TimeoutStartSec (deploy/systemd/ti-reporter@.service). That bounds only
+// those requests: faster answers have no combined limit, and the unit, clock
+// and Gateway checks have their own bounds, so a run can still be stopped by
+// systemd; each delivery is saved as it is taken (alerts-and-dashboard.md,
+// "Where alerts go").
 //
 // A nil channelDown never marks the channel down.
 type channelDown struct {
@@ -824,7 +827,8 @@ const ntfyMessageLimit = 4096
 // together, so a message that cannot be posted within it fails this channel
 // alone and the other channels are reached without waiting (ADR 0019,
 // "Alerting": one channel's fault must not silence another). Each part
-// counts as one request for channelDown.
+// counts as one answer for channelDown; a part with no answer fails the send
+// at once.
 func (n ntfySender) send(a report.Alert, _ int) error {
 	a = phoneCopy(a, n.account)
 	body := a.Body
@@ -836,6 +840,13 @@ func (n ntfySender) send(a report.Alert, _ int) error {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, n.client.Timeout)
 		defer cancel()
+	}
+	// The channel is checked once per alert, never between its parts: a
+	// message that has started is finished within its own deadline, so a
+	// part already posted is never posted again for a slow-answer stop
+	// (alerts-and-dashboard.md, "Where alerts go").
+	if err := n.down.check(); err != nil {
+		return err
 	}
 	parts := splitMessage(report.WithPhoneAcknowledgement(body), ntfyMessageLimit)
 	for i, part := range parts {
@@ -871,9 +882,6 @@ func splitMessage(text string, limit int) []string {
 
 // post sends one message to the topic, within the send's deadline ctx.
 func (n ntfySender) post(ctx context.Context, title, body string, severity report.Severity) (err error) {
-	if err := n.down.check(); err != nil {
-		return err
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.server+"/"+url.PathEscape(n.topic), bytes.NewBufferString(body))
 	if err != nil {
 		return errors.New("build request")
