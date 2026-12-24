@@ -47,8 +47,7 @@ func approvedStream(t *testing.T, strategy, state string) *stream {
 // TestTheSummaryShowsTheStateAnApprovalCarries: a fresh run resumes in the
 // state its approval carries in force before any market input (ADR 0019,
 // amended 2026-09-24), so the summary and the dashboard built from it show
-// that state rather than Normal, until a later engine-state record changes it;
-// the state at reporter start already reads it the same way.
+// that state rather than Normal, until a later engine-state record changes it.
 func TestTheSummaryShowsTheStateAnApprovalCarries(t *testing.T) {
 	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
 		for _, carried := range []string{event.EngineStateHalted, event.EngineStateDegraded} {
@@ -76,6 +75,20 @@ func TestTheSummaryShowsTheStateAnApprovalCarries(t *testing.T) {
 		for _, halted := range []bool{false, true} {
 			s = approvedStream(t, strategy, event.EngineStateHalted)
 			if halted {
+				// The only approval, carrying Halted, sits after another record: the
+				// engine refuses it, so the summary does not take its state.
+				carriedHalted := approvedStream(t, strategy, event.EngineStateHalted).out[1]
+				misplaced, err := event.DecodeRecordedOperatorRunApproved(carriedHalted.Payload, carriedHalted.SchemaVersion)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s = approvedStream(t, strategy, "")
+				s.out = s.out[:1]
+				s.bar(0, "SPY", 100)
+				s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:z", day(0), misplaced)
+				if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateNormal {
+					t.Errorf("%s, only a misplaced approval carrying Halted: engine state %q, %v, want Normal", strategy, got.EngineState, err)
+				}
 				s = approvedStream(t, strategy, "")
 				s.add(event.EngineStateEventType, 3, "state:1", day(1),
 					event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
