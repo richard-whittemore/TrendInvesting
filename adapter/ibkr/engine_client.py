@@ -17,7 +17,8 @@ of the very payload the reply is read for: the reply states no name twice
 in any object (json.loads keeps the last of two, so a hash over the first
 would vouch for a payload never read), and the payload is found by its
 place in the reply, the envelope member's payload member, never by a search
-of the line.
+of the line. A reply holding NaN, an infinity or a number too large for a
+float is refused too: Go's encoding/json never writes one.
 
 Any failure to get a usable reply to an input sent raises
 relay.EngineUnavailable: the relay keeps the input on disk and asks for it
@@ -30,6 +31,7 @@ succeed, so the adapter stops.
 """
 import hashlib
 import json
+import math
 import socket
 from json.decoder import scanstring
 
@@ -70,6 +72,25 @@ class InputNotEncodable(Exception):
     """
 
 
+def _refuse_constant(name):
+    """parse_constant: NaN, Infinity and -Infinity are not JSON, and Go's encoding/json never writes them."""
+    raise ValueError("the engine's reply holds {}, which JSON cannot carry".format(name))
+
+
+def _finite_float(text):
+    """parse_float: a number read as a float only when finite; 1e999 would read as an infinity (fail closed)."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("the engine's reply holds {}, too large for a float".format(text))
+    return value
+
+
+def _read_reply(text):
+    """The JSON value of text, read as the engine writes it: no name stated twice (_stated_once), no NaN or infinity."""
+    return json.loads(text, object_pairs_hook=_stated_once, parse_constant=_refuse_constant,
+                      parse_float=_finite_float)
+
+
 def _skip_whitespace(text, at):
     while at < len(text) and text[at] in _WHITESPACE:
         at += 1
@@ -79,7 +100,7 @@ def _skip_whitespace(text, at):
 def _member(text, at, name):
     """The (start, end) in text of member name's value in the JSON object at text[at].
 
-    text has already been read whole by json.loads with no name stated twice
+    text has already been read whole by _read_reply with no name stated twice
     (_stated_once), so the one member called name is the one json.loads
     kept. EngineUnavailable when the object has no such member.
     """
@@ -144,7 +165,8 @@ class EngineClient:
         except EngineUnavailable:
             self.close()
             raise
-        except (OSError, ValueError) as err:
+        except (OSError, ValueError, RecursionError) as err:
+            # RecursionError: a reply nested deeper than the interpreter can read.
             self.close()
             raise EngineUnavailable("the exchange with the engine failed: {}".format(err)) from None
 
@@ -159,11 +181,11 @@ class EngineClient:
                                 "engine has decided nothing on it".format(
                                     envelope.get("id"), len(frame), MAX_FRAME_BYTES))
         self._sock.sendall(frame)
-        # One strict UTF-8 text is both parsed and searched for the payload,
-        # so the hashed bytes and the payload read cannot come from two
-        # decodings of the line.
+        # One strict UTF-8 text is both parsed and walked to the envelope's
+        # payload member, so the hashed bytes and the payload read cannot
+        # come from two decodings of the line.
         text = self._read_line().decode("utf-8")
-        reply = json.loads(text, object_pairs_hook=_stated_once)
+        reply = _read_reply(text)
         if not isinstance(reply, dict):
             raise EngineUnavailable("the engine's reply is not a JSON object")
         error = reply.get("error")

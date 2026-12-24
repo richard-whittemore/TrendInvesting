@@ -68,7 +68,23 @@ def forged_replies(req):
             req, b'{"decisions":[{"type":"x","payload":{"quantity":1,"quantity":2}}]}'),
         "a name twice in the envelope": b'{"envelope":' + head + b',"causation_id":"' + req["id"].encode()
                                         + b'","payload":' + BENIGN + b"}}\n",
+        # Names are compared as decoded, so an escape does not make another name.
+        "an escaped twin of payload": b'{"envelope":' + head + b',"pay\\u006coad":' + BENIGN + b',"payload":'
+                                      + RELEASE + b"}}\n",
+        "an escaped twin of another name": b'{"envelope":' + head + b',"\\u0074ype":"engine.decisions","payload":'
+                                           + BENIGN + b"}}\n",
+        # A decoy envelope nested before the reply's own one holds the hashed bytes.
+        "a nested decoy envelope": b'{"note":{"envelope":' + head + b',"payload":' + BENIGN + b'}},"envelope":'
+                                   + head + b',"payload":' + RELEASE + b"}}\n",
+        # Nesting deeper than the interpreter's limit: the reply cannot be read.
+        "nesting too deep": reply_line(req, b'{"decisions":[' + b"[" * 200000 + b"]" * 200000 + b"]}"),
     }
+
+
+def non_finite_replies(req):
+    """Replies hashed over their exact bytes whose payload holds a number JSON cannot carry (Go never writes one)."""
+    return {text: reply_line(req, b'{"decisions":[{"type":"order.released","payload":{"quantity":' + text + b"}}]}")
+            for text in (b"NaN", b"Infinity", b"-Infinity", b"1e999", b"-1e999")}
 
 
 class EngineClientTests(unittest.TestCase):
@@ -193,6 +209,39 @@ class EngineClientTests(unittest.TestCase):
                     client.decide(INPUT)
                 self.assertIn("abandoned", str(caught.exception))
                 self.assertEqual(self.received, [INPUT], "the abandoned connection is never asked again")
+
+    def test_a_reply_holding_nan_an_infinity_or_a_number_too_large_for_a_float_is_refused(self):
+        # Go's encoding/json never writes NaN or an infinity, and Python reads
+        # 1e999 as one; such a reply is not one cmd/engine writes, and a
+        # non-finite quantity or price compares false with everything (fail
+        # closed, AGENTS.md).
+        for text in non_finite_replies(INPUT):
+            with self.subTest(text):
+                self.tearDown_socket()
+                self.received = []
+                self.serve(lambda req, text=text: non_finite_replies(req)[text], reply_line)
+                client = EngineClient(self.path, timeout=2)
+                with self.assertRaises(EngineUnavailable):
+                    client.decide(INPUT)
+                with self.assertRaises(EngineUnavailable) as caught:
+                    client.decide(INPUT)
+                self.assertIn("abandoned", str(caught.exception))
+
+    def test_a_reply_with_members_after_its_payload_and_after_its_envelope_is_still_read(self):
+        # The payload is found by place, so members after it, an escaped
+        # spelling of its own name, and a trailing decoy change nothing.
+        payload = b'{"decisions":[{"type":"x","payload":{}}]}'
+        for name, build in (
+                ("members after", lambda head: b'{"envelope":' + head + b',"payload":' + payload
+                 + b',"extra":1},"trailer":{"payload":{"decisions":[]}}}\n'),
+                ("an escaped payload name", lambda head: b'{"envelope":' + head + b',"pay\\u006coad":' + payload
+                 + b"}}\n")):
+            with self.subTest(name):
+                self.tearDown_socket()
+                self.serve(lambda req, build=build: build(head_bytes(req, payload)))
+                client = EngineClient(self.path, timeout=2)
+                self.addCleanup(client.close)
+                self.assertEqual(client.decide(INPUT)["payload"], json.loads(payload))
 
     def test_a_reply_with_whitespace_and_a_nested_payload_name_is_still_read(self):
         # The envelope's own payload is found by its place in the reply, not
