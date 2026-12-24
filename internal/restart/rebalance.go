@@ -99,31 +99,54 @@ func logStrategy(entries []journal.Entry, logName string) (string, error) {
 	return kind.StrategyID, nil
 }
 
-// readAcceptance checks that the IRA accepted only once and for the
-// configured account (ADR 0027, amended 2026-10-17 and 2026-10-28; ADR 0015).
-func readAcceptance(env event.Envelope, accountID, logName string, alreadyAccepted bool) (event.RunApprovalAcceptedPayload, error) {
+func acceptanceOutsideMomentum(logName, id string) error {
+	return cannotReadBack(logName, fmt.Errorf("%s records an approval acceptance but the configuration does not establish Momentum (ADR 0027)", id))
+}
+
+// readAcceptance checks the IRA's sole acceptance against the configured
+// account and the approval in its input group (ADR 0027, note of 2026-10-28).
+// Read both at their recorded schemas (ADR 0015). The decision remains the
+// source of the carried rebalance.
+func readAcceptance(env event.Envelope, input journal.Entry, accountID, logName string, alreadyAccepted bool) (*event.RebalanceInProgress, *event.OperatorRunApprovedPayload, error) {
 	if alreadyAccepted {
-		return event.RunApprovalAcceptedPayload{}, cannotReadBack(logName, fmt.Errorf("%s is a second approval acceptance", env.ID))
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s is a second approval acceptance", env.ID))
 	}
 	p, err := event.DecodeRunApprovalAccepted(env.Payload, env.SchemaVersion)
 	if err != nil {
-		return p, cannotReadBack(logName, fmt.Errorf("%s: %w", env.ID, err))
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s: %w", env.ID, err))
 	}
 	if p.AccountID != accountID {
-		return p, cannotReadBack(logName, fmt.Errorf("%s accepts an approval for account %q, but the log is %q's", env.ID, p.AccountID, accountID))
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s accepts an approval for account %q, but the log is %q's", env.ID, p.AccountID, accountID))
 	}
-	return p, nil
+	in := input.Envelope
+	if input.Kind != journal.KindInput || in.Type != event.OperatorRunApprovedEventType ||
+		in.ID != p.ApprovalID || in.Sequence != p.ApprovalSequence {
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s accepts %s at input sequence %d outside that approval's group", env.ID, p.ApprovalID, p.ApprovalSequence))
+	}
+	approval, err := event.DecodeRecordedOperatorRunApproved(in.Payload, in.SchemaVersion)
+	switch {
+	case err != nil:
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s accepted %s: %w", env.ID, in.ID, err))
+	case approval.AccountID != p.AccountID:
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s names account %q but approval %s is for account %q", env.ID, p.AccountID, in.ID, approval.AccountID))
+	case approval.Momentum == nil:
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s names Boost-shaped approval %s with no momentum state", env.ID, in.ID))
+	case !sameRebalance(approval.Momentum.RebalanceInProgress, p.RebalanceInProgress):
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s and approval %s disagree on the rebalance in progress", env.ID, in.ID))
+	}
+	return p.RebalanceInProgress, &approval, nil
 }
 
 // acceptedApprovalIndex finds the input named by the IRA's acceptance in
 // its own input group. A refused input is committed too, so its contents
 // cannot establish the inherited incident (ADR 0027, note of 2026-10-28).
-func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, error) {
+func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, *event.OperatorRunApprovedPayload, error) {
 	account, err := logAccount(entries, logName)
 	if err != nil {
-		return -1, err
+		return -1, nil, err
 	}
-	input, accepted := -1, -1
+	input, accepted := 0, -1
+	var approval *event.OperatorRunApprovedPayload
 	var offered string
 	for i, entry := range entries {
 		if entry.Kind == journal.KindInput {
@@ -137,20 +160,16 @@ func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, error)
 		if entry.Kind != journal.KindDecision || env.Type != event.RunApprovalAcceptedEventType {
 			continue
 		}
-		p, err := readAcceptance(env, account, logName, accepted >= 0)
+		_, approval, err = readAcceptance(env, entries[input], account, logName, accepted >= 0)
 		if err != nil {
-			return -1, err
-		}
-		if input < 0 || entries[input].Envelope.Type != event.OperatorRunApprovedEventType ||
-			entries[input].Envelope.ID != p.ApprovalID || entries[input].Envelope.Sequence != p.ApprovalSequence {
-			return -1, cannotReadBack(logName, fmt.Errorf("%s accepts %s at input sequence %d outside that approval's group", env.ID, p.ApprovalID, p.ApprovalSequence))
+			return -1, nil, err
 		}
 		accepted = input
 	}
 	if accepted < 0 && offered != "" {
-		return -1, cannotReadBack(logName, fmt.Errorf("its run refused its approval %s and accepted none", offered))
+		return -1, nil, cannotReadBack(logName, fmt.Errorf("its run refused its approval %s and accepted none", offered))
 	}
-	return accepted, nil
+	return accepted, approval, nil
 }
 
 // cannotReadBack is RebalanceAtEnd's refusal of a log it cannot read: fail
@@ -213,6 +232,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	reports := event.NewOrderReports()
 	decided := map[string]event.TargetsDecidedPayload{}
 	var carried *event.RebalanceInProgress
+	var input int
 	// refused names an approval input the run was given while it had
 	// accepted none, which therefore refused it; "" when there is none.
 	refused, accepted := "", false
@@ -234,11 +254,14 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		if entry.Kind == journal.KindDecision {
 			switch env.Type {
 			case event.RunApprovalAcceptedEventType:
-				p, err := readAcceptance(env, accountID, logName, accepted)
+				if !IsMomentumLog(entries) {
+					return nil, "", acceptanceOutsideMomentum(logName, env.ID)
+				}
+				carried, _, err = readAcceptance(env, entries[input], accountID, logName, accepted)
 				if err != nil {
 					return nil, "", err
 				}
-				carried, accepted, refused = p.RebalanceInProgress, true, ""
+				accepted, refused = true, ""
 			case event.TargetsDecidedEventType:
 				p, err := readRecord[event.TargetsDecidedPayload](env, event.TargetsDecidedVersions(), logName)
 				if err != nil {
@@ -262,6 +285,9 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 				_, _ = reports.Lifecycle(p)
 			}
 			continue
+		}
+		if entry.Kind == journal.KindInput {
+			input = i
 		}
 		if env.Type == event.OperatorRunApprovedEventType && !accepted {
 			// Its own group records no acceptance unless the next record is
@@ -422,8 +448,18 @@ func CheckRebalanceInProgress(entries []journal.Entry, approval event.OperatorRu
 		return fmt.Errorf("engine: the approval names rebalance %s with orders %v in progress, but %s ends with no rebalance in progress, so a run approved with it would hold for a rebalance it cannot find (ADR 0026, point 5)", stated.DecisionID, stated.ClientOrderIDs, logName)
 	case stated == nil:
 		return fmt.Errorf("engine: %s ends mid-rebalance (%s, %s, orders %v not terminal), but the approval states none in progress: a fresh run sends nothing for that rebalance until the owner clears it (ADR 0026, point 5), so approve it as `operator approve` writes it", logName, want.DecisionID, want.Phase, want.ClientOrderIDs)
-	case stated.DecisionID != want.DecisionID || !stated.DecisionTime.Equal(want.DecisionTime) || stated.Phase != want.Phase || !slices.Equal(stated.ClientOrderIDs, want.ClientOrderIDs):
+	case !sameRebalance(stated, want):
 		return fmt.Errorf("engine: the approval names rebalance %s (%s, orders %v), but %s ends with %s (%s, orders %v) in progress: the approval's is a rebalance it cannot find (ADR 0026, point 5)", stated.DecisionID, stated.Phase, stated.ClientOrderIDs, logName, want.DecisionID, want.Phase, want.ClientOrderIDs)
 	}
 	return nil
+}
+
+// sameRebalance compares the decision, phase and all nonterminal orders
+// an IRA must carry across a restart (ADR 0027, note of 2026-10-28).
+func sameRebalance(a, b *event.RebalanceInProgress) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.DecisionID == b.DecisionID && a.DecisionTime.Equal(b.DecisionTime) &&
+		a.Phase == b.Phase && slices.Equal(a.ClientOrderIDs, b.ClientOrderIDs)
 }

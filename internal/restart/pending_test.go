@@ -90,6 +90,8 @@ func checkCashOutcomes(t *testing.T, history []journal.Entry, proposal event.Ope
 func TestPendingCashWithoutAnApprovalInput(t *testing.T) {
 	checkCashOutcomes(t, nil, boostApprovalPayload(false, false))
 	proposal := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+	checkCashOutcomes(t, recordedLog(t), proposal)
+	checkAcceptedApproval(t, recordedLog(t), nil)
 	t.Run("approval only as a decision", func(t *testing.T) {
 		decision := recorded(t, journal.KindDecision, "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, map[string]string{})
 		checkCashOutcomes(t, recordedLog(t, decision), proposal)
@@ -108,6 +110,40 @@ func TestPendingCashWithoutAnApprovalInput(t *testing.T) {
 			checkCashOutcomes(t, entries, proposal, "cannot be read back")
 		})
 	}
+}
+
+// Only Momentum records an acceptance (ADR 0027, note of 2026-10-28).
+// An unreadable strategy cannot make a carried rebalance disappear (AGENTS.md).
+func TestAnAcceptanceRequiresAMomentumLog(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	run.approve("approval", run.hash, december())
+	accepted := run.recorder.Entries()[2]
+	proposal := boostApprovalPayload(false, false)
+	proposal.AccountID = iraLogAccount
+	for name, payload := range map[string]string{
+		"missing configuration":    "",
+		"unreadable configuration": `{`,
+		"no strategy":              `{"account_id":"DUIRA"}`,
+		"unknown strategy":         `{"account_id":"DUIRA","strategy_id":"other"}`,
+		"Boost":                    `{"account_id":"DUIRA","strategy_id":"boost"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			entries := []journal.Entry{accepted}
+			if payload != "" {
+				cfg := configurationEntry()
+				cfg.Envelope.Payload = []byte(payload)
+				entries = []journal.Entry{cfg, accepted}
+			}
+			checkApprovalRefusal(t, entries, proposal, accepted.Envelope.ID, "Momentum")
+			if _, err := restart.RebalanceAtEnd(entries, "run-1.log"); err == nil {
+				t.Error("RebalanceAtEnd read an acceptance without a Momentum configuration")
+			}
+		})
+	}
+	t.Run("Boost with its own approval", func(t *testing.T) {
+		approval := boostApprovalPayload(false, false)
+		checkApprovalRefusal(t, started(approvalEntry(t, approval), accepted), approval, accepted.Envelope.ID, "Momentum")
+	})
 }
 
 func freshRequest() restart.ApprovalRequest {

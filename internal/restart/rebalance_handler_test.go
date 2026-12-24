@@ -270,6 +270,54 @@ func TestAnIRAAcceptanceMustNameItsApprovalInput(t *testing.T) {
 	}
 }
 
+// Matching the input ID and sequence is insufficient if the approval
+// contradicts the account or state the IRA accepted (ADR 0027, ADR 0015).
+func TestTheIRAApprovalMustMatchItsAcceptance(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	run.approve("approval:ira", run.hash, december())
+	proposal := boostApprovalPayload(false, false)
+	proposal.AccountID, proposal.IncidentInForce = iraLogAccount, nil
+	ira := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{RebalanceInProgress: december()}}
+	for _, c := range []struct {
+		name, want string
+		mutate     func(*event.OperatorRunApprovedPayload)
+	}{
+		{"wrong account", "DUOTHER", func(p *event.OperatorRunApprovedPayload) { p.AccountID = "DUOTHER" }},
+		{"Boost-shaped", "Boost-shaped", func(p *event.OperatorRunApprovedPayload) {
+			p.Momentum, p.Boost.Latched = nil, new(false)
+		}},
+		{"no rebalance", "disagree on the rebalance", func(p *event.OperatorRunApprovedPayload) { p.Momentum.RebalanceInProgress = nil }},
+		{"different orders", "disagree on the rebalance", func(p *event.OperatorRunApprovedPayload) {
+			p.Momentum.RebalanceInProgress.ClientOrderIDs = []string{"DUIRA-other"}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			entries := run.recorder.Entries()
+			input := &entries[1].Envelope
+			p, err := event.DecodeRecordedOperatorRunApproved(input.Payload, input.SchemaVersion)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mutate(&p)
+			input.Payload = approvalEntry(t, p).Envelope.Payload
+			input.PayloadHash = event.HashPayload(input.Payload)
+			if _, err := event.DecodeRecordedOperatorRunApproved(input.Payload, input.SchemaVersion); err != nil {
+				t.Fatalf("the replacement approval must be valid on its own: %v", err)
+			}
+			checkApprovalRefusal(t, entries, proposal, input.ID, c.want)
+			_, err = restart.RebalanceAtEnd(entries, "run-1.log")
+			for reader, err := range map[string]error{
+				"RebalanceAtEnd":           err,
+				"CheckRebalanceInProgress": restart.CheckRebalanceInProgress(entries, ira, "run-1.log"),
+			} {
+				if err == nil || !strings.Contains(err.Error(), input.ID) || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("%s = %v, want a refusal naming %s and %q", reader, err, input.ID, c.want)
+				}
+			}
+		})
+	}
+}
+
 // TestAnAcceptanceThatCannotBeReadBackIsRefused: a recorded acceptance that
 // does not decode, is at a version this build does not read, or names
 // another account than the log's refuses, never reads as no rebalance.
@@ -316,7 +364,11 @@ func TestTheRestartCheckReadsTheEnginesApprovalAcceptedFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	run, _ := newHandlerRun(t)
-	entries := append(run.recorder.Entries(), journal.Entry{Kind: journal.KindDecision, Envelope: accepted})
+	carried := december()
+	carried.ClientOrderIDs = []string{"DUIRA-dec-1", "DUIRA-dec-2"}
+	run.approve("operator-run-approved", run.hash, carried)
+	entries := run.recorder.Entries()
+	entries[2].Envelope = accepted
 	want := "targets-decided:DUIRA:2024-12-31T21:00:00Z 2024-12-31T21:00:00Z " + event.RebalancePhaseSellsWorking + " DUIRA-dec-1,DUIRA-dec-2"
 	if got, err := restart.RebalanceAtEnd(entries, "run-1.log"); err != nil || describeRebalance(got) != want {
 		t.Errorf("the check read %s, %v; want %s", describeRebalance(got), err, want)

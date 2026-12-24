@@ -261,7 +261,7 @@ type saleAttempt struct {
 // identity"). A Normal log has no incident or attempt. Its settlements are
 // still checked.
 func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName string, settlements []event.NeverSentSettlement) (saleAttempt, error) {
-	approval, err := approvalIndex(entries, logName)
+	approval, inherited, err := approvalIndex(entries, logName)
 	if err != nil {
 		return saleAttempt{}, err
 	}
@@ -305,10 +305,6 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		}
 		switch {
 		case i == approval:
-			inherited, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
-			if err != nil {
-				return saleAttempt{}, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
-			}
 			if in := inherited.IncidentInForce; in != nil && incident != "" && in.IncidentID == incident {
 				a.attempted, a.clientOrderID, a.retired = *in.SaleAttempted, in.SaleClientOrderID, in.SaleRetiredAttempts
 			}
@@ -846,15 +842,8 @@ func pendingRefusal(logName string, pending []PendingCashRead) error {
 // schema (ADR 0027, ADR 0015).
 // logName names the approved log in a refusal.
 func CheckPendingCash(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
-	i, err := approvalIndex(entries, logName)
-	if err != nil {
+	if _, _, err := approvalIndex(entries, logName); err != nil {
 		return err
-	}
-	if i >= 0 {
-		env := entries[i].Envelope
-		if _, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion); err != nil {
-			return fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
-		}
 	}
 	pending, err := pendingCashAtEnd(entries, logName)
 	if err != nil || len(pending) == 0 || approval.StartingBook != nil {
