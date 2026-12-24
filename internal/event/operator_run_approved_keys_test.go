@@ -196,9 +196,8 @@ func stripKey(t *testing.T, raw, key string) string {
 
 // TestAVersion5SettlementStatesNoQuantityScale: quantity units came with
 // the IRA's fractional shares while schema version 6 was current, so a
-// version 5
-// approval's settlement retirement that states quantity_scale at all is
-// refused, while version 6 may state it (ADR 0015).
+// version 5 approval's settlement retirement that states quantity_scale at
+// all is refused, while version 6 may state it (ADR 0015).
 func TestAVersion5SettlementStatesNoQuantityScale(t *testing.T) {
 	settled := approvalJSON(t, validOperatorRunApprovedSettled())
 	const opening = `"retirement":{`
