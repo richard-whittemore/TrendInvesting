@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/gatewayheal"
 )
 
 // The Gateway's journals say whether it is logged in (ADR 0019, "Alerting").
@@ -95,8 +97,12 @@ var (
 	// cmd/gateway-start always logs with this phrase.
 	// cmd/gateway-start logs "starting IBC" at every start and "cannot start
 	// IBC" when it cannot, so a restart of the unit resets the login state
-	// until a new "Login has completed"; IBC's own login screen after its
-	// restart is "LoginState is LOGGED_OUT".
+	// until a new completed login; IBC's own login screen after its
+	// restart is "LoginState is LOGGED_OUT". The query is broad: any line
+	// holding "Login has completed" is fetched, and only loginCompleted
+	// decides whether it is a login. Any other line it fetches is an IBC
+	// event that is not a login (docs/manual/server.md, "The Gateway is
+	// logged out").
 	ibcEvent = regexp.MustCompile(`Unrecognized Username or Password|LoginState is LOGGED_OUT|Login has completed|login retries stopped|gateway-start: starting IBC|gateway-start: cannot start IBC`)
 	// resetWaitEvent picks the start script's reset waits out of the login
 	// events' query (ADR 0019, "Alerting"); other start-script messages cannot
@@ -118,7 +124,24 @@ var (
 	linkEvent  = regexp.MustCompile(`ibkr adapter starting|ibkr link connected|ibkr link state=connectivity-lost|ibkr link state=connected|ibkr reconciled client_id=`)
 	lostAccess = regexp.MustCompile(`(?i)not seeing messages from other users|insufficient permissions|no journal files were opened`)
 	shortISO   = "2006-01-02T15:04:05-0700" // fractional seconds are accepted when parsing
+	// journalPrefix is what journalctl -o short-iso-precise writes before a
+	// line's message: "<time> <host> <ident>[<pid>]: ".
+	journalPrefix = regexp.MustCompile(`^\S+ \S+ [^\s\[\]]+\[\d+\]: `)
 )
+
+// loginCompleted reports whether a journal line is IBC's own completed login,
+// by the healer's rule (gatewayheal.LoginCompleted) applied to the message
+// after journalctl's prefix (docs/manual/server.md, "Gateway healer" and "The
+// Gateway is logged out"). A quoted or negated mention of the phrase is not a
+// login, and nor is a line whose prefix ends in no "<ident>[<pid>]: " message
+// boundary: it fails closed.
+func loginCompleted(line string) bool {
+	at := journalPrefix.FindStringIndex(line)
+	if at == nil {
+		return false
+	}
+	return gatewayheal.LoginCompleted(line[at[1]:])
+}
 
 // journalQuery returns the lines of a unit's journal that match the pattern,
 // oldest first. A command that fails, or output that shows the reader lacks
@@ -195,7 +218,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 		var newestLogin time.Time
 		lastLogin := -1
 		for i, line := range lines {
-			if strings.Contains(line, "Login has completed") {
+			if loginCompleted(line) {
 				lastLogin = i
 				at, err := lineTime(line)
 				if err != nil {
@@ -238,7 +261,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 		var resetEnd time.Time
 		for _, line := range ibc {
 			switch {
-			case strings.Contains(line, "Login has completed"):
+			case loginCompleted(line):
 				resetEnd = time.Time{}
 			case strings.Contains(line, "gateway-start: reset wait: login refused at"):
 				at, err := lineTime(line)
@@ -284,7 +307,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			}
 		}
 		if n := len(ibc); n > 0 {
-			if strings.Contains(ibc[n-1], "Login has completed") {
+			if loginCompleted(ibc[n-1]) {
 				at, err := lineTime(ibc[n-1])
 				if err != nil {
 					return gatewayEvidence{}, fmt.Errorf("reporter: the gateway check could not read IBC's login time: %w", err)

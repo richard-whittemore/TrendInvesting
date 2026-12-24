@@ -34,7 +34,7 @@ func tuesday(h, m int) time.Time { return time.Date(2024, time.January, 2, h, m,
 
 const (
 	ibcRefused   = "host ibc[1]: detected dialog entitled: Unrecognized Username or Password; event=Opened"
-	ibcCompleted = "host ibc[1]: Login has completed"
+	ibcCompleted = "host ibc[1]: IBC: Login has completed"
 	ibcStopped   = "host gateway-start[1]: gateway-start: login retries stopped: 3 of 3 refused logins within the window"
 	linkLost     = "host adapter[2]: ibkr link state=connectivity-lost reason=gateway-lost-ibkr client_id=11 attempt=None code=2110"
 	linkUp       = "host adapter[2]: ibkr link state=connected reason=restored client_id=11 attempt=None code=1102"
@@ -860,7 +860,7 @@ func TestAnOutageIsNotResolvedByAnOlderLoginOnceItsEvidenceRotatesAway(t *testin
 }
 
 // A restart of the unit (cmd/gateway-start logs "starting IBC") resets the
-// login state until a new "Login has completed", even if the newest IBC login
+// login state until a new "IBC: Login has completed", even if the newest IBC login
 // event before it was a completed one.
 func TestAnIBCRestartWithNoLoginYetIsLoggedOut(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
