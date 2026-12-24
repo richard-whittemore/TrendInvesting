@@ -245,7 +245,10 @@ even after a refused input, but at restart the adapter still refuses a log
 with more than one approval input (see the [`holds more than one run approval`
 row](#starting-a-fresh-run)). If the log holds an approval, recovery stops
 when it records no acceptance or a second acceptance, even in the same
-input group (ADR 0027, note of 2026-10-28).
+input group (ADR 0027, note of 2026-10-28). Recovery also stops if an
+acceptance has no matching approval input in its group. Even with a starting
+book, the cash check first verifies that it can read the accepted approval
+at its recorded schema version (ADR 0015).
 
 **Boost checks the recorded approval.** Boost leaves no mark when it
 refuses an approval. Before using the log's latch, incident or sale attempt,

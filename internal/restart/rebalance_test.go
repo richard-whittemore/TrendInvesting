@@ -412,18 +412,22 @@ func TestABoostLogRefusesAnIRAApprovalAndAnIRAApprovalStartsNoLatch(t *testing.T
 	entries := run.recorder.Entries()
 	proposal := boostApprovalPayload(true, false)
 	proposal.AccountID = iraLogAccount
-	checkCashOutcomes(t, entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: ira.Momentum})
+	iraProposal := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: ira.Momentum}
+	checkCashOutcomes(t, entries, iraProposal)
 	if err := restart.CheckApprovedLatch(entries, proposal, "run-1.log"); err != nil {
 		t.Errorf("an accepted IRA approval supplies no latch: %v", err)
 	}
 
 	// Momentum identifies the input by its acceptance. Each reader still
 	// refuses if the named input cannot be decoded (ADR 0015, ADR 0027).
+	schema5 := run.recorder.Entries()
 	for i := range entries {
 		if entries[i].Envelope.ID == "approval:accepted" {
+			schema5[i].Envelope.SchemaVersion = 5
 			entries[i].Envelope.Payload = json.RawMessage(`{}`)
 		}
 	}
+	checkCashOutcomes(t, schema5, iraProposal, "approval:accepted", "schema version 5 approval cannot state momentum")
 	checkApprovalRefusal(t, entries, proposal, "approval:accepted", "every key is required")
 }
 

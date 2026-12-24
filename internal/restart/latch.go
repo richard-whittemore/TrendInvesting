@@ -87,23 +87,25 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 }
 
 // approvalIndex identifies the input that supplied the run's inherited state,
-// or returns -1 for none. Momentum records its acceptance (ADR 0027, note
-// of 2026-10-28). Boost leaves no mark on a refused approval, so an ambiguous
-// log cannot establish the latch (ADR 0026, point 5), incident or sale
+// or returns -1 for none. A Momentum acceptance must identify an approval
+// input in its group (ADR 0027, note of 2026-10-28). Boost leaves no mark
+// on a refused approval, so an ambiguous log cannot establish the latch
+// (ADR 0026, point 5), incident or sale
 // attempt (ADR 0019, amended 2026-10-15). A log holding an approval whose
 // configuration names neither strategy, or cannot be read, refuses: neither
 // rule can be applied to it (fail closed, AGENTS.md).
 func approvalIndex(entries []journal.Entry, logName string) (int, error) {
+	strategy, err := logStrategy(entries, logName)
+	if err == nil && strategy == event.TargetWeightStrategyMomentum {
+		return acceptedApprovalIndex(entries, logName)
+	}
 	approval, ok := firstApproval(entries)
 	if !ok {
 		return -1, nil
 	}
-	strategy, err := logStrategy(entries, logName)
 	switch {
 	case err != nil:
 		return -1, fmt.Errorf("engine: %s holds run approval %s but its strategy cannot be read, so neither Boost's nor Momentum's approval rule applies (ADR 0027, amended 2026-10-17): %w", logName, approval.ID, err)
-	case strategy == event.TargetWeightStrategyMomentum:
-		return acceptedApprovalIndex(entries, logName)
 	case strategy == event.TargetWeightStrategyBoost:
 		return soleApproval(entries, logName)
 	default:

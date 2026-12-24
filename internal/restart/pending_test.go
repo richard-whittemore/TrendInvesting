@@ -85,24 +85,27 @@ func checkCashOutcomes(t *testing.T, history []journal.Entry, proposal event.Ope
 	check("pending", []journal.Entry{pending}, book, "")
 }
 
-// With no approval record, approvalIndex skips even orphaned acceptance
-// decisions. Momentum counts only approval inputs as offers (ADR 0027,
-// note of 2026-10-28), so a decision alone supplies no payload to decode.
+// Only an approval input counts as an offer, and a Momentum acceptance
+// must identify one in its own input group (ADR 0027, note of 2026-10-28).
 func TestPendingCashWithoutAnApprovalInput(t *testing.T) {
 	checkCashOutcomes(t, nil, boostApprovalPayload(false, false))
+	proposal := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+	t.Run("approval only as a decision", func(t *testing.T) {
+		decision := recorded(t, journal.KindDecision, "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, map[string]string{})
+		checkCashOutcomes(t, recordedLog(t, decision), proposal)
+	})
+
 	accepted := recorded(t, journal.KindDecision, "acceptance", event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion,
 		event.RunApprovalAcceptedPayload{AccountID: iraLogAccount, ApprovalID: "approval", ApprovalSequence: 2})
 	second := accepted
 	second.Envelope.ID = "second-acceptance"
-	decision := recorded(t, journal.KindDecision, "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, map[string]string{})
 	for name, entries := range map[string][]journal.Entry{
-		"orphan acceptance":           recordedLog(t, accepted),
-		"unreadable orphan":           recordedLog(t, atVersion(accepted, 99)),
-		"duplicate orphans":           recordedLog(t, accepted, second),
-		"approval only as a decision": recordedLog(t, decision),
+		"orphan acceptance": recordedLog(t, accepted),
+		"unreadable orphan": recordedLog(t, atVersion(accepted, 99)),
+		"duplicate orphans": recordedLog(t, accepted, second),
 	} {
 		t.Run(name, func(t *testing.T) {
-			checkCashOutcomes(t, entries, event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}})
+			checkCashOutcomes(t, entries, proposal, "cannot be read back")
 		})
 	}
 }
