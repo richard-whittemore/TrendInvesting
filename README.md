@@ -168,8 +168,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   shows the Gateway is logged out.
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
-  Gateway logged out) reach it only when a session is near, and are handled
-  without the owner otherwise. For Boost's automatic sale back to 98%, a
+  Gateway logged out) reach Pushover only when a session is near by default.
+  If the reporter cannot save a Gateway outage start, it skips grace and
+  any configured duration delay. A page can repeat at every eligible check
+  until its delivery is saved. The usual reminder interval then resumes.
+  Acknowledge each [save warning](docs/manual/alerts-and-dashboard.md#paging-invariant)
+  by hand. For Boost's automatic sale back to 98%, a
   refused venue report cannot mark the sale as filled or failed. The
   urgent warning tells you to check IBKR before selling by hand. The
   [failure alert](docs/manual/alerts-and-dashboard.md#what-triggers-an-alert)

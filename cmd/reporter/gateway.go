@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -166,8 +167,9 @@ func loadHostGateway(path string) (hostGateway, error) {
 // from the first firing that saw it, from the end of a restart window it was
 // seen in, or from the end of IBKR's reset night after a reset wait; it
 // pages once the time passes gatewayPagesAfter outside a window, and is
-// reminded under the paging policy no more often than gatewayRemindEvery
-// (or its escalation period, if longer). A completed login newer than the
+// reminded from each channel's saved delivery after gatewayRemindEvery
+// (or its escalation period, if longer). Unsaved deliveries may repeat
+// at every firing. A completed login newer than the
 // outage's start resolves the page and forgets it, so the next outage pages
 // anew (docs/manual/server.md, "The Gateway is logged out").
 func (target gatewayTarget) step(path string, check gatewayChecker, sample func() (gatewayUnitSample, error), host string, sched gatewaySchedule, window func() time.Time, unitState string, note func(string), senders []sender, setAside []channelFault, clock func() time.Time, policy *pagingPolicy) (retErr error) {
@@ -222,10 +224,10 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// evidence to page below, and then fails the firing (ADR 0019, "Alerting").
 	defer func() { retErr = errors.Join(retErr, sampleErr) }()
 	out, said := ev.out, ev.said
-	restartOut, restartClosed := false, false
+	var restartOut, restartClosed, rebased bool
 	if sampleErr == nil && !skipped {
 		var detail string
-		restartOut, restartClosed, detail = h.advanceRestartRule(unit)
+		restartOut, restartClosed, rebased, detail = h.advanceRestartRule(unit)
 		said += strings.ReplaceAll(detail, gatewayUnit, target.unit())
 	} else if sampleErr != nil {
 		// A firing whose sample failed leaves the baseline alone and counts no
@@ -272,9 +274,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// least that much.
 	gkey := report.GatewayKey(target.scope(host))
 	escalationKey := channelKey("escalation", gkey)
+	var movedDeliveries []string
 	var startAhead, ahead time.Duration
-	// A start ahead of the clock is moved to the clock below, a start that
-	// was never saved, so it does not count as saved.
+	// A corrected start counts only once a write includes the correction.
 	savedStart := h.Since != nil && !h.Since.After(now)
 	if h.Since != nil && h.Since.After(now) {
 		startAhead = h.Since.Sub(now)
@@ -287,6 +289,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		if _, alert, _ := strings.Cut(k, "|"); alert == gkey && k != escalationKey && at.After(now) {
 			ahead = max(ahead, at.Sub(now))
 			sent[k] = now
+			if seen[k] {
+				movedDeliveries = append(movedDeliveries, k)
+			}
 		}
 	}
 	if ahead > 0 && note != nil {
@@ -300,6 +305,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		t := now
 		h.Since = &t
 	}
+	// Every write, including the session cursor's, saves the corrected
+	// clocks (docs/manual/server.md, "After a clock step").
+	recorded := false
 	record := func() error {
 		state := h
 		state.delivered = deliveredOf(seen, sent, repeats, nil)
@@ -307,7 +315,12 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		if err != nil {
 			return err
 		}
-		return writeAtomic(path, raw)
+		if err := writeAtomic(path, raw); err != nil {
+			return err
+		}
+		recorded = true
+		savedStart = h.Since != nil
+		return nil
 	}
 	// Notice faults must not prevent logout detection or recovery (server.md,
 	// "When another login takes the Gateway's session").
@@ -328,6 +341,17 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			}
 		}
 		pruneErr = record()
+	}
+	// Without a baseline each restart could look like the first sample.
+	// Retry a failed cursor save before treating a non-active unit as a
+	// possible failing start (server.md, "The Gateway is logged out").
+	var saveErr error
+	if !out && rebased && !unit.active && !recorded {
+		saveErr = record()
+		if saveErr != nil {
+			out, restartOut, h.StartFailing = true, true, true
+			said += " " + target.unit() + " is not active and its restart baseline could not be saved. It may be failing to start."
+		}
 	}
 	// Unless owner intent skips the instance, an open outage is closed only
 	// by a completed login or a restored link
@@ -402,9 +426,11 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	}
 	// A failed save fails the firing but cannot withhold a due page
 	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
-	// The warning reports only this save: it writes the whole state, so it
-	// supersedes a failed prune save.
-	saveErr := record()
+	// The warning reports the last pre-page save, including the failed
+	// baseline save when that failure itself opened the outage.
+	if saveErr == nil {
+		saveErr = record()
+	}
 	retErr = errors.Join(retErr, pruneErr, saveErr)
 	// A maintenance window records the outage and pages nothing, reminders
 	// included. It does not move the outage's start, so the ten minutes still
@@ -469,11 +495,15 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if ev.resetEnd.After(grace) {
 		grace = ev.resetEnd
 	}
-	// An outage start that was never saved restarts at every firing, so its
-	// ten minutes can never pass: it pages at once instead, fail closed
-	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
-	uncounted := saveErr != nil && !savedStart
-	if !ev.resetWait && (sched.inWindow(now) || (!uncounted && now.Sub(grace) < gatewayPagesAfter)) {
+	// A new or corrected start that cannot be saved restarts at every
+	// firing. A delivery already made for this outage also proves grace
+	// passed, even if the clock moved back into it (server.md, "After a
+	// clock step"; ADR 0019, "Alerting").
+	if recorded || h.Resolving {
+		movedDeliveries = nil
+	}
+	waitForGrace := savedStart && len(movedDeliveries) == 0 && now.Sub(grace) < gatewayPagesAfter
+	if !ev.resetWait && (sched.inWindow(now) || waitForGrace) {
 		if policy != nil {
 			_, _, _, policyErr := policy.routeAndCancel(senders, a, seen, sent, now, gatewayRemindEvery)
 			retErr = errors.Join(retErr, policyErr)
@@ -503,7 +533,24 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		forgetAlert(key, keep, seen, sent, repeats)
 		h.Resolving = false
 	}
-	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, record, policy)
+	// A correction lost at every firing would defer a reminder forever.
+	// Keep its receipt and repeat count, but let only a saved correction
+	// or a saved delivery defer it (server.md, "After a clock step").
+	for _, k := range movedDeliveries {
+		delete(sent, k)
+	}
+	every := gatewayRemindEvery
+	delayPassed := !savedStart || slices.Contains(movedDeliveries, channelKey("pushover", key))
+	if delayPassed && policy != nil && policy.after > 0 {
+		// Waive only the initial delay. Preserve the reminder interval,
+		// quiet windows and other incidents' routing (alerts-and-dashboard.md,
+		// "Paging invariant").
+		every = max(every, policy.after)
+		immediate := *policy
+		immediate.after = 0
+		policy = &immediate
+	}
+	err = deliver(senders, a, seen, sent, repeats, now, every, record, policy)
 	return errors.Join(retErr, err, record())
 }
 
@@ -568,7 +615,7 @@ func closeGatewayHold(path, host string, recovered bool, at time.Time, note func
 }
 
 // advanceRestartRule applies the restart rule to a good sample of the Gateway
-// unit and says whether a failing start is open, and whether it has just closed.
+// unit and reports a failing start, its closure or a fresh baseline.
 //
 // The rule (docs/manual/server.md, "The Gateway is logged out"; ADR 0019,
 // "Alerting": fail closed on a unit that does not stay up): the reporter keeps
@@ -582,24 +629,24 @@ func closeGatewayHold(path, host string, recovered bool, at time.Time, note func
 // move. A fall in NRestarts (a manual start, reset-failed) re-bases and counts
 // as neither a rise nor a quiet firing. An open failing start closes after
 // gatewayQuietToClose consecutive good quiet firings.
-func (h *hostGateway) advanceRestartRule(unit gatewayUnitSample) (open, closed bool, detail string) {
+func (h *hostGateway) advanceRestartRule(unit gatewayUnitSample) (open, closed, rebased bool, detail string) {
 	cur := unit.restarts
 	if h.Restarts == nil || h.Baseline == nil {
 		// The first sample, or a record written before the baseline existed: the
 		// baseline starts here. An open failing start stays open (and closes
 		// after two quiet firings from here).
 		h.Restarts, h.Baseline, h.Quiet = &cur, &cur, 0
-		return h.StartFailing, false, restartDetail(h.StartFailing, 0)
+		return h.StartFailing, false, true, restartDetail(h.StartFailing, 0)
 	}
 	if *h.Baseline < 0 || *h.Restarts < 0 || *h.Baseline > *h.Restarts {
 		// A saved baseline that cannot be right is no baseline.
 		h.Restarts, h.Baseline, h.Quiet = &cur, &cur, 0
-		return h.StartFailing, false, restartDetail(h.StartFailing, 0) + " (the saved restart baseline was not valid and was reset)"
+		return h.StartFailing, false, true, restartDetail(h.StartFailing, 0) + " (the saved restart baseline was not valid and was reset)"
 	}
 	prev := *h.Restarts
 	if cur < prev {
 		h.Restarts, h.Baseline, h.Quiet = &cur, &cur, 0
-		return h.StartFailing, false, restartDetail(h.StartFailing, 0)
+		return h.StartFailing, false, true, restartDetail(h.StartFailing, 0)
 	}
 	quiet := unit.active && cur == prev
 	if quiet {
@@ -615,14 +662,14 @@ func (h *hostGateway) advanceRestartRule(unit gatewayUnitSample) (open, closed b
 	switch {
 	case rise >= gatewayRestartsPage:
 		h.StartFailing = true
-		return true, false, restartDetail(true, rise)
+		return true, false, false, restartDetail(true, rise)
 	case h.StartFailing && h.Quiet >= gatewayQuietToClose:
 		h.StartFailing = false
-		return false, true, ""
+		return false, true, false, ""
 	case h.StartFailing:
-		return true, false, restartDetail(true, 0)
+		return true, false, false, restartDetail(true, 0)
 	}
-	return false, false, ""
+	return false, false, false, ""
 }
 
 func restartDetail(failing bool, rise int) string {

@@ -141,35 +141,31 @@ and its record is `host-gateway-trad-ira.json`. Logout, unreachable-IBKR and
 reset-wait notices share that Gateway's incident; recovery of one Gateway
 cannot resolve the other's page or maintenance hold.
 
-If the reporter cannot save the Gateway state before a page is due, it
-still sends the page under the usual routing rules. If no outage start
-was saved yet, the ten minutes cannot be counted, so the page goes out at
-once rather than after them (a restart window still holds it). A saved
-start ahead of the clock after a clock step counts as not saved. With an
-escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
-such an outage waits for the session-near period while saves fail; ntfy
-still pages at every firing. Don't rely on the failing-start rule (the
-restart count) while saves fail: its baseline can't move, so it may not
-count a Gateway that keeps failing to start until a save works, and when
-it does page, the page may continue after the loop ends. A page sent
-while saves fail is not recorded, so it repeats at every firing, and
-each Pushover page must be acknowledged by hand. A delivery saved before
-the saves began failing keeps its usual reminder interval; after a clock
-step, its reminder waits until the clock passes the stored delivery time
-plus that interval.
-The full notice and the Pushover page both warn that the save failed:
-the title starts "State not saved. Acknowledge by hand.", and the full
-notice says what may repeat or be missed. The firing reports the
-write error and the incident stays open. On the next working firing, a
-reminder may repeat or the incident's clocks may restart. Only deliveries
-missing from the saved record can repeat early. A page whose delivery was
-never saved may get no all-clear if the Gateway logs in again first, so
-the warning asks you to acknowledge that page by hand. The warning is
-reported only when the last save before the page failed. Once the Gateway
-is back, its all-clear is still sent when the save fails, and may repeat
-at each firing until a save works. Only when that firing also clears an
-expired Pushover receipt does the all-clear wait for a firing whose save
-works.
+**When Gateway state writes fail.** The firing reports the error and sends
+any due page. If the last save before the page failed, the full notice and
+Pushover title start “State not saved. Acknowledge by hand.” Acknowledge
+each such emergency. Without its saved receipt the reporter cannot cancel
+it, and a login before any delivery was saved may bring no all-clear.
+
+- If the reporter cannot save a new outage start, it skips the ten-minute
+  grace and treats any `TI_ESCALATE_AFTER` duration as elapsed. The same
+  applies when the clock steps back and the reporter cannot save the
+  corrected start. The default `session` restriction, scheduled IBKR quiet
+  periods, restart windows and explicit maintenance holds still apply.
+- If the Gateway unit is not active and the reporter cannot save its first
+  or reset restart count, it pages for a possible failing start under the
+  same rules. An active unit alone raises no such page.
+- A channel whose delivery could not be saved can get a page at every
+  eligible firing. A saved delivery keeps its deadline unless the clock
+  steps back past it. If the reporter cannot save the corrected delivery
+  time, that channel is due immediately.
+
+Once the reporter saves a delivery or corrected delivery time, that channel
+waits one hour from the saved time, or the configured escalation period if
+longer. This holds across reporter restarts. A save before delivery alone
+cannot establish that the channel took the page. An all-clear can also
+repeat until saved. If the same firing clears an expired Pushover receipt
+and cannot save that change, the all-clear waits for a successful save.
 
 The instance reads its restart times directly from
 `/etc/trend-investing/gateway-INSTANCE.env` (`-gateway-instance-env`; INSTANCE
@@ -718,8 +714,10 @@ did, or it expired, every held alert is judged afresh by the normal paths. A
 unit still failed pages once, as a new failure would (and is reminded hourly
 after that). A Gateway still logged out pages as soon as its outage is 10
 minutes old: the window never moved the outage's start, so an old outage pages
-at once and a short one is given the rest of its 10 minutes. A unit that
-recovered inside the window, or a Gateway that logged in again, resolves with
+at once and a short one is given the rest of its 10 minutes. If the reporter
+still cannot save the start when the window closes, the page is due at once
+under the [paging rules](#paging-invariant). A unit that recovered inside
+the window, or a Gateway that logged in again, resolves with
 no page at all, and a recovered unit's failed run is marked handled, so a late
 repeat of the same failure does not page it. That firing is at most 5 minutes
 after the window closes. A window that expires because `ti-release` died, or
@@ -2715,6 +2713,10 @@ account or does not follow the last accepted snapshot replaces none of them.
 Find the alert's title here, then read that chapter's "What can go wrong"
 table for what the program did and what you do. `<account>` is the account's
 name; the other words in angle brackets are filled in by the reporter.
+
+The Gateway reminder intervals below run from each channel's **saved**
+delivery time. If the reporter cannot save a delivery or a clock correction,
+a page can repeat at every eligible check (see [Paging invariant](#paging-invariant)).
 
 | Alert title | Urgency | Explained in |
 | --- | --- | --- |

@@ -2036,31 +2036,30 @@ default), and five minutes before to 30 minutes after the Sunday cold restart
 (08:55–09:30). The IBKR schedule is a separate paging rule. The incident record
 is `host-gateway.json` in `/var/lib/trend-investing/reports/`.
 
-**If the Gateway state could not be saved.** The reporter still sends any
-page due at that check. An outage whose start could not be saved pages at
-once, without the ten-minute wait (a restart window still holds it); so
-does a saved start ahead of the clock after a clock step. With an
-escalation delay set (`TI_ESCALATE_AFTER`), the Pushover emergency for
-such an outage waits for the session-near period while saves fail; ntfy
-still pages at every check. Don't rely on the failing-start rule (the
-restart count) while saves fail: its baseline can't move, so it may not
-count a Gateway that keeps failing to start until a save works, and when
-it does page, the page may continue after the loop ends.
-A page sent while saves fail is not recorded, so it repeats at every check
-(each Pushover page needs acknowledging by hand). A delivery saved before
-the saves began failing keeps its usual reminder interval; after a clock
-step, its reminder waits until the clock passes the stored delivery time
-plus that interval. Both the full notice and the Pushover
-page warn you about the failed save; their title starts "State not saved.
-Acknowledge by hand." The check reports the write error and leaves the
-outage open. At the next successful check, a reminder may repeat or
-the outage clocks may restart if the reporter lost those updates. Deliveries
-it saved keep their usual reminder interval. If the page's delivery was
-never saved and the Gateway logs in again first, no all-clear may follow:
-acknowledge that page by hand, as its warning says. After a login, the
-all-clear is still sent when the save fails, and may repeat at each check
-until a save works (it waits for a working save only when that check also
-clears an expired Pushover receipt).
+**If the Gateway state could not be saved.** The check reports the write
+error and the reporter still sends any page due. If the last save before
+a page fails, its title starts “State not saved. Acknowledge by hand.” Acknowledge
+each Pushover emergency with that warning. The reporter cannot cancel an
+emergency whose receipt it lost. If the Gateway logs in before any delivery
+is saved, you may get no all-clear. An all-clear can itself repeat until a
+save works. If the check also clears an expired Pushover receipt, the
+all-clear waits for that change to be saved.
+
+If the reporter cannot save the outage start, it pages without the ten-minute
+grace or any duration set in `TI_ESCALATE_AFTER`. The default `session`
+setting still waits for a nearby session. Restart windows, maintenance holds
+and scheduled IBKR quiet periods still apply. If the unit is not active and
+the reporter cannot save its first restart count or establish a new baseline
+after a missing, invalid or falling count, it pages for a possible failing
+start with the same warning. Otherwise each check could look like the first
+sample. An active unit alone does not trigger this precaution. A failing
+start may take longer to clear if the reporter cannot save quiet samples.
+
+A page can repeat at every eligible check until the reporter saves that
+channel's delivery. From the saved delivery time, reminders return to once
+an hour or once per escalation period if longer, even after a reporter
+restart. Saving the start alone gives no evidence that a channel took the
+page. See [Paging invariant](alerts-and-dashboard.md#paging-invariant).
 
 **After a clock step.** If the server's clock is set back (a bad clock at
 boot, then a time correction), the journals can hold lines dated later than
@@ -2092,20 +2091,21 @@ the start of an open outage is ahead of the clock, it counts the outage from
 now instead and says so in its output ("stored times were up to ... ahead of
 the clock (the clock stepped back by at least ...); the outage's stored start
 ... was ahead of the clock", with how far they were ahead, so a correction of
-under a second reads as one), so the page still
-comes ten minutes after the first check following the step (up to five
+under a second reads as one). If the corrected start cannot be saved, the
+reporter skips grace and any escalation delay as above. If saved, the
+ten minutes count from the first check following the step (up to five
 minutes later), and a real login after the step resolves it. Grace already
-counted before the step is not kept: an outage that was five minutes from its
-page waits the full ten minutes again from the first check after the step
-(plus `TI_ESCALATE_AFTER` when that is a delay). The saved start is also the
-line that decides which logins count as recovery, so moving it earlier to keep
-that grace could let a login from before the outage close it, a missed page;
-a page up to ten minutes later is the lesser risk.
+counted before the step is lost. An outage five minutes into grace waits
+the full ten minutes again. A configured escalation delay runs alongside
+grace from the corrected observation, subject to the IBKR schedule. The
+saved start also determines which logins count as recovery. Backdating
+it to preserve grace could let an earlier login close a real outage.
 
 If an outage was already paged, the times it was sent to each channel (ntfy,
 Pushover) are moved back to now in the same way, with a note saying how far
-they were ahead. The hourly reminder then comes at most an hour after the
-first check following the step. Without this, a page sent at 18:10 before the
+they were ahead. A channel whose corrected time cannot be saved is due
+at once under the paging policy. Once saved, the usual reminder interval
+counts from the correction. Without this, a page sent at 18:10 before the
 clock stepped from 18:20 back to 17:25 would not be repeated until the clock
 read 19:10, nearly an hour late. Inside a scheduled IBKR window (see
 `ibkr-maintenance.json`) the reporter deliberately holds an outage's
@@ -2117,12 +2117,9 @@ noticed "Existing session detected" lines is ahead of the clock, it moves that
 point back to now, so a real dialog after the step is noticed; the dialog from
 before the step may then be noticed a second time, which is the safe side.
 
-So a clock step can delay the end of a page, and delays the page itself by
-at most the grace it had already counted (ten minutes, plus
-`TI_ESCALATE_AFTER` when that is a delay); a reminder is never later than an
-hour after the first check following the step. To clear
-it sooner, correct the clock (see "The clock", above); the next real login or
-restored link resolves it. A line dated far in the future (a wildly wrong
+A clock step can delay recovery and restart the waits for the first page.
+To clear the incident sooner, correct the clock (see "The clock", above).
+The next real login or restored link resolves it. A line dated far in the future (a wildly wrong
 clock) keeps the page open even after the clock is corrected, until the clock
 reaches its date or the line rotates out of the journal: the reporter reads
 the last 14 days, and a line dated in the future always falls inside them.
