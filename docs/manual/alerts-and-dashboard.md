@@ -2466,6 +2466,11 @@ Z is the interest paid less the interest received. The dashboard's
 (`Month`, `Year` and `Since`, each with `Commissions`, `Fees`, `InterestPaid`
 and `InterestReceived`, and `Share` of `AverageNetLiquidation`).
 
+If the reporter cannot read a broker snapshot, it leaves the matching
+account snapshot out of both the average and the closing values used for
+returns. The IDs must match the same batch in the same run, so a standalone
+urgent snapshot leaves both figures unchanged.
+
 **Where the figures come from.** Commissions on trades come from the
 account's own record: IBKR reports each execution's commission, and the
 engine's log keeps it with the fill, so every fill from the account's first run

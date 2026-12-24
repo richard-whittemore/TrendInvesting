@@ -52,27 +52,46 @@ type sessionReading struct {
 	accountSnapshot string
 }
 
-// failedReadings returns the indexes in one run's envelopes of the account
-// snapshots beside a reading after the close that could not stand for it.
-// Their net liquidation is IBKR's at a read time, not a session's, so it is
-// no part of the costs' average (manual, "Costs: commissions, fees and interest").
-func failedReadings(envelopes []event.Envelope, account, strategy string) map[int]bool {
-	failed := map[int]bool{}
+type readingFailure uint8
+
+const (
+	noReadingFailure readingFailure = iota
+	readTimeSnapshot
+	unreadableBroker
+)
+
+// failedReadings indexes the account snapshots excluded from the costs'
+// average (manual, "Costs: commissions, fees and interest"). An unreadable
+// broker record also rules out a close even at the exact close timestamp.
+// Only the adapter's derived ID in the same run proves the pair in that case
+// (delivery.py, _entries). An urgent snapshot has no such pair.
+func failedReadings(envelopes []event.Envelope, account, strategy string) map[int]readingFailure {
+	failed := map[int]readingFailure{}
+	accounts := map[string]int{}
 	var readings afterClose
 	beside := -1
 	for i, e := range envelopes {
 		switch e.Type {
+		case event.TargetWeightConfigurationEventType:
+			clear(accounts) // earlier runs are joined at their configurations (pairEarlier)
 		case event.AccountSnapshotEventType:
+			accounts[e.ID] = i
 			p, _, err := readSnapshot(e, strategy)
 			readings.accountSnapshot(p.AsOf, err)
 			beside = i
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
-			if read(e, brokerSnapshotVersions, &p) != nil || p.AccountID != account {
+			if read(e, brokerSnapshotVersions, &p) != nil {
+				if paired, ok := accounts[e.ID+":"+event.AccountSnapshotEventType]; ok {
+					failed[paired] = unreadableBroker
+				}
 				continue
 			}
-			if reading, _ := readings.brokerSnapshot(p); reading && !p.AsOfClose {
-				failed[beside] = true
+			if p.AccountID != account {
+				continue
+			}
+			if reading, _ := readings.brokerSnapshot(p); reading && !p.AsOfClose && failed[beside] == noReadingFailure {
+				failed[beside] = readTimeSnapshot
 			}
 		}
 	}
