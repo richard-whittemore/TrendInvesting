@@ -825,11 +825,6 @@ The delivery rules:
   taken it. One channel working does not make up for another failing.
 - A channel that failed is retried on the next run, and only that channel.
   A channel that already took the alert is not sent it again.
-- In each run the reporter sends urgent account alerts before routine ones,
-  keeping the original order within each severity. This includes urgent
-  overdue-order warnings. The state-at-start page still comes first for a
-  new channel. The unit, clock and Gateway checks send their pages separately
-  after the account alerts.
 - Each phone send gets its full `-send-timeout` (default 30 seconds). The reporter
   stops asking ntfy or Pushover for the rest of the run after **one request
   with no answer** (a timeout or transport failure) or **two slow or
@@ -852,7 +847,7 @@ The delivery rules:
   the meantime may no longer be due.
 
   **Known limits.** The reporter sets a phone channel aside for one firing
-  and tries alerts in the same order each firing. If the same first urgent
+  and tries alerts in the same order each firing. If the same first
   alerts keep failing, later alerts on that channel, such as a Halted alert
   or a failed-unit page, can wait indefinitely. With both phone channels
   set aside, an overdue-order warning that clears before the next firing

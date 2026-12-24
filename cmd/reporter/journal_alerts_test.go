@@ -3,7 +3,6 @@ package main
 import (
 	"path/filepath"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -11,29 +10,6 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
-
-// Urgent incidents go first, in order, even when overdue orders follow
-// routine notices (alerts-and-dashboard.md, "Where alerts go").
-func TestFiringSendsUrgentAlertsFirstInStableOrder(t *testing.T) {
-	was := journalReader
-	t.Cleanup(func() { journalReader = was })
-	journalReader = func(path, instance string, now time.Time, ack time.Duration, seen map[string]bool) (report.History, []event.Envelope, string, []report.Alert, error) {
-		history, envelopes, account, _, err := was(path, instance, now, ack, seen)
-		alerts := []report.Alert{
-			{Key: "retired", Title: "retired", Kind: report.KindRetired, Severity: report.Routine},
-			{Key: "ack", Title: "acknowledged", Kind: report.KindAcknowledged, Severity: report.Routine},
-			{Key: "overdue", Title: "overdue", Kind: report.KindUnacknowledged, Severity: report.Urgent},
-			{Key: "halt", Title: "halted", Kind: report.KindHalted, Severity: report.Urgent},
-		}
-		return history, envelopes, account, alerts, err
-	}
-	r := &relay{sent: map[string][]string{}}
-	journalFiring(t, r, t.TempDir(), haltedEntries(t), t0.Add(time.Hour))
-	want := []string{"overdue", "halted", "retired", "acknowledged"}
-	if got := phoneTitles(t, r, ntfyHost); !slices.Equal(got, want) {
-		t.Errorf("ntfy got %v, want %v", got, want)
-	}
-}
 
 // everyOrderAlertEntries is the synthetic IRA run of iraEntries, which holds
 // a withheld rebalance and an incomplete sell IBKR never reported on, with

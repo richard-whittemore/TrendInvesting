@@ -414,12 +414,6 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if !windowNow().IsZero() {
 		stateAtStartUnits = nil
 	}
-	// Keep the first alert for each key, then send urgent incidents first
-	// without reordering either severity (alerts-and-dashboard.md, "Where alerts go").
-	fresh := report.Fresh(alerts, nil)
-	sort.SliceStable(fresh, func(i, j int) bool {
-		return fresh[i].Severity == report.Urgent && fresh[j].Severity != report.Urgent
-	})
 	for _, group := range [][]sender{paging, trackers} {
 		if len(group) == 0 {
 			continue
@@ -429,7 +423,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 				failures = append(failures, err)
 			}
 		}
-		for _, a := range fresh {
+		for _, a := range report.Fresh(alerts, nil) {
 			if a.Ended {
 				continue // over, so no page to any channel (report.Alert.Ended)
 			}

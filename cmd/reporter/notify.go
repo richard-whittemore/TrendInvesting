@@ -1212,9 +1212,11 @@ func checkAck(answer []byte) error {
 	return nil
 }
 
-// post checks the status and acknowledgement before counting the answer
-// for both sends and cancels (alerts-and-dashboard.md, "Where alerts go").
-// Only a cancel succeeds when the receipt is already gone.
+// post posts form to endpoint and returns the whole answer, within the size
+// limit. A redirect is never followed. The status and acknowledgement are
+// checked before the answer is counted, so a failed send or cancel counts
+// toward the channel's stop (channelDown; alerts-and-dashboard.md, "Where
+// alerts go"). Only a cancel succeeds when the receipt is already gone.
 func (p *pushoverSender) post(endpoint string, form url.Values, cancel bool) (answer []byte, err error) {
 	if err := p.down.check(); err != nil {
 		return nil, err
