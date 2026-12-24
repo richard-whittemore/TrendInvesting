@@ -907,12 +907,18 @@ func classIndexOf(manual string) (classIndex chapter, problems []string) {
 	// refused, closed or not, and in a code span too.
 	for _, line := range lines[:headings[0]] {
 		if htmlTag.MatchString(line) || fenceLine.MatchString(line) {
-			problems = append(problems, "the text before the alert class index holds a comment, HTML tag or fence: "+line)
+			problems = append(problems, "the text before the alert class index holds a comment, HTML tag or fence (placeholders before the index must avoid angle brackets; write them in capitals, as in gateway-INSTANCE.env): "+line)
+		}
+		if displayMathLine(line) {
+			problems = append(problems, "a display-math line before the alert class index can hide it: "+line)
 		}
 	}
 	for _, line := range lines[headings[0]+1:] {
 		if strings.HasPrefix(line, "## ") {
 			break
+		}
+		if displayMathLine(line) {
+			problems = append(problems, "the alert class index holds a display-math line: "+line)
 		}
 		if fenceLine.MatchString(line) || strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
 			problems = append(problems, "the alert class index holds a code block: "+line)
@@ -931,6 +937,10 @@ func classIndexOf(manual string) (classIndex chapter, problems []string) {
 	}
 	return classIndex, problems
 }
+
+// displayMathLine reports a line that opens or closes a block of GitHub
+// display math, inside which a table does not render.
+func displayMathLine(line string) bool { return strings.TrimSpace(line) == "$$" }
 
 // htmlTag is the start of an HTML tag or comment anywhere in a line, and
 // fenceLine a line that begins a code fence, inside a quote or list item
