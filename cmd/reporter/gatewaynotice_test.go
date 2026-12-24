@@ -356,6 +356,10 @@ func TestGatewayUnreachableRemindersAfterJournalChange(t *testing.T) {
 					(strings.Contains(a.Body, "over three hours") || strings.Contains(a.Body, "are named in the check evidence")) {
 					t.Errorf("reminder claims missing loss evidence: %s", a.Body)
 				}
+				if !c.logout && !strings.Contains(a.Body, linkLost) &&
+					(!strings.Contains(a.Body, "The Gateway incident is still open.") || strings.Contains(a.Body, "has not been restored")) {
+					t.Errorf("reminder without loss evidence must say only that the incident is open: %s", a.Body)
+				}
 				// Neither remedy should change when the remaining lines rotate away.
 				g.ibc()
 				g.adapter()
