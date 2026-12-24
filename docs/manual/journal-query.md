@@ -187,12 +187,7 @@ these cases, even when a filter would hide the record.
 - A target-weight `execution.fill` (version 5 or 6) is recorded as a
   `decision` in a file that otherwise verifies. The error identifies the
   fill's line, even if the file has no refusal marks. A decision cannot
-  supply a second copy of a refused trade. A record whose kind is neither
-  `input` nor `decision`, or states none, fails the file's verification
-  first and never reaches this check: an end-of-run journal gives
-  `refused, the journal does not verify` with no line, and a durable log
-  `refused, the durable log does not verify`, at the damaged line where
-  it can be located.
+  supply a second copy of a refused trade.
 - A refusal mark is grouped with an input other than a fill, order status,
   retirement, rebalance clearance, broker snapshot or reconciliation. The
   [engine](engine.md#a-venue-report-the-engine-refuses) marks the last two
@@ -200,6 +195,12 @@ these cases, even when a filter would hide the record.
 
 Both errors give only file locations and a fixed explanation. Keep the
 file unchanged and inspect those lines privately.
+
+If a record's `kind` is missing or is neither `input` nor `decision`,
+verification stops before either check. An end-of-run journal gives
+`refused, the journal does not verify` **without a line number**. A durable
+log gives `refused, the durable log does not verify` and names the damaged
+line when it can locate it.
 
 Every report but `fills` refuses a file holding a refusal mark it cannot pair
 with its report (`the engine's refusal mark cannot be paired with its report`):

@@ -31,6 +31,12 @@ type saleRun struct {
 
 const saleRunVersion = "boost/" + targetweight.RulesVersion + "+test"
 
+// runVersion is the composed strategy version a synthetic run of strategy
+// stamps on its log's header and records (ADR 0016).
+func runVersion(strategy string) string {
+	return strategy + "/" + targetweight.RulesVersion + "+test"
+}
+
 // saleAccount is a synthetic paper account.
 const saleAccount = "DUBOOST"
 
@@ -147,7 +153,13 @@ func writeGroups(t *testing.T, path, hash string, groups [][]journal.Entry) {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	log, err := journal.CreateLog(file, journal.NewLogHeader(hash, saleRunVersion))
+	// The header names the run its opening record does (ADR 0017's
+	// identity rule).
+	version := saleRunVersion
+	if len(groups) > 0 && len(groups[0]) > 0 && groups[0][0].Envelope.StrategyVersion != "" {
+		version = groups[0][0].Envelope.StrategyVersion
+	}
+	log, err := journal.CreateLog(file, journal.NewLogHeader(hash, version))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +185,8 @@ func reportLog(t *testing.T, path string, decisions []event.Envelope, report eve
 		group = append(group, journal.Entry{Kind: journal.KindDecision, Envelope: stamp(d, i+1)})
 	}
 	writeGroups(t, path, "sha256:cfg", [][]journal.Entry{
-		{{Kind: journal.KindInput, Envelope: stamp(event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, SchemaVersion: 5, Payload: x}, 1)}},
+		{{Kind: journal.KindInput, Envelope: stamp(event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, SchemaVersion: 5,
+			Payload: encoded(t, map[string]string{"strategy_id": event.TargetWeightStrategyBoost, "account_id": "joint"})}, 1)}},
 		group,
 		{{Kind: journal.KindInput, Envelope: stamp(report, 3)}},
 	})

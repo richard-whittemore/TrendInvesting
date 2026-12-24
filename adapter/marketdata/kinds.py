@@ -48,8 +48,9 @@ ADAPTER_KINDS = (ACCOUNT_SNAPSHOT, BROKER_SNAPSHOT, BROKER_SNAPSHOT_V1, MARK, AC
 MARK_V1 = ("market.mark.recorded", 1)                 # MarkRecordedSchemaVersion
 
 # Position-bearing snapshots used for holdings coverage: Boost v3, IRA cash
-# v4 and fractional IRA cash v6 (ADR 0026, D7-F; ADR 0015). The reader
-# collects instrument names only; unknown versions still fail closed.
+# v4, fractional IRA cash v6, and v7, the fractional IRA snapshot that states
+# no settled cash (ADR 0026, D7-F; ADR 0015). The reader collects instrument
+# names only; unknown versions still fail closed.
 POSITIONS_SNAPSHOTS = (ACCOUNT_SNAPSHOT, ACCOUNT_SNAPSHOT_CASH, ACCOUNT_SNAPSHOT_FRACTIONAL_CASH,
                        ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH)
 # Target-weight fills add their instrument to holdings coverage; v4 belongs

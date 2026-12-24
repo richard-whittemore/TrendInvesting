@@ -361,6 +361,32 @@ unknown, so it reads as naming none. If the log's `run-approved` row in
 names no `orders`, and an earlier run's approval carried the same incident,
 clear the incident rather than carry it.
 
+## A previous run of another account
+
+`operator approve -log` approves only the account's own run. Before it writes
+anything it checks the log's identity:
+
+- The log's first record is the engine's configuration input at input
+  sequence 1, and it is not an ambiguous record.
+- That configuration states `strategy_id` and `account_id` once each, spelt
+  exactly, and each is a non-empty text value. A key in another case counts
+  as missing.
+- The account is the one given with `-account`.
+- The configuration's strategy version names the same strategy, and the
+  log's header names the same configuration and strategy version. An empty
+  header fails this check.
+
+If any check fails, the tool writes no approval. It names the log and says
+what did not match. This check comes first, before the log's end state or
+any `-never-sent` file is read, so the refusal is this one, not a remedy
+for that other run's records. Nothing that log records is carried into the new run:
+not its latch, incident, sale attempt, pending cash or starting book. The
+check compares records inside one log only, so a run under another build or
+rules version than the one before it still passes.
+
+The engine's own `-approval` check does not yet make this identity check.
+Until it does, `operator approve -log` is the only place it is made.
+
 ## What can go wrong, and what the engine does then
 
 Every engine check below is made before the engine opens its socket, so a refused
@@ -384,6 +410,7 @@ runbook"); the section is named where there is one.
 | `another engine of this instance runs: it holds ..., the instance lock ...` | Refuses: one engine at a time for each account. | Stop the running engine first, or leave it running. |
 | `-approval and -resume cannot both be given` | Refuses: a crash resume needs no approval. The one exception is a cut-short start (below). | Pass one or the other. |
 | `the approval in ... is for account "..."; this configuration decides "..."` | Refuses. | Approve the right account's log. |
+| `operator: restart: <log> is refused as the previous run of account "...": ...` (for example `names account "..."`, `states no "account_id" as a non-empty string`, or `does not match its header`) | `operator approve -log` writes no approval: the log is another account's, or its identity cannot be read without doubt. This refusal comes before the log's end state or any `-never-sent` file is read; an empty or cut-short log is still answered first, as such. | Keep the log unchanged. Check which account and strategy wrote it. **If the reason is an ambiguous committed record** (`is ambiguous`, or a key stated `twice` or `more than once`), the identity cannot be told, so do not move the log: [keep the engine and adapter stopped for investigation](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation), leave the log in place and do not quarantine it. **Only when you have confirmed the log is another account's or strategy's** (for example `names account "..."`) and it does not belong in this folder, move it, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the account's own latest run. Any other reason (`states no "account_id" as a non-empty string`, `does not match its header`) is malformed evidence: keep the log and ask the developer before approving anything. See [A previous run of another account](#a-previous-run-of-another-account). |
 | `the approval in ... names ..., but the latest earlier run in ... is ...; approve the latest run` | Refuses, naming the latest run. | Approve that log. |
 | `the approval in ... names ... with final record hash ..., but that log's final record hash is ...` | Refuses: the approval is not of the log as it stands. | Write the approval again from the log (`operator approve` reads the hash from it). |
 | `the run stopped for a person at` a broker snapshot, reconciliation, invalid refusal mark or ambiguous record | The engine refuses both resume and a fresh run. The adapter also refuses the log. | [Keep both stopped for investigation](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Leave the log in place. Do not quarantine it. |

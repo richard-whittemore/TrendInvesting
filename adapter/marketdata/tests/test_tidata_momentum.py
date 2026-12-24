@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from marketdata import encode, nyse_calendar, record, tidata
+from marketdata import encode, fx, kinds, massive, nyse_calendar, record, sectors, tidata
 from marketdata.tests.test_marketdata import grouped, midnight_ms
 from marketdata.tests.test_compact import (CHURN_DAILY_SHA256, CHURN_FIRST, CHURN_LAST, CHURN_NAMES, CHURN_RETRACTED,
                                            FakeRanker,
@@ -143,6 +143,7 @@ class MomentumJob:
         self.client = client or FakeMassive()
         self.ranker = ranker
         self.sectors_get = sectors_get
+        self.fx_get = lambda url: (fx_archive(), url)
 
     def write_log(self, inputs=()):
         write_momentum_log(self.log, self.cfg, inputs)
@@ -157,8 +158,7 @@ class MomentumJob:
         with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
             status = tidata.main(self.argv(*extra, ranker=ranker_path), now=lambda: now,
                                  client_factory=lambda key: self.client, ranker=self.ranker,
-                                 sectors_get=self.sectors_get,
-                                 fx_get=lambda url: (fx_archive(), url))
+                                 sectors_get=self.sectors_get, fx_get=self.fx_get)
         return status, out.getvalue(), err.getvalue()
 
     def stream_dir(self):
@@ -254,11 +254,20 @@ class MomentumOutputContractTest(unittest.TestCase):
         self.warm_up()
         self.assertEqual(self.job.main(after_settle(CHURN_LAST))[0], 0)
         before = self.job.path(CHURN_LAST).read_bytes()
-        self.job.client = mock.Mock(side_effect=AssertionError("fetched"))
+        self.job.client = mock.Mock()
+        self.job.sectors_get = mock.Mock(side_effect=OSError("sector source down"))
+        self.job.fx_get = mock.Mock(side_effect=massive.MarketDataError("ECB down"))
         status, out, err = self.job.main(after_settle(CHURN_LAST, minutes=600))
         self.assertEqual(status, 0, err)
         self.assertEqual(out.strip(), str(self.job.path(CHURN_LAST)))
         self.assertEqual(self.job.path(CHURN_LAST).read_bytes(), before)
+        self.assertEqual(self.job.client.method_calls, [])
+        # The latest session's missing sector labels and the ECB history are still asked for (manual, Market
+        # data); a source that fails is warned about and does not fail the firing.
+        self.job.sectors_get.assert_called_once_with(sectors.IWV_URL)
+        self.job.fx_get.assert_called_once_with(fx.URL)
+        self.assertIn("the sector labels of {} were not recorded".format(CHURN_LAST), err)
+        self.assertIn("ECB history fetch failed", err)
 
     def test_a_daily_firing_before_the_warm_up_is_refused_naming_it(self):
         status, _, err = self.job.main(after_settle(CHURN_LAST))
@@ -335,9 +344,12 @@ class MomentumHoldingsTest(unittest.TestCase):
         self.assertEqual(held.held(), ("AAA",))
 
     def test_positions_contract_documents_fractional_snapshots(self):
-        self.assertIn("6", tidata._positions.__doc__)
-        self.assertIn("ADR 0026", tidata._positions.__doc__)
-        self.assertIn("never read as holding nothing", tidata._positions.__doc__)
+        self.assertEqual(kinds.POSITIONS_SNAPSHOTS, (("account.snapshot", 3), ("account.snapshot", 4),
+                                                     ("account.snapshot", 6), ("account.snapshot", 7)))
+        doc = " ".join(tidata._positions.__doc__.split())
+        self.assertIn("account.snapshot versions 3, 4, 6 and 7", doc)
+        self.assertIn("ADR 0026 D7-F; ADR 0027", doc)
+        self.assertIn("never read as holding nothing", doc)
 
     def test_fractional_snapshot_and_fill_keep_holdings_coverage(self):
         inputs = [("account.snapshot", 6, {"positions": [
@@ -856,6 +868,47 @@ class RankerConfigurationTest(unittest.TestCase):
 
 
 class ExclusionReportTest(unittest.TestCase):
+    def test_exclusion_does_not_print_an_untrusted_ticker_as_a_label(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            build(job.data)
+            path = job.data / "universe_2026-11-30.json"
+            rec = record.read(path)
+            path.unlink()
+            next(row for row in rec["bars"] if row["T"] == "DDD").update(T=url, c=None)
+            next(row for row in rec["tickers"] if row["ticker"] == "DDD").update(ticker=url)
+            record.write(job.data, rec)
+            status, out, err = job.main(after_settle(D(2026, 11, 30)), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertNotIn(url, out + err)
+            self.assertIn("excluded [nonstandard ticker] from 2026-11-30", err)
+
+    def test_published_exclusion_names_the_bad_close_without_printing_the_key(self):
+        from marketdata.tests.test_encode import rewrite
+        day = D(2026, 11, 27)
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            build(str(job.data))
+            rewrite(job.data, "grouped", str(day), "DDD", c=SYNTHETIC_VALUE)
+            status, out, err = job.main(after_settle(day), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertTrue(job.path(day).is_file())
+            self.assertNotIn(SYNTHETIC_VALUE, out + err)
+            self.assertRegex(err, r"ti-data: excluded DDD from 2026-11-27 to 2026-11-27 .*close is not a positive finite number")
+
+    def test_exclusion_masks_the_key_even_in_the_ticker(self):
+        from marketdata.tests.test_encode import break_bar
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            job.env_file.write_text("MASSIVE_API_KEY=DDD\n")
+            build(str(job.data))
+            break_bar(str(job.data), "2026-11-27", "DDD")
+            status, _, err = job.main(after_settle(D(2026, 11, 27)), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertIn("ti-data: excluded [MASSIVE_API_KEY] from", err)
+            self.assertNotIn("DDD", err)
+
     def test_a_member_left_out_for_bad_data_is_named_on_stderr(self):
         from marketdata.tests.test_encode import break_bar
         with tempfile.TemporaryDirectory() as root:
