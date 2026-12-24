@@ -545,6 +545,34 @@ var laterIncidentKeys = []struct {
 	{"orders_unknown", orderInstrumentsVersion},
 }
 
+// settlementScaleVersion is the first approval schema version whose
+// settlements' retirements may state a quantity scale: the scale came with
+// the IRA's fractional shares, after version 6 (ADR 0015; ADR 0026, point 5).
+const settlementScaleVersion = momentumVersion
+
+// checkSettlementScale refuses, under a version before
+// settlementScaleVersion, a settlement whose retirement states
+// quantity_scale at all, zero and null included: those versions could not
+// state quantity units (ADR 0015). Settlements that are not a list of
+// objects are refused here too.
+func checkSettlementScale(raw json.RawMessage, schemaVersion uint32) error {
+	if schemaVersion >= settlementScaleVersion || raw == nil {
+		return nil
+	}
+	var settlements []struct {
+		Retirement map[string]json.RawMessage `json:"retirement"`
+	}
+	if err := json.Unmarshal(raw, &settlements); err != nil {
+		return fmt.Errorf("decode the approval's incident_in_force.sale_settlements: it must be a list of settlements: %w", err)
+	}
+	for i, settlement := range settlements {
+		if _, ok := settlement.Retirement["quantity_scale"]; ok {
+			return fmt.Errorf("a schema version %d approval cannot state incident_in_force.sale_settlements[%d].retirement.quantity_scale, whatever its value; version %d states it (ADR 0015)", schemaVersion, i, settlementScaleVersion)
+		}
+	}
+	return nil
+}
+
 // checkMomentumKeys checks an approval's stated momentum key: only from
 // schema version 6, an object, stating its rebalance in progress, null when
 // none, and every key of a rebalance it states.
@@ -677,6 +705,9 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 			if _, ok := incident[later.key]; ok && schemaVersion < later.version {
 				return OperatorRunApprovedPayload{}, fmt.Errorf("a schema version %d approval cannot state incident_in_force.%s, whatever its value; version %d states it (ADR 0015)", schemaVersion, later.key, later.version)
 			}
+		}
+		if err := checkSettlementScale(incident["sale_settlements"], schemaVersion); err != nil {
+			return OperatorRunApprovedPayload{}, err
 		}
 	}
 	var p OperatorRunApprovedPayload

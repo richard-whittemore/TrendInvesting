@@ -122,8 +122,11 @@ func TestAnEarlierApprovalCannotStateALaterIncidentKey(t *testing.T) {
 		{"orders_unknown", 8, []string{"false", "null"}},
 	}
 	for _, k := range keys {
-		for version := event.OperatorRunApprovedCashScopeVersion; version < k.first; version++ {
+		for version := event.OperatorRunApprovedNoCashScopeVersion; version < k.first; version++ {
 			base := incident
+			if version == event.OperatorRunApprovedNoCashScopeVersion {
+				base = stripKey(t, base, "scope_cash_components")
+			}
 			if version < 3 {
 				base = strings.Replace(strings.Replace(base, `"starting_book":null,`, "", 1), `,"starting_book":null`, "", 1)
 			}
@@ -161,6 +164,63 @@ func TestValidateSchemaRefusesLaterOrderKeys(t *testing.T) {
 		err := p.ValidateSchema(event.OperatorRunApprovedOrderScopeVersion)
 		if err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("ValidateSchema(7) with %s = %v, want a refusal naming it", key, err)
+		}
+	}
+}
+
+// stripKey removes one "key":value pair whose value is a JSON array or
+// scalar from raw, for fixtures of an earlier schema version.
+func stripKey(t *testing.T, raw, key string) string {
+	t.Helper()
+	i := strings.Index(raw, `"`+key+`":`)
+	if i < 0 {
+		t.Fatalf("fixture: no %s in %s", key, raw)
+	}
+	depth, j := 0, i+len(key)+3
+	for ; j < len(raw); j++ {
+		switch raw[j] {
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		}
+		if depth < 0 || (depth == 0 && raw[j] == ',') {
+			break
+		}
+	}
+	if depth == 0 && j < len(raw) && raw[j] == ',' {
+		return raw[:i] + raw[j+1:]
+	}
+	return strings.TrimSuffix(raw[:i], ",") + raw[j:]
+}
+
+// TestAVersion5SettlementStatesNoQuantityScale: quantity units came with
+// the IRA's fractional shares, after schema version 6, so a version 5
+// approval's settlement retirement that states quantity_scale at all is
+// refused, while version 6 may state it (ADR 0015).
+func TestAVersion5SettlementStatesNoQuantityScale(t *testing.T) {
+	settled := approvalJSON(t, validOperatorRunApprovedSettled())
+	const opening = `"retirement":{`
+	if !strings.Contains(settled, opening) || strings.Contains(settled, `"quantity_scale"`) {
+		t.Fatalf("fixture: %s", settled)
+	}
+	if _, err := event.DecodeRecordedOperatorRunApproved([]byte(settled), 5); err != nil {
+		t.Fatalf("a version 5 settlement without the scale: %v", err)
+	}
+	notList := strings.Replace(stripKey(t, settled, "sale_settlements"), `"incident_in_force":{`, `"incident_in_force":{"sale_settlements":"x",`, 1)
+	if _, err := event.DecodeRecordedOperatorRunApproved([]byte(notList), 5); err == nil || !strings.Contains(err.Error(), "sale_settlements") {
+		t.Errorf("version 5 with settlements that are not a list: %v, want a refusal naming them", err)
+	}
+	for _, value := range []string{"0", "null", "10000"} {
+		raw := strings.Replace(settled, opening, opening+`"quantity_scale":`+value+",", 1)
+		_, err := event.DecodeRecordedOperatorRunApproved([]byte(raw), 5)
+		if err == nil || !strings.Contains(err.Error(), "quantity_scale") {
+			t.Errorf("version 5 with quantity_scale %s: %v, want a refusal naming it", value, err)
+		}
+		if value == "10000" {
+			if _, err := event.DecodeRecordedOperatorRunApproved([]byte(raw), 6); err != nil {
+				t.Errorf("version 6 may state quantity_scale: %v", err)
+			}
 		}
 	}
 }
