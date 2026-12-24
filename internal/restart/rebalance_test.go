@@ -688,3 +688,79 @@ func TestRecoveryReadsFractionalReportsAtTheirDeclaredVersions(t *testing.T) {
 		})
 	}
 }
+
+// listed is the IRA's accepted broker snapshot id, listing each order o open
+// at IBKR under its exact client order ID and instrument.
+func (r *handlerRun) listed(id string, orders ...event.OrderReleasedPayload) {
+	r.t.Helper()
+	open := []event.BrokerOrder{}
+	for i, o := range orders {
+		open = append(open, event.BrokerOrder{BrokerOrderID: string(rune('1' + i)), ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID,
+			Side: o.Side, Status: event.BrokerOrderWorking, RemainingQuantity: o.Quantity})
+	}
+	r.apply(id, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, r.hash, afterMonth, event.BrokerSnapshotPayload{
+		AccountID: iraLogAccount, AsOf: afterMonth, MarketOpen: true, Unreadable: []string{}, NetLiquidation: 10000, ExcessLiquidity: 10000,
+		Positions: []event.BrokerPosition{}, OpenOrders: open})
+}
+
+// A retirement of an order an accepted snapshot listed is refused, so the
+// order is working at the log's end, whether the log marks the refusal or,
+// as rules before 1.47.0 wrote it, accepts the retirement unmarked; a later
+// listing of it changes nothing, since it was never retired (ADR 0026,
+// point 2, note of 2026-12-24).
+func TestARetirementAfterAListingIsNotReadBackAsRetired(t *testing.T) {
+	for _, again := range []bool{false, true} {
+		run, _ := newHandlerRun(t)
+		orders := run.month()
+		o := orders[0]
+		run.listed("broker:listed", o)
+		if err := run.errs["broker:listed"]; err != nil {
+			t.Fatalf("setup: the listing was refused: %v", err)
+		}
+		for _, buy := range orders {
+			run.retire(buy)
+		}
+		if err := run.errs["retired:"+o.ClientOrderID]; err == nil || !strings.Contains(err.Error(), "a venue record names") {
+			t.Fatalf("setup: the listed order's retirement = %v, want it refused", err)
+		}
+		if again {
+			run.listed("broker:again", o)
+		}
+		for name, entries := range map[string][]journal.Entry{"as recorded": run.recorder.Entries(), "before 1.47.0": unmarked(run.recorder.Entries())} {
+			got, err := restart.RebalanceAtEnd(entries, "run-1.log")
+			if err != nil || got == nil || strings.Join(got.ClientOrderIDs, ",") != o.ClientOrderID {
+				t.Errorf("%s (listed again %v): rebalance = %s, %v; want only %s working", name, again, describeRebalance(got), err, o.ClientOrderID)
+			}
+			empty := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+			if err := restart.CheckRebalanceInProgress(entries, empty, "run-1.log"); err == nil {
+				t.Errorf("%s (listed again %v): an approval leaving %s out was accepted", name, again, o.ClientOrderID)
+			}
+		}
+	}
+}
+
+// A listing of an order the log retired as never sent proves the retirement
+// wrong: the log is not read back, marked or not, and the refusal names the
+// order (ADR 0026, point 2, note of 2026-12-24; fail closed, AGENTS.md).
+func TestAListingAfterARetirementIsNotReadBack(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	orders := run.month()
+	for _, buy := range orders {
+		run.retire(buy)
+	}
+	o := orders[0]
+	run.listed("broker:listed", o)
+	if err := run.errs["broker:listed"]; err == nil || !strings.Contains(err.Error(), "retired as never sent") {
+		t.Fatalf("setup: the listing = %v, want it refused", err)
+	}
+	for name, entries := range map[string][]journal.Entry{"as recorded": run.recorder.Entries(), "unmarked": unmarked(run.recorder.Entries())} {
+		got, err := restart.RebalanceAtEnd(entries, "run-1.log")
+		if err == nil || !strings.Contains(err.Error(), "retired as never sent") || !strings.Contains(err.Error(), o.ClientOrderID) {
+			t.Errorf("%s: rebalance = %s, %v; want a refusal naming %s", name, describeRebalance(got), err, o.ClientOrderID)
+		}
+		empty := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+		if err := restart.CheckRebalanceInProgress(entries, empty, "run-1.log"); err == nil {
+			t.Errorf("%s: an approval stating no rebalance was accepted", name)
+		}
+	}
+}

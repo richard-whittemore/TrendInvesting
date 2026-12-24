@@ -172,8 +172,8 @@ func cannotReadBack(logName string, err error) error {
 //     wherever it stands, counts for nothing (the log commits a refused
 //     approval with no mark of the refusal);
 //   - the orders are the run's own risk.order.released decisions and its
-//     dry-run synthetic reports, and the venue's lifecycle reports and
-//     fills, the retirements and the owner's clearances it was sent, read by
+//     dry-run synthetic reports, and IBKR's listings, the venue's lifecycle
+//     reports and fills, the retirements and the owner's clearances it was sent, read by
 //     the rule the momentum run applies and the reporter reads the log by
 //     (event.OrderReports), so a report or clearance that rule refuses is not
 //     taken as read here either. Nor is one the log marks as refused
@@ -257,6 +257,23 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 			refused, refusedPrevious = env.ID, nil
 			if p, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion); err == nil && p.AccountID == accountID {
 				refusedPrevious = &p.PreviousLog
+			}
+		}
+		// IBKR's listings: every broker snapshot of the log's account that
+		// decodes, marked or not, is read by the rule the momentum run applies
+		// (event.OrderReports' CheckListings, then LearnListings). A listing
+		// of an order retired as never sent proves the retirement wrong, so
+		// the log is not read back; an order a listing names is never retired
+		// here, which holds a log of rules before 1.47.0, whose run retired
+		// it unmarked, to the stricter rule (ADR 0026, point 2, note of
+		// 2026-12-24; fail closed, AGENTS.md).
+		if env.Type == event.BrokerSnapshotEventType {
+			var p event.BrokerSnapshotPayload
+			if json.Unmarshal(env.Payload, &p) == nil && p.AccountID == accountID {
+				if err := reports.CheckListings(p); err != nil {
+					return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w; settle the order at IBKR first, then follow docs/manual/restart.md, \"Starting a fresh run\"", env.ID, err))
+				}
+				reports.LearnListings(p)
 			}
 		}
 		// The venue's reports, retirements and clearances the run was sent;

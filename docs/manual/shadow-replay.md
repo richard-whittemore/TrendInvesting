@@ -568,6 +568,16 @@ program's as larger than expected, or still working after its end
 ([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
 A log in which that changed a decision fails until you have looked at it.
 
+`1.47.0.json` declares, for Momentum only, the new record of a retirement the
+engine now refuses because an accepted IRA broker snapshot listed the order
+([momentum](momentum.md), "IBKR lists an order, and its retirement"). Pass it
+with `-expected` when the copied IRA logs were recorded under rules before
+1.47.0. It declares that record alone, and its pattern matches any refused
+retirement whatever the reason: a log that goes on to a decision after the
+refusal (the order now stays working, so a later month is withheld) still
+fails until you have looked at it, and so does a log whose snapshot is newly
+refused because it lists an order already retired.
+
 1.46.0 has no file either. It can change a decision where a reconciliation
 (`account.reconciliation`) left out, or sent as `null`, its total cash; where
 a broker snapshot (`account.broker.snapshot`) did the same with net

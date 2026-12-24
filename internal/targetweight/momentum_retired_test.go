@@ -1,6 +1,7 @@
 package targetweight_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -163,5 +164,117 @@ func TestRetiringARebalancesSellsNeverStartsItsBuys(t *testing.T) {
 	}
 	if february == 0 {
 		t.Error("February planned no orders after the retirements")
+	}
+}
+
+// listingAt is an accepted IRA broker snapshot at session's close that lists
+// the released order o, as IBKR would once it holds it.
+func listingAt(t *testing.T, s *stream, session, account string, o event.OrderReleasedPayload) event.Envelope {
+	t.Helper()
+	at := closeOf(session)
+	return s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:"+session, at,
+		event.BrokerSnapshotPayload{AccountID: account, AsOf: at, NetLiquidation: 10000, ExcessLiquidity: 10000,
+			Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{{BrokerOrderID: "ib-1", ClientOrderID: o.ClientOrderID,
+				InstrumentID: o.InstrumentID, Side: o.Side, RemainingQuantity: o.Quantity, Status: event.BrokerOrderWorking}}})
+}
+
+// An exact row of an accepted IRA broker snapshot shows the order reached
+// IBKR, even after a later snapshot leaves it out: its retirement as never
+// sent, by the adapter or the owner, is refused and only it keeps the
+// rebalance open, while an unlisted order of the same rebalance still
+// retires. A row on another order, instrument or account names nothing
+// (ADR 0026, point 2, note of 2026-12-24).
+func TestMomentumRetirementAfterIBKRListing(t *testing.T) {
+	orders := januaryReleases(t)
+	if len(orders) < 2 {
+		t.Fatal("setup: January released fewer than two orders")
+	}
+	first := orders[0]
+	otherID, otherInstrument, otherAccount := first, first, first
+	otherID.ClientOrderID, otherInstrument.InstrumentID = "another-order", "OTHER"
+	const held = "withheld:rebalance-in-progress"
+	for _, tc := range []struct {
+		name            string
+		listed          event.OrderReleasedPayload
+		account         string
+		owner, february string
+	}{
+		{"listed", first, iraAccount, "", held},
+		{"owner", first, iraAccount, "owner", held},
+		{"unlisted", otherID, iraAccount, "", "decided:"},
+		{"other instrument", otherInstrument, iraAccount, "", "decided:"},
+		{"other account", otherAccount, "joint", "", "decided:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refusals := map[string]string{}
+			if tc.february == held {
+				refusals["retired:"+first.ClientOrderID] = "a venue record names"
+			}
+			if tc.account != iraAccount {
+				refusals["broker:2025-02-26"] = "broker snapshot for account"
+			}
+			r := simulateMomentum(t, momentumOptions{silentVenue: true, refusals: refusals, beforeClose: func(s *stream, session string) []event.Envelope {
+				switch session {
+				case "2025-02-26":
+					return []event.Envelope{listingAt(t, s, session, tc.account, tc.listed)}
+				case "2025-02-27":
+					at := closeOf(session)
+					return []event.Envelope{s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:"+session, at,
+						event.BrokerSnapshotPayload{AccountID: iraAccount, AsOf: at, NetLiquidation: 10000, ExcessLiquidity: 10000,
+							Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}})}
+				case "2025-02-28":
+					var out []event.Envelope
+					for _, o := range orders {
+						in := retired(t, s, o, closeOf(session), tc.owner)
+						in.ID = "retired:" + o.ClientOrderID
+						out = append(out, in)
+					}
+					return out
+				}
+				return nil
+			}})
+			if got := withheldReasons(t, r); !equalStrings(got, []string{"decided:", tc.february}) {
+				t.Errorf("decisions %v, want February %s", got, tc.february)
+			}
+			if tc.february == held {
+				for _, o := range orders[1:] {
+					if ro, _ := r.handler.MomentumOrder(o.ClientOrderID); !ro.Terminal {
+						t.Errorf("unlisted order %s is not retired", o.ClientOrderID)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A snapshot that lists an order already retired as never sent proves the
+// retirement wrong: the run refuses it, marks it, and counts nothing from it
+// (ADR 0026, point 2, note of 2026-12-24; fail closed, AGENTS.md).
+func TestMomentumSnapshotListingARetiredOrderIsRefused(t *testing.T) {
+	orders := januaryReleases(t)
+	first := orders[0]
+	r := simulateMomentum(t, momentumOptions{silentVenue: true, refusals: map[string]string{"broker:2025-02-27": "retired as never sent"},
+		beforeClose: func(s *stream, session string) []event.Envelope {
+			switch session {
+			case "2025-02-26":
+				var out []event.Envelope
+				for _, o := range orders {
+					out = append(out, retired(t, s, o, closeOf(session), ""))
+				}
+				return out
+			case "2025-02-27":
+				return []event.Envelope{listingAt(t, s, session, iraAccount, first)}
+			}
+			return nil
+		}})
+	c, ok := r.recorder.Committed("broker:2025-02-27")
+	if !ok || len(c.Decisions) != 1 || c.Decisions[0].Type != event.InputRefusedEventType || c.Decisions[0].SchemaVersion != event.InputRefusedSchemaVersion {
+		t.Fatalf("the refused snapshot's record = %+v, want one %s version %d mark", c, event.InputRefusedEventType, event.InputRefusedSchemaVersion)
+	}
+	if !strings.Contains(c.Refusal, first.ClientOrderID) {
+		t.Errorf("refusal %q does not name order %s", c.Refusal, first.ClientOrderID)
+	}
+	if o, _ := r.handler.MomentumOrder(first.ClientOrderID); o.Venue || !o.Terminal {
+		t.Errorf("order after the refused snapshot = %+v, want it as retired", o)
 	}
 }
