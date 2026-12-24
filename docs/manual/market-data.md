@@ -63,6 +63,16 @@ fingerprint of the content. The job never overwrites a file. It refuses a
 repeat request, and a backfill verifies an existing recording before
 skipping it.
 
+For `marketdata bars`, give `--instruments` a comma-separated list of plain
+tickers. Each entry must match `PLAIN_TICKER` (`[A-Z][A-Z0-9.-]{0,9}`) in
+full. Start with an uppercase ASCII letter and follow it with up to nine
+uppercase ASCII letters, digits, dots or hyphens. Spaces and empty entries
+are invalid. The command checks the whole list before looking up the session
+or making any request. For example, `AAA,,BBB` fails with
+`configured instrument 1 must be a plain ticker` and writes nothing.
+Whole-market recordings keep the original symbols. See [Encoding](#encoding)
+for how diagnostics display them.
+
 **When a file is installed.** The job writes and syncs a temporary file,
 then installs it under its final name with a hard link (ADR 0018). The
 same rule applies to streams. A failure before the link leaves the final
@@ -216,9 +226,20 @@ stream in place. For momentum (the default, `--engine momentum`) the order is:
      its sector label and the label's source;
    - a `market.session.closed` naming exactly the bars written.
 
-If the reference list repeats a ticker with the same type, `encode` counts
-it once. If the types differ, `encode` refuses the whole stream and the job
-writes no file ("What can go wrong, and what the step does").
+Each row in a universe recording's `tickers` list must be an object with
+nonblank text in both `ticker` and `type`. If the list repeats a ticker with
+the same type, `encode` counts it once. It refuses the whole stream for a
+malformed row or conflicting types. Both `verify` and `encode` identify the
+zero-based row, the invalid field and what it must contain. For a conflict
+they give both row indexes.
+
+Exclusions, bar and adjustment errors, and universe diagnostics display
+`[nonstandard ticker]` for symbols outside the [plain ticker syntax](#recording).
+Whole-market processing still uses the original symbol. Several stocks can
+share that label. To identify one, match the session and reported field or
+row index to `bars[].T` in `grouped_<date>.json` or `universe_<date>.json`,
+or to `tickers[].ticker` in the universe file. For an adjustment, check the
+action recording for the reported date. Leave the recordings unchanged.
 
 Boost reads only its one instrument's bars and the session closes, and
 refuses any other input, so `--engine boost` writes just those: no calendar
@@ -481,9 +502,9 @@ A stock written only because it is a universe member is left out of some
 sessions, instead of refusing the stream, when its data is bad. No bar is
 written for those sessions and the session close does not name it.
 
-- A malformed bar (a missing or negative close or volume, a high below the
-  close) leaves out that one session's bar and its universe snapshot row,
-  so the snapshot records that the stock was left out: a momentum engine
+- A malformed bar (a missing or negative close or volume, a number too large
+  for a finite float, a high below the close) leaves out that one session's
+  bar and its universe snapshot row. A momentum engine
   configured `"bars"` needs a bar for every stock it ranks from the
   snapshot, and the stock is not ranked from that session's. Nothing more
   is needed: the momentum rule ranks a stock on its last 253 closes
@@ -2194,11 +2215,17 @@ Recorded fixings are immutable and new fixing dates must be after the
 previously persisted coverage boundary K. A missing or malformed currency is unavailable without
 loading FX and follows the same skip handling. Encoding loads FX only for a
 valid non-USD dividend within the ticker's adjustment window and after its
-first close. The existing exclusion diagnostics name the ticker, ex-date, currency and reason, and the
-data job also writes each skipped dividend to `skipped-dividends.jsonl` in the instance's streams folder (one
-version 1 JSON line each: ticker, ex-date, currency, reason, and the session of the stream it was found
-for; replaced whole by each stream's firing, removed when none was skipped), which the dashboard shows
-(alerts-and-dashboard.md, "Dividends skipped for want of an exchange rate"). For a universe member, the
+first close. Exclusions name the ticker, ex-date and reason. A currency
+code appears only if it consists of three uppercase ASCII letters. For a
+missing or malformed code, the skip record stores `null` in `currency`.
+The original action stays in the recording.
+
+The data job writes each skipped dividend to `skipped-dividends.jsonl` in
+the instance's streams folder. Each version 1 JSON line holds the ticker,
+ex-date, currency, reason and session of the stream that found it. Each
+firing replaces the list or removes it if no dividend was skipped. The
+dashboard shows this list (alerts-and-dashboard.md, "Dividends skipped for
+want of an exchange rate"). For a universe member, the
 first trading session on or after that ex-date is omitted from its history,
 so a ranking cannot span the unadjusted jump. Required and held instruments
 retain the existing fail-closed refusal when an adjustment is unavailable.
@@ -2445,7 +2472,9 @@ for the recording and encoding steps.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| A dividend's currency is uncovered, missing, or has no usable ECB fixing within five calendar days | That dividend adjustment is skipped; the existing `excluded` diagnostic records ticker, ex-date, currency and reason. A universe member loses the ex-date session so ranking cannot cross the unknown adjustment; a required or held instrument refuses the stream | Check the dividend's currency and the recorded ECB CSV ("Dividend currencies"). Never substitute dollars or zero |
+| `configured instrument N must be a plain ticker` | `marketdata bars` makes no request and writes nothing. Counting starts at zero. | Check entry N of `--instruments` for an empty field or a symbol outside `[A-Z][A-Z0-9.-]{0,9}`. Correct the list and retry. |
+| `excluded [nonstandard ticker] from ...` or `[nonstandard ticker]` in an error | The label hides a symbol outside the plain ticker syntax. The accompanying reason explains the exclusion or refusal. | Use the date and field or row number to [find the symbol in the recording](#encoding). Different stocks can share the label. |
+| A dividend's currency is uncovered, missing, malformed or has no usable ECB fixing within five calendar days | The job skips the adjustment and records a valid currency code or `null`. A universe member loses the ex-date session so ranking cannot cross the unknown adjustment. A required or held instrument refuses the stream. | Check the dividend's currency and the recorded ECB CSV ("Dividend currencies"). Never substitute dollars or zero |
 | "ECB revised the <date> fixing" or "ECB history no longer contains the <date> fixing" | The firing refuses and preserves existing recordings | Look at the dated fixing on the ECB site. If the ECB really revised it, move the fx recordings aside into quarantine, as for other recordings, and let the next firing bootstrap again. Any IRA run whose files used the old rate needs a fresh run |
 | "ECB published a <date> fixing after <date> was treated as complete" | The firing refuses and preserves existing recordings | Check the dated fixing on the ECB site. If the ECB really revised it, move the fx recordings aside into quarantine and let the next firing bootstrap again. Any IRA run whose files used the old rate needs a fresh run |
 | "ECB recording chain is broken at <name>" | Publication refuses because a recording's predecessor boundary does not match | Restore the missing or moved recordings unchanged from backup and preserve the evidence |
@@ -2458,7 +2487,7 @@ for the recording and encoding steps.
 | `ti-data refused: Malformed: universe <date> has fetch time ...` or `ti-data refused: Refused: the run's file <file> cannot be encoded again from its recordings (Malformed: universe <date> has fetch time ...)` | The grouped file supplies the bars. Boost can continue. Only the IRA job reads this fetch time, and only when encoding that session's snapshot in a new file or checking a published one that included it. No new stream is published at that firing. A later firing may go on. | Stop the IRA's job yourself. Leave the universe file unchanged and stop for a person. `marketdata verify` checks both files. |
 | `ti-data refused:` The job reports an unusable Massive response, invalid results, a missing or inconsistent count, bad pagination or "exceeded 300 pages" ("Recording") | The job discards the whole answer, including earlier pages. It writes no partial universe, no new action files for a failed window and no new stream. Earlier recordings remain in place. | Let the next firing retry. For `--refetch`, keep both jobs stopped and retry the re-fetch later. If the refusal repeats, give the orchestrator the endpoint and message. Preserve existing recordings. They do not retain the original status, counts or page links. |
 | `Conflict: dividends row with invalid <field> in the window <from> to <to> (ticker <ticker>)` or the same for splits | The job kept the whole-market recording but cannot use the named field for a requested action, or cannot tell which ticker the row belongs to. No new stream is written. | Check the named window and field. Preserve the original recording and follow "Two recordings give different figures for one dividend" to quarantine and fetch the window again once the feed is correct. |
-| `ti-data refused: Malformed: universe <date> has conflicting reference types for <ticker>: '<type>' and '<type>'`, or the same reason inside "the run's file ... cannot be encoded again from its recordings (Malformed: ...)" | No new stream is published. Earlier recordings stay. For the session being published, the universe recording is on disk and is read again at every firing, so the refusal repeats. For an older published file, the job re-checks it only when it is the requested file, a split or dividend recording reaching it changed, or manifest recovery takes it in (an unlisted newest file after a stopped run, or every file under `--rebuild-manifest`). That re-check gives the second form and writes no stream file at that firing. After a changed split or dividend or a manifest recovery, the manifest is not updated, so later firings keep refusing. A file checked only because it was requested is different: a later firing that does not request it goes on publishing, so that refusal alone does not keep the run stopped. Recordings ask Massive for common stocks only, so this means Massive's feed broke its own filter. `marketdata verify` names such a file before an upgrade ("Checking recordings before an upgrade") | Leave the recording in place and unchanged, and stop for a person: stop the IRA's job (and the adapter if a decision may be affected) yourself, since a later firing may go on. Tell the orchestrator with the date and ticker. A fresh warm-up reads the same recording and cannot clear the failure. Preserve it for all runs that share it. [Re-fetching one grouped file](#re-fetching-one-grouped-file) explains why a past universe cannot be replaced with a new listing. |
+| `ti-data refused: Malformed: universe <date> has conflicting reference types for <ticker> at reference rows N and M (expected one type per ticker)`, or the same reason inside "the run's file ... cannot be encoded again from its recordings (Malformed: ...)" | No new stream is published. Earlier recordings stay. For the session being published, the universe recording is on disk and is read again at every firing, so the refusal repeats. For an older published file, the job re-checks it only when it is the requested file, a split or dividend recording reaching it changed, or manifest recovery takes it in (an unlisted newest file after a stopped run, or every file under `--rebuild-manifest`). That re-check gives the second form and writes no stream file at that firing. After a changed split or dividend or a manifest recovery, the manifest is not updated, so later firings keep refusing. A file checked only because it was requested is different: a later firing that does not request it goes on publishing, so that refusal alone does not keep the run stopped. Recordings ask Massive for common stocks only, so this means Massive's feed broke its own filter. `marketdata verify` names such a file before an upgrade ("Checking recordings before an upgrade") | Leave the recording in place and unchanged, and stop for a person: stop the IRA's job (and the adapter if a decision may be affected) yourself, since a later firing may go on. Tell the orchestrator with the date and ticker. A fresh warm-up reads the same recording and cannot clear the failure. Preserve it for all runs that share it. [Re-fetching one grouped file](#re-fetching-one-grouped-file) explains why a past universe cannot be replaced with a new listing. |
 | `ti-data refused:` "no secrets file", "cannot read MASSIVE_API_KEY from the secrets file" or "MASSIVE_API_KEY is not set in the secrets file" | No file is written; the unit shows as failed. The key is never printed | Put the key on the `MASSIVE_API_KEY=` line of `secrets.env` (`sudo ti-secrets edit secrets.env`; the file is stored encrypted), then `sudo systemctl start ti-data` ("What can go wrong" under "The daily data job") |
 | `ti-data refused:` "run ... has no stream yet: run the warm-up once first" | No file is written | Run the one-time warm-up with the date it names ("The one-time warm-up") |
 | `ti-data refused:` the engine's durable log "cannot be read", "is not an engine durable log", "holds no committed configuration input: start the engine first", "holds no committed input, so it names no run", or the run's first input "is not its configuration" | No file is written | Start the engine once (so `run.env` and its log exist), check `TI_RUN`, and restore a log that cannot be read from the backup as the engine wrote it; never edit it |

@@ -37,6 +37,21 @@ def stream(directory, compact, excluded=None, optional=()):
 
 
 class FXEncodingTest(unittest.TestCase):
+    def test_compact_skipped_dividend_keeps_only_valid_currency_codes(self):
+        url = 'https://evil.example/x?apiKey=sk-SYNTHETIC'
+        for currency, expected in ((url, None), ([url], None), ('gbp', None), ('ZZZ', 'ZZZ')):
+            with self.subTest(currency=currency), tempfile.TemporaryDirectory() as d:
+                build(d)
+                set_currency(d, currency)
+                rates_record(d)
+                skipped = []
+                list(encode.iter_encode(d, FIRST, LAST, IDENTITY, required=['SPY', 'IEF'],
+                                        ranker=ranker, skipped=skipped))
+                [entry] = skipped
+                self.assertEqual(entry['currency'], expected)
+                self.assertNotIn(url, json.dumps(entry))
+                self.assertEqual((entry['ticker'], entry['ex_date']), ('CCC', '2026-11-27'))
+
     def test_converts_bars_and_compact_histories_from_recording(self):
         for compact in (False, True):
             with self.subTest(compact=compact), tempfile.TemporaryDirectory() as d:

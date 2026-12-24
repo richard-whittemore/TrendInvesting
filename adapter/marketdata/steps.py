@@ -178,16 +178,22 @@ def fetch_context(label):
         raise type(e)("{}: {}".format(label, e), status=e.status) from None
 
 
+def bar_instruments(instruments):
+    """Check the entire list before any request, including session lookup (manual, Market data, Recording)."""
+    instruments = tuple(instruments)
+    if not instruments:
+        raise MissingData("no instruments configured")
+    for index, sym in enumerate(instruments):
+        if not isinstance(sym, str) or not PLAIN_TICKER.fullmatch(sym):
+            raise MissingData("configured instrument {} must be a plain ticker".format(index))
+    return instruments
+
+
 def fetch_bars(client, instruments, session, lookback_days=400, now=_now):
     """Daily bars for ``instruments`` ending at ``session``: raw, split-adjusted
     and dividend events. Every instrument must have the session's bar in both
     views, or the whole step fails."""
-    if not instruments:
-        raise MissingData("no instruments configured")
-    instruments = tuple(instruments)
-    for index, sym in enumerate(instruments):
-        if not isinstance(sym, str) or not PLAIN_TICKER.fullmatch(sym):
-            raise MissingData("configured instrument {} must be a plain ticker".format(index))
+    instruments = bar_instruments(instruments)
     first = session - dt.timedelta(days=lookback_days)
     out = {}
     for sym in instruments:

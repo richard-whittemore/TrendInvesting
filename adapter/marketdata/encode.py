@@ -104,7 +104,7 @@ import os
 import subprocess
 import tempfile
 
-from . import adjust, fx, history, nyse_calendar, record, sectors, steps
+from . import adjust, fx, history, massive, nyse_calendar, record, sectors, steps
 # The event types, schema versions and source the stream carries: one table
 # with the adapter that delivers it.
 from .engine_log import ENVELOPE_VERSION, TIME, is_time
@@ -509,14 +509,22 @@ def _reference_types(day, rec):
     A malformed row, or one ticker listed with two types, is refused:
     reference row order must never decide Momentum eligibility (manual,
     Market data, "Encoding"; ADR 0026 point 1, "Universe")."""
+    rows = rec.get("tickers", [])
+    if not isinstance(rows, list):
+        raise Malformed("universe {}: expected a list of reference rows in tickers".format(day))
     types = {}
-    for t in rec.get("tickers") or ():
-        sym, kind = t.get("ticker"), t.get("type")
-        if not isinstance(sym, str) or not sym or not isinstance(kind, str) or not kind:
-            raise Malformed("universe {} has a reference ticker {!r}".format(day, t))
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise Malformed("universe {}: reference row {} must be an object".format(day, index))
+        for field in ("ticker", "type"):
+            if not massive._text(row.get(field)):
+                raise Malformed("universe {}: reference row {} requires nonblank text for {}".format(
+                    day, index, field))
+        sym, kind = row["ticker"], row["type"]
         if sym in types and types[sym] != kind:
-            raise Malformed("universe {} has conflicting reference types for {}: {!r} and {!r}".format(
-                day, sym, types[sym], kind))
+            first = next(i for i, prior in enumerate(rows) if prior["ticker"] == sym)
+            raise Malformed("universe {} has conflicting reference types for {} at reference rows {} and {} "
+                            "(expected one type per ticker)".format(day, steps.ticker_label(sym), first, index))
         types[sym] = kind
     return types
 
@@ -543,7 +551,7 @@ def _universe_rows(directory, day, rec, max_age_days, named, listing=None):
         if sym not in types:
             continue
         if sym in rows or sym in skipped:
-            raise Malformed("universe {} repeats {}".format(day, sym))
+            raise Malformed("universe {} repeats {}".format(day, steps.ticker_label(sym)))
         c, v = b.get("c"), b.get("v")
         if not _nonnegative(c) or not _nonnegative(v):
             problems = [name + " is not a nonnegative finite number"
@@ -637,8 +645,8 @@ def _member_factors_from(ticker, closes, bad, days, actions, base, rates=None, s
     reads no other close, so the sessions left out are the same, and the
     factors are the same on every session ``closes`` holds. A dividend
     skipped for want of an exchange rate is also appended to ``skipped``
-    (a list, if given) as a dict of its ticker, ex-date, currency and reason,
-    for the data job's skip record (docs/manual/alerts-and-dashboard.md)."""
+    (a list, if given) as a dict of its ticker, ex-date, currency code or
+    None and reason (manual, Market data, "Dividend currencies")."""
     splits, dividends = actions
     while True:
         try:
@@ -648,8 +656,10 @@ def _member_factors_from(ticker, closes, bad, days, actions, base, rates=None, s
                 return {}, {days[0]: (str(e), len(days))}
             if isinstance(e, adjust.SkippedDividend):
                 if skipped is not None:
+                    currency = e.row.get("currency")
                     skipped.append({"ticker": ticker, "ex_date": e.day.isoformat(),
-                                    "currency": e.row.get("currency"), "reason": e.reason})
+                                    "currency": currency if fx.valid_currency(currency) else None,
+                                    "reason": e.reason})
                 kept = (splits, [r for r in dividends if r is not e.row])
             else:
                 kept = ([r for r in splits if _event_day(r, "execution_date") != e.day],
@@ -840,8 +850,7 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
     if not boost:
         for s in span:
             if s.universe is not None:
-                listed = {t.get("ticker") for t in s.universe.get("tickers") or ()}
-                members |= listed & set(s.bars)
+                members |= _reference_types(s.day, s.universe).keys() & s.bars.keys()
     if universe_members:
         wanted |= members
     start = base + dt.timedelta(days=1)
@@ -1051,8 +1060,7 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
             if day in retractions or name not in listing:
                 continue
             rec = _read_bar_recording(directory, name, listing, "universe", day)
-            listed = {t.get("ticker") for t in rec.get("tickers") or ()}
-            members |= listed & {r.get("T") for r in rec["bars"]}
+            members |= _reference_types(day, rec).keys() & {r.get("T") for r in rec["bars"]}
             del rec
         for r in _actions(directory, "splits", start, last, named, members):
             by_ticker[r.get("ticker")][0].append(r)

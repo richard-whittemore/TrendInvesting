@@ -200,8 +200,46 @@ class UniverseTest(unittest.TestCase):
             with self.subTest(types=types):
                 with self.assertRaisesRegex(encode.Malformed, "AAA") as error:
                     self.rows_with_reference_types(*types)
-                for detail in (LAST.isoformat(), "CS", "ETF"):
-                    self.assertIn(detail, str(error.exception))
+                self.assertEqual(str(error.exception), "universe 2026-11-30 has conflicting reference types for AAA "
+                                 "at reference rows 0 and 1 (expected one type per ticker)")
+
+    def test_reference_diagnostics_identify_rows_without_vendor_values(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        first = {"ticker": url, "type": "synthetic-first"}
+        for rows, detail in (
+                (url, ": expected a list of reference rows in tickers"),
+                ([first, url], ": reference row 1 must be an object"),
+                ([first, {"ticker": [url], "type": "CS"}], ": reference row 1 requires nonblank text for ticker"),
+                ([first, {"ticker": " ", "type": url}], ": reference row 1 requires nonblank text for ticker"),
+                ([first, {"ticker": url, "type": [url]}], ": reference row 1 requires nonblank text for type"),
+                ([first, {"ticker": url, "type": " "}], ": reference row 1 requires nonblank text for type"),
+                ([first, first, {"ticker": url, "type": "synthetic-second"}],
+                 " has conflicting reference types for [nonstandard ticker] at reference rows 0 and 2 "
+                 "(expected one type per ticker)")):
+            with tempfile.TemporaryDirectory() as d:
+                build(d)
+                path = Path(d) / "universe_2026-11-30.json"
+                rec = record.read(path)
+                path.unlink()
+                record.write(d, dict(rec, tickers=rows))
+                expected = "universe 2026-11-30" + detail
+                with self.subTest(check="verify", detail=detail):
+                    self.assertEqual(encode.verify_recordings(d, LAST, LAST),
+                                     (1, [str(path) + ": Malformed: " + expected]))
+                for ranker in (None, mock.Mock()):
+                    with self.subTest(compact=bool(ranker), detail=detail):
+                        with self.assertRaises(encode.Malformed) as caught:
+                            run(d, ranker=ranker)
+                        self.assertEqual(str(caught.exception), expected)
+
+    def test_repeated_universe_bar_uses_a_safe_ticker_label(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        with tempfile.TemporaryDirectory() as d:
+            build(d)
+            rec = {"tickers": [{"ticker": url, "type": "CS"}], "bars": [row(url, 10), row(url, 11)]}
+            with self.assertRaises(encode.Malformed) as caught:
+                encode._universe_rows(d, LAST, rec, 7, set())
+            self.assertEqual(str(caught.exception), "universe 2026-11-30 repeats [nonstandard ticker]")
 
     def test_conflicting_reference_types_refuse_the_whole_stream(self):
         with tempfile.TemporaryDirectory() as d:

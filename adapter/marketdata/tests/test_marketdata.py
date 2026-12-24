@@ -480,6 +480,26 @@ class SettleTest(unittest.TestCase):
 
 
 class BarsTest(unittest.TestCase):
+    def test_bars_cli_refuses_the_whole_list_before_any_request_or_write(self):
+        from marketdata import __main__ as cli
+        for text, index in (("", 0), (",AAA", 0), ("AAA,,BBB", 1), ("AAA,", 1), ("AAA,BBB,A/B", 2)):
+            client, opener, _ = make_client(grouped(bar("AAA")))
+            with (self.subTest(text=text), tempfile.TemporaryDirectory() as d,
+                  mock.patch.object(massive, "load_key", return_value=KEY),
+                  mock.patch.object(massive, "Client", return_value=client),
+                  mock.patch.object(logging, "basicConfig"),
+                  mock.patch("sys.stderr", io.StringIO()) as err):
+                self.assertEqual(cli.main(["bars", "--out", d, "--asof", str(DAY), "--instruments", text]), 1)
+                self.assertEqual(opener.requests, [])
+                self.assertEqual(os.listdir(d), [])
+                self.assertIn("configured instrument {} must be a plain ticker".format(index), err.getvalue())
+
+    def test_empty_instrument_iterator_is_refused(self):
+        client, opener, _ = make_client()
+        with self.assertRaisesRegex(steps.MissingData, "no instruments configured"):
+            steps.fetch_bars(client, iter(()), DAY)
+        self.assertEqual(opener.requests, [])
+
     def test_invalid_instruments_are_refused_before_building_any_request_path(self):
         for sym in ("https://evil.example/x?apiKey=sk-SYNTHETIC", "A/B", "XYZ\n", "AB C", "abc", "1A",
                     "ABCDEFGHIJK", "", None):

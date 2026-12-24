@@ -70,8 +70,13 @@ def _date(text, field="event date"):
 
 
 def finite(x):
-    """A real number (not a bool) that is neither NaN nor infinite."""
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    """Whether a non-boolean number fits a finite float (manual, Market data, Encoding)."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    try:
+        return math.isfinite(x)
+    except OverflowError:
+        return False
 
 
 def _cash_usd(row, ticker, day, rates):

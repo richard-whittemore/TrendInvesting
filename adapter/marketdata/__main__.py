@@ -105,6 +105,8 @@ def main(argv):
             day = nyse_calendar.on_or_before(args.asof)
             print("\n".join(sectors.record_sectors(args.out, day, settle=settle)))
             return 0
+        if args.what == "bars":
+            instruments = steps.bar_instruments(args.instruments.split(","))
         key = massive.load_key(secrets_file=args.secrets_file)
         client = massive.Client(key)
         if args.what == "backfill":
@@ -118,7 +120,7 @@ def main(argv):
         if args.what == "universe":
             path = steps.run_universe(client, session, args.out, grouped_body=body, settle=settle)
         else:
-            path = steps.run_bars(client, split(args.instruments), session,
+            path = steps.run_bars(client, instruments, session,
                                   args.out, args.lookback_days, settle=settle)
     except Exception as e:   # includes MissingData, MarketDataError, AlreadyRecorded, CannotAdjust
         message = "marketdata failed: {}: {}".format(type(e).__name__, e)
