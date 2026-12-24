@@ -59,36 +59,40 @@ func (r *momentumRun) applyRetraction(in event.Envelope) ([]event.Envelope, erro
 	if next && at+1 == len(r.calendar) {
 		return nil, fmt.Errorf("targetweight: retraction %s would leave no session after the last closed, %s, so whether it is the last before a rebalance cannot be known", in.ID, r.last)
 	}
-	// Whether the last session closed was a decision session, while the
-	// retracted one still follows it (both on the validated calendar).
-	was, _ := momentum.IsDecisionSession(r.last, p.Session)
-	r.calendar = slices.Delete(r.calendar, at, at+1)
-	r.retracted[p.Session] = true
-	if !next || was {
-		return nil, nil
-	}
-	// The last session closed is now followed by the session after the one
-	// retracted: if that is in another month, it was the last before the
-	// rebalance, and its decision is due.
-	decide, _ := momentum.IsDecisionSession(r.last, r.calendar[prev+1])
-	if !decide || r.lastEnd.Before(r.h.decideFrom) {
-		return nil, nil
+	// Check whether skipping this session makes a new decision due, and
+	// rank its snapshot before changing the calendar. Invariant: a ranking
+	// refusal leaves the calendar and the retracted set as they were.
+	due := false
+	if next && !r.lastEnd.Before(r.h.decideFrom) {
+		was, _ := momentum.IsDecisionSession(r.last, p.Session)
+		decide, _ := momentum.IsDecisionSession(r.last, r.calendar[at+1])
+		due = !was && decide
 	}
 	var u *event.UniverseSnapshotPayload
-	if r.universe != nil && r.universe.Session == r.last {
+	var ranked []string
+	var closes map[string]float64
+	if due && r.universe != nil && r.universe.Session == r.last {
 		u = r.universe
+		ranked, closes, err = rankedMembers(r.rule, *u)
+		if err != nil {
+			return nil, err
+		}
+	}
+	r.calendar = slices.Delete(r.calendar, at, at+1)
+	r.retracted[p.Session] = true
+	if !due {
+		return nil, nil
 	}
 	b := &emissions{h: r.h, in: in, at: r.lastEnd}
 	switch {
 	case u != nil && r.compact:
-		ranked, closes := rankedMembers(r.rule, *u)
 		if len(ranked) > 0 {
 			slices.Sort(ranked)
 			r.pending = &pendingDecision{session: r.last, end: r.lastEnd, universe: *u, ranked: ranked, closes: closes, histories: map[string]event.CloseHistoryPayload{}}
 			return nil, nil
 		}
 	case u != nil:
-		if detail := r.barsMissing(*u); detail != "" {
+		if detail := r.barsMissing(r.last, ranked); detail != "" {
 			if err := r.withheldAt(b, decisionID(r.h.cfg.AccountID, r.lastEnd), r.last, r.lastEnd, prev, event.WithheldMissingBars, detail); err != nil {
 				return nil, err
 			}
