@@ -194,13 +194,14 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 	}
 	bounded := *client
 	bounded.Timeout = *sendTimeout
-	senders, setAside, err := buildSenders(*channels, getenv, &bounded, out)
+	senders, faults, err := buildSenders(*channels, getenv, &bounded, out)
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
-	for _, f := range setAside {
+	for _, f := range faults {
 		failures = append(failures, f.err)
 	}
+	setAside := unavailable(faults)
 	// An issue is public: it is given every secret the hook holds to remove,
 	// as the reporter's firing gives its own.
 	withRedaction(senders, secrets)

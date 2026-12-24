@@ -1609,6 +1609,18 @@ func ChannelRefusedAlert(account, channel string, err error, at time.Time) Alert
 	}
 }
 
+// ChannelRepeatedAlert reports that -channel names a channel again. Only the
+// first entry is used, so nothing about delivery changes; the extra entry is
+// the owner's to take out (alerts and dashboard, "Where alerts go"). The key
+// is the account and the name, so it is one incident at every firing.
+func ChannelRepeatedAlert(account, channel string, err error, at time.Time) Alert {
+	return Alert{
+		Key: "channel-repeated:" + account + ":" + channel, Kind: KindChannelRefused, Severity: Urgent, AccountID: account, At: at,
+		Title: fmt.Sprintf("%s: the reporter's -channel names %s more than once", account, channel),
+		Body:  fmt.Sprintf("%s. Remove the extra %s entry from -channel in the reporter's unit; the first entry is the one used.", err, channel),
+	}
+}
+
 // Fresh returns, in order, the alerts whose keys are not in seen and not
 // earlier in the list. The caller adds a key to seen only after delivering it,
 // so a failed delivery is retried on the next run.

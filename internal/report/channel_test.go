@@ -38,3 +38,23 @@ func TestAChannelTheReporterCannotUseIsAnUrgentAlertOnTheOthers(t *testing.T) {
 		t.Error("the same problem on a later run is a new key")
 	}
 }
+
+// A name given twice in -channel is said as what it is, with what to take out,
+// and is one incident per account and name (alerts and dashboard, "Where
+// alerts go").
+func TestARepeatedChannelNameIsAnUrgentAlertNamingTheExtraEntry(t *testing.T) {
+	at := time.Date(2024, time.January, 2, 21, 0, 0, 0, time.UTC)
+	a := report.ChannelRepeatedAlert("joint", "ntfy", errors.New("named twice"), at)
+	if a.Kind != report.KindChannelRefused || a.Severity != report.Urgent || a.AccountID != "joint" || !a.At.Equal(at) || a.Repeat {
+		t.Errorf("alert = %+v", a)
+	}
+	if !contains(a.Title, "-channel names ntfy more than once") || !contains(a.Body, "named twice") || !contains(a.Body, "Remove the extra ntfy entry") {
+		t.Errorf("alert = %+v, want the name, the reason and the remedy", a)
+	}
+	if b := report.ChannelRepeatedAlert("joint", "pushover", errors.New("named twice"), at); b.Key == a.Key {
+		t.Error("two names share a key")
+	}
+	if b := report.ChannelRepeatedAlert("joint", "ntfy", errors.New("named twice"), at.Add(time.Hour)); b.Key != a.Key {
+		t.Error("the same repeat on a later run is a new key")
+	}
+}

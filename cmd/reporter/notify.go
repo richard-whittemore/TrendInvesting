@@ -105,11 +105,30 @@ func withSecretsFile(getenv func(string) string, path string) (func(string) stri
 	return lookup, errors.Join(faults...)
 }
 
-// channelFault is a delivery channel set aside because its configuration is
-// empty or malformed: the channel's name and why, never a secret's value.
+// channelFault is a fault in a channel's configuration: the channel's name
+// and why, never a secret's value. The channel is set aside, unless repeated
+// marks a name given again in -channel, whose first entry stands.
 type channelFault struct {
-	channel string
-	err     error
+	channel  string
+	err      error
+	repeated bool
+}
+
+// alert is the fault as the owner is told of it (alerts and dashboard,
+// "Where alerts go").
+func (f channelFault) alert(account string, at time.Time) report.Alert {
+	if f.repeated {
+		return report.ChannelRepeatedAlert(account, f.channel, f.err, at)
+	}
+	return report.ChannelRefusedAlert(account, f.channel, f.err, at)
+}
+
+// unavailable are the faults of channels set aside: the ones a run keeps
+// records for, waits on and lists as not delivering. A repeated name is none
+// of those, since its first entry is judged on its own (alerts and dashboard,
+// "Where alerts go").
+func unavailable(faults []channelFault) []channelFault {
+	return slices.DeleteFunc(slices.Clone(faults), func(f channelFault) bool { return f.repeated })
 }
 
 // channelKind is one delivery channel: its sender's type, as an empty value
@@ -154,10 +173,9 @@ func channelNames() []string {
 // bad secret never silences every channel (ADR 0019, "Alerting"). A name
 // given more than once is built from its first entry only, so one endpoint
 // has one sender and one set of set-aside counters (alerts and dashboard,
-// "Where alerts go"). Each later entry is a fault under the name marked
-// "(repeated)", never the bare name: a fault under the bare name would mark
-// the working channel set aside, and a recovered alert's record would be
-// held for it, silencing the next one (awaitingResolve). The error
+// "Where alerts go"). Each later entry is a fault marked repeated, which sets
+// no channel aside (unavailable). Empty entries name no channel, so each is
+// an unknown name of its own. The error
 // is set only when no channel that reaches a person was built: it joins every
 // fault, since nothing can then deliver.
 func buildSenders(channels string, getenv func(string) string, client *http.Client, out io.Writer) ([]sender, []channelFault, error) {
@@ -167,9 +185,9 @@ func buildSenders(channels string, getenv func(string) string, client *http.Clie
 	named := map[string]bool{}
 	for _, c := range strings.Split(channels, ",") {
 		name := strings.TrimSpace(c)
-		if named[name] {
+		if name != "" && named[name] {
 			err := fmt.Errorf("reporter: channel %q named more than once in -channel; only its first entry is used", name)
-			faults = append(faults, channelFault{channel: faultName(name) + " (repeated)", err: err})
+			faults = append(faults, channelFault{channel: faultName(name), err: err, repeated: true})
 			continue
 		}
 		named[name] = true

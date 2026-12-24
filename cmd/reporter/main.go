@@ -200,13 +200,14 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 		runEnvEmpty = empty
 	}
-	senders, setAside, err := buildSenders(*channels, getenv, &bounded, out)
+	senders, faults, err := buildSenders(*channels, getenv, &bounded, out)
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
-	for _, f := range setAside {
+	for _, f := range faults {
 		failures = append(failures, f.err)
 	}
+	setAside := unavailable(faults)
 	withRedaction(senders, secretValues(getenv, *secretsFile))
 	// systemd is asked once for the trading units, at the start of the firing,
 	// before anything is delivered (the data job is asked again, under the
@@ -366,8 +367,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	alerts = append(alerts, heartbeat...)
-	for _, f := range setAside {
-		alerts = append(alerts, report.ChannelRefusedAlert(label, f.channel, f.err, now()))
+	for _, f := range faults {
+		alerts = append(alerts, f.alert(label, now()))
 	}
 	// The adapter's episode record is read whatever became of the journal: a
 	// refused journal must not also silence the adapter's wait (ADR 0019,
