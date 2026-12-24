@@ -928,7 +928,7 @@ The delivery rules:
   ("baselines"), and writes the file before it sends anything, so a run
   stopped midway cannot lose it. That channel is sent none of the routine
   history the log holds from events before it (old refusals, fills, withheld
-  decisions); only events after it are sent. What is still in force is not
+  decisions). Events at or after it are sent. What is still in force is not
   history: the channel is sent, once, an urgent page "<account>: state at
   reporter start: Halted" (or Degraded, or Normal) naming the engine state and
   its scope, Boost's buys if two orders the venue rejected in a row have
@@ -970,9 +970,10 @@ The delivery rules:
   set aside for a bad secret is recorded too, so what it missed while set
   aside, and the state in force, reach it once it works. A channel that
   already has alerts recorded in a state file written by an earlier reporter
-  is not new. If the reporter cannot write the file at that moment, the
-  baseline is dropped and that channel is sent every alert the log holds,
-  acknowledged Halted and Degraded incidents included, once each as it would
+  is not new. If the reporter cannot save a new baseline and no clock
+  correction is pending, it drops the new baseline and sends that channel
+  every alert the log holds, acknowledged Halted and Degraded incidents
+  included, once each as it would
   have been at the time (an emergency on Pushover); and since nothing could be
   recorded, the same happens again at every firing until the file can be
   written (ntfy and Pushover show each again). This is noisy but never silent, and
@@ -980,6 +981,30 @@ The delivery rules:
   state" row below). The daily summary is keyed by
   its day, not an event, so a new state file sends the latest closed day's
   summary once.
+- **If a saved start time is ahead of the clock, the reporter checks the
+  whole current log for missed alerts on that channel.** It compares every
+  stored start time with each of the firing's two clock readings
+  and replaces strictly later times with zero, even for channels set aside
+  or omitted. Old alerts the channel never took can arrive, each once:
+  refusals, and acknowledged Halted and Degraded incidents too (an
+  emergency on Pushover). Recorded keys still prevent resends. A reminder
+  whose last send time is ahead of the clock waits until the clock reaches
+  that time plus the repeat interval. You can see a duplicate if a
+  restored file lacks the key or the reporter stopped between delivery
+  and recording it.
+
+  A channel with a zero start time and no state-at-start key gets the
+  standing page if anything is in force, even on a later firing. A failed
+  page is retried. If nothing is in force the reporter records the key
+  without sending a page.
+
+  Before any delivery the reporter saves corrections, removes expired
+  receipts and adds new start times in one write. If that fails, the firing
+  stops without sending or pinging the heartbeat. A zero already on disk
+  needs no extra write. An early exit or a stop before saving can leave
+  a missed alert hidden once the clock catches up. A failed directory
+  flush can leave a visible replacement that a power cut could undo.
+  See [the server manual](server.md), "After a clock step".
 - The reporter remembers what each channel has taken in its own state file
   (`-state`, `<instance>.reporter.json`). It flushes the file to disk before
   the run ends so a power cut cannot leave it empty. Even before the first
@@ -996,8 +1021,9 @@ The delivery rules:
   stand alone. A Pushover emergency receipt (`receipt:...`) or its pending
   cancellation (`cancel:...`) is kept in `keys` only, never with a send
   time or a repeat count. Repeat counts must be zero or positive and leave room for one
-  more repeat. A channel start time later than the clock is not refused
-  and is kept as it is. A future escalation deadline is valid.
+  more repeat. The file reader accepts future channel start times. The
+  account reporter corrects them as described above. A future escalation
+  deadline is valid.
 
   The reporter leaves the refused file untouched and exits with an error
   that names the file. JSON decoding errors give a byte offset and omit
@@ -2569,7 +2595,11 @@ that dividend out of the stock's price history and records the skip. The
 dashboard shows each one on the IRA's card under **Dividends skipped for want
 of an exchange rate**, in a table of the **ticker**, the **ex-date** (the day
 the stock began trading without the dividend), the **currency** and **why**
-no rate was usable. A run with no skip shows no such card at all.
+no rate was usable. A ticker that is not a plain ticker shows as
+`[nonstandard ticker]`, and different stocks can share that label, so two
+rows that look the same are two stocks, not one skip counted twice; find them
+in the recording by ex-date and currency ([market data](market-data.md)). A
+run with no skip shows no such card at all.
 
 A skipped dividend leaves a step in the stock's adjusted prices on its
 ex-date, so the strategy's rule leaves that stock out of the rankings that

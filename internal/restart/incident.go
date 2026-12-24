@@ -161,7 +161,7 @@ func (s *incidentScope) placeFromOrders(entries []journal.Entry, logName string)
 // record says so of (scope is never inferred from absence, ADR 0019, amended
 // 2026-09-24).
 func incidentAtEnd(entries []journal.Entry, logName string) (incident, state string, scope incidentScope, err error) {
-	approval, err := approvalIndex(entries, logName)
+	approval, inherited, err := approvalIndex(entries, logName)
 	if err != nil {
 		return "", "", incidentScope{}, err
 	}
@@ -203,10 +203,6 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 			// force was restored without a strategy.engine.state decision,
 			// so it is the state the log starts in. It is read at the
 			// schema version it was recorded at (ADR 0015).
-			inherited, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
-			if err != nil {
-				return "", "", incidentScope{}, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
-			}
 			if in := inherited.IncidentInForce; in != nil {
 				fold(in.IncidentID, in.State, in.ScopeInstrumentIDs, in.ScopeOrderIDs, in.ScopeCashComponents, in.ScopeOrderInstruments,
 					in.OrdersUnknown || env.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion, true)

@@ -570,6 +570,15 @@ func TestReconcileWithTheRegistryAnchorChecksTheFinalRecordHash(t *testing.T) {
 	}
 }
 
+// rawUnitDir is a temp directory whose name holds every raw unit count the
+// fractional-share tests forbid, so their checks can't depend on the random
+// name the test framework picks: a report with a journal column names the
+// journal's path in each row, and the checks remove it before reading the
+// cells.
+func rawUnitDir(t *testing.T) string {
+	return filepath.Join(t.TempDir(), "units-12500-12501-59999-60000-72500")
+}
+
 func TestFractionalFillsAndOrdersPrintShares(t *testing.T) {
 	d := day(2026, time.March, 2)
 	s := event.AccountCashSnapshotPayload{AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{
@@ -579,7 +588,7 @@ func TestFractionalFillsAndOrdersPrintShares(t *testing.T) {
 		InstrumentID: "AAA", Side: "sell", Quantity: 12500, QuantityScale: 10000, Price: 2, FilledAt: d}
 	l := event.LimitOrderLifecyclePayload{AccountID: s.AccountID, ClientOrderID: f.ClientOrderID, OrderID: "synthetic-venue",
 		InstrumentID: "AAA", Side: "sell", Status: "submitted", Quantity: 72500, QuantityScale: 10000, LimitPrice: 2, OccurredAt: d}
-	path := writeJournal(t, "fractional", ev{journal.KindInput, event.AccountSnapshotEventType, s.SchemaVersion(), d, s},
+	path := writeJournalIn(t, rawUnitDir(t), "fractional", ev{journal.KindInput, event.AccountSnapshotEventType, s.SchemaVersion(), d, s},
 		ev{journal.KindInput, event.FillEventType, f.SchemaVersion(), d, f},
 		ev{journal.KindInput, event.OrderLifecycleEventType, l.SchemaVersion(), d, l})
 	for command, quantity := range map[string]string{"fills": "-1.25", "orders": "7.25"} {
@@ -587,7 +596,8 @@ func TestFractionalFillsAndOrdersPrintShares(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out, quantity) || strings.Contains(out, "72500") || strings.Contains(out, "12500") {
+		cells := strings.ReplaceAll(out, path, "")
+		if !strings.Contains(cells, quantity) || strings.Contains(cells, "72500") || strings.Contains(cells, "12500") {
 			t.Fatalf("%s printed units: %s", command, out)
 		}
 	}
@@ -602,7 +612,7 @@ func TestFractionalAggregationCommandsPrintShares(t *testing.T) {
 		InstrumentID: "AAA", Side: "sell", Quantity: 12501, QuantityScale: 10000, Price: 2, FilledAt: d}
 	baseline := ev{journal.KindInput, event.AccountSnapshotEventType, s.SchemaVersion(), d, s}
 	s.Positions = []event.AccountPosition{{InstrumentID: "AAA", Quantity: 60000}}
-	path := writeJournal(t, "fractional", baseline, ev{journal.KindInput, event.FillEventType, f.SchemaVersion(), d, f}, ev{journal.KindInput, event.AccountSnapshotEventType, s.SchemaVersion(), d, s})
+	path := writeJournalIn(t, rawUnitDir(t), "fractional", baseline, ev{journal.KindInput, event.FillEventType, f.SchemaVersion(), d, f}, ev{journal.KindInput, event.AccountSnapshotEventType, s.SchemaVersion(), d, s})
 	for _, format := range []string{"text", "csv", "json"} {
 		for view, want := range map[string]string{"positions": "5.9999", "totals": "1.2501", "reconcile": "5.9999"} {
 			out, err := query(t, view, "-format", format, path)
@@ -613,7 +623,8 @@ func TestFractionalAggregationCommandsPrintShares(t *testing.T) {
 			} else if err != nil {
 				t.Errorf("%s: %v", view, err)
 			}
-			if !strings.Contains(out, want) || strings.Contains(out, "12501") || strings.Contains(out, "59999") {
+			cells := strings.ReplaceAll(out, path, "")
+			if !strings.Contains(cells, want) || strings.Contains(cells, "12501") || strings.Contains(cells, "59999") || strings.Contains(cells, "60000") {
 				t.Errorf("%s %s shares missing: %s", view, format, out)
 			}
 		}

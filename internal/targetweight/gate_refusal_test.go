@@ -151,4 +151,10 @@ func CheckMomentumBuyFailure(t *testing.T, live, before *Handler, in event.Envel
 	if !reflect.DeepEqual(live.momentum.orders, before.momentum.orders) {
 		t.Error("refusal changed the order reports")
 	}
+	if !reflect.DeepEqual(live.momentum.calendar, before.momentum.calendar) {
+		t.Error("refusal changed the calendar")
+	}
+	if !reflect.DeepEqual(live.momentum.retracted, before.momentum.retracted) {
+		t.Error("refusal changed the set of retracted sessions")
+	}
 }

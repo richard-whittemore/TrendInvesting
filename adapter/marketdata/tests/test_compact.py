@@ -467,6 +467,29 @@ class RecordedStreamTest(unittest.TestCase):
 
 
 class OverflowTest(unittest.TestCase):
+    def test_oversized_bar_fields_exclude_only_the_member_and_refuse_named_instruments(self):
+        for changes, fields in ((dict(o=None, h=10**400), ("open", "high")),
+                                (dict(c=None, v=10**400), ("close", "volume"))):
+            with tempfile.TemporaryDirectory() as d:
+                build(d)
+                rewrite(d, "universe", "2026-11-30", "AAA", **changes)
+                for ranker in (None, FakeRanker(members=("BBB",))):
+                    with self.subTest(fields=fields, compact=bool(ranker)):
+                        excluded = {}
+                        stream = run(d, optional=[], ranker=ranker, excluded=excluded)
+                        self.assertEqual(list(excluded), ["AAA"])
+                        [gone] = excluded["AAA"]
+                        self.assertEqual((str(gone.first), str(gone.last)), ("2026-11-30", "2026-11-30"))
+                        rows = of(stream, "market.universe.snapshot")[0]["payload"]["rows"]
+                        self.assertEqual([r["instrument_id"] for r in rows], ["BBB", "CCC", "DDD"])
+                        for field in fields:
+                            self.assertIn(field + " is not a", gone.reason)
+                        self.assertNotIn(str(10**400), gone.reason)
+
+                        with self.assertRaises(encode.Malformed) as caught:
+                            run(d, optional=["AAA"], ranker=ranker)
+                        self.assertEqual(str(caught.exception), gone.reason)
+
     def test_an_adjusted_close_beyond_a_float_refuses_the_stream_and_writes_nothing(self):
         """A finite close that its split multiplier pushes past the largest
         float cannot be written as JSON, so the stream is refused, as the

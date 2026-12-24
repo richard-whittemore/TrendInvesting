@@ -856,6 +856,47 @@ class RankerConfigurationTest(unittest.TestCase):
 
 
 class ExclusionReportTest(unittest.TestCase):
+    def test_exclusion_does_not_print_an_untrusted_ticker_as_a_label(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            build(job.data)
+            path = job.data / "universe_2026-11-30.json"
+            rec = record.read(path)
+            path.unlink()
+            next(row for row in rec["bars"] if row["T"] == "DDD").update(T=url, c=None)
+            next(row for row in rec["tickers"] if row["ticker"] == "DDD").update(ticker=url)
+            record.write(job.data, rec)
+            status, out, err = job.main(after_settle(D(2026, 11, 30)), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertNotIn(url, out + err)
+            self.assertIn("excluded [nonstandard ticker] from 2026-11-30", err)
+
+    def test_published_exclusion_names_the_bad_close_without_printing_the_key(self):
+        from marketdata.tests.test_encode import rewrite
+        day = D(2026, 11, 27)
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            build(str(job.data))
+            rewrite(job.data, "grouped", str(day), "DDD", c=SYNTHETIC_VALUE)
+            status, out, err = job.main(after_settle(day), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertTrue(job.path(day).is_file())
+            self.assertNotIn(SYNTHETIC_VALUE, out + err)
+            self.assertRegex(err, r"ti-data: excluded DDD from 2026-11-27 to 2026-11-27 .*close is not a positive finite number")
+
+    def test_exclusion_masks_the_key_even_in_the_ticker(self):
+        from marketdata.tests.test_encode import break_bar
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            job.env_file.write_text("MASSIVE_API_KEY=DDD\n")
+            build(str(job.data))
+            break_bar(str(job.data), "2026-11-27", "DDD")
+            status, _, err = job.main(after_settle(D(2026, 11, 27)), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertIn("ti-data: excluded [MASSIVE_API_KEY] from", err)
+            self.assertNotIn("DDD", err)
+
     def test_a_member_left_out_for_bad_data_is_named_on_stderr(self):
         from marketdata.tests.test_encode import break_bar
         with tempfile.TemporaryDirectory() as root:
@@ -1455,6 +1496,24 @@ class ManifestRecoveryTest(unittest.TestCase):
             self.assertEqual(status, 0, err)
             self.assertEqual([f["sha256"] for f in json.loads(manifest.read_text())["files"]],
                              [f["sha256"] for f in before["files"]])
+
+    def test_a_readable_manifest_whose_entry_contradicts_its_name_is_kept_for_a_person(self):
+        # ADR 0027: a readable manifest is the record of what the job published, so its remedy never
+        # suggests the rebuild that refuses a readable manifest.
+        for name in ("trad-ira-2026-11-23.jsonl", "trad-ira-2026-11-31.jsonl"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                job = warmed(root)
+                manifest = job.stream_dir() / "manifest.json"
+                contents = json.loads(manifest.read_text())
+                contents["files"][-1]["name"] = name
+                manifest.write_text(json.dumps(contents))
+                status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600))
+                self.assertEqual(status, 1)
+                self.assertIn("not that file's name or a span", err)
+                self.assertNotIn("--rebuild-manifest", err)
+                self.assertIn("bring it to the owner", err)
+                self.assertIn("never a server snapshot restore", err)
+                self.assertNotIn("from the backup", err)
 
     def test_a_rebuild_refuses_a_file_that_differs(self):
         with tempfile.TemporaryDirectory() as root:

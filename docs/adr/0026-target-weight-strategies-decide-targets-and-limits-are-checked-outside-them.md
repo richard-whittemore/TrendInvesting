@@ -1,6 +1,6 @@
 # ADR 0026: Target-weight strategies decide targets; orders and limits are decided outside them
 
-- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0); noted 2026-12-23, ratified by the supervisor under the owner's standing permission: D7-L is retired by the owner's decision of 2026-12-17 and a configuration that names it is refused at start, points 2 "D7-L" and 8; noted 2026-12-24, ratified by the supervisor under the owner's standing permission: an IBKR listing names a released Momentum order, point 2 (rules version 1.47.0))
+- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0); noted 2026-12-23, ratified by the supervisor under the owner's standing permission: D7-L is retired by the owner's decision of 2026-12-17 and a configuration that names it is refused at start, points 2 "D7-L" and 8; noted 2026-12-24, ratified by the supervisor under the owner's standing permission: an IBKR listing names a released Momentum order, point 2 (rules version 1.47.0); amended 2026-12-24 by the owner: the adapter's hard limits are its own, not a mirror of the engine's, point 3)
 - Date: 2026-10-15
 - Relates to: ADR 0004, ADR 0012, ADR 0015, ADR 0016, ADR 0017, ADR 0019 (amendments of 2026-09-24 to 2026-10-17), ADR 0020, ADR 0022, ADR 0025
 
@@ -219,6 +219,7 @@ durably journalled, may be sent (ADR 0019, amended 2026-09-24, "the state
 survives a restart"). The adapter checks the same values from the same hashed
 configuration before calling IBKR (ADR 0025 Consequences). "Per decision time"
 replaces `plan.md`'s "per run", since a live run spans many decisions.
+*(Amended 2026-12-24, see [the adapter's own hard limits](#amendment-2026-12-24-owner-decision-the-adapters-hard-limits-are-its-own-not-a-mirror-of-the-engines).)*
 
 | Limit (source) | Check | On breach |
 | --- | --- | --- |
@@ -2547,3 +2548,103 @@ Known limit: the rule holds within one run's log only. A retirement recorded
 in one run's log and a listing in a later run's log (after a fresh run) are
 not compared, as before 1.47.0; carrying retired orders into a fresh run is
 left to its own change.
+
+## Amendment (2026-12-24, owner decision): the adapter's hard limits are its own, not a mirror of the engine's
+
+**Status.** The owner approved the direction on 2026-12-17 (plan #1219,
+decision C) and decided the values and details on 2026-12-24 (#1221). Implementation follows in slices, starting with the case table.
+The engine's gate in point 3 is unchanged. The adapter keeps its mirrored
+check for each account until that account has the paper evidence in
+decision 8. It keeps the check if paper cannot prove how cash and positions
+move after a fill (decision 9).
+
+These decisions answer “What the owner must decide” in the
+[hard-limits proposal](../live-trading/adapter-hard-limits-proposal.md)
+in the same order. The section names below refer to that proposal.
+
+**Each decision adopts its named proposal sections in full.** The owner
+approved every recommendation in them, so every condition, reservation,
+count and stop those sections state is part of this amendment, including
+"The proposed limits" opening checks (account and contract match, the
+release's figures matched and validated, the configuration hash check
+kept, the engine's risk flag never granting an exemption). The sections
+adopted are those of the proposal as it stood at commit f9638d70; a later
+edit to the proposal changes nothing here without a dated ADR change. The
+owner's explicit choices below override any contrary proposal text (the
+covered-sell exemptions in decisions 2, 6 and 7, and keeping the mirror in
+decision 9). Where a decision is silent, the summary never narrows or
+loosens a section: the stricter reading holds, and a case neither settles
+stops before sending and pages.
+
+1. **Coverage** (“The proposed limits” and “What stays engine-only”).
+   The adapter checks the order against its own reading of IBKR. It stops
+   reconstructing the engine's verdict, including its risk flag, decision
+   and fill history. The new account limits belong in the hashed
+   configuration (ADR 0016, point 6 of this ADR). Each change requires a
+   fresh approved run. Keep the refusal procedure. Stop before sending,
+   page the owner and keep the refusal until the owner investigates and
+   retires the unsent order.
+
+2. **Fresh read and buy prices** (“Require a complete IBKR read” and
+   “Keep the price band”). Get a fresh, complete IBKR read before every
+   send. At send time the read must be no more than 30 minutes old.
+   For buys before the open, use IBKR's official close of the latest
+   completed NYSE session. For buys during regular hours, use
+   IBKR's last trade, no more than 30 minutes old. Neither price can
+   substitute for the other. Stop and page if the required price is
+   missing, undated, untimed or outside its bound, or if the close is not
+   that session's. The release reference must be within 5% of the
+   send-time price. The buy limit may be at most 5% above the reference.
+   Covered sells are exempt from both price checks.
+
+3. **Covered sells** (“No short or opening sell” and “Never sell more
+   than is free”). For every sell, IBKR must show enough long shares in
+   that contract after subtracting all outstanding sells. Only such a
+   sale is covered. Refuse short or opening sells. Stop and page if the
+   read is incomplete, even if that delays an emergency sale. Count
+   pending and manual orders against available shares, cash and exposure.
+
+4. **Traditional IRA cash** (“Momentum IRA buys must fit cash”). The
+   owner approved this check for paper only. The new buy and outstanding
+   buys, plus a **$2.00** fee allowance per order, must fit IBKR's total
+   cash. Buys stop when a single execution cannot fully explain the
+   changes in cash and positions. Dividend and distribution handling
+   (#990) is required before live trading.
+
+5. **Boost exposure** (“Boost buys must fit the exposure cap”). The
+   holdings, outstanding buys and proposed buy together must not exceed
+   **150% of IBKR net liquidation**. Value all shares at each contract's
+   send-time price. Give no credit for unfilled sells.
+
+6. **Per-order ceilings** (“Cap the notional value of each buy”). Shares
+   times the limit price, before fees, must not exceed **$6,300 for Boost**
+   or **$18,900 for Momentum (Traditional IRA)**. Covered sells are exempt.
+   The owner chose option A and will resize the paper accounts in Client
+   Portal to the planned live sizes, about $4k for Boost and about $30k
+   for the Traditional IRA, timed with fresh runs.
+
+   Point 3 says “A value that refuses a backtested order is a configuration
+   error.” These ceilings and the daily caps in decision 7 are exempt from
+   that rule. On refusal the adapter stops and pages. The owner raises the
+   value. Each reset changes the hashed configuration and requires a fresh
+   approved run.
+
+7. **Daily caps** (“Cap orders per account per day”). Limit adapter
+   submissions per account per New York day to **2 for Boost** and
+   **80 for Momentum**. Resends count, and so does every other buy
+   submission and every sell that is not covered, as the proposal's
+   section counts them. The count is reserved durably and
+   carries across restarts and new runs; if it cannot be proved, the
+   adapter stops and pages. Covered sells do not count and
+   the cap never blocks them. There is no other bypass.
+
+8. **Paper evidence** (“Migration”). Run both checks side by side on
+   paper. Either can stop a send. Keep the mirrored check for each account
+   until the new limits are installed and proven on paper for that account
+   and the owner has accepted the evidence.
+
+9. **If paper cannot prove the result of a fill** (“Momentum IRA buys
+   must fit cash” and “What the owner must decide”, item 9). If paper
+   cannot prove both the cash and position movements after a fill, keep
+   the mirrored check for that account. The owner rejected waiting for
+   the next session's read.

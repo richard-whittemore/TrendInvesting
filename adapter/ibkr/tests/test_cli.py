@@ -568,6 +568,20 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn(ACCOUNT, self.err.getvalue())
         self.assertNotIn("DU0000002", self.err.getvalue(), "nor the login's other accounts")
 
+    def test_basis_stop_reason(self):
+        from test_delivery import FRIDAY, commit, session_envelopes, write_stream
+        streams = self.dir / "streams"
+        write_stream(streams / "run-1", FRIDAY, session_envelopes(
+            [FRIDAY], run="run-1", configuration_hash=BOOST_ENGINE_HASH))
+        commit(self.engine, ACCOUNT + ":account.snapshot", kind="account.snapshot", version=3,
+               payload={"as_of": "2027-01-13T21:00:00Z", "positions": []})
+        status = self.run_main(self.argv("--streams", str(streams)), steps=10)
+        self.assertEqual(status, 1, self.err.getvalue())
+        self.assertIn("adapter stopped: ResolveRefused: daily book in run-1.log, input <account>:account.snapshot "
+                      "has no readable total_cash (unpaired). Check IBKR and approve a fresh run with "
+                      "-positions, -cash and -currency USD (docs/manual/restart.md).", self.err.getvalue())
+        self.assertNotIn(ACCOUNT, self.err.getvalue())
+
     def test_the_runs_stream_folder_is_delivered_from(self):
         from test_delivery import DAY, FIRST, session_envelopes, write_stream
         from engine_double import STRATEGY_VERSION
@@ -663,8 +677,11 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(self.pending.exists(), "the completed reply must be settled before shutdown")
         previous = self.engine_log
         self.engine_log = self.dir / "run-2.log"
-        self.engine = LoggedEngine(str(self.engine_log), approval=run_approval(
-            ACCOUNT, previous.name, final_hash(previous)), configuration_hash=BOOST_ENGINE_HASH)
+        # The stop left the snapshot unpaired. A fresh run needs the
+        # owner's checked book (docs/manual/restart.md, "Starting a fresh run").
+        approval = run_approval(ACCOUNT, previous.name, final_hash(previous), starting_book=({}, 100000.0))
+        approval["approved_at"] = now.isoformat()
+        self.engine = LoggedEngine(str(self.engine_log), approval=approval, configuration_hash=BOOST_ENGINE_HASH)
         self.assertEqual(self.engine.next_sequence, 3)
         # An interrupted account download must close its old socket before
         # reconciling again. Gateway retains client 11 for three seconds

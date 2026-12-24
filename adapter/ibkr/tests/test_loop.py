@@ -285,7 +285,7 @@ class LoopTests(unittest.TestCase):
         fake.summary = list(SUMMARY)
         return fake
 
-    def loop(self, fake=None, engine=None, engine_log=None, today=None, **overrides):
+    def loop(self, fake=None, engine=None, engine_log=None, today=None, streams=None, **overrides):
         values = dict(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT)
         values.update(overrides)
         clock = self.clock = Clock()
@@ -295,12 +295,51 @@ class LoopTests(unittest.TestCase):
         loop = AdapterLoop(config(**values), fake or self.fake, engine or self.engine, self.pending,
                            engine_log or self.engine_log,
                            now=lambda: self.received, today=today or (lambda: RECEIVED.date()), sleep=sleep,
-                           monotonic=clock, poll=0, new_id=Ids(), engine_config=UNCHECKED)
+                           monotonic=clock, poll=0, new_id=Ids(), streams=streams, engine_config=UNCHECKED)
         # IBKR answers the clock check on the adapter's own wall clock,
         # following any move of it (sender.send_clock_problem).
         (fake or self.fake).server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
         return loop
+
+    def restart_after_bad_close(self, book):
+        from engine_double import final_hash, run_approval
+        from test_delivery import FRIDAY, commit, session_envelopes, write_stream
+        commit(self.engine, "bad:account.snapshot", kind="account.snapshot", version=3,
+               payload={"as_of": "2027-01-13T21:00:00Z", "positions": []})
+        root = Path(self.dir.name)
+        approval = run_approval(ACCOUNT, "engine.log", final_hash(self.engine_log), book)
+        approval["approved_at"] = "2027-01-14T14:00:00Z"
+        fresh = LoggedEngine(str(root / "fresh.log"), approval=approval)
+        self.received = datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc)
+        self.fake.summary[1] = (ACCOUNT, "TotalCashValue", "0.00", "USD")
+        write_stream(root / "streams" / "fresh", FRIDAY, session_envelopes([FRIDAY], run="fresh"))
+        return fresh
+
+    def start_fresh(self, engine):
+        loop = self.loop(engine=engine, engine_log=str(engine.path), streams=str(engine.path.parent / "streams"))
+        loop.start()
+        return loop
+
+    def test_empty_approval_still_blocked(self):
+        engine = self.restart_after_bad_close(None)
+        for _ in range(2):
+            loop = self.start_fresh(engine)
+            with self.assertRaisesRegex(ResolveRefused, "daily book in engine[.]log, input bad:account[.]snapshot "
+                                                        "has no readable total_cash [(]unpaired[)]"):
+                loop.step()
+            self.assertEqual(engine.inputs(), [])
+            loop.close()
+
+    def test_reapprove_zero(self):
+        from book_basis import previous_close
+        engine = self.restart_after_bad_close(({}, 0))
+        loop = self.start_fresh(engine)
+        for basis in previous_close(str(engine.path)):
+            self.assertEqual((basis.cash, basis.as_of), (Decimal(0), datetime(2027, 1, 14, 14, tzinfo=timezone.utc)))
+        for _ in range(20):
+            loop.step()
+        self.assertIn("account.snapshot", [item["type"] for item in engine.inputs()])
 
     # -- an incomplete start-up or reconnect read waits when no order is due --
     # (ADR 0019 and ADR 0025, amended 2026-12-14.)

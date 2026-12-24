@@ -76,6 +76,13 @@ orders are for the next session, the first of the new month (plan section
 records one decision, decided or withheld with a reason, so a month is
 never skipped silently (ADR 0026, point 1).
 
+If the exchange [cancels the last session](momentum-universe.md#a-session-the-exchange-cancels)
+after the previous session has closed, the decision moves to that earlier
+close. If the engine cannot make or withhold that decision and refuses the
+retraction, it keeps the original calendar. A new retraction for the same
+day can still trigger the decision. Resending the identical message returns
+the original refusal.
+
 **2. The universe.** Every US common stock (Massive's listing type `CS`)
 whose raw close that session is at least $5, ranked by that one session's
 dollar volume (close x volume, unadjusted); the top **500** are kept. Ties
@@ -294,7 +301,9 @@ What Degraded and Halted then stop is in
 to do are in `docs/runbooks/halted-account.md`.
 
 The adapter checks the limits again before it calls IBKR (ADR 0026,
-point 3; "how the adapter's check is built", 2026-12-12). It reads the very
+point 3; "how the adapter's check is built", 2026-12-12). Today that check
+mirrors the engine's: the independent hard limits decided in the ADR 0026
+amendment of 2026-12-24 are not built yet. It reads the very
 file the engine runs with (`--engine-config`, the engine's `-config`), and
 uses it only while the file's configuration hash equals the hash the run's
 log records. The file is checked when the adapter starts, once the engine

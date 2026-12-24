@@ -200,8 +200,46 @@ class UniverseTest(unittest.TestCase):
             with self.subTest(types=types):
                 with self.assertRaisesRegex(encode.Malformed, "AAA") as error:
                     self.rows_with_reference_types(*types)
-                for detail in (LAST.isoformat(), "CS", "ETF"):
-                    self.assertIn(detail, str(error.exception))
+                self.assertEqual(str(error.exception), "universe 2026-11-30 has conflicting reference types for AAA "
+                                 "at reference rows 0 and 1 (expected one type per ticker)")
+
+    def test_reference_diagnostics_identify_rows_without_vendor_values(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        first = {"ticker": url, "type": "synthetic-first"}
+        for rows, detail in (
+                (url, ": expected a list of reference rows in tickers"),
+                ([first, url], ": reference row 1 must be an object"),
+                ([first, {"ticker": [url], "type": "CS"}], ": reference row 1 requires nonblank text for ticker"),
+                ([first, {"ticker": " ", "type": url}], ": reference row 1 requires nonblank text for ticker"),
+                ([first, {"ticker": url, "type": [url]}], ": reference row 1 requires nonblank text for type"),
+                ([first, {"ticker": url, "type": " "}], ": reference row 1 requires nonblank text for type"),
+                ([first, first, {"ticker": url, "type": "synthetic-second"}],
+                 " has conflicting reference types for [nonstandard ticker] at reference rows 0 and 2 "
+                 "(expected one type per ticker)")):
+            with tempfile.TemporaryDirectory() as d:
+                build(d)
+                path = Path(d) / "universe_2026-11-30.json"
+                rec = record.read(path)
+                path.unlink()
+                record.write(d, dict(rec, tickers=rows))
+                expected = "universe 2026-11-30" + detail
+                with self.subTest(check="verify", detail=detail):
+                    self.assertEqual(encode.verify_recordings(d, LAST, LAST),
+                                     (1, [str(path) + ": Malformed: " + expected]))
+                for ranker in (None, mock.Mock()):
+                    with self.subTest(compact=bool(ranker), detail=detail):
+                        with self.assertRaises(encode.Malformed) as caught:
+                            run(d, ranker=ranker)
+                        self.assertEqual(str(caught.exception), expected)
+
+    def test_repeated_universe_bar_uses_a_safe_ticker_label(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        with tempfile.TemporaryDirectory() as d:
+            build(d)
+            rec = {"tickers": [{"ticker": url, "type": "CS"}], "bars": [row(url, 10), row(url, 11)]}
+            with self.assertRaises(encode.Malformed) as caught:
+                encode._universe_rows(d, LAST, rec, 7, set())
+            self.assertEqual(str(caught.exception), "universe 2026-11-30 repeats [nonstandard ticker]")
 
     def test_conflicting_reference_types_refuse_the_whole_stream(self):
         with tempfile.TemporaryDirectory() as d:
@@ -315,7 +353,18 @@ class UniverseMemberExclusionTest(unittest.TestCase):
         self.assertEqual(sessions_with(stream, "AAA"), written)
         [gone] = excluded["AAA"]
         self.assertEqual((gone.first, gone.last), (D(2026, 11, 25), D(2026, 11, 25)))
-        self.assertIn("inconsistent", gone.reason)
+        self.assertEqual(gone.reason, "AAA bar on 2026-11-25: high below max(open, low, close)")
+
+    def test_exclusion_names_each_failed_field_without_raw_bar_values(self):
+        for changes, reason in (
+                (dict(o=None, h=False, l=0, c="synthetic-secret", v=-1),
+                 "open is not a positive finite number; high is not a positive finite number; "
+                 "low is not a positive finite number; close is not a positive finite number; "
+                 "volume is not a nonnegative finite number"),
+                (dict(l=21), "low above min(open, close)")):
+            with self.subTest(changes=changes):
+                _, excluded = self.encoded(lambda d: rewrite(d, "grouped", "2026-11-25", "AAA", **changes))
+                self.assertEqual(excluded["AAA"][0].reason, "AAA bar on 2026-11-25: " + reason)
 
     def test_later_bad_data_never_changes_an_earlier_sessions_bars(self):
         with tempfile.TemporaryDirectory() as d:
@@ -334,7 +383,7 @@ class UniverseMemberExclusionTest(unittest.TestCase):
         stream, excluded = self.encoded(undated)
         self.assertEqual(sessions_with(stream, "DDD"), [])
         self.assertEqual([(g.first, g.last, g.sessions) for g in excluded["DDD"]], [(FIRST, LAST, 5)])
-        self.assertIn("soon", excluded["DDD"][0].reason)
+        self.assertEqual(excluded["DDD"][0].reason, "DDD ex_dividend_date is not an ISO date")
 
     def test_a_member_with_a_missing_or_negative_close_or_volume_in_the_universe_is_left_out_of_that_session(self):
         for field, value in (("c", None), ("c", -1.0), ("v", None), ("v", -5)):
@@ -353,6 +402,16 @@ class UniverseMemberExclusionTest(unittest.TestCase):
         rows = of(stream, "market.universe.snapshot")[0]["payload"]["rows"]
         self.assertEqual([r["instrument_id"] for r in rows], ["BBB", "CCC", "DDD"])
         self.assertEqual([(g.first, g.last) for g in excluded["AAA"]], [(LAST, LAST)])
+        self.assertEqual(excluded["AAA"][0].reason, "AAA bar on 2026-11-30: close is not a positive finite number")
+
+    def test_snapshot_skip_names_only_the_invalid_fields(self):
+        with tempfile.TemporaryDirectory() as d:
+            build(d)
+            rec = record.read(os.path.join(d, "universe_2026-11-30.json"))
+            next(b for b in rec["bars"] if b["T"] == "AAA").update(c="synthetic-secret", v=False)
+            _, skipped = encode._universe_rows(d, LAST, rec, 7, set())
+            self.assertEqual(skipped["AAA"], "universe 2026-11-30 row AAA: close is not a nonnegative finite number; "
+                             "volume is not a nonnegative finite number")
 
     def test_a_member_left_out_of_a_session_is_left_out_of_its_snapshot_whatever_bars_are_written(self):
         """A good row of a member left out of the session for bad data (here a
@@ -468,6 +527,22 @@ class ExclusionWindowTest(unittest.TestCase):
             stream = run(d, first=days[0], last=days[-1], optional=[], universe_members=True, excluded=excluded)
         return days, stream, excluded
 
+    def test_adjustment_exclusions_do_not_echo_rejected_action_fields(self):
+        day = span_sessions(3)[1].isoformat()
+        bad = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        for kind, fields, field in (
+                ("dividends", dict(ex_dividend_date=day, currency="USD", cash_amount=bad), "cash_amount"),
+                ("dividends", dict(ex_dividend_date=day, currency=bad, cash_amount=1), "currency"),
+                ("splits", dict(execution_date=day, split_from=bad, split_to=2), "split_from"),
+                ("splits", dict(execution_date=day, split_from=1, split_to=bad), "split_to")):
+            with self.subTest(field=field):
+                action = dict(fields, id="event", ticker="AAA")
+                _, _, excluded = self.encoded(3, lambda i: 20.0, **{kind: [action]})
+                [gone] = excluded["AAA"]
+                self.assertNotIn(bad, gone.reason)
+                for detail in ("AAA", day, field):
+                    self.assertIn(detail, gone.reason)
+
     def test_a_member_with_one_bad_bar_is_left_out_of_that_session_only(self):
         def aaa(i):
             bar = row("AAA", 20.0)
@@ -486,7 +561,7 @@ class ExclusionWindowTest(unittest.TestCase):
         days, stream, excluded = self.encoded(256, lambda i: 20.0, dividends=dividends)
         [gone] = excluded["AAA"]
         self.assertEqual((gone.first, gone.last, gone.sessions), (days[1], days[1], 1))
-        self.assertIn("not below the prior close", gone.reason)
+        self.assertEqual(gone.reason, "AAA dividend on {} is not below the prior close".format(days[1]))
         iso = [day.isoformat() for day in days]
         self.assertEqual(sessions_with(stream, "AAA"), iso[:1] + iso[2:])
 
@@ -539,7 +614,7 @@ class ExclusionWindowTest(unittest.TestCase):
         days, stream, excluded = self.encoded(n, aaa, splits=[dict(split, id="S1"), dict(split, id="S2")])
         [gone] = excluded["AAA"]
         self.assertEqual((gone.first, gone.last, gone.sessions), (days[x], days[x], 1))
-        self.assertIn("inconsistent", gone.reason)
+        self.assertIn("high below max(open, low, close)", gone.reason)
         self.assertIn("two splits", gone.reason)
         iso = [day.isoformat() for day in days]
         self.assertEqual(sessions_with(stream, "AAA"), iso[:x] + iso[x + 1:])

@@ -80,10 +80,8 @@ def main(argv):
                 universe_members=args.universe_members, base=args.base, first_sequence=args.first_sequence,
                 engine=args.engine, excluded=excluded,
                 ranker=encode.go_ranker(shlex.split(args.ranker)) if args.ranker else None)
-            for ticker in sorted(excluded):
-                for run in excluded[ticker]:
-                    print("marketdata: excluded {} from {} to {} ({} sessions): {}".format(
-                        ticker, run.first, run.last, run.sessions, run.reason), file=sys.stderr)
+            for line in encode.exclusion_lines(excluded):
+                print("marketdata: " + line, file=sys.stderr)
             print(encode.write_stream(args.stream, envelopes))
             return 0
         if args.what == "verify":
@@ -107,6 +105,8 @@ def main(argv):
             day = nyse_calendar.on_or_before(args.asof)
             print("\n".join(sectors.record_sectors(args.out, day, settle=settle)))
             return 0
+        if args.what == "bars":
+            instruments = steps.bar_instruments(args.instruments.split(","))
         key = massive.load_key(secrets_file=args.secrets_file)
         client = massive.Client(key)
         if args.what == "backfill":
@@ -120,7 +120,7 @@ def main(argv):
         if args.what == "universe":
             path = steps.run_universe(client, session, args.out, grouped_body=body, settle=settle)
         else:
-            path = steps.run_bars(client, split(args.instruments), session,
+            path = steps.run_bars(client, instruments, session,
                                   args.out, args.lookback_days, settle=settle)
     except Exception as e:   # includes MissingData, MarketDataError, AlreadyRecorded, CannotAdjust
         message = "marketdata failed: {}: {}".format(type(e).__name__, e)

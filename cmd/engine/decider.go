@@ -110,8 +110,10 @@ type decisionsPayload struct {
 // written — the identical exposure ADR 0017 already states for a run that
 // ends without writing at all, reached here through a different door.
 type wireGuard struct {
-	mu       sync.Mutex
-	wg       sync.WaitGroup
+	mu sync.Mutex
+	wg sync.WaitGroup
+	// Writers hold mu and stopMu, so either lock suffices to read the
+	// reason an abandoned decision or a closed run refuses further input.
 	poisoned error
 	// stop, when set, ends the run with its cause; stopped is that cause,
 	// under stopMu. An operator record that could not be delivered stops
@@ -157,7 +159,7 @@ type wireGuard struct {
 // input was not recorded and its sequence was spent (the engine's cursor
 // moved during this call: the recorder refused input of its own, its record
 // bound or its emission ceiling), or records were delivered first and so
-// moved it, or a record could not be delivered, g is poisoned and the run
+// moved it, or a record could not be delivered, the run
 // stops with the cause (stopWith), whether or not any record was delivered.
 // A recording failure stops the run even if a valid prefix committed or
 // the decision was cancelled (ADR 0027, "What counts as a clean stop").
@@ -172,6 +174,9 @@ type wireGuard struct {
 func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if cause := g.failure(); cause != nil {
+		return journal.Committed{}, false, false, cause
+	}
 	if g.poisoned != nil {
 		return journal.Committed{}, false, false, g.poisoned
 	}
@@ -189,8 +194,12 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	}
 	before, _ := engine.Next()
 	at, err := g.applyLocked(ctx, engine, recorder, input, inbox)
-	if g.failure() != nil {
-		// A failed inbox or Flex delivery already stopped the run.
+	if cause := g.failure(); cause != nil {
+		// Delivery can fail, or the wire can refuse a later frame while
+		// this decision is still running (ADR 0014).
+		if err == nil {
+			err = cause
+		}
 		return journal.Committed{}, false, false, err
 	}
 	committed, ok = recorder.Committed(input.ID)
@@ -246,15 +255,47 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 // written in well under it.
 const defaultStopGrace = 2 * time.Second
 
-// stopWith poisons g with cause and records it as the cause the run stops
-// with once the reply has been written (afterReply); it returns cause. The
-// stop does not depend on a reply: a decision transport already abandoned
-// has none left to follow, and an idle adapter sends no request to bring
-// one, so the run also stops on its own once g's grace has passed.
+// stopWith refuses later decisions and arms the stop for a failed decision
+// (ADR 0027). The caller still needs the decision's own error for its reply.
 func (g *wireGuard) stopWith(cause error) error {
-	g.poisoned = cause
 	g.stopMu.Lock()
 	defer g.stopMu.Unlock()
+	g.armStopLocked(cause)
+	return cause
+}
+
+// errRefusedDuringDecision marks a refusal that arrived while an abandoned
+// decision still held mu. That decision may yet fail to record or commit
+// incomplete decisions, so the run's cause sends the operator to a fresh
+// run they approve, never a resume (ADR 0027).
+var errRefusedDuringDecision = errors.New("engine: the wire refused a frame while an abandoned decision was still running, so this engine's state can no longer be vouched for; check the log and every order at IBKR, then start a fresh run you approve")
+
+// beforeRefusal records a repeated key without waiting for a decision
+// still holding mu (ADR 0014). An earlier abandonment takes precedence, and
+// a decision still running turns the cause into errRefusedDuringDecision:
+// fail closed rather than let a later failure of it go unreported.
+func (g *wireGuard) beforeRefusal(refusal error) {
+	if g.mu.TryLock() {
+		// Same lock order as applyLocked and close: mu, then stopMu.
+		defer g.mu.Unlock()
+	} else {
+		refusal = fmt.Errorf("%w: %w", errRefusedDuringDecision, refusal)
+	}
+	g.stopMu.Lock()
+	defer g.stopMu.Unlock()
+	if g.poisoned != nil {
+		refusal = g.poisoned
+	}
+	g.armStopLocked(refusal)
+}
+
+// armStopLocked bounds the wait for a reply that may block or never be
+// attempted after a timeout (ADR 0014). Under stopMu only the first cause
+// starts the timer and determines the run's error.
+func (g *wireGuard) armStopLocked(cause error) {
+	if g.stopped != nil {
+		return
+	}
 	g.stopped = cause
 	if g.stop != nil {
 		grace := g.stopGrace
@@ -263,12 +304,13 @@ func (g *wireGuard) stopWith(cause error) error {
 		}
 		time.AfterFunc(grace, func() { g.stop(cause) })
 	}
-	return cause
 }
 
-// afterReply is transport.ServerConfig.AfterReply: once a reply has been
-// written, it stops the run with the cause recorded (stopWith), if any.
-func (g *wireGuard) afterReply() {
+// afterReply stops the run after the reply write (ADR 0025, point 3).
+func (g *wireGuard) afterReply(refusal error) {
+	if refusal != nil {
+		g.beforeRefusal(refusal)
+	}
 	if cause := g.failure(); cause != nil && g.stop != nil {
 		g.stop(cause)
 	}
@@ -417,7 +459,9 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, reco
 	}
 	_, err := engine.Apply(ctx, input)
 	if ctxErr := ctx.Err(); ctxErr != nil {
+		g.stopMu.Lock()
 		g.poisoned = fmt.Errorf("engine: this decision's deadline passed while it was still running against the reducer, so the wire had already abandoned it; this engine's state can no longer be vouched for, and no further decisions will be made: %w", ctxErr)
+		g.stopMu.Unlock()
 		if err != nil {
 			return input.Sequence, fmt.Errorf("%w; applying it returned: %w", g.poisoned, err)
 		}
@@ -446,6 +490,8 @@ var errRunEnded = errors.New("engine: the run has ended, so this input is not ap
 func (g *wireGuard) close() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.stopMu.Lock()
+	defer g.stopMu.Unlock()
 	if g.poisoned == nil {
 		g.poisoned = errRunEnded
 	}

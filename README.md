@@ -59,8 +59,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   One-day recovery is built and awaits a `ti-data` install. After quarantine,
   with both jobs idle and no retraction in progress,
   [`ti-data --data DATA --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
-  can restore a past session's grouped bars. It refuses a retracted day,
-  a day any run has published or passed, a missing `DATA/streams` or a
+  can restore a past session's grouped bars. It reads every
+  `retraction_*.json` by the session recorded inside, and a
+  `retraction_DATE.json` present under the day's own name refuses too. It
+  refuses a retracted day, a day any run has published or passed, a missing `DATA/streams` or a
   later grouped or universe recording. It leaves universe recordings and
   published streams untouched.
 - Boost and Momentum each have a package under `internal/targetweight/`
@@ -111,6 +113,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log or one with a refusal mark it cannot validate.
   [Keep both stopped for investigation](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+- **The adapter needs readable cash for both post-close comparisons.**
+  At [book selection](docs/manual/ibkr-adapter.md#the-book-basis) the
+  adapter stops before staging the batch if either book has missing, null
+  or unreadable cash, or the snapshot lacks its paired reconciliation.
+  A stated zero counts. A reconciliation must explicitly list which
+  components were unreadable (`[]` if all were read).
+  An older approval cannot replace a defective book.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

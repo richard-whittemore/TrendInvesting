@@ -1308,7 +1308,7 @@ func TestARecorderRefusalAfterOperatorInputsStopsTheRun(t *testing.T) {
 	if stopped != nil {
 		t.Errorf("the run was stopped with %v before the refusal was written", stopped)
 	}
-	guard.afterReply()
+	guard.afterReply(nil)
 	if !errors.As(stopped, &limit) || !errors.As(guard.failure(), &limit) {
 		t.Errorf("the run was stopped with %v (failure %v), want the emission ceiling's refusal", stopped, guard.failure())
 	}
