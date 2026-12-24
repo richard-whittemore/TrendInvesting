@@ -435,11 +435,13 @@ does not show how the quantity was calculated. That is recorded only in the
 it was sized from, the working sells, and the share limits). Verify the log
 with `journal-query orders` first: a log it refuses is not evidence, and only
 its committed groups count (an uncommitted tail a crash leaves is not part of
-the record). Then take the sale's client order id from that table and read
-just that order's planned record, for example on the server
+the record). Then take the sale's client order id from its `released` row
+(its `note` reads `client_order_id=...`; a `planned` row's `note` is only the
+tag) and read just that order's planned record, for example on the server
 `sudo -u ti-trader grep '"strategy.order.planned"' <durable log> | grep '<client order id>'`.
-Match it to the `released` and lifecycle rows and to the order reference at
-IBKR.
+A sale the risk gate refused has no `released` row, so no client order id in
+the table: find its planned record by its tag and instrument instead. Match
+the record to the lifecycle rows and to the order reference at IBKR.
 
 ## What can go wrong, and what the tool does
 
