@@ -43,11 +43,12 @@ stops ordering, not an order resting at the broker.
 
    **Check the approval that carried the incident.** Run
    `journal-query operator <log>` and read the `run-approved` row.
-   Schema version 8
-   records the orders (`scope_order_ids`) and their known instruments
-   (`scope_order_instruments`). A missing or conflicting mapping freezes
-   every instrument. An approval at version 7 recorded order IDs alone,
-   so even one named order freezes every instrument.
+   It names the carried orders. "(each freezing its instrument)" means
+   each order's instrument is known and only those instruments are
+   frozen. "every instrument frozen while one is named" means at least
+   one order has no known instrument (an approval that recorded order
+   IDs alone, or a missing or conflicting mapping), so every instrument
+   is frozen.
 
    **Older logs.** An approval at version 6 or earlier could not list
    orders. If the alert says "any orders the incident in force named",

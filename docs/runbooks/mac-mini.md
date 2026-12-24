@@ -102,13 +102,15 @@ re-attaching to it; and, outside the container, the alert triage job.*
 
 7. **If you need the adapter, install it separately.** The launcher copies
    `deploy/` and the build folder. From the same clean checkout, copy the
-   adapter source into the container too. The `twsapi` step fetches
+   adapter source into the container too, into an emptied folder so a file
+   deleted from the checkout is not installed. The `twsapi` step fetches
    IBKR's Mac/Unix archive (the Linux installer is x86_64 only), checks its
    SHA-256 against the pin (a mismatch stops it with nothing installed),
    installs its Python client and the pinned protobuf into the adapter's
    environment, and writes the record the adapter checks at start:
 
    ```
+   docker exec ti rm -rf /root/adapter
    docker cp adapter/. ti:/root/adapter
    docker exec --env TI_TARGET=mac-mini ti /root/deploy/provision.sh twsapi
    docker exec --env TI_TARGET=mac-mini ti /root/deploy/provision.sh adapter
