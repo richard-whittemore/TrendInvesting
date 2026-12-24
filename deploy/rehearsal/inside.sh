@@ -850,8 +850,8 @@ ACK
 rm -rf "$state"/run-rehearsal.* "${inbox:?}"/* "$notes" /run/ti-engine-boost "$feed" "$eng_out"
 pass "the owner's kill switch, recorded as ti-operator, makes the engine refuse the entry it otherwise releases; the acknowledgement is journalled with its alert key; the engine notes both in its own folder and writes nothing into the inbox"
 
-# The traditional IRA's engine starts in dry-run from its own settings and
-# configuration, with its unit's own command line, and the synthetic month
+# Each IRA's engine (roth-ira, trad-ira) starts in dry-run from its own
+# settings and configuration, with its unit's own command line, and the synthetic month
 # (cmd/engine/testdata/momentum-month.jsonl, copied in as dist/) is replayed
 # into it by deploy/feed-month.py as the server's demonstration does: the
 # month's one decision is the January close withheld as histories-missing
@@ -903,7 +903,9 @@ kill -TERM "$ira_engine"
 wait "$ira_engine" || { cat "$ira_out"; fail "the IRA engine did not stop cleanly"; }
 # Exactly the one line docs/manual/momentum.md documents (step 5 of "Starting
 # the Traditional IRA's engine in dry-run"): the January close withheld as
-# histories-missing, and no other target, plan, refusal or release.
+# histories-missing, and no other target, plan, refusal or release. The Roth
+# IRA runs the same Momentum rules on the same synthetic month, so it must
+# decide the same; the manual documents the step for the Traditional IRA only.
 test "$decided" = "2025-01-31T21:00:00Z strategy.targets.decided withheld histories-missing" || fail "the month's decision was not exactly the January close withheld as histories-missing: $decided"
 case $decided in *DUREHEARS1*) fail "the feed printed the account" ;; esac
 test -s "$ira_state/run-rehearsal.journal" || { cat "$ira_out"; fail "the stopped IRA run wrote no journal"; }
