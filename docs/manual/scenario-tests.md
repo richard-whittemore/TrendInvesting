@@ -93,10 +93,12 @@ over" on Tuesday instead of sent.
   inbox. The engine checks an instruction's time against the real clock, so
   a kill-switch or clearance scenario on an invented date needs that check
   given the scenario's clock first.
-- **Real IBKR.** Nothing reaches IBKR or Massive. The hand-run first paper
-  order ([runbook](../runbooks/first-paper-order.md)) and the paper
-  rehearsal (`deploy/rehearse-paper.sh`) are still where the real Gateway
-  and the whole run are tried.
+- **Real IBKR.** Nothing reaches IBKR or Massive. The paper rehearsal
+  (`deploy/rehearse-paper.sh`) tries the whole run with the real engine and
+  adapter, but against the same fake gateway the scenarios use
+  (`adapter/ibkr/tests/fake_tws.py`), so it proves nothing about the real
+  Gateway. Only the hand-run first paper order
+  ([runbook](../runbooks/first-paper-order.md)) tries the real Gateway.
 
 ## What can go wrong, and what the program does then
 

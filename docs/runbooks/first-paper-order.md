@@ -286,12 +286,18 @@ unset ACC
 The suite includes `adapter/ibkr/tests/test_paper.py`, which sends one SPY
 order to the fake gateway and journals its answers. The second command prints
 `True` only for an ID beginning `DU`. Do not paste the number into the
-command line or into a file in the checkout. The rehearsal's value is that a
-typo in the number is found here, not in front of IBKR.
+command line or into a file in the checkout. This check, and the
+rehearsal's below, look only at the number's shape (it begins `DU`): a typo
+that keeps that shape passes both, because the fake gateway is told to
+manage whatever account you type. Only the real Gateway's `managedAccounts`
+list (check 3 above) proves that your login manages the account, and it
+does so at the first connection in B4.
 
 Then run the rehearsal of the paper days, which builds the real engine and
-runs it in paper mode, deciding Boost (it asks for the account at a hidden
-prompt too):
+runs it in paper mode, deciding Boost, against the fake gateway (it asks
+for the account at a hidden prompt too; if you press Return without typing
+one, it runs with its synthetic account `DU0000001` instead and does not
+say so, so type the number):
 
 ```sh
 deploy/rehearse-paper.sh --account
