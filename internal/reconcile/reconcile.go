@@ -384,11 +384,14 @@ func datedByDayAlone(at time.Time) bool {
 // adds the difference between its latest value and those cents, its latest
 // value 0 when the restatement dates it outside the window; a
 // commission that is a journalled fill's own adds nothing (fillCommissions),
-// and a cost at 0 that was never counted is not named. A change whose amount
-// is no cent count, one in a currency other than currency, the difference's
-// (which Classify finds unverifiable: ADR 0019, "Explained means"), or a sum
-// that does not fit an int64, is an error (ADR 0019, amended 2026-10-21 and
-// 2026-12-04).
+// and a cost at 0 that was never counted is not named when its amount was
+// read. A change whose amount is no cent count, one in a currency other than
+// currency, the difference's (which Classify finds unverifiable: ADR 0019,
+// "Explained means"), or a sum that does not fit an int64, is an error (ADR
+// 0019, amended 2026-10-21 and 2026-12-04). A cost whose amount could not be
+// read carries 0 cents and its CashFault: it is that error, never a real 0
+// passed over, counted or not, so another change cannot be taken as the
+// whole explanation.
 func TransfersIn(changes []Change, from, to time.Time, counted map[string]int64, currency string) (sum int64, ids []string, err error) {
 	ids = []string{}
 	matched := fillCommissions(changes)
@@ -398,7 +401,7 @@ func TransfersIn(changes []Change, from, to time.Time, counted map[string]int64,
 		}
 		at := c.At.Truncate(time.Second)
 		was, seen := counted[c.ID]
-		cash := c.Cash
+		cash, read := c.Cash, c.CashFault == ""
 		if at.Before(countedFrom(c, from)) || !at.Before(to) {
 			// A counted cost IBKR has since dated outside the window adds
 			// nothing to it now, so the cents it was counted at come off;
@@ -406,19 +409,19 @@ func TransfersIn(changes []Change, from, to time.Time, counted map[string]int64,
 			if !seen || c.Kind != ChangeCost {
 				continue
 			}
-			cash = 0
+			cash, read = 0, true
 		}
 		if matched[c.ID] {
-			cash = 0
+			cash, read = 0, true
 		}
 		switch {
 		case seen && c.Kind == ChangeCashMovement:
 			continue
 		case seen:
-			if cash == was {
+			if read && cash == was {
 				continue
 			}
-		case cash == 0 && c.Kind == ChangeCost:
+		case read && cash == 0 && c.Kind == ChangeCost:
 			continue
 		}
 		if c.CashFault != "" {

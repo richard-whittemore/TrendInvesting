@@ -201,3 +201,60 @@ func TestOnlyADayOnlyCostOfTheBooksOwnDayIsPlacedAfterIt(t *testing.T) {
 		t.Fatalf("got %s: %s", r.Classification, r.Detail)
 	}
 }
+
+// TestTransfersInRefusesACostWithNoCentCount: a cost whose amount has no cent
+// count carries 0 cents and its fault; it is no real 0, so a pending
+// difference's window cannot pass over it and take the rest as the whole
+// explanation (ADR 0019, "Explained means"), whether it was never counted or
+// was counted at 0 before IBKR restated it.
+func TestTransfersInRefusesACostWithNoCentCount(t *testing.T) {
+	huge := cost("H1", event.CostFee, -1e300, midnight)
+	if huge.CashFault == "" || huge.Cash != 0 {
+		t.Fatalf("a cost past an int64 of cents carries 0 cents and a fault: %+v", huge)
+	}
+	changes := []reconcile.Change{transfer("T1", 100, midnight), huge}
+	for name, counted := range map[string]map[string]int64{
+		"never counted":    nil,
+		"counted at 0":     {"ibkr-flex:H1": 0},
+		"counted at -2.50": {"ibkr-flex:H1": -250},
+		"transfer counted": {"ibkr-flex:T1": 0},
+	} {
+		sum, ids, err := reconcile.TransfersIn(changes, midnight, morning, counted, "USD")
+		if err == nil || err.Error() != huge.CashFault {
+			t.Errorf("%s: sum %d, ids %v, err %v; want the fault %q", name, sum, ids, err, huge.CashFault)
+		}
+	}
+}
+
+// TestTransfersInStillPassesOverWhatAddsNothing: a real 0 never counted is
+// not named; a journalled fill's own commission adds nothing even when its
+// amount has no cent count, as Classify skips it; a counted cost dated out of
+// the window comes off.
+func TestTransfersInStillPassesOverWhatAddsNothing(t *testing.T) {
+	fill := reconcile.FillChange(event.TargetWeightFillPayload{
+		AccountID: "ira", ClientOrderID: "tw-1", FillID: "0001f4e8.t.01.01", InstrumentID: "SPY",
+		Side: event.OrderSideBuy, Quantity: 1, Price: 1, Commission: 1, FilledAt: midnight,
+	})
+	own := cost("0001f4e8.t.01.01", event.CostCommission, -1e300, midnight)
+	if own.CashFault == "" {
+		t.Fatal("the fill's own commission has no cent count")
+	}
+	changes := []reconcile.Change{
+		fill,
+		transfer("T1", 100, midnight),
+		cost("R1", event.CostFee, 0, midnight),
+		own,
+		cost("I1", event.CostInterestReceived, 10, morning.Add(time.Hour)),
+	}
+	sum, ids, err := reconcile.TransfersIn(changes, midnight, morning, map[string]int64{"ibkr-flex:I1": 1000}, "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ibkr-flex:T1", "ibkr-flex:I1"}; sum != 10000-1000 || !slices.Equal(ids, want) {
+		t.Errorf("sum %d, ids %v", sum, ids)
+	}
+	r := classify(t, iraBook(), []reconcile.Change{fill, own}, observed(511.3, held("SPY", 148), held("TLT", 20)))
+	if r.Classification == event.ReconciliationUnverifiable {
+		t.Errorf("Classify skips a fill's own commission whatever its amount: %s: %s", r.Classification, r.Detail)
+	}
+}
