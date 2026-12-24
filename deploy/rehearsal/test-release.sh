@@ -2604,20 +2604,21 @@ for at in rename final-flush; do
   done
 done
 
-# A temporary name left as a link must never redirect a state write
-# (docs/manual/server.md, "Release state").
+# A temporary name left as a link must never redirect a state write: like
+# any link directly in releases it is refused (docs/manual/server.md,
+# "Release state").
 fresh_server
-mkdir "$release_dir"
-for tag in v1.0.0 v1.1.0; do
-  for name in current previous; do
-    echo preserve >"$work/$name.target"
-    ln -s "$work/$name.target" "$release_dir/$name.new"
-  done
-  expect "install $tag over linked temporary records" 0 "$(run "$tag")"
-  for name in current previous; do
-    expect "$tag: $name target" preserve "$(cat "$work/$name.target")"
-    test -f "$release_dir/$name" && test ! -L "$release_dir/$name" || fail "$tag: published a link as $name"
-  done
+expect "install before linked temporary records" 0 "$(run v1.0.0)"
+for name in current previous; do
+  echo preserve >"$work/$name.target"
+  ln -s "$work/$name.target" "$release_dir/$name.new"
+done
+expect "install over linked temporary records" 1 "$(run v1.1.0)"
+says "install over linked temporary records" "malformed $release_dir/current.new"
+says "install over linked temporary records" "nothing changed"
+for name in current previous; do
+  expect "$name target" preserve "$(cat "$work/$name.target")"
+  test -f "$release_dir/$name" && test ! -L "$release_dir/$name" || fail "published a link as $name"
 done
 
 # A bad record must never turn an upgrade into a first install or cost a
@@ -2666,7 +2667,7 @@ fi
 exec "$real_awk" "\$@"
 STUB
 chmod +x "$work/path/awk"
-for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat linked-moved linked-moved-rollback linked-moved-next linked-moved-next-rollback moved-read moved-next-read open-current-tags read-current-tags tags-open tags-read \
+for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat linked-moved linked-moved-rollback linked-moved-next linked-moved-next-rollback moved-read moved-next-read installing-read linked-entry engine-pending-stat open-current-tags read-current-tags tags-open tags-read \
     installing-link neither linked-build damaged-build dangling-auto dangling-rollback linked-mark mark-stat \
     listing build-stat releases-file releases-dangling releases-linked orphan-marker \
     replaced-stat replaced-file replaced-link replaced-dangling tags-stat tags-link tags-dangling tags-fifo current-fifo \
@@ -2727,7 +2728,8 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
             echo damaged >"$release_dir/v1.1.0/ti-reporter"
           fi ;;
       esac
-      reason="malformed $release_dir/installing" ;;
+      reason="malformed $release_dir/installing"
+      if test "$bad" = linked-build; then reason="malformed $release_dir/v1.1.0"; fi ;;
     current-fifo)
       reason="malformed $release_dir/v1.0.0/.tags"
       rm "$release_dir/v1.0.0/.tags"
@@ -2828,6 +2830,24 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
       FAIL_RECORD=$release_dir/$name
       if [[ $bad == open-* ]]; then FAIL_AT=os.open; else FAIL_AT=f.read; fi
       reason="malformed $FAIL_RECORD" ;;
+    installing-read)
+      # A mark that cannot be read to the end must not read as no list
+      # (docs/manual/server.md, "Release state").
+      printf 'v1.0.0 v1.1.0 1\nti-reporter\n' >"$release_dir/installing"
+      FAIL_RECORD=$release_dir/installing FAIL_AT=f.read
+      reason="malformed $FAIL_RECORD" ;;
+    linked-entry)
+      # A stray link beside the builds would be followed by the prune's
+      # rm -rf, so any link directly in releases is refused.
+      mkdir "$TI_PREFIX/elsewhere"
+      echo preserve >"$TI_PREFIX/elsewhere/note"
+      ln -s "$TI_PREFIX/elsewhere" "$release_dir/v0.9.0"
+      reason="malformed $release_dir/v0.9.0" ;;
+    engine-pending-stat)
+      # The engine snapshot's pending mark is never taken as absent.
+      mkdir -p "$release_dir/.engine-before"
+      FAIL_RECORD=$release_dir/.engine-before/pending FAIL_AT=os.lstat
+      reason="malformed $FAIL_RECORD" ;;
   esac
   server_files >"$work/before"
   expect "$what: refusal" nonzero "$(nonzero "$(run "${args[@]}")")"
@@ -2861,10 +2881,17 @@ run v1.1.0 >/dev/null
 printf 'v1.0.0 v1.1.0 1\nti-engine\n' >"$release_dir/moved"
 server_files >"$work/before"
 expect "rollback of an engine-only list" 1 "$(run --rollback)"
-says "rollback of an engine-only list" "names no program a rollback without --engine puts back"
+says "rollback of an engine-only list" "names no auto or weekend program"
 says "rollback of an engine-only list" "nothing changed"
 server_files >"$work/after"
 cmp -s "$work/before" "$work/after" || fail "rollback of an engine-only list changed the server"
+# With --engine too: the records would swap while every application program
+# stayed on the current build.
+expect "engine rollback of an engine-only list" 1 "$(run --engine --rollback)"
+says "engine rollback of an engine-only list" "names no auto or weekend program"
+says "engine rollback of an engine-only list" "nothing changed"
+server_files >"$work/after"
+cmp -s "$work/before" "$work/after" || fail "engine rollback of an engine-only list changed the server"
 
 # A destination tag that is a link, or not a directory, or a build folder
 # whose TAG note is a link, is refused before any write: the note written
@@ -2882,7 +2909,8 @@ for dest in linked-tag file-tag linked-note; do
   server_files >"$work/before"
   expect "destination $dest" 1 "$(run "${args[@]}")"
   says "destination $dest" "$entry"
-  says "destination $dest" "nothing installed"
+  # A link directly in releases is refused with the other bad state.
+  if test "$dest" = linked-tag; then says "destination $dest" "nothing changed"; else says "destination $dest" "nothing installed"; fi
   server_files >"$work/after"
   cmp -s "$work/before" "$work/after" || fail "destination $dest changed the server"
   test -z "$(ls -A "$TI_PREFIX/outside")" || fail "destination $dest wrote outside the release store"
@@ -2897,6 +2925,9 @@ expect "--status with damaged tags" 0 "$(run --status)"
 says "--status with damaged tags" "WARNING: the tag list $release_dir/v1.0.0/.tags is damaged"
 "$script" --installed >"$work/out" 2>"$work/err" || fail "--installed with damaged tags failed"
 grep -Fq "WARNING: the tag list $release_dir/v1.0.0/.tags is damaged" "$work/err" || fail "--installed did not warn of damaged tags: $(cat "$work/err")"
+# --installed, which deploy/auto_install.py reads, then says nothing it
+# cannot prove: every tag is unknown, as for any other bad state.
+expect "--installed with damaged tags" "$(for p in $programs; do echo "$p unknown"; done)" "$(cat "$work/out")"
 
 # A run killed at any of its state writes never leaves current naming a build
 # that is not the one installed once the next run has looked: --status says
