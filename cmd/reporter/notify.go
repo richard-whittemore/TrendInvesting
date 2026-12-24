@@ -876,8 +876,10 @@ func (n ntfySender) post(ctx context.Context, title, body string, severity repor
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// A body that times out or fails on the way is no answer, as for
-	// Pushover: the message is not taken and the channel is down for the
-	// rest of the firing (channelDown).
+	// Pushover: the send counts as failed, the alert stays due and the
+	// channel is down for the rest of the firing (channelDown). ntfy may
+	// already have published it, so the next firing can page it twice: a
+	// duplicate page rather than a lost alert (ADR 0019, "Alerting").
 	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
 		return noAnswer(errors.New("the answer could not be read in full"))
 	}
