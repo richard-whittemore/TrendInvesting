@@ -820,11 +820,22 @@ func overdrawnIn(book int64, applied []Change) []string {
 			return overdrawn
 		}
 		if c.Kind == ChangeCashMovement && c.Cash < 0 && next < 0 {
-			overdrawn = append(overdrawn, fmt.Sprintf("withdrawal %s of %s is more than the cash on hand before it, %s, which IBKR refuses", c.ID, event.FormatCents(-c.Cash), event.FormatCents(cash)))
+			overdrawn = append(overdrawn, fmt.Sprintf("withdrawal %s of %s is more than the cash on hand before it, %s, which IBKR refuses", c.ID, formatWithdrawal(c.Cash), event.FormatCents(cash)))
 		}
 		cash = next
 	}
 	return overdrawn
+}
+
+// formatWithdrawal prints a withdrawal's negative cents as the size of the
+// cash it takes, in dollars. It splits before negating, so math.MinInt64,
+// whose negation overflows back to itself, prints its true size rather than
+// a negative amount (docs/manual/reconciliation.md, the "withdrawal ... which
+// IBKR refuses" row). Every other withdrawal prints exactly as
+// event.FormatCents of its negation, as the journalled Detail has always
+// read (ADR 0016).
+func formatWithdrawal(cash int64) string {
+	return fmt.Sprintf("%d.%02d", -(cash / 100), -(cash % 100))
 }
 
 // overdrawnAt is when c runs in the overdrawn test: its time to the second,
