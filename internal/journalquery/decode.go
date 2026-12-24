@@ -765,7 +765,10 @@ var quoteEscape = regexp.MustCompile(`\\(?:[abfnrtv\\"']|x[0-9a-f]{2}|u[0-9a-f]{
 // printed unquoted may hold a backslash that begins no escape, so the whole
 // text is masked first and the escapes divide only the result: dividing can
 // add masks, never remove one, and no number escapes the mask whatever the
-// recorded text holds.
+// recorded text holds. The first mask can also take an escape that is itself
+// shaped like a number (%q writes U+10027 as \U00010027, shown as
+// \<account …27>), so an error can name an account the record does not hold;
+// that reveals nothing.
 func maskAccounts(s string) string {
 	mask := func(t string) string {
 		return accountid.Replace(t, func(id string) string { return "<account …" + id[len(id)-2:] + ">" })

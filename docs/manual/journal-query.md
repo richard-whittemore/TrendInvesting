@@ -498,6 +498,10 @@ validation text from a marked file. Reconciliation still reports counts of
 disagreements, refused fills and unchecked fills. Keep the original file
 private and unchanged.
 
+A damaged line cannot stall a report, in a marked file or any other: a line
+longer than 8 MiB is never read as a record, and a line with very many keys is
+refused or read in time proportional to its size.
+
 ## What it reads, and what it does not
 
 Every report reads `strategy.input.refused` version 1 beside its input.
