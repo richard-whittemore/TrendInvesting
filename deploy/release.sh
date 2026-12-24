@@ -433,10 +433,15 @@ sys.stdout.buffer.write(line)
   if ! state_installing=$(state_entry "$releases/installing" file); then
     problem="${problem:+$problem, }malformed $releases/installing"
   fi
-  # Rollback and install read the move list in every mode, so a link or an
-  # unstatable entry is refused here too (docs/manual/server.md, "Release state").
-  if ! moved=$(state_entry "$releases/moved" file); then
+  # Rollback and install read the move lists in every mode, and recovery
+  # renames moved.next into moved, so a link, an unstatable entry or a list
+  # that cannot be read to the end is refused here too, never taken as
+  # absent (docs/manual/server.md, "Release state").
+  if ! moved=$(state_entry "$releases/moved" file read); then
     problem="${problem:+$problem, }malformed $releases/moved"
+  fi
+  if ! state_entry "$releases/moved.next" file read >/dev/null; then
+    problem="${problem:+$problem, }malformed $releases/moved.next"
   fi
   if ! state_replaced=$(state_entry "$releases/.replaced" directory); then
     problem="${problem:+$problem, }malformed $releases/.replaced"
@@ -750,14 +755,28 @@ finish_flag() { if test "$engine" = 1; then printf ' --engine'; else class_flag 
 
 # --installed: one "program tag" line each, the list deploy/auto_install.py
 # reads; it refuses an auto or weekend program whose tag is unknown.
+# warn_tags: in the read-only modes, say when a recorded build's .tags fails
+# its check, since the tags read from it may be wrong (docs/manual/server.md,
+# "Installing by class").
+warn_tags() {
+  local d
+  for d in "$state_current" "$state_previous"; do
+    test -n "$d" && test -d "$releases/$d" || continue
+    check_tags "$releases/$d" 2>/dev/null \
+      || printf 'ti-release: WARNING: the tag list %s/.tags is damaged, so the tags it records may be wrong (docs/manual/server.md, Installing by class)\n' "$releases/$d" >&2
+  done
+}
+
 if test "$mode" = installed; then
   check_state
+  warn_tags
   for p in $programs; do printf '%s %s\n' "$p" "$(tag_of "$p")"; done
   exit 0
 fi
 
 if test "$mode" = status; then
   check_state
+  warn_tags
   echo "current: $(current_build)"
   echo "previous: $state_previous"
   echo "tag of each program:"
@@ -1809,6 +1828,13 @@ fi
 
 if test "$mode" = release; then
   cur=$state_current
+  # The saved folder for this tag is replaced by rename and given a TAG note,
+  # so neither may lead outside its own entry: refuse before any write
+  # (docs/manual/server.md, "Release state").
+  state_entry "$releases/$tag" directory >/dev/null \
+    || die "$releases/$tag is a link or not a directory; nothing installed. Check it before retrying"
+  state_entry "$releases/$tag/TAG" file >/dev/null \
+    || die "$releases/$tag/TAG is a link or not a regular file; nothing installed. Check it before retrying"
   # After a run that died, only one that replaces all it could have moved goes
   # on; a list that cannot be read counts as every program.
   if test "$auto_only" = 1 && test -n "$state_installing"; then
@@ -2075,6 +2101,15 @@ if test -e "$releases/moved" || test -e "$releases/$cur/.tags"; then
   moving=$(moved_between "$releases/moved" "$prev" "$cur") || die "$releases/moved does not say what the install between $prev and $cur replaced, so a rollback cannot tell what to put back; nothing changed. Roll forward instead: sudo ti-release with a newer tag"
 else
   moving=$programs
+fi
+# A plain rollback that would put back nothing is refused, not reported as done
+# (docs/manual/server.md, "Release state").
+if test "$engine" = 0; then
+  some=0
+  for p in $moving; do
+    if test "$(class_of "$p")" != engine; then some=1; fi
+  done
+  test "$some" = 1 || die "$releases/moved names no program a rollback without --engine puts back, so nothing would be rolled back; nothing changed. Roll forward instead: sudo ti-release with a newer tag"
 fi
 for p in $programs; do
   test "$(class_of "$p")" != engine || continue

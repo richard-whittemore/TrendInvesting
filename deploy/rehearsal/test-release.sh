@@ -1153,7 +1153,7 @@ expect "bin untouched by the refused release" "echo ti-engine v1.1.0" "$(install
 # The tag of the kept build is recorded beside it, and the refusal names it.
 expect "the kept build's tag is recorded beside it" v1.0.0 "$(cat "$TI_PREFIX/releases/.replaced/TAG" 2>/dev/null || echo none)"
 grep -q "(tag v1.0.0)" "$work/out" || fail "the refusal does not name the kept build's tag: $(cat "$work/out")"
-says "the kept build's folder is missing" "move it to $TI_PREFIX/releases/<that tag>"
+says "the kept build's folder is missing" "Stop and ask the owner to check it"
 
 # --status is read-only: it prints the tags and what is kept, takes no lock
 # and works while an engine unit is mid-restart.
@@ -2666,7 +2666,7 @@ fi
 exec "$real_awk" "\$@"
 STUB
 chmod +x "$work/path/awk"
-for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat linked-moved linked-moved-rollback open-current-tags read-current-tags tags-open tags-read \
+for bad in linked-current linked-previous stat-current stat-previous orphan-moved moved-stat linked-moved linked-moved-rollback linked-moved-next linked-moved-next-rollback moved-read moved-next-read open-current-tags read-current-tags tags-open tags-read \
     installing-link neither linked-build damaged-build dangling-auto dangling-rollback linked-mark mark-stat \
     listing build-stat releases-file releases-dangling releases-linked orphan-marker \
     replaced-stat replaced-file replaced-link replaced-dangling tags-stat tags-link tags-dangling tags-fifo current-fifo \
@@ -2761,6 +2761,21 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
       ln -s "$TI_PREFIX/list" "$release_dir/moved"
       if test "$bad" = linked-moved-rollback; then args=(--rollback); fi
       reason="malformed $release_dir/moved" ;;
+    linked-moved-next | linked-moved-next-rollback)
+      # Recovery would read the next list through the link and rename it
+      # into moved, in any mode (docs/manual/server.md, "Release state").
+      cp "$release_dir/moved" "$TI_PREFIX/list"
+      ln -s "$TI_PREFIX/list" "$release_dir/moved.next"
+      if test "$bad" = linked-moved-next-rollback; then args=(--rollback); fi
+      reason="malformed $release_dir/moved.next" ;;
+    moved-read | moved-next-read)
+      # A list that cannot be read must not read as absent.
+      FAIL_RECORD=$release_dir/moved FAIL_AT=f.read
+      if test "$bad" = moved-next-read; then
+        cp "$release_dir/moved" "$release_dir/moved.next"
+        FAIL_RECORD=$release_dir/moved.next
+      fi
+      reason="malformed $FAIL_RECORD" ;;
     dangling-auto | dangling-rollback | linked-mark | mark-stat)
       case $bad in
         dangling-auto) args=(--auto-only v1.3.0) ;;
@@ -2836,6 +2851,52 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
 done
 unset FAIL_RECORD FAIL_AT
 rm "$work/path/python3" "$work/path/awk"
+
+# A plain rollback whose move list names no program it puts back (only the
+# engine pair, say) is refused, not reported as a rollback that changed
+# nothing (docs/manual/server.md, "Release state").
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+printf 'v1.0.0 v1.1.0 1\nti-engine\n' >"$release_dir/moved"
+server_files >"$work/before"
+expect "rollback of an engine-only list" 1 "$(run --rollback)"
+says "rollback of an engine-only list" "names no program a rollback without --engine puts back"
+says "rollback of an engine-only list" "nothing changed"
+server_files >"$work/after"
+cmp -s "$work/before" "$work/after" || fail "rollback of an engine-only list changed the server"
+
+# A destination tag that is a link, or not a directory, or a build folder
+# whose TAG note is a link, is refused before any write: the note written
+# when the folder is replaced would follow the link (docs/manual/server.md,
+# "Release state").
+for dest in linked-tag file-tag linked-note; do
+  fresh_server
+  rm -rf "$TI_PREFIX/outside"
+  mkdir "$TI_PREFIX/outside"
+  case $dest in
+    linked-tag) run v1.0.0 >/dev/null; ln -s "$TI_PREFIX/outside" "$release_dir/v1.1.0"; args=(v1.1.0) entry=$release_dir/v1.1.0 ;;
+    file-tag) run v1.0.0 >/dev/null; echo preserve >"$release_dir/v1.1.0"; args=(v1.1.0) entry=$release_dir/v1.1.0 ;;
+    linked-note) run --auto-only v1.0.0 >/dev/null; ln -s ../previous "$release_dir/v1.0.0/TAG"; args=(v1.0.0) entry=$release_dir/v1.0.0/TAG ;;
+  esac
+  server_files >"$work/before"
+  expect "destination $dest" 1 "$(run "${args[@]}")"
+  says "destination $dest" "$entry"
+  says "destination $dest" "nothing installed"
+  server_files >"$work/after"
+  cmp -s "$work/before" "$work/after" || fail "destination $dest changed the server"
+  test -z "$(ls -A "$TI_PREFIX/outside")" || fail "destination $dest wrote outside the release store"
+done
+
+# The read-only modes warn when the current build's .tags fails its check
+# (docs/manual/server.md, "Installing by class").
+fresh_server
+run v1.0.0 >/dev/null
+echo "ti-reporter v1.0.0" >>"$release_dir/v1.0.0/.tags"
+expect "--status with damaged tags" 0 "$(run --status)"
+says "--status with damaged tags" "WARNING: the tag list $release_dir/v1.0.0/.tags is damaged"
+"$script" --installed >"$work/out" 2>"$work/err" || fail "--installed with damaged tags failed"
+grep -Fq "WARNING: the tag list $release_dir/v1.0.0/.tags is damaged" "$work/err" || fail "--installed did not warn of damaged tags: $(cat "$work/err")"
 
 # A run killed at any of its state writes never leaves current naming a build
 # that is not the one installed once the next run has looked: --status says
