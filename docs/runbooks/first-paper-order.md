@@ -395,7 +395,12 @@ Order of starting, each on the server, each an explicit step of yours:
    and any incident from the log and prints the book back: check it
    against IBKR once more. If it says the log ended in an incident, or
    refuses it, follow what it says and `docs/runbooks/durable-log.md`,
-   "Start a fresh run after an earlier one", step 3. Approve right after
+   "Start a fresh run after an earlier one", step 3. If it says the kill
+   switch was engaged when the log ended, engage it again for Boost before
+   step 6, with the command in
+   [the kill switch](../manual/states-and-kill-switch.md#the-kill-switch)
+   (`operator kill-switch ... -state engaged`): a fresh run starts with the
+   kill switch released. Approve right after
    you read the book, with no order working: the approval's time is the
    book's cutoff, so a trade before it is taken as in the book you typed
    and one after it as a change since (`operator approve` refuses an `-at`
