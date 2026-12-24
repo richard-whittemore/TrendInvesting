@@ -52,7 +52,7 @@ class ScenarioTest(unittest.TestCase):
         self.assertEqual(status, 0, s.log_tail())
         return s
 
-    def morning(self, day, until, hour=6, minute=5, executions=(), crash_after=None):
+    def morning(self, day, until, hour=6, minute=5, executions=(), crash_after_reading=None, drop_reply_to=None):
         """A morning of the table: the Flex reader's executions proof at 5:30, the data job's file at 6:05, then
         the adapter at hour:minute until until() holds; its exit status."""
         s = self.s
@@ -61,7 +61,7 @@ class ScenarioTest(unittest.TestCase):
         s.at(day, 6, 5)
         s.data_job()
         s.at(day, hour, minute)
-        return s.adapter(until, crash_after=crash_after)
+        return s.adapter(until, crash_after_reading=crash_after_reading, drop_reply_to=drop_reply_to)
 
     def fill_when_reconciled(self, released, exec_id, at):
         """The adapter, started at the clock's now, until the fill is recorded: once its start has reconciled the
@@ -218,7 +218,7 @@ class NextMorningTests(ScenarioTest):
         """
         s = self.holiday_without_the_adapter()
         status = self.morning(AFTER_HOLIDAY, lambda: False,
-                              crash_after="marketdata:bar:SPY:{}".format(HOLIDAY_FRIDAY))
+                              crash_after_reading="marketdata:bar:SPY:{}".format(HOLIDAY_FRIDAY))
         self.assertEqual(status, 1, s.log_tail())
         self.assertFalse(s.committed(close_id(HOLIDAY_FRIDAY)))
         s.at(AFTER_HOLIDAY + timedelta(days=1), 6, 0)
@@ -271,7 +271,7 @@ class LateDeliveryTests(ScenarioTest):
         | | Nothing is sent | no order at IBKR |
         """
         s = self.begin(FRIDAY)
-        status = self.morning(MONDAY, lambda: False, crash_after="marketdata:bar:SPY:{}".format(FRIDAY))
+        status = self.morning(MONDAY, lambda: False, crash_after_reading="marketdata:bar:SPY:{}".format(FRIDAY))
         self.assertEqual(status, 1, s.log_tail())
         self.assertFalse(s.committed(close_id(FRIDAY)))
         s.at(WEDNESDAY, 6, 0)
@@ -289,19 +289,113 @@ class LateDeliveryTests(ScenarioTest):
         original recorded date).
 
         | When | What happens | Checked |
-        | Tuesday 6:05 a.m. | Monday's file; the engine commits Monday's close; the adapter dies before reading the reply | nothing sent |
+        | Tuesday 6:05 a.m. | Monday's file; the engine commits Monday's close; the adapter dies after reading the reply, before acting on it | nothing sent |
         | Wednesday 6:00 a.m. | The adapter starts and asks the engine again for the waiting input's reply | |
         | At the reply | The order's day is Tuesday, when the input was recorded: over | retired, `session over`, by the adapter |
         | | Nothing is sent | no order at IBKR |
         """
         s = self.begin(MONDAY)
-        status = self.morning(TUESDAY, lambda: False, crash_after=close_id(MONDAY))
+        status = self.morning(TUESDAY, lambda: False, crash_after_reading=close_id(MONDAY))
         self.assertEqual(status, 1, s.log_tail())
         self.assertTrue(s.committed(close_id(MONDAY)))
         self.assertEqual(s.gateway.placed, [])
         s.at(WEDNESDAY, 6, 0)
         self.assertEqual(s.adapter(lambda: bool(s.of(RETIRED)) or bool(s.gateway.placed)), 0, s.log_tail())
         released = self.released(MONDAY)
+        self.assertEqual([(r["reason"], r["retired_by"]) for r in self.retired(released["client_order_id"])],
+                         [(relay.RETIRED_SESSION_OVER, relay.RETIRED_BY_ADAPTER)], s.log_tail())
+        self.assertEqual(s.gateway.placed, [])
+
+
+class ReplyLostTests(ScenarioTest):
+    """The engine's reply lost on the socket after its durable commit, with the adapter and the engine both
+    restarted from disk (docs/manual/redelivery.md, "What it does": the adapter asks again under the same ID and
+    the engine, still running or resumed from its log, hands over the reply it recorded; ADR 0027, amendment of
+    2026-10-17 "re-delivery on request", adding to its sections 4 and 6)."""
+
+    def reply_lost_on_tuesday_and_both_restarted(self, crash_engine=True):
+        """Tuesday 6:05: the adapter sends Monday's close, the engine commits it and the socket closes before the
+        reply is read. With crash_engine, the engine then crashes at 6:10 and is resumed from its log; without it,
+        the same engine process keeps running. Nothing has reached IBKR."""
+        s = self.begin(MONDAY)
+        status = self.morning(TUESDAY, lambda: False, drop_reply_to=close_id(MONDAY))
+        self.assertEqual(status, 1, s.log_tail())
+        self.assertIn("lost the reply to " + close_id(MONDAY), s.adapter_log.read_text())
+        self.assertTrue(s.committed(close_id(MONDAY)))
+        self.assertEqual(s.gateway.placed, [])
+        self.assertIsNone(s.engine_process.poll(), "the engine kept running after its reply's socket closed")
+        if crash_engine:
+            crashed = s.decisions(close_id(MONDAY))
+            s.at(TUESDAY, 6, 10)
+            s.crash_and_resume_engine("run-scenario-resumed")
+            self.assertEqual(s.decisions(close_id(MONDAY)), crashed, "the resumed log holds the crashed run's reply")
+        return s, self.released(MONDAY)
+
+    def assert_handed_over_once_on_tuesday(self, s, released):
+        """The adapter started at 6:20 sends the order once and does not retire it; started again at 6:30, it sends
+        nothing more, and the engine's log holds Monday's close once."""
+        s.at(TUESDAY, 6, 20)
+        self.assertEqual(s.adapter(lambda: self.sent_or_retired() and s.outbox_empty()), 0, s.log_tail())
+        self.assertEqual(self.retired(released["client_order_id"]), [], s.log_tail())
+        self.assert_sent_on(released, TUESDAY)
+        s.at(TUESDAY, 6, 30)
+        steps = {"n": 0}
+
+        def a_while():
+            steps["n"] += 1
+            return steps["n"] > 50
+        self.assertEqual(s.adapter(a_while), 0, s.log_tail())
+        self.assert_sent_on(released, TUESDAY)
+        self.assertEqual([i["id"] for i in s.inputs()].count(close_id(MONDAY)), 1)
+        self.assertEqual(self.released(MONDAY), released)
+
+    def test_5a_a_reply_lost_after_the_commit_is_handed_over_once_the_same_day(self):
+        """Scenario 5a, the reply lost on the socket and both programs restarted the same morning
+        (docs/manual/redelivery.md, "What it does"; docs/manual/paper-trading.md, "A paper day").
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | The engine commits Monday's close; the socket closes before the adapter reads the reply | nothing sent |
+        | Tuesday 6:10 a.m. | The engine crashes and is resumed from its log | the resumed log holds the same reply |
+        | Tuesday 6:20 a.m. | The adapter starts and asks again for the waiting input's reply | sent once, on Tuesday; not retired |
+        | Tuesday 6:30 a.m. | The adapter starts again | nothing sent again; no second order in the log |
+        """
+        s, released = self.reply_lost_on_tuesday_and_both_restarted()
+        self.assert_handed_over_once_on_tuesday(s, released)
+
+    def test_5c_a_reply_lost_after_the_commit_is_handed_over_once_by_the_same_running_engine(self):
+        """Scenario 5c, the reply lost on the socket and only the adapter restarted: the engine process that wrote
+        the lost reply keeps running (docs/manual/redelivery.md, "What it does": the engine looks up what it
+        recorded for that input and sends back exactly that reply).
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | The engine commits Monday's close; the socket closes before the adapter reads the reply | nothing sent; the engine still runs |
+        | Tuesday 6:20 a.m. | The adapter starts and asks the same engine again for the waiting input's reply | sent once, on Tuesday; not retired |
+        | Tuesday 6:30 a.m. | The adapter starts again | nothing sent again; no second order in the log |
+        """
+        s, released = self.reply_lost_on_tuesday_and_both_restarted(crash_engine=False)
+        engine = s.engine_process
+        self.assert_handed_over_once_on_tuesday(s, released)
+        self.assertIs(s.engine_process, engine)
+        self.assertIsNone(engine.poll(), "the engine that lost the reply served it again and still runs")
+
+    def test_5b_a_reply_lost_after_the_commit_and_asked_for_the_next_morning_is_retired(self):
+        """Scenario 5b, the reply lost on the socket, the engine resumed, and the adapter not started again until
+        the next morning (docs/manual/paper-trading.md, "A paper day": asking for the input's reply again after a
+        restart keeps its original recorded date).
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | The engine commits Monday's close; the socket closes before the adapter reads the reply | nothing sent |
+        | Tuesday 6:10 a.m. | The engine crashes and is resumed from its log | the resumed log holds the same reply |
+        | Wednesday 6:00 a.m. | The adapter starts and asks again for the waiting input's reply | |
+        | At the reply | The order's day is Tuesday, when the input was recorded: over | retired, `session over`, by the adapter |
+        | | Nothing is sent | no order at IBKR |
+        """
+        s, released = self.reply_lost_on_tuesday_and_both_restarted()
+        s.at(WEDNESDAY, 6, 0)
+        self.assertEqual(s.adapter(lambda: bool(s.of(RETIRED)) or bool(s.gateway.placed)), 0, s.log_tail())
+        recorded = [i["recorded_at"] for i in s.inputs() if i["id"] == close_id(MONDAY)]
+        self.assertEqual(len(recorded), 1)
+        self.assertTrue(recorded[0].startswith(TUESDAY.isoformat()), recorded)
         self.assertEqual([(r["reason"], r["retired_by"]) for r in self.retired(released["client_order_id"])],
                          [(relay.RETIRED_SESSION_OVER, relay.RETIRED_BY_ADAPTER)], s.log_tail())
         self.assertEqual(s.gateway.placed, [])

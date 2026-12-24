@@ -21,7 +21,7 @@ s = re.sub(r'(?<![a-zA-Z0-9_}])/(opt|var|usr|run|etc)/',
 p.write_text(s)
 # Read the actual output names from the build entry points.
 build = (work / 'source/deploy/build-engine.sh').read_text()
-programs = re.findall(r'mv bin/([^ ]+) "\$out/[^\"]+"', build)
+programs = re.findall(r'mv "\$stage/([^"]+)" "\$out/[^\"]+"', build)
 tools = re.search(r'for tool in (.*); do', build).group(1).split()
 programs += [tool.split(':')[1] for tool in tools]
 assert len(programs) == 8, programs
@@ -1021,7 +1021,15 @@ done
 mkdir -p "$work/build-repo/deploy" "$work/build-repo/scripts" "$work/build-tools"
 cp "$here/../build-engine.sh" "$work/build-repo/deploy/"
 printf '#!/bin/bash\necho test-clean-tree\n' >"$work/build-repo/scripts/build-stamp.sh"
-printf '#!/bin/bash\nmkdir -p bin\necho engine >bin/ti-engine\n' >"$work/build-tools/make"
+# Like the Makefile's engine target, writes where TI_ENGINE_BIN names.
+cat >"$work/engine-make" <<'MAKE'
+#!/bin/bash
+out=${TI_ENGINE_BIN:-bin/ti-engine}
+mkdir -p "$(dirname "$out")"
+echo engine >"$out"
+MAKE
+chmod +x "$work/engine-make"
+cp "$work/engine-make" "$work/build-tools/make"
 cat >"$work/build-tools/go" <<'GO'
 #!/bin/bash
 while test "$1" != -o; do shift; done
@@ -1056,7 +1064,7 @@ test ! -e "$BUILD_OUTPUT/BUILD" || echo visible >"$BUILD_OUTPUT/observed"
 exit 1
 MAKE
   else
-    printf '#!/bin/bash\nmkdir -p bin\necho engine >bin/ti-engine\n' >"$work/build-tools/make"
+    cp "$work/engine-make" "$work/build-tools/make"
   fi
   set +e
   FAIL_GO_BUILD=1 PATH="$work/build-tools:$PATH" bash -e "$work/build-repo/deploy/build-engine.sh" --out "$BUILD_OUTPUT" >"$work/build-out" 2>&1

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -123,6 +124,9 @@ type hostGateway struct {
 	SessionNotices         []gatewaySessionNotice `json:"session_notices,omitempty"`
 	delivered
 	Since *time.Time `json:"logged_out_since,omitempty"`
+	// IBKRUnreachable keeps the guarded remedy for this incident across
+	// journal rotation (docs/manual/server.md, "The Gateway is logged out").
+	IBKRUnreachable bool `json:"ibkr_unreachable,omitempty"`
 	// Resolving is set when the Gateway has recovered but a channel has not yet
 	// taken the resolution: the next firing retries it and does not read the
 	// receipts that remain as an outage still open.
@@ -163,8 +167,9 @@ func loadHostGateway(path string) (hostGateway, error) {
 // from the first firing that saw it, from the end of a restart window it was
 // seen in, or from the end of IBKR's reset night after a reset wait; it
 // pages once the time passes gatewayPagesAfter outside a window, and is
-// reminded under the paging policy no more often than gatewayRemindEvery
-// (or its escalation period, if longer). A completed login newer than the
+// reminded from each channel's saved delivery after gatewayRemindEvery
+// (or its escalation period, if longer). Unsaved deliveries may repeat
+// at every firing. A completed login newer than the
 // outage's start resolves the page and forgets it, so the next outage pages
 // anew (docs/manual/server.md, "The Gateway is logged out").
 func (target gatewayTarget) step(path string, check gatewayChecker, sample func() (gatewayUnitSample, error), host string, sched gatewaySchedule, window func() time.Time, unitState string, note func(string), senders []sender, setAside []channelFault, clock func() time.Time, policy *pagingPolicy) (retErr error) {
@@ -264,14 +269,14 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// page or reminder earlier. The escalation clock is not evidence of a
 	// step: inside a scheduled IBKR window the paging policy sets it to the
 	// window's end, ahead of the clock by design (alerts-and-dashboard.md,
-	// "Paging invariant"); it moves only with a start ahead of the clock. The
+	// "Paging invariant"). Only a future start moves it here. The
 	// note says how far the furthest was ahead: the clock stepped back by at
 	// least that much.
 	gkey := report.GatewayKey(target.scope(host))
 	escalationKey := channelKey("escalation", gkey)
+	var movedDeliveries []string
 	var startAhead, ahead time.Duration
-	// A start ahead of the clock is moved to the clock below, a start that
-	// was never saved, so it does not count as saved.
+	// A corrected start counts only once a write includes the correction.
 	savedStart := h.Since != nil && !h.Since.After(now)
 	if h.Since != nil && h.Since.After(now) {
 		startAhead = h.Since.Sub(now)
@@ -284,6 +289,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		if _, alert, _ := strings.Cut(k, "|"); alert == gkey && k != escalationKey && at.After(now) {
 			ahead = max(ahead, at.Sub(now))
 			sent[k] = now
+			if seen[k] {
+				movedDeliveries = append(movedDeliveries, k)
+			}
 		}
 	}
 	if ahead > 0 && note != nil {
@@ -297,12 +305,22 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		t := now
 		h.Since = &t
 	}
+	// Every write, including the session cursor's, saves the corrected
+	// clocks (docs/manual/server.md, "After a clock step").
+	recorded := false
 	record := func() error {
-		raw, err := json.Marshal(hostGateway{delivered: deliveredOf(seen, sent, repeats, nil), Since: h.Since, Resolving: h.Resolving, Restarts: h.Restarts, Baseline: h.Baseline, Quiet: h.Quiet, StartFailing: h.StartFailing, RestartOnly: h.RestartOnly, Held: h.Held, SessionNotifiedThrough: h.SessionNotifiedThrough, SessionNotices: h.SessionNotices})
+		state := h
+		state.delivered = deliveredOf(seen, sent, repeats, nil)
+		raw, err := json.Marshal(state)
 		if err != nil {
 			return err
 		}
-		return writeAtomic(path, raw)
+		if err := writeAtomic(path, raw); err != nil {
+			return err
+		}
+		recorded = true
+		savedStart = h.Since != nil
+		return nil
 	}
 	// Notice faults must not prevent logout detection or recovery (server.md,
 	// "When another login takes the Gateway's session").
@@ -340,9 +358,9 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if !skipped && !out && open && (h.Since == nil || ev.ahead != "" || ev.recoveredAt.Before(*h.Since)) {
 		out = true
 		if ev.ahead != "" {
-			said = ev.ahead + " (after a clock step); it cannot close the outage, still treated as logged out. " + said
+			said = ev.ahead + " (after a clock step); it cannot close the outage. " + said
 		} else {
-			said = "no completed login or restored link newer than the outage's start is in the journals (the evidence may have rotated away); still treated as logged out. " + said
+			said = "no completed login or restored link newer than the outage's start is in the journals (the evidence may have rotated away); the outage remains open. " + said
 		}
 		if h.Since == nil {
 			t := now
@@ -366,6 +384,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			h.Held = nil
 		}
 		h.Since, h.RestartOnly = nil, false
+		h.IBKRUnreachable = false
 		delete(sent, channelKey("escalation", key))
 		delete(sent, channelKey("observed", key))
 		if !deliveredAnywhere(seen, key) {
@@ -381,11 +400,18 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		h.Since = &t
 		h.RestartOnly = !ev.out && restartOut
 	}
+	// Only IBC logout evidence can bring back the restart instruction during
+	// an open incident (docs/manual/server.md, "Gateway healer").
+	if ev.ibcOut {
+		h.IBKRUnreachable = false
+	} else if ev.ibkrUnreachable {
+		h.IBKRUnreachable = true
+	}
 	if sent[channelKey("observed", key)].IsZero() {
 		sent[channelKey("observed", key)] = *h.Since
 	}
-	if sent[channelKey("escalation", key)].IsZero() {
-		sent[channelKey("escalation", key)] = *h.Since
+	if sent[escalationKey].IsZero() {
+		sent[escalationKey] = *h.Since
 	}
 	// A failed save fails the firing but cannot withhold a due page
 	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
@@ -411,21 +437,27 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// Only presentation changes for link evidence with a completed IBC login;
 	// the host's incident, routing and clocks stay the same (docs/manual/server.md,
 	// "The Gateway is logged out" and "Gateway healer"; ADR 0019, "Alerting").
-	// The title and its refusal of a hand restart stay while an adapter's loss
-	// is unrestored. The three-hour sentence is said only when a qualifying
-	// three-hour loss establishes the outage at this firing (ev.out); an
-	// incident held open without one says only what is known, that the link
-	// has not been restored, and that the Gateway keeps failing to start when
-	// the restart rule holds it.
-	if ev.ibkrUnreachable {
-		known := "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included)."
-		if !ev.out && restartOut {
-			known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
-		} else if !ev.out {
+	// The title and its refusal of a hand restart stay while the incident is
+	// open and IBC shows no logout. The three-hour sentence is said only when a
+	// qualifying three-hour loss establishes the outage at this firing
+	// (ev.out). The saved remedy alone establishes neither a current loss nor
+	// which adapters are affected, so it says only that the incident is open.
+	if h.IBKRUnreachable {
+		known := "The Gateway incident is still open. IBKR's servers were reported unreachable earlier in it, and this check shows no IBC logout."
+		if restartOut && !ev.ibkrUnreachable && !ev.out {
+			known += " The Gateway keeps failing to start."
+		}
+		if ev.ibkrUnreachable || ev.out {
 			known = "An adapter reports a lost IBKR link that has not been restored."
+			if ev.ibkrUnreachable && ev.out {
+				known = "IBKR's servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows included)."
+			} else if restartOut {
+				known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
+			}
+			known += " The affected accounts' adapters are named in the check evidence below."
 		}
 		a.Title = fmt.Sprintf("%s: IB Gateway is logged in but IBKR's servers are unreachable", host)
-		a.Body = fmt.Sprintf("%s The affected accounts' adapters are named in the check evidence below. Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+
+		a.Body = fmt.Sprintf("%s Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+
 			"Remedy: Do not restart the Gateway or start the affected adapters yourself. The healer may still be on its way to its own adapter start, and an adapter may be handing an order over. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only; inside a scheduled IBKR window, wait for the healer: the adapter waits and the Gateway healer restarts the Gateway when the window ends. The Gateway healer acts only when an adapter stops at the end of a scheduled window, and only on exit 3 with the restart remedy, so no row for this outage means it may not have run. "+
 			"Otherwise stop and tell the developer, and give them the healer's row for this outage. The check said: %s",
 			known, h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
@@ -450,11 +482,19 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	if ev.resetEnd.After(grace) {
 		grace = ev.resetEnd
 	}
-	// An outage start that was never saved restarts at every firing, so its
-	// ten minutes can never pass: it pages at once instead, fail closed
-	// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
-	uncounted := saveErr != nil && !savedStart
-	if !ev.resetWait && (sched.inWindow(now) || (!uncounted && now.Sub(grace) < gatewayPagesAfter)) {
+	// A new or corrected start that cannot be saved restarts at every
+	// firing. A moved delivery can also prove logout grace passed before
+	// the clock stepped back. During reset night the same key can mean
+	// an immediate reset notice, so its timestamp alone cannot prove that
+	// (server.md, "After a clock step"; ADR 0019, "Alerting").
+	if recorded || h.Resolving {
+		movedDeliveries = nil
+	}
+	pagedAfterGrace := slices.ContainsFunc(movedDeliveries, func(k string) bool {
+		return resetNightEnd(h.Sent[k].In(sched.loc)).IsZero()
+	})
+	waitForGrace := savedStart && !pagedAfterGrace && now.Sub(grace) < gatewayPagesAfter
+	if !ev.resetWait && (sched.inWindow(now) || waitForGrace) {
 		if policy != nil {
 			_, _, _, policyErr := policy.routeAndCancel(senders, a, seen, sent, now, gatewayRemindEvery)
 			retErr = errors.Join(retErr, policyErr)
@@ -484,7 +524,18 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		forgetAlert(key, keep, seen, sent, repeats)
 		h.Resolving = false
 	}
-	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, record, policy)
+	every := gatewayRemindEvery
+	delayPassed := !savedStart || slices.Contains(movedDeliveries, channelKey("pushover", key))
+	if delayPassed && policy != nil && policy.after > 0 {
+		// Waive only the initial delay. Preserve the reminder interval,
+		// quiet windows and other incidents' routing (alerts-and-dashboard.md,
+		// "Paging invariant").
+		every = max(every, policy.after)
+		immediate := *policy
+		immediate.after = 0
+		policy = &immediate
+	}
+	err = deliver(senders, a, seen, sent, repeats, now, every, record, policy, movedDeliveries...)
 	return errors.Join(retErr, err, record())
 }
 

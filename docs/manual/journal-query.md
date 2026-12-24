@@ -59,7 +59,7 @@ in place of recorded values.
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
 | `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, a split and its cash in lieu move it as the engine does, and a Turtle delisting closes it (below) |
 | `reconcile` | whether the fills agree with the account snapshots recorded in the journal; it fails, rather than report a clean result, when the log is empty or has a torn (uncommitted) tail, any journal compared nothing, fills came after an account's last snapshot (`-allow-trailing-fills` accepts those), or the selection holds a fill the engine refused, which it never reconciles. This is not the engine's morning reconciliation; the [glossary](glossary.md) ("Reconciled, reconciliation") tells the three apart |
-| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. It shows requested actions, including refused instructions. A clearance the engine marked refused (from rules 1.43.0) reads `refused, not cleared` ([Refused reports](#refused-reports)). Beyond that it gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
+| `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and run approvals, with the approver, the previous log (or `first run, no previous log`), the latch or an IRA's rebalance in progress, the incident cleared or carried, and any starting book stated. It shows requested actions, including refused instructions. A clearance the engine marked refused (from rules 1.43.0) reads `refused, not cleared` ([Refused reports](#refused-reports)). Beyond that it gives no acceptance verdict or effective switch state and omits acknowledgements ([Checking the switch](operator.md#checking-the-switch)) |
 
 Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `-to 2026-12-31` (UTC dates, both ends inclusive of the whole day) and
@@ -227,6 +227,14 @@ explanation, such as `line 2: invalid record payload (withheld)`.
 to read the original report privately ([Refused reports](#refused-reports)).
 A refused broker snapshot or reconciliation [stops the engine](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
 Neither the engine nor the adapter will start on that log.
+Under `-account`, `refusals` lists a refused broker snapshot or
+reconciliation by the `account_id` its input names, even when the rest of
+that input is invalid, and never as the journal's own account. When the
+account cannot be read for certain (the input states no `account_id`,
+states it twice in any letter case, or states it as anything but a
+non-empty string), the row is kept under every `-account` filter, since it
+may be any account's. Either way its account cell still reads
+`(withheld)`, so read the account from the file's own line.
 
 Why was an order not sent, and did the engine change state?
 

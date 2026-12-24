@@ -185,11 +185,27 @@ class ReadingTests(unittest.TestCase):
                 self.assertEqual((payload["net_liquidation"], payload["excess_liquidity"]), (float(net), -100.0))
 
     # -- what is not -------------------------------------------------------
+    def test_either_sign_at_the_unset_threshold_blocks_a_margin_reading(self):
+        loop = self.started()
+        for n, (net, excess) in enumerate((("1.7E308", "100"), ("-1.7E308", "100"),
+                                           ("200", "1.7E308"), ("200", "-1.7E308"),
+                                           ("200", "1.699999999999999999999999999999E308"),
+                                           ("200", "1.699999999999999999E308"), ("-1.699999999999999999E308", "100"),
+                                           ("1E-400", "100"), ("200", "-1E-400"), ("1.4E-323", "2.6E-324"))):
+            with self.subTest(net=net, excess=excess):
+                self.fake.summary = [(ACCOUNT, "NetLiquidation", net, "USD"), (ACCOUNT, "ExcessLiquidity", excess, "USD")]
+                asked = self.asked()
+                self.at(loop, 10, 5 * n)
+                self.assertEqual(self.asked(), asked + 2)
+                self.assertEqual(self.sent(), [])
+
     def test_a_non_finite_margin_ratio_misses_only_that_tick(self):
         loop = self.started()
         for n, (net, excess, why) in enumerate((("1E-307", "-100", "ExcessLiquidity its ratio"),
                                                  ("1E-307", "100", "ExcessLiquidity its ratio"),
-                                                 ("1E-400", "1", "NetLiquidation positive but zero"))):
+                                                 # values.is_unset_figure refuses a non-zero figure below a
+                                                 # normal float as it is read, before the margin check sees it.
+                                                 ("1E-400", "1", "IBKR did not give both values in full"))):
             with self.subTest(net=net, excess=excess):
                 self.fake.summary = [(ACCOUNT, "NetLiquidation", net, "USD"), (ACCOUNT, "ExcessLiquidity", excess, "USD")]
                 with self.assertLogs("ibkr", level="WARNING") as log:

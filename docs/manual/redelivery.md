@@ -406,6 +406,15 @@ and after a crash.
   - `test_a_changed_retry_under_a_pending_id_is_refused_and_the_original_settled`:
     a changed copy under the waiting input's ID is refused; the original's
     reply is asked for and its order sent once.
+- `adapter/ibkr/tests/test_scenarios.py`, `ReplyLostTests`, with the real
+  engine and adapter: the engine commits Monday's close and the socket closes
+  before the adapter reads a byte of the reply; the engine is then killed and
+  resumed from its log, and the adapter started again. Started the same
+  morning, it asks again and hands the order to IBKR once, and a further
+  start sends nothing more (`test_5a_...`; `test_5c_...` the same with the
+  engine that lost the reply still running); started the next morning, the
+  order keeps its original recorded date, so it is retired `session over`
+  and never sent (`test_5b_...`).
 
 ## What can go wrong, and what the program does then
 

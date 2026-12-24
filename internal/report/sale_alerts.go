@@ -1,6 +1,7 @@
 package report
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -402,6 +403,11 @@ const (
 	// the tool refuses the flag and carries the attempt itself, unless the
 	// adapter's settlement takes the attempt back (restart.ReadEndState).
 	attemptSpent attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it and refuses the flag. Only if you also give -never-sent, and it settles this very sale as never sent, add -sale-attempted after all."
+	// attemptHeld is for an incident's sale whose attempt stays spent for the
+	// rest of the log (incidentSale.held): no settlement takes it back, so
+	// the tool refuses the flag even with -never-sent
+	// (restart.ReadEndState).
+	attemptHeld attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it and refuses the flag. A sale of this incident may have reached IBKR, so the attempt stays spent even with -never-sent: leave the flag out then too."
 	// attemptNotIncidents is for any other sale: the flag would state an
 	// incident's sale, and the tool refuses it on a log that ended Normal.
 	attemptNotIncidents attemptAdvice = "In that command leave -sale-attempted out: the flag states an incident's one sale back to 98%, and this is not an incident's sale."
@@ -417,6 +423,19 @@ type incidentSale struct {
 	attempted   bool
 	order       string // the client order ID of the attempt this log planned
 	retirements restart.SaleRetirements
+	// refused holds the orders a retirement the log marks refused names:
+	// no later retirement of them takes the attempt back. held is set once
+	// the attempt's own retirement is so refused: that sale may have reached
+	// the venue, so the attempt stays spent whatever becomes of a later sale
+	// (restart.ReadEndState; ADR 0019, amended 2026-10-15).
+	refused map[string]bool
+	held    bool
+	// sales are the incident's sales this log planned; passed those whose
+	// retirement the log or the engine's rule refused and that no applied
+	// retirement has counted since (counted). The next sale planned spends
+	// the attempt for each one passed: it may have reached the venue
+	// (restart.ReadEndState, countPassed; ADR 0019, amended 2026-10-15).
+	sales, passed, counted map[string]bool
 }
 
 // approved takes the incident the run's approval carries in force. An
@@ -442,11 +461,46 @@ func (i *incidentSale) opened(recordID string) {
 // planned and withheld record an attempt of the incident's sale, and retired
 // takes back the one this log planned, when the engine applies the retirement
 // (targetweight.RetirementVerdict): any other leaves it spent (fail closed,
-// AGENTS.md).
+// AGENTS.md). Rules 1.41.0 and earlier could plan a later sale after a
+// refused retirement (targetweight.RulesVersion), so a sale planned after one
+// leaves the attempt spent for the rest of the log, whatever becomes of the
+// later sale, as the operator tool reads it (restart.ReadEndState).
 func (i *incidentSale) planned(p event.OrderPlannedPayload) {
 	if p.Sale != (event.SaleFigures{}) && i.id != "" && p.Tag == i.id {
+		for id := range i.passed {
+			if id != p.ClientOrderID {
+				i.count(id)
+				i.held = true
+			}
+		}
 		i.attempted, i.order = true, p.ClientOrderID
+		if i.sales == nil {
+			i.sales = map[string]bool{}
+		}
+		i.sales[p.ClientOrderID] = true
 	}
+}
+
+// refuse records that a retirement of the incident's sale id retired
+// nothing, unless an applied retirement counted the sale already.
+func (i *incidentSale) refuse(id string) {
+	if !i.sales[id] || i.counted[id] {
+		return
+	}
+	if i.passed == nil {
+		i.passed = map[string]bool{}
+	}
+	i.passed[id] = true
+}
+
+// count records that the incident's sale id is retired, and no longer
+// passed.
+func (i *incidentSale) count(id string) {
+	delete(i.passed, id)
+	if i.counted == nil {
+		i.counted = map[string]bool{}
+	}
+	i.counted[id] = true
 }
 
 func (i *incidentSale) withheld(p event.SaleWithheldPayload) {
@@ -456,8 +510,50 @@ func (i *incidentSale) withheld(p event.SaleWithheldPayload) {
 }
 
 func (i *incidentSale) retired(inputID string, p event.OrderRetiredPayload) {
-	if i.retirements.Retire(inputID, p) && i.attempted && p.ClientOrderID == i.order {
+	id := p.ClientOrderID
+	if i.refused[id] {
+		i.refuse(id)
+		if i.attempted && id == i.order {
+			i.held = true
+		}
+		return
+	}
+	if i.held {
+		return
+	}
+	if !i.retirements.Retire(inputID, p) {
+		i.refuse(id)
+		return
+	}
+	if i.sales[id] {
+		i.count(id)
+	}
+	if i.attempted && id == i.order {
 		i.attempted, i.order = false, ""
+	}
+}
+
+// refusedRetirement takes retirement e, which the log marks refused: it
+// retired nothing, whatever its schema version, and no later retirement of
+// its order takes the attempt back, as restart.ReadEndState reads it (ADR
+// 0027, note of 2026-12-17). One whose order ID does not decode may be the
+// attempt's, and the tool refuses the log at it, so no later retirement takes
+// the attempt back (fail closed, AGENTS.md).
+func (i *incidentSale) refusedRetirement(e event.Envelope) {
+	var named struct {
+		ClientOrderID string `json:"client_order_id"`
+	}
+	if json.Unmarshal(e.Payload, &named) != nil {
+		i.held = true
+		return
+	}
+	if i.refused == nil {
+		i.refused = map[string]bool{}
+	}
+	i.refused[named.ClientOrderID] = true
+	i.refuse(named.ClientOrderID)
+	if i.attempted && named.ClientOrderID == i.order {
+		i.held = true
 	}
 }
 
@@ -468,6 +564,8 @@ func (i *incidentSale) adviceFor(tag string) attemptAdvice {
 	switch {
 	case i.id == "" || tag != i.id:
 		return attemptNotIncidents
+	case i.attempted && i.held:
+		return attemptHeld
 	case i.attempted:
 		return attemptSpent
 	}

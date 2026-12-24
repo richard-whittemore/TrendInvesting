@@ -8,6 +8,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // JournalAlerts returns every alert an account's journal raises by itself,
@@ -41,10 +42,18 @@ func JournalAlertsForDashboard(envelopes []event.Envelope, entries []journal.Ent
 // journalReports holds the order reader's verdicts for sale alerts.
 // An unreadable log has no order list or unread reports. Only entries
 // explicitly accepted before the reader stopped can count (ADR 0015).
+//
+// refusals, misplaced and unreadableID are the log's refusal marks as the
+// operator tool reads them (journal.Refusals, restart.MisplacedRefusalMarks),
+// so a retirement counts on a page exactly where the tool counts it, even
+// past a damaged mark the order reader stops at.
 type journalReports struct {
-	accepted   map[int]bool
-	unread     []UnreadReport
-	unreadable error
+	accepted     map[int]bool
+	unread       []UnreadReport
+	unreadable   error
+	refusals     map[int]journal.Refusal
+	misplaced    map[string]error
+	unreadableID error
 }
 
 // journalAlerts builds the shared list in delivery order (ADR 0019,
@@ -60,7 +69,9 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 	if reporter && unreadable != nil {
 		return nil, nil, unreadable
 	}
-	out, err := alerts(envelopes, instance, reporter, journalReports{accepted: accepted, unread: unread, unreadable: unreadable})
+	misplaced, unreadableID := restart.MisplacedRefusalMarks(entries)
+	out, err := alerts(envelopes, instance, reporter, journalReports{accepted: accepted, unread: unread, unreadable: unreadable,
+		refusals: journal.Refusals(entries), misplaced: misplaced, unreadableID: unreadableID})
 	if err != nil {
 		return nil, nil, err
 	}

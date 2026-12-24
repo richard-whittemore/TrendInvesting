@@ -19,9 +19,11 @@ LDFLAGS = -X github.com/richard-whittemore/TrendInvesting/internal/buildinfo.Ver
 build:
 	go build -ldflags "$(LDFLAGS)" ./...
 
-# The engine binary, stamped. deploy/build-engine.sh builds the server's copy.
+# The engine binary, stamped, at bin/ti-engine. deploy/build-engine.sh builds
+# the server's copy through this target and names its own output in
+# TI_ENGINE_BIN, which the shell expands, so make never reads the path.
 engine:
-	go build -ldflags "$(LDFLAGS)" -o bin/ti-engine ./cmd/engine
+	go build -ldflags "$(LDFLAGS)" -o "$${TI_ENGINE_BIN:-bin/ti-engine}" ./cmd/engine
 
 # The one engine in dry-run over a synthetic SPY series, its decision log,
 # and its durable log replayed byte for byte (scripts/demo-boost-dry-run.sh).

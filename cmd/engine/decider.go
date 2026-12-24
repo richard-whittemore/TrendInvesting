@@ -65,7 +65,7 @@ type decisionsPayload struct {
 // engine.Apply — still mutating the journal.Recorder engine wraps — after
 // transport.Server has told the connection the decision was abandoned, and
 // even after Server.ServeContext has returned control to run. Reading
-// recorder.Entries()/Header() at that point, or admitting a further
+// recorder.Header()/WriteJournal() at that point, or admitting a further
 // decision as though nothing had happened, would race that goroutine or
 // finalise a journal it might still be appending to.
 //

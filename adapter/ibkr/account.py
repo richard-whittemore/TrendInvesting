@@ -27,7 +27,7 @@ from connection import ACCOUNT_VALUES_ASKED, CODE_ACCOUNT_UNSUBSCRIBED, NotConne
 from masking import mask_accounts
 from orders import names_an_account
 from spelling import engine_symbol
-from values import to_decimal
+from values import is_unset_figure, to_decimal
 
 NET_LIQUIDATION = "NetLiquidation"
 TOTAL_CASH = "TotalCashValue"
@@ -62,7 +62,8 @@ def account_tags(config):
 # book is in US dollars only (ADR 0019: values are exact decimals with
 # their currency), so cash held in any other currency is a balance it
 # cannot represent: a non-zero ledger row in another currency, or one that
-# is not a number, makes the total cash unreadable, never a guessed sum.
+# is unset or not a number, makes the total cash unreadable, and with it
+# any settled cash reported, never a guessed sum.
 CASH_LEDGER = ("CashBalance", "TotalCashBalance")
 # IBKR's pseudo-currency label for a ledger row's base-currency total.
 BASE_LABEL = "BASE"
@@ -145,8 +146,13 @@ class AccountValues:
         self.ended = False
         self.error = None  # (code, message)
         self._rows = {}  # key -> {currency: Decimal}
-        self._invalid = set()  # keys with a row that is not a number or conflicts
+        self._invalid = set()  # keys with an unreadable or conflicting row
         self.foreign_cash = ()  # currencies of cash held other than the balances' (set by balances())
+        # Per cash balance read: the ledger's currencies foreign to its own
+        # (set by balances()).
+        self.foreign_by_balance = {}
+        # The cash balances read in full that the ledger made invalid (set by balances()).
+        self.taken_by_ledger = frozenset()
 
     @property
     def answered(self):
@@ -191,11 +197,19 @@ class AccountValues:
         one download leaves the key invalid: one download has one cutoff,
         and nothing tells which of two figures IBKR meant as of it (ADR
         0019: inconsistent evidence is unverifiable), so the balance is
-        unread, never the later or the earlier figure.
+        unread, never the later or the earlier figure. A row whose currency
+        is not a string with more than spaces leaves the key invalid too:
+        nothing tells what its amount is expressed in.
         """
+        if not isinstance(currency, str) or not currency.strip():
+            self._invalid.add(key)
+            return
         try:
             amount = to_decimal(value, key)
         except ValueError:
+            self._invalid.add(key)
+            return
+        if is_unset_figure(amount):
             self._invalid.add(key)
             return
         rows = self._rows.setdefault(key, {})
@@ -208,14 +222,16 @@ class AccountValues:
 
         Each balance is IBKR's one row in the account's base currency (a
         real currency, not BASE). Every row received for the tag is
-        validated, not only the one taken: a tag with a row that is not a
-        number, a row restated with another amount, rows in two real
+        validated, not only the one taken: a tag with an unset or nonnumeric
+        row, a row restated with another amount, rows in two real
         currencies (ambiguous), a BASE row that disagrees with the
         base-currency row, or no real currency at all is invalid. The total
-        cash is also invalid when the cash ledger shows cash held in a
-        currency other than the balances' (foreign_cash names them) or a
-        ledger row that is not a number (see CASH_LEDGER). A tag with no row
-        is in neither: it is missing.
+        cash and the settled cash are both invalid, whichever of them was
+        read, when the cash ledger shows non-zero cash in a currency other
+        than either one's own (foreign_cash names them all, foreign_by_balance
+        each one's) or has a row that cannot be read (see CASH_LEDGER; ADR
+        0019): settled cash is never left readable beside cash the engine
+        cannot represent, even with no total read. A tag with no row is in neither: it is missing.
         """
         balances, invalid = {}, set()
         extra = tuple(t for t in self.tags if t not in SUMMARY_TAGS)
@@ -235,20 +251,27 @@ class AccountValues:
                 invalid.add(tag)
                 continue
             balances[tag] = Money(amount, currency)
-        cash = balances.get(TOTAL_CASH)
-        if cash is not None:
-            foreign = sorted({c for key in CASH_LEDGER for c, v in self._rows.get(key, {}).items()
-                              if c not in (cash.currency, BASE_LABEL) and v != 0})
-            self.foreign_cash = tuple(foreign)
-            if foreign or any(key in self._invalid for key in CASH_LEDGER):
-                del balances[TOTAL_CASH]
-                invalid.add(TOTAL_CASH)
-                # Settled cash is a cash total too: with cash held in another
-                # currency, or a ledger row that cannot be read, it is no
-                # more readable than the total (ADR 0019).
-                if SETTLED_CASH in balances:
-                    del balances[SETTLED_CASH]
-                    invalid.add(SETTLED_CASH)
+        # The cash ledger is judged against each cash balance read in its own
+        # currency, so neither is left readable beside cash in a currency
+        # other than its own (ADR 0019). _add keeps only string currencies.
+        self.foreign_by_balance = {
+            tag: tuple(sorted({c for key in CASH_LEDGER for c, v in self._rows.get(key, {}).items()
+                               if c not in (balances[tag].currency, BASE_LABEL) and v != 0}))
+            for tag in (TOTAL_CASH, SETTLED_CASH) if tag in balances}
+        foreign = sorted({c for cs in self.foreign_by_balance.values() for c in cs})
+        self.foreign_cash = tuple(foreign)
+        taken = set()
+        if foreign or any(key in self._invalid for key in CASH_LEDGER):
+            # Settled cash is a cash total too: with cash held in another
+            # currency, or a ledger row that cannot be read, it is no more
+            # readable than the total, whether or not the total itself was
+            # read (ADR 0019).
+            for tag in (TOTAL_CASH, SETTLED_CASH):
+                if tag in balances:
+                    del balances[tag]
+                    invalid.add(tag)
+                    taken.add(tag)
+        self.taken_by_ledger = frozenset(taken)
         return balances, invalid
 
 

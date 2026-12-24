@@ -3,6 +3,7 @@ package journalquery_test
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -348,45 +349,86 @@ func TestANestedKeyStatedTwiceIsRefused(t *testing.T) {
 	}
 }
 
+// growthOf is how many times longer load takes on the input of 8n keys than
+// on the input of n. Each input is built before any timing starts, so only
+// load is timed. A wall-clock ceiling fails on a slow or loaded runner; a
+// ratio does not, and it still separates a linear check (about 8) from a
+// quadratic one (about 64). The two sizes are timed in turn, five times each,
+// and the fastest of each kept, so a burst of runner load slows both or
+// neither. A measurement over linearGrowthLimit is taken again, up to three
+// times, and the lowest kept: load spikes come and go, a quadratic read's
+// growth does not. It also returns how many measurements it took.
+func growthOf(t *testing.T, n int, input func(keys int) []byte, load func(raw []byte)) (growth float64, attempts int) {
+	t.Helper()
+	smallRaw, largeRaw := input(n), input(8*n)
+	timed := func(raw []byte) time.Duration {
+		start := time.Now()
+		load(raw)
+		return time.Since(start)
+	}
+	growth = math.Inf(1)
+	for attempt := range 3 {
+		attempts++
+		small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+		for range 5 {
+			small = min(small, timed(smallRaw))
+			large = min(large, timed(largeRaw))
+		}
+		ratio := float64(large) / float64(max(small, time.Microsecond))
+		t.Logf("attempt %d: eight times the keys took %.1f times as long", attempt+1, ratio)
+		growth = min(growth, ratio)
+		if growth <= linearGrowthLimit {
+			break
+		}
+	}
+	return growth, attempts
+}
+
+// linearGrowthLimit is the most growthOf may report for a check to count as
+// linear: three times the linear ratio, well short of the quadratic one.
+const linearGrowthLimit = 24
+
+// distinctKeys is n distinct keys, each followed by a comma.
+func distinctKeys(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, `"k%d":0,`, i)
+	}
+	return b.String()
+}
+
 // TestALargeObjectIsCheckedForRepeatsInLinearTime: the repeated-key check
-// reads a first line of 200,000 distinct keys, well inside the journal's
-// line limit, in about the time it takes to decode it, so a damaged file is
-// refused or read promptly rather than stalling a view
+// reads a first line of many distinct keys in time linear in their number, so
+// a damaged file is refused or read promptly rather than stalling a view
 // (docs/manual/journal-query.md, "Refused reports").
 func TestALargeObjectIsCheckedForRepeatsInLinearTime(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("{")
-	for i := range 200_000 {
-		if i > 0 {
-			b.WriteString(",")
-		}
-		fmt.Fprintf(&b, `"k%d":0`, i)
-	}
-	b.WriteString("}\n")
-	start := time.Now()
-	_, _ = journalquery.Load("journal", []byte(b.String()))
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("checking 200,000 keys took %v, want well under 10s", took)
+	growth, _ := growthOf(t, 6_250, func(n int) []byte {
+		return []byte("{" + strings.TrimSuffix(distinctKeys(n), ",") + "}\n")
+	}, func(raw []byte) {
+		_, _ = journalquery.Load("journal", raw)
+	})
+	if growth > linearGrowthLimit {
+		t.Errorf("eight times the keys took %.1f times as long, want under %d (linear)", growth, linearGrowthLimit)
 	}
 }
 
 // TestARecordLineIsCheckedForRepeatsInLinearTime: a record line, or its
-// envelope, of 200,000 distinct keys is read as promptly as a header of them
-// (docs/manual/journal-query.md, "Refused reports").
+// envelope, of many distinct keys is read in time linear in their number, as
+// a header of them is (docs/manual/journal-query.md, "Refused reports").
 func TestARecordLineIsCheckedForRepeatsInLinearTime(t *testing.T) {
-	var keys strings.Builder
-	for i := range 200_000 {
-		fmt.Fprintf(&keys, `"k%d":0,`, i)
-	}
 	head, line, _ := strings.Cut(string(build(t, wireInput())), "\n")
-	for name, mutated := range map[string]string{
-		"line":     strings.Replace(line, "{", "{"+keys.String(), 1),
-		"envelope": strings.Replace(line, `"envelope":{`, `"envelope":{`+keys.String(), 1),
+	for name, mutate := range map[string]func(keys string) string{
+		"line":     func(keys string) string { return strings.Replace(line, "{", "{"+keys, 1) },
+		"envelope": func(keys string) string { return strings.Replace(line, `"envelope":{`, `"envelope":{`+keys, 1) },
 	} {
-		start := time.Now()
-		_, err := journalquery.Load("journal", []byte(head+"\n"+mutated))
-		if took := time.Since(start); took > 10*time.Second {
-			t.Errorf("%s: checking 200,000 keys took %v, want well under 10s", name, took)
+		var err error
+		growth, _ := growthOf(t, 6_250, func(n int) []byte {
+			return []byte(head + "\n" + mutate(distinctKeys(n)))
+		}, func(raw []byte) {
+			_, err = journalquery.Load("journal", raw)
+		})
+		if growth > linearGrowthLimit {
+			t.Errorf("%s: eight times the keys took %.1f times as long, want under %d (linear)", name, growth, linearGrowthLimit)
 		}
 		if err != nil {
 			t.Errorf("%s: %v, want the journal read", name, err)

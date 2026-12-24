@@ -33,11 +33,12 @@ Do the owner steps in part A that are **[NOW]** first: they take the longest
 
 ## Safety rules that apply to every step
 
-- **The program never handles your IBKR login.** The username and password go
-  only into IB Gateway's login screen (on the Mac mini) or into the
-  root-only file `/etc/trend-investing/ibkr-login-joint.env` on the server (ADR
-  0025 point 6). Never paste them into an issue, a pull request, a chat with
-  an agent, a shell command line or a screenshot.
+- **The engine and adapter never handle your IBKR login** (ADR 0025, point 6).
+  On the Mac mini, enter it in IB Gateway's login screen. On the server,
+  run `sudo ti-secrets edit ibkr-login-joint.env` and enter the paper
+  credentials only in the editor (A3, ADR 0028). Never paste them into an
+  issue, a pull request, a chat with an agent, a shell command line or a
+  screenshot.
 - **This repository is public.** Your paper account number (it begins `DU`;
   this document calls it "your paper account (DU…)") is written only on the
   machine that runs the test, never in a file under version control, a
@@ -71,7 +72,7 @@ alternative for a first look. The trade-offs:
 | Counts as the ADR 0025 point 5 coverage test | Yes, if it ran on the pinned Gateway (10.50.1f) and the pinned API (10.51.01) | No: it proves the order path, not that IBKR's execution history covers the nightly restart on the pinned versions. That test must be repeated on the server |
 | Cost and effort | Needs the instance (a purchase only you make) and the setup in the Lightsail runbook, including Tailscale | Nothing to buy; no firewall or Tailscale to set up |
 | Weekly phone approval (2FA) | The Gateway logs out each Sunday and sends a prompt to your phone | Same prompt, and the Mac must not sleep: a sleeping Mac drops the link mid-session |
-| Credentials | Root-only file on the server, handed to the Gateway only, rendered into a memory-only directory (`deploy/libexec/render-ibc-config.sh`) | Typed into Gateway's login screen each time; keep it off the iCloud-synced Desktop |
+| Credentials | Encrypted on disk. Only the Gateway gets the login, in memory (`deploy/libexec/render-ibc-config.sh`) | Typed into Gateway's login screen each time; keep it off the iCloud-synced Desktop |
 | Where the account number goes | `/etc/trend-investing/`, root-owned | A local file outside the repository checkout and outside any synced folder |
 
 **Recommendation:** use the server if it exists by the time the second half
@@ -111,10 +112,28 @@ Your IBKR paper account has its own username and password, separate from your
 live ones (IBKR sends them when the paper account is opened; they are shown
 in Account Management).
 
+For this test use Boost's joint paper login and account file. The
+Traditional IRA has its own. On the server, `ti-secrets` edits a temporary
+copy in memory and saves it encrypted on disk with the suffix `.gpg`
+(`deploy/secrets.sh`, ADR 0028).
+
+| Setting | File name for `ti-secrets` | Units that use it | Edit on the server |
+| --- | --- | --- | --- |
+| Boost's joint paper login and API settings | `ibkr-login-joint.env` | `ti-gateway` | `sudo ti-secrets edit ibkr-login-joint.env` |
+| Boost account number (`IBKR_ACCOUNT_BOOST`) | `accounts/boost.env` | `ti-adapter-boost` and `ti-flex@boost` | `sudo ti-secrets edit accounts/boost.env` |
+| Massive key (A6) and Boost Flex token and query IDs (B4) | `secrets.env` | `ti-data` and `ti-data@trad-ira` get the key. `ti-flex@boost` reads the Flex settings. | `sudo ti-secrets edit secrets.env` |
+| Traditional IRA paper login and API settings | `ibkr-login-trad-ira.env` | `ti-gateway@trad-ira` | `sudo ti-secrets edit ibkr-login-trad-ira.env` |
+| Traditional IRA account number (`IBKR_ACCOUNT_TRAD_IRA`) and its own Flex token and query IDs | `accounts/trad-ira.env` | `ti-adapter@trad-ira` reads the number. `ti-flex@trad-ira` reads both the number and the Flex settings. | `sudo ti-secrets edit accounts/trad-ira.env` |
+
+Each adapter and Flex reader gets its own `accounts/<instance>.env`.
+Leave any `IBKR_ACCOUNT_*` lines in `secrets.env` empty
+(`deploy/systemd/ti-adapter-boost.service`, `deploy/systemd/ti-adapter@.service`,
+`deploy/systemd/ti-flex@.service`, `adapter/ibkr/flex.py`).
+
 - **Server.** `sudo ti-gateway-login joint` selects Boost's joint paper login.
-  `sudo ti-secrets edit ibkr-login-joint.env`, fill in
-  `TWS_USERID` and `TWS_PASSWORD` with the **paper** username and password,
-  leave `TWS_TRADING_MODE=paper`. Save. Start the Gateway:
+  Run `sudo ti-secrets edit ibkr-login-joint.env`. Fill in
+  `TWS_USERID` and `TWS_PASSWORD` with the **paper** username and password.
+  Leave `TWS_TRADING_MODE=paper`. Save. Start the Gateway:
   `sudo systemctl start ti-gateway`, and approve the IBKR Mobile prompt on
   your phone within three minutes. `journalctl -u ti-gateway -n 50` should
   show a login and no credential. If it will not log in, see
@@ -197,7 +216,7 @@ files never contain it, because the repository is public.
 
 | Where | What | Why |
 | --- | --- | --- |
-| `/etc/trend-investing/accounts/boost.env`, the line `IBKR_ACCOUNT_BOOST=` (use `sudo ti-secrets edit accounts/boost.env`; stored encrypted) | your paper account (DU…), with no quotes and no spaces | The shipped file holds the name only. It is the only file the Boost adapter is given: no other account's number and no alert URL. Do not put the account in `/etc/trend-investing/secrets.env`: no program reads an `IBKR_ACCOUNT_*` line from that file (the IRA lines there are names kept for later engines), so a number there is used by nothing |
+| Run `sudo ti-secrets edit accounts/boost.env` and fill in `IBKR_ACCOUNT_BOOST=` | your paper account number, with no quotes and no spaces | The Boost adapter and Flex reader both read this number (A3). The engine reads its own configuration below. |
 | The Boost engine's paper configuration, `/etc/trend-investing/engines/boost.config`: a copy of the shipped dry-run file with `"mode": "paper"`, `"account_id"` set to your paper account (DU…); the shipped `"warm_up_start": "2025-01-02"` stays | the mode and the account | The engine refuses to start if the mode in this file is not the mode you start it with, or if a paper configuration names an account not beginning `DU`. The file is hashed into the run (ADR 0016), so a change is a new run. `warm_up_start` must lie within Massive's two-year window, or the data job's warm-up cannot fetch the history, unless that history is already recorded: the shipped dry-run file already says 2025-01-02, inside it. 2025-01-02 is the recommended value (your choice: any session inside the window with at least 200 sessions before the first paper day); it stays inside the window until 2 January 2027, and should still work after that while the recordings are kept and no closure you recorded yourself is over two years old. Keeping the shipped value changes the paper configuration's hash only through the mode and account; choosing another date also changes it (`docs/manual/market-data.md`, "The one-time warm-up") |
 | `/etc/trend-investing/engines/boost.env`: set `TI_MODE=paper` | the engine's start mode | It must equal the mode in the configuration |
 | The adapter's configuration, `/etc/trend-investing/adapters/boost.json`: `"mode": "paper"`, `"paper_sending_enabled": true`, `host` 127.0.0.1, `port` 4002, the engine's `client_id` (Boost is 11), the timing values and `con_ids` with SPY's IBKR contract number. No `account_id`: the account comes from `accounts/boost.env` only, and naming it in both places is refused | the adapter's side of the binding | See B2 |
@@ -749,24 +768,23 @@ If unsure, stop for a person.
   starting again. If the message says the original "was never recorded as a
   fill", acknowledging cannot help: reconcile by hand first.
 
-### D4. A trade arrived for an order already closed
+### D4. IBKR reported a trade or a changed status on a closed order
 
 - **What you will see:** the adapter stops (at every start that day, for a
   trade) after IBKR reports a trade or status on an order the program had
   already recorded as cancelled or refused.
 - **What it means:** IBKR's report contradicts the program's record, and the
   engine will not record a contradiction.
-- **What to do:** with the adapter stopped, check the order and its trades
-  in IBKR, then run (replace EXEC_ID, the trade's execution ID from the stop
-  message):
-
-  ```sh
-  python3 adapter/ibkr/relay.py acknowledge-late-fill PENDING_FILE --journal ENGINE_LOG EXEC_ID --after CLIENT_ORDER_ID --reason "what IBKR shows"
-  ```
-
-  The trade is never recorded as a fill. The account then differs from the
-  program's book by that trade's shares; settle it by reconciling
-  (`docs/runbooks/reconciliation.md`).
+- **What to do:** keep the adapter stopped. Match the stop message to the
+  [adapter manual's two procedures](../manual/ibkr-adapter.md#every-stop-and-the-command-that-settles-it)
+  (`adapter/ibkr/reports.py`, `adapter/ibkr/relay.py`).
+  - **Trade ("after the order was recorded as").** Check the trade in IBKR.
+    Use `acknowledge-late-fill` only with that trade's execution ID from the
+    stop message. Never substitute an order ID for `EXEC_ID`. The engine
+    records no fill for the trade, so [reconcile the account](reconciliation.md).
+  - **Status only ("after reporting it").** Leave delivery stopped. Check
+    IBKR's order and execution history and [reconcile the account](reconciliation.md).
+    There is no execution ID. Do not run `acknowledge-late-fill`.
 
 ### D5. The login does not manage the account
 

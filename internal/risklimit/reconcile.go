@@ -459,7 +459,7 @@ func (g *Gate) pend(id string, o reconcile.Outcome, p event.ReconciliationPayloa
 	// buy is withheld while it pends (withheldOnCash).
 	direction := fmt.Sprintf("it is a cash increase of %s %s, like a deposit: this result withholds no buy, and buys are sized from the cash less it until the reader's records explain it, so a credit that is reversed is never invested", event.FormatCents(cash.Residual), r.Currency)
 	if cash.Residual < 0 {
-		direction = fmt.Sprintf("it is a cash decrease of %s %s, like a withdrawal: buys are withheld on the whole account while it pends, so no plan is sized on cash that may not be there, and sells and exits continue", event.FormatCents(-cash.Residual), r.Currency)
+		direction = fmt.Sprintf("it is a cash decrease of %s %s, like a withdrawal: buys are withheld on the whole account while it pends, so no plan is sized on cash that may not be there, and sells and exits continue", formatDecrease(cash.Residual), r.Currency)
 	}
 	// A repeat of a difference already pending is that difference: it is
 	// judged against the first reading's day and decided with it, so its
@@ -748,4 +748,14 @@ func (g *Gate) consequence(id string, r event.ReconciliationResultPayload) Recon
 		out.State, out.StateSchemaVersion = state, state.RecordVersion()
 	}
 	return out
+}
+
+// formatDecrease prints a negative residual of cents as the size of the
+// decrease, in dollars. It splits before negating, so math.MinInt64, whose
+// negation overflows back to itself, prints its true size rather than a
+// negative "decrease" (docs/manual/reconciliation.md, "A deposit or
+// withdrawal you make"). Every other negative residual prints exactly as
+// event.FormatCents of its negation.
+func formatDecrease(residual int64) string {
+	return fmt.Sprintf("%d.%02d", -(residual / 100), -(residual % 100))
 }

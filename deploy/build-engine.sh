@@ -72,8 +72,14 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 rm -f "$out/BUILD" "$out/checksums.txt"
 cd "$repo"
-GOOS=linux GOARCH=$goarch CGO_ENABLED=0 make --no-print-directory engine BUILD_STAMP="$stamp"
-mv bin/ti-engine "$out/ti-engine"
+# The engine is built in a folder of this run's own, never at a path another
+# run shares, so builds for two architectures at once cannot take each
+# other's binary. The folder is inside the destination, so the move is a
+# rename.
+stage=$(mktemp -d "$out/.build.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+TI_ENGINE_BIN="$stage/ti-engine" GOOS=linux GOARCH=$goarch CGO_ENABLED=0 make --no-print-directory engine BUILD_STAMP="$stamp"
+mv "$stage/ti-engine" "$out/ti-engine"
 for tool in reporter:ti-reporter dashboard:ti-dashboard operator:operator journal-query:journal-query gateway-start:ti-gateway-start gateway-heal:ti-gateway-heal universe-rank:universe-rank; do
   GOOS=linux GOARCH=$goarch CGO_ENABLED=0 GOTOOLCHAIN=local go build \
     -ldflags "-X github.com/richard-whittemore/TrendInvesting/internal/buildinfo.Version=$stamp" \

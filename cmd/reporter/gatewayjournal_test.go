@@ -191,3 +191,84 @@ func TestGatewayAdapterStartAndHandshakeRecoveryEvidence(t *testing.T) {
 		})
 	}
 }
+
+// Only IBC's own completion line is a completed login: the whole message,
+// after journalctl's "<time> <host> <ident>[<pid>]: " prefix, is
+// "IBC: Login has completed", optionally after IBC's date and time stamp, the
+// rule the healer applies (docs/manual/server.md, "Gateway healer" and "The
+// Gateway is logged out"). A line that only mentions the phrase is still an
+// IBC event that is not a login, so as the newest event it keeps the
+// logged-out page raised and open (ADR 0019, "Alerting").
+func TestOnlyIBCsWholeCompletionLineIsALogin(t *testing.T) {
+	cases := []struct {
+		name, line string
+		login      bool
+	}{
+		{"quoted mention", `host ibc[1]: waiting for "IBC: Login has completed"`, false},
+		{"negated diagnostic", "host ibc[1]: Login failed: never received IBC: Login has completed", false},
+		{"no IBC prefix", "host ibc[1]: Login has completed", false},
+		{"no message boundary", "host IBC: Login has completed", false},
+		{"timestamped completion", "host ibc[1]: 2026-11-20 13:05:45:805 IBC: Login has completed", true},
+		{"plain completion", "host ibc[1]: IBC: Login has completed", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newStandInGateway(t)
+			g.ibc(stamp(tuesday(13, 0), tc.line))
+			ev, err := gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"})(tuesday(14, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ev.out == tc.login {
+				t.Fatalf("newest IBC event %q: out = %v, want %v (%s)", tc.line, ev.out, !tc.login, ev.said)
+			}
+
+			r := &relay{sent: map[string][]string{}}
+			g.logout()
+			dir := t.TempDir()
+			for _, minute := range []int{0, 5, 10, 15} {
+				if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if gatewayPages(r) != 2 {
+				t.Fatalf("%d pages for a logged-out Gateway, want 1 per channel", gatewayPages(r))
+			}
+			g.ibc(stamp(tuesday(0, 0), ibcRefused), stamp(tuesday(14, 20), tc.line))
+			for _, minute := range []int{20, 25} {
+				if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := 0
+			if tc.login {
+				want = 1
+			}
+			if got := resolvesOf(r); got != want {
+				t.Fatalf("newest IBC event %q: %d resolves of the logged-out page, want %d", tc.line, got, want)
+			}
+		})
+	}
+}
+
+// A line that only mentions the completion phrase after a refused-login reset
+// wait is not a login, so it does not supersede the wait: the grace still
+// counts from the reset night's end (docs/manual/server.md, "The retry is
+// bounded").
+func TestAMentionOfTheCompletionPhraseDoesNotSupersedeAResetWait(t *testing.T) {
+	night := func(h, m int) time.Time { return time.Date(2024, time.January, 3, h, m, 0, 0, newYork) }
+	g := newStandInGateway(t)
+	g.ibc(stamp(night(-1, 0), ibcCompleted), stamp(night(-1, 50), ibcRefused),
+		stamp(night(-1, 50), "host gateway-start[1]: gateway-start: reset wait: login refused at 23:50 ET inside IBKR's nightly reset hour; waiting 15m until 00:05 ET"),
+		stamp(night(-1, 55), `host ibc[1]: waiting for "IBC: Login has completed"`))
+	ev, err := gatewayJournalChecker(g.path(), nil)(night(0, 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.out {
+		t.Fatalf("a mention of the completion phrase counted as a login: %s", ev.said)
+	}
+	if !ev.resetEnd.Equal(night(1, 0)) {
+		t.Fatalf("resetEnd = %v, want the reset night's end %v", ev.resetEnd, night(1, 0))
+	}
+}

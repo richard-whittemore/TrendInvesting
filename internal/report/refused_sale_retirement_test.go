@@ -1,0 +1,509 @@
+package report_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+)
+
+// markRetirement is the engine's mark beside the retirement of client, at
+// version, which may be one this build does not read.
+func (s *stream) markRetirement(client string, version uint32) {
+	id := "retired:" + client
+	var payload any = event.InputRefusedPayload{InputID: id, InputType: event.OrderRetiredEventType, Reason: "the venue named the order"}
+	if version == event.InputProcessingFailedVersion {
+		payload = event.InputProcessingFailedPayload{InputID: id, InputType: event.OrderRetiredEventType, Outcome: event.OutcomeProcessingFailed, Reason: "failed after"}
+	}
+	s.add(event.InputRefusedEventType, version, "input-refused:"+id, day(1), payload)
+}
+
+// toolEntries are the stream's records as the operator tool reads them
+// (proposeSaleAttempted).
+func toolEntries(s *stream) []journal.Entry {
+	inputs := []string{event.TargetWeightConfigurationEventType, event.OperatorRunApprovedEventType, event.OrderRetiredEventType,
+		event.FillEventType, event.OrderLifecycleEventType, event.BrokerSnapshotEventType}
+	var entries []journal.Entry
+	for _, e := range s.out {
+		kind := journal.KindDecision
+		if slices.Contains(inputs, e.Type) {
+			kind = journal.KindInput
+		}
+		entries = append(entries, journal.Entry{Kind: kind, Envelope: e})
+	}
+	return entries
+}
+
+// pageOn is the body of the one alert keyed with prefix in alerts.
+func pageOn(t *testing.T, alerts []report.Alert, prefix string) string {
+	t.Helper()
+	var bodies []string
+	for _, a := range alerts {
+		if strings.HasPrefix(a.Key, prefix) {
+			bodies = append(bodies, a.Body)
+		}
+	}
+	if len(bodies) != 1 {
+		t.Fatalf("%d alerts keyed %s, want one", len(bodies), prefix)
+	}
+	return bodies[0]
+}
+
+// checkSpent fails unless body tells the owner to leave -sale-attempted out
+// because the log records the attempt.
+func checkSpent(t *testing.T, path, body string) {
+	t.Helper()
+	if strings.Contains(body, addsSaleAttempted) || !strings.Contains(body, leavesOutTheFlag) || !strings.Contains(body, becauseAttempted) {
+		t.Errorf("%s: want the page to leave the flag out as the attempt is spent:\n%s", path, body)
+	}
+}
+
+// TestARetirementTheEngineMarksRefusedLeavesTheIncidentsSaleSpent: a
+// retirement marked refused retired nothing, so the incident's sale stays
+// attempted on every page as the operator tool reads it, and no later
+// retirement, of the same sale or a later one, takes it back (ADR 0027, note
+// of 2026-12-17, "a refused venue report is marked in the log"; ADR 0019,
+// amended 2026-10-17, reading 4). An unmarked retirement still takes it back.
+func TestARetirementTheEngineMarksRefusedLeavesTheIncidentsSaleSpent(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		build func(*stream)
+		add   bool
+	}{
+		{"unmarked", func(s *stream) {
+			s.retiredUnsent("sale-1", "joint")
+		}, true},
+		{"marked refused", func(s *stream) {
+			s.retiredUnsent("sale-1", "joint")
+			s.markRetirement("sale-1", event.InputRefusedSchemaVersion)
+		}, false},
+		{"marked refused, then retired again", func(s *stream) {
+			s.retiredUnsent("sale-1", "joint")
+			s.markRetirement("sale-1", event.InputRefusedSchemaVersion)
+			s.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired-again:sale-1", day(2), event.OrderRetiredPayload{
+				AccountID: "joint", ClientOrderID: "sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+				Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(2)})
+		}, false},
+		{"marked refused, then a later sale retired", func(s *stream) {
+			s.retiredUnsent("sale-1", "joint")
+			s.markRetirement("sale-1", event.InputRefusedSchemaVersion)
+			s.salePlanned(1, "sale-2")
+			s.tagged(degradedIncident)
+			s.saleReleased(1, "sale-2", true)
+			s.tagged(degradedIncident)
+			s.retiredUnsent("sale-2", "joint")
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			c.build(s)
+			s.rejectedTwice()
+			if err := proposeSaleAttempted(t, s); (err == nil) != c.add {
+				t.Fatalf("the operator tool answers %v, want accepted = %v", err, c.add)
+			}
+			envelopes, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fromLog, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for path, alerts := range map[string][]report.Alert{"envelopes": envelopes, "journal": fromLog} {
+				body := pageOn(t, alerts, "replan-withheld:")
+				if c.add {
+					if !strings.Contains(body, addsSaleAttempted) {
+						t.Errorf("%s: want the page to add the flag the tool accepts:\n%s", path, body)
+					}
+					continue
+				}
+				checkSpent(t, path, body)
+			}
+		})
+	}
+}
+
+// TestADamagedMarkBesideAnIncidentSalesRetirementRetiresNothing: a mark that
+// does not read, or that says the engine counted the retirement and then
+// failed, leaves the log's state unknown (journal.Refusals). The operator
+// tool refuses the reading, the reporter refuses the journal, and the
+// dashboard warns that the orders do not read, and none of them takes the
+// attempt back (fail closed, AGENTS.md; docs/manual/alerts-and-dashboard.md).
+func TestADamagedMarkBesideAnIncidentSalesRetirementRetiresNothing(t *testing.T) {
+	for name, version := range map[string]uint32{
+		"unreadable version": event.InputRefusedSchemaVersion + 7,
+		"processing failure": event.InputProcessingFailedVersion,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			s.retiredUnsent("sale-1", "joint")
+			s.markRetirement("sale-1", version)
+			s.rejectedTwice()
+			if _, err := restart.ReadEndState(toolEntries(s), "joint", "run.log"); err == nil {
+				t.Error("the operator tool reads the attempt beside a damaged mark")
+			}
+			if _, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost"); err == nil {
+				t.Error("the reporter reads a journal with a damaged mark")
+			}
+			envelopes, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSpent(t, "envelopes", pageOn(t, envelopes, "replan-withheld:"))
+			dashboard, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSpent(t, "dashboard", pageOn(t, dashboard, "replan-withheld:"))
+			unreadable := pageOn(t, dashboard, "orders-unreadable@")
+			if !strings.Contains(unreadable, "orderRef sale-1") {
+				t.Errorf("the dashboard's warning leaves out the sale whose retirement it cannot read:\n%s", unreadable)
+			}
+			checkSpent(t, "dashboard warning", unreadable)
+		})
+	}
+}
+
+// retiredAgain is a second retirement of client, recorded on day n, that no
+// mark refuses.
+func (s *stream) retiredAgain(n int, client string) {
+	s.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired-again:"+client, day(n), event.OrderRetiredPayload{
+		AccountID: "joint", ClientOrderID: client, InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+		Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(n)})
+}
+
+// withPayload replaces the payload of the record with ID id by raw.
+func (s *stream) withPayload(id string, raw []byte) {
+	s.t.Helper()
+	for i := range s.out {
+		if s.out[i].ID == id {
+			s.out[i].Payload, s.out[i].PayloadHash = raw, event.HashPayload(raw)
+			return
+		}
+	}
+	s.t.Fatalf("no record %s", id)
+}
+
+// toolAddsTheFlag is the operator tool's answer on the stream as a stopped
+// run's log: whether it accepts -sale-attempted. A log the tool cannot read
+// takes no flag at all, so a page on it must leave the flag out.
+func toolAddsTheFlag(t *testing.T, s *stream) bool {
+	t.Helper()
+	end, err := restart.ReadEndState(toolEntries(s), "joint", "run.log")
+	if err != nil {
+		return false
+	}
+	_, err = restart.ProposeApproval(end, restart.ApprovalRequest{AccountID: "joint", PreviousLog: "run.log",
+		PreviousLogFinalHash: "sha256:" + strings.Repeat("a", 64), ApprovedBy: "owner", ApprovedAt: day(5), SaleAttempted: true, StartingBook: true})
+	if err != nil && !strings.Contains(err.Error(), "already records an attempt") {
+		t.Fatalf("the approval is refused for another reason: %v", err)
+	}
+	return err == nil
+}
+
+// checkJournalPagesAgreeWithTool fails unless the reporter's and the
+// dashboard's replan-withheld page give the flag advice the operator tool
+// takes on the same log. A journal the reporter refuses has no page.
+func checkJournalPagesAgreeWithTool(t *testing.T, s *stream) {
+	t.Helper()
+	add := toolAddsTheFlag(t, s)
+	pages := map[string][]report.Alert{}
+	if fromLog, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost"); err == nil {
+		pages["journal"] = fromLog
+	}
+	dashboard, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages["dashboard"] = dashboard
+	for path, alerts := range pages {
+		body := pageOn(t, alerts, "replan-withheld:")
+		if add {
+			if !strings.Contains(body, addsSaleAttempted) {
+				t.Errorf("%s: the tool accepts the flag, want the page to add it:\n%s", path, body)
+			}
+			continue
+		}
+		checkSpent(t, path, body)
+	}
+}
+
+// TestAMarkedRetirementWhoseOrderDoesNotReadTakesNothingBack: a marked
+// retirement that is no JSON, or whose order ID is not a string, may be the
+// attempt's, and the operator tool refuses the log at it, so no later
+// retirement takes the attempt back on any page. One whose order ID is empty
+// names no order, and the tool reads on (restart.ReadEndState; fail closed,
+// AGENTS.md).
+func TestAMarkedRetirementWhoseOrderDoesNotReadTakesNothingBack(t *testing.T) {
+	for name, raw := range map[string]string{
+		"no JSON":            `not json`,
+		"order not a string": `{"account_id":"joint","client_order_id":7}`,
+		"order empty":        `{"account_id":"joint","client_order_id":""}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			s.retiredUnsent("sale-1", "joint")
+			s.withPayload("retired:sale-1", []byte(raw))
+			s.markRetirement("sale-1", event.InputRefusedSchemaVersion)
+			s.retiredAgain(2, "sale-1")
+			s.rejectedTwice()
+			if name != "order empty" && toolAddsTheFlag(t, s) {
+				t.Fatal("setup: the tool reads the log")
+			}
+			checkJournalPagesAgreeWithTool(t, s)
+			envelopes, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if add := toolAddsTheFlag(t, s); add != strings.Contains(pageOn(t, envelopes, "replan-withheld:"), addsSaleAttempted) {
+				t.Errorf("envelopes: the page disagrees with the tool, which accepts the flag = %v", add)
+			}
+		})
+	}
+}
+
+// TestDamageBesideAnotherOrdersRetirementLeavesTheSalesOwnRetirementStanding:
+// the operator tool refuses the log over a damaged mark only beside a record
+// that may name an incident sale; beside another order's retirement it reads
+// on and applies the sale's own retirement. The reporter's and the
+// dashboard's pages follow it, and the dashboard still warns that the orders
+// do not read (journal.Refusals; ADR 0027, note of 2026-12-17).
+func TestDamageBesideAnotherOrdersRetirementLeavesTheSalesOwnRetirementStanding(t *testing.T) {
+	for name, version := range map[string]uint32{
+		"unreadable version": event.InputRefusedSchemaVersion + 7,
+		"processing failure": event.InputProcessingFailedVersion,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			s.retiredUnsent("tw-other", "joint")
+			s.markRetirement("tw-other", version)
+			s.retiredUnsent("sale-1", "joint")
+			s.rejectedTwice()
+			if !toolAddsTheFlag(t, s) {
+				t.Fatal("setup: the tool does not read past the damage")
+			}
+			checkJournalPagesAgreeWithTool(t, s)
+			dashboard, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pageOn(t, dashboard, "orders-unreadable@")
+		})
+	}
+}
+
+// TestARetirementMarkedRefusedBeforeItsSaleWasPlannedStillHoldsTheOrder: the
+// engine refuses, and marks, a retirement of an order it has not planned. If
+// the incident's sale then takes that order ID, no later retirement of it
+// takes the attempt back, nor does a later sale's, as the operator tool
+// reads it (restart.ReadEndState; ADR 0027, note of 2026-12-17).
+func TestARetirementMarkedRefusedBeforeItsSaleWasPlannedStillHoldsTheOrder(t *testing.T) {
+	for name, later := range map[string]func(*stream){
+		"retired again": func(s *stream) { s.retiredAgain(2, "sale-1") },
+		"retired again, then a later sale retired": func(s *stream) {
+			s.retiredAgain(2, "sale-1")
+			s.salePlanned(2, "sale-2")
+			s.tagged(degradedIncident)
+			s.saleReleased(2, "sale-2", true)
+			s.tagged(degradedIncident)
+			s.retiredUnsent("sale-2", "joint")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.retiredUnsent("sale-1", "joint")
+			s.markRetirement("sale-1", event.InputRefusedSchemaVersion)
+			s.incidentSaleReleased(degradedIncident)
+			later(s)
+			s.rejectedTwice()
+			if toolAddsTheFlag(t, s) {
+				t.Fatal("setup: the tool takes the attempt back")
+			}
+			checkJournalPagesAgreeWithTool(t, s)
+			envelopes, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSpent(t, "envelopes", pageOn(t, envelopes, "replan-withheld:"))
+		})
+	}
+}
+
+// TestAMarkTheToolCannotPlaceRefusesTheSalesRetirement: a mark naming the
+// sale's retirement from outside its group, or naming no input readably,
+// makes the operator tool refuse the log, so the retirement takes nothing
+// back on the reporter's or the dashboard's page (restart.MisplacedRefusalMarks;
+// fail closed, AGENTS.md).
+func TestAMarkTheToolCannotPlaceRefusesTheSalesRetirement(t *testing.T) {
+	for name, mark := range map[string]any{
+		"outside its group": event.InputRefusedPayload{InputID: "retired:sale-1", InputType: event.OrderRetiredEventType, Reason: "late"},
+		"no input ID":       map[string]string{"input_type": event.OrderRetiredEventType, "reason": "lost"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			s.retiredUnsent("sale-1", "joint")
+			s.retiredUnsent("tw-other", "joint")
+			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:stray", day(1), mark)
+			s.rejectedTwice()
+			if toolAddsTheFlag(t, s) {
+				t.Fatal("setup: the tool reads the log")
+			}
+			checkJournalPagesAgreeWithTool(t, s)
+		})
+	}
+}
+
+// laterSale is the incident's sale client, planned and released on day n.
+func (s *stream) laterSale(n int, client string) {
+	s.salePlanned(n, client)
+	s.tagged(degradedIncident)
+	s.saleReleased(n, client, true)
+	s.tagged(degradedIncident)
+}
+
+// TestAnUnmarkedRetirementTheToolRefusesSpendsTheAttemptPastALaterSale: an
+// unmarked retirement of the incident's sale that the engine's own rule
+// refuses (targetweight.RetirementVerdict) retired nothing, and rules 1.41.0
+// and earlier could still plan a later sale after it. The operator tool then
+// holds the attempt spent by the earlier sale, whatever becomes of the later
+// one (restart.ReadEndState, countPassed), so no page says to add
+// -sale-attempted once the later sale is retired. The same holds for a
+// refused retirement of an earlier sale than the latest one planned (ADR
+// 0019, amended 2026-10-15; fail closed, AGENTS.md).
+func TestAnUnmarkedRetirementTheToolRefusesSpendsTheAttemptPastALaterSale(t *testing.T) {
+	for name, refused := range map[string]func(*stream){
+		"acknowledged": func(s *stream) {
+			s.lifecycle(0, "life:sub", "sale-1", event.OrderLifecycleStatusSubmitted)
+			s.retiredUnsent("sale-1", "joint")
+		},
+		"filled": func(s *stream) {
+			s.twFill(0, "fill:a", "sale-1", 5)
+			s.retiredUnsent("sale-1", "joint")
+		},
+		"an earlier sale's, acknowledged": func(s *stream) {
+			s.laterSale(0, "sale-0b")
+			s.lifecycle(0, "life:sub", "sale-1", event.OrderLifecycleStatusSubmitted)
+			s.retiredUnsent("sale-1", "joint")
+		},
+		"an earlier sale's, marked refused": func(s *stream) {
+			s.laterSale(0, "sale-0b")
+			s.retiredUnsent("sale-1", "joint")
+			s.markRetirement("sale-1", event.InputRefusedSchemaVersion)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			refused(s)
+			s.salePlanned(1, "sale-2")
+			s.tagged(degradedIncident)
+			s.saleReleased(1, "sale-2", true)
+			s.tagged(degradedIncident)
+			s.retiredUnsent("sale-2", "joint")
+			s.rejectedTwice()
+			checkToolAttempted(t, s, true)
+			checkJournalPagesAgreeWithTool(t, s)
+			envelopes, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkSpent(t, "envelopes", pageOn(t, envelopes, "replan-withheld:"))
+		})
+	}
+}
+
+// checkToolAttempted fails the test unless the operator tool reads the
+// stream as a stopped run's log and holds the incident's sale attempted =
+// want: a log the tool cannot read is a broken setup, not an answer.
+func checkToolAttempted(t *testing.T, s *stream, want bool, settlements ...event.NeverSentSettlement) {
+	t.Helper()
+	end, err := restart.ReadEndState(toolEntries(s), "joint", "run.log", settlements...)
+	if err != nil {
+		t.Fatalf("setup: the tool does not read the log: %v", err)
+	}
+	if end.SaleAttempted != want {
+		t.Fatalf("setup: the tool holds the sale attempted = %v, want %v", end.SaleAttempted, want)
+	}
+}
+
+// TestASaleSpentByAnEarlierSaleIsNotTakenBackByASettlement: once a sale
+// planned after a refused retirement leaves the attempt spent by the earlier
+// sale, the adapter's settlement of the later sale as never sent retires that
+// sale but does not take the attempt back, so operator approve refuses
+// -sale-attempted even with -never-sent, and no page offers it
+// (restart.ReadEndState, retireSale; ADR 0019, amended 2026-10-15).
+func TestASaleSpentByAnEarlierSaleIsNotTakenBackByASettlement(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.lifecycle(0, "life:sub", "sale-1", event.OrderLifecycleStatusSubmitted)
+	s.retiredUnsent("sale-1", "joint")
+	s.laterSale(1, "sale-2")
+	s.rejectedTwice()
+	settled := event.NeverSentSettlement{Log: "run.log", Run: "configuration@2024-01-02T20:00:00Z", InputID: "retired:sale-1", Evidence: event.NeverSentUnmarked,
+		Retirement: event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "sale-2", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+			Reason: event.OrderRetiredByOwnerReason, Detail: "the run ended first", RetiredBy: "owner", RetiredAt: day(2)}}
+	checkToolAttempted(t, s, true, settled)
+	if err := proposeSaleAttempted(t, s, settled); err == nil {
+		t.Fatal("setup: the tool accepts the flag with the later sale settled")
+	}
+	envelopes, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromLog, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, alerts := range map[string][]report.Alert{"envelopes": envelopes, "journal": fromLog} {
+		body := pageOn(t, alerts, "replan-withheld:")
+		checkSpent(t, path, body)
+		if strings.Contains(body, "add -sale-attempted after all") {
+			t.Errorf("%s: the page offers the flag with -never-sent, which the tool refuses:\n%s", path, body)
+		}
+	}
+}
+
+// TestARefusedRetirementLaterAppliedLeavesNothingSpent: a retirement of the
+// incident's sale refused only for naming another account retired nothing,
+// but a later one the engine applies retires the sale, so a sale planned
+// after it spends nothing for it, and the pages take the flag where the
+// operator tool does (restart.ReadEndState, countPassed;
+// targetweight.RetirementVerdict).
+func TestARefusedRetirementLaterAppliedLeavesNothingSpent(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.retiredUnsent("sale-1", "other")
+	s.retiredAgain(1, "sale-1")
+	s.laterSale(2, "sale-2")
+	s.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:sale-2", day(2), event.OrderRetiredPayload{
+		AccountID: "joint", ClientOrderID: "sale-2", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+		Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(2)})
+	s.rejectedTwice()
+	checkToolAttempted(t, s, false)
+	checkJournalPagesAgreeWithTool(t, s)
+	envelopes, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pageOn(t, envelopes, "replan-withheld:"), addsSaleAttempted) {
+		t.Error("envelopes: the tool accepts the flag, want the page to add it")
+	}
+}

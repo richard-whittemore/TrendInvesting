@@ -569,7 +569,7 @@ func TestARetiredOrderIsARoutineNoticeNeverAPage(t *testing.T) {
 					t.Fatalf("a retired order: %+v, want one routine retirement notice and no page", got)
 				}
 				if got[0].Title != "joint: order tw-1 retired (session over)" || !strings.Contains(got[0].Body, payload.Detail) ||
-					got[0].Key != "order-retired:tw-1@joint" {
+					got[0].Key != "order-retired-reported:tw-1@joint" { // IBKR reported on it after
 					t.Errorf("notice %+v, want it to name the order, the reason and the adapter's detail", got[0])
 				}
 			}

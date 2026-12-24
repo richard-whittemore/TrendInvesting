@@ -13,9 +13,12 @@ if adapter_dir not in sys.path:
 import test_delivery as fixtures
 import delivery
 import relay
+from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH, Money
+from datetime import datetime, timezone
+from decimal import Decimal
 from fake_tws import ACCOUNT
 from margin_reading import MARGIN_READING_TYPE
-from snapshot import BROKER_SNAPSHOT_TYPE
+from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, AccountReading, account_snapshot_record
 from test_loop import released_order
 from urgent_snapshot import ID_SUFFIX
 
@@ -43,6 +46,23 @@ def snapshot(ident="daily", version=2, close=False, excess=40, nl=100):
     if version == 3:
         payload["quantity_scale"] = 10000
     return dict(id=ident, event_type=BROKER_SNAPSHOT_TYPE, schema_version=version, event_time=at,
+                payload=payload, run=fixtures.RUN)
+
+
+# The figures each account.snapshot version the adapter writes carries
+# (snapshot.account_snapshot_record): version 3 net liquidation only, 4 and 6
+# settled and total cash beside it, 7 total cash without settled cash.
+ACCOUNT_FIELDS = {3: ("net_liquidation",), 4: ("net_liquidation", "settled_cash", "total_cash"),
+                  6: ("net_liquidation", "settled_cash", "total_cash"), 7: ("net_liquidation", "total_cash")}
+
+
+def account(ident="book", version=3, **figures):
+    payload = dict(account_id=ACCOUNT, as_of=AT, net_liquidation=100, currency="USD", positions=[])
+    payload.update({field: 50 for field in ACCOUNT_FIELDS[version][1:]})
+    if version in (6, 7):
+        payload["quantity_scale"] = 10000
+    payload.update(figures)
+    return dict(id=ident, event_type=ACCOUNT_SNAPSHOT_TYPE, schema_version=version, event_time=AT,
                 payload=payload, run=fixtures.RUN)
 
 
@@ -315,6 +335,49 @@ class StartTests(unittest.TestCase):
                     else:
                         stage(loop, [entry], encode=encode)
                     self.refused("daily", location, "cannot be judged", "excess_liquidity")
+
+    def test_a_saved_unset_marker_or_subnormal_figure_is_refused(self):
+        # values.is_unset_figure applies to saved readings too (ADR 0019): a
+        # record written before the rule may hold the marker with a finite ratio.
+        for value in (sys.float_info.max, -sys.float_info.max, 1.7e308, 1e-310):
+            for field in ("excess", "nl"):
+                entries = [reading(**{field: value})] + [snapshot(version=version, close=close, **{field: value})
+                                                         for version, close in SNAPSHOTS]
+                for entry in entries:
+                    with self.subTest(value=value, field=field, kind=entry["event_type"],
+                                      version=entry["schema_version"], close=entry["payload"].get("as_of_close")):
+                        loop = self.fresh()
+                        Path(loop.outbox.path).write_text(json.dumps([entry]))
+                        self.refused("cannot be judged", "unset")
+
+    def test_a_close_valuation_holding_the_unset_marker_is_refused(self):
+        # The close valuation is what the engine sizes from (ADR 0019); it is
+        # judged by the same rule even though the ratio uses the read amount.
+        for version in (2, 3):
+            for value in (sys.float_info.max, -sys.float_info.max, 1e-310):
+                with self.subTest(version=version, value=value):
+                    loop = self.fresh()
+                    entry = snapshot(version=version, close=True)
+                    entry["payload"]["net_liquidation"] = value
+                    loop.outbox.append(entry)
+                    self.refused("daily", "cannot be judged", "net_liquidation")
+
+    def test_figures_just_inside_the_unset_rule_still_start(self):
+        for value in (1.6999999999999997e308, -1.6999999999999997e308, sys.float_info.min, 9007199254740992):
+            for entry in (reading(excess=value), snapshot(excess=value), snapshot(version=3, close=True, excess=value)):
+                with self.subTest(value=value, kind=entry["event_type"]):
+                    loop = self.fresh()
+                    if entry["event_type"] == BROKER_SNAPSHOT_TYPE and entry["payload"].get("as_of_close"):
+                        entry["payload"]["net_liquidation"] = value
+                    loop.outbox.append(entry)
+                    loop.start()
+
+    def test_a_saved_integer_is_judged_as_stated(self):
+        # A JSON integer the engine's float cannot hold exactly changes on the
+        # way (values.is_unset_figure's cents rule), so it is never a balance.
+        loop = self.fresh()
+        Path(loop.outbox.path).write_text(json.dumps([snapshot(excess=9007199254740993)]))
+        self.refused("cannot be judged", "excess_liquidity")
 
     def test_only_integer_known_versions_are_judged(self):
         for entry in (reading(), snapshot()):
@@ -841,3 +904,77 @@ class StartTests(unittest.TestCase):
         error = relay.HandoverRecordInvalid(loop.pending.decisions_path + " could not be read")
         with mock.patch.object(relay, "_found_at_broker", side_effect=error):
             self.refused("tick", loop.pending.decisions_path, "handover marks could not be read", "passing")
+
+
+    # A saved account.snapshot gets the unset-figure rule of a fresh read (ADR
+    # 0019, docs/manual/ibkr-adapter.md, "The margin ratio"): orders are valued against its net
+    # liquidation and, for the cash IRA, its settled and total cash.
+    def test_a_saved_account_snapshot_figure_holding_the_unset_marker_is_refused(self):
+        for version, fields in ACCOUNT_FIELDS.items():
+            for field in fields:
+                for value, wheres in ((1.7e308, ("pending", "outbox", "staged")), (-sys.float_info.max, ("outbox",)),
+                                      (1e-310, ("outbox",))):
+                    for where in wheres:
+                        with self.subTest(version=version, field=field, value=value, where=where):
+                            loop = self.fresh()
+                            entry = account(version=version, **{field: value})
+                            if where == "pending":
+                                self.waiting(entry)
+                            elif where == "outbox":
+                                loop.outbox.append(entry)
+                            else:
+                                stage(loop, [entry], snapshot_id="book")
+                            self.refused("book", where, "cannot be judged", field, "unset")
+
+    def test_account_figures_just_inside_the_unset_rule_still_start(self):
+        for version, fields in ACCOUNT_FIELDS.items():
+            for field in fields:
+                for value in (1.6999999999999997e308, -1.6999999999999997e308, sys.float_info.min, 0, -0.0, -250.5):
+                    with self.subTest(version=version, field=field, value=value):
+                        loop = self.fresh()
+                        loop.outbox.append(account(version=version, **{field: value}))
+                        loop.start()
+
+    def test_an_account_snapshot_the_current_adapter_writes_still_starts(self):
+        balances = {NET_LIQUIDATION: Money(Decimal("123456.78"), "USD"),
+                    SETTLED_CASH: Money(Decimal("2500.00"), "USD"), TOTAL_CASH: Money(Decimal("-12.34"), "USD")}
+        at = datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc)
+        for version, scale, held in ((3, 0, balances), (4, 0, balances), (6, 10000, balances),
+                                     (6, 10000, {k: v for k, v in balances.items() if k != SETTLED_CASH})):
+            reading = AccountReading(ACCOUNT, {"SPY": 3}, held, [], frozenset(), at, quantity_scale=scale)
+            record = account_snapshot_record(reading, at, version=version)
+            with self.subTest(version=record.schema_version):
+                loop = self.fresh()
+                loop.outbox.append(dict(id="book", event_type=record.event_type, schema_version=record.schema_version,
+                                        event_time=AT, payload=record.payload, run=fixtures.RUN))
+                loop.start()
+
+    def test_the_judged_versions_are_exactly_those_the_adapter_writes(self):
+        # A version the adapter starts writing must be added to the restart
+        # check, or every restart with one saved would stop.
+        import config
+        import outbox_guard
+        written = set(config.CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS)
+        written |= {outbox_guard.kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]}
+        self.assertEqual(set(outbox_guard.ACCOUNT_FIGURES), written)
+
+    def test_a_figure_its_version_carries_must_be_a_stated_number(self):
+        for version, fields in ACCOUNT_FIELDS.items():
+            for field in fields:
+                for value in ("missing", None, True, "1", float("inf")):
+                    with self.subTest(version=version, field=field, value=value):
+                        loop = self.fresh()
+                        entry = account(version=version)
+                        if value == "missing":
+                            del entry["payload"][field]
+                        else:
+                            entry["payload"][field] = value
+                        Path(loop.outbox.path).write_text(json.dumps([entry]))
+                        self.refused("book", "cannot be judged", field)
+
+    def test_only_versions_the_adapter_writes_are_judged(self):
+        for version in (True, 2, 5, 8, "3", None):
+            with self.subTest(version=version):
+                loop = self.fresh()
+                loop.outbox.append(dict(account(), schema_version=version))
+                self.refused("book", "cannot be judged", "schema_version")

@@ -130,3 +130,62 @@ func TestRecoverLogRefusesAHeaderLineLongerThanTheReadBound(t *testing.T) {
 		t.Fatalf("damage at line %d, byte %d, want line 1, byte 0", damage.Line, damage.Offset)
 	}
 }
+
+// logHeaderWithLine is a durable log header whose line takes exactly length
+// bytes without its newline, padded through its strategy version.
+func logHeaderWithLine(t *testing.T, length int) journal.LogHeader {
+	t.Helper()
+	pad := func(n int) journal.LogHeader {
+		return journal.NewLogHeader(testConfigurationHash, strings.Repeat("v", n))
+	}
+	return sized(t, length, pad, func(header journal.LogHeader) int {
+		d := &disk{}
+		if _, err := journal.CreateLog(d, header); err != nil {
+			t.Fatalf("CreateLog() error = %v", err)
+		}
+		line, _, _ := bytes.Cut(d.written.Bytes(), []byte{'\n'})
+		return len(line)
+	})
+}
+
+// TestALogHeaderAtTheReadBoundIsWrittenAndRecovered: RecoverLog reads a
+// header line under the bound it reads every line under, so a header line
+// exactly at it is created and recovered.
+func TestALogHeaderAtTheReadBoundIsWrittenAndRecovered(t *testing.T) {
+	t.Parallel()
+
+	header := logHeaderWithLine(t, maxLogLineBytes)
+	d := &disk{}
+	log, err := journal.CreateLog(d, header)
+	if err != nil {
+		t.Fatalf("CreateLog() error = %v", err)
+	}
+	if line, _, _ := bytes.Cut(d.durable, []byte{'\n'}); len(line) != maxLogLineBytes {
+		t.Fatalf("sized a header line at %d bytes, want %d", len(line), maxLogLineBytes)
+	}
+	entries := []journal.Entry{{Kind: journal.KindInput, Envelope: testEnvelope(1)}}
+	appendGroups(t, log, entries)
+	recovery := recoverLog(t, d.durable)
+	if recovery.Header != header {
+		t.Fatal("recovered a different header from the one created")
+	}
+	assertEntries(t, recovery.Entries, entries)
+}
+
+// TestCreateLogRefusesAHeaderLineRecoveryWouldReject: a header line one byte
+// past the bound would be flushed and the run's inputs recorded after it,
+// then the whole log refused as damaged on restart. CreateLog refuses it
+// before anything is written.
+func TestCreateLogRefusesAHeaderLineRecoveryWouldReject(t *testing.T) {
+	t.Parallel()
+
+	header := logHeaderWithLine(t, maxLogLineBytes+1)
+	d := &disk{}
+	if _, err := journal.CreateLog(d, header); err == nil {
+		_, recoverErr := journal.RecoverLog(bytes.NewReader(d.durable))
+		t.Fatalf("CreateLog() accepted a header line RecoverLog refuses with %v", recoverErr)
+	}
+	if len(d.calls) != 0 {
+		t.Fatalf("CreateLog() called %v before refusing", d.calls)
+	}
+}

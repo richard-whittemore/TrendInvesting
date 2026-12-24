@@ -46,7 +46,7 @@
       "file": "internal/journal/durable_log.go",
       "function": "(*LogWriter).Append",
       "statement": "return err",
-      "occurrence": 3,
+      "occurrence": 4,
       "category": "unreachable-by-construction",
       "reason": "encodeLine of the commit line this function has just built: a uint64 and a string, neither of which has a failing JSON encoding. The record lines before it, which carry timestamps, are the encoding that can fail, and TestAppendReturnsTimestampEncodingErrorsWithoutWriting covers that branch."
     },

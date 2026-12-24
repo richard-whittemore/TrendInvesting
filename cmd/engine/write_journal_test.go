@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -65,7 +66,7 @@ func TestWriteJournalFlushesTheDirectoryThatHoldsTheJournal(t *testing.T) {
 	}
 	header := journal.NewHeader("sha256:abc", "boost/1.0.0+test", at, at)
 	entries := []journal.Entry{{Kind: journal.KindInput, Envelope: envelope}}
-	if installed, err := writeJournal(path, header, entries); !installed || err != nil {
+	if installed, err := writeJournal(path, func(w io.Writer) error { return journal.Write(w, header, entries) }); !installed || err != nil {
 		t.Fatalf("writeJournal(%s) = (%v, %v), want the journal installed and its own directory flushed", path, installed, err)
 	}
 	left, err := os.ReadDir(filepath.Join(root, "other"))
@@ -121,7 +122,7 @@ func TestAJournalInstalledButNotFlushedIsReportedAsWritten(t *testing.T) {
 	}
 	header := journal.NewHeader("sha256:abc", "boost/1.0.0+test", at, at)
 	entries := []journal.Entry{{Kind: journal.KindInput, Envelope: envelope}}
-	installed, err := writeJournal(path, header, entries)
+	installed, err := writeJournal(path, func(w io.Writer) error { return journal.Write(w, header, entries) })
 	if err == nil {
 		t.Fatalf("writeJournal(%s) succeeded, want the directory flush to fail", path)
 	}

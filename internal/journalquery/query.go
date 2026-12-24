@@ -55,7 +55,12 @@ func (f Filter) keepTime(at time.Time) bool {
 	return (f.from.IsZero() || !at.Before(f.from)) && (f.until.IsZero() || at.Before(f.until))
 }
 
-func (f Filter) keepAccount(it item) bool { return f.Account == "" || f.Account == it.account }
+// keepAccount keeps a record of the filter's account, and a refused
+// observation whose account cannot be read under every account filter
+// (docs/manual/journal-query.md, "Refused reports").
+func (f Filter) keepAccount(it item) bool {
+	return f.Account == "" || f.Account == it.account || it.accountUnknown
+}
 
 func (f Filter) keep(it item, instrument string) bool {
 	return f.keepAccount(it) && f.keepInstrument(instrument) && f.keepTime(it.at)
