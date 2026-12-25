@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -42,15 +44,58 @@ func TestANullListingIsNotCached(t *testing.T) {
 	}
 }
 
+func TestANullPullRequestKeepsTheMarkedIssue(t *testing.T) {
+	a := report.Alert{Key: "halt"}
+	gh := &fakeGitHub{issues: []*fakeIssue{{
+		number: 1, open: true, labels: []string{alertLabel}, body: issueMarker(a.Key),
+	}}}
+	answer := fmt.Sprintf(`[{"number":1,"state":"open","body":%q,"pull_request":null}]`, issueMarker(a.Key))
+	s := githubWithIssueAnswer(t, gh, "", answer)
+	if err := s.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(gh.snapshot()); n != 1 {
+		t.Errorf("got %d issues, want only the existing issue", n)
+	}
+}
+
+func TestListingRejectsMalformedPullRequest(t *testing.T) {
+	for _, value := range []string{`false`, `0`, `""`, `[]`} {
+		gh := &fakeGitHub{}
+		answer := fmt.Sprintf(`[{"number":1,"state":"open","pull_request":%s}]`, value)
+		s := githubWithIssueAnswer(t, gh, "", answer)
+		if err := s.send(report.Alert{Key: "halt"}, 0); !errors.Is(err, errAnswerNotUnderstood) {
+			t.Errorf("listing with pull_request %s returned %v, want a decode error", value, err)
+		}
+		if n := len(gh.snapshot()); n != 0 {
+			t.Errorf("opened %d issues after pull_request %s", n, value)
+		}
+	}
+}
+
 func TestANullCommentsPageFailsTheDeliveryClosed(t *testing.T) {
+	checkFailedCommentsPage(t, "null")
+}
+
+func TestAnOwnCommentWithoutTextFailsOnlyThatDelivery(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		checkFailedCommentsPage(t, fmt.Sprintf(`[{"user":{"id":%d}}]`, fakeSelf))
+	})
+	t.Run("null", func(t *testing.T) {
+		checkFailedCommentsPage(t, fmt.Sprintf(`[{"user":{"id":%d},"body":null}]`, fakeSelf))
+	})
+}
+
+func checkFailedCommentsPage(t *testing.T, answer string) {
+	t.Helper()
 	a := report.Alert{Key: "halt"}
 	gh := &fakeGitHub{issues: []*fakeIssue{{
 		number: 1, open: true, labels: []string{alertLabel}, body: issueMarker(a.Key),
 		comments: []string{deliveryMarker(a.Key, 1)},
 	}}}
-	s := githubWithIssueAnswer(t, gh, "/1/comments", "null")
-	if err := s.send(a, 1); err == nil || err.Error() != "GitHub's answer was not understood" {
-		t.Errorf("repeat with a null comments page returned %v", err)
+	s := githubWithIssueAnswer(t, gh, "/1/comments", answer)
+	if err := s.send(a, 1); !errors.Is(err, errAnswerNotUnderstood) {
+		t.Errorf("repeat with comments page %s returned %v, want a decode error", answer, err)
 	}
 	if n := commentsOf(gh.snapshot()); n != 1 {
 		t.Errorf("got %d comments, want only the existing repeat", n)
@@ -61,10 +106,20 @@ func TestANullCommentsPageFailsTheDeliveryClosed(t *testing.T) {
 }
 
 func TestClosedRejectsAnUnknownState(t *testing.T) {
-	for _, answer := range []string{"null", `{"state":"unknown"}`} {
+	for _, answer := range []string{"null", `{"number":1}`, `{"number":1,"state":"unknown"}`} {
 		s := githubWithIssueAnswer(t, &fakeGitHub{}, "/1", answer)
 		closed, err := s.tracker.Closed(t.Context(), 1)
-		if closed || err == nil || err.Error() != "GitHub's answer was not understood" {
+		if closed || !errors.Is(err, errAnswerNotUnderstood) {
+			t.Errorf("Closed on %s returned (%v, %v), want false and a decode error", answer, closed, err)
+		}
+	}
+}
+
+func TestClosedRequiresTheRequestedIssueNumber(t *testing.T) {
+	for _, answer := range []string{`{"state":"closed"}`, `{"number":2,"state":"closed"}`} {
+		s := githubWithIssueAnswer(t, &fakeGitHub{}, "/1", answer)
+		closed, err := s.tracker.Closed(t.Context(), 1)
+		if closed || !errors.Is(err, errAnswerNotUnderstood) {
 			t.Errorf("Closed on %s returned (%v, %v), want false and a decode error", answer, closed, err)
 		}
 	}
