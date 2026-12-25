@@ -50,11 +50,13 @@ func maintenancePath(flagValue string) string {
 // trust (unreadable, or not the one layout), what is wrong with it and a
 // fingerprint of that content, so that it is said once. Nothing is removed:
 // an expired marker already reads closed, and a start that replaces it must
-// never be undone by a reader that read the old one.
-func windowRead(path string, at time.Time) (until time.Time, problem, fingerprint string) {
+// never be undone by a reader that read the old one. It also returns the
+// marker's bytes it judged, so the ping can tell a replaced marker apart
+// (alerts-and-dashboard.md, "Maintenance windows").
+func windowRead(path string, at time.Time) (until time.Time, problem, fingerprint string, marker []byte) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return time.Time{}, "", ""
+		return time.Time{}, "", "", nil
 	}
 	if err != nil {
 		var pe *fs.PathError
@@ -62,22 +64,22 @@ func windowRead(path string, at time.Time) (until time.Time, problem, fingerprin
 			err = pe.Err
 		}
 		sum := sha256.Sum256([]byte("unreadable:" + err.Error()))
-		return time.Time{}, "cannot be read (" + err.Error() + ")", hex.EncodeToString(sum[:6])
+		return time.Time{}, "cannot be read (" + err.Error() + ")", hex.EncodeToString(sum[:6]), nil
 	}
 	m, verdict := maintenance.Judge(raw, at)
 	switch verdict {
 	case maintenance.Open:
-		return m.Until, "", ""
+		return m.Until, "", "", raw
 	case maintenance.Invalid:
 		sum := sha256.Sum256(raw)
-		return time.Time{}, "is not a window ti-maintenance wrote (wrong layout, times that disagree, or longer than 30 minutes)", hex.EncodeToString(sum[:6])
+		return time.Time{}, "is not a window ti-maintenance wrote (wrong layout, times that disagree, or longer than 30 minutes)", hex.EncodeToString(sum[:6]), raw
 	}
-	return time.Time{}, "", ""
+	return time.Time{}, "", "", raw
 }
 
 // windowEnd is when the window open at at ends, or the zero time.
 func windowEnd(path string, at time.Time) time.Time {
-	until, _, _ := windowRead(path, at)
+	until, _, _, _ := windowRead(path, at)
 	return until
 }
 
@@ -138,11 +140,13 @@ func takeHeld(sent map[string]time.Time, prefix string, cutoff time.Time) (taken
 }
 
 // heldOf lists, without forgetting, the held records whose alert key begins
-// with prefix.
+// with prefix, with the end of the window that held each, parsed as takeHeld
+// does: an end that does not parse is the zero time.
 func heldOf(sent map[string]time.Time, prefix string) (found []held) {
 	for k, at := range sent {
 		if ch, alert, ok := strings.Cut(k, "|"); ok && strings.HasPrefix(ch, heldPrefix) && strings.HasPrefix(alert, prefix) {
-			found = append(found, held{alertKey: alert, at: at})
+			until, _ := time.Parse(time.RFC3339, strings.TrimPrefix(ch, heldPrefix))
+			found = append(found, held{alertKey: alert, at: at, until: until})
 		}
 	}
 	return found

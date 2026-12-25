@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"os"
 	"syscall"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // pingHeartbeat tells the outside heartbeat service, a Healthchecks-style
@@ -75,10 +78,14 @@ func heartbeatClockGate(getenv func(string) string, out io.Writer, evidence func
 	return true
 }
 
-// unitPingLockOpened runs after the unit-failure lock is opened for the
-// ping and before its one try. It does nothing in production; tests replace
-// it to take or replace the lock at that point.
-var unitPingLockOpened = func() {}
+// unitPingTry runs before the i'th try at the unit-failure lock for the
+// ping (i from 1), after the lock is opened. It does nothing in production;
+// tests replace it to take or replace the lock at that point.
+var unitPingTry = func(i int) {}
+
+// unitPingSleep is the pause between two tries; a test replaces it, so no
+// test depends on wall time.
+var unitPingSleep = time.Sleep
 
 // unitPingLockHeld runs once the unit-failure lock is held for the ping and
 // found to be the file at the lock's path, before the record is read. It does
@@ -91,37 +98,62 @@ var unitPingLockHeld = func() {}
 // (alerts-and-dashboard.md, "The unit record at the ping").
 const maxUnitRecordAtPing = 64 << 10
 
+// unitPingTries bounds the tries at the unit-failure lock for the ping, and
+// unitPingPause is the pause between two of them: at most 9 pauses, 4.5 s in
+// all, bounded by a count and not a clock, so a clock step cannot lengthen it
+// (alerts-and-dashboard.md, "The unit record at the ping").
+const (
+	unitPingTries = 10
+	unitPingPause = 500 * time.Millisecond
+)
+
 // unitsAtPing judges the unit-failure record for the heartbeat ping
 // (alerts-and-dashboard.md, "The unit record at the ping"). It returns "" to
 // let the ping go, or one fixed reason, never built from the path, an error
-// or a unit name, since it is logged. It makes one non-blocking try at the
-// record's lock and never retries, sleeps or waits (ADR 0019, "Alerting":
-// the outside heartbeat). Its hold is one stat, open and read of at most
-// maxUnitRecordAtPing bytes. A failure hook, or a sibling reporter's unit
-// step or all-clear, that meets it retries after its 50 ms step within its
-// 10 s lock wait (withUnitStateWait), so it is held up by at most that step;
-// a try at or after that wait's deadline that meets it gives up instead: the
-// hook's page still goes on time, unrecorded (pageUnrecorded), and a
-// sibling's unit step or all-clear fails its firing. A page is never withheld
-// by this check. It never makes the lock file, never writes the record, and
-// releases the lock before it returns, so before the ping is sent. A unit
-// sampled failed is left to the maintenance hold.
-func unitsAtPing(path string, units []string, failedNow map[string]bool) string {
+// or a unit name, since it is logged. It makes up to unitPingTries
+// non-blocking tries at the record's lock, unitPingPause apart, and holds
+// nothing between them: it never blocks in flock and never waits on a lock
+// the page path uses (ADR 0019, "Alerting": the outside heartbeat). Only the
+// one try that succeeds holds the lock, and that hold is one stat, open and
+// read of at most maxUnitRecordAtPing bytes, and one more stat when the
+// record is missing. A failure hook, or a sibling reporter's unit step,
+// all-clear or Gateway bookkeeping, that meets it retries after its 50 ms
+// step within its 10 s lock wait (withUnitStateWait), so it is held up by at
+// most that step; a try at or after that wait's deadline that meets it gives
+// up instead: the hook's page still goes on time, unrecorded
+// (pageUnrecorded), and a sibling's step fails its firing. A page is never
+// withheld by this check. It never makes the lock file, never writes the
+// record, and releases the lock before it returns, so before the ping is
+// sent. A record present at the unit step (recordAtUnitStep) and missing
+// here went missing during the firing and withholds the ping. A unit sampled
+// failed is left to the maintenance hold, which stands only if every held
+// record of that unit carries holdEnd, this firing's window end
+// (alerts-and-dashboard.md, "Maintenance windows").
+func unitsAtPing(path string, units []string, failedNow map[string]bool, recordAtUnitStep bool, holdEnd time.Time) string {
 	const lockFault = "the unit-failure lock could not be taken"
+	const unreadable = "the unit-failure record cannot be read"
 	lock, err := os.OpenFile(path+".lock", os.O_RDWR, 0)
 	if err != nil {
 		return lockFault
 	}
 	defer func() { _ = lock.Close() }()
-	unitPingLockOpened()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return "the unit-failure lock was busy"
+	for i := 1; ; i++ {
+		unitPingTry(i)
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
 		}
-		return lockFault
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return lockFault
+		}
+		if i == unitPingTries {
+			return fmt.Sprintf("the unit-failure lock was busy at all %d tries", unitPingTries)
+		}
+		unitPingSleep(unitPingPause)
 	}
 	// The lock held must still be the file at the lock's path: one removed
-	// and made again is a lock no other taker uses, so it orders nothing.
+	// (or removed and made again, during a pause too) is a lock no other
+	// taker uses, so it orders nothing.
 	held, err := lock.Stat()
 	if err != nil {
 		return "the unit-failure lock was replaced"
@@ -130,9 +162,29 @@ func unitsAtPing(path string, units []string, failedNow map[string]bool) string 
 		return "the unit-failure lock was replaced"
 	}
 	unitPingLockHeld()
-	u, reason := readUnitRecordAtPing(path)
+	u, missing, reason := readUnitRecordAtPing(path)
 	if reason != "" {
 		return reason
+	}
+	if missing {
+		// A link to nothing in the record's place, or a stat that fails other
+		// than not-exist, is a fault, not a missing record.
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			return unreadable
+		}
+		if recordAtUnitStep {
+			return "the unit-failure record went missing during the firing"
+		}
+	}
+	for _, unit := range units {
+		if !failedNow[unit] {
+			continue
+		}
+		for _, h := range heldOf(u.sent, report.UnitFailedKeyPrefix(unit)) {
+			if h.until.IsZero() || !h.until.Equal(holdEnd) {
+				return heldDidNotStand
+			}
+		}
 	}
 	for _, unit := range units {
 		if !failedNow[unit] && episodeOpen(u, unit) {
@@ -142,41 +194,45 @@ func unitsAtPing(path string, units []string, failedNow map[string]bool) string 
 	return ""
 }
 
+// heldDidNotStand is the withheld reason when a failed trading unit's hold
+// does not stand at the ping (alerts-and-dashboard.md, "Maintenance windows").
+const heldDidNotStand = "a failed trading unit's maintenance hold did not stand at the ping"
+
 // readUnitRecordAtPing reads the unit-failure record without blocking and
 // returns it, or "" and one fixed reason it was not read: a FIFO or device in
 // its place, or one that does not decode, cannot be read; one past
 // maxUnitRecordAtPing is refused with a reason that names the limit, so the
 // journal line says what is wrong. A missing record is empty, as loadState
-// reads it.
-func readUnitRecordAtPing(path string) (record *unitState, refusal string) {
+// reads it, and is reported missing for the caller to judge.
+func readUnitRecordAtPing(path string) (record *unitState, missing bool, refusal string) {
 	const unreadable = "the unit-failure record cannot be read"
 	const oversize = "the unit-failure record is larger than the ping's 64 KiB read limit"
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		seen, sent, repeats, baselines, _ := stateFromRaw(path, nil)
-		return &unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}, ""
+		return &unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}, true, ""
 	}
 	if err != nil {
-		return nil, unreadable
+		return nil, false, unreadable
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, unreadable
+		return nil, false, unreadable
 	}
 	if info.Size() > maxUnitRecordAtPing {
-		return nil, oversize
+		return nil, false, oversize
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxUnitRecordAtPing+1))
 	if err != nil {
-		return nil, unreadable
+		return nil, false, unreadable
 	}
 	if len(raw) > maxUnitRecordAtPing {
-		return nil, oversize
+		return nil, false, oversize
 	}
 	seen, sent, repeats, baselines, err := stateFromRaw(path, raw)
 	if err != nil {
-		return nil, unreadable
+		return nil, false, unreadable
 	}
-	return &unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}, ""
+	return &unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}, false, ""
 }

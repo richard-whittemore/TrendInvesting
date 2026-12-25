@@ -310,10 +310,12 @@ passing clock check under 150 seconds old from the host clock record, under
 its lock (waiting up to 50 seconds for another reporter); otherwise it logs
 one "heartbeat withheld" line and sends no ping
 ([alerts and dashboard](docs/manual/alerts-and-dashboard.md#maintenance-windows),
-"The clock at the ping"). Just before the ping it also makes one try, without
-waiting, at the unit-failure record's lock and withholds the ping when the lock
-is busy or the record shows a failure recorded during the firing on a unit it
-sampled healthy ("The unit record at the ping").
+"The clock at the ping"). Just before the ping it also makes up to 10 tries,
+each without waiting, over at most 4.5 seconds, at the unit-failure record's
+lock, holding nothing between them, and withholds the ping when the lock stays
+busy, the record shows a failure recorded during the firing on a unit it
+sampled healthy, the record went missing during the firing, or a failed unit's
+maintenance hold does not stand at the ping ("The unit record at the ping").
 
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
